@@ -1,7 +1,7 @@
 use crate::common;
 use common::*;
 use pcap_evidence::capture::{CaptureIter, ParseMode};
-use pcap_evidence::wire::*;
+use pcap_evidence::wire::{self, *};
 use pcap_evidence::{ErrorCode, Limits};
 use pcap_evidence_testkit::capture::Pcap;
 use pcap_evidence_testkit::json;
@@ -492,4 +492,15 @@ fn real_engine_reports_unsupported_checksum_operands_without_false_invalid_warni
     assert!(
         matches!(&strict.packets[0].disposition, Disposition::Rejected { code, detail } if *code == "unsupported_network" && detail.contains("transport_checksum_operands"))
     );
+}
+
+#[test]
+fn ipv6_empty_no_next_header_with_link_padding_is_not_jumbo() {
+    let mut packet = vec![0; 60];
+    packet[12..14].copy_from_slice(&0x86ddu16.to_be_bytes());
+    packet[14] = 0x60;
+    packet[20] = 59; // IPv6 No Next Header; 6 bytes L2 padding.
+    let decoded = wire::decode_packet(1, &packet, id(1), scope()).unwrap();
+    assert!(decoded.payload.is_empty());
+    assert_eq!(decoded.protocol, 59);
 }

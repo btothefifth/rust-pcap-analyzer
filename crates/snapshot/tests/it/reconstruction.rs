@@ -612,3 +612,91 @@ fn prefix_decoding_cannot_admit_partial_transport_or_fragment_bytes() {
     };
     assert_eq!(segment.payload.data(), b"12345678");
 }
+
+#[test]
+fn evidence_slices_and_appends_preserve_every_source_offset() {
+    let mut bytes = EvidenceBytes::default();
+    for frame in 1..=1000 {
+        bytes
+            .append(
+                &EvidenceBytes::from_packet(&[frame as u8], id(frame), 10),
+                1000,
+            )
+            .unwrap();
+    }
+    assert!(bytes.validate());
+    let view = bytes.slice(990..1000).unwrap();
+    assert_eq!(view.spans().len(), 10);
+    assert_eq!(view.spans()[0].packet.frame, 991);
+    assert_eq!(view.spans()[0].packet_start, 10);
+    assert!(view.validate());
+}
+
+#[test]
+fn invalid_source_offset_cannot_be_laundered_by_empty_slice() {
+    let invalid = EvidenceBytes::from_packet(b"X", id(1), usize::MAX);
+    assert!(!invalid.validate());
+    assert!(invalid.slice(0..0).is_err());
+    assert!(EvidenceBytes::default().append(&invalid, 10).is_err());
+}
+
+#[test]
+fn failed_evidence_append_preserves_bytes_and_spans() {
+    let mut bytes = EvidenceBytes::from_packet(b"A", id(1), 0);
+    let before = bytes.clone();
+    assert!(bytes
+        .append(&EvidenceBytes::from_packet(b"BC", id(2), 0), 2)
+        .is_err());
+    assert_eq!(bytes, before);
+}
+
+#[test]
+fn fin_seen_before_payload_cannot_be_forgotten() {
+    let mut s = StreamAssembler::new(None, Limits::default());
+    s.end_at(1010).unwrap();
+    s.push(1011, evidence(b"X", 2)).unwrap();
+    assert_eq!(
+        s.finish(OverlapPolicy::RejectConflict).unwrap_err().code,
+        ErrorCode::SequenceAmbiguous
+    );
+}
+
+#[test]
+fn earlier_payload_after_fin_observation_is_still_reconstructible() {
+    let mut s = StreamAssembler::new(None, Limits::default());
+    s.end_at(1010).unwrap();
+    s.push(1000, evidence(b"0123456789", 2)).unwrap();
+    let result = s.finish(OverlapPolicy::RejectConflict).unwrap();
+    assert_eq!(result.chunks[0].offset, -10);
+    assert_eq!(result.chunks[0].bytes.data(), b"0123456789");
+}
+
+#[test]
+fn expired_identical_syn_creates_new_generation_but_live_retransmission_does_not() {
+    for (second_time, expected) in [(Some(10), 0), (Some(11), 1), (None, 0)] {
+        let mut tracker = TcpTracker::new(Limits::default(), 10).unwrap();
+        tracker
+            .ingest(scope(), id(1), Some(0), segment(100, 0, 2, b"", 1))
+            .unwrap();
+        let result = tracker
+            .ingest(scope(), id(2), second_time, segment(100, 0, 2, b"", 2))
+            .unwrap();
+        assert!(matches!(result, Assignment::Assigned { flow_id, .. } if flow_id == expected));
+    }
+}
+
+#[test]
+fn payload_budget_error_does_not_leave_a_phantom_tcp_generation() {
+    let limits = Limits {
+        max_retained_payload: 1,
+        ..Limits::default()
+    };
+    let mut tracker = TcpTracker::new(limits, 10).unwrap();
+    assert!(tracker
+        .ingest(scope(), id(1), Some(0), segment(100, 0, 2, b"AB", 1))
+        .is_err());
+    assert!(tracker
+        .finish(OverlapPolicy::RejectConflict)
+        .unwrap()
+        .is_empty());
+}

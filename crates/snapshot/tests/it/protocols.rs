@@ -1,10 +1,12 @@
 use crate::common;
 use common::*;
+use pcap_evidence::correlate;
 use pcap_evidence::dnp3::{self, MessageClass};
-use pcap_evidence::engine::{analyze, ApplicationData, Config, Disposition};
+use pcap_evidence::engine::{analyze, ApplicationAnalysis, ApplicationData, Config, Disposition};
 use pcap_evidence::modbus::{self, Role};
 use pcap_evidence::tcp::{OverlapPolicy, StreamAssembler};
-use pcap_evidence::Limits;
+use pcap_evidence::{ErrorCode, Limits};
+use pcap_evidence_testkit::dnp3::{crc as independent_crc, user_data_frame as dnp_frame};
 
 #[test]
 fn dnp_crc_matches_external_check_vector() {
@@ -283,4 +285,272 @@ fn independent_tcp_conflict_fixture_reaches_real_pipeline() {
     assert_eq!(stream.chunks[0].bytes.data(), b"abc");
     assert_eq!((stream.conflicts[0].start, stream.conflicts[0].end), (3, 6));
     assert!(analysis.has_diagnostics());
+}
+
+#[test]
+fn independent_dnp_builder_matches_published_crc_check_value() {
+    assert_eq!(independent_crc(b"123456789"), 0xea82);
+}
+
+#[test]
+fn malformed_modbus_quantities_counts_and_values_are_not_validated() {
+    let cases: &[(Role, &[u8])] = &[
+        (Role::Request, &[3, 0, 0, 0, 0]),
+        (Role::Request, &[3, 0, 0, 0, 126]),
+        (Role::Request, &[3, 0xff, 0xff, 0, 2]),
+        (Role::Request, &[5, 0, 0, 0x12, 0x34]),
+        (Role::Request, &[15, 0, 0, 0, 9, 1, 0xff]),
+        (Role::Request, &[16, 0, 0, 0, 2, 2, 0, 0]),
+        (Role::Response, &[3, 3, 0, 1, 2]),
+        (Role::Response, &[1, 0]),
+        (Role::Response, &[0x83, 0]),
+    ];
+    for (role, pdu) in cases {
+        let result = modbus::decode(&stream(&adu(pdu)), *role, &Limits::default()).unwrap();
+        assert_eq!(result.messages.len(), 1);
+        assert!(!result.messages[0].shape_valid, "{pdu:?}");
+    }
+}
+
+#[test]
+fn valid_modbus_boundary_quantities_still_pass() {
+    for pdu in [
+        vec![3, 0, 0, 0, 125],
+        vec![3, 0xff, 0xff, 0, 1],
+        vec![1, 0, 0, 7, 0xd0],
+        vec![5, 0, 0, 0xff, 0],
+    ] {
+        let result =
+            modbus::decode(&stream(&adu(&pdu)), Role::Request, &Limits::default()).unwrap();
+        assert!(result.messages[0].shape_valid, "{pdu:?}");
+        assert!(result.issues.is_empty());
+    }
+}
+
+#[test]
+fn modbus_budget_includes_issues_and_messages_before_emitting() {
+    let limits = Limits {
+        max_protocol_messages: 1,
+        ..Limits::default()
+    };
+    assert!(modbus::decode(&stream(&adu(&[0x41])), Role::Request, &limits).is_err());
+    assert!(modbus::decode(&stream(&adu(&[6, 0, 0, 0, 1])), Role::Request, &limits).is_ok());
+    let limits = Limits {
+        max_protocol_messages: 2,
+        ..limits
+    };
+    let result = modbus::decode(&stream(&adu(&[0x41])), Role::Request, &limits).unwrap();
+    assert_eq!(result.messages.len() + result.issues.len(), 2);
+}
+
+#[test]
+fn modbus_adu_respects_application_byte_limit() {
+    let bytes = adu(&[6, 0, 0, 0, 1]);
+    assert!(modbus::decode(
+        &stream(&bytes),
+        Role::Request,
+        &Limits {
+            max_application_bytes: 11,
+            ..Limits::default()
+        }
+    )
+    .is_err());
+    assert!(modbus::decode(
+        &stream(&bytes),
+        Role::Request,
+        &Limits {
+            max_application_bytes: 12,
+            ..Limits::default()
+        }
+    )
+    .is_ok());
+}
+
+#[test]
+fn modbus_pairing_checks_response_size_not_just_transaction_id() {
+    let req = modbus::decode(
+        &stream(&adu(&[3, 0, 0, 0, 2])),
+        Role::Request,
+        &Limits::default(),
+    )
+    .unwrap();
+    let rsp = modbus::decode(
+        &stream(&adu(&[3, 2, 0, 1])),
+        Role::Response,
+        &Limits::default(),
+    )
+    .unwrap();
+    assert!(!modbus::response_matches(
+        &req.messages[0],
+        &rsp.messages[0]
+    ));
+    let apps = vec![
+        ApplicationAnalysis {
+            flow: 0,
+            direction: 0,
+            protocol: "modbus",
+            data: ApplicationData::Modbus(req),
+        },
+        ApplicationAnalysis {
+            flow: 0,
+            direction: 1,
+            protocol: "modbus",
+            data: ApplicationData::Modbus(rsp),
+        },
+    ];
+    assert_eq!(
+        correlate::transactions(&apps, &Limits::default()).unwrap()[0].status,
+        "inconsistent_response"
+    );
+}
+
+#[test]
+fn invalid_modbus_request_does_not_become_a_response_reference() {
+    let parsed = modbus::decode(
+        &stream(&adu(&[3, 0, 0, 0, 0])),
+        Role::Request,
+        &Limits::default(),
+    )
+    .unwrap();
+    let apps = [ApplicationAnalysis {
+        flow: 0,
+        direction: 0,
+        protocol: "modbus",
+        data: ApplicationData::Modbus(parsed),
+    }];
+    let transactions = correlate::transactions(&apps, &Limits::default()).unwrap();
+    assert_eq!(transactions[0].requests.len(), 1);
+    assert!(transactions[0].responses.is_empty());
+}
+
+#[test]
+fn dnp_transport_gap_cannot_bridge_application_fragments() {
+    let mut bytes = dnp_frame(&[0xc0, 0x8f, 0x81, 0, 0, b'A'], 2, 1);
+    bytes.extend(dnp_frame(&[0x41, 0x40, 0x81], 2, 1));
+    bytes.extend(dnp_frame(&[0x83, 0, 0, b'X'], 2, 1)); // missing transport sequence 2
+    bytes.extend(dnp_frame(&[0xc4, 0x40, 0x81, 0, 0, b'B'], 2, 1));
+    let parsed = dnp3::decode(&stream(&bytes), &Limits::default()).unwrap();
+    assert!(parsed.messages.iter().all(|m| !m.complete));
+    assert!(parsed
+        .issues
+        .iter()
+        .any(|i| i.code == "orphan_dnp3_application_fragment"));
+}
+
+#[test]
+fn valid_dnp_application_wrap_and_other_address_pair_survive() {
+    let mut bytes = dnp_frame(&[0xc0, 0x8f, 0x81, 0, 0, b'A'], 2, 1);
+    bytes.extend(dnp_frame(&[0x41, 0x40, 0x81], 4, 3));
+    bytes.extend(dnp_frame(&[0x83, 0, 0, b'X'], 4, 3));
+    bytes.extend(dnp_frame(&[0xc4, 0x40, 0x81, 0, 0, b'B'], 2, 1));
+    let parsed = dnp3::decode(&stream(&bytes), &Limits::default()).unwrap();
+    assert!(parsed
+        .messages
+        .iter()
+        .any(|m| m.complete && m.objects.data() == b"AB"));
+}
+
+#[test]
+fn first_dnp_transport_segment_obeys_application_limit() {
+    let bytes = dnp_frame(&[0xc0, 0xc0, 0x81, 0, 0, b'A'], 2, 1);
+    assert!(dnp3::decode(
+        &stream(&bytes),
+        &Limits {
+            max_application_bytes: 4,
+            ..Limits::default()
+        }
+    )
+    .is_err());
+    assert!(dnp3::decode(
+        &stream(&bytes),
+        &Limits {
+            max_application_bytes: 5,
+            ..Limits::default()
+        }
+    )
+    .is_ok());
+}
+
+#[test]
+fn dnp_public_stream_offset_overflow_is_typed_not_a_panic() {
+    let mut bytes = vec![0];
+    bytes.extend(dnp_frame(&[0xc0, 0xc0, 1], 1, 2));
+    let error = dnp3::parse_link(&evidence(&bytes, 1), 1, i64::MAX)
+        .err()
+        .unwrap();
+    assert_eq!(error.code, ErrorCode::LimitExceeded);
+}
+
+#[test]
+fn dnp_reserved_and_unknown_link_controls_remain_explicit_diagnostics() {
+    let mut primary = dnp_frame(&[], 1, 2);
+    primary[3] = 0xc5; // primary function 5 is outside the defined link catalog
+    let primary_crc = independent_crc(&primary[..8]);
+    primary[8..10].copy_from_slice(&primary_crc.to_le_bytes());
+
+    let mut secondary = dnp_frame(&[], 2, 1);
+    secondary[3] = 0xa2; // secondary reserved bit plus unknown function 2
+    let secondary_crc = independent_crc(&secondary[..8]);
+    secondary[8..10].copy_from_slice(&secondary_crc.to_le_bytes());
+
+    let mut bytes = primary;
+    bytes.extend_from_slice(&secondary);
+    let parsed = dnp3::decode(&stream(&bytes), &Limits::default()).unwrap();
+
+    assert_eq!(parsed.frames.len(), 2);
+    assert!(parsed
+        .issues
+        .iter()
+        .any(|issue| issue.code == "dnp3_reserved_link_control_bit"));
+    assert_eq!(
+        parsed
+            .issues
+            .iter()
+            .filter(|issue| issue.code == "dnp3_reserved_link_control_bit")
+            .count(),
+        1
+    );
+    assert_eq!(
+        parsed
+            .issues
+            .iter()
+            .filter(|issue| issue.code == "unsupported_dnp3_link_function")
+            .count(),
+        2
+    );
+    assert!(parsed.messages.is_empty());
+}
+
+#[test]
+fn valid_modbus_response_matches_but_forged_flags_do_not_authorize_unknown_functions() {
+    let req = modbus::decode(
+        &stream(&adu(&[3, 0, 0, 0, 2])),
+        Role::Request,
+        &Limits::default(),
+    )
+    .unwrap();
+    let rsp = modbus::decode(
+        &stream(&adu(&[3, 4, 0, 1, 0, 2])),
+        Role::Response,
+        &Limits::default(),
+    )
+    .unwrap();
+    assert!(modbus::response_matches(&req.messages[0], &rsp.messages[0]));
+    let mut unknown_req =
+        modbus::decode(&stream(&adu(&[0x41])), Role::Request, &Limits::default()).unwrap();
+    let mut unknown_rsp = modbus::decode(
+        &stream(&adu(&[0xc1, 2])),
+        Role::Response,
+        &Limits::default(),
+    )
+    .unwrap();
+    unknown_req.messages[0].semantics_supported = true;
+    unknown_rsp.messages[0].semantics_supported = true;
+    assert!(!modbus::response_matches(
+        &unknown_req.messages[0],
+        &unknown_rsp.messages[0]
+    ));
+    let mut forged = req.messages[0].clone();
+    forged.transaction = 99;
+    assert!(!modbus::response_matches(&forged, &rsp.messages[0]));
 }

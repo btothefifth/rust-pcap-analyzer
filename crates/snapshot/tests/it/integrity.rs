@@ -294,3 +294,23 @@ fn sensitive_report_publication_defaults_to_owner_only_permissions() {
         0o600
     );
 }
+
+#[test]
+fn timestamp_secondary_index_preserves_file_order_and_unknowns() {
+    let source = include_bytes!("../fixtures/mixed_sections.pcapng");
+    let index = VerifiedIndex::build(source, Limits::default()).unwrap();
+    for (start, end) in [(i128::MIN, i128::MAX), (0, 1_000_000_000), (0, 0)] {
+        let q = index.time_range(start, end).unwrap();
+        let mut frames = vec![];
+        let mut unresolved = vec![];
+        for e in index.index().entries() {
+            match e.packet.timestamp.and_then(|t| t.unix_nanos().ok()) {
+                Some(t) if start <= t && t <= end => frames.push(e.packet.frame),
+                None => unresolved.push(e.packet.frame),
+                _ => {}
+            }
+        }
+        assert_eq!(q.frames, frames);
+        assert_eq!(q.unresolved_frames, unresolved);
+    }
+}

@@ -397,3 +397,40 @@ fn partial_write_poisons_writer_and_blocks_unsafe_retry() {
     );
     assert!(writer.finish().is_err());
 }
+
+#[test]
+fn decoder_rejects_overflowing_public_offsets_without_panicking() {
+    let decoder = Decoder::new(Limits::default(), ParseMode::Strict).unwrap();
+    assert_eq!(
+        decoder
+            .required(&[0xd4, 0xc3, 0xb2, 0xa1], u64::MAX)
+            .unwrap_err()
+            .code,
+        ErrorCode::LimitExceeded
+    );
+}
+
+#[test]
+fn finite_section_length_alignment_is_owned_by_shb_decoder() {
+    for declared in [1i64, 2, 3, 5] {
+        let mut raw = Vec::new();
+        for n in [0x0a0d0d0a, 28, 0x1a2b3c4d] {
+            Endian::Little.put_u32(n, &mut raw);
+        }
+        Endian::Little.put_u16(1, &mut raw);
+        Endian::Little.put_u16(0, &mut raw);
+        raw.extend_from_slice(&declared.to_le_bytes());
+        Endian::Little.put_u32(28, &mut raw);
+        let mut decoder = Decoder::new(Limits::default(), ParseMode::Strict).unwrap();
+        let error = decoder
+            .decode(&raw, 0)
+            .err()
+            .expect("SHB itself must reject");
+        assert_eq!(error.code, ErrorCode::InvalidLength);
+        assert_eq!(error.field, "section_length");
+        raw[16..24].copy_from_slice(&0i64.to_le_bytes());
+        let mut valid = Decoder::new(Limits::default(), ParseMode::Strict).unwrap();
+        assert!(matches!(valid.decode(&raw, 0).unwrap(), Decode::Record(_)));
+        valid.finish(28).unwrap();
+    }
+}

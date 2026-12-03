@@ -47,6 +47,10 @@ pub fn segment(seq: u32, ack: u32, flags: u8, data: &[u8], frame: u64) -> TcpSeg
         payload: evidence(data, frame),
     }
 }
+/// A Modbus/TCP ADU with transaction 42 and unit 1.
+pub fn adu(pdu: &[u8]) -> Vec<u8> {
+    pcap_evidence_testkit::modbus::adu(42, 1, pdu)
+}
 pub fn stream(data: &[u8]) -> StreamResult {
     let mut s = StreamAssembler::new(Some(1000), Limits::default());
     s.push(1001, evidence(data, 1)).unwrap();
