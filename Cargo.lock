@@ -25,7 +25,7 @@ name = "pcap-evidence-history"
 version = "0.1.0"
 dependencies = [
  "pcap-evidence",
- "pcap-evidence-stream",
+ "pcap-evidence-core",
 ]
 
 [[package]]
@@ -50,4 +50,5 @@ name = "pcap-evidence-stream"
 version = "0.1.0"
 dependencies = [
  "pcap-evidence",
+ "pcap-evidence-core",
 ]

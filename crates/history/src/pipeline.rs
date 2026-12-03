@@ -16,7 +16,7 @@ use pcap_evidence::{
     wire::{self, ChecksumPolicy, Scope, Transport},
     Limits,
 };
-use pcap_evidence_stream::network::{self, Decoded};
+use pcap_evidence_core::layers::{self as network, Decoded};
 use std::{
     collections::BTreeMap,
     fs::{File, OpenOptions},

@@ -11,6 +11,7 @@ pub mod checksum;
 pub mod error;
 pub mod fragment;
 pub mod json;
+pub mod layers;
 pub mod limits;
 pub mod provenance;
 pub mod publish;
