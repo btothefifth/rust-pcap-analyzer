@@ -162,7 +162,9 @@ pub fn snapped_tcp(
     snapped_tcp_with_policy(link_type, packet, id, scope, ChecksumPolicy::Observe)
 }
 
-pub(crate) fn snapped_tcp_with_policy(
+/// [`snapped_tcp`] with an explicit checksum policy. Public because the snapshot
+/// engine lives in another crate.
+pub fn snapped_tcp_with_policy(
     link_type: u32,
     packet: &[u8],
     id: PacketId,

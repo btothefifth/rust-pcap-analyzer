@@ -5,6 +5,13 @@ version = 4
 [[package]]
 name = "pcap-evidence"
 version = "0.2.0"
+dependencies = [
+ "pcap-evidence-core",
+]
+
+[[package]]
+name = "pcap-evidence-core"
+version = "0.1.0"
 
 [[package]]
 name = "pcap-evidence-ffi"

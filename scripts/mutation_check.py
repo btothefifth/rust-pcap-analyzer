@@ -13,8 +13,8 @@ import sys
 import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 MUTANTS = [
-    ("crates/snapshot/src/time.rs", "value & 0x80 == 0", "value & 0x70 == 0", "capture_contract", "section_endianness_interface_reset_and_signed_offset"),
-    ("crates/snapshot/src/tcp.rs", "if policy == OverlapPolicy::RejectConflict {", "if false && policy == OverlapPolicy::RejectConflict {", "reconstruction", "conflicting_overlap_is_an_explicit_gap_not_fabricated_payload"),
+    ("crates/core/src/time.rs", "value & 0x80 == 0", "value & 0x70 == 0", "capture_contract", "section_endianness_interface_reset_and_signed_offset"),
+    ("crates/core/src/tcp.rs", "if policy == OverlapPolicy::RejectConflict {", "if false && policy == OverlapPolicy::RejectConflict {", "reconstruction", "conflicting_overlap_is_an_explicit_gap_not_fabricated_payload"),
     ("crates/snapshot/src/index.rs", "if index.encode()?.as_slice() != sidecar {", "if false && index.encode()?.as_slice() != sidecar {", "integrity", "sidecar_self_hash_cannot_authorize_forged_metadata"),
 ]
 

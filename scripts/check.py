@@ -37,7 +37,8 @@ MAX_LOG_BYTES = 64 * 1024 * 1024
 # Crate -> crates it may depend on. A dependency outside this table, or any dependency
 # that is not a workspace path, fails the `deps` gate.
 ALLOWED_DEPENDENCIES: dict[str, set[str]] = {
-    "pcap-evidence": set(),
+    "pcap-evidence-core": set(),
+    "pcap-evidence": {"pcap-evidence-core"},
     "pcap-evidence-stream": {"pcap-evidence"},
     "pcap-evidence-history": {"pcap-evidence", "pcap-evidence-stream"},
     "pcap-evidence-product": {"pcap-evidence", "pcap-evidence-stream"},

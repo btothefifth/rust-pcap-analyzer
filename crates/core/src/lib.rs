@@ -1,0 +1,24 @@
+//! Dependency-free kernel shared by every analyzer crate: errors, limits, exact
+//! time, hashing, the output-only JSON encoder, source provenance, capture
+//! containers, link/network/transport decoding and no-clobber publication.
+//!
+//! This crate depends on nothing but `std`. Drivers and sinks build on it; it
+//! never depends on them.
+#![forbid(unsafe_code)]
+
+pub mod capture;
+pub mod checksum;
+pub mod error;
+pub mod fragment;
+pub mod json;
+pub mod limits;
+pub mod provenance;
+pub mod publish;
+pub mod sha256;
+pub mod tcp;
+pub mod time;
+pub mod wire;
+pub mod writer;
+
+pub use error::{Error, ErrorCode, Result};
+pub use limits::Limits;
