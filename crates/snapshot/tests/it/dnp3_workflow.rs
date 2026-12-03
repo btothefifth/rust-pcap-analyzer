@@ -9,6 +9,8 @@ use pcap_evidence::{
     tcp::{StreamChunk, StreamResult},
     ErrorCode, Limits,
 };
+// The CRC's polynomial orientation differs from production's reflected shift register.
+use pcap_evidence_testkit::{dnp3::crc as independent_crc, hex, json};
 
 const VECTORS: &str = include_str!("../fixtures/dnp3_workflows.hex");
 fn wire(name: &str) -> Vec<u8> {
@@ -16,11 +18,7 @@ fn wire(name: &str) -> Vec<u8> {
         .lines()
         .find(|line| line.split_whitespace().next() == Some(name))
         .unwrap();
-    let text = line.split_whitespace().nth(1).unwrap();
-    (0..text.len())
-        .step_by(2)
-        .map(|p| u8::from_str_radix(&text[p..p + 2], 16).unwrap())
-        .collect()
+    hex::decode(line.split_whitespace().nth(1).unwrap())
 }
 fn evidence(bytes: &[u8], frame: u64) -> EvidenceBytes {
     EvidenceBytes::from_packet(
@@ -70,17 +68,6 @@ fn status(bytes: &[u8]) -> Status {
     workflow::application(&evidence(bytes, 1), SemanticLimits::default())
         .unwrap()
         .status()
-}
-// Polynomial orientation differs from production's reflected shift register.
-fn independent_crc(bytes: &[u8]) -> u16 {
-    let mut r = 0u16;
-    for b in bytes {
-        r ^= u16::from(b.reverse_bits()) << 8;
-        for _ in 0..8 {
-            r = (r << 1) ^ if r & 0x8000 != 0 { 0x3d65 } else { 0 };
-        }
-    }
-    r.reverse_bits() ^ 0xffff
 }
 fn reheader(mut frame: Vec<u8>, control: u8) -> Vec<u8> {
     frame[3] = control;
@@ -217,9 +204,10 @@ fn link_fields_have_exact_control_and_address_witnesses() {
         6..8
     );
     let json = r.json().unwrap().encode();
-    assert!(json.contains("\"frame\":\"7\""));
-    assert!(json.contains("\"packet_start\":\"57\""));
-    assert!(json.contains("\"device_effect_established\":false"));
+    let json = json::document(json);
+    assert!(json.any_member("frame", "7"));
+    assert!(json.any_member("packet_start", "57"));
+    assert!(json.any_member("device_effect_established", &false));
 }
 
 #[test]
@@ -500,8 +488,9 @@ fn cross_application_fragment_object_completion_has_exact_two_packet_spans() {
     );
     for fragment in &d.fragments {
         let text = semantics::dnp3::fragment_json(fragment, SemanticLimits::default()).encode();
-        assert!(text.contains("\"status\":\"incomplete\""));
-        assert!(!text.contains("\"kind\":\"object_value\""));
+        let text = json::document(text);
+        assert!(text.any_member("status", "incomplete"));
+        assert!(!text.any_member("kind", "object_value"));
     }
 }
 
@@ -517,8 +506,9 @@ fn missing_middle_or_first_never_decodes_partial_objects_as_a_complete_message()
             SemanticLimits::default(),
         )
         .encode();
-        assert!(text.contains("\"status\":\"incomplete\""));
-        assert!(!text.contains("\"kind\":\"object_value\""));
+        let text = json::document(text);
+        assert!(text.any_member("status", "incomplete"));
+        assert!(!text.any_member("kind", "object_value"));
     }
     assert!(decode(&["application_final"]).messages.is_empty());
     let d = decode(&["transport_first", "transport_final"]);
@@ -662,9 +652,10 @@ fn workflow_json_is_deterministic_and_does_not_infer_time_or_effects() {
         .unwrap();
     assert_eq!(a, b);
     let text = a.encode();
-    assert!(text.contains("\"normative_conformance_certified\":false"));
-    assert!(text.contains("\"device_effect_established\":false"));
     assert!(!text.contains("latency_ms"));
+    let text = json::document(text);
+    assert!(text.any_member("normative_conformance_certified", &false));
+    assert!(text.any_member("device_effect_established", &false));
 }
 
 #[test]

@@ -671,11 +671,75 @@ impl Value {
         visit(self, name, &mut found);
         found
     }
+
+    /// Whether any member called `name`, at any depth, equals `expected`. This is the
+    /// typed form of searching encoded output for `"name":value`, and unlike that search
+    /// it cannot match a longer value or text inside a string.
+    ///
+    /// ```
+    /// use pcap_evidence_testkit::json::{self, Value};
+    /// let report = json::document(r#"{"rows":[{"status":"paired","quantity":9,"gap":null}]}"#);
+    /// assert!(report.any_member("status", "paired"));
+    /// assert!(report.any_member("quantity", &9u64));
+    /// assert!(report.any_member("gap", &Value::Null));
+    /// assert!(!report.any_member("status", "pair"));
+    /// ```
+    pub fn any_member<T: ?Sized>(&self, name: &str, expected: &T) -> bool
+    where
+        Value: PartialEq<T>,
+    {
+        self.find_all(name)
+            .into_iter()
+            .any(|value| value == expected)
+    }
+
+    /// Whether this is an object with a member `name` equal to `expected`.
+    pub fn member_is<T: ?Sized>(&self, name: &str, expected: &T) -> bool
+    where
+        Value: PartialEq<T>,
+    {
+        self.member(name).is_some_and(|value| value == expected)
+    }
+
+    /// This value and every value inside it, depth first in document order. Use it to
+    /// find an object by several of its members at once:
+    /// `doc.descendants().iter().any(|v| v.member_is("start", "3") && v.member_is("end", "9"))`.
+    pub fn descendants(&self) -> Vec<&Value> {
+        fn visit<'a>(value: &'a Value, found: &mut Vec<&'a Value>) {
+            found.push(value);
+            match value {
+                Value::Array(items) => items.iter().for_each(|item| visit(item, found)),
+                Value::Object(members) => members.iter().for_each(|(_, item)| visit(item, found)),
+                _ => {}
+            }
+        }
+        let mut found = Vec::new();
+        visit(self, &mut found);
+        found
+    }
 }
 
 impl PartialEq<str> for Value {
     fn eq(&self, other: &str) -> bool {
         self.as_str() == Some(other)
+    }
+}
+
+impl PartialEq<u64> for Value {
+    fn eq(&self, other: &u64) -> bool {
+        self.as_u64() == Some(*other)
+    }
+}
+
+impl PartialEq<i64> for Value {
+    fn eq(&self, other: &i64) -> bool {
+        self.as_i64() == Some(*other)
+    }
+}
+
+impl PartialEq<bool> for Value {
+    fn eq(&self, other: &bool) -> bool {
+        self.as_bool() == Some(*other)
     }
 }
 
@@ -1121,6 +1185,35 @@ mod tests {
         ));
         assert!(failing!(lines("1\n\n")).starts_with("invalid newline-delimited JSON: empty line"));
         assert!(failing!(lines(b"\xff")).contains("input is not UTF-8"));
+    }
+
+    #[test]
+    fn any_member_and_descendants_match_whole_typed_values() {
+        let value = sample();
+        assert!(value.any_member("id", &7u64));
+        assert!(value.any_member("id", &8i64));
+        assert!(value.any_member("id", "x"));
+        assert!(value.any_member("open", &true));
+        assert!(value.any_member("key", &Value::Null));
+        assert!(value.any_member("flows", "inner"));
+        // Whole values only: no prefix, no other type, no text inside a string.
+        assert!(!value.any_member("port", &50u64));
+        assert!(!value.any_member("port", "502"));
+        assert!(!value.any_member("id", "7"));
+        assert!(!value.any_member("open", &false));
+        assert!(!value.any_member("kind", "flo"));
+        assert!(!document(r#"{"note":"\"id\":7"}"#).any_member("id", &7u64));
+
+        assert!(value.member_is("kind", "flow"));
+        assert!(!value.member_is("kind", "other") && !value.member_is("id", &7u64));
+        assert!(!value.at("kind").member_is("kind", "flow"));
+        let all = value.descendants();
+        assert_eq!(all[0], &value);
+        assert_eq!(all[1], "flow");
+        assert_eq!(all.len(), 23);
+        let both = |v: &Value| v.member_is("port", &502u64) && v.member_is("open", &true);
+        assert_eq!(all.iter().filter(|v| both(v)).count(), 1);
+        assert_eq!(Value::Null.descendants(), [&Value::Null]);
     }
 
     #[test]

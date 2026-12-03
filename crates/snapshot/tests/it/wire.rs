@@ -3,6 +3,9 @@ use common::*;
 use pcap_evidence::capture::{CaptureIter, ParseMode};
 use pcap_evidence::wire::*;
 use pcap_evidence::{ErrorCode, Limits};
+use pcap_evidence_testkit::capture::Pcap;
+use pcap_evidence_testkit::json;
+use pcap_evidence_testkit::packet::{ipv6_address, Ipv6};
 fn packet() -> Vec<u8> {
     let bytes = fixture("ethernet_udp_le_us.pcap");
     let parsed: Vec<_> = CaptureIter::new(&bytes, Limits::default(), ParseMode::Strict)
@@ -154,36 +157,24 @@ fn unknown_ether_type_is_typed_not_guessed_as_ip() {
 }
 
 fn ipv6_udp(next: u8, extension: &[u8], checksum: u16) -> Vec<u8> {
-    let mut data = vec![0; 40];
-    data[0] = 0x60;
-    data[4..6].copy_from_slice(&((extension.len() + 8) as u16).to_be_bytes());
-    data[6] = next;
-    data[8..24].copy_from_slice(
-        &"2001:db8::1"
-            .parse::<std::net::Ipv6Addr>()
-            .unwrap()
-            .octets(),
-    );
-    data[24..40].copy_from_slice(
-        &"2001:db8::2"
-            .parse::<std::net::Ipv6Addr>()
-            .unwrap()
-            .octets(),
-    );
-    data.extend_from_slice(extension);
-    data.extend_from_slice(&[0, 1, 0, 2, 0, 8]);
-    data.extend_from_slice(&checksum.to_be_bytes());
-    data
+    // UDP ports 1 and 2 with no payload; the caller chooses the checksum to test.
+    let mut payload = extension.to_vec();
+    payload.extend_from_slice(&[0, 1, 0, 2, 0, 8]);
+    payload.extend_from_slice(&checksum.to_be_bytes());
+    Ipv6 {
+        hop_limit: 0,
+        ..Ipv6::new(
+            ipv6_address("2001:db8::1"),
+            ipv6_address("2001:db8::2"),
+            next,
+        )
+    }
+    .packet(&payload)
 }
 
 fn type2_routing(next: u8) -> Vec<u8> {
     let mut extension = vec![next, 2, 2, 1, 0, 0, 0, 0];
-    extension.extend_from_slice(
-        &"2001:db8::3"
-            .parse::<std::net::Ipv6Addr>()
-            .unwrap()
-            .octets(),
-    );
+    extension.extend_from_slice(&ipv6_address("2001:db8::3"));
     extension
 }
 
@@ -469,26 +460,15 @@ fn sll2_interfaces_partition_actual_tcp_generations() {
     let analysis =
         pcap_evidence::engine::analyze(&capture, pcap_evidence::engine::Config::default()).unwrap();
     assert_eq!(analysis.flows().len(), 2);
-    let report = pcap_evidence::report::analysis(&analysis, false).encode();
-    assert!(report.contains("\"link_interface\":2"));
-    assert!(report.contains("\"link_interface\":3"));
+    let report = json::document(pcap_evidence::report::analysis(&analysis, false).encode());
+    assert!(report.any_member("link_interface", &2u64));
+    assert!(report.any_member("link_interface", &3u64));
 }
 
 fn capture_packets(link: u32, packets: &[Vec<u8>]) -> Vec<u8> {
-    let mut capture = vec![];
-    capture.extend_from_slice(&0xa1b2c3d4u32.to_le_bytes());
-    capture.extend_from_slice(&2u16.to_le_bytes());
-    capture.extend_from_slice(&4u16.to_le_bytes());
-    for value in [0, 0, 65_535, link] {
-        capture.extend_from_slice(&value.to_le_bytes());
-    }
-    for (i, packet) in packets.iter().enumerate() {
-        for value in [1, i as u32, packet.len() as u32, packet.len() as u32] {
-            capture.extend_from_slice(&value.to_le_bytes());
-        }
-        capture.extend_from_slice(packet);
-    }
-    capture
+    Pcap::new(link)
+        .packets(packets, |index| (1, index as u32))
+        .bytes()
 }
 
 #[test]

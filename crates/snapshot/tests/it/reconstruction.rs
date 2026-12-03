@@ -5,6 +5,7 @@ use pcap_evidence::provenance::EvidenceBytes;
 use pcap_evidence::tcp::*;
 use pcap_evidence::wire::*;
 use pcap_evidence::{ErrorCode, Limits};
+use pcap_evidence_testkit::tiny_capture as small_tcp;
 
 #[test]
 fn sequence_wrap_and_half_space_ambiguity() {
@@ -611,6 +612,3 @@ fn prefix_decoding_cannot_admit_partial_transport_or_fragment_bytes() {
     };
     assert_eq!(segment.payload.data(), b"12345678");
 }
-
-#[path = "../support/tiny_capture.rs"]
-mod small_tcp;

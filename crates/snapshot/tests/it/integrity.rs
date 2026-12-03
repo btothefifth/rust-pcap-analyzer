@@ -8,6 +8,7 @@ use pcap_evidence::publish::{read_bounded, write_new};
 use pcap_evidence::sha256::{self, Sha256};
 use pcap_evidence::time::{Resolution, Timestamp};
 use pcap_evidence::{ErrorCode, Limits};
+use pcap_evidence_testkit::scratch;
 
 #[test]
 fn sha256_independent_known_answer_vectors() {
@@ -133,20 +134,20 @@ fn index_time_search_handles_nonmonotonic_and_absent_times() {
 }
 #[test]
 fn output_publication_never_overwrites_existing_file() {
-    let root = Temp::new();
-    let path = root.0.join("report.json");
+    let root = scratch!("snapshot");
+    let path = root.join("report.json");
     write_new(&path, b"original").unwrap();
     assert_eq!(
         write_new(&path, b"replacement").unwrap_err().code,
         ErrorCode::OutputExists
     );
     assert_eq!(std::fs::read(&path).unwrap(), b"original");
-    assert_eq!(std::fs::read_dir(&root.0).unwrap().count(), 1);
+    assert_eq!(std::fs::read_dir(&root).unwrap().count(), 1);
 }
 #[test]
 fn concurrent_publication_has_exactly_one_winner() {
-    let root = Temp::new();
-    let path = root.0.join("result");
+    let root = scratch!("snapshot");
+    let path = root.join("result");
     let a = path.clone();
     let b = path.clone();
     let first = std::thread::spawn(move || write_new(&a, b"a"));
@@ -162,14 +163,14 @@ fn concurrent_publication_has_exactly_one_winner() {
             .code,
         ErrorCode::OutputExists
     );
-    assert_eq!(std::fs::read_dir(&root.0).unwrap().count(), 1);
+    assert_eq!(std::fs::read_dir(&root).unwrap().count(), 1);
 }
 #[cfg(unix)]
 #[test]
 fn publication_does_not_follow_destination_symlink() {
-    let root = Temp::new();
-    let original = root.0.join("source");
-    let link = root.0.join("destination");
+    let root = scratch!("snapshot");
+    let original = root.join("source");
+    let link = root.join("destination");
     std::fs::write(&original, b"keep").unwrap();
     std::os::unix::fs::symlink(&original, &link).unwrap();
     assert_eq!(
@@ -180,8 +181,8 @@ fn publication_does_not_follow_destination_symlink() {
 }
 #[test]
 fn bounded_read_accepts_exact_neighbor_and_rejects_excess() {
-    let root = Temp::new();
-    let p = root.0.join("in");
+    let root = scratch!("snapshot");
+    let p = root.join("in");
     std::fs::write(&p, b"abcd").unwrap();
     assert_eq!(read_bounded(&p, 4).unwrap(), b"abcd");
     assert_eq!(
@@ -285,8 +286,8 @@ fn secrets_are_redacted_even_with_include_payload() {
 #[test]
 fn sensitive_report_publication_defaults_to_owner_only_permissions() {
     use std::os::unix::fs::PermissionsExt;
-    let root = Temp::new();
-    let p = root.0.join("private.json");
+    let root = scratch!("snapshot");
+    let p = root.join("private.json");
     write_new(&p, b"private").unwrap();
     assert_eq!(
         std::fs::metadata(p).unwrap().permissions().mode() & 0o777,

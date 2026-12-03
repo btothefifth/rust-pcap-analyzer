@@ -13,55 +13,14 @@ use pcap_evidence::modbus::{self, Role};
 use pcap_evidence::protocol::*;
 use pcap_evidence::provenance::EvidenceBytes;
 use pcap_evidence::tcp::{Assignment, OverlapPolicy, StreamAssembler, TcpTracker};
-use pcap_evidence::time::Timestamp;
 use pcap_evidence::wire::{self, Checksum, Datagram, FragmentInfo};
-use pcap_evidence::writer::PcapWriter;
 use pcap_evidence::{ErrorCode, Limits};
+use pcap_evidence_testkit::capture::{Pcap, LINKTYPE_IPV4};
+use pcap_evidence_testkit::dnp3::{crc as independent_crc, user_data_frame as dnp_frame};
+use pcap_evidence_testkit::packet::{internet_checksum as naive_checksum, Ipv4, Udp, PROTOCOL_UDP};
 
-fn naive_checksum(bytes: &[u8]) -> u16 {
-    let mut sum = 0u64;
-    for pair in bytes.chunks(2) {
-        sum += (u64::from(pair[0]) << 8) + u64::from(*pair.get(1).unwrap_or(&0));
-    }
-    while sum > 0xffff {
-        sum = (sum & 0xffff) + (sum >> 16);
-    }
-    !(sum as u16)
-}
-fn independent_crc(bytes: &[u8]) -> u16 {
-    // MSB-first polynomial, reflected input/output. Candidate uses an LSB loop.
-    let mut crc = 0u16;
-    for byte in bytes {
-        crc ^= u16::from(byte.reverse_bits()) << 8;
-        for _ in 0..8 {
-            crc = if crc & 0x8000 != 0 {
-                (crc << 1) ^ 0x3d65
-            } else {
-                crc << 1
-            };
-        }
-    }
-    (!crc).reverse_bits()
-}
-fn dnp_frame(user: &[u8], source: u16, destination: u16) -> Vec<u8> {
-    assert!(user.len() <= 250);
-    let mut out = vec![5, 0x64, (user.len() + 5) as u8, 0xc4];
-    out.extend_from_slice(&destination.to_le_bytes());
-    out.extend_from_slice(&source.to_le_bytes());
-    let crc = independent_crc(&out);
-    out.extend_from_slice(&crc.to_le_bytes());
-    for block in user.chunks(16) {
-        out.extend_from_slice(block);
-        out.extend_from_slice(&independent_crc(block).to_le_bytes());
-    }
-    out
-}
 fn adu(pdu: &[u8]) -> Vec<u8> {
-    let mut out = vec![0, 42, 0, 0];
-    out.extend_from_slice(&((pdu.len() + 1) as u16).to_be_bytes());
-    out.push(1);
-    out.extend_from_slice(pdu);
-    out
+    pcap_evidence_testkit::modbus::adu(42, 1, pdu)
 }
 fn fragment(frame: u64, offset: usize, more: bool, protocol: u8, bytes: &[u8]) -> Datagram {
     Datagram {
@@ -83,38 +42,17 @@ fn fragment(frame: u64, offset: usize, more: bool, protocol: u8, bytes: &[u8]) -
     }
 }
 fn udp_capture(payloads: &[Vec<u8>]) -> Vec<u8> {
-    let mut writer = PcapWriter::new(
-        Vec::new(),
-        Endian::Little,
-        false,
-        228,
-        65535,
-        Limits::default(),
-    )
-    .unwrap();
-    for (i, payload) in payloads.iter().enumerate() {
-        let mut packet = vec![0u8; 28];
-        packet[0] = 0x45;
-        packet[2..4].copy_from_slice(&((28 + payload.len()) as u16).to_be_bytes());
-        packet[8] = 64;
-        packet[9] = 17;
-        packet[12..16].copy_from_slice(&[10, 0, 0, 1]);
-        packet[16..20].copy_from_slice(&[10, 0, 0, 2]);
-        packet[20..22].copy_from_slice(&12000u16.to_be_bytes());
-        packet[22..24].copy_from_slice(&20000u16.to_be_bytes());
-        packet[24..26].copy_from_slice(&((8 + payload.len()) as u16).to_be_bytes());
-        let checksum = naive_checksum(&packet[..20]);
-        packet[10..12].copy_from_slice(&checksum.to_be_bytes());
-        packet.extend_from_slice(payload);
-        writer
-            .packet(
-                Timestamp::legacy(i as u32 + 1, 0, false).unwrap(),
-                packet.len() as u32,
-                &packet,
-            )
-            .unwrap();
-    }
-    writer.finish().unwrap()
+    // Raw IPv4 link type, one UDP datagram per second, UDP checksum absent.
+    let packets: Vec<Vec<u8>> = payloads
+        .iter()
+        .map(|payload| {
+            Ipv4::new([10, 0, 0, 1], [10, 0, 0, 2], PROTOCOL_UDP)
+                .packet(&Udp::new(12000, 20000).datagram(payload))
+        })
+        .collect();
+    Pcap::new(LINKTYPE_IPV4)
+        .packets(&packets, |index| (index as u32 + 1, 0))
+        .bytes()
 }
 
 #[test]
