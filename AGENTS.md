@@ -3,8 +3,9 @@
 ## Local disk footprint
 
 The current owner constraint is to keep this project's **total local disk usage
-strictly below 50 GB (50,000,000,000 bytes)**. This is a ceiling, not a target.
-Keep ordinary work small.
+strictly below 200 GB (200,000,000,000 bytes)**. The owner raised the ceiling
+from 50 GB on 2026-12-03. This is a ceiling, not a target. Keep ordinary work
+small.
 
 - Count the checkout, `.git`, ignored build trees, captures, generated reports,
   archives, journals, indexes, databases, logs, fuzz artifacts, temporary files,
@@ -33,9 +34,8 @@ that the applications enforce an aggregate storage budget.
 
 ## Review and continuation
 
-Start with `docs/implementation/CURRENT.md`. The repository-wide review and
-ordered follow-up work are in
-`docs/implementation/REPOSITORY_REVIEW_2026-10-02.md`.
-Resolve historical status text against current code, contracts, exact source
-identities, and executed receipts. Keep local checks, hosted CI, normative
-qualification, scale evidence, and endpoint/source authority distinct.
+Start with `docs/implementation/ARCHITECTURE_PLAN.md`. It lists the
+architectural findings, the target crate layout and the ordered work packages.
+Validate locally; hosted CI is a mirror and never the acceptance signal.
+Keep local checks, hosted CI, normative qualification, scale evidence, and
+endpoint/source authority distinct.
