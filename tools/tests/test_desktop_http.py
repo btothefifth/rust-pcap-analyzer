@@ -4,6 +4,7 @@ import copy
 import http.client
 import json
 import os
+import re
 import tempfile
 import threading
 import time
@@ -12,7 +13,14 @@ from pathlib import Path
 from unittest.mock import patch
 
 from scripts.product_fixtures import packet, pcap
-from tools.desktop.server import Manager, Server, WorkspaceStateUnavailable, read_workspace_state
+from tools.desktop.server import (
+    STATIC,
+    WEB,
+    Manager,
+    Server,
+    WorkspaceStateUnavailable,
+    read_workspace_state,
+)
 from tools.research.adapters import container_normalize
 from tools.research.bundle import verify
 from tools.research.contract import read_json
@@ -200,6 +208,80 @@ class HttpTests(unittest.TestCase):
 
     def test_catalog_and_audit(self):
         self.assertEqual(self.request("/api/audit")[1]["maintenance_status"], "PASS")
+
+    def test_catalog_is_announced_and_served(self):
+        self.assertIs(self.request("/api/config")[1]["research_catalog_available"], True)
+        status, catalog = self.request("/api/catalog")
+        self.assertEqual(status, 200)
+        self.assertEqual(catalog["schema"], "pcap-evidence.research-catalog.v1")
+        self.assertEqual(len(catalog["cases"]), self.request("/api/audit")[1]["case_count"])
+
+    def test_server_runs_without_the_research_catalog(self):
+        manager = Manager(self.captures, self.root / "second-workspace")
+        server = Server(("127.0.0.1", 0), manager, research_root=self.root / "no-checkout")
+        server.server_close()
+        manager.close()
+        self.assertIsNone(server.research_catalog())
+
+        self.server.research_root = self.root / "no-checkout"
+        self.assertIs(self.request("/api/config")[1]["research_catalog_available"], False)
+        for path in ("/api/catalog", "/api/audit"):
+            status, reply = self.request(path)
+            self.assertEqual(status, 400)
+            self.assertEqual(reply, {"error": "research catalog is not part of this installation"})
+        # Everything that does not read the catalog still works, the comparison adapters included.
+        job = self.job()
+        self.assertEqual(self.request("/api/overview?job=" + job)[0], 200)
+        status, run = self.request("/api/research/run", dict(job=job, adapter="container"))
+        self.assertEqual((status, run["status"]), (200, "PASS"))
+        status, page = self.request("/api/research/list?job=" + job)
+        self.assertEqual((status, len(page["interpretations"])), (200, 1))
+
+    def fetch(self, path):
+        conn = http.client.HTTPConnection("127.0.0.1", self.server.server_address[1], timeout=5)
+        conn.request("GET", path)
+        reply = conn.getresponse()
+        result = (reply.status, reply.getheader("Content-Type"), reply.read())
+        conn.close()
+        return result
+
+    def test_page_files_are_served_without_a_token_and_nothing_else_is(self):
+        checked_in = {p.name for p in WEB.iterdir() if not p.name.endswith(".test.mjs")}
+        self.assertEqual(set(STATIC.values()), checked_in)
+        types = {
+            ".html": "text/html; charset=utf-8",
+            ".css": "text/css; charset=utf-8",
+            ".js": "text/javascript; charset=utf-8",
+            ".mjs": "text/javascript; charset=utf-8",
+        }
+        for path, name in STATIC.items():
+            with self.subTest(path=path):
+                status, content_type, body = self.fetch(path)
+                self.assertEqual(status, 200)
+                self.assertEqual(content_type, types[Path(name).suffix])
+                self.assertEqual(body, (WEB / name).read_bytes())
+        for path in (
+            "/app.test.mjs",
+            "/model.test.mjs",
+            "/index.html",
+            "/missing.mjs",
+            "/web/app.js",
+        ):
+            with self.subTest(path=path):
+                self.assertEqual(self.fetch(path)[0], 400)
+
+    def test_every_file_the_page_refers_to_is_served(self):
+        page = (WEB / "index.html").read_text(encoding="utf-8")
+        referenced = set(re.findall(r'(?:src|href)="([^"]+)"', page))
+        self.assertEqual(referenced, {"/app.js", "/style.css"})
+        for name in STATIC.values():
+            if name.endswith((".js", ".mjs")):
+                source = (WEB / name).read_text(encoding="utf-8")
+                imports = re.findall(r"^import [^;]*? from '([^']+)';$", source, flags=re.M | re.S)
+                self.assertTrue(imports or name != "app.js")
+                referenced.update("/" + target.removeprefix("./") for target in imports)
+        self.assertEqual(referenced - set(STATIC), set())
+        self.assertEqual(set(STATIC) - referenced, {"/"})
 
     def test_research_compare_export_verified(self):
         job = self.job()

@@ -45,6 +45,31 @@ from .worker import state
 
 ROOT = Path(__file__).resolve().parents[2]
 WEB = ROOT / "desktop/web"
+# The page is served as it is checked in: one document, one stylesheet and ES modules, with
+# no build step. Every file a browser may fetch is named here; nothing else is served.
+PAGE_FILES = (
+    "style.css",
+    "app.js",
+    "model.mjs",
+    "state.mjs",
+    "ui.mjs",
+    "api.mjs",
+    "jobs.mjs",
+    "views.mjs",
+    "overview.mjs",
+    "events.mjs",
+    "inspector.mjs",
+    "timeline.mjs",
+    "research.mjs",
+    "catalog.mjs",
+)
+STATIC = {"/": "index.html"} | {"/" + name: name for name in PAGE_FILES}
+CONTENT_TYPES = {
+    ".html": "text/html; charset=utf-8",
+    ".js": "text/javascript; charset=utf-8",
+    ".mjs": "text/javascript; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+}
 
 
 class RequestDenied(Exception):
@@ -593,8 +618,9 @@ class Server(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = False
 
-    def __init__(self, address, manager):
+    def __init__(self, address, manager, research_root=ROOT):
         self.manager = manager
+        self.research_root = Path(research_root)
         self.token = secrets.token_urlsafe(32)
         self.requests_gate = threading.BoundedSemaphore(12)
         super().__init__(address, Handler)
@@ -602,6 +628,11 @@ class Server(ThreadingHTTPServer):
     @property
     def origin(self):
         return "http://127.0.0.1:" + str(self.server_address[1])
+
+    def research_catalog(self):
+        """The research case catalog, or None: the catalog is an optional part of a checkout."""
+        path = self.research_root / cases.CATALOG
+        return path if path.is_file() else None
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -655,25 +686,10 @@ class Handler(BaseHTTPRequestHandler):
             if not path.startswith("/api/"):
                 if post:
                     raise ValueError("static endpoint is read-only")
-                files = {
-                    "/": "index.html",
-                    "/app.js": "app.js",
-                    "/model.mjs": "model.mjs",
-                    "/style.css": "style.css",
-                }
-                if path not in files:
+                if path not in STATIC:
                     raise ValueError("not found")
-                name = files[path]
-                raw = (WEB / name).read_bytes()
-                self.output(
-                    raw,
-                    ctype={
-                        "html": "text/html; charset=utf-8",
-                        "js": "text/javascript; charset=utf-8",
-                        "mjs": "text/javascript; charset=utf-8",
-                        "css": "text/css; charset=utf-8",
-                    }[name.rsplit(".", 1)[1]],
-                )
+                name = STATIC[path]
+                self.output((WEB / name).read_bytes(), ctype=CONTENT_TYPES[Path(name).suffix])
                 return
             supplied = self.headers.get("Authorization", "")
             if not supplied.isascii() or not secrets.compare_digest(
@@ -719,6 +735,7 @@ class Handler(BaseHTTPRequestHandler):
                 "modes": ["container", "rust"],
                 "root_label": m.capture_root.name,
                 "trust_model": "independent_engine_external_views_never_consensus",
+                "research_catalog_available": self.server.research_catalog() is not None,
             }
         if path == "/api/captures" and not post:
             return m.captures(d.get("after", ""))
@@ -728,10 +745,13 @@ class Handler(BaseHTTPRequestHandler):
             return m.budget.status()
         if path == "/api/start" and post:
             return m.start(d["capture"], d["mode"], d.get("profile", "ics-full"))
-        if path == "/api/catalog" and not post:
-            return read_json(ROOT / "product/research/catalog.json")
-        if path == "/api/audit" and not post:
-            return cases.audit(ROOT)
+        if path in ("/api/catalog", "/api/audit") and not post:
+            catalog = self.server.research_catalog()
+            if catalog is None:
+                raise ValueError("research catalog is not part of this installation")
+            if path == "/api/catalog":
+                return read_json(catalog)
+            return cases.audit(self.server.research_root)
         job = d.get("job")
         folder = m.path(job)
         if path == "/api/status" and not post:
