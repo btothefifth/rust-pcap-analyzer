@@ -34,9 +34,13 @@ PRODUCT = "pcap-evidence-product"
 FEATURE_PROFILES = ("", "standard", "extensions", "industrial", "industrial-full", "binary")
 MAX_LOG_BYTES = 64 * 1024 * 1024
 
+# Shared test support. Any crate may use it as a dev-dependency and in no other way.
+TESTKIT = "pcap-evidence-testkit"
+
 # Crate -> crates it may depend on. A dependency outside this table, or any dependency
 # that is not a workspace path, fails the `deps` gate.
 ALLOWED_DEPENDENCIES: dict[str, set[str]] = {
+    TESTKIT: set(),
     "pcap-evidence": set(),
     "pcap-evidence-stream": {"pcap-evidence"},
     "pcap-evidence-history": {"pcap-evidence", "pcap-evidence-stream"},
@@ -136,6 +140,9 @@ def dependency_check(context: Context) -> str | None:
         for dependency in package["dependencies"]:
             if dependency.get("path") is None:
                 problems.append(f"{package['name']}: external dependency {dependency['name']}")
+            elif dependency["name"] == TESTKIT:
+                if dependency.get("kind") != "dev":
+                    problems.append(f"{package['name']}: {TESTKIT} may only be a dev-dependency")
             elif dependency["name"] not in allowed:
                 problems.append(f"{package['name']}: may not depend on {dependency['name']}")
     missing = set(ALLOWED_DEPENDENCIES) - {package["name"] for package in packages}

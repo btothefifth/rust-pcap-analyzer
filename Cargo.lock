@@ -5,6 +5,9 @@ version = 4
 [[package]]
 name = "pcap-evidence"
 version = "0.2.0"
+dependencies = [
+ "pcap-evidence-testkit",
+]
 
 [[package]]
 name = "pcap-evidence-ffi"
@@ -19,6 +22,7 @@ version = "0.1.0"
 dependencies = [
  "pcap-evidence",
  "pcap-evidence-stream",
+ "pcap-evidence-testkit",
 ]
 
 [[package]]
@@ -28,6 +32,7 @@ dependencies = [
  "pcap-evidence",
  "pcap-evidence-history",
  "pcap-evidence-product",
+ "pcap-evidence-testkit",
 ]
 
 [[package]]
@@ -43,4 +48,9 @@ name = "pcap-evidence-stream"
 version = "0.1.0"
 dependencies = [
  "pcap-evidence",
+ "pcap-evidence-testkit",
 ]
+
+[[package]]
+name = "pcap-evidence-testkit"
+version = "0.1.0"

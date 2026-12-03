@@ -16,6 +16,9 @@ pcap-evidence = { path = "../snapshot" }
 pcap-evidence-history = { path = "../history" }
 pcap-evidence-product = { path = "../product" }
 
+[dev-dependencies]
+pcap-evidence-testkit = { path = "../testkit" }
+
 [[test]]
 name = "it"
 path = "tests/it/main.rs"
