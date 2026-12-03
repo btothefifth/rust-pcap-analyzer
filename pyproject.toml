@@ -5,7 +5,8 @@
 [tool.ruff]
 line-length = 100
 target-version = "py311"
-extend-exclude = ["target", "out", ".local-tooling", ".local-build"]
+# Python sources only: ruff would otherwise also reformat code blocks in Markdown.
+extend-exclude = ["target", "out", ".local-tooling", ".local-build", "*.md"]
 
 [tool.ruff.lint]
 # pycodestyle, pyflakes, isort and bugbear. Nothing stricter.
