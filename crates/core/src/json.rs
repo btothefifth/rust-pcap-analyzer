@@ -1,5 +1,9 @@
 //! Small output-only JSON encoder. No hand-interpolated capture strings.
 use std::fmt::Write;
+
+mod writer;
+pub use writer::JsonWriter;
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Json {
     Null,
