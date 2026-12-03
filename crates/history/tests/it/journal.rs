@@ -4,6 +4,7 @@ use pcap_evidence_history::{
     query::History,
 };
 use pcap_evidence_testkit::scratch;
+use pcap_evidence_testkit::tiny_capture::{capture, tcp};
 use std::fs;
 
 #[test]
@@ -160,4 +161,73 @@ fn failed_writer_stays_poisoned() {
     let mut w = Writer::create(&t.join("j"), source, Config::default(), q).unwrap();
     assert!(w.append(journal::NOTICE, &vec![1; 1024]).is_err());
     assert!(w.append(journal::SEAL, &[]).is_err());
+}
+
+#[test]
+fn recovery_requires_eof_after_seal_even_when_torn_tail_is_authorized() {
+    for allow_torn in [false, true] {
+        let temp = scratch!("history");
+        let source = temp.write(
+            "source.pcap",
+            capture(&[tcp(false, 100, 0, 2, &[]), tcp(false, 101, 0, 0x18, b"abc")]),
+        );
+        let old = temp.join("old");
+        analyze_file(&source, &old, Config::default(), &Cancellation::default()).unwrap();
+        let journal_path = old.join("journal.bin");
+        let mut bytes = fs::read(&journal_path).unwrap();
+        bytes.extend_from_slice(&[0; 4]);
+        fs::write(journal_path, bytes).unwrap();
+        let new = temp.join("new");
+        let error =
+            recover_file(&source, &old, &new, allow_torn, &Cancellation::default()).unwrap_err();
+        assert_eq!(error.field, "history_terminal");
+        assert!(!new.exists());
+    }
+}
+
+#[test]
+fn recovery_requires_eof_after_abort_and_replays_a_clean_abort_prefix() {
+    let temp = scratch!("history");
+    let source = temp.write("source.pcap", capture(&[tcp(false, 100, 0, 2, &[])]));
+    let sealed = temp.join("sealed");
+    analyze_file(
+        &source,
+        &sealed,
+        Config::default(),
+        &Cancellation::default(),
+    )
+    .unwrap();
+    let header = Reader::open(&sealed.join("journal.bin")).unwrap().header;
+    let old = temp.join("old");
+    fs::create_dir(&old).unwrap();
+    let mut writer = Writer::create(
+        &old.join("journal.bin"),
+        header.source,
+        header.config,
+        journal::quota(65536),
+    )
+    .unwrap();
+    writer.append(journal::ABORT, &[]).unwrap();
+    drop(writer);
+    recover_file(
+        &source,
+        &old,
+        &temp.join("clean"),
+        false,
+        &Cancellation::default(),
+    )
+    .unwrap();
+    let path = old.join("journal.bin");
+    let mut bytes = fs::read(&path).unwrap();
+    bytes.push(0);
+    fs::write(path, bytes).unwrap();
+    let error = recover_file(
+        &source,
+        &old,
+        &temp.join("bad"),
+        true,
+        &Cancellation::default(),
+    )
+    .unwrap_err();
+    assert_eq!(error.field, "history_terminal");
 }
