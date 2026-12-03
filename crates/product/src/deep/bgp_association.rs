@@ -8,7 +8,7 @@ use super::bgp_state::{
     self, ApplyStatus, CandidateState, Observation, PrefixIdentity, RoutePathId,
 };
 use super::model::{bad, Limits};
-use pcap_evidence::{json::Json, sha256, Error, Result};
+use pcap_evidence_core::{json::Json, sha256, Error, Result};
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 

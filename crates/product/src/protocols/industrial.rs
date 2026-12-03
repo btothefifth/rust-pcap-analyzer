@@ -1,6 +1,6 @@
 //! Conservative envelope subsets. Recognition never establishes device semantics.
 use super::{common::*, Decoded, Protocol};
-use pcap_evidence::{Error, ErrorCode, Result};
+use pcap_evidence_core::{Error, ErrorCode, Result};
 pub fn decode(p: Protocol, b: &[u8]) -> Result<Decoded> {
     match p {
         Protocol::BacnetIp => bacnet_ip(b),

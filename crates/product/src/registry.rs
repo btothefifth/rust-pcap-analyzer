@@ -1,10 +1,7 @@
 //! Additional trusted in-process analyzers. No consensus and no port-only identity.
 use crate::protocols::{Protocol, MAX_FRAME};
-use pcap_evidence::{
-    protocol::{ProbeInput, ProbeResult, ProbeStrength, ProbeTransport},
-    provenance::EvidenceBytes,
-    Error, ErrorCode, Result,
-};
+use pcap_evidence::protocol::{ProbeInput, ProbeResult, ProbeStrength, ProbeTransport};
+use pcap_evidence_core::{provenance::EvidenceBytes, Error, ErrorCode, Result};
 use pcap_evidence_stream::{
     plugin::{
         AnalyzerLimits, AnalyzerPlugin, DatagramAnalyzer, DatagramInput, Output, ProtocolDetector,

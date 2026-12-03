@@ -1,4 +1,4 @@
-use pcap_evidence::{Error, ErrorCode, Result};
+use pcap_evidence_core::{Error, ErrorCode, Result};
 pub fn bad(field: &'static str, detail: &'static str) -> Error {
     Error::new(ErrorCode::ProtocolFraming, 0, field, detail)
 }

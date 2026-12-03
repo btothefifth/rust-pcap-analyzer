@@ -1,5 +1,6 @@
 use crate::{malformed, Result};
-use pcap_evidence::{capture::ParseMode, engine::Config, json::Json, Limits};
+use pcap_evidence::engine::Config;
+use pcap_evidence_core::{capture::ParseMode, json::Json, Limits};
 
 /// Finite budgets on retained state, independent of total capture size.
 /// Counts/bytes are logical limits, not an allocator/RSS reservation or sandbox.

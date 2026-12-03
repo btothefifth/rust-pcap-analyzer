@@ -33,6 +33,7 @@ name = "pcap-evidence-history-app"
 version = "0.1.0"
 dependencies = [
  "pcap-evidence",
+ "pcap-evidence-core",
  "pcap-evidence-history",
  "pcap-evidence-product",
 ]

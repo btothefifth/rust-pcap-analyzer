@@ -1,7 +1,7 @@
 //! Transactional captured producer. All source identities are caller labels;
 //! advertisements and bounded layout interpretations are never negotiated truth.
 use super::*;
-use pcap_evidence::ErrorCode;
+use pcap_evidence_core::ErrorCode;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct SessionScope {
@@ -1436,7 +1436,7 @@ pub(super) fn merge_attribute(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pcap_evidence::provenance::PacketId;
+    use pcap_evidence_core::provenance::PacketId;
 
     #[test]
     fn declared_capability_values_keep_typed_ranges_and_invalid_evidence() {

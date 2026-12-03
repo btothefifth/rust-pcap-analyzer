@@ -1,7 +1,7 @@
 //! Narrow, bounds-checked protocol metadata decoders. None decrypts traffic,
 //! attributes attacks, decodes arbitrary application bodies, or infers device state.
 use crate::{malformed, Error, Result};
-use pcap_evidence::{json::Json, sha256};
+use pcap_evidence_core::{json::Json, sha256};
 use std::net::Ipv6Addr;
 
 fn need(b: &[u8], n: usize, field: &'static str) -> Result<()> {

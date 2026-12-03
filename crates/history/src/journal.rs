@@ -5,7 +5,7 @@ use crate::{
     model::{Config, SourceIdentity},
     Error, ErrorCode, Result,
 };
-use pcap_evidence::sha256::{self, Sha256};
+use pcap_evidence_core::sha256::{self, Sha256};
 use std::{
     cell::RefCell,
     fs::{self, File, OpenOptions},

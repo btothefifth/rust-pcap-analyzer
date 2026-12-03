@@ -9,7 +9,7 @@ use super::{
     bgp_mrt_stream_store::{self as store, MrtStreamLimits, StreamReceipt},
     model::Limits,
 };
-use pcap_evidence::{json::Json, sha256, Error, ErrorCode, Result};
+use pcap_evidence_core::{json::Json, sha256, Error, ErrorCode, Result};
 use std::{
     fs::File,
     io::{Read, Seek, SeekFrom},

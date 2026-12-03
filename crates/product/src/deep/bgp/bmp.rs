@@ -4,7 +4,7 @@ use super::super::bgp_import::{
     ClockPolicy, GenerationBoundary, ImportContext, ObservationClock, SourceBatch, SourceRange,
 };
 use super::*;
-use pcap_evidence::ErrorCode;
+use pcap_evidence_core::ErrorCode;
 
 pub(crate) struct ReplayState {
     sessions: BTreeMap<BmpPeerIdentity, PeerState>,

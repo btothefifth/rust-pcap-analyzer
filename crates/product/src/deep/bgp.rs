@@ -5,7 +5,7 @@
 //! provenance from route interpretation and never claims that a route was
 //! installed, selected, or caused an internal flow.
 use super::model::{bad, be16, be32, need, Limits};
-use pcap_evidence::{json::Json, provenance::EvidenceBytes, sha256, Error, Result};
+use pcap_evidence_core::{json::Json, provenance::EvidenceBytes, sha256, Error, Result};
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::{Ipv4Addr, Ipv6Addr};
 
@@ -1651,7 +1651,7 @@ fn parse_attributes(
                     true,
                 )
             }
-            Err(error) if error.code == pcap_evidence::ErrorCode::LimitExceeded => {
+            Err(error) if error.code == pcap_evidence_core::ErrorCode::LimitExceeded => {
                 return Err(error)
             }
             Err(_) => {
@@ -2583,7 +2583,7 @@ fn payload_sha256(data: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pcap_evidence::{
+    use pcap_evidence_core::{
         provenance::{EvidenceBytes, PacketId},
         sha256,
     };

@@ -1,7 +1,7 @@
 //! Additional bounded service/path fields, not device execution or conformance.
 //! Public contract: docs/product/SERVICE_FIELDS.md. Unknown variants stay opaque.
 use super::{Decoded, Field, Protocol};
-use pcap_evidence::{json::Json, sha256, Error, ErrorCode, Result};
+use pcap_evidence_core::{json::Json, sha256, Error, ErrorCode, Result};
 
 fn invalid(field: &'static str, detail: &'static str) -> Error {
     Error::new(ErrorCode::ProtocolFraming, 0, field, detail)

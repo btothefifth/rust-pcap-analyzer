@@ -27,7 +27,7 @@ use super::{
     bgp_state::{CandidateState, Observation, ObservationKind, PrefixIdentity, RoutePathId},
     model::{bad, Limits},
 };
-use pcap_evidence::{json::Json, sha256, Error, ErrorCode, Result};
+use pcap_evidence_core::{json::Json, sha256, Error, ErrorCode, Result};
 use std::{
     collections::{BTreeMap, HashSet},
     fmt::Write as _,

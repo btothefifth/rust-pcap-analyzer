@@ -1,5 +1,5 @@
 use super::{ber, model::*};
-use pcap_evidence::{json::Json, provenance::EvidenceBytes, sha256, Error, Result};
+use pcap_evidence_core::{json::Json, provenance::EvidenceBytes, sha256, Error, Result};
 use std::collections::BTreeMap;
 
 pub fn decode(protocol: &str, bytes: &EvidenceBytes, l: &Limits) -> Result<Report> {

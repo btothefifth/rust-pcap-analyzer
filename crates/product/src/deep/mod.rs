@@ -37,7 +37,7 @@ pub mod sink;
 pub mod zigbee;
 
 pub use model::{Context, Field, Limits, Report, Status};
-use pcap_evidence::{provenance::EvidenceBytes, Result};
+use pcap_evidence_core::{provenance::EvidenceBytes, Result};
 
 /// Decode one *already framed* protocol unit. Segmentation belongs to Session.
 /// The caller supplies the protocol hypothesis; selection is not a port verdict.

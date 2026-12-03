@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
-use pcap_evidence::{
-    capture::ParseMode, cli_ports::extend_ports, json::Json, tcp::OverlapPolicy,
-    wire::ChecksumPolicy,
+use pcap_evidence::cli_ports::extend_ports;
+use pcap_evidence_core::{
+    capture::ParseMode, json::Json, tcp::OverlapPolicy, wire::ChecksumPolicy,
 };
 use pcap_evidence_stream::{
     analyze_reader, Error, ErrorCode, NdjsonSink, Registry, Result, StreamConfig,

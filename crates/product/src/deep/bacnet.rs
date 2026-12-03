@@ -4,7 +4,7 @@ use super::{
     model::*,
     reassembly::{Outcome, Segment, Segments},
 };
-use pcap_evidence::{json::Json, provenance::EvidenceBytes, sha256, Error, Result};
+use pcap_evidence_core::{json::Json, provenance::EvidenceBytes, sha256, Error, Result};
 use std::ops::Range;
 #[derive(Clone, Debug)]
 pub struct Tag {

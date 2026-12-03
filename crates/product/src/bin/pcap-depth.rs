@@ -4,7 +4,7 @@
 mod bgp_query_selectors;
 #[path = "pcap_depth_support/bgp_stream_commands.rs"]
 mod bgp_stream_commands;
-use pcap_evidence::{
+use pcap_evidence_core::{
     json::Json,
     provenance::{EvidenceBytes, PacketId},
     sha256, Error, ErrorCode, Result,

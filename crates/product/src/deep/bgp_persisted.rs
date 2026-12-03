@@ -16,7 +16,7 @@ use super::{
     bgp_store,
     model::{bad, Limits},
 };
-use pcap_evidence::{json::Json, sha256, Error, ErrorCode, Result};
+use pcap_evidence_core::{json::Json, sha256, Error, ErrorCode, Result};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs::File,

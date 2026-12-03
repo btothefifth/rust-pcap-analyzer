@@ -1,5 +1,5 @@
 #![forbid(unsafe_code)]
-use pcap_evidence::{json::Json, sha256};
+use pcap_evidence_core::{json::Json, sha256};
 use pcap_evidence_history::query::History;
 use pcap_evidence_history::{
     analyze_file, recover_file, verify_file, Cancellation, Config, EpochPolicy,

@@ -9,7 +9,7 @@ use super::super::bgp_import::{
 };
 use super::super::bgp_mrt::{Bgp4mp, Bgp4mpPayload, MrtBatch, MrtBody, MrtRecord};
 use super::*;
-use pcap_evidence::{json::Json, Error, ErrorCode, Result};
+use pcap_evidence_core::{json::Json, Error, ErrorCode, Result};
 use std::collections::BTreeMap;
 
 #[derive(Default)]

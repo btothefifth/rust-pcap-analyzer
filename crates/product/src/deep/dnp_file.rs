@@ -5,12 +5,12 @@
 //! endpoint accepted, wrote, closed, or executed a file. Missing, duplicate,
 //! and conflicting blocks remain visible in the candidate projection.
 use super::model::Limits;
-use pcap_evidence::{json::Json, provenance::EvidenceBytes, sha256, Error, Result};
+use pcap_evidence_core::{json::Json, provenance::EvidenceBytes, sha256, Error, Result};
 use std::collections::{BTreeMap, BTreeSet};
 
 fn truncated(field: &'static str, offset: usize) -> Error {
     Error::new(
-        pcap_evidence::ErrorCode::Truncated,
+        pcap_evidence_core::ErrorCode::Truncated,
         offset as u64,
         field,
         "file object ended before the required field",
@@ -18,7 +18,7 @@ fn truncated(field: &'static str, offset: usize) -> Error {
 }
 fn unsupported(field: &'static str) -> Error {
     Error::new(
-        pcap_evidence::ErrorCode::UnsupportedTransport,
+        pcap_evidence_core::ErrorCode::UnsupportedTransport,
         0,
         field,
         "file object variation is outside the reconciliation subset",
@@ -134,7 +134,7 @@ fn parse_object(variation: u8, b: &[u8]) -> Result<FileObject> {
                     .is_none_or(|end| end != b.len())
             {
                 return Err(Error::new(
-                    pcap_evidence::ErrorCode::InvalidLength,
+                    pcap_evidence_core::ErrorCode::InvalidLength,
                     0,
                     "dnp_file_name_range",
                     "descriptor filename range is not exact",
@@ -195,7 +195,7 @@ fn parse_object(variation: u8, b: &[u8]) -> Result<FileObject> {
                     .is_none_or(|end| end != b.len())
             {
                 return Err(Error::new(
-                    pcap_evidence::ErrorCode::InvalidLength,
+                    pcap_evidence_core::ErrorCode::InvalidLength,
                     0,
                     "dnp_file_name_range",
                     "descriptor filename range is not exact",
@@ -638,7 +638,7 @@ impl FileReconciler {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pcap_evidence::{provenance::PacketId, sha256};
+    use pcap_evidence_core::{provenance::PacketId, sha256};
 
     fn evidence(b: &[u8], frame: u64) -> EvidenceBytes {
         EvidenceBytes::from_packet(

@@ -5,7 +5,7 @@ use super::{
     model::*,
     reassembly::{Outcome, Segment, Segments},
 };
-use pcap_evidence::{json::Json, provenance::EvidenceBytes, Error, Result};
+use pcap_evidence_core::{json::Json, provenance::EvidenceBytes, Error, Result};
 use std::collections::BTreeMap;
 
 pub struct Cotp {

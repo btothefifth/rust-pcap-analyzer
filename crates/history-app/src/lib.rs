@@ -1,7 +1,7 @@
 //! Finalized disk history -> bounded stateful application interpretation.
 //! Does not assert complete endpoint execution or repair an ambiguous transport.
 #![forbid(unsafe_code)]
-use pcap_evidence::{json::Json, sha256, Error, ErrorCode, Result};
+use pcap_evidence_core::{json::Json, sha256, Error, ErrorCode, Result};
 use pcap_evidence_history::query::History;
 use pcap_evidence_product::deep::{continuation::Parser, Context, Limits, Report};
 use std::io::Write;

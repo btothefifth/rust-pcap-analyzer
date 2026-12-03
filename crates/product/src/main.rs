@@ -1,5 +1,7 @@
 #![forbid(unsafe_code)]
-use pcap_evidence::{capture::ParseMode, json::Json, tcp::OverlapPolicy, wire::ChecksumPolicy};
+use pcap_evidence_core::{
+    capture::ParseMode, json::Json, tcp::OverlapPolicy, wire::ChecksumPolicy,
+};
 use pcap_evidence_product::{
     output::{ByteBudget, ProductSink},
     protocols::Protocol,

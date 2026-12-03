@@ -1,10 +1,10 @@
 //! Versioned events. All 64/128-bit identities, positions and times are decimal
 //! strings so JavaScript/JSON consumers cannot silently round them.
 use crate::{Error, ErrorCode, Result};
-use pcap_evidence::{json::Json, sha256};
 /// The evidence record and its JSON projection live in the kernel so that sinks
 /// which only project bytes do not need this crate.
 pub use pcap_evidence_core::provenance::{packet_ref, Evidence};
+use pcap_evidence_core::{json::Json, sha256};
 use std::io::Write;
 
 pub const SCHEMA: &str = "pcap-evidence.event.v1";

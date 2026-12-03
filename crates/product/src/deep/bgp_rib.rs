@@ -3,7 +3,7 @@
 use super::bgp_session::{Family, PartitionKind, SessionKey, SourcePartition, StaleKind};
 use super::bgp_state::{tree_budget, CandidateState, PrefixIdentity, RoutePathId};
 use super::model::{bad, Limits};
-use pcap_evidence::{json::Json, sha256, Error, Result};
+use pcap_evidence_core::{json::Json, sha256, Error, Result};
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::sync::Arc;

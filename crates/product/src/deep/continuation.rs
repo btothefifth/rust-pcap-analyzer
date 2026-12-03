@@ -2,7 +2,7 @@
 //! A real gap/conflict resets state; a page boundary does not. Use after final
 //! history adjudication so a late TCP conflict cannot invalidate earlier output.
 use super::{model::*, reassembly::StreamBuffer, Context};
-use pcap_evidence::{json::Json, provenance::EvidenceBytes, Error, Result};
+use pcap_evidence_core::{json::Json, provenance::EvidenceBytes, Error, Result};
 use std::collections::BTreeMap;
 
 struct DnpTransport {
@@ -248,10 +248,10 @@ impl Parser {
                         let mut rejected = Report::new("dnp3.rejected", &raw, &self.limits)?;
                         rejected.note(
                             match e.code {
-                                pcap_evidence::ErrorCode::LimitExceeded => Status::Limited,
-                                pcap_evidence::ErrorCode::Truncated => Status::Incomplete,
-                                pcap_evidence::ErrorCode::UnsupportedTransport
-                                | pcap_evidence::ErrorCode::UnsupportedVersion => {
+                                pcap_evidence_core::ErrorCode::LimitExceeded => Status::Limited,
+                                pcap_evidence_core::ErrorCode::Truncated => Status::Incomplete,
+                                pcap_evidence_core::ErrorCode::UnsupportedTransport
+                                | pcap_evidence_core::ErrorCode::UnsupportedVersion => {
                                     Status::Unsupported
                                 }
                                 _ => Status::Rejected,
@@ -311,7 +311,7 @@ impl Parser {
                     frame.destination,
                     frame.user_data.len(),
                 ) {
-                    return Err(pcap_evidence::Error::new(
+                    return Err(pcap_evidence_core::Error::new(
                         code,
                         0,
                         field,

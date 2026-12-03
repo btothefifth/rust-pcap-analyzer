@@ -1,6 +1,6 @@
 //! EtherNet/IP envelopes, ordered CIP paths and explicit connected-I/O bindings.
 use super::model::*;
-use pcap_evidence::{json::Json, provenance::EvidenceBytes, sha256, Error, Result};
+use pcap_evidence_core::{json::Json, provenance::EvidenceBytes, sha256, Error, Result};
 use std::collections::BTreeMap;
 
 pub fn path(b: &[u8], base: usize, l: &Limits) -> Result<Json> {

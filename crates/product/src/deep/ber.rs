@@ -1,7 +1,7 @@
 //! X.690 BER structural reader. Definite/constructed-indefinite forms, bounded
 //! depth and element count; no schema-free guess that a context tag is a number.
 use super::model::*;
-use pcap_evidence::{json::Json, Error, Result};
+use pcap_evidence_core::{json::Json, Error, Result};
 use std::ops::Range;
 #[derive(Clone, Debug)]
 pub struct Element {
@@ -36,7 +36,7 @@ impl Element {
             ("end", self.end.to_string().into()),
             (
                 "raw_value_sha256",
-                pcap_evidence::sha256::hex(&pcap_evidence::sha256::digest(
+                pcap_evidence_core::sha256::hex(&pcap_evidence_core::sha256::digest(
                     &b[self.content.clone()],
                 ))
                 .into(),

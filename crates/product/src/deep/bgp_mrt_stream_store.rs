@@ -2,7 +2,7 @@
 //! carrier, synthetic PIT, or per-chunk checkpoint is introduced. Failed writes
 //! leave an unsealed, consumer-incompatible prefix. The caller owns publication.
 use super::bgp_mrt::{self, MrtLimits, MrtSource};
-use pcap_evidence::{
+use pcap_evidence_core::{
     json::Json,
     sha256::{self, Sha256},
     Error, ErrorCode, Result,
