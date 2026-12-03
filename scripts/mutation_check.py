@@ -5,13 +5,13 @@ failure does NOT count as a killed semantic mutant. Requires installed pinned Ru
 """
 
 from __future__ import annotations
+
 import json
 import os
-from pathlib import Path
 import shutil
 import subprocess
-import sys
 import tempfile
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 MUTANTS = [

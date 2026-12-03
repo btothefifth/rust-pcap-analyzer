@@ -7,14 +7,15 @@ Default writes are create-only/idempotent: conflicting existing bytes are refuse
 """
 
 from __future__ import annotations
+
 import argparse
-from dataclasses import dataclass
-from fractions import Fraction
 import hashlib
 import ipaddress
 import json
-from pathlib import Path
 import struct
+from dataclasses import dataclass
+from fractions import Fraction
+from pathlib import Path
 
 TARGETS = ("capture", "engine", "capture_parity", "wire", "tcp", "protocols", "provenance", "index")
 
@@ -202,12 +203,13 @@ def seeds() -> list[Seed]:
                 )
             capture(f"{name}_header_only", raw[:24], True, 0, "valid empty legacy capture")
         for resolution in [0, 6, 9, 10, 18, 19, 127, 128, 129, 137, 138, 191, 255]:
+            projection = timestamp_ns(123000456, resolution, -2)
             capture(
                 f"ng_{label}_res_{resolution}",
                 pcapng(packet, endian=endian, resolution=resolution, offset=-2),
                 True,
                 1,
-                f"preserve raw clock; exact ns projection is {timestamp_ns(123000456, resolution, -2)!r}",
+                f"preserve raw clock; exact ns projection is {projection!r}",
             )
         capture(
             f"ng_{label}_spb",

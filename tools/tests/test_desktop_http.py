@@ -4,17 +4,18 @@ import copy
 import http.client
 import json
 import os
-from pathlib import Path
 import tempfile
 import threading
 import time
 import unittest
+from pathlib import Path
 from unittest.mock import patch
-from scripts.product_fixtures import pcap, packet
+
+from scripts.product_fixtures import packet, pcap
 from tools.desktop.server import Manager, Server, WorkspaceStateUnavailable, read_workspace_state
 from tools.research.adapters import container_normalize
-from tools.research.contract import read_json
 from tools.research.bundle import verify
+from tools.research.contract import read_json
 
 
 class HttpTests(unittest.TestCase):

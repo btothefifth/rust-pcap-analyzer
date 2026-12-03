@@ -66,9 +66,10 @@ class AccountingVectors(unittest.TestCase):
             "z": [None, True, False, 0, 18446744073709551615, '"\\\n\r\t\b\f\0é😀'],
             "a": {"b": [], "a": {}},
         }
-        expected = r'{"a":{"a":{},"b":[]},"z":[null,true,false,0,18446744073709551615,"\"\\\n\r\t\b\f\u0000é😀"]}'.encode(
-            "utf-8"
-        )
+        expected = (
+            r'{"a":{"a":{},"b":[]},"z":[null,true,false,0,18446744073709551615,'
+            r'"\"\\\n\r\t\b\f\u0000é😀"]}'
+        ).encode("utf-8")
         self.assertEqual(compact(value), expected)
         self.assertEqual(measured_length(value), len(expected))
         self.assertFalse(measured_length(value) <= len(expected) - 1)

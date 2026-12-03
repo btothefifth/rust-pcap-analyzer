@@ -6,6 +6,7 @@ No parser under test or external analyzer supplies expected values.
 """
 
 from __future__ import annotations
+
 import json
 import struct
 from pathlib import Path
@@ -131,7 +132,10 @@ def examples():
         "sip",
         "Sip",
         "tcp",
-        b"OPTIONS sip:example.test SIP/2.0\r\nVia: SIP/2.0/TCP example.test\r\nContent-Length: 0\r\n\r\n",
+        (
+            b"OPTIONS sip:example.test SIP/2.0\r\nVia: SIP/2.0/TCP example.test\r\n"
+            b"Content-Length: 0\r\n\r\n"
+        ),
     )
     put("rtp", "Rtp", "udp", struct.pack("!BBHII", 0x80, 96, 1, 1234, 1))
     put("pptp", "Pptp", "tcp", struct.pack("!HHIHH", 12, 1, 0x1A2B3C4D, 5, 0))
@@ -239,7 +243,7 @@ def generate(root):
             tcp_capture(body) if t == "tcp" else pcap([packet(body, t)])
         )
         inventory.append({"protocol": name, "variant": variant, "transport": t, "feature": feature})
-    for name, (body, link, feature) in links().items():
+    for name, (body, link, _feature) in links().items():
         (folder / (name + ".pcap")).write_bytes(pcap([body], link))
     (folder / "inventory.json").write_text(json.dumps(inventory, indent=2) + "\n")
     return inventory

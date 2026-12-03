@@ -5,23 +5,25 @@ email, external tool execution, or automatic vulnerability claim is performed.
 """
 
 from __future__ import annotations
+
 import io
-import json
 import os
 import tempfile
 import zipfile
 from pathlib import Path, PurePosixPath
+
 from tools.product import comparison
+
 from . import bgp_compare
 from .contract import (
+    MAX_DOCUMENT,
     InvalidResearch,
     canonical,
+    compare_fields,
     decode_json,
     digest,
     file_identity,
-    compare_fields,
     recompute_differential,
-    MAX_DOCUMENT,
 )
 
 SCHEMA = "pcap-evidence.research-bundle.v1"
@@ -238,7 +240,19 @@ def create(path, source, left, right, *, specifications, artifacts=None, case=No
         "differential.json": canonical(report) + b"\n",
         "witnesses.json": canonical(witnesses) + b"\n",
         "specifications.json": canonical(_specs(specifications)) + b"\n",
-        "README.md": b"# Parser differential research bundle\n\nPotentially sensitive original capture included. Do not publish without rights/privacy review.\nRun `python -m tools.research verify-bundle THIS.zip` from the integrated repository.\nDigest verification is not authenticity, semantic correctness, or proof of security impact.\nThe original capture, ordered observations, competing states and raw tool receipts remain separate.\nNo command from this archive is executed. Specification sources are references, never downloaded.\n",
+        "README.md": (
+            b"# Parser differential research bundle\n\n"
+            b"Potentially sensitive original capture included. Do not publish without "
+            b"rights/privacy review.\n"
+            b"Run `python -m tools.research verify-bundle THIS.zip` from the integrated "
+            b"repository.\n"
+            b"Digest verification is not authenticity, semantic correctness, or proof of security "
+            b"impact.\n"
+            b"The original capture, ordered observations, competing states and raw tool receipts "
+            b"remain separate.\n"
+            b"No command from this archive is executed. Specification sources are references, "
+            b"never downloaded.\n"
+        ),
     }
     if case is not None:
         members["case.json"] = canonical(case) + b"\n"

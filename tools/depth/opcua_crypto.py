@@ -10,10 +10,11 @@ The independently implemented framing/MAC/padding rules are tested separately.
 """
 
 from __future__ import annotations
-from dataclasses import dataclass, field
+
 import hashlib
 import hmac
 import struct
+from dataclasses import dataclass, field
 
 POLICY = "http://opcfoundation.org/UA/SecurityPolicy#Basic256Sha256"
 MAX_CHUNK = 4 * 1024 * 1024

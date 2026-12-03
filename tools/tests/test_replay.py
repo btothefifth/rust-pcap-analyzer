@@ -2,18 +2,18 @@
 
 import copy
 import io
-from pathlib import Path
 import sqlite3
 import sys
 import tempfile
-from types import SimpleNamespace
 import unittest
+from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from evidence.index import build, verify
 from evidence.common import InvalidEvidence
-from test_evidence import pcap, event_fixture, chain
+from evidence.index import build, verify
+from test_evidence import chain, event_fixture, pcap
 
 
 def config():

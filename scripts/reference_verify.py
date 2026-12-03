@@ -5,6 +5,7 @@ not import the fixture generator, Rust sources, or Rust expected output.
 """
 
 from __future__ import annotations
+
 import hashlib
 import json
 import struct

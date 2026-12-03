@@ -1,8 +1,10 @@
 """Bounded-output subprocess runner used only for explicitly selected trusted tools."""
 
 from __future__ import annotations
-from pathlib import Path
+
 import time
+from pathlib import Path
+
 from scripts.owned_process import run as run_owned
 
 

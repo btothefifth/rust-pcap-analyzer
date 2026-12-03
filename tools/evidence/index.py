@@ -6,16 +6,18 @@ stored projection. A receipt does not make a subsequently mutable database trust
 """
 
 from __future__ import annotations
+
 import argparse
 import hashlib
 import json
 import os
-from pathlib import Path
 import sqlite3
 import subprocess
 import sys
 import tempfile
+from pathlib import Path
 from typing import Any, BinaryIO, Iterator
+
 from .common import (
     InvalidEvidence,
     bounded_lines,
@@ -32,6 +34,9 @@ from .common import (
 
 DOMAIN = b"pcap-evidence/event/v1\0"
 SCHEMA_ID = "pcap-evidence.analytics.v1"
+# SQLite keeps this text in sqlite_master and it is compared when an index is opened, so
+# its bytes are part of the format. A trailing backslash joins two source lines without
+# changing them.
 SCHEMA = """
 CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
 CREATE TABLE events(seq TEXT PRIMARY KEY, seq_sort TEXT NOT NULL UNIQUE,
@@ -43,7 +48,8 @@ CREATE TABLE packets(frame TEXT PRIMARY KEY, frame_sort TEXT NOT NULL UNIQUE,
  interface INTEGER NOT NULL, sha256 TEXT NOT NULL, timestamp_ns TEXT, ts_sort TEXT,
  raw_timestamp TEXT NOT NULL) WITHOUT ROWID;
 CREATE TABLE sessions(session TEXT PRIMARY KEY, transport TEXT, source_ip TEXT,
- source_port INTEGER, destination_ip TEXT, destination_port INTEGER, key_json TEXT NOT NULL) WITHOUT ROWID;
+ source_port INTEGER, destination_ip TEXT, destination_port INTEGER, key_json TEXT NOT NULL)\
+ WITHOUT ROWID;
 CREATE TABLE event_packets(seq TEXT NOT NULL REFERENCES events(seq),
  frame TEXT NOT NULL REFERENCES packets(frame), PRIMARY KEY(seq,frame)) WITHOUT ROWID;
 CREATE TABLE spans(seq TEXT NOT NULL REFERENCES events(seq), ordinal INTEGER NOT NULL,
@@ -141,7 +147,8 @@ class ChainReader:
 def schema_rows(db: sqlite3.Connection) -> list[tuple]:
     return list(
         db.execute(
-            "SELECT type,name,tbl_name,sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY type,name"
+            "SELECT type,name,tbl_name,sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' "
+            "ORDER BY type,name"
         )
     )
 

@@ -1,13 +1,15 @@
 """Bounded indexed queries used by both the browser UI and tests."""
 
 from __future__ import annotations
+
 import hashlib
 import json
 import sqlite3
 from contextlib import contextmanager
 from pathlib import Path
-from tools.evidence.common import canonical, time_key
-from tools.evidence.index import SCHEMA, _project
+
+from tools.evidence.common import time_key
+from tools.evidence.index import SCHEMA
 
 MAX_ROWS = 200
 
@@ -111,13 +113,22 @@ def query(path, filters=None):
         if not 0 <= port <= 65535:
             raise ValueError("port range")
     if address is not None and port is not None:
-        sql += " AND EXISTS(SELECT 1 FROM sessions s WHERE s.session=e.session AND ((s.source_ip=? AND s.source_port=?) OR (s.destination_ip=? AND s.destination_port=?)))"
+        sql += (
+            " AND EXISTS(SELECT 1 FROM sessions s WHERE s.session=e.session AND ((s.source_ip=? "
+            "AND s.source_port=?) OR (s.destination_ip=? AND s.destination_port=?)))"
+        )
         args.extend([address, port, address, port])
     elif address is not None:
-        sql += " AND EXISTS(SELECT 1 FROM sessions s WHERE s.session=e.session AND (s.source_ip=? OR s.destination_ip=?))"
+        sql += (
+            " AND EXISTS(SELECT 1 FROM sessions s WHERE s.session=e.session AND (s.source_ip=? OR "
+            "s.destination_ip=?))"
+        )
         args.extend([address, address])
     elif port is not None:
-        sql += " AND EXISTS(SELECT 1 FROM sessions s WHERE s.session=e.session AND (s.source_port=? OR s.destination_port=?))"
+        sql += (
+            " AND EXISTS(SELECT 1 FROM sessions s WHERE s.session=e.session AND (s.source_port=? "
+            "OR s.destination_port=?))"
+        )
         args.extend([port, port])
     time_conditions = []
     time_bounds = {}
@@ -156,14 +167,16 @@ def overview(path):
         statuses = dict(db.execute("SELECT status,COUNT(*) FROM events GROUP BY status"))
         protocols = dict(
             db.execute(
-                "SELECT protocol,COUNT(*) FROM events WHERE protocol IS NOT NULL GROUP BY protocol ORDER BY protocol LIMIT 100"
+                "SELECT protocol,COUNT(*) FROM events WHERE protocol IS NOT NULL GROUP BY "
+                "protocol ORDER BY protocol LIMIT 100"
             )
         )
         first = db.execute(
             "SELECT timestamp_ns FROM packets WHERE ts_sort IS NOT NULL ORDER BY ts_sort LIMIT 1"
         ).fetchone()
         last = db.execute(
-            "SELECT timestamp_ns FROM packets WHERE ts_sort IS NOT NULL ORDER BY ts_sort DESC LIMIT 1"
+            "SELECT timestamp_ns FROM packets WHERE ts_sort IS NOT NULL ORDER BY ts_sort DESC "
+            "LIMIT 1"
         ).fetchone()
     return {
         "kinds": kinds,
@@ -189,9 +202,12 @@ def detail(path, sequence):
             for x in db.execute("SELECT seq FROM relations WHERE target=? LIMIT 201", (sequence,))
         ]
         spans = [
-            dict(zip(("frame", "packet_start", "start", "end"), x))
+            dict(zip(("frame", "packet_start", "start", "end"), x, strict=True))
             for x in db.execute(
-                "SELECT frame,packet_start,start,end FROM spans WHERE seq=? ORDER BY ordinal LIMIT 257",
+                (
+                    "SELECT frame,packet_start,start,end FROM spans WHERE seq=? ORDER BY ordinal "
+                    "LIMIT 257"
+                ),
                 (sequence,),
             )
         ]
@@ -242,7 +258,11 @@ def reverse(path, frame, start, end, after="0"):
         rows = [
             json.loads(x[1])
             for x in db.execute(
-                "SELECT DISTINCT e.seq_sort,e.body FROM spans s JOIN events e ON s.seq=e.seq WHERE s.frame=? AND s.packet_start<? AND s.packet_start+(s.end-s.start)>? AND e.seq_sort>? ORDER BY e.seq_sort LIMIT 201",
+                (
+                    "SELECT DISTINCT e.seq_sort,e.body FROM spans s JOIN events e ON s.seq=e.seq "
+                    "WHERE s.frame=? AND s.packet_start<? AND s.packet_start+(s.end-s.start)>? "
+                    "AND e.seq_sort>? ORDER BY e.seq_sort LIMIT 201"
+                ),
                 (frame, end, start, after.zfill(20)),
             )
         ]
@@ -256,7 +276,10 @@ def timeline(path, after="0", maximum=10000, bins=60):
     with read_db(path) as db:
         rows = list(
             db.execute(
-                "SELECT frame,timestamp_ns FROM packets WHERE frame_sort>? ORDER BY frame_sort LIMIT ?",
+                (
+                    "SELECT frame,timestamp_ns FROM packets WHERE frame_sort>? ORDER BY "
+                    "frame_sort LIMIT ?"
+                ),
                 (after.zfill(20), maximum + 1),
             )
         )

@@ -7,13 +7,14 @@ are retained as semantic observations, NOT falsely equated to packet rows.
 """
 
 from __future__ import annotations
+
 import argparse
-from decimal import Decimal
 import itertools
 import json
+from decimal import Decimal
 from pathlib import Path
-import shutil
-from .common import canonical, digest_file, InvalidEvidence, load_json, bounded_lines
+
+from .common import InvalidEvidence, bounded_lines, canonical, digest_file, load_json
 from .containers import Reader
 from .index import ChainReader
 from .process import run
@@ -207,7 +208,10 @@ def compare_capture(
         comparisons=results,
         versions=versions,
         required=list(required),
-        gate="packet boundaries/lengths/time first; then flow/stream/protocol/transaction manually against specifications",
+        gate=(
+            "packet boundaries/lengths/time first; then flow/stream/protocol/transaction manually "
+            "against specifications"
+        ),
     )
 
 

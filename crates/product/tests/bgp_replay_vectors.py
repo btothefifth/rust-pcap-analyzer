@@ -1,12 +1,13 @@
 """Independent canonical-identity arithmetic, not Rust replay or source proof."""
 
 from __future__ import annotations
+
 import copy
 import csv
 import hashlib
 import json
-from pathlib import Path
 import unittest
+from pathlib import Path
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
 DOMAIN = b"pcap-evidence/bgp/replay-prefix/v1\0"

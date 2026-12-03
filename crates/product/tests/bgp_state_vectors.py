@@ -1,9 +1,9 @@
 """Independent fixture arithmetic only; this does not execute the Rust reducer."""
 
-from pathlib import Path
 import hashlib
 import struct
 import unittest
+from pathlib import Path
 
 FIXTURE = Path(__file__).with_name("fixtures") / "bgp_state.hex"
 

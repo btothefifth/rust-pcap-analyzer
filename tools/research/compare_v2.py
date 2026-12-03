@@ -4,7 +4,7 @@ A missing earlier field/observation in the SAME layer also blocks a stronger
 first-divergence claim. Raw alternatives and parser statuses remain independent.
 """
 
-from .contract import compare_fields_v1, InvalidResearch, LAYERS, MAX_ROWS
+from .contract import MAX_ROWS, InvalidResearch, compare_fields_v1
 
 SCHEMA = "pcap-evidence.research-differential.v2"
 

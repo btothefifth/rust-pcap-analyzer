@@ -7,11 +7,11 @@ are a derived source, not an authenticated or complete copy of the parent dump.
 from __future__ import annotations
 
 import argparse
-from datetime import datetime, timezone
-from pathlib import Path
 import struct
 import urllib.request
 import zlib
+from datetime import datetime, timezone
+from pathlib import Path
 
 from .contract import InvalidResearch, canonical, digest
 

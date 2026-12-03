@@ -8,16 +8,17 @@ do not represent parsed MRT records or collector authentication.
 import copy
 import hashlib
 import json
-from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
 import zipfile
+from pathlib import Path
+from unittest.mock import patch
 
-from scripts.product_fixtures import pcap, packet
-from tools.research import adapters, bgp_compare as bgp, bundle
+from scripts.product_fixtures import packet, pcap
+from tools.research import adapters, bundle
+from tools.research import bgp_compare as bgp
 from tools.research.contract import InvalidResearch, canonical
 from tools.tests.test_bgp_compare import independent_external, native_export
 from tools.tests.test_bgp_compare_fields import fixture, seal

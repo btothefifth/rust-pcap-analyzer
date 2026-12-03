@@ -5,18 +5,19 @@ import hashlib
 import io
 import json
 import os
-from pathlib import Path
-import struct
 import sqlite3
+import struct
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
 import zipfile
-from scripts.product_fixtures import pcap, packet, examples, links, generate
-from tools.product import comparison, tlv, history
-from tools.research import contract, adapters, bundle, cases
-from tools.desktop import worker, store
+from pathlib import Path
+from unittest.mock import patch
+
+from scripts.product_fixtures import packet, pcap
+from tools.desktop import store, worker
+from tools.product import comparison, history, tlv
+from tools.research import adapters, bundle, cases, contract
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -658,7 +659,10 @@ class DesktopStoreTests(Temp):
                 "sequence"
             ]
             db.execute(
-                "INSERT INTO sessions(session,transport,source_ip,source_port,destination_ip,destination_port,key_json) VALUES ('test-flow','tcp','192.0.2.1',40000,'192.0.2.2',179,'{}')"
+                "INSERT INTO "
+                "sessions(session,transport,source_ip,source_port,destination_ip,"
+                "destination_port,key_json) VALUES "
+                "('test-flow','tcp','192.0.2.1',40000,'192.0.2.2',179,'{}')"
             )
             db.execute("UPDATE events SET session='test-flow' WHERE seq=?", (sequence,))
             db.commit()
@@ -720,7 +724,11 @@ class DesktopStoreTests(Temp):
                 (store.time_key("10"),),
             )
             db.execute(
-                "INSERT INTO packets SELECT '2', ?, record_offset, data_offset, caplen, original_length, link_type, section, interface, sha256, '30', ?, raw_timestamp FROM packets WHERE frame='1'",
+                (
+                    "INSERT INTO packets SELECT '2', ?, record_offset, data_offset, caplen, "
+                    "original_length, link_type, section, interface, sha256, '30', ?, "
+                    "raw_timestamp FROM packets WHERE frame='1'"
+                ),
                 ("2".zfill(20), store.time_key("30")),
             )
             db.execute("INSERT INTO event_packets(seq,frame) VALUES (?, '2')", (sequence,))

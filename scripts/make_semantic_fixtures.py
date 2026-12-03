@@ -4,11 +4,11 @@ Modbus FC15/16 request bytes follow the published V1.1b3 worked examples.
 DNP3 payloads are explicit project subset cases, not IEEE certification vectors.
 """
 
-from pathlib import Path
 import argparse
 import hashlib
 import json
 import struct
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 

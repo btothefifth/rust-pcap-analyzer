@@ -1,14 +1,15 @@
 """Synthetic comparison predicate tests, not execution of an external parser."""
 
 import copy
-from pathlib import Path
 import tempfile
 import unittest
-from scripts.product_fixtures import pcap, packet
+from pathlib import Path
+
+from scripts.product_fixtures import packet, pcap
 from tools.evidence.containers import Reader
 from tools.research.adapters import container_normalize
-from tools.research.contract import compare_fields, InvalidResearch
-from tools.research.minimize import reduce_capture, fingerprint
+from tools.research.contract import InvalidResearch, compare_fields
+from tools.research.minimize import fingerprint, reduce_capture
 
 
 def evaluate(path):

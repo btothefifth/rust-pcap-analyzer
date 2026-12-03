@@ -5,10 +5,12 @@ negative observation. State changes remain different even when values match.
 """
 
 from __future__ import annotations
+
 import hashlib
 import json
 import re
 from pathlib import Path
+
 from tools.product import comparison
 
 LAYERS = comparison.LAYERS
@@ -166,13 +168,15 @@ def compare_fields_v1(left, right, *, maximum=10000):
         raise InvalidResearch("comparison source identity mismatch")
     if not 1 <= maximum <= MAX_ROWS:
         raise InvalidResearch("comparison row budget")
-    a = {(r["layer"], r["key"]): r for r in left["observations"]}
-    b = {(r["layer"], r["key"]): r for r in right["observations"]}
+    a = {(row["layer"], row["key"]): row for row in left["observations"]}
+    b = {(row["layer"], row["key"]): row for row in right["observations"]}
     rows, first, prior_unknown = [], None, []
     summaries = []
     for layer in LAYERS:
         counts = {"same": 0, "different": 0, "not_comparable": 0}
-        keys = sorted({k for l, k in a.keys() | b.keys() if l == layer}, key=_anchor_order)
+        keys = sorted(
+            {k for row_layer, k in a.keys() | b.keys() if row_layer == layer}, key=_anchor_order
+        )
         if (
             not keys
             or left["coverage"][layer] != "complete"
@@ -180,9 +184,21 @@ def compare_fields_v1(left, right, *, maximum=10000):
         ):
             prior_unknown.append(layer)
         for key in keys:
-            l, r = a.get((layer, key)), b.get((layer, key))
+            left_row, right_row = a.get((layer, key)), b.get((layer, key))
 
-            def add(field, outcome, reason, lv, rv):
+            def add(
+                field,
+                outcome,
+                reason,
+                lv,
+                rv,
+                *,
+                layer=layer,
+                key=key,
+                left_row=left_row,
+                right_row=right_row,
+                counts=counts,
+            ):
                 nonlocal first
                 if len(rows) >= maximum:
                     raise InvalidResearch(
@@ -196,8 +212,8 @@ def compare_fields_v1(left, right, *, maximum=10000):
                     "reason": reason,
                     "left": lv,
                     "right": rv,
-                    "left_evidence": {} if l is None else l.get("evidence", {}),
-                    "right_evidence": {} if r is None else r.get("evidence", {}),
+                    "left_evidence": {} if left_row is None else left_row.get("evidence", {}),
+                    "right_evidence": {} if right_row is None else right_row.get("evidence", {}),
                 }
                 counts[outcome] += 1
                 if first is None and outcome == "different":
@@ -213,32 +229,41 @@ def compare_fields_v1(left, right, *, maximum=10000):
                     }
                 rows.append(row)
 
-            if l is None or r is None:
+            if left_row is None or right_row is None:
                 complete = left["coverage"][layer] == right["coverage"][layer] == "complete"
                 add(
                     "/",
                     "different" if complete else "not_comparable",
                     "missing_observation" if complete else "coverage_gap",
-                    l,
-                    r,
+                    left_row,
+                    right_row,
                 )
                 if not complete and layer not in prior_unknown:
                     prior_unknown.append(layer)
                 continue
-            if l["status"] in {"opaque", "unsupported"} or r["status"] in {"opaque", "unsupported"}:
-                add("/status", "not_comparable", "unsupported_semantics", l["status"], r["status"])
+            if left_row["status"] in {"opaque", "unsupported"} or right_row["status"] in {
+                "opaque",
+                "unsupported",
+            }:
+                add(
+                    "/status",
+                    "not_comparable",
+                    "unsupported_semantics",
+                    left_row["status"],
+                    right_row["status"],
+                )
                 if layer not in prior_unknown:
                     prior_unknown.append(layer)
                 continue
-            if l["status"] != r["status"]:
+            if left_row["status"] != right_row["status"]:
                 add(
                     "/status",
                     "different",
                     "uncertainty_or_acceptance_differs",
-                    l["status"],
-                    r["status"],
+                    left_row["status"],
+                    right_row["status"],
                 )
-            lf, rf = _flatten(l["value"]), _flatten(r["value"])
+            lf, rf = _flatten(left_row["value"]), _flatten(right_row["value"])
             for field in sorted(lf.keys() | rf.keys()):
                 if field not in lf or field not in rf:
                     add(

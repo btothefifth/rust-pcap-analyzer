@@ -5,13 +5,9 @@ No generic shell or arbitrary filesystem access is exposed to the browser.
 """
 
 from __future__ import annotations
+
 import argparse
-import hashlib
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-import json
-import mimetypes
 import os
-from pathlib import Path
 import re
 import secrets
 import signal
@@ -22,26 +18,30 @@ import threading
 import time
 import urllib.parse
 import uuid
-from . import store
-from .storage import (
-    WorkspaceBudget,
-    StorageDenied,
-    MAX_JOBS,
-    MAX_RESEARCH,
-    MAX_EXPORTS,
-    MIN_JOB_BUDGET,
-)
-from .worker import state
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+from tools.product.comparison import validate as validate_interpretation
+from tools.research import adapters, bundle, cases
 from tools.research.contract import (
-    safe_file,
-    read_json,
-    decode_json,
     canonical,
     compare_fields,
+    decode_json,
     file_identity,
+    read_json,
+    safe_file,
 )
-from tools.research import adapters, cases, bundle
-from tools.product.comparison import validate as validate_interpretation
+
+from . import store
+from .storage import (
+    MAX_EXPORTS,
+    MAX_JOBS,
+    MAX_RESEARCH,
+    MIN_JOB_BUDGET,
+    StorageDenied,
+    WorkspaceBudget,
+)
+from .worker import state
 
 ROOT = Path(__file__).resolve().parents[2]
 WEB = ROOT / "desktop/web"
@@ -139,10 +139,10 @@ class Manager:
             if value.get("state") not in {"queued", "running", "cancelling"}:
                 try:
                     proc.wait(timeout=2)
-                except subprocess.TimeoutExpired:
+                except subprocess.TimeoutExpired as error:
                     raise StorageDenied(
                         "terminal worker has not exited; workspace reservation retained"
-                    )
+                    ) from error
         self._reap()
 
     def path(self, job):
@@ -560,7 +560,10 @@ class Manager:
                 "id": "independent-evidence-policy-v1",
                 "section": "docs/implementation/TRUST_ROOT.md",
                 "basis": "research_question",
-                "requirement": "Adjudicate this disagreement from exact captured bytes and applicable primary specifications. No implementation is presumed correct.",
+                "requirement": (
+                    "Adjudicate this disagreement from exact captured bytes and applicable "
+                    "primary specifications. No implementation is presumed correct."
+                ),
             }
         ]
         with self.lock:
@@ -623,7 +626,10 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header(
             "Content-Security-Policy",
-            "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
+            (
+                "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; "
+                "img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
+            ),
         )
         self.end_headers()
         self.wfile.write(raw)

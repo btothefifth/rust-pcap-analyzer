@@ -5,9 +5,10 @@ limits apply before allocation. Hash checks establish integrity, not authorship.
 """
 
 from __future__ import annotations
-from dataclasses import dataclass
+
 import hashlib
 import struct
+from dataclasses import dataclass
 from typing import BinaryIO
 
 MAGIC = b"PCEVTLV1"
@@ -108,7 +109,7 @@ def decode(raw, *, limit=MAX_RECORD):
                 if len(items) % 2:
                     raise ValueError("object key/value pairing")
                 value = {}
-                for k, v in zip(items[::2], items[1::2]):
+                for k, v in zip(items[::2], items[1::2], strict=True):
                     if not isinstance(k, str) or k in value:
                         raise ValueError("duplicate/non-string object key")
                     value[k] = v

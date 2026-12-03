@@ -9,16 +9,17 @@ never an archival copy. Packet bytes remain exact and the frame map is retained.
 """
 
 from __future__ import annotations
+
 import argparse
 import json
 import math
-import os
-from pathlib import Path
 import struct
 import subprocess
 import tempfile
-from .containers import Reader, Record
+from pathlib import Path
+
 from .common import InvalidEvidence, digest_file, publish_new
+from .containers import Reader, Record
 
 
 def ddmin(items: list[int], predicate, max_calls: int = 100) -> tuple[list[int], int, bool]:
@@ -128,7 +129,9 @@ def minimize(
         single_deletion_minimal=minimal,
         budget_exhausted=calls >= max_calls,
         frame_map=[dict(derived_frame=i + 1, original_frame=old) for i, old in enumerate(selected)],
-        metadata_policy="keep_capture_section_interface_headers_only; finite_section_lengths_removed",
+        metadata_policy=(
+            "keep_capture_section_interface_headers_only; finite_section_lengths_removed"
+        ),
     )
 
 

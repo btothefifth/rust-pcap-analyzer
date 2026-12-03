@@ -7,15 +7,16 @@ ordinary builds and research runs never change the committed vectors.
 """
 
 from __future__ import annotations
+
 import argparse
 import hashlib
 import json
 import struct
-from pathlib import Path
 import sys
+from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from scripts.product_fixtures import examples, links, pcap, packet, tcp_capture, checksum
+from scripts.product_fixtures import checksum, examples, links, packet, pcap, tcp_capture
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -226,7 +227,10 @@ SPECS["evidence-policy"] = {
     "url": None,
     "basis": "project_invariant",
     "review": "documented_not_external_specification",
-    "requirement": "Never bridge missing bytes, hide competing interpretations, invent clocks, or use parser votes as authority.",
+    "requirement": (
+        "Never bridge missing bytes, hide competing interpretations, invent clocks, or use parser "
+        "votes as authority."
+    ),
 }
 
 # One independently constructed scalar KAT for each new decoder where exposed.
@@ -405,7 +409,10 @@ def generate(root=ROOT):
                 "capture": capture,
                 "specifications": [spec],
                 "assertions": rules if protocol else [],
-                "rationale": "Independently constructed header/envelope, not copied from another parser. Scope is the named framing subset, not whole-protocol conformance.",
+                "rationale": (
+                    "Independently constructed header/envelope, not copied from another parser. "
+                    "Scope is the named framing subset, not whole-protocol conformance."
+                ),
                 "state_witness": {
                     "capture_time_driven": True,
                     "port_is_not_identity": True,
@@ -435,12 +442,15 @@ def generate(root=ROOT):
                 ]
                 if protocol
                 else [],
-                "rationale": "A one-octet prefix cannot establish this supported frame. Preserve the bytes and fail/incomplete explicitly; do not speculate about endpoint action.",
+                "rationale": (
+                    "A one-octet prefix cannot establish this supported frame. Preserve the bytes "
+                    "and fail/incomplete explicitly; do not speculate about endpoint action."
+                ),
             }
         )
         family(name, layer, [valid], [bad], semantic=protocol is not None)
 
-    for name, (variant, transport, body, feature) in examples().items():
+    for name, (_variant, transport, body, _feature) in examples().items():
         add(
             name,
             "protocol_message",
@@ -448,7 +458,7 @@ def generate(root=ROOT):
             tcp_capture(body) if transport == "tcp" else pcap([packet(body, "udp")]),
             name,
         )
-    for name, (raw, link, feature) in links().items():
+    for name, (raw, link, _feature) in links().items():
         add(name, "link_layer", raw, pcap([raw], link))
     for name, (raw, link) in core_vectors().items():
         add(
@@ -493,7 +503,10 @@ def generate(root=ROOT):
                         "unix_ns": str(7_000_000_000 + 123 * (1000 if precision == "us" else 1)),
                         "captured_length": len(raw),
                     },
-                    "rationale": "All magic/order/precision variants independently encode 7 seconds plus 123 ticks.",
+                    "rationale": (
+                        "All magic/order/precision variants independently encode 7 seconds plus "
+                        "123 ticks."
+                    ),
                 }
             )
             short = store(name + ".short.pcap", cap[:-1])
@@ -507,7 +520,10 @@ def generate(root=ROOT):
                     "specifications": ["pcap"],
                     "assertions": [],
                     "expected_container": {"result": "error"},
-                    "rationale": "Captured length exceeds the remaining physical record bytes; never pad or synthesize the absent byte.",
+                    "rationale": (
+                        "Captured length exceeds the remaining physical record bytes; never pad "
+                        "or synthesize the absent byte."
+                    ),
                 }
             )
             family(name, "capture_record", [good], [bad], "reader_chunking_preserves_record_bytes")

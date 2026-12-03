@@ -171,9 +171,9 @@ class PerFieldComparisonTests(unittest.TestCase):
             bad["observations"][0]["evidence"]["observation"]["routes"][0]["path_id"] = bool(
                 valid_id
             )
-            for consumer in (lambda: bgp.validate(bad), lambda: bgp.compare(bad, document)):
+            for consumer in (bgp.validate, lambda value, peer=document: bgp.compare(value, peer)):
                 with self.assertRaisesRegex(InvalidResearch, "raw observation path id"):
-                    consumer()
+                    consumer(bad)
 
     def test_reloaded_manifest_sequence_and_interpretation_versions_close(self):
         row, manifest = fixture()

@@ -7,22 +7,26 @@ bound the harness; they do not prove a target's security or semantic conformance
 """
 
 from __future__ import annotations
+
 import csv
 import io
 import os
-from scripts.owned_process import run as run_owned, stop_owned_process
 from dataclasses import dataclass
 from pathlib import Path
+
+from scripts.owned_process import run as run_owned
+from scripts.owned_process import stop_owned_process
+
 from .contract import (
-    InvalidResearch,
+    LAYERS,
     MAX_ROWS,
+    InvalidResearch,
     canonical,
+    decode_json,
     digest,
     file_identity,
     observation,
     snapshot,
-    decode_json,
-    LAYERS,
 )
 
 FIELDS = (
@@ -243,8 +247,14 @@ def tshark_normalize(raw, source, version):
         source,
         observations,
         notes=[
-            "Multiple layer occurrences are deliberately not flattened. No external packet-byte/hash claim is fabricated.",
-            "Only field-level common coverage is comparable; endpoint/session semantics are not normalized here.",
+            (
+                "Multiple layer occurrences are deliberately not flattened. No external "
+                "packet-byte/hash claim is fabricated."
+            ),
+            (
+                "Only field-level common coverage is comparable; endpoint/session semantics are "
+                "not normalized here."
+            ),
         ],
     )
 
@@ -308,8 +318,10 @@ def container_normalize(path):
                 )
             )
     coverage = {
-        l: "complete" if l in {"capture_record", "packet_bytes", "timestamp"} else "not_collected"
-        for l in LAYERS
+        layer: "complete"
+        if layer in {"capture_record", "packet_bytes", "timestamp"}
+        else "not_collected"
+        for layer in LAYERS
     }
     return snapshot(
         _producer("independent-python-container", "1", [], "independent_fixture"),
@@ -407,12 +419,12 @@ def event_normalize(
     if not complete:
         raise InvalidResearch("native run has no successful complete-source binding")
     coverage = {
-        l: "complete"
-        if l in {"capture_record", "packet_bytes", "timestamp"}
+        layer: "complete"
+        if layer in {"capture_record", "packet_bytes", "timestamp"}
         else "partial"
-        if any(r["layer"] == l for r in rows)
+        if any(r["layer"] == layer for r in rows)
         else "not_collected"
-        for l in LAYERS
+        for layer in LAYERS
     }
     # Incomplete/ambiguous flow states are not projected as verified TCP state.
     return snapshot(
@@ -421,7 +433,10 @@ def event_normalize(
         rows,
         coverage,
         notes=[
-            "Canonical packet and observed tuple surface only; application fields require dedicated semantic adapters."
+            (
+                "Canonical packet and observed tuple surface only; application fields require "
+                "dedicated semantic adapters."
+            )
         ],
     )
 

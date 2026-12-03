@@ -2,10 +2,11 @@
 
 import copy
 import json
-from pathlib import Path
 import unittest
-import jsonschema
+from pathlib import Path
+
 import bgp_persisted_schema_vectors as legacy
+import jsonschema
 
 SCHEMA = json.loads(
     (

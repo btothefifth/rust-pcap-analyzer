@@ -8,13 +8,14 @@ create-new owner marker prevents restart from reclaiming uncertain live writers.
 """
 
 from __future__ import annotations
-from bisect import bisect_right, insort
-from dataclasses import dataclass
+
 import os
 import re
-from pathlib import Path
 import stat
 import threading
+from bisect import bisect_right, insort
+from dataclasses import dataclass
+from pathlib import Path
 
 MAX_ENTRIES = 32768
 MAX_JOBS = 128
@@ -148,7 +149,7 @@ class WorkspaceBudget:
                 existing = 0
                 if parent.exists():
                     with os.scandir(parent) as iterator:
-                        for item in iterator:
+                        for _ in iterator:
                             existing += 1
                             if existing >= maximum:
                                 raise StorageDenied(kind + " retention count budget")
@@ -192,5 +193,7 @@ class WorkspaceBudget:
                 "entry_budget": self.max_entries,
                 "active_reservations": len(self.reservations),
                 "accounting": "logical_admission_and_sampled_worker_monitor",
-                "cleanup": "explicit_owner_cleanup_required; evidence_is_never_automatically_deleted",
+                "cleanup": (
+                    "explicit_owner_cleanup_required; evidence_is_never_automatically_deleted"
+                ),
             }

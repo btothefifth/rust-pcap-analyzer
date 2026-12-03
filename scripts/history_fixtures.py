@@ -4,10 +4,10 @@ RFC 9293 §§3.4, 3.6; RFC 791 §3.1. This builder does not import the Rust
 encoder. Traffic is synthetic documentation-address traffic, never transmitted.
 """
 
-from pathlib import Path
 import hashlib
 import json
 import struct
+from pathlib import Path
 
 
 def checksum(data):

@@ -1,15 +1,12 @@
 """Portable fixture/tool contracts. These do not execute the Rust implementation."""
 
-from pathlib import Path
-import copy
-import hashlib
-import importlib.util
 import json
 import struct
 import subprocess
 import sys
 import tempfile
 import unittest
+from pathlib import Path
 
 HERE = Path(__file__).parent
 sys.path.insert(0, str(HERE))

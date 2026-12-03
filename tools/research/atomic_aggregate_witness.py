@@ -10,7 +10,8 @@ import copy
 import json
 from pathlib import Path
 
-from . import bgp_compare as bgp, bundle
+from . import bgp_compare as bgp
+from . import bundle
 from .contract import InvalidResearch, canonical, digest, file_identity
 
 FIXTURE = Path(__file__).with_name("fixtures") / "bgp-corpus-known.json"

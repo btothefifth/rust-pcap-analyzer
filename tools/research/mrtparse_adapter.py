@@ -11,9 +11,9 @@ import hashlib
 import importlib
 import io
 import ipaddress
-from pathlib import Path
 import struct
 import sys
+from pathlib import Path
 
 from . import bgp_compare as bgp
 from .contract import InvalidResearch, canonical

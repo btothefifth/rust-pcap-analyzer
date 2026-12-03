@@ -8,13 +8,14 @@ never silently promotes an analysis window into an endpoint connection.
 """
 
 from __future__ import annotations
+
 import hashlib
-import json
 import os
-import stat
-from pathlib import Path
 import sqlite3
+import stat
 import tempfile
+from pathlib import Path
+
 from .comparison import canonical
 
 SCHEMA = "pcap-evidence.history.v1"
@@ -343,7 +344,7 @@ class StreamStore:
             ).fetchone()[0]
             bound = min(end, pos + piece_bytes, next_boundary or end)
             values = []
-            for sid, a, b, offset, length, digest in self.db.execute(
+            for sid, a, _end, offset, length, digest in self.db.execute(
                 "SELECT id,start,end,source_offset,bytes,sha256 FROM segments WHERE scope=? AND direction=? AND start<=? AND end>? ORDER BY id",
                 (scope, direction, pos, pos),
             ):

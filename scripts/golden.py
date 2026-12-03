@@ -340,7 +340,8 @@ def collect() -> dict[str, dict]:
         policy_profile = bgp / "policy.txt"
         policy_profile.write_text(
             "schema=pcap-evidence.bgp.persisted-policy.v1\nprovenance=synthetic-explicit-owner\n"
-            "comparison_context=router-fixture\nmissing_local_preference=100\nmed_rule=skip\nage_rule=skip\n",
+            "comparison_context=router-fixture\nmissing_local_preference=100\n"
+            "med_rule=skip\nage_rule=skip\n",
             encoding="utf-8",
         )
 
@@ -484,9 +485,8 @@ def main() -> int:
             failures.append(f"golden file without case: {path.relative_to(ROOT)}")
     for failure in failures:
         print(f"golden: {failure}", file=sys.stderr)
-    print(
-        f"golden: {len(cases) - len([f for f in failures if 'changed' in f])}/{len(cases)} cases match"
-    )
+    changed = len([failure for failure in failures if "changed" in failure])
+    print(f"golden: {len(cases) - changed}/{len(cases)} cases match")
     return 1 if failures else 0
 
 

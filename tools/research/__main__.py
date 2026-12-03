@@ -3,8 +3,9 @@
 import argparse
 import json
 from pathlib import Path
-from .contract import read_json, canonical, compare_fields, InvalidResearch
+
 from . import adapters, bundle, cases, minimize
+from .contract import canonical, compare_fields, read_json
 
 
 def main(argv=None):
@@ -96,7 +97,8 @@ def main(argv=None):
 
 if __name__ == "__main__":
     try:
-        raise SystemExit(main())
+        status = main()
     except (ValueError, OSError, KeyError) as e:
         print(json.dumps({"status": "ERROR", "reason": str(e)}))
-        raise SystemExit(1)
+        status = 1
+    raise SystemExit(status)

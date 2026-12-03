@@ -1,12 +1,14 @@
 """Independent history-format witnesses; these do not execute the Rust producer."""
 
 from __future__ import annotations
+
 import hashlib
 import io
 import struct
 import tempfile
 import unittest
 from pathlib import Path
+
 from tools import history_native as h
 
 
@@ -196,7 +198,7 @@ class IndependentJournal(unittest.TestCase):
         decoded = [h.decode_key(raw) for raw in keys]
         self.assertEqual([key["link_interface"] for key in decoded], [None, 0, 7, 8, 7])
         self.assertEqual([key["interface"] for key in decoded], [0, 0, 0, 0, 7])
-        for raw, key in zip(keys, decoded):
+        for raw, key in zip(keys, decoded, strict=True):
             self.assertEqual(encode_decoded_key(key), raw)
         self.assertEqual(len(set(keys)), 5)
         self.assertEqual(keys[2][8:13], b"\1\7\0\0\0")

@@ -6,13 +6,14 @@ No captures are downloaded, and inputs are written only in a temporary directory
 """
 
 from __future__ import annotations
+
 import argparse
 import hashlib
 import json
-from pathlib import Path
 import subprocess
 import sys
 import tempfile
+from pathlib import Path
 
 sys.dont_write_bytecode = True
 from build_hardening_corpus import seeds
@@ -41,7 +42,8 @@ def check(binary: Path) -> dict:
             if not seed.container_valid:
                 if run.returncode != 4 or run.stdout:
                     raise AssertionError(
-                        f"{seed.name}: expected structural rejection, got {run.returncode}: {run.stdout[:300]}"
+                        f"{seed.name}: expected structural rejection, "
+                        f"got {run.returncode}: {run.stdout[:300]}"
                     )
             else:
                 if run.returncode:
@@ -53,7 +55,7 @@ def check(binary: Path) -> dict:
                 if report["capture_sha256"] != hashlib.sha256(seed.data).hexdigest():
                     raise AssertionError("source identity mismatch")
                 oracle = parse(seed.data)["packets"]
-                for actual, expected in zip(packets, oracle):
+                for actual, expected in zip(packets, oracle, strict=False):
                     if actual["packet_hex"] != expected["data"].hex():
                         raise AssertionError(f"{seed.name}: packet bytes differ")
                 if seed.name in {

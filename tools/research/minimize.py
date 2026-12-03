@@ -7,14 +7,16 @@ field, reason and attributed values; crashes never count as a reproduced diff.
 """
 
 from __future__ import annotations
-import json
-from pathlib import Path
+
 import tempfile
+from pathlib import Path
+
+from tools.evidence.common import publish_new
 from tools.evidence.containers import Reader
 from tools.evidence.minimize import ddmin, write_subset
-from tools.evidence.common import publish_new
-from .contract import InvalidResearch, file_identity, compare_fields, canonical, digest
+
 from .adapters import run_adapter
+from .contract import InvalidResearch, canonical, compare_fields, digest, file_identity
 
 
 def fingerprint(report):
@@ -107,7 +109,9 @@ def reduce_capture(source, destination, evaluate, *, max_calls=40, max_packets=2
                 {"derived_frame": str(i + 1), "original_frame": str(n)}
                 for i, n in enumerate(selected)
             ],
-            "metadata_policy": "capture/section/interface headers only; finite section lengths changed to unknown",
+            "metadata_policy": (
+                "capture/section/interface headers only; finite section lengths changed to unknown"
+            ),
             "original_capture_modified": False,
             "security_impact": "not_established",
             "attempts": attempts,

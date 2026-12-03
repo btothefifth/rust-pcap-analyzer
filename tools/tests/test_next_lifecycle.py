@@ -1,12 +1,21 @@
 """Executable lifecycle tests; not native Rust or Windows packaging evidence."""
 
+import copy
+import hashlib
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
 from pathlib import Path
-import copy, hashlib, json, os, subprocess, sys, tempfile, time, unittest
 from unittest.mock import patch
-from tools.desktop.resources import ResourceGuard, WorkerStopped, publish_state
-from tools.desktop import worker, store
-from tools.research import adapters, bundle, contract
+
 from scripts.history_fixtures import capture, frame
+from tools.desktop import store, worker
+from tools.desktop.resources import ResourceGuard, WorkerStopped, publish_state
+from tools.research import adapters, bundle, contract
 
 
 class Lifecycle(unittest.TestCase):

@@ -1,20 +1,22 @@
 """Isolated analysis worker. Native and container-only modes never silently switch."""
 
 from __future__ import annotations
+
 import argparse
 import hashlib
-import json
 import os
-from pathlib import Path
 import subprocess
 import threading
 import time
-from .store import initialize
-from .storage import MIN_JOB_BUDGET
-from .resources import publish_state, ResourceGuard, WorkerStopped
-from tools.evidence.index import ChainReader, _project
+from pathlib import Path
+
 from tools.evidence.common import canonical
 from tools.evidence.containers import Reader
+from tools.evidence.index import ChainReader, _project
+
+from .resources import ResourceGuard, WorkerStopped, publish_state
+from .storage import MIN_JOB_BUDGET
+from .store import initialize
 
 DOMAIN = b"pcap-evidence/event/v1\0"
 

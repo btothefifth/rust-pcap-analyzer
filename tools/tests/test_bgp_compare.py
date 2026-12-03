@@ -11,9 +11,9 @@ import hashlib
 import io
 import json
 import struct
-from pathlib import Path
 import tempfile
 import unittest
+from pathlib import Path
 from unittest import mock
 
 from tools.research import bgp_compare as bgp
@@ -1166,7 +1166,7 @@ class NativeConversionTests(unittest.TestCase):
         for replacement in (raw, raw + terminal * 2, terminal + raw):
 
             class ChangingStream(io.BytesIO):
-                def seek(self, offset, whence=0):
+                def seek(self, offset, whence=0, replacement=replacement):
                     self.truncate(0)
                     super().seek(0)
                     self.write(replacement)

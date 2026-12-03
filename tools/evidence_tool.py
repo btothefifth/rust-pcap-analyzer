@@ -2,9 +2,11 @@
 """Offline evidence tooling. No network access occurs except explicit corpus fetch."""
 
 from __future__ import annotations
-import sys
+
 import sqlite3
 import subprocess
+import sys
+
 from evidence.common import InvalidEvidence
 
 

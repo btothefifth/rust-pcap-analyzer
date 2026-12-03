@@ -6,15 +6,17 @@ party packet bytes are redistributed by this handoff.
 """
 
 from __future__ import annotations
+
 import argparse
 import hashlib
 import json
 import os
-from pathlib import Path, PurePosixPath
 import tempfile
-import urllib.request
 import urllib.parse
-from .common import InvalidEvidence, digest_file, digest_hex, publish_new, load_json
+import urllib.request
+from pathlib import Path, PurePosixPath
+
+from .common import InvalidEvidence, digest_file, digest_hex, load_json, publish_new
 
 ALLOWED_HOSTS = {
     "raw.githubusercontent.com",
@@ -132,7 +134,8 @@ def main(argv: list[str]) -> int:
     a = p.parse_args(argv)
     if a.action == "fetch" and not a.allow_network:
         p.error(
-            "fetch requires explicit --allow-network and your authorization to use upstream captures"
+            "fetch requires explicit --allow-network and your authorization to use upstream "
+            "captures"
         )
     results = []
     for e in entries(a.manifest):

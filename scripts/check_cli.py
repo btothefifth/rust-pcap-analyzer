@@ -4,14 +4,15 @@ Requires an already-built binary. Does not install/build tools or modify capture
 """
 
 from __future__ import annotations
+
 import argparse
 import hashlib
 import json
 import os
-from pathlib import Path
 import subprocess
 import sys
 import tempfile
+from pathlib import Path
 
 sys.dont_write_bytecode = True
 from reference_verify import FIX, parse, verify
@@ -75,7 +76,7 @@ def check(binary: Path) -> dict:
         oracle = parse((FIX / name).read_bytes())
         packets = [r["body"] for r in native["records"] if r["body"]["kind"] == "packet"]
         assert len(packets) == len(oracle["packets"]), name
-        for a, b in zip(packets, oracle["packets"]):
+        for a, b in zip(packets, oracle["packets"], strict=True):
             assert a["packet_hex"] == b["data"].hex()
             assert a["packet_sha256"] == hashlib.sha256(b["data"]).hexdigest()
             assert (

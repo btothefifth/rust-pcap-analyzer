@@ -5,6 +5,7 @@ by this script. CRC uses the forward polynomial plus bit reflection, unlike Rust
 """
 
 from __future__ import annotations
+
 import argparse
 import hashlib
 import json
@@ -96,6 +97,18 @@ def tcp(
     return eth(ipv4(h[:16] + struct.pack(">H", c) + h[18:] + data, 6, src, dst))
 
 
+def conversation(client_port: int, server_port: int):
+    """Segment builders for the client (A) and server (B) sides of one TCP flow."""
+
+    def client(data: bytes, seq: int, ack: int, flags: int) -> bytes:
+        return tcp(data, seq, ack, flags, client_port, server_port)
+
+    def server(data: bytes, seq: int, ack: int, flags: int) -> bytes:
+        return tcp(data, seq, ack, flags, server_port, client_port, B, A)
+
+    return client, server
+
+
 def pcap(packets: list[bytes], endian: str = "<", nano: bool = False, link: int = 1) -> bytes:
     magic = 0xA1B23C4D if nano else 0xA1B2C3D4
     out = struct.pack(endian + "IHHIIII", magic, 2, 4, 0, 0, 65535, link)
@@ -185,9 +198,7 @@ def fixtures() -> dict[str, bytes]:
     response = dnp(bytes.fromhex("c0c18100000102010101"), 1, 1024, 0x44)
     unsolicited = dnp(bytes.fromhex("c1d2820000020100"), 1, 1024, 0x44)
     server = response + unsolicited
-    client_port, server_port = 40000, 20000
-    c = lambda data, seq, ack, flags: tcp(data, seq, ack, flags, client_port, server_port)
-    s = lambda data, seq, ack, flags: tcp(data, seq, ack, flags, server_port, client_port, B, A)
+    c, s = conversation(40000, 20000)
     dnppackets = [
         c(b"", 1000, 0, 2),
         s(b"", 5000, 1001, 0x12),
@@ -216,8 +227,7 @@ def fixtures() -> dict[str, bytes]:
     # Modbus service initiates TCP: endpoint role must not follow SYN direction.
     request_mb = mb(42, bytes.fromhex("0300000001"))
     response_mb = mb(42, bytes.fromhex("03021234"))
-    c = lambda data, seq, ack, flags: tcp(data, seq, ack, flags, 40001, 502)
-    s = lambda data, seq, ack, flags: tcp(data, seq, ack, flags, 502, 40001, B, A)
+    c, s = conversation(40001, 502)
     modpackets = [
         s(b"", 5000, 0, 2),
         c(b"", 1000, 5001, 0x12),
@@ -235,8 +245,7 @@ def fixtures() -> dict[str, bytes]:
     out["ipv4_fragments.pcap"] = pcap(
         [eth(ipv4(u[16:], 17, ident=99, frag=2)), eth(ipv4(u[:16], 17, ident=99, frag=0x2000))]
     )
-    c = lambda data, seq, ack, flags: tcp(data, seq, ack, flags, 40002, 8080)
-    s = lambda data, seq, ack, flags: tcp(data, seq, ack, flags, 8080, 40002, B, A)
+    c, s = conversation(40002, 8080)
     out["conflicting_tcp.pcap"] = pcap(
         [
             c(b"", 1000, 0, 2),

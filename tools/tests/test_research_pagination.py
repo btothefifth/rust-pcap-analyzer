@@ -1,14 +1,15 @@
 """Bounded deterministic listing; index construction and payload reads are separate."""
 
-import json
 import http.client
-import threading
-from pathlib import Path
+import json
 import tempfile
+import threading
 import unittest
+from pathlib import Path
 from unittest.mock import patch
+
 from tools.desktop.server import Manager, Server
-from tools.desktop.storage import StorageDenied, MAX_RESEARCH
+from tools.desktop.storage import MAX_RESEARCH, StorageDenied
 from tools.research.contract import read_json
 
 

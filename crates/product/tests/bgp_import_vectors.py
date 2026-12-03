@@ -3,8 +3,8 @@
 import copy
 import hashlib
 import json
-from pathlib import Path
 import unittest
+from pathlib import Path
 
 DATA = Path(__file__).with_name("fixtures") / "bgp_import_context.json"
 
@@ -102,7 +102,10 @@ class IdentityVectors(unittest.TestCase):
 
     def test_canonical_json_is_stable_but_preserves_array_order(self):
         reordered = dict(reversed(list(self.context.items())))
-        encode = lambda x: json.dumps(x, sort_keys=True, separators=(",", ":"))
+
+        def encode(value):
+            return json.dumps(value, sort_keys=True, separators=(",", ":"))
+
         self.assertEqual(encode(reordered), encode(self.context))
         self.assertNotEqual(encode([1, 2, 1]), encode([1, 1, 2]))
 

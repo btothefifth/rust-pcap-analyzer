@@ -5,20 +5,20 @@ A broad protocol label never closes missing adapter or normative-review gates.
 """
 
 from __future__ import annotations
-import json
+
 import re
 from pathlib import Path
+
+from .adapters import execute
 from .contract import (
     InvalidResearch,
-    read_json,
-    safe_file,
-    file_identity,
     assertions,
     decode_json,
-    canonical,
     digest,
+    file_identity,
+    read_json,
+    safe_file,
 )
-from .adapters import execute
 
 CATALOG = "crates/product/research/catalog.json"
 REQUIRED = ("conformance", "adversarial", "properties", "fuzz", "differential")
@@ -110,7 +110,10 @@ def audit(root, *, required_families=None):
         "family_count": len(families),
         "findings": findings,
         "families": coverage,
-        "note": "Source case/adapter registration is not executed conformance, completeness, or security proof.",
+        "note": (
+            "Source case/adapter registration is not executed conformance, completeness, or "
+            "security proof."
+        ),
     }
 
 

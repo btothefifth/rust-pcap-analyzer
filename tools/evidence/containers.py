@@ -6,10 +6,12 @@ Unsupported semantic metadata is not treated as decoded network traffic.
 """
 
 from __future__ import annotations
-from dataclasses import dataclass
+
 import hashlib
 import struct
+from dataclasses import dataclass
 from typing import BinaryIO, Iterator
+
 from .common import InvalidEvidence
 
 MAGICS = {

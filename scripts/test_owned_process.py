@@ -4,7 +4,6 @@ No Rust, cargo-fuzz, downloads or large fixtures. The oracle is actual retained
 byte size and independent child liveness, rather than a cleanup-call spy.
 """
 
-from pathlib import Path
 import contextlib
 import io
 import json
@@ -13,13 +12,15 @@ import sys
 import tempfile
 import time
 import unittest
+from pathlib import Path
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT))
-from scripts import owned_process
 import fuzz_campaign
+
+from scripts import owned_process
 from tools.evidence import process as evidence_process
 from tools.research import adapters
 
@@ -102,7 +103,10 @@ class OwnedProcess(unittest.TestCase):
     def test_timeout_kills_descendant_after_leader_exit_and_drains(self):
         with tempfile.TemporaryDirectory(prefix="pcap-owned-descendant-") as temporary:
             marker = Path(temporary) / "child.pid"
-            code = 'import subprocess,sys,pathlib;p=subprocess.Popen([sys.executable,"-c","import time;time.sleep(30)"]);pathlib.Path(sys.argv[1]).write_text(str(p.pid))'
+            code = (
+                'import subprocess,sys,pathlib;p=subprocess.Popen([sys.executable,"-c","import '
+                'time;time.sleep(30)"]);pathlib.Path(sys.argv[1]).write_text(str(p.pid))'
+            )
             result = owned_process.run(
                 [sys.executable, "-c", code, str(marker)], timeout=0.8, max_output_bytes=64
             )
@@ -125,8 +129,17 @@ class OwnedProcess(unittest.TestCase):
                 parents.append(proc)
                 return proc
 
-            child = "import os,sys,json,pathlib,time;pathlib.Path(sys.argv[1]).write_text(json.dumps([os.getpid(),os.getpgrp()]));time.sleep(30)"
-            outer = 'import sys;sys.path.insert(0,sys.argv[1]);import owned_process;owned_process.run([sys.executable,"-c",sys.argv[2],sys.argv[3]],timeout=30,max_output_bytes=64)'
+            child = (
+                "import "
+                "os,sys,json,pathlib,time;"
+                "pathlib.Path(sys.argv[1]).write_text(json.dumps([os.getpid(),os.getpgrp()]));"
+                "time.sleep(30)"
+            )
+            outer = (
+                "import sys;sys.path.insert(0,sys.argv[1]);import "
+                'owned_process;owned_process.run([sys.executable,"-c",sys.argv[2],sys.argv[3]],'
+                "timeout=30,max_output_bytes=64)"
+            )
             with mock.patch.object(owned_process.subprocess, "Popen", create):
                 result = owned_process.run(
                     [sys.executable, "-c", outer, str(ROOT / "scripts"), child, str(marker)],
@@ -145,7 +158,11 @@ class OwnedProcess(unittest.TestCase):
     def test_clean_leader_cannot_leave_child_without_inherited_pipes(self):
         with tempfile.TemporaryDirectory(prefix="pcap-closed-pipe-child-") as temporary:
             marker = Path(temporary) / "child.pid"
-            code = 'import subprocess,sys,pathlib;p=subprocess.Popen([sys.executable,"-c","import time;time.sleep(30)"],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL);pathlib.Path(sys.argv[1]).write_text(str(p.pid))'
+            code = (
+                'import subprocess,sys,pathlib;p=subprocess.Popen([sys.executable,"-c","import '
+                'time;time.sleep(30)"],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL);'
+                "pathlib.Path(sys.argv[1]).write_text(str(p.pid))"
+            )
             result = owned_process.run(
                 [sys.executable, "-c", code, str(marker)], timeout=3, max_output_bytes=64
             )

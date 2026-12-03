@@ -9,11 +9,14 @@ from __future__ import annotations
 
 import argparse
 import json
-from pathlib import Path
 import time
+from pathlib import Path
 
 from scripts.owned_process import run
-from . import bgp_compare as bgp, bundle, mrtparse_adapter as external
+
+from . import bgp_compare as bgp
+from . import bundle
+from . import mrtparse_adapter as external
 from .contract import InvalidResearch, canonical, file_identity, read_json
 
 LIMITS = [
@@ -110,7 +113,7 @@ def qualify(source: Path, output: Path, binary: Path, wheel: Path):
         }
         for expected in fixture["expected"]:
 
-            def selected(rows):
+            def selected(rows, expected=expected):
                 return next(
                     r
                     for r in rows
@@ -121,7 +124,7 @@ def qualify(source: Path, output: Path, binary: Path, wheel: Path):
 
             ext, local = selected(other["observations"]), selected(native["observations"])
 
-            def check(row):
+            def check(row, expected=expected):
                 fields = row["fields"]["nlri"]
                 if fields["route_actions"]["value"] != [
                     {"route_index": "0", "action": expected["action"]}

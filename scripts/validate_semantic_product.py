@@ -18,7 +18,6 @@ sys.path.insert(0, str(ROOT))
 
 from tools.product.tlv import events as tlv_events
 
-
 FIXTURES = (
     "dnp3_split_conflict.pcap",
     "dnp3_split_gap.pcap",
@@ -189,7 +188,7 @@ def main() -> int:
         ndjson = read_ndjson(ndjson_path)
         tlv = read_tlv(tlv_path)
         if ndjson != tlv:
-            for index, (left, right) in enumerate(zip(ndjson, tlv), 1):
+            for index, (left, right) in enumerate(zip(ndjson, tlv, strict=False), 1):
                 if left != right:
                     raise AssertionError(
                         f"{capture.name}: event {index} differs between NDJSON and TLV"
@@ -227,7 +226,8 @@ def main() -> int:
 
 if __name__ == "__main__":
     try:
-        raise SystemExit(main())
+        status = main()
     except (AssertionError, FileNotFoundError, RuntimeError, ValueError) as exc:
         print(json.dumps({"status": "FAIL", "reason": str(exc)}))
-        raise SystemExit(1)
+        status = 1
+    raise SystemExit(status)

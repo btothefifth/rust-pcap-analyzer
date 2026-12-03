@@ -1,19 +1,18 @@
 """Logical admission/lifecycle proof with tiny retained evidence and real workers."""
 
 import json
-import os
-from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import threading
-import time
 import unittest
+from pathlib import Path
 from unittest.mock import patch
-from scripts.product_fixtures import pcap, packet
+
+from scripts.product_fixtures import packet, pcap
 from tools.desktop.resources import ResourceGuard
 from tools.desktop.server import Manager
-from tools.desktop.storage import WorkspaceBudget, StorageDenied, MIN_JOB_BUDGET, census
+from tools.desktop.storage import MIN_JOB_BUDGET, StorageDenied, WorkspaceBudget, census
 from tools.research.adapters import container_normalize
 
 
@@ -63,7 +62,10 @@ class WorkspaceBudgetTests(unittest.TestCase):
                 [
                     sys.executable,
                     "-c",
-                    'import sys; sys.stdout.buffer.write(b"READY\\n"); sys.stdout.buffer.flush(); sys.stdin.buffer.read(1)',
+                    (
+                        'import sys; sys.stdout.buffer.write(b"READY\\n'
+                        '"); sys.stdout.buffer.flush(); sys.stdin.buffer.read(1)'
+                    ),
                 ],
                 **options,
             )
@@ -275,7 +277,7 @@ class WorkspaceBudgetTests(unittest.TestCase):
             owner.reserve(root / "new", 0)
         self.assertEqual(len(list(root.iterdir())), 8)
         manager = self.manager()
-        job = self.job(manager)
+        self.job(manager)
         for i in range(127):
             (manager.workspace / "runs" / f"{i:032x}").mkdir(exist_ok=True)
         with patch("tools.desktop.server.subprocess.Popen") as launch:

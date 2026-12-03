@@ -4,12 +4,12 @@ A missing probe is BLOCKED, not a fallback to Python semantic interpretation.
 This script verifies normalized field assertions and raw witnesses independently.
 """
 
-from pathlib import Path
 import argparse
 import hashlib
 import json
 import subprocess
 import sys
+from pathlib import Path
 
 try:
     from .owned_process import run as run_owned

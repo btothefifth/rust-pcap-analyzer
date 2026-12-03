@@ -1,9 +1,9 @@
 """Independent fixed-layout arithmetic; not Rust execution or BGP conformance."""
 
-from pathlib import Path
 import hashlib
 import struct
 import unittest
+from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 VECTORS = {

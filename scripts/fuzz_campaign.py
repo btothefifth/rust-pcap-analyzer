@@ -7,22 +7,24 @@ Dependencies must be cached in advance: CARGO_NET_OFFLINE=true is enforced.
 """
 
 from __future__ import annotations
+
 import argparse
-from datetime import datetime, timezone
 import hashlib
 import json
 import os
-from pathlib import Path
 import re
 import shutil
 import subprocess
 import sys
 import time
+from datetime import datetime, timezone
+from pathlib import Path
 
 sys.dont_write_bytecode = True
+import tomllib
+
 from build_hardening_corpus import generate
 from owned_process import run as run_owned
-import tomllib
 
 SNAPSHOT_EXCLUDED = {
     "target",
@@ -223,7 +225,9 @@ def main() -> int:
             json.dumps(
                 {
                     "status": "BLOCKED",
-                    "reason": "requires POSIX worker and installed cargo/rustc/rustup; no tools installed",
+                    "reason": (
+                        "requires POSIX worker and installed cargo/rustc/rustup; no tools installed"
+                    ),
                 }
             )
         )

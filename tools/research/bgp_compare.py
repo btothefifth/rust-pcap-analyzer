@@ -423,7 +423,7 @@ def _availability(declaration, expected_ref, observation):
     if status == "complete" and not projection:
         raise InvalidResearch("complete fields require complete route projection")
     actions, prefixes = [], []
-    for index, (route, raw_route) in enumerate(zip(routes, raw_routes)):
+    for index, (route, raw_route) in enumerate(zip(routes, raw_routes, strict=True)):
         _keys(route, ("route_index", "action", "prefix", "path_id"), label="available route")
         if (
             route["route_index"] != str(index)
@@ -688,7 +688,7 @@ def validate(value):
             actions, prefixes, coverage = _availability(
                 declaration, expected_ref, evidence["observation"]
             )
-            for name, values in zip(PER_FIELD_NAMES, (actions, prefixes)):
+            for name, values in zip(PER_FIELD_NAMES, (actions, prefixes), strict=True):
                 status = (
                     "observed"
                     if coverage == "complete"
@@ -727,12 +727,12 @@ def compare(left, right, *, maximum=MAX_ROWS, output_limit=MAX_DOCUMENT):
         raise InvalidResearch("comparison source identity mismatch")
     if left["normalization"] != right["normalization"]:
         raise InvalidResearch("comparison normalization profile/config mismatch")
-    a = {_anchor(r): r for r in left["observations"]}
-    b = {_anchor(r): r for r in right["observations"]}
+    a = {_anchor(entry): entry for entry in left["observations"]}
+    b = {_anchor(entry): entry for entry in right["observations"]}
     rows, first, used = [], None, 0
     counts = {"agreement": 0, "disagreement": 0, "not_comparable": 0}
 
-    def add(anchor, group, field, outcome, reason, lv, rv, l, r):
+    def add(anchor, group, field, outcome, reason, lv, rv, left_row, right_row):
         nonlocal first, used
         row = {
             "record_offset": str(anchor[0]),
@@ -742,8 +742,8 @@ def compare(left, right, *, maximum=MAX_ROWS, output_limit=MAX_DOCUMENT):
             "reason": reason,
             "left": lv,
             "right": rv,
-            "left_source_range": None if l is None else l["source_range"],
-            "right_source_range": None if r is None else r["source_range"],
+            "left_source_range": None if left_row is None else left_row["source_range"],
+            "right_source_range": None if right_row is None else right_row["source_range"],
         }
         if anchor[1] >= 0:
             row["entry_index"] = str(anchor[1])
@@ -756,21 +756,31 @@ def compare(left, right, *, maximum=MAX_ROWS, output_limit=MAX_DOCUMENT):
         counts[outcome] += 1
 
     for anchor in sorted(a.keys() | b.keys()):
-        l, r = a.get(anchor), b.get(anchor)
-        if l is None or r is None:
-            add(anchor, "disposition", "/", "not_comparable", "missing_observation", l, r, l, r)
+        left_row, right_row = a.get(anchor), b.get(anchor)
+        if left_row is None or right_row is None:
+            add(
+                anchor,
+                "disposition",
+                "/",
+                "not_comparable",
+                "missing_observation",
+                left_row,
+                right_row,
+                left_row,
+                right_row,
+            )
             continue
-        if l["source_range"] != r["source_range"]:
+        if left_row["source_range"] != right_row["source_range"]:
             add(
                 anchor,
                 "framing",
                 "source_range",
                 "disagreement",
                 "source_range_differs",
-                l["source_range"],
-                r["source_range"],
-                l,
-                r,
+                left_row["source_range"],
+                right_row["source_range"],
+                left_row,
+                right_row,
             )
             add(
                 anchor,
@@ -778,13 +788,13 @@ def compare(left, right, *, maximum=MAX_ROWS, output_limit=MAX_DOCUMENT):
                 "/",
                 "not_comparable",
                 "source_range_mismatch",
-                l["disposition"],
-                r["disposition"],
-                l,
-                r,
+                left_row["disposition"],
+                right_row["disposition"],
+                left_row,
+                right_row,
             )
-            for group in sorted(set(l["fields"]) | set(r["fields"])):
-                lf, rf = l["fields"].get(group, {}), r["fields"].get(group, {})
+            for group in sorted(set(left_row["fields"]) | set(right_row["fields"])):
+                lf, rf = left_row["fields"].get(group, {}), right_row["fields"].get(group, {})
                 for name in sorted(lf.keys() | rf.keys()) or ["/"]:
                     add(
                         anchor,
@@ -794,14 +804,16 @@ def compare(left, right, *, maximum=MAX_ROWS, output_limit=MAX_DOCUMENT):
                         "source_range_mismatch",
                         lf.get(name),
                         rf.get(name),
-                        l,
-                        r,
+                        left_row,
+                        right_row,
                     )
             continue
         complete = (
-            l["coverage"].get("disposition") == r["coverage"].get("disposition") == "complete"
+            left_row["coverage"].get("disposition")
+            == right_row["coverage"].get("disposition")
+            == "complete"
         )
-        ld, rd = l["disposition"], r["disposition"]
+        ld, rd = left_row["disposition"], right_row["disposition"]
         comparable = complete and ld in {"accepted", "rejected"} and rd in {"accepted", "rejected"}
         add(
             anchor,
@@ -815,16 +827,23 @@ def compare(left, right, *, maximum=MAX_ROWS, output_limit=MAX_DOCUMENT):
             else "disposition_coverage_or_uncertainty",
             ld,
             rd,
-            l,
-            r,
+            left_row,
+            right_row,
         )
-        groups = set(l["fields"]) | set(r["fields"]) | set(l["coverage"]) | set(r["coverage"])
+        groups = (
+            set(left_row["fields"])
+            | set(right_row["fields"])
+            | set(left_row["coverage"])
+            | set(right_row["coverage"])
+        )
         groups.discard("disposition")
         for group in sorted(
             groups, key=lambda x: (GROUPS.index(x) if x in GROUPS else len(GROUPS), x)
         ):
-            lf, rf = l["fields"].get(group, {}), r["fields"].get(group, {})
-            complete = l["coverage"].get(group) == r["coverage"].get(group) == "complete"
+            lf, rf = left_row["fields"].get(group, {}), right_row["fields"].get(group, {})
+            complete = (
+                left_row["coverage"].get(group) == right_row["coverage"].get(group) == "complete"
+            )
             names = sorted(lf.keys() | rf.keys()) or ["/"]
             for name in names:
                 lv, rv = lf.get(name), rf.get(name)
@@ -836,8 +855,8 @@ def compare(left, right, *, maximum=MAX_ROWS, output_limit=MAX_DOCUMENT):
                     and group == "nlri"
                     and name in PER_FIELD_NAMES
                     and not (
-                        l["field_coverage"]["nlri"][name]
-                        == r["field_coverage"]["nlri"][name]
+                        left_row["field_coverage"]["nlri"][name]
+                        == right_row["field_coverage"]["nlri"][name]
                         == "complete"
                     )
                 ):
@@ -849,7 +868,7 @@ def compare(left, right, *, maximum=MAX_ROWS, output_limit=MAX_DOCUMENT):
                 elif lv["status"] != "observed" or rv["status"] != "observed":
                     reason = "unknown_or_incomplete_field"
                 if reason:
-                    add(anchor, group, name, "not_comparable", reason, lv, rv, l, r)
+                    add(anchor, group, name, "not_comparable", reason, lv, rv, left_row, right_row)
                 else:
                     same = canonical(lv["value"]) == canonical(rv["value"])
                     add(
@@ -860,8 +879,8 @@ def compare(left, right, *, maximum=MAX_ROWS, output_limit=MAX_DOCUMENT):
                         "agreement_is_not_correctness" if same else "normalized_value_differs",
                         lv,
                         rv,
-                        l,
-                        r,
+                        left_row,
+                        right_row,
                     )
     result = {
         "schema": DIFFERENTIAL_SCHEMA_V2 if v2 else DIFFERENTIAL_SCHEMA,
@@ -1061,7 +1080,7 @@ def _native_observation(row, *, per_field=False):
         fields.setdefault("nlri", {}).update(
             {
                 name: _field(values, status)
-                for name, values in zip(PER_FIELD_NAMES, (actions, prefixes))
+                for name, values in zip(PER_FIELD_NAMES, (actions, prefixes), strict=True)
             }
         )
         projected["field_coverage"] = {"nlri": {name: available for name in PER_FIELD_NAMES}}
@@ -1567,7 +1586,8 @@ def main(argv=None):
 
 if __name__ == "__main__":
     try:
-        raise SystemExit(main())
+        status = main()
     except (ValueError, OSError) as error:
         print(canonical({"status": "ERROR", "reason": str(error)}).decode("utf-8"))
-        raise SystemExit(1)
+        status = 1
+    raise SystemExit(status)

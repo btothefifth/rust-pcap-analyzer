@@ -6,11 +6,13 @@ run `pcap-history verify` to regenerate state decisions from the source.
 """
 
 from __future__ import annotations
+
 import argparse
 import hashlib
 import json
-from pathlib import Path
 import struct
+from pathlib import Path
+
 from tools.evidence.containers import Reader as CaptureReader
 
 MAGIC = b"PCHIST01"
@@ -105,7 +107,8 @@ def header(file):
     d.end()
     if config.blob(128) != ENGINE:
         raise InvalidHistory(
-            "unknown engine/policy version; rebuild a new workspace from the immutable original capture"
+            "unknown engine/policy version; rebuild a new workspace from the immutable "
+            "original capture"
         )
     limits = config.unpack("Q" * 15)
     policy = config.integer("B")
@@ -299,7 +302,7 @@ def verify(source, workspace):
         packet_count = tcp_count = notice_count = interval_count = 0
         seal = None
         prior_digest = h["hash"]
-        for kind, seq, body, offset, digest in records(journal, h):
+        for kind, _seq, body, _offset, digest in records(journal, h):
             if kind == 1:
                 r = next(oracle, None)
                 if r is None:

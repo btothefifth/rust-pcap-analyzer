@@ -1,15 +1,17 @@
 """Local worker lifecycle budgets, separate from capture-time parser semantics."""
 
 from __future__ import annotations
-from contextlib import AbstractContextManager
+
 import json
 import os
-from pathlib import Path
 import signal
 import threading
 import time
 import uuid
-from .storage import census, StorageDenied
+from contextlib import AbstractContextManager
+from pathlib import Path
+
+from .storage import StorageDenied, census
 
 
 class WorkerStopped(RuntimeError):

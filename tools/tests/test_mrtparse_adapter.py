@@ -1,12 +1,13 @@
 """Known wire answers and boundary checks for optional corpus tooling."""
 
 import json
-from pathlib import Path
 import struct
 import tempfile
 import unittest
+from pathlib import Path
 
-from tools.research import bgp_corpus as corpus, mrtparse_adapter as adapter
+from tools.research import bgp_corpus as corpus
+from tools.research import mrtparse_adapter as adapter
 from tools.research.contract import InvalidResearch
 
 FIXTURES = Path(__file__).parents[1] / "research/fixtures/bgp-corpus-known.json"
@@ -14,7 +15,9 @@ FIXTURES = Path(__file__).parents[1] / "research/fixtures/bgp-corpus-known.json"
 
 class AdapterTests(unittest.TestCase):
     def test_explicit_route_order_and_unknown_family(self):
-        route = lambda address, length: {"prefix": address, "length": length}
+        def route(address, length):
+            return {"prefix": address, "length": length}
+
         data = {
             "type": {16: "BGP4MP"},
             "subtype": {4: "MESSAGE_AS4"},
@@ -85,7 +88,9 @@ class AdapterTests(unittest.TestCase):
                 adapter.load_decoder(wheel)
 
     def test_complete_record_selection_does_not_adopt_partial_tail(self):
-        record = lambda kind, sub, body: struct.pack("!IHHI", 100, kind, sub, len(body)) + body
+        def record(kind, sub, body):
+            return struct.pack("!IHHI", 100, kind, sub, len(body)) + body
+
         raw = record(13, 1, b"peer") + record(13, 2, b"one") + record(13, 4, b"two")
         selected, ranges = corpus.select_records(raw + b"partial", "bview")
         self.assertEqual(selected, raw)

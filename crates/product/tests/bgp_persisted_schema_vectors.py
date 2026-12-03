@@ -1,8 +1,9 @@
 """Independent v1/v2 side/version consistency witnesses; no source authority."""
 
 import json
-from pathlib import Path
 import unittest
+from pathlib import Path
+
 import jsonschema
 
 SCHEMA = json.loads(

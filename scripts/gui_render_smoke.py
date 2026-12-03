@@ -5,15 +5,19 @@ browser network restrictions and is NOT a live browser-to-server qualification.
 Live local HTTP is tested independently in test_desktop_http.py.
 """
 
-from pathlib import Path
 import sys
+from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-import argparse, json, tempfile
+import argparse
+import json
+import tempfile
+
 from playwright.sync_api import sync_playwright
-from tools.desktop import worker, store
-from tools.research import cases, adapters, contract
-from scripts.product_fixtures import pcap, packet
+
+from scripts.product_fixtures import packet, pcap
+from tools.desktop import store, worker
+from tools.research import adapters, cases, contract
 
 ROOT = Path(__file__).resolve().parents[1]
 

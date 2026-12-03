@@ -1,32 +1,31 @@
 from __future__ import annotations
+
 import copy
 import hashlib
 import io
-import json
-from pathlib import Path
 import sqlite3
 import struct
-import subprocess
 import sys
 import tempfile
 import unittest
+from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from evidence.benchmark import generate
 from evidence.common import (
     InvalidEvidence,
+    bounded_lines,
     canonical,
     load_json,
     signed,
-    unsigned,
     time_key,
-    bounded_lines,
+    unsigned,
 )
 from evidence.containers import Reader
-from evidence.index import build, query, ChainReader, connect_read, read_meta, DOMAIN, replay_args
-from evidence.benchmark import generate, dns_packet
-from evidence.minimize import ddmin, write_subset, minimize
-from evidence.corpus import destination, validate_url, verify_entry, entries
+from evidence.corpus import destination, validate_url, verify_entry
 from evidence.differential import first_difference
+from evidence.index import DOMAIN, ChainReader, build, connect_read, query
+from evidence.minimize import ddmin, minimize, write_subset
 from evidence.process import run
 
 

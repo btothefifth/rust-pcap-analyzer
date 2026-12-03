@@ -1,11 +1,12 @@
 """Small independent arithmetic vectors, not a Rust or protocol-conformance gate."""
 
 from __future__ import annotations
+
 import csv
 import hashlib
 import ipaddress
-from pathlib import Path
 import unittest
+from pathlib import Path
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
 

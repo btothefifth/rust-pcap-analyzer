@@ -7,15 +7,16 @@ Windows uses taskkill's tree stop and reports failed cleanup when unavailable.
 """
 
 from __future__ import annotations
-from dataclasses import dataclass
+
 import os
-from pathlib import Path
 import shutil
 import signal
 import subprocess
 import sys
 import threading
 import time
+from dataclasses import dataclass
+from pathlib import Path
 
 _GROUP_ENV = "_PCAP_EVIDENCE_OWNED_PROCESS_GROUP"
 
