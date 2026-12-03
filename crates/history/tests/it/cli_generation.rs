@@ -1,78 +1,54 @@
-use std::{
-    fs,
-    path::PathBuf,
-    process::{Command, Output},
-    sync::atomic::{AtomicU64, Ordering},
-};
+use pcap_evidence_testkit::cli::{self, Run};
+use pcap_evidence_testkit::{json, scratch};
+use std::{ffi::OsStr, fs};
 
-static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
-
-struct TestRoot(PathBuf);
-
-impl TestRoot {
-    fn new() -> Self {
-        loop {
-            let path = std::env::temp_dir().join(format!(
-                "pcap-history-generation-{}-{}",
-                std::process::id(),
-                NEXT_TEMP.fetch_add(1, Ordering::Relaxed)
-            ));
-            match fs::create_dir(&path) {
-                Ok(()) => return Self(path),
-                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
-                Err(error) => panic!("create test root {}: {error}", path.display()),
-            }
-        }
-    }
-}
-
-impl Drop for TestRoot {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
-fn invoke(generation: &str) -> Output {
-    let root = TestRoot::new();
-    let history = root.0.join("history");
+fn invoke(generation: &str) -> Run {
+    let root = scratch!("history-cli");
+    let history = root.join("history");
     fs::create_dir(&history).expect("create empty history workspace");
-    Command::new(env!("CARGO_BIN_EXE_pcap-history"))
-        .arg("range")
-        .arg(root.0.join("missing.pcap"))
-        .arg(history)
-        .arg(generation)
-        .arg("0")
-        .arg("0")
-        .arg("1")
-        .output()
-        .expect("run pcap-history CLI")
+    cli::run(
+        env!("CARGO_BIN_EXE_pcap-history"),
+        [
+            OsStr::new("range"),
+            root.join("missing.pcap").as_os_str(),
+            history.as_os_str(),
+            OsStr::new(generation),
+            OsStr::new("0"),
+            OsStr::new("0"),
+            OsStr::new("1"),
+        ],
+    )
 }
 
-fn assert_rejected_generation(output: Output) {
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert_eq!(output.status.code(), Some(2), "stderr: {stderr}");
-    assert!(
-        stderr.contains("\"error\":\"generation must be 64 hexadecimal characters\""),
-        "stderr: {stderr}"
-    );
-    assert!(stderr.contains("\"complete\":false"), "stderr: {stderr}");
-    assert!(!stderr.contains("io at byte 0 (io):"), "stderr: {stderr}");
+/// The `error` text of the one JSON document a failed `pcap-history` writes to standard error.
+fn reported_error(run: &Run) -> String {
+    let stderr = run.stderr_text();
+    assert_eq!(run.code, Some(2), "stderr: {stderr}");
     assert!(!stderr.contains("panicked at"), "stderr: {stderr}");
+    let report = json::document(stderr);
+    assert_eq!(report.at("complete"), &false, "stderr: {stderr}");
+    report.str_at("error").to_owned()
 }
 
-fn assert_valid_generation_reaches_history_open(output: Output) {
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert_eq!(output.status.code(), Some(2), "stderr: {stderr}");
+fn assert_rejected_generation(run: Run) {
+    let error = reported_error(&run);
+    assert_eq!(error, "generation must be 64 hexadecimal characters");
     assert!(
-        stderr.contains("\"error\":\"io at byte 0 (io):"),
-        "stderr: {stderr}"
+        !run.stderr_text().contains("io at byte 0 (io):"),
+        "stderr: {}",
+        run.stderr_text()
     );
-    assert!(stderr.contains("\"complete\":false"), "stderr: {stderr}");
+}
+
+fn assert_valid_generation_reaches_history_open(run: Run) {
+    let error = reported_error(&run);
+    assert!(error.starts_with("io at byte 0 (io):"), "error: {error}");
     assert!(
-        !stderr.contains("generation must be 64 hexadecimal characters"),
-        "stderr: {stderr}"
+        !run.stderr_text()
+            .contains("generation must be 64 hexadecimal characters"),
+        "stderr: {}",
+        run.stderr_text()
     );
-    assert!(!stderr.contains("panicked at"), "stderr: {stderr}");
 }
 
 #[test]

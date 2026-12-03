@@ -1,18 +1,17 @@
-#[path = "../../../snapshot/tests/support/tiny_capture.rs"]
-mod tiny_capture;
 use pcap_evidence_history::{
     analyze_file,
     journal::{self, Reader, Writer},
     query::History,
     recover_file, verify_file, Cancellation, Config, ErrorCode,
 };
+use pcap_evidence_testkit::scratch;
+use pcap_evidence_testkit::tiny_capture::{capture, routed_ipv4, sll2, tcp, tunneled};
 use std::fs;
-use tiny_capture::{capture, routed_ipv4, sll2, tcp, tunneled, Temp};
 
 #[test]
 fn unsupported_checksum_operands_survive_history_journal_and_query_projection() {
     for outer_udp in [false, true] {
-        let temp = Temp::new();
+        let temp = scratch!("history");
         let packets = [tcp(false, 100, 0, 2, &[]), tcp(false, 101, 0, 0x18, b"abc")];
         let mut routed: Vec<_> = packets
             .iter()
@@ -32,8 +31,8 @@ fn unsupported_checksum_operands_survive_history_journal_and_query_projection() 
         } else {
             ordinary
         });
-        let source = temp.source(&routed);
-        let workspace = temp.0.join("history");
+        let source = temp.write("source.pcap", capture(&routed));
+        let workspace = temp.join("history");
         analyze_file(
             &source,
             &workspace,
@@ -78,7 +77,7 @@ fn unsupported_checksum_operands_survive_history_journal_and_query_projection() 
         verify_file(
             &source,
             &workspace,
-            &temp.0.join("replay"),
+            &temp.join("replay"),
             &Cancellation::default(),
         )
         .unwrap();
@@ -87,7 +86,7 @@ fn unsupported_checksum_operands_survive_history_journal_and_query_projection() 
 
 #[test]
 fn sll2_link_interfaces_remain_separate_through_spill_journal_and_replay() {
-    let temp = Temp::new();
+    let temp = scratch!("history");
     let mut bytes = capture(&[
         sll2(7, &tcp(false, 100, 0, 2, &[])),
         sll2(8, &tcp(false, 100, 0, 2, &[])),
@@ -95,9 +94,8 @@ fn sll2_link_interfaces_remain_separate_through_spill_journal_and_replay() {
         sll2(8, &tcp(false, 101, 0, 0x18, b"two")),
     ]);
     bytes[20..24].copy_from_slice(&276u32.to_le_bytes());
-    let source = temp.0.join("source.pcap");
-    fs::write(&source, bytes).unwrap();
-    let workspace = temp.0.join("history");
+    let source = temp.write("source.pcap", bytes);
+    let workspace = temp.join("history");
     let config = Config {
         hot_tuples: 1,
         ..Config::default()
@@ -118,7 +116,7 @@ fn sll2_link_interfaces_remain_separate_through_spill_journal_and_replay() {
     verify_file(
         &source,
         &workspace,
-        &temp.0.join("replay"),
+        &temp.join("replay"),
         &Cancellation::default(),
     )
     .unwrap();
@@ -127,16 +125,19 @@ fn sll2_link_interfaces_remain_separate_through_spill_journal_and_replay() {
 #[test]
 fn reverse_tunnel_directions_share_generation_and_distinct_tunnels_do_not() {
     for kind in ["gre", "vxlan", "geneve"] {
-        let temp = Temp::new();
-        let source = temp.source(&[
-            tunneled(kind, 1, false, &tcp(false, 100, 0, 2, &[])),
-            tunneled(kind, 1, true, &tcp(true, 200, 101, 0x12, &[])),
-            tunneled(kind, 1, false, &tcp(false, 101, 201, 0x18, b"abc")),
-            tunneled(kind, 1, true, &tcp(true, 201, 104, 0x18, b"xyz")),
-            tunneled(kind, 2, false, &tcp(false, 100, 0, 2, &[])),
-            tunneled(kind, 2, false, &tcp(false, 101, 0, 0x18, b"new")),
-        ]);
-        let workspace = temp.0.join("history");
+        let temp = scratch!("history");
+        let source = temp.write(
+            "source.pcap",
+            capture(&[
+                tunneled(kind, 1, false, &tcp(false, 100, 0, 2, &[])),
+                tunneled(kind, 1, true, &tcp(true, 200, 101, 0x12, &[])),
+                tunneled(kind, 1, false, &tcp(false, 101, 201, 0x18, b"abc")),
+                tunneled(kind, 1, true, &tcp(true, 201, 104, 0x18, b"xyz")),
+                tunneled(kind, 2, false, &tcp(false, 100, 0, 2, &[])),
+                tunneled(kind, 2, false, &tcp(false, 101, 0, 0x18, b"new")),
+            ]),
+        );
+        let workspace = temp.join("history");
         analyze_file(
             &source,
             &workspace,
@@ -166,7 +167,7 @@ fn reverse_tunnel_directions_share_generation_and_distinct_tunnels_do_not() {
         verify_file(
             &source,
             &workspace,
-            &temp.0.join("replay"),
+            &temp.join("replay"),
             &Cancellation::default(),
         )
         .unwrap();
@@ -192,12 +193,12 @@ fn check_v1_replay(fixture: &str, notices: u64) {
         .join("fixtures")
         .join(fixture);
     let source = old.join("source.pcap");
-    let temp = Temp::new();
+    let temp = scratch!("history");
     let cancel = Cancellation::default();
-    let verified = verify_file(&source, &old, &temp.0.join("verified"), &cancel).unwrap();
+    let verified = verify_file(&source, &old, &temp.join("verified"), &cancel).unwrap();
     assert_eq!((verified.notices, verified.tcp_records), (notices, 1));
 
-    let prefix = temp.0.join("prefix");
+    let prefix = temp.join("prefix");
     fs::create_dir(&prefix).unwrap();
     let journal_path = old.join("journal.bin");
     let sealed = fs::read(&journal_path).unwrap();
@@ -213,7 +214,7 @@ fn check_v1_replay(fixture: &str, notices: u64) {
             break;
         }
     }
-    let recovered = temp.0.join("recovered");
+    let recovered = temp.join("recovered");
     recover_file(&source, &prefix, &recovered, false, &cancel).unwrap();
     assert_eq!(fs::read(recovered.join("journal.bin")).unwrap(), sealed);
 }
@@ -221,15 +222,18 @@ fn check_v1_replay(fixture: &str, notices: u64) {
 #[test]
 fn recovery_requires_eof_after_seal_even_when_torn_tail_is_authorized() {
     for allow_torn in [false, true] {
-        let temp = Temp::new();
-        let source = temp.source(&[tcp(false, 100, 0, 2, &[]), tcp(false, 101, 0, 0x18, b"abc")]);
-        let old = temp.0.join("old");
+        let temp = scratch!("history");
+        let source = temp.write(
+            "source.pcap",
+            capture(&[tcp(false, 100, 0, 2, &[]), tcp(false, 101, 0, 0x18, b"abc")]),
+        );
+        let old = temp.join("old");
         analyze_file(&source, &old, Config::default(), &Cancellation::default()).unwrap();
         let journal_path = old.join("journal.bin");
         let mut bytes = fs::read(&journal_path).unwrap();
         bytes.extend_from_slice(&[0; 4]);
         fs::write(journal_path, bytes).unwrap();
-        let new = temp.0.join("new");
+        let new = temp.join("new");
         let error =
             recover_file(&source, &old, &new, allow_torn, &Cancellation::default()).unwrap_err();
         assert_eq!(error.field, "history_terminal");
@@ -239,9 +243,9 @@ fn recovery_requires_eof_after_seal_even_when_torn_tail_is_authorized() {
 
 #[test]
 fn recovery_requires_eof_after_abort_and_replays_a_clean_abort_prefix() {
-    let temp = Temp::new();
-    let source = temp.source(&[tcp(false, 100, 0, 2, &[])]);
-    let sealed = temp.0.join("sealed");
+    let temp = scratch!("history");
+    let source = temp.write("source.pcap", capture(&[tcp(false, 100, 0, 2, &[])]));
+    let sealed = temp.join("sealed");
     analyze_file(
         &source,
         &sealed,
@@ -250,7 +254,7 @@ fn recovery_requires_eof_after_abort_and_replays_a_clean_abort_prefix() {
     )
     .unwrap();
     let header = Reader::open(&sealed.join("journal.bin")).unwrap().header;
-    let old = temp.0.join("old");
+    let old = temp.join("old");
     fs::create_dir(&old).unwrap();
     let mut writer = Writer::create(
         &old.join("journal.bin"),
@@ -264,7 +268,7 @@ fn recovery_requires_eof_after_abort_and_replays_a_clean_abort_prefix() {
     recover_file(
         &source,
         &old,
-        &temp.0.join("clean"),
+        &temp.join("clean"),
         false,
         &Cancellation::default(),
     )
@@ -276,7 +280,7 @@ fn recovery_requires_eof_after_abort_and_replays_a_clean_abort_prefix() {
     let error = recover_file(
         &source,
         &old,
-        &temp.0.join("bad"),
+        &temp.join("bad"),
         true,
         &Cancellation::default(),
     )
@@ -286,14 +290,17 @@ fn recovery_requires_eof_after_abort_and_replays_a_clean_abort_prefix() {
 
 #[test]
 fn skipped_intervals_charge_scan_and_work_budgets() {
-    let temp = Temp::new();
-    let source = temp.source(&[
-        tcp(false, 100, 0, 2, &[]),
-        tcp(false, 101, 0, 0x18, b"x"),
-        tcp(false, 101, 0, 0x18, b"x"),
-        tcp(false, 101, 0, 0x18, b"x"),
-    ]);
-    let workspace = temp.0.join("history");
+    let temp = scratch!("history");
+    let source = temp.write(
+        "source.pcap",
+        capture(&[
+            tcp(false, 100, 0, 2, &[]),
+            tcp(false, 101, 0, 0x18, b"x"),
+            tcp(false, 101, 0, 0x18, b"x"),
+            tcp(false, 101, 0, 0x18, b"x"),
+        ]),
+    );
+    let workspace = temp.join("history");
     analyze_file(
         &source,
         &workspace,
