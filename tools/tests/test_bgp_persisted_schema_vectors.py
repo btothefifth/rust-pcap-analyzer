@@ -2,13 +2,12 @@
 
 import json
 import unittest
-from pathlib import Path
 
 import jsonschema
 
-SCHEMA = json.loads(
-    (Path(__file__).resolve().parents[3] / "docs/product/bgp-association.schema.json").read_text()
-)
+from tools.tests import ROOT
+
+SCHEMA = json.loads((ROOT / "docs/product/bgp-association.schema.json").read_text())
 
 
 def report(version, input_version, side):

@@ -15,16 +15,13 @@ import os
 import re
 import shutil
 import subprocess
-import sys
 import time
+import tomllib
 from datetime import datetime, timezone
 from pathlib import Path
 
-sys.dont_write_bytecode = True
-import tomllib
-
-from build_hardening_corpus import generate
-from owned_process import run as run_owned
+from scripts.build_hardening_corpus import generate
+from tools.owned_process import run as run_owned
 
 SNAPSHOT_EXCLUDED = {
     "target",

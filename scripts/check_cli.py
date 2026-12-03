@@ -10,12 +10,10 @@ import hashlib
 import json
 import os
 import subprocess
-import sys
 import tempfile
 from pathlib import Path
 
-sys.dont_write_bytecode = True
-from reference_verify import FIX, parse, verify
+from scripts.reference_verify import FIX, parse, verify
 
 
 def run(binary: Path, *args: str) -> dict:

@@ -11,10 +11,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-try:
-    from .owned_process import run as run_owned
-except ImportError:
-    from owned_process import run as run_owned
+from tools.owned_process import run as run_owned
 
 ROOT = Path(__file__).resolve().parents[1]
 MAX_OUTPUT = 4 * 1024 * 1024

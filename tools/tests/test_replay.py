@@ -3,17 +3,15 @@
 import copy
 import io
 import sqlite3
-import sys
 import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from evidence.common import InvalidEvidence
-from evidence.index import build, verify
-from test_evidence import chain, event_fixture, pcap
+from tools.evidence.common import InvalidEvidence
+from tools.evidence.index import build, verify
+from tools.tests.test_evidence import chain, event_fixture, pcap
 
 
 def config():
@@ -81,7 +79,7 @@ class ReplayTests(unittest.TestCase):
         return SimpleNamespace(returncode=0)
 
     def test_identical_replay_and_all_projections(self):
-        with patch("evidence.index.subprocess.run", side_effect=self.mock):
+        with patch("tools.evidence.index.subprocess.run", side_effect=self.mock):
             receipt = verify(self.database, self.source, self.binary)
         self.assertEqual(receipt["status"], "PASS")
 
@@ -91,7 +89,7 @@ class ReplayTests(unittest.TestCase):
         db.commit()
         db.close()
         with (
-            patch("evidence.index.subprocess.run", side_effect=self.mock),
+            patch("tools.evidence.index.subprocess.run", side_effect=self.mock),
             self.assertRaises(InvalidEvidence),
         ):
             verify(self.database, self.source, self.binary)
@@ -102,7 +100,7 @@ class ReplayTests(unittest.TestCase):
         forged[1]["data"]["timestamp_ns"] = "123"
         build(io.BytesIO(chain(forged)), self.database, source=self.source)
         with (
-            patch("evidence.index.subprocess.run", side_effect=self.mock),
+            patch("tools.evidence.index.subprocess.run", side_effect=self.mock),
             self.assertRaises(InvalidEvidence),
         ):
             verify(self.database, self.source, self.binary)
@@ -113,14 +111,19 @@ class ReplayTests(unittest.TestCase):
 
     def test_replay_failure_is_not_a_verified_database(self):
         with (
-            patch("evidence.index.subprocess.run", return_value=SimpleNamespace(returncode=4)),
+            patch(
+                "tools.evidence.index.subprocess.run", return_value=SimpleNamespace(returncode=4)
+            ),
             self.assertRaises(InvalidEvidence),
         ):
             verify(self.database, self.source, self.binary)
 
     def test_changed_source_stops_before_replay(self):
         self.source.write_bytes(pcap(b"xyz"))
-        with patch("evidence.index.subprocess.run") as run, self.assertRaises(InvalidEvidence):
+        with (
+            patch("tools.evidence.index.subprocess.run") as run,
+            self.assertRaises(InvalidEvidence),
+        ):
             verify(self.database, self.source, self.binary)
         run.assert_not_called()
 

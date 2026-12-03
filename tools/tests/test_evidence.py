@@ -10,9 +10,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from evidence.benchmark import generate
-from evidence.common import (
+from tools.evidence.benchmark import generate
+from tools.evidence.common import (
     InvalidEvidence,
     bounded_lines,
     canonical,
@@ -21,12 +20,12 @@ from evidence.common import (
     time_key,
     unsigned,
 )
-from evidence.containers import Reader
-from evidence.corpus import destination, validate_url, verify_entry
-from evidence.differential import first_difference
-from evidence.index import DOMAIN, ChainReader, build, connect_read, query
-from evidence.minimize import ddmin, minimize, write_subset
-from evidence.process import run
+from tools.evidence.containers import Reader
+from tools.evidence.corpus import destination, validate_url, verify_entry
+from tools.evidence.differential import first_difference
+from tools.evidence.index import DOMAIN, ChainReader, build, connect_read, query
+from tools.evidence.minimize import ddmin, minimize, write_subset
+from tools.evidence.process import run
 
 
 def pcap(data=b"abc", *, endian="<", exponent=6, seconds=1700000000, fraction=123456):

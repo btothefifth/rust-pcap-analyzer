@@ -2,11 +2,9 @@
 """Tests the Python oracle and negative controls, not the Rust implementation."""
 
 import json
-import sys
 import unittest
 
-sys.dont_write_bytecode = True
-from reference_verify import FIX, InvalidCapture, crc, nanos, parse, verify
+from scripts.reference_verify import FIX, InvalidCapture, crc, nanos, parse, verify
 
 
 class OracleChecks(unittest.TestCase):

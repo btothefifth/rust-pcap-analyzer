@@ -3,16 +3,13 @@
 import copy
 import json
 import unittest
-from pathlib import Path
 
-import bgp_persisted_schema_vectors as legacy
 import jsonschema
 
-SCHEMA = json.loads(
-    (
-        Path(__file__).resolve().parents[3] / "docs/product/bgp-association-evidence.schema.json"
-    ).read_text()
-)
+from tools.tests import ROOT
+from tools.tests import test_bgp_persisted_schema_vectors as legacy
+
+SCHEMA = json.loads((ROOT / "docs/product/bgp-association-evidence.schema.json").read_text())
 
 
 def full_report():
@@ -60,10 +57,7 @@ class EvidenceVersions(unittest.TestCase):
 
 
 OCCURRENCE_SCHEMA = json.loads(
-    (
-        Path(__file__).resolve().parents[3]
-        / "docs/product/bgp-route-occurrence-reference.schema.json"
-    ).read_text()
+    (ROOT / "docs/product/bgp-route-occurrence-reference.schema.json").read_text()
 )
 
 

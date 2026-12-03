@@ -8,10 +8,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-HERE = Path(__file__).parent
-sys.path.insert(0, str(HERE))
-import make_semantic_fixtures as maker
-import semantic_case_runner as runner
+from scripts import make_semantic_fixtures as maker
+from scripts import semantic_case_runner as runner
 
 
 class SemanticTools(unittest.TestCase):

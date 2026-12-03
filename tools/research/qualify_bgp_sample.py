@@ -12,7 +12,7 @@ import json
 import time
 from pathlib import Path
 
-from scripts.owned_process import run
+from tools.owned_process import run
 
 from . import bgp_compare as bgp
 from . import bundle

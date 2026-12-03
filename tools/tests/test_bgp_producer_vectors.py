@@ -3,12 +3,12 @@
 import hashlib
 import struct
 import unittest
-from pathlib import Path
 
-HERE = Path(__file__).resolve().parent
+from tools.tests import PRODUCT_FIXTURES
+
 VECTORS = {
     row.split()[0]: bytes.fromhex(row.split()[1])
-    for row in (HERE / "fixtures" / "bgp_producer.hex").read_text().splitlines()
+    for row in (PRODUCT_FIXTURES / "bgp_producer.hex").read_text().splitlines()
     if row and not row.startswith("#")
 }
 

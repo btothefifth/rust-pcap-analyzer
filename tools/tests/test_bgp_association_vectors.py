@@ -6,9 +6,8 @@ import csv
 import hashlib
 import ipaddress
 import unittest
-from pathlib import Path
 
-FIXTURES = Path(__file__).resolve().parent / "fixtures"
+from tools.tests import PRODUCT_FIXTURES as FIXTURES
 
 
 def rows(name: str) -> list[dict[str, str]]:

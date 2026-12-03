@@ -5,7 +5,7 @@ from __future__ import annotations
 import time
 from pathlib import Path
 
-from scripts.owned_process import run as run_owned
+from tools.owned_process import run as run_owned
 
 
 def run(

@@ -15,14 +15,11 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "scripts"))
-sys.path.insert(0, str(ROOT))
-import fuzz_campaign
-
-from scripts import owned_process
+from scripts import fuzz_campaign
+from tools import owned_process
 from tools.evidence import process as evidence_process
 from tools.research import adapters
+from tools.tests import ROOT
 
 
 def gone(pid):
@@ -63,7 +60,7 @@ class OwnedProcess(unittest.TestCase):
             sys.executable,
             "-m",
             "unittest",
-            *("scripts.test_owned_process.OwnedProcess." + case for case in cases),
+            *("tools.tests.test_owned_process.OwnedProcess." + case for case in cases),
         ]
         result = owned_process.run(command, cwd=ROOT, timeout=20, max_output_bytes=32768)
         self.assertIsNone(result.reason)
@@ -130,19 +127,20 @@ class OwnedProcess(unittest.TestCase):
                 return proc
 
             child = (
-                "import "
-                "os,sys,json,pathlib,time;"
+                "import os,sys,json,pathlib,time;"
                 "pathlib.Path(sys.argv[1]).write_text(json.dumps([os.getpid(),os.getpgrp()]));"
                 "time.sleep(30)"
             )
+            # The nested runner is imported from the repository root, the child's cwd.
             outer = (
-                "import sys;sys.path.insert(0,sys.argv[1]);import "
-                'owned_process;owned_process.run([sys.executable,"-c",sys.argv[2],sys.argv[3]],'
+                "import sys;from tools import owned_process;"
+                'owned_process.run([sys.executable,"-c",sys.argv[1],sys.argv[2]],'
                 "timeout=30,max_output_bytes=64)"
             )
             with mock.patch.object(owned_process.subprocess, "Popen", create):
                 result = owned_process.run(
-                    [sys.executable, "-c", outer, str(ROOT / "scripts"), child, str(marker)],
+                    [sys.executable, "-c", outer, child, str(marker)],
+                    cwd=ROOT,
                     timeout=1,
                     max_output_bytes=128,
                 )

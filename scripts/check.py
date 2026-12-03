@@ -24,11 +24,13 @@ import time
 from pathlib import Path
 from typing import Callable
 
-sys.dont_write_bytecode = True
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from owned_process import run as run_owned  # noqa: E402
-
 ROOT = Path(__file__).resolve().parents[1]
+# Every Python module is imported from the repository root as `scripts.…` or `tools.…`.
+# This file is the one script that is started by path, so it adds the root itself.
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(ROOT))
+from tools.owned_process import run as run_owned  # noqa: E402
+
 PYTHON = sys.executable
 CARGO_FLAGS = ["--locked", "--offline"]
 PRODUCT = "pcap-evidence-product"
@@ -96,15 +98,9 @@ def feature_steps(_: Context) -> list[Step]:
     return steps
 
 
-def script_test_steps(_: Context) -> list[Step]:
-    return ok(
-        [PYTHON, "-m", "unittest", "discover", "-s", "tools/tests"],
-        [PYTHON, "-m", "unittest", "discover", "-s", "crates/product/tests", "-p", "*vectors.py"],
-        [PYTHON, "-m", "unittest", "tools.depth.test_opcua_crypto"],
-        [PYTHON, "scripts/test_semantic_tools.py"],
-        [PYTHON, "scripts/test_owned_process.py"],
-        [PYTHON, "scripts/test_oracle.py"],
-    )
+def script(name: str, *arguments: str) -> Command:
+    """A module under scripts/, run from the repository root so that its imports resolve."""
+    return [PYTHON, "-m", f"scripts.{name}", *arguments]
 
 
 def live_denial_steps(context: Context) -> list[Step]:
@@ -179,9 +175,10 @@ GATES: tuple[Gate, ...] = (
     Gate("test", "quick", lambda c: ok(
         cargo("test", "--workspace", "--all-targets", *CARGO_FLAGS))),
     Gate("fixtures", "quick", lambda c: ok(
-        [PYTHON, "scripts/make_fixtures.py", "--check"],
-        [PYTHON, "scripts/reference_verify.py"])),
-    Gate("script-tests", "quick", script_test_steps),
+        script("make_fixtures", "--check"),
+        script("reference_verify"))),
+    Gate("script-tests", "quick", lambda c: ok(
+        [PYTHON, "-m", "unittest", "discover", "-s", "tools/tests", "-t", "."])),
     Gate("web-tests", "quick", lambda c: ok(
         ["node", "--test", "desktop/web/model.test.mjs", "desktop/web/app.test.mjs"])),
     Gate("golden", "quick", lambda c: ok([PYTHON, "scripts/golden.py", "--check"]),
@@ -198,24 +195,25 @@ GATES: tuple[Gate, ...] = (
         cargo("check", "--manifest-path", "fuzz/Cargo.toml", "--target-dir",
               str(c.target / "fuzz"), *CARGO_FLAGS)), env=(("RUSTFLAGS", "--cfg fuzzing"),)),
     Gate("cli", "full", lambda c: ok(
-        [PYTHON, "scripts/check_cli.py", "--binary", c.binary("debug", "pcap-evidence")],
-        [PYTHON, "scripts/check_hardening_cli.py", "--binary",
-         c.binary("debug", "pcap-evidence")]), needs=("test",)),
+        script("check_cli", "--binary", c.binary("debug", "pcap-evidence")),
+        script("check_hardening_cli", "--binary",
+               c.binary("debug", "pcap-evidence"))), needs=("test",)),
     Gate("semantic-cases", "full", lambda c: ok(
-        [PYTHON, "scripts/semantic_case_runner.py", "--probe",
-         c.binary("release", "examples/semantic_probe"), "--output",
-         str(c.out / "semantic-cases.json")]), needs=("build-release",)),
+        script("semantic_case_runner", "--probe",
+               c.binary("release", "examples/semantic_probe"), "--output",
+               str(c.out / "semantic-cases.json"))), needs=("build-release",)),
     Gate("output-parity", "full", lambda c: ok(
-        [PYTHON, "scripts/validate_semantic_product.py", "--binary",
-         c.binary("release", "pcap-product"), "--output-dir", str(c.out / "output-parity")]),
+        script("validate_semantic_product", "--binary",
+               c.binary("release", "pcap-product"), "--output-dir", str(c.out / "output-parity"))),
          needs=("build-release",)),
     Gate("research-audit", "full", lambda c: ok(
         [PYTHON, "-m", "tools.research", "audit", "--root", str(ROOT)])),
     Gate("linked-abi", "full", lambda c: ok(
-        [PYTHON, "scripts/check_linked_abi.py", "--output", str(c.out / "linked-abi"),
-         "--library", c.binary("release", "libpcap_evidence_ffi.so")]), needs=("build-release",)),
+        script("check_linked_abi", "--output", str(c.out / "linked-abi"),
+               "--library", c.binary("release", "libpcap_evidence_ffi.so"))),
+         needs=("build-release",)),
     Gate("live-denial", "full", live_denial_steps, after=live_denial_after),
-    Gate("mutation", "full", lambda c: ok([PYTHON, "scripts/mutation_check.py"]), timeout=1800),
+    Gate("mutation", "full", lambda c: ok(script("mutation_check")), timeout=1800),
 )
 # fmt: on
 

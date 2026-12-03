@@ -13,10 +13,9 @@ from pathlib import Path
 
 from jsonschema import Draft202012Validator
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT))
-
 from tools.product.tlv import events as tlv_events
+
+ROOT = Path(__file__).resolve().parents[1]
 
 FIXTURES = (
     "dnp3_split_conflict.pcap",

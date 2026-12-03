@@ -14,8 +14,8 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
-from scripts.owned_process import run as run_owned
-from scripts.owned_process import stop_owned_process
+from tools.owned_process import run as run_owned
+from tools.owned_process import stop_owned_process
 
 from .contract import (
     LAYERS,

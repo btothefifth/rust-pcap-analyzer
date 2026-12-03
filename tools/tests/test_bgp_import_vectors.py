@@ -4,9 +4,10 @@ import copy
 import hashlib
 import json
 import unittest
-from pathlib import Path
 
-DATA = Path(__file__).with_name("fixtures") / "bgp_import_context.json"
+from tools.tests import PRODUCT_FIXTURES
+
+DATA = PRODUCT_FIXTURES / "bgp_import_context.json"
 
 
 def partition(c):

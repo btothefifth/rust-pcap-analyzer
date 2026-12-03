@@ -3,9 +3,10 @@
 import hashlib
 import struct
 import unittest
-from pathlib import Path
 
-FIXTURE = Path(__file__).with_name("fixtures") / "bgp_state.hex"
+from tools.tests import PRODUCT_FIXTURES
+
+FIXTURE = PRODUCT_FIXTURES / "bgp_state.hex"
 
 
 def vectors():

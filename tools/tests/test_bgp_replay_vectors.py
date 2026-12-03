@@ -7,9 +7,9 @@ import csv
 import hashlib
 import json
 import unittest
-from pathlib import Path
 
-FIXTURES = Path(__file__).resolve().parent / "fixtures"
+from tools.tests import PRODUCT_FIXTURES as FIXTURES
+
 DOMAIN = b"pcap-evidence/bgp/replay-prefix/v1\0"
 
 

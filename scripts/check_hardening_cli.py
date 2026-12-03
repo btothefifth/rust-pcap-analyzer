@@ -11,18 +11,15 @@ import argparse
 import hashlib
 import json
 import subprocess
-import sys
 import tempfile
 from pathlib import Path
 
-sys.dont_write_bytecode = True
-from build_hardening_corpus import seeds
+from scripts.build_hardening_corpus import seeds
+from scripts.check_cli import provenance
+from scripts.reference_verify import parse
 
 
 def check(binary: Path) -> dict:
-    from check_cli import provenance
-    from reference_verify import parse
-
     checked = 0
     rebuilt = 0
     with tempfile.TemporaryDirectory(prefix="pcap-hardening-") as directory:

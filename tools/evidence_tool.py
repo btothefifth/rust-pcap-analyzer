@@ -6,8 +6,14 @@ from __future__ import annotations
 import sqlite3
 import subprocess
 import sys
+from pathlib import Path
 
-from evidence.common import InvalidEvidence
+if not __package__:
+    # Started by path (`python3 tools/evidence_tool.py …`) rather than with `-m`: the
+    # repository root, where the `tools` package lives, is not on the import path yet.
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from tools.evidence.common import InvalidEvidence  # noqa: E402
 
 
 def main() -> int:
@@ -19,17 +25,17 @@ def main() -> int:
         return 2
     command, args = sys.argv[1], sys.argv[2:]
     if command == "index":
-        from evidence.index import main as run
+        from tools.evidence.index import main as run
     elif command == "oracle":
-        from evidence.oracles import main as run
+        from tools.evidence.oracles import main as run
     elif command == "corpus":
-        from evidence.corpus import main as run
+        from tools.evidence.corpus import main as run
     elif command == "differential":
-        from evidence.differential import main as run
+        from tools.evidence.differential import main as run
     elif command == "minimize":
-        from evidence.minimize import main as run
+        from tools.evidence.minimize import main as run
     elif command == "benchmark":
-        from evidence.benchmark import main as run
+        from tools.evidence.benchmark import main as run
     else:
         print(f"unknown tool: {command}", file=sys.stderr)
         return 2
