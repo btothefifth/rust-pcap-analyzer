@@ -542,7 +542,7 @@ pub fn analyze_file(
                 q.borrow_mut().charge(encoded.len() as u64)?;
                 p.table.seek(SeekFrom::End(0))?;
                 p.table.write_all(&encoded)?;
-                let mut body = Encoder(encoded);
+                let mut body = Encoder::from_bytes(encoded);
                 body.u64(record.raw().len() as u64);
                 body.hash(&sha256::digest(record.raw()));
                 if let Some(t) = meta.timestamp {
