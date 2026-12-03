@@ -68,5 +68,5 @@ mutation targets, fuzz harnesses and multi-platform CI configuration.
 
 **Historical baseline validation:** the initial configured Windows gate passed with
 Rust 1.85.1 and the native linker. Later hardening evidence is recorded above and
-in `docs/VALIDATION.md`; no claims of equivalence to Arkime/Wireshark or success on
+in `docs/archive/2026/VALIDATION.md`; no claims of equivalence to Arkime/Wireshark or success on
 an external capture corpus are made.

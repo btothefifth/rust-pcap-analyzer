@@ -13,7 +13,7 @@ results can be checked against the source capture.
 - **`pcap-evidence-stream`** provides bounded-window streaming analysis and
   event output. Its coverage and history limits are described in the
   [streaming contract](docs/streaming/CONTRACT.md).
-- **`pcap-depth`**, in the opt-in `product/` workspace, adds bounded offline
+- **`pcap-depth`**, in `crates/product`, adds bounded offline
   protocol analysis and source-bound BGP capture, MRT, and BMP stores. It can
   replay, query, export, and analyze persisted route evidence. See the
   [BGP completion contract](docs/product/BGP_COMPLETION.md),
@@ -21,17 +21,17 @@ results can be checked against the source capture.
   [BMP contract](docs/product/BGP_BMP.md), and
   [persisted consumer contract](docs/product/BGP_PERSISTED.md).
 
-The root CLI offers a quick inspection of a checked-in synthetic capture:
+The snapshot CLI offers a quick inspection of a checked-in synthetic capture:
 
 ```sh
-cargo run --locked --offline -- inspect tests/fixtures/mixed_sections.pcapng
+cargo run --locked --offline --bin pcap-evidence -- inspect crates/snapshot/tests/fixtures/mixed_sections.pcapng
 ```
 
 For bounded product analysis of a capture, use a new workspace directory:
 
 ```sh
-cargo run --manifest-path product/Cargo.toml --locked --offline --bin pcap-depth -- analyze capture.pcap --workspace depth-run --format ndjson
-cargo run --manifest-path product/Cargo.toml --locked --offline --bin pcap-depth -- bgp state depth-run/bgp.journal --output bgp-state.json
+cargo run --locked --offline --bin pcap-depth -- analyze capture.pcap --workspace depth-run --format ndjson
+cargo run --locked --offline --bin pcap-depth -- bgp state depth-run/bgp.journal --output bgp-state.json
 ```
 
 The second command reads the sealed journal produced by the first. Product
@@ -61,13 +61,14 @@ The public corpus manifest does not fetch captures by default.
 
 ## Build and reference
 
-The repository pins Rust 1.85.1 in `rust-toolchain.toml`. The core CLI can be
-built and run offline once that toolchain is available. Python is used for
-repository validation and fixture tooling, not by the Rust application.
+The repository pins Rust 1.85.1 in `rust-toolchain.toml`. Every crate is a
+member of one Cargo workspace with no external dependencies, so the tools
+build and run offline. Python is used for the local gate
+(`python3 scripts/check.py`) and fixture tooling, not by the Rust applications.
 
 - [Modbus/TCP parser profile](docs/product/NEXT_PARSER_SLICE.md)
 - [Library API](docs/API.md) and [file formats](docs/FORMAT.md)
-- [Current implementation pointer](docs/implementation/CURRENT.md) and
-  [validation evidence](docs/VALIDATION.md)
+- [Status](docs/STATUS.md), [contributing and local checks](CONTRIBUTING.md) and the
+  [architecture plan](docs/implementation/ARCHITECTURE_PLAN.md)
 - [Engineering contract](docs/ENGINEERING.md) and [source references](docs/SOURCES.md)
 - [MIT license](LICENSE)

@@ -1,18 +1,15 @@
 # Rust TCP history candidate
 
-Contract: `../docs/history/CONTRACT.md`. This crate adds disk-retained TCP evidence;
+Contract: [`docs/history/CONTRACT.md`](../../docs/history/CONTRACT.md). This crate adds disk-retained TCP evidence;
 it is not a replacement for `pcap-stream` or complete unlimited application history.
-It uses only local Rust path dependencies. No compiler or dependencies are installed
-by these commands.
+It uses only workspace path dependencies.
 
 ```sh
-cargo fmt --manifest-path history/Cargo.toml --all
-cargo test --manifest-path history/Cargo.toml --locked --offline --all-targets
-cargo build --manifest-path history/Cargo.toml --locked --offline --release
-history/target/release/pcap-history build capture.pcap history-new --max-disk-bytes 1073741824
-history/target/release/pcap-history generations capture.pcap history-new
-history/target/release/pcap-history range capture.pcap history-new GENERATION_HEX 0 0 256
-history/target/release/pcap-history verify capture.pcap history-new replay-new
+cargo build --locked --offline --release -p pcap-evidence-history
+target/release/pcap-history build capture.pcap history-new --max-disk-bytes 1073741824
+target/release/pcap-history generations capture.pcap history-new
+target/release/pcap-history range capture.pcap history-new GENERATION_HEX 0 0 256
+target/release/pcap-history verify capture.pcap history-new replay-new
 python -m tools.history_native capture.pcap history-new
 ```
 

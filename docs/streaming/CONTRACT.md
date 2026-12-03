@@ -3,8 +3,7 @@
 This is the written contract for the delivered source. The local Windows native
 gate for the current source passed; that is not a claim of API stability,
 cross-platform CI success, production qualification or real-world protocol
-coverage. The remaining boundaries are recorded in `docs/VALIDATION.md` and
-`docs/DESIGN_GAPS.md`.
+coverage. The remaining boundaries are recorded in `docs/STATUS.md`.
 
 ## Two analysis paths
 

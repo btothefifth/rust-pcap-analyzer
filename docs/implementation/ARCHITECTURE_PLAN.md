@@ -1037,6 +1037,16 @@ crate graph and the pipeline), `CONTRIBUTING.md`, `CHANGELOG.md`,
 Exit: docs gate passes; `AGENTS.md` points at `ARCHITECTURE.md` and
 `docs/STATUS.md`.
 
+## Progress
+
+Updated as packages land on `main`. Deviations from the package text are
+listed so the next reader does not look for something that was not built.
+
+| Package | State | Notes |
+|---|---|---|
+| P0 | done | Baseline: both old validators passed; 1308 tests. Goldens are driven by `scripts/golden.py` (676 cases) and the `golden` gate rather than one Rust test per crate, so they also cover the binaries end to end. |
+| P1 | done | `scripts/package.py` and its test were deleted instead of edited: `git archive` replaces a source packager that needed a tracked manifest. `check.py full` from a clean `target/`: 21 gates, 5 minutes, 2.1 GB. Code-path references inside the remaining documents are stale until P10. |
+
 ## 5. Owner decisions (answered 2026-12-03)
 
 | # | Decision | Answer |
