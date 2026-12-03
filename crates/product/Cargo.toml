@@ -21,6 +21,7 @@ binary = []
 
 [dependencies]
 pcap-evidence = { path = "../snapshot" }
+pcap-evidence-core = { path = "../core" }
 pcap-evidence-stream = { path = "../stream" }
 
 [[test]]

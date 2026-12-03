@@ -41,7 +41,9 @@ ALLOWED_DEPENDENCIES: dict[str, set[str]] = {
     "pcap-evidence": {"pcap-evidence-core"},
     "pcap-evidence-stream": {"pcap-evidence-core", "pcap-evidence"},
     "pcap-evidence-history": {"pcap-evidence-core", "pcap-evidence"},
-    "pcap-evidence-product": {"pcap-evidence", "pcap-evidence-stream"},
+    "pcap-evidence-product": {
+        "pcap-evidence-core", "pcap-evidence", "pcap-evidence-stream",
+    },
     "pcap-evidence-history-app": {
         "pcap-evidence", "pcap-evidence-history", "pcap-evidence-product",
     },

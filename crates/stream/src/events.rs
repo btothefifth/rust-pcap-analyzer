@@ -1,11 +1,10 @@
 //! Versioned events. All 64/128-bit identities, positions and times are decimal
 //! strings so JavaScript/JSON consumers cannot silently round them.
 use crate::{Error, ErrorCode, Result};
-use pcap_evidence::{
-    json::Json,
-    provenance::{EvidenceBytes, PacketId, SourceSpan},
-    sha256,
-};
+use pcap_evidence::{json::Json, sha256};
+/// The evidence record and its JSON projection live in the kernel so that sinks
+/// which only project bytes do not need this crate.
+pub use pcap_evidence_core::provenance::{packet_ref, Evidence};
 use std::io::Write;
 
 pub const SCHEMA: &str = "pcap-evidence.event.v1";
@@ -78,63 +77,6 @@ impl EventKind {
             Self::Boundary => "coverage.boundary",
         }
     }
-}
-#[derive(Clone, Debug, Default)]
-pub struct Evidence {
-    /// Exact selected source-byte mapping; not alternative retransmission truth.
-    pub spans: Vec<SourceSpan>,
-    /// Includes contributors with no selected payload (e.g. an ACK or duplicate).
-    pub packets: Vec<PacketId>,
-    pub reconstructed_sha256: Option<[u8; 32]>,
-    pub byte_length: usize,
-}
-impl Evidence {
-    pub fn bytes(bytes: &EvidenceBytes) -> Self {
-        Self {
-            spans: bytes.spans().to_vec(),
-            packets: bytes.packets(),
-            reconstructed_sha256: Some(sha256::digest(bytes.data())),
-            byte_length: bytes.len(),
-        }
-    }
-    pub fn packets(mut packets: Vec<PacketId>) -> Self {
-        packets.sort();
-        packets.dedup();
-        Self {
-            packets,
-            ..Self::default()
-        }
-    }
-    pub fn json(&self) -> Json {
-        Json::object([
-            ("byte_length", self.byte_length.to_string().into()),
-            (
-                "reconstructed_sha256",
-                self.reconstructed_sha256
-                    .map_or(Json::Null, |h| sha256::hex(&h).into()),
-            ),
-            ("packets", Json::array(self.packets.iter().map(packet_ref))),
-            (
-                "spans",
-                Json::array(self.spans.iter().map(|s| {
-                    Json::object([
-                        ("frame", s.packet.frame.to_string().into()),
-                        ("record_offset", s.packet.record_offset.to_string().into()),
-                        ("packet_start", s.packet_start.to_string().into()),
-                        ("start", s.start.to_string().into()),
-                        ("end", s.end.to_string().into()),
-                    ])
-                })),
-            ),
-        ])
-    }
-}
-pub fn packet_ref(p: &PacketId) -> Json {
-    // PacketId.capture is a provisional namespace internally, never a source hash.
-    Json::object([
-        ("frame", p.frame.to_string().into()),
-        ("record_offset", p.record_offset.to_string().into()),
-    ])
 }
 #[derive(Clone, Debug)]
 pub struct Event {

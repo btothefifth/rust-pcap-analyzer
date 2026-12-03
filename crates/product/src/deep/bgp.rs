@@ -897,7 +897,7 @@ fn attributes_json(a: &PathAttributes) -> Json {
 }
 
 fn pcap_evidence(bytes: &EvidenceBytes) -> Json {
-    pcap_evidence_stream::events::Evidence::bytes(bytes).json()
+    pcap_evidence_core::provenance::Evidence::bytes(bytes).json()
 }
 
 fn notification_detail(b: &[u8]) -> Json {

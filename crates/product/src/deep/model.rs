@@ -207,7 +207,7 @@ impl Report {
             ("normative_conformance_certified", false.into()),
             (
                 "evidence",
-                pcap_evidence_stream::events::Evidence::bytes(&self.evidence).json(),
+                pcap_evidence_core::provenance::Evidence::bytes(&self.evidence).json(),
             ),
             (
                 "fields",

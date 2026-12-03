@@ -488,13 +488,13 @@ impl Parser {
                 )?;
                 report.add(
                     "application_evidence",
-                    pcap_evidence_stream::events::Evidence::bytes(&state.pending).json(),
+                    pcap_evidence_core::provenance::Evidence::bytes(&state.pending).json(),
                     0..0,
                     "exact_transport_reassembled_apdu_including_header",
                 )?;
                 report.add(
                     "link_frame_evidence",
-                    pcap_evidence_stream::events::Evidence::bytes(&state.wire).json(),
+                    pcap_evidence_core::provenance::Evidence::bytes(&state.wire).json(),
                     0..0,
                     "crc_validated_link_frames_including_duplicate_witnesses",
                 )?;
@@ -507,7 +507,7 @@ impl Parser {
                         ("function", function.into()),
                         (
                             "header_evidence",
-                            pcap_evidence_stream::events::Evidence::bytes(
+                            pcap_evidence_core::provenance::Evidence::bytes(
                                 &state.pending.slice(0..header)?,
                             )
                             .json(),
@@ -693,14 +693,14 @@ impl Parser {
         let mut r = Report::new("application.boundary", &pending, &self.limits)?;
         let mut states = Vec::new();
         if let Some(pending) = cotp {
-            states.push(pcap_evidence_stream::events::Evidence::bytes(&pending).json());
+            states.push(pcap_evidence_core::provenance::Evidence::bytes(&pending).json());
         }
         for s in dnp.into_values() {
-            states.push(pcap_evidence_stream::events::Evidence::bytes(&s.pending).json());
-            states.push(pcap_evidence_stream::events::Evidence::bytes(&s.wire).json());
+            states.push(pcap_evidence_core::provenance::Evidence::bytes(&s.pending).json());
+            states.push(pcap_evidence_core::provenance::Evidence::bytes(&s.wire).json());
         }
         for s in ua.into_values() {
-            states.push(pcap_evidence_stream::events::Evidence::bytes(&s.pending).json());
+            states.push(pcap_evidence_core::provenance::Evidence::bytes(&s.pending).json());
         }
         r.add(
             "discarded_state_evidence",

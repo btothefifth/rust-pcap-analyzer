@@ -42,6 +42,7 @@ name = "pcap-evidence-product"
 version = "0.2.0"
 dependencies = [
  "pcap-evidence",
+ "pcap-evidence-core",
  "pcap-evidence-stream",
 ]
 
