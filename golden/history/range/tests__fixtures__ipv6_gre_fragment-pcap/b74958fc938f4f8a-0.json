@@ -1,0 +1,5 @@
+{
+ "exit": 0,
+ "stderr": "",
+ "stdout": "{\"schema\":\"pcap-evidence.history-range.v1\",\"source_sha256\":\"bce211c265ac5aa3977448b029b8deea34700c5ec33015aba7b625fc43bdc650\",\"generation\":\"b74958fc938f4f8ade121f2c8275a00422075ce2ac35c0d655c6755268584c73\",\"direction\":0,\"integrity_checked\":true,\"semantic_replay_verified\":false,\"pieces\":[{\"start\":\"0\",\"end\":\"12\",\"status\":\"candidate\",\"observation_ids\":[0],\"bytes_hex\":\"002b00000006010300110001\"},{\"start\":\"12\",\"end\":\"65536\",\"status\":\"gap\",\"observation_ids\":[],\"bytes_hex\":null}],\"observations\":[{\"id\":0,\"journal_sequence\":\"20\",\"packet\":\"11\",\"start\":\"0\",\"end\":\"12\",\"placement_selected\":true,\"policy_assumption\":false,\"decision_reasons\":[],\"state_before_sha256\":\"f6fb7fff0948fce52c59b99f0a93a4b6cbcb796d1e8f064728e2b3d43da46515\",\"state_after_sha256\":\"5be0dbdd982fb79d86218c7bcafd37602774ed60a80faf82c296865e3c852ac3\",\"tcp_header_bytes\":20,\"payload_sha256\":\"b31d9aabb456a9ee7149dbd54bb4c91bee90c191e8e65405dc68f8d4a7bfe7d0\",\"witnesses\":[{\"frame\":\"11\",\"source_offset\":\"1125\",\"packet_start\":34,\"raw_start\":0,\"raw_end\":32}]}]}\n"
+}

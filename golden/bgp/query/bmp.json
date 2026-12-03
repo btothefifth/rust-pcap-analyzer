@@ -1,0 +1,6 @@
+{
+ "exit": 0,
+ "output": "{\"endpoint_state_claimed\":false,\"routes\":[],\"schema\":\"pcap-evidence.bgp.persisted-query.v1\",\"store\":{\"original_namespace\":\"bmp-source-sha256:0bacbe7f6673619f8e3d5027346f8bf67e3a9f5d08f496b67b5856af6bf9faab:checkpoint:golden\",\"peer_relationship\":\"unknown\",\"peer_relationship_basis\":\"default_unknown\",\"sealed_store\":{\"checkpoint_id\":\"golden\",\"records\":2,\"schema\":\"pcap-evidence.bgp.bmp-source-store.v1\",\"source_authenticated\":false,\"source_bytes\":228,\"source_id\":\"golden-bmp\",\"source_sha256\":\"0bacbe7f6673619f8e3d5027346f8bf67e3a9f5d08f496b67b5856af6bf9faab\",\"terminal_sha256\":\"81bb0dc31d9a2ad1dfd4f09078f78e144a15ea254c417b3ef6498f808c74f6d0\"},\"source_authenticated\":false,\"terminal_sha256\":\"81bb0dc31d9a2ad1dfd4f09078f78e144a15ea254c417b3ef6498f808c74f6d0\"}}\n",
+ "stderr": "",
+ "stdout": ""
+}

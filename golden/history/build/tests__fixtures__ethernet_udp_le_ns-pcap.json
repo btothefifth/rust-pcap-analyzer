@@ -1,0 +1,16 @@
+{
+ "exit": 0,
+ "files": {
+  "journal.bin": {
+   "bytes": 690,
+   "sha256": "cc22c97e9a65f78d4e0d6a211e36e3df77edeaa80815337237538f0bdcb3c188"
+  },
+  "packets.idx": {
+   "bytes": 80,
+   "sha256": "1d8606f06c0a728f5486ff12ce275aa48f1cbf007cbc9492d9482ed181d48719"
+  },
+  "ranges.idx": ""
+ },
+ "stderr": "",
+ "stdout": "{\"schema\":\"pcap-evidence.history-summary.v1\",\"source_sha256\":\"9628b778819891680ca1e97ca86db727fa37b518a8fb8e812dc4f1aa06b16594\",\"source_bytes\":\"90\",\"packets\":\"1\",\"tcp_records\":\"0\",\"notices\":\"1\",\"intervals\":\"0\",\"logical_disk_high_water\":\"770\",\"journal_sealed\":true,\"history_scope\":\"retained_tcp_observations_and_generation_hypotheses\",\"complete_application_history\":false,\"endpoint_truth_established\":false}\n"
+}

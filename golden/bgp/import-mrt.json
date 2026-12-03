@@ -1,0 +1,12 @@
+{
+ "exit": 0,
+ "files": {
+  "bgp.mrt": {
+   "bytes": 396,
+   "sha256": "01e84deae20f54cabc7baaf8bae2f1ab2cc20f7f683c8f915bc8caeae265f531"
+  },
+  "receipt.json": "{\"schema\":\"pcap-evidence.bgp.mrt-import-receipt.v2\",\"store\":{\"schema\":\"pcap-evidence.bgp.mrt-source-store.v1\",\"source_id\":\"golden-mrt\",\"checkpoint_id\":\"golden\",\"source_sha256\":\"5cbdf6f3a6bb9a15c21d176589fb1cde8b4f83a700bf4957101c6e22a5f29e6d\",\"source_bytes\":\"290\",\"records\":\"6\",\"terminal_sha256\":\"506bdea7b4f99f20bd8ee4806c7c87dd0f05bd22e6d931bf28289893c671a153\",\"sealed\":true,\"source_authenticated\":false,\"endpoint_state_claimed\":false},\"collector_candidates\":\"0\",\"bgp4mp_route_candidates\":\"0\",\"bgp4mp_events\":\"6\",\"bgp4mp_peer_relationship\":\"unknown\",\"bgp4mp_peer_relationship_basis\":\"default_unknown\",\"unsupported_rib_entries\":\"0\",\"source_authenticated\":false,\"endpoint_state_claimed\":false}"
+ },
+ "stderr": "",
+ "stdout": ""
+}

@@ -1,0 +1,353 @@
+#!/usr/bin/env python3
+"""Pin the observable output of every command-line tool over the checked-in fixtures.
+
+    python3 scripts/golden.py --check     compare against golden/
+    python3 scripts/golden.py --update    rewrite golden/
+
+Each case runs one binary from the build directory and records its exit code,
+stdout, stderr and any files it wrote. Text up to 64 KiB is stored in full so a
+diff is readable; anything larger or binary is stored as length and SHA-256.
+A case that changes is a behaviour change: update it in the same commit and
+name it in the commit message.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+GOLDEN = ROOT / "golden"
+INLINE_LIMIT = 64 * 1024
+TIMEOUT_SECONDS = 120
+
+
+def binary_dir() -> Path:
+    target = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target"))
+    if not target.is_absolute():
+        target = ROOT / target
+    return target / os.environ.get("GOLDEN_PROFILE", "debug")
+
+
+def captures(*directories: str) -> list[Path]:
+    found: list[Path] = []
+    for directory in directories:
+        base = ROOT / directory
+        found += sorted(p for p in base.rglob("*") if p.suffix in {".pcap", ".pcapng"})
+    return found
+
+
+def case_name(path: Path) -> str:
+    return "__".join(path.relative_to(ROOT).with_suffix("").parts) + path.suffix.replace(".", "-")
+
+
+# ---------------------------------------------------------------------------
+# Synthetic BGP collector sources. They mirror the smallest valid sources used
+# by the Rust command-line tests: two OPENs and one IPv4 unicast announcement.
+
+
+def _bgp(kind: int, body: bytes) -> bytes:
+    return b"\xff" * 16 + struct.pack(">HB", 19 + len(body), kind) + body
+
+
+def _open(asn: int, router: int) -> bytes:
+    return _bgp(1, bytes([4]) + struct.pack(">H", asn) + bytes([0, 90, 192, 0, 2, router, 0]))
+
+
+def _update(as_width: int) -> bytes:
+    path = struct.pack(">H" if as_width == 2 else ">I", 65001)
+    attrs = bytes([0x40, 1, 1, 0, 0x40, 2, as_width + 2, 2, 1]) + path
+    attrs += bytes([0x40, 3, 4, 192, 0, 2, 1, 0x40, 5, 4]) + struct.pack(">I", 200)
+    body = b"\x00\x00" + struct.pack(">H", len(attrs)) + attrs + bytes([24, 198, 51, 100])
+    return _bgp(2, body)
+
+
+def mrt_source() -> bytes:
+    def record(subtype: int, payload: bytes) -> bytes:
+        body = bytes([0xFD, 0xE9, 0xFD, 0xE8, 0, 7, 0, 1, 192, 0, 2, 1, 192, 0, 2, 254]) + payload
+        return struct.pack(">IHHI", 100, 16, subtype, len(body)) + body
+
+    return b"".join(
+        [
+            record(0, bytes([0, 3, 0, 4])),
+            record(1, _open(65001, 1)),
+            record(6, _open(65000, 254)),
+            record(0, bytes([0, 4, 0, 5])),
+            record(0, bytes([0, 5, 0, 6])),
+            record(1, _update(2)),
+        ]
+    )
+
+
+def bmp_source() -> bytes:
+    peer = bytes(2) + bytes(20) + bytes([192, 0, 2, 1]) + struct.pack(">I", 65001)
+    peer += bytes([192, 0, 2, 1]) + struct.pack(">II", 100, 0)
+
+    def record(kind: int, body: bytes) -> bytes:
+        return bytes([3]) + struct.pack(">IB", 6 + len(body), kind) + body
+
+    up = peer + bytes(12) + bytes([192, 0, 2, 254, 0, 179, 0x9C, 0x40])
+    up += _open(65000, 254) + _open(65001, 1)
+    return record(3, up) + record(0, peer + _update(4))
+
+
+# ---------------------------------------------------------------------------
+
+
+def digest(data: bytes) -> dict:
+    return {"bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+
+
+def render(data: bytes, scrub: list[tuple[str, str]]) -> dict | str:
+    """Full text when small and UTF-8, otherwise length and digest."""
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        return digest(data)
+    for old, new in scrub:
+        text = text.replace(old, new)
+    if len(text.encode("utf-8")) > INLINE_LIMIT:
+        return digest(text.encode("utf-8"))
+    return text
+
+
+def run(binary: str, args: list[str], scrub: list[tuple[str, str]], outputs: Path | None = None) -> dict:
+    command = [str(binary_dir() / binary), *args]
+    done = subprocess.run(command, cwd=ROOT, capture_output=True, timeout=TIMEOUT_SECONDS, check=False)
+    result: dict = {
+        "exit": done.returncode,
+        "stdout": render(done.stdout, scrub),
+        "stderr": render(done.stderr, scrub),
+    }
+    if outputs is not None and outputs.exists():
+        files = {}
+        for path in sorted(p for p in outputs.rglob("*") if p.is_file()):
+            files[path.relative_to(outputs).as_posix()] = render(path.read_bytes(), scrub)
+        result["files"] = files
+    return result
+
+
+def rel(path: Path) -> str:
+    return path.relative_to(ROOT).as_posix()
+
+
+def collect() -> dict[str, dict]:
+    cases: dict[str, dict] = {}
+    core = captures("tests/fixtures", "fixtures/semantics")
+    product = captures("product/tests/fixtures")
+    history = captures("history/fixtures")
+
+    with tempfile.TemporaryDirectory(prefix="golden-") as scratch_name:
+        scratch = Path(scratch_name)
+        scrub = [(str(scratch), "<SCRATCH>"), (str(ROOT), "<ROOT>")]
+
+        for capture in core:
+            name = case_name(capture)
+            cases[f"snapshot/analyze/{name}"] = run("pcap-evidence", ["analyze", rel(capture)], scrub)
+            cases[f"snapshot/analyze-evidence-payload/{name}"] = run(
+                "pcap-evidence", ["analyze", rel(capture), "--evidence", "--include-payload"], scrub
+            )
+            cases[f"snapshot/inspect/{name}"] = run("pcap-evidence", ["inspect", rel(capture)], scrub)
+
+        for capture in core + product + history:
+            name = case_name(capture)
+            cases[f"stream/analyze/{name}"] = run(
+                "pcap-stream", ["analyze", rel(capture), "--run-id", "golden"], scrub
+            )
+            cases[f"stream/analyze-evidence-payload/{name}"] = run(
+                "pcap-stream",
+                ["analyze", rel(capture), "--run-id", "golden", "--evidence", "--include-payload",
+                 "--allow-port-hints"],
+                scrub,
+            )
+
+        for capture in core + product:
+            name = case_name(capture)
+            for fmt in ("ndjson", "tlv"):
+                cases[f"product/analyze-{fmt}/{name}"] = run(
+                    "pcap-product", ["analyze", rel(capture), "--run-id", "golden", "--format", fmt], scrub
+                )
+            workspace = scratch / "depth" / name
+            workspace.parent.mkdir(parents=True, exist_ok=True)
+            cases[f"depth/analyze/{name}"] = run(
+                "pcap-depth", ["analyze", rel(capture), "--workspace", str(workspace)], scrub, workspace
+            )
+        cases["product/registry"] = run("pcap-product", ["registry"], scrub)
+
+        for capture in core + history:
+            name = case_name(capture)
+            workspace = scratch / "history" / name
+            workspace.parent.mkdir(parents=True, exist_ok=True)
+            built = run("pcap-history", ["build", rel(capture), str(workspace)], scrub, workspace)
+            cases[f"history/build/{name}"] = built
+            if built["exit"] != 0:
+                continue
+            listing = subprocess.run(
+                [str(binary_dir() / "pcap-history"), "generations", rel(capture), str(workspace)],
+                cwd=ROOT, capture_output=True, timeout=TIMEOUT_SECONDS, check=False,
+            )
+            cases[f"history/generations/{name}"] = {
+                "exit": listing.returncode,
+                "stdout": render(listing.stdout, scrub),
+                "stderr": render(listing.stderr, scrub),
+            }
+            if listing.returncode != 0:
+                continue
+            for generation in json.loads(listing.stdout)["generations"][:4]:
+                for direction in ("0", "1"):
+                    cases[f"history/range/{name}/{generation[:16]}-{direction}"] = run(
+                        "pcap-history",
+                        ["range", rel(capture), str(workspace), generation, direction, "0", "65536"],
+                        scrub,
+                    )
+                    for protocol in ("modbus", "dnp3"):
+                        output = scratch / "history-app" / name / f"{generation[:16]}-{direction}-{protocol}.ndjson"
+                        output.parent.mkdir(parents=True, exist_ok=True)
+                        cases[f"history-app/{protocol}/{name}/{generation[:16]}-{direction}"] = run(
+                            "pcap-evidence-history-app",
+                            [rel(capture), str(workspace), generation, direction, protocol, str(output)],
+                            scrub,
+                            output.parent if output.exists() else None,
+                        ) | ({"output": render(output.read_bytes(), scrub)} if output.exists() else {})
+
+        bgp = scratch / "bgp"
+        bgp.mkdir()
+        (bgp / "source.mrt").write_bytes(mrt_source())
+        (bgp / "source.bmp").write_bytes(bmp_source())
+        stores: dict[str, Path] = {}
+        for kind in ("mrt", "bmp"):
+            workspace = bgp / f"{kind}-workspace"
+            cases[f"bgp/import-{kind}"] = run(
+                "pcap-depth",
+                ["bgp", f"import-{kind}", str(bgp / f"source.{kind}"), "--workspace", str(workspace),
+                 "--source-id", f"golden-{kind}", "--checkpoint", "golden"],
+                scrub,
+                workspace,
+            )
+            stores[kind] = workspace / f"bgp.{kind}"
+        stream_workspace = bgp / "stream-workspace"
+        cases["bgp/import-mrt-stream"] = run(
+            "pcap-depth",
+            ["bgp", "import-mrt-stream", str(bgp / "source.mrt"), "--workspace", str(stream_workspace),
+             "--source-id", "golden-stream", "--checkpoint", "golden",
+             "--max-source-bytes", "1048576", "--max-store-bytes", "1048576", "--max-record-bytes", "65536",
+             "--max-records", "1024", "--max-work", "16777216"],
+            scrub,
+            stream_workspace,
+        )
+        captured = scratch / "depth" / case_name(ROOT / "product/tests/fixtures/bgp.pcap")
+        for candidate in sorted(captured.glob("*")) if captured.exists() else []:
+            if candidate.read_bytes()[:8] == b"PCBGP001":
+                stores["captured"] = candidate
+        policy_profile = bgp / "policy.txt"
+        policy_profile.write_text(
+            "schema=pcap-evidence.bgp.persisted-policy.v1\nprovenance=synthetic-explicit-owner\n"
+            "comparison_context=router-fixture\nmissing_local_preference=100\nmed_rule=skip\nage_rule=skip\n",
+            encoding="utf-8",
+        )
+
+        def with_output(name: str, arguments: list[str], output: Path) -> None:
+            case = run("pcap-depth", [*arguments, "--output", str(output)], scrub)
+            if output.exists():
+                case["output"] = render(output.read_bytes(), scrub)
+            cases[name] = case
+
+        for kind, store in sorted(stores.items()):
+            if not store.exists():
+                continue
+            for command in ("replay", "state", "export", "query", "changes"):
+                with_output(f"bgp/{command}/{kind}", ["bgp", command, str(store)], bgp / f"{kind}-{command}.json")
+            for command in ("query", "state"):
+                with_output(
+                    f"bgp/{command}-external/{kind}",
+                    ["bgp", command, str(store), "--peer-relationship", "external"],
+                    bgp / f"{kind}-{command}-external.json",
+                )
+            with_output(
+                f"bgp/policy/{kind}",
+                ["bgp", "policy", str(store), "--policy-profile", str(policy_profile),
+                 "--peer-relationship", "external"],
+                bgp / f"{kind}-policy.json",
+            )
+        if stores["mrt"].exists() and stores["bmp"].exists():
+            with_output(
+                "bgp/associate/mrt-bmp",
+                ["bgp", "associate", str(stores["mrt"]), "--with-store", str(stores["bmp"]),
+                 "--comparison-namespace", "golden", "--clock-policy", "ignore",
+                 "--clock-basis", "synthetic-spatial-only", "--peer-relationship", "external",
+                 "--other-peer-relationship", "external"],
+                bgp / "associate.json",
+            )
+        stream_store = stream_workspace / "bgp.mrt-stream"
+        if stream_store.exists():
+            chronology = bgp / "chronology-workspace"
+            cases["bgp/chronology/stream"] = run(
+                "pcap-depth",
+                ["bgp", "chronology", str(stream_store), "--workspace", str(chronology),
+                 "--peer-relationship", "unknown", "--max-source-bytes", "1048576",
+                 "--max-store-bytes", "4194304", "--max-output-bytes", "2097152"],
+                scrub,
+                chronology,
+            )
+    return cases
+
+
+def path_for(name: str) -> Path:
+    return GOLDEN / (name + ".json")
+
+
+def encode(case: dict) -> str:
+    return json.dumps(case, indent=1, sort_keys=True, ensure_ascii=False) + "\n"
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--check", action="store_true")
+    mode.add_argument("--update", action="store_true")
+    args = parser.parse_args()
+
+    missing = [b for b in ("pcap-evidence", "pcap-stream", "pcap-product", "pcap-depth", "pcap-history",
+                           "pcap-evidence-history-app") if not (binary_dir() / b).exists()]
+    if missing:
+        print(f"golden: missing binaries in {binary_dir()}: {', '.join(missing)}", file=sys.stderr)
+        return 2
+
+    cases = collect()
+    if args.update:
+        if GOLDEN.exists():
+            shutil.rmtree(GOLDEN)
+        for name, case in cases.items():
+            path = path_for(name)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(encode(case), encoding="utf-8")
+        total = sum(p.stat().st_size for p in GOLDEN.rglob("*.json"))
+        print(f"golden: wrote {len(cases)} cases, {total} bytes")
+        return 0
+
+    failures = []
+    for name, case in cases.items():
+        path = path_for(name)
+        if not path.exists():
+            failures.append(f"new case without golden file: {name}")
+        elif path.read_text(encoding="utf-8") != encode(case):
+            failures.append(f"output changed: {name}")
+    known = {path_for(name) for name in cases}
+    for path in sorted(GOLDEN.rglob("*.json")) if GOLDEN.exists() else []:
+        if path not in known:
+            failures.append(f"golden file without case: {path.relative_to(ROOT)}")
+    for failure in failures:
+        print(f"golden: {failure}", file=sys.stderr)
+    print(f"golden: {len(cases) - len([f for f in failures if 'changed' in f])}/{len(cases)} cases match")
+    return 1 if failures else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

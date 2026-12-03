@@ -1,0 +1,5 @@
+{
+ "exit": 4,
+ "stderr": "{\"error\":{\"code\":\"truncated\",\"offset\":\"24\",\"field\":\"record\",\"detail\":\"need 66 bytes; have 65\"}}\n",
+ "stdout": ""
+}

@@ -1,0 +1,5 @@
+{
+ "exit": 4,
+ "stderr": "history application analysis: protocol_framing at byte 0 (dnp3_link): invalid link boundary/CRC\n",
+ "stdout": ""
+}

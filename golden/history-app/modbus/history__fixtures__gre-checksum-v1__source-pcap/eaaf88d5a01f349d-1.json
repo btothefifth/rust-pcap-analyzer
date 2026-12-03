@@ -1,0 +1,5 @@
+{
+ "exit": 4,
+ "stderr": "history application analysis: generation/direction has no intervals\n",
+ "stdout": ""
+}

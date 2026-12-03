@@ -1,0 +1,6 @@
+{
+ "exit": 0,
+ "output": "{\"endpoint_state_claimed\":false,\"routes\":[],\"schema\":\"pcap-evidence.bgp.persisted-query.v1\",\"store\":{\"original_namespace\":\"mrt-source-sha256:5cbdf6f3a6bb9a15c21d176589fb1cde8b4f83a700bf4957101c6e22a5f29e6d:checkpoint:golden\",\"peer_relationship\":\"unknown\",\"peer_relationship_basis\":\"default_unknown\",\"sealed_store\":{\"checkpoint_id\":\"golden\",\"endpoint_state_claimed\":false,\"records\":\"6\",\"schema\":\"pcap-evidence.bgp.mrt-source-store.v1\",\"sealed\":true,\"source_authenticated\":false,\"source_bytes\":\"290\",\"source_id\":\"golden-mrt\",\"source_sha256\":\"5cbdf6f3a6bb9a15c21d176589fb1cde8b4f83a700bf4957101c6e22a5f29e6d\",\"terminal_sha256\":\"506bdea7b4f99f20bd8ee4806c7c87dd0f05bd22e6d931bf28289893c671a153\"},\"source_authenticated\":false,\"terminal_sha256\":\"506bdea7b4f99f20bd8ee4806c7c87dd0f05bd22e6d931bf28289893c671a153\"}}\n",
+ "stderr": "",
+ "stdout": ""
+}

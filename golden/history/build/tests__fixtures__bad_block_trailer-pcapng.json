@@ -1,0 +1,13 @@
+{
+ "exit": 2,
+ "files": {
+  "journal.bin": {
+   "bytes": 379,
+   "sha256": "866384ef22b61404fa15ddb68a3371294e04a9ffc5600a6e8484d577b95282e2"
+  },
+  "packets.idx": "",
+  "placements.raw": ""
+ },
+ "stderr": "{\"error\":\"length_mismatch at byte 24 (block_trailer): leading and trailing lengths differ\",\"complete\":false}\n",
+ "stdout": ""
+}

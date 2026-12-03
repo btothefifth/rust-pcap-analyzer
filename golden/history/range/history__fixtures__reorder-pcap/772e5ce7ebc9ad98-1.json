@@ -1,0 +1,5 @@
+{
+ "exit": 0,
+ "stderr": "",
+ "stdout": "{\"schema\":\"pcap-evidence.history-range.v1\",\"source_sha256\":\"446d7cbf5c6cacb6b4fee39e8f9c31beb9c885a04324fc8b65a650d5e3b6ac38\",\"generation\":\"772e5ce7ebc9ad985d13948c3c2c9c60189546c84075fa77ef6c1421cf451295\",\"direction\":1,\"integrity_checked\":true,\"semantic_replay_verified\":false,\"pieces\":[{\"start\":\"0\",\"end\":\"65536\",\"status\":\"gap\",\"observation_ids\":[],\"bytes_hex\":null}],\"observations\":[]}\n"
+}

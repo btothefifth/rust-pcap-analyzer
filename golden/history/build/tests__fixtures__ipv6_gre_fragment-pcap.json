@@ -1,0 +1,27 @@
+{
+ "exit": 0,
+ "files": {
+  "journal.bin": {
+   "bytes": 5989,
+   "sha256": "064e944ed4df82d0bf10a985f2363db5da35a97fa044692264b7abbe5033170c"
+  },
+  "packets.idx": {
+   "bytes": 960,
+   "sha256": "48d0480acd5a484824261dcd12e52cb89c4af1a9e0f1f46f7f371f3364a82c19"
+  },
+  "ranges.idx": {
+   "bytes": 448,
+   "sha256": "aee5e417b47162ff9b754634ad0e38914f242db5966bfce664b6ef9b4fb794e1"
+  },
+  "state/2ee7adb3bc196d3562c674f764baa9d071259aca2dd4c6f95795991306df64fa.state": {
+   "bytes": 182,
+   "sha256": "099fa635a5467077a62b2f91fb2bbfa77560d1228149c09356988a1c7af4363b"
+  },
+  "state/6fead74eec538c40ea33d9eb2ce3ab31b0fe33a31b6d7d23e86a17dd744420b2.state": {
+   "bytes": 225,
+   "sha256": "45d5a60c2ca97fc0059f27f3e452dbdefdcc437456541fb6d3a651aef1bcf0c0"
+  }
+ },
+ "stderr": "",
+ "stdout": "{\"schema\":\"pcap-evidence.history-summary.v1\",\"source_sha256\":\"bce211c265ac5aa3977448b029b8deea34700c5ec33015aba7b625fc43bdc650\",\"source_bytes\":\"1238\",\"packets\":\"12\",\"tcp_records\":\"10\",\"notices\":\"2\",\"intervals\":\"4\",\"logical_disk_high_water\":\"8095\",\"journal_sealed\":true,\"history_scope\":\"retained_tcp_observations_and_generation_hypotheses\",\"complete_application_history\":false,\"endpoint_truth_established\":false}\n"
+}

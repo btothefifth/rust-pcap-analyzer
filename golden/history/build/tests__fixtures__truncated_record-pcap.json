@@ -1,0 +1,13 @@
+{
+ "exit": 2,
+ "files": {
+  "journal.bin": {
+   "bytes": 358,
+   "sha256": "37142faa90c6c4bf8d526141fcbeca3a7b07a4d7e89411034e16c509e6d29352"
+  },
+  "packets.idx": "",
+  "placements.raw": ""
+ },
+ "stderr": "{\"error\":\"truncated at byte 24 (record): EOF after 65 bytes; need 66\",\"complete\":false}\n",
+ "stdout": ""
+}
