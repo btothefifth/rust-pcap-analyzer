@@ -1,9 +1,11 @@
 """Independent Python packet-container oracle; one exact packet row per line."""
+
 from __future__ import annotations
 import argparse
 from pathlib import Path
 from .containers import Reader
 from .common import canonical
+
 
 def main(argv: list[str]) -> int:
     p = argparse.ArgumentParser(description=__doc__)

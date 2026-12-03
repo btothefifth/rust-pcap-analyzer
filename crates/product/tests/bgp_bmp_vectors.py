@@ -1,4 +1,5 @@
 """Tiny primary-spec BMP arithmetic oracle; no Rust fixture/decoder import."""
+
 import hashlib
 import struct
 import unittest
@@ -15,8 +16,15 @@ def open_pdu(asn, identifier):
 class BmpNormativeVectors(unittest.TestCase):
     def test_rfc7854_common_per_peer_and_two_open_ranges(self):
         peer = struct.pack(
-            "!BBQ16sIIII", 1, 0x20, 0x0102030405060708,
-            b"\0" * 12 + bytes([192, 0, 2, 1]), 65001, 0x0A000001, 100, 7,
+            "!BBQ16sIIII",
+            1,
+            0x20,
+            0x0102030405060708,
+            b"\0" * 12 + bytes([192, 0, 2, 1]),
+            65001,
+            0x0A000001,
+            100,
+            7,
         )
         self.assertEqual(len(peer), 42)
         local = b"\0" * 12 + bytes([192, 0, 2, 254])
@@ -37,26 +45,41 @@ class BmpNormativeVectors(unittest.TestCase):
         self.assertEqual(hashlib.sha256(raw[68:97]).digest(), hashlib.sha256(literal).digest())
 
     def test_rfc8671_bit_positions_keep_a_and_o_distinct(self):
-        for flags, expected in [(0, (False, False, 4, False)),
-                                (0xF0, (True, True, 2, True)),
-                                (0x30, (False, False, 2, True))]:
-            decoded = (bool(flags & 0x80), bool(flags & 0x40),
-                       2 if flags & 0x20 else 4, bool(flags & 0x10))
+        for flags, expected in [
+            (0, (False, False, 4, False)),
+            (0xF0, (True, True, 2, True)),
+            (0x30, (False, False, 2, True)),
+        ]:
+            decoded = (
+                bool(flags & 0x80),
+                bool(flags & 0x40),
+                2 if flags & 0x20 else 4,
+                bool(flags & 0x10),
+            )
             self.assertEqual(decoded, expected)
 
     def test_rfc9736_tlv_namespace_and_order(self):
-        raw = (struct.pack("!HH", 0, 1) + b"a" + struct.pack("!HH", 0, 1) + b"b"
-               + struct.pack("!HH", 3, 3) + b"vrf" + struct.pack("!HH", 4, 5) + b"label")
+        raw = (
+            struct.pack("!HH", 0, 1)
+            + b"a"
+            + struct.pack("!HH", 0, 1)
+            + b"b"
+            + struct.pack("!HH", 3, 3)
+            + b"vrf"
+            + struct.pack("!HH", 4, 5)
+            + b"label"
+        )
         rows = []
         offset = 0
         while offset < len(raw):
-            kind, length = struct.unpack("!HH", raw[offset:offset + 4])
+            kind, length = struct.unpack("!HH", raw[offset : offset + 4])
             start = offset + 4
             end = start + length
             rows.append((kind, start, end, raw[start:end]))
             offset = end
-        self.assertEqual(rows, [(0, 4, 5, b"a"), (0, 9, 10, b"b"),
-                                (3, 14, 17, b"vrf"), (4, 21, 26, b"label")])
+        self.assertEqual(
+            rows, [(0, 4, 5, b"a"), (0, 9, 10, b"b"), (3, 14, 17, b"vrf"), (4, 21, 26, b"label")]
+        )
         self.assertEqual({0, 3, 4} & {1, 2}, set())
 
     def test_peer_down_reason_is_one_octet_and_reason_two_has_two_bytes(self):

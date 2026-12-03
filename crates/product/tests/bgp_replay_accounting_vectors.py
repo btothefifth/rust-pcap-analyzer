@@ -1,10 +1,13 @@
 """Independent compact-JSON byte/work vectors, not execution of the Rust code."""
+
 import json
 import unittest
 
 
 def compact(value):
-    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode(
+        "utf-8"
+    )
 
 
 def measured_length(value):
@@ -16,12 +19,16 @@ def measured_length(value):
     if isinstance(value, int):
         return len(str(value))
     if isinstance(value, str):
-        lengths = {"\"": 2, "\\": 2, "\b": 2, "\f": 2, "\n": 2, "\r": 2, "\t": 2}
+        lengths = {'"': 2, "\\": 2, "\b": 2, "\f": 2, "\n": 2, "\r": 2, "\t": 2}
         return 2 + sum(lengths.get(c, 6 if ord(c) < 32 else len(c.encode("utf-8"))) for c in value)
     if isinstance(value, list):
         return 2 + max(0, len(value) - 1) + sum(map(measured_length, value))
     if isinstance(value, dict):
-        return 2 + max(0, len(value) - 1) + sum(measured_length(k) + 1 + measured_length(v) for k, v in value.items())
+        return (
+            2
+            + max(0, len(value) - 1)
+            + sum(measured_length(k) + 1 + measured_length(v) for k, v in value.items())
+        )
     raise TypeError(type(value))
 
 
@@ -41,21 +48,34 @@ class AccountingVectors(unittest.TestCase):
         self.assertEqual(len(compact(value)), 174)
 
     def test_utf8_and_escapes_are_not_character_counts(self):
-        for value, expected in [("é", 4), ("水", 5), ("😀", 6), ('"', 4), ("\\", 4), ("\0", 8), ("\n", 4)]:
+        for value, expected in [
+            ("é", 4),
+            ("水", 5),
+            ("😀", 6),
+            ('"', 4),
+            ("\\", 4),
+            ("\0", 8),
+            ("\n", 4),
+        ]:
             with self.subTest(value=value):
                 self.assertEqual(measured_length(value), expected)
                 self.assertEqual(len(compact(value)), expected)
 
     def test_nested_fixed_canonical_bytes(self):
-        value = {"z": [None, True, False, 0, 18446744073709551615, '"\\\n\r\t\b\f\0é😀'], "a": {"b": [], "a": {}}}
-        expected = r'{"a":{"a":{},"b":[]},"z":[null,true,false,0,18446744073709551615,"\"\\\n\r\t\b\f\u0000é😀"]}'.encode("utf-8")
+        value = {
+            "z": [None, True, False, 0, 18446744073709551615, '"\\\n\r\t\b\f\0é😀'],
+            "a": {"b": [], "a": {}},
+        }
+        expected = r'{"a":{"a":{},"b":[]},"z":[null,true,false,0,18446744073709551615,"\"\\\n\r\t\b\f\u0000é😀"]}'.encode(
+            "utf-8"
+        )
         self.assertEqual(compact(value), expected)
         self.assertEqual(measured_length(value), len(expected))
         self.assertFalse(measured_length(value) <= len(expected) - 1)
 
     def test_decimal_boundaries(self):
         for power in range(1, 20):
-            for value in (10 ** power - 1, 10 ** power):
+            for value in (10**power - 1, 10**power):
                 self.assertEqual(measured_length(value), len(compact(value)))
         self.assertEqual(measured_length(18446744073709551615), 20)
 
@@ -63,7 +83,9 @@ class AccountingVectors(unittest.TestCase):
         left = {"z": [False, None, {}], "a": {"z": 9, "a": 10}}
         right = {"a": {"a": 10, "z": 9}, "z": [False, None, {}]}
         self.assertEqual(compact(left), compact(right))
-        self.assertNotEqual(compact(left), compact({"z": list(reversed(left["z"])), "a": left["a"]}))
+        self.assertNotEqual(
+            compact(left), compact({"z": list(reversed(left["z"])), "a": left["a"]})
+        )
         for value in ([], {}, [False], {"": None}, [[{}]]):
             self.assertEqual(measured_length(value), len(compact(value)))
 

@@ -3,6 +3,7 @@
 The external parser assesses wire syntax, not negotiated session admission.
 No native observations are inputs to this adapter. Commands are provenance only.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -45,9 +46,16 @@ def number(label):
 
 def prefix_row(index, afi, safi, prefix, length, path_id=None):
     address = str(ipaddress.ip_network(f"{prefix}/{length}", strict=False).network_address)
-    return {"route_index": str(index), "prefix": {
-        "afi": afi, "safi": safi, "length": length, "address": address,
-    }, "path_id": path_id}
+    return {
+        "route_index": str(index),
+        "prefix": {
+            "afi": afi,
+            "safi": safi,
+            "length": length,
+            "address": address,
+        },
+        "path_id": path_id,
+    }
 
 
 def fields(decoded):
@@ -56,17 +64,30 @@ def fields(decoded):
     if kind == 13 and subtype in (2, 3, 4, 5, 8, 9, 10, 11):
         afi = 1 if subtype in (2, 3, 8, 9) else 2
         safi = 1 if subtype in (2, 4, 8, 10) else 2
-        return [(i, [{"route_index": "0", "action": "announce"}],
-                 [prefix_row(0, afi, safi, decoded["prefix"], decoded["length"], entry.get("path_id"))])
-                for i, entry in enumerate(decoded["rib_entries"])] or [(None, None, None)]
+        return [
+            (
+                i,
+                [{"route_index": "0", "action": "announce"}],
+                [
+                    prefix_row(
+                        0, afi, safi, decoded["prefix"], decoded["length"], entry.get("path_id")
+                    )
+                ],
+            )
+            for i, entry in enumerate(decoded["rib_entries"])
+        ] or [(None, None, None)]
     message = decoded.get("bgp_message")
     if kind in (16, 17) and message and number(message["type"]) == 2:
         actions, prefixes = [], []
+
         def add(action, routes, afi=1, safi=1):
             for route in routes:
                 i = len(actions)
                 actions.append({"route_index": str(i), "action": action})
-                prefixes.append(prefix_row(i, afi, safi, route["prefix"], route["length"], route.get("path_id")))
+                prefixes.append(
+                    prefix_row(i, afi, safi, route["prefix"], route["length"], route.get("path_id"))
+                )
+
         add("withdraw", message["withdrawn_routes"])
         multiprotocol = []
         for attribute in message["path_attributes"]:
@@ -108,7 +129,7 @@ def interpret(raw: bytes, decoder, *, row_start=0, row_count=128):
         length = struct.unpack_from("!I", raw, offset + 8)[0] + 12
         if length > MAX_RECORD or length > len(raw) - offset:
             raise InvalidResearch("record budget or truncated source")
-        stream = io.BytesIO(raw[offset:offset + length])
+        stream = io.BytesIO(raw[offset : offset + length])
         reader = decoder.Reader(stream)
         try:
             item = next(reader)
@@ -120,13 +141,23 @@ def interpret(raw: bytes, decoder, *, row_start=0, row_count=128):
                 available = actions is not None
                 status = "observed" if available else "unknown"
                 coverage = "complete" if available else "not_collected"
-                row = {"record_offset": str(offset), "source_range": {
-                    "kind": "source_range", "start": str(offset), "end": str(offset + length)},
-                    "disposition": "unknown", "coverage": {"disposition": "not_collected", "nlri": "partial"},
-                    "fields": {"nlri": {
-                        "route_actions": {"status": status, "value": actions},
-                        "route_prefixes": {"status": status, "value": prefixes}}},
-                    "field_coverage": {"nlri": {name: coverage for name in bgp.PER_FIELD_NAMES}}}
+                row = {
+                    "record_offset": str(offset),
+                    "source_range": {
+                        "kind": "source_range",
+                        "start": str(offset),
+                        "end": str(offset + length),
+                    },
+                    "disposition": "unknown",
+                    "coverage": {"disposition": "not_collected", "nlri": "partial"},
+                    "fields": {
+                        "nlri": {
+                            "route_actions": {"status": status, "value": actions},
+                            "route_prefixes": {"status": status, "value": prefixes},
+                        }
+                    },
+                    "field_coverage": {"nlri": {name: coverage for name in bgp.PER_FIELD_NAMES}},
+                }
                 if entry is not None:
                     row["entry_index"] = str(entry)
                 output_bytes += len(canonical(row))
@@ -138,11 +169,24 @@ def interpret(raw: bytes, decoder, *, row_start=0, row_count=128):
     if not observations:
         raise InvalidResearch("partition outside source")
     config = {"semantic_profile": bgp.NATIVE_PROFILE, "replay_relationship": "unknown"}
-    return bgp.validate({"schema": bgp.SCHEMA_V2,
-        "source": {"sha256": hashlib.sha256(raw).hexdigest(), "bytes": str(len(raw))},
-        "normalization": {"profile": bgp.NORMALIZATION_V2, "config_sha256": hashlib.sha256(canonical(config)).hexdigest()},
-        "producer": {"id": "mrtparse", "version": "2.2.0", "adapter_version": "1",
-                     "origin": "external_tool", "command": []}, "observations": observations})
+    return bgp.validate(
+        {
+            "schema": bgp.SCHEMA_V2,
+            "source": {"sha256": hashlib.sha256(raw).hexdigest(), "bytes": str(len(raw))},
+            "normalization": {
+                "profile": bgp.NORMALIZATION_V2,
+                "config_sha256": hashlib.sha256(canonical(config)).hexdigest(),
+            },
+            "producer": {
+                "id": "mrtparse",
+                "version": "2.2.0",
+                "adapter_version": "1",
+                "origin": "external_tool",
+                "command": [],
+            },
+            "observations": observations,
+        }
+    )
 
 
 def main():
@@ -154,7 +198,13 @@ def main():
     args = parser.parse_args()
     with args.source.open("rb") as source:
         raw = source.read(MAX_SOURCE + 1)
-    print(canonical(interpret(raw, load_decoder(args.wheel), row_start=args.row_start, row_count=args.row_count)).decode())
+    print(
+        canonical(
+            interpret(
+                raw, load_decoder(args.wheel), row_start=args.row_start, row_count=args.row_count
+            )
+        ).decode()
+    )
 
 
 if __name__ == "__main__":

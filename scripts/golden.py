@@ -10,6 +10,7 @@ diff is readable; anything larger or binary is stored as length and SHA-256.
 A case that changes is a behaviour change: update it in the same commit and
 name it in the commit message.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -131,9 +132,13 @@ def render(data: bytes, scrub: list[tuple[str, str]]) -> dict | str:
     return text
 
 
-def run(binary: str, args: list[str], scrub: list[tuple[str, str]], outputs: Path | None = None) -> dict:
+def run(
+    binary: str, args: list[str], scrub: list[tuple[str, str]], outputs: Path | None = None
+) -> dict:
     command = [str(binary_dir() / binary), *args]
-    done = subprocess.run(command, cwd=ROOT, capture_output=True, timeout=TIMEOUT_SECONDS, check=False)
+    done = subprocess.run(
+        command, cwd=ROOT, capture_output=True, timeout=TIMEOUT_SECONDS, check=False
+    )
     result: dict = {
         "exit": done.returncode,
         "stdout": render(done.stdout, scrub),
@@ -163,11 +168,15 @@ def collect() -> dict[str, dict]:
 
         for capture in core:
             name = case_name(capture)
-            cases[f"snapshot/analyze/{name}"] = run("pcap-evidence", ["analyze", rel(capture)], scrub)
+            cases[f"snapshot/analyze/{name}"] = run(
+                "pcap-evidence", ["analyze", rel(capture)], scrub
+            )
             cases[f"snapshot/analyze-evidence-payload/{name}"] = run(
                 "pcap-evidence", ["analyze", rel(capture), "--evidence", "--include-payload"], scrub
             )
-            cases[f"snapshot/inspect/{name}"] = run("pcap-evidence", ["inspect", rel(capture)], scrub)
+            cases[f"snapshot/inspect/{name}"] = run(
+                "pcap-evidence", ["inspect", rel(capture)], scrub
+            )
 
         for capture in core + product + history:
             name = case_name(capture)
@@ -176,8 +185,15 @@ def collect() -> dict[str, dict]:
             )
             cases[f"stream/analyze-evidence-payload/{name}"] = run(
                 "pcap-stream",
-                ["analyze", rel(capture), "--run-id", "golden", "--evidence", "--include-payload",
-                 "--allow-port-hints"],
+                [
+                    "analyze",
+                    rel(capture),
+                    "--run-id",
+                    "golden",
+                    "--evidence",
+                    "--include-payload",
+                    "--allow-port-hints",
+                ],
                 scrub,
             )
 
@@ -185,12 +201,17 @@ def collect() -> dict[str, dict]:
             name = case_name(capture)
             for fmt in ("ndjson", "tlv"):
                 cases[f"product/analyze-{fmt}/{name}"] = run(
-                    "pcap-product", ["analyze", rel(capture), "--run-id", "golden", "--format", fmt], scrub
+                    "pcap-product",
+                    ["analyze", rel(capture), "--run-id", "golden", "--format", fmt],
+                    scrub,
                 )
             workspace = scratch / "depth" / name
             workspace.parent.mkdir(parents=True, exist_ok=True)
             cases[f"depth/analyze/{name}"] = run(
-                "pcap-depth", ["analyze", rel(capture), "--workspace", str(workspace)], scrub, workspace
+                "pcap-depth",
+                ["analyze", rel(capture), "--workspace", str(workspace)],
+                scrub,
+                workspace,
             )
         cases["product/registry"] = run("pcap-product", ["registry"], scrub)
 
@@ -204,7 +225,10 @@ def collect() -> dict[str, dict]:
                 continue
             listing = subprocess.run(
                 [str(binary_dir() / "pcap-history"), "generations", rel(capture), str(workspace)],
-                cwd=ROOT, capture_output=True, timeout=TIMEOUT_SECONDS, check=False,
+                cwd=ROOT,
+                capture_output=True,
+                timeout=TIMEOUT_SECONDS,
+                check=False,
             )
             cases[f"history/generations/{name}"] = {
                 "exit": listing.returncode,
@@ -217,18 +241,42 @@ def collect() -> dict[str, dict]:
                 for direction in ("0", "1"):
                     cases[f"history/range/{name}/{generation[:16]}-{direction}"] = run(
                         "pcap-history",
-                        ["range", rel(capture), str(workspace), generation, direction, "0", "65536"],
+                        [
+                            "range",
+                            rel(capture),
+                            str(workspace),
+                            generation,
+                            direction,
+                            "0",
+                            "65536",
+                        ],
                         scrub,
                     )
                     for protocol in ("modbus", "dnp3"):
-                        output = scratch / "history-app" / name / f"{generation[:16]}-{direction}-{protocol}.ndjson"
+                        output = (
+                            scratch
+                            / "history-app"
+                            / name
+                            / f"{generation[:16]}-{direction}-{protocol}.ndjson"
+                        )
                         output.parent.mkdir(parents=True, exist_ok=True)
                         cases[f"history-app/{protocol}/{name}/{generation[:16]}-{direction}"] = run(
                             "pcap-evidence-history-app",
-                            [rel(capture), str(workspace), generation, direction, protocol, str(output)],
+                            [
+                                rel(capture),
+                                str(workspace),
+                                generation,
+                                direction,
+                                protocol,
+                                str(output),
+                            ],
                             scrub,
                             output.parent if output.exists() else None,
-                        ) | ({"output": render(output.read_bytes(), scrub)} if output.exists() else {})
+                        ) | (
+                            {"output": render(output.read_bytes(), scrub)}
+                            if output.exists()
+                            else {}
+                        )
 
         bgp = scratch / "bgp"
         bgp.mkdir()
@@ -239,8 +287,17 @@ def collect() -> dict[str, dict]:
             workspace = bgp / f"{kind}-workspace"
             cases[f"bgp/import-{kind}"] = run(
                 "pcap-depth",
-                ["bgp", f"import-{kind}", str(bgp / f"source.{kind}"), "--workspace", str(workspace),
-                 "--source-id", f"golden-{kind}", "--checkpoint", "golden"],
+                [
+                    "bgp",
+                    f"import-{kind}",
+                    str(bgp / f"source.{kind}"),
+                    "--workspace",
+                    str(workspace),
+                    "--source-id",
+                    f"golden-{kind}",
+                    "--checkpoint",
+                    "golden",
+                ],
                 scrub,
                 workspace,
             )
@@ -248,14 +305,35 @@ def collect() -> dict[str, dict]:
         stream_workspace = bgp / "stream-workspace"
         cases["bgp/import-mrt-stream"] = run(
             "pcap-depth",
-            ["bgp", "import-mrt-stream", str(bgp / "source.mrt"), "--workspace", str(stream_workspace),
-             "--source-id", "golden-stream", "--checkpoint", "golden",
-             "--max-source-bytes", "1048576", "--max-store-bytes", "1048576", "--max-record-bytes", "65536",
-             "--max-records", "1024", "--max-work", "16777216"],
+            [
+                "bgp",
+                "import-mrt-stream",
+                str(bgp / "source.mrt"),
+                "--workspace",
+                str(stream_workspace),
+                "--source-id",
+                "golden-stream",
+                "--checkpoint",
+                "golden",
+                "--max-source-bytes",
+                "1048576",
+                "--max-store-bytes",
+                "1048576",
+                "--max-record-bytes",
+                "65536",
+                "--max-records",
+                "1024",
+                "--max-work",
+                "16777216",
+            ],
             scrub,
             stream_workspace,
         )
-        captured = scratch / "depth" / case_name(ROOT / FIXTURE_SETS["product/tests/fixtures"] / "bgp.pcap")
+        captured = (
+            scratch
+            / "depth"
+            / case_name(ROOT / FIXTURE_SETS["product/tests/fixtures"] / "bgp.pcap")
+        )
         for candidate in sorted(captured.glob("*")) if captured.exists() else []:
             if candidate.read_bytes()[:8] == b"PCBGP001":
                 stores["captured"] = candidate
@@ -276,7 +354,11 @@ def collect() -> dict[str, dict]:
             if not store.exists():
                 continue
             for command in ("replay", "state", "export", "query", "changes"):
-                with_output(f"bgp/{command}/{kind}", ["bgp", command, str(store)], bgp / f"{kind}-{command}.json")
+                with_output(
+                    f"bgp/{command}/{kind}",
+                    ["bgp", command, str(store)],
+                    bgp / f"{kind}-{command}.json",
+                )
             for command in ("query", "state"):
                 with_output(
                     f"bgp/{command}-external/{kind}",
@@ -285,17 +367,37 @@ def collect() -> dict[str, dict]:
                 )
             with_output(
                 f"bgp/policy/{kind}",
-                ["bgp", "policy", str(store), "--policy-profile", str(policy_profile),
-                 "--peer-relationship", "external"],
+                [
+                    "bgp",
+                    "policy",
+                    str(store),
+                    "--policy-profile",
+                    str(policy_profile),
+                    "--peer-relationship",
+                    "external",
+                ],
                 bgp / f"{kind}-policy.json",
             )
         if stores["mrt"].exists() and stores["bmp"].exists():
             with_output(
                 "bgp/associate/mrt-bmp",
-                ["bgp", "associate", str(stores["mrt"]), "--with-store", str(stores["bmp"]),
-                 "--comparison-namespace", "golden", "--clock-policy", "ignore",
-                 "--clock-basis", "synthetic-spatial-only", "--peer-relationship", "external",
-                 "--other-peer-relationship", "external"],
+                [
+                    "bgp",
+                    "associate",
+                    str(stores["mrt"]),
+                    "--with-store",
+                    str(stores["bmp"]),
+                    "--comparison-namespace",
+                    "golden",
+                    "--clock-policy",
+                    "ignore",
+                    "--clock-basis",
+                    "synthetic-spatial-only",
+                    "--peer-relationship",
+                    "external",
+                    "--other-peer-relationship",
+                    "external",
+                ],
                 bgp / "associate.json",
             )
         stream_store = stream_workspace / "bgp.mrt-stream"
@@ -303,9 +405,21 @@ def collect() -> dict[str, dict]:
             chronology = bgp / "chronology-workspace"
             cases["bgp/chronology/stream"] = run(
                 "pcap-depth",
-                ["bgp", "chronology", str(stream_store), "--workspace", str(chronology),
-                 "--peer-relationship", "unknown", "--max-source-bytes", "1048576",
-                 "--max-store-bytes", "4194304", "--max-output-bytes", "2097152"],
+                [
+                    "bgp",
+                    "chronology",
+                    str(stream_store),
+                    "--workspace",
+                    str(chronology),
+                    "--peer-relationship",
+                    "unknown",
+                    "--max-source-bytes",
+                    "1048576",
+                    "--max-store-bytes",
+                    "4194304",
+                    "--max-output-bytes",
+                    "2097152",
+                ],
                 scrub,
                 chronology,
             )
@@ -321,14 +435,26 @@ def encode(case: dict) -> str:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--check", action="store_true")
     mode.add_argument("--update", action="store_true")
     args = parser.parse_args()
 
-    missing = [b for b in ("pcap-evidence", "pcap-stream", "pcap-product", "pcap-depth", "pcap-history",
-                           "pcap-evidence-history-app") if not (binary_dir() / b).exists()]
+    missing = [
+        b
+        for b in (
+            "pcap-evidence",
+            "pcap-stream",
+            "pcap-product",
+            "pcap-depth",
+            "pcap-history",
+            "pcap-evidence-history-app",
+        )
+        if not (binary_dir() / b).exists()
+    ]
     if missing:
         print(f"golden: missing binaries in {binary_dir()}: {', '.join(missing)}", file=sys.stderr)
         return 2
@@ -358,7 +484,9 @@ def main() -> int:
             failures.append(f"golden file without case: {path.relative_to(ROOT)}")
     for failure in failures:
         print(f"golden: {failure}", file=sys.stderr)
-    print(f"golden: {len(cases) - len([f for f in failures if 'changed' in f])}/{len(cases)} cases match")
+    print(
+        f"golden: {len(cases) - len([f for f in failures if 'changed' in f])}/{len(cases)} cases match"
+    )
     return 1 if failures else 0
 
 

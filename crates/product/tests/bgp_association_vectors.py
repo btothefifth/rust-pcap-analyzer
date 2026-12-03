@@ -1,4 +1,5 @@
 """Small independent arithmetic vectors, not a Rust or protocol-conformance gate."""
+
 from __future__ import annotations
 import csv
 import hashlib
@@ -8,12 +9,17 @@ import unittest
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
 
+
 def rows(name: str) -> list[dict[str, str]]:
     lines = (FIXTURES / name).read_text(encoding="utf-8").splitlines()
-    return list(csv.DictReader((line for line in lines if not line.startswith("#")), delimiter="\t"))
+    return list(
+        csv.DictReader((line for line in lines if not line.startswith("#")), delimiter="\t")
+    )
+
 
 def optional(value: str) -> int | None:
     return None if value == "unknown" else int(value)
+
 
 def relation(a: int | None, b: int | None, u: int | None, v: int | None, w: int) -> tuple:
     if a is None or b is None:
@@ -31,19 +37,41 @@ def relation(a: int | None, b: int | None, u: int | None, v: int | None, w: int)
         status, reason = "compatible_candidate", "-"
     return status, reason, distance, minimum, maximum
 
+
 class AssociationVectors(unittest.TestCase):
     def test_fixed_time_cases_have_independent_expected_outcomes(self):
         values = rows("bgp_association_time.tsv")
         self.assertEqual(len(values), 9)
         for r in values:
             with self.subTest(r["id"]):
-                expected = (r["status"], r["reason"], optional(r["distance_ns"]), optional(r["minimum_ns"]), optional(r["maximum_ns"]))
-                self.assertEqual(relation(optional(r["route_ns"]), optional(r["internal_ns"]), optional(r["route_uncertainty_ns"]), optional(r["internal_uncertainty_ns"]), int(r["window_ns"])), expected)
+                expected = (
+                    r["status"],
+                    r["reason"],
+                    optional(r["distance_ns"]),
+                    optional(r["minimum_ns"]),
+                    optional(r["maximum_ns"]),
+                )
+                self.assertEqual(
+                    relation(
+                        optional(r["route_ns"]),
+                        optional(r["internal_ns"]),
+                        optional(r["route_uncertainty_ns"]),
+                        optional(r["internal_uncertainty_ns"]),
+                        int(r["window_ns"]),
+                    ),
+                    expected,
+                )
 
     def test_reversing_time_arguments_preserves_symmetric_window(self):
         for r in rows("bgp_association_time.tsv"):
-            a, b, u, v, w = (optional(r["route_ns"]), optional(r["internal_ns"]), optional(r["route_uncertainty_ns"]), optional(r["internal_uncertainty_ns"]), int(r["window_ns"]))
-            self.assertEqual(relation(a,b,u,v,w), relation(b,a,v,u,w))
+            a, b, u, v, w = (
+                optional(r["route_ns"]),
+                optional(r["internal_ns"]),
+                optional(r["route_uncertainty_ns"]),
+                optional(r["internal_uncertainty_ns"]),
+                int(r["window_ns"]),
+            )
+            self.assertEqual(relation(a, b, u, v, w), relation(b, a, v, u, w))
 
     def test_signed_extremes_are_exact_not_float_or_i64_subtraction(self):
         self.assertEqual(abs(-(2**63) - (2**63 - 1)), 18446744073709551615)
@@ -59,7 +87,10 @@ class AssociationVectors(unittest.TestCase):
         self.assertEqual(len(values), 7)
         for r in values:
             with self.subTest(r["id"]):
-                prefix, endpoint = ipaddress.ip_network(r["prefix"], strict=True), ipaddress.ip_address(r["endpoint"])
+                prefix, endpoint = (
+                    ipaddress.ip_network(r["prefix"], strict=True),
+                    ipaddress.ip_address(r["endpoint"]),
+                )
                 actual = prefix.version == endpoint.version and endpoint in prefix
                 self.assertEqual(actual, r["contains"] == "true")
 
@@ -71,10 +102,15 @@ class AssociationVectors(unittest.TestCase):
             ipaddress.ip_address("999.2.3.4")
 
     def test_source_identity_examples_are_distinct_without_preference(self):
-        keys = [(kind, "source", "batch", checkpoint, "record")
-                for kind in ("captured", "imported") for checkpoint in ("a", "b")]
+        keys = [
+            (kind, "source", "batch", checkpoint, "record")
+            for kind in ("captured", "imported")
+            for checkpoint in ("a", "b")
+        ]
         self.assertEqual(len(set(keys)), 4)
-        self.assertNotEqual(hashlib.sha256(b"route fixture").digest(), hashlib.sha256(b"flow record").digest())
+        self.assertNotEqual(
+            hashlib.sha256(b"route fixture").digest(), hashlib.sha256(b"flow record").digest()
+        )
 
     def test_case_ids_are_unique_and_files_have_final_newlines(self):
         for name in ("bgp_association_time.tsv", "bgp_association_prefix.tsv"):
@@ -82,6 +118,7 @@ class AssociationVectors(unittest.TestCase):
             self.assertTrue(data.endswith(b"\n"))
             ids = [row["id"] for row in rows(name)]
             self.assertEqual(len(ids), len(set(ids)))
+
 
 if __name__ == "__main__":
     unittest.main()

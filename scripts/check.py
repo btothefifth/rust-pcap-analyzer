@@ -10,6 +10,7 @@ Every gate writes its log to out/check/<commit>[-dirty]/<gate>.log and the run w
 summary.json beside them. out/ is ignored by git. Nothing is downloaded or installed.
 Exit status is 0 only when every selected gate passed.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -86,8 +87,9 @@ def feature_steps(_: Context) -> list[Step]:
     steps: list[Step] = []
     for verb in ("check", "test"):
         for features in FEATURE_PROFILES:
-            command = cargo(verb, "-p", PRODUCT, *CARGO_FLAGS, "--all-targets",
-                            "--no-default-features")
+            command = cargo(
+                verb, "-p", PRODUCT, *CARGO_FLAGS, "--all-targets", "--no-default-features"
+            )
             if features:
                 command += ["--features", features]
             steps.append((command, 0))
@@ -107,10 +109,25 @@ def script_test_steps(_: Context) -> list[Step]:
 
 def live_denial_steps(context: Context) -> list[Step]:
     binary = str(context.out / "capture-denied")
-    compile_command = ["cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-DPCAP_TEST_DENY_SOCKET",
-                       "crates/product/live/capture_linux.c", "-o", binary]
-    run_command = [binary, "--allow-live-capture", "--interface", "test0", "--output",
-                   str(context.out / "must-not-exist.pcap")]
+    compile_command = [
+        "cc",
+        "-std=c11",
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+        "-DPCAP_TEST_DENY_SOCKET",
+        "crates/product/live/capture_linux.c",
+        "-o",
+        binary,
+    ]
+    run_command = [
+        binary,
+        "--allow-live-capture",
+        "--interface",
+        "test0",
+        "--output",
+        str(context.out / "must-not-exist.pcap"),
+    ]
     return [(compile_command, 0), (run_command, 3)]
 
 
@@ -124,7 +141,10 @@ def dependency_check(context: Context) -> str | None:
     """Enforce the crate layering and the no-external-dependency rule."""
     done = subprocess.run(
         ["cargo", "metadata", "--format-version", "1", "--no-deps", *CARGO_FLAGS],
-        cwd=ROOT, capture_output=True, text=True, check=False,
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
     )
     if done.returncode != 0:
         return "cargo metadata failed: " + done.stderr.strip()[-400:]
@@ -141,8 +161,10 @@ def dependency_check(context: Context) -> str | None:
             elif dependency["name"] not in allowed:
                 problems.append(f"{package['name']}: may not depend on {dependency['name']}")
     missing = set(ALLOWED_DEPENDENCIES) - {package["name"] for package in packages}
-    problems += [f"{name}: listed in ALLOWED_DEPENDENCIES but not in the workspace"
-                 for name in sorted(missing)]
+    problems += [
+        f"{name}: listed in ALLOWED_DEPENDENCIES but not in the workspace"
+        for name in sorted(missing)
+    ]
     (context.out / "deps.log").write_text("\n".join(problems or ["ok"]) + "\n", encoding="utf-8")
     return "; ".join(problems) or None
 
@@ -200,8 +222,10 @@ GATES: tuple[Gate, ...] = (
 
 def run_directory() -> Path:
     def git(*arguments: str) -> str:
-        return subprocess.run(["git", *arguments], cwd=ROOT, capture_output=True, text=True,
-                              check=False).stdout.strip()
+        return subprocess.run(
+            ["git", *arguments], cwd=ROOT, capture_output=True, text=True, check=False
+        ).stdout.strip()
+
     commit = git("rev-parse", "--short=12", "HEAD") or "unknown"
     dirty = "-dirty" if git("status", "--porcelain") else ""
     return ROOT / "out" / "check" / (commit + dirty)
@@ -219,16 +243,25 @@ def run_gate(gate: Gate, context: Context, environment: dict[str, str]) -> dict:
                 log.write(("$ " + " ".join(command) + "\n").encode())
                 log.flush()
                 try:
-                    result = run_owned(command, cwd=ROOT, env=gate_environment, stdout=log,
-                                       stderr=log, timeout=gate.timeout,
-                                       max_output_bytes=MAX_LOG_BYTES)
+                    result = run_owned(
+                        command,
+                        cwd=ROOT,
+                        env=gate_environment,
+                        stdout=log,
+                        stderr=log,
+                        timeout=gate.timeout,
+                        max_output_bytes=MAX_LOG_BYTES,
+                    )
                 except FileNotFoundError as error:
                     row.update(status="FAIL", reason=f"cannot run {command[0]}: {error}")
                     break
                 if result.reason or result.returncode != expected:
-                    row.update(status="FAIL", command=command, returncode=result.returncode,
-                               reason=result.reason or f"exit {result.returncode}, "
-                               f"expected {expected}")
+                    row.update(
+                        status="FAIL",
+                        command=command,
+                        returncode=result.returncode,
+                        reason=result.reason or f"exit {result.returncode}, expected {expected}",
+                    )
                     break
         row["log"] = log_path.name
     if row["status"] == "PASS" and gate.after:
@@ -261,8 +294,9 @@ def select(names: list[str]) -> list[Gate]:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__,
-                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     parser.add_argument("gates", nargs="*", default=["quick"], help="quick, full or gate names")
     parser.add_argument("--list", action="store_true", help="print the gate table and exit")
     parser.add_argument("--fail-fast", action="store_true", help="stop at the first failure")
@@ -279,8 +313,9 @@ def main() -> int:
     out.mkdir(parents=True)
     target = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target"))
     context = Context(out=out, target=target if target.is_absolute() else ROOT / target)
-    environment = dict(os.environ, PYTHONDONTWRITEBYTECODE="1", PYTHONHASHSEED="0",
-                       CARGO_TERM_COLOR="never")
+    environment = dict(
+        os.environ, PYTHONDONTWRITEBYTECODE="1", PYTHONHASHSEED="0", CARGO_TERM_COLOR="never"
+    )
 
     rows: list[dict] = []
     failed: set[str] = set()
@@ -288,8 +323,7 @@ def main() -> int:
     for gate in selected:
         blocking = [need for need in gate.needs if need in failed]
         if blocking:
-            row = {"gate": gate.name, "status": "SKIPPED",
-                   "reason": "needs " + ", ".join(blocking)}
+            row = {"gate": gate.name, "status": "SKIPPED", "reason": "needs " + ", ".join(blocking)}
         else:
             missing = [need for need in gate.needs if need not in names]
             if missing:
@@ -299,20 +333,29 @@ def main() -> int:
         rows.append(row)
         if row["status"] != "PASS":
             failed.add(gate.name)
-        print(f"  {row['status']} {gate.name}"
-              + (f" ({row['seconds']}s)" if "seconds" in row else "")
-              + (f": {row['reason']}" if "reason" in row else ""), flush=True)
+        print(
+            f"  {row['status']} {gate.name}"
+            + (f" ({row['seconds']}s)" if "seconds" in row else "")
+            + (f": {row['reason']}" if "reason" in row else ""),
+            flush=True,
+        )
         if row["status"] == "FAIL" and "log" in row:
             print(tail(out / row["log"]))
         if failed and arguments.fail_fast:
             break
 
     status = "FAIL" if failed else "PASS"
-    summary = {"schema": "pcap-evidence.check.v1", "status": status, "gates": rows,
-               "requested": arguments.gates}
+    summary = {
+        "schema": "pcap-evidence.check.v1",
+        "status": status,
+        "gates": rows,
+        "requested": arguments.gates,
+    }
     (out / "summary.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
-    print(f"{status}: {len(rows) - len(failed)}/{len(rows)} gates passed; receipts in "
-          f"{out.relative_to(ROOT)}")
+    print(
+        f"{status}: {len(rows) - len(failed)}/{len(rows)} gates passed; receipts in "
+        f"{out.relative_to(ROOT)}"
+    )
     return 1 if failed else 0
 
 

@@ -6,6 +6,7 @@ not a filesystem quota: external writers/trusted executables and sampled native
 SQLite allocation are outside an exact physical-cap guarantee. The manager's
 create-new owner marker prevents restart from reclaiming uncertain live writers.
 """
+
 from __future__ import annotations
 from bisect import bisect_right, insort
 from dataclasses import dataclass
@@ -21,8 +22,10 @@ MAX_RESEARCH = 1024
 MAX_EXPORTS = 128
 MIN_JOB_BUDGET = 512 * 1024
 
+
 class StorageDenied(ValueError):
     """Retained bytes/cardinality or unresolved writer ownership deny admission."""
+
 
 @dataclass
 class Census:
@@ -46,7 +49,9 @@ def census(directory, max_entries=MAX_ENTRIES):
             for entry in iterator:
                 entries += 1
                 if entries > max_entries:
-                    raise StorageDenied("workspace entry budget; retain evidence and clean up explicitly")
+                    raise StorageDenied(
+                        "workspace entry budget; retain evidence and clean up explicitly"
+                    )
                 try:
                     info = entry.stat(follow_symlinks=False)
                 except FileNotFoundError:
@@ -92,9 +97,12 @@ class WorkspaceBudget:
         initial = census(self.root, max_entries)
         # Legacy over-budget evidence stays readable. New writes are denied.
         for path in initial.files:
-            if (path.name == "receipt.json" and path.parent.parent.name == "research"
-                    and path.parent.parent.parent.parent == self.root / "runs"
-                    and re.fullmatch(r"[0-9a-f]{32}",path.parent.name)):
+            if (
+                path.name == "receipt.json"
+                and path.parent.parent.name == "research"
+                and path.parent.parent.parent.parent == self.root / "runs"
+                and re.fullmatch(r"[0-9a-f]{32}", path.parent.name)
+            ):
                 keys = self.research.setdefault(path.parent.parent.parent.name, [])
                 keys.append(path.parent.name)
         for keys in self.research.values():
@@ -105,8 +113,11 @@ class WorkspaceBudget:
         charged = current.bytes
         entries = current.entries
         for claim in self.reservations:
-            inside = sum(size for path, size in current.files.items()
-                         if path == claim.path or claim.path in path.parents)
+            inside = sum(
+                size
+                for path, size in current.files.items()
+                if path == claim.path or claim.path in path.parents
+            )
             charged += max(0, claim.basis + claim.peak - inside)
             # Conservative: entry reservations remain charged while active.
             entries += claim.entries
@@ -119,13 +130,18 @@ class WorkspaceBudget:
 
     def reserve(self, path, peak, *, entries=1, kind=None, maximum=None):
         path = Path(path)
-        if (type(peak) is not int or peak < 0 or type(entries) is not int or entries < 0
-                or self.root not in path.parents):
+        if (
+            type(peak) is not int
+            or peak < 0
+            or type(entries) is not int
+            or entries < 0
+            or self.root not in path.parents
+        ):
             raise ValueError("invalid workspace reservation")
         with self.lock:
             current, charged, count = self._usage()
             for claim in self.reservations:
-                if (path == claim.path or path in claim.path.parents or claim.path in path.parents):
+                if path == claim.path or path in claim.path.parents or claim.path in path.parents:
                     raise StorageDenied("workspace writer still owns this scope")
             if kind is not None:
                 parent = path.parent
@@ -140,11 +156,14 @@ class WorkspaceBudget:
                 if existing >= maximum:
                     raise StorageDenied(kind + " retention count budget")
             if charged + peak > self.limit:
-                raise StorageDenied("workspace retained disk budget; retain evidence and clean up explicitly")
+                raise StorageDenied(
+                    "workspace retained disk budget; retain evidence and clean up explicitly"
+                )
             if count + entries > self.max_entries:
                 raise StorageDenied("workspace entry budget")
-            basis = sum(size for item, size in current.files.items()
-                        if item == path or path in item.parents)
+            basis = sum(
+                size for item, size in current.files.items() if item == path or path in item.parents
+            )
             claim = Reservation(self, path, peak, entries, basis)
             self.reservations.append(claim)
             return claim
@@ -159,14 +178,19 @@ class WorkspaceBudget:
         with self.lock:
             keys = self.research.get(job, [])
             offset = bisect_right(keys, after)
-            selected = keys[offset:offset + limit]
+            selected = keys[offset : offset + limit]
             return selected, offset + len(selected) < len(keys)
 
     def status(self):
         with self.lock:
             current, charged, entries = self._usage()
-            return {"retained_bytes": str(current.bytes), "admitted_peak_bytes": str(charged),
-                    "disk_budget": str(self.limit), "retained_entries": current.entries,
-                    "entry_budget": self.max_entries, "active_reservations": len(self.reservations),
-                    "accounting": "logical_admission_and_sampled_worker_monitor",
-                    "cleanup": "explicit_owner_cleanup_required; evidence_is_never_automatically_deleted"}
+            return {
+                "retained_bytes": str(current.bytes),
+                "admitted_peak_bytes": str(charged),
+                "disk_budget": str(self.limit),
+                "retained_entries": current.entries,
+                "entry_budget": self.max_entries,
+                "active_reservations": len(self.reservations),
+                "accounting": "logical_admission_and_sampled_worker_monitor",
+                "cleanup": "explicit_owner_cleanup_required; evidence_is_never_automatically_deleted",
+            }

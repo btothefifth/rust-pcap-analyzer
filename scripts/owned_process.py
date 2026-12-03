@@ -5,6 +5,7 @@ including descendants after its leader exits. This is lifecycle containment,
 not a sandbox: a deliberately escaping descendant is outside this contract.
 Windows uses taskkill's tree stop and reports failed cleanup when unavailable.
 """
+
 from __future__ import annotations
 from dataclasses import dataclass
 import os
@@ -16,7 +17,7 @@ import sys
 import threading
 import time
 
-_GROUP_ENV = '_PCAP_EVIDENCE_OWNED_PROCESS_GROUP'
+_GROUP_ENV = "_PCAP_EVIDENCE_OWNED_PROCESS_GROUP"
 
 
 @dataclass(frozen=True)
@@ -30,7 +31,7 @@ class Result:
 
 
 def stop_owned_process(proc, *, posix=None, kill_group=None):
-    use_group = os.name == 'posix' if posix is None else posix
+    use_group = os.name == "posix" if posix is None else posix
     if use_group:
         try:
             (os.killpg if kill_group is None else kill_group)(proc.pid, signal.SIGKILL)
@@ -41,11 +42,16 @@ def stop_owned_process(proc, *, posix=None, kill_group=None):
         except PermissionError:
             if proc.poll() is not None:
                 return True
-    elif os.name == 'nt':
+    elif os.name == "nt":
         try:
-            stopped = subprocess.run(['taskkill', '/PID', str(proc.pid), '/T', '/F'],
-                                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                     stderr=subprocess.DEVNULL, timeout=5, check=False)
+            stopped = subprocess.run(
+                ["taskkill", "/PID", str(proc.pid), "/T", "/F"],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=5,
+                check=False,
+            )
             if stopped.returncode == 0:
                 return True
         except (OSError, subprocess.TimeoutExpired):
@@ -65,31 +71,49 @@ def stop_owned_process(proc, *, posix=None, kill_group=None):
         return proc.poll() is not None
 
 
-def run(command, *, cwd=None, env=None, timeout=300, max_output_bytes=8*1024*1024,
-        stdout=None, stderr=None):
+def run(
+    command,
+    *,
+    cwd=None,
+    env=None,
+    timeout=300,
+    max_output_bytes=8 * 1024 * 1024,
+    stdout=None,
+    stderr=None,
+):
     """Drain both pipes under one aggregate byte cap; never write beyond it.
 
-Sinks are caller-owned binary streams. With no sink the bounded bytes are
-returned. BaseException is re-raised after stop/reap/drain, with the adverse
-``process_result`` attached so a receipt owner can preserve the attempted run.
-"""
+    Sinks are caller-owned binary streams. With no sink the bounded bytes are
+    returned. BaseException is re-raised after stop/reap/drain, with the adverse
+    ``process_result`` attached so a receipt owner can preserve the attempted run.
+    """
     if not command or timeout <= 0 or max_output_bytes < 1:
-        raise ValueError('positive timeout/output budget and command required')
+        raise ValueError("positive timeout/output budget and command required")
     started = time.monotonic()
     environment = dict(os.environ if env is None else env)
-    inherited_group = (os.name == 'posix' and environment.get(_GROUP_ENV) == str(os.getpgrp())
-                       and os.getsid(0) == os.getpgrp())
+    inherited_group = (
+        os.name == "posix"
+        and environment.get(_GROUP_ENV) == str(os.getpgrp())
+        and os.getsid(0) == os.getpgrp()
+    )
     launch = command
-    if os.name == 'posix' and not inherited_group:
+    if os.name == "posix" and not inherited_group:
         # The new group ID is known only inside the child. This tiny exec shim
         # publishes that exact ID before the trusted executable starts, keeping
         # later nested runners inside the outer owner's containment boundary.
         executable = command[0]
         if os.path.dirname(executable) and not os.path.isabs(executable):
             executable = str(Path(cwd or os.getcwd()) / executable)
-        resolved = shutil.which(executable, path=environment.get('PATH'))
-        if resolved is None:raise FileNotFoundError('executable unavailable: '+command[0])
-        launch = [sys.executable,str(Path(__file__).resolve()),'--owned-exec',resolved,*command[1:]]
+        resolved = shutil.which(executable, path=environment.get("PATH"))
+        if resolved is None:
+            raise FileNotFoundError("executable unavailable: " + command[0])
+        launch = [
+            sys.executable,
+            str(Path(__file__).resolve()),
+            "--owned-exec",
+            resolved,
+            *command[1:],
+        ]
     threads = []
     buffers = [bytearray(), bytearray()]
     lock = threading.Lock()
@@ -121,9 +145,16 @@ returned. BaseException is re-raised after stop/reap/drain, with the adverse
         finally:
             pipe.close()
 
-    proc = subprocess.Popen(launch, cwd=cwd, env=environment, stdin=subprocess.DEVNULL,
-                            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                            shell=False, start_new_session=os.name == 'posix' and not inherited_group)
+    proc = subprocess.Popen(
+        launch,
+        cwd=cwd,
+        env=environment,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        shell=False,
+        start_new_session=os.name == "posix" and not inherited_group,
+    )
     try:
         for index, (pipe, sink) in enumerate(((proc.stdout, stdout), (proc.stderr, stderr))):
             thread = threading.Thread(target=pump, args=(pipe, index, sink), daemon=True)
@@ -131,54 +162,68 @@ returned. BaseException is re-raised after stop/reap/drain, with the adverse
             thread.start()
         while True:
             if limited.is_set():
-                reason = 'output_budget'; break
+                reason = "output_budget"
+                break
             if pump_failed.is_set():
-                reason = 'output_io_error'; break
+                reason = "output_io_error"
+                break
             if time.monotonic() - started >= timeout:
-                reason = 'timeout'; break
+                reason = "timeout"
+                break
             if proc.poll() is not None and not any(t.is_alive() for t in threads):
                 break
             time.sleep(0.005)
     except BaseException as caught:
         error = caught
-        reason = 'interrupted' if isinstance(caught, KeyboardInterrupt) else 'runner_exception'
+        reason = "interrupted" if isinstance(caught, KeyboardInterrupt) else "runner_exception"
     finally:
         # Always close the group, even after a clean leader exit: descendants
         # can survive without inheriting either output descriptor.
-        if not stop_owned_process(proc, posix=os.name == 'posix' and not inherited_group):
-            reason = 'stop_failed'
+        if not stop_owned_process(proc, posix=os.name == "posix" and not inherited_group):
+            reason = "stop_failed"
         try:
             proc.wait(timeout=2)
         except subprocess.TimeoutExpired:
-            stop_owned_process(proc, posix=os.name == 'posix' and not inherited_group)
+            stop_owned_process(proc, posix=os.name == "posix" and not inherited_group)
             try:
                 proc.wait(timeout=2)
             except subprocess.TimeoutExpired:
-                reason = 'stop_failed'
+                reason = "stop_failed"
         deadline = time.monotonic() + 2
         for thread in threads:
             if thread.ident is not None:
                 thread.join(timeout=max(0, deadline - time.monotonic()))
         if any(t.is_alive() for t in threads):
-            reason = reason or 'pipe_not_closed'
+            reason = reason or "pipe_not_closed"
         for pipe in (proc.stdout, proc.stderr):
             if not pipe.closed and not any(t.is_alive() for t in threads):
                 pipe.close()
         # An exited producer can cross the cap before the monitor samples it.
         if limited.is_set() and reason is None:
-            reason = 'output_budget'
+            reason = "output_budget"
         if pump_failed.is_set() and reason is None:
-            reason = 'output_io_error'
-    result = Result(proc.returncode, reason, bytes(buffers[0]), bytes(buffers[1]),
-                    round(time.monotonic()-started, 6), retained)
+            reason = "output_io_error"
+    result = Result(
+        proc.returncode,
+        reason,
+        bytes(buffers[0]),
+        bytes(buffers[1]),
+        round(time.monotonic() - started, 6),
+        retained,
+    )
     if error is not None:
         error.process_result = result
         raise error
     return result
 
 
-if __name__ == '__main__':
-    if os.name != 'posix' or len(sys.argv)<3 or sys.argv[1]!='--owned-exec' or os.getpgrp()!=os.getpid():
-        raise SystemExit('owned exec requires a newly created POSIX group')
+if __name__ == "__main__":
+    if (
+        os.name != "posix"
+        or len(sys.argv) < 3
+        or sys.argv[1] != "--owned-exec"
+        or os.getpgrp() != os.getpid()
+    ):
+        raise SystemExit("owned exec requires a newly created POSIX group")
     os.environ[_GROUP_ENV] = str(os.getpgrp())
-    os.execvpe(sys.argv[2],sys.argv[2:],os.environ)
+    os.execvpe(sys.argv[2], sys.argv[2:], os.environ)

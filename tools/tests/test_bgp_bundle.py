@@ -4,6 +4,7 @@ The byte oracle is literal synthetic source data. Existing independently
 authored native-shaped carrier fixtures exercise retained provenance; they
 do not represent parsed MRT records or collector authentication.
 """
+
 import copy
 import hashlib
 import json
@@ -44,8 +45,14 @@ class BgpBundleTests(unittest.TestCase):
 
     def create(self, name="case.zip", left=None, right=None, **options):
         path = self.root / name
-        bundle.create(path, self.source, self.left if left is None else left,
-                      self.right if right is None else right, specifications=[], **options)
+        bundle.create(
+            path,
+            self.source,
+            self.left if left is None else left,
+            self.right if right is None else right,
+            specifications=[],
+            **options,
+        )
         return path
 
     def members(self, path):
@@ -56,8 +63,9 @@ class BgpBundleTests(unittest.TestCase):
         # Rebuild every outer inventory commitment, so semantic consumers must
         # reject rather than an obsolete archive hash doing the work.
         manifest = json.loads(members["manifest.json"])
-        manifest["files"] = {key: identity(raw) for key, raw in sorted(members.items())
-                             if key != "manifest.json"}
+        manifest["files"] = {
+            key: identity(raw) for key, raw in sorted(members.items()) if key != "manifest.json"
+        }
         members["manifest.json"] = canonical(manifest) + b"\n"
         path = self.root / name
         with zipfile.ZipFile(path, "w") as archive:
@@ -66,8 +74,13 @@ class BgpBundleTests(unittest.TestCase):
         return path
 
     def cli(self, *arguments):
-        return subprocess.run([sys.executable, "-B", "-m", "tools.research", *map(str, arguments)],
-                              cwd=ROOT, capture_output=True, text=True, timeout=10)
+        return subprocess.run(
+            [sys.executable, "-B", "-m", "tools.research", *map(str, arguments)],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
 
     def test_v1_first_range_matches_literal_bytes(self):
         path = self.create()
@@ -79,13 +92,21 @@ class BgpBundleTests(unittest.TestCase):
         self.assertEqual(manifest["first_divergence"]["row"]["field"], "message_type")
         self.assertEqual(report, bgp.compare(self.left, self.right))
         witnesses = json.loads(members["witnesses.json"])
-        self.assertEqual([r["sha256"] for r in witnesses["ranges"]],
-                         [hashlib.sha256(b"cdefghij").hexdigest()] * 2)
-        self.assertEqual([(r["source_start"], r["source_end"]) for r in witnesses["ranges"]],
-                         [("2", "10"), ("2", "10")])
+        self.assertEqual(
+            [r["sha256"] for r in witnesses["ranges"]],
+            [hashlib.sha256(b"cdefghij").hexdigest()] * 2,
+        )
+        self.assertEqual(
+            [(r["source_start"], r["source_end"]) for r in witnesses["ranges"]],
+            [("2", "10"), ("2", "10")],
+        )
         result = bundle.verify(path)
         self.assertEqual(result["status"], "PASS")
-        for key in ("semantic_correctness_proven", "authorship_authenticated", "independent_record_mapping"):
+        for key in (
+            "semantic_correctness_proven",
+            "authorship_authenticated",
+            "independent_record_mapping",
+        ):
             self.assertIs(result[key], False)
 
     def test_v1_agreement_has_no_ranges_or_correctness_claim(self):
@@ -112,8 +133,10 @@ class BgpBundleTests(unittest.TestCase):
         first = json.loads(members["manifest.json"])["first_divergence"]
         self.assertEqual(first["row"]["group"], "framing")
         witness = json.loads(members["witnesses.json"])
-        self.assertEqual([r["sha256"] for r in witness["ranges"]],
-                         [hashlib.sha256(b"cdefghij").hexdigest(), hashlib.sha256(b"cdefghijk").hexdigest()])
+        self.assertEqual(
+            [r["sha256"] for r in witness["ranges"]],
+            [hashlib.sha256(b"cdefghij").hexdigest(), hashlib.sha256(b"cdefghijk").hexdigest()],
+        )
         self.assertEqual(bundle.verify(path)["status"], "PASS")
 
     def test_v1_native_partition_sequence_and_window_are_bound(self):
@@ -125,7 +148,10 @@ class BgpBundleTests(unittest.TestCase):
         self.assertEqual(side["native_partition"], left["native_partition"])
         self.assertEqual(side["native_evidence"]["sequence"], manifest["sequence"])
         self.assertEqual(side["native_evidence"]["window"], manifest["window"])
-        self.assertEqual(side["native_evidence"]["manifest_sha256"], hashlib.sha256(canonical(manifest)).hexdigest())
+        self.assertEqual(
+            side["native_evidence"]["manifest_sha256"],
+            hashlib.sha256(canonical(manifest)).hexdigest(),
+        )
         self.assertEqual(bundle.verify(path)["status"], "PASS")
 
     def test_rebuilt_native_provenance_projection_cannot_substitute_metadata(self):
@@ -152,13 +178,18 @@ class BgpBundleTests(unittest.TestCase):
         right.pop("native_evidence")
         right.pop("native_coverage_verification")
         right["observations"][0].pop("evidence")
-        right["observations"][0]["fields"]["nlri"]["route_actions"]["value"][0]["action"] = "announce"
+        right["observations"][0]["fields"]["nlri"]["route_actions"]["value"][0]["action"] = (
+            "announce"
+        )
         path = self.create(left=left, right=right)
         members = self.members(path)
         report = json.loads(members["differential.json"])
         self.assertEqual(report["schema"], bgp.DIFFERENTIAL_SCHEMA_V2)
         self.assertEqual(report, bgp.compare(left, right))
-        self.assertEqual(json.loads(members["manifest.json"])["first_divergence"]["row"]["field"], "route_actions")
+        self.assertEqual(
+            json.loads(members["manifest.json"])["first_divergence"]["row"]["field"],
+            "route_actions",
+        )
         self.assertEqual(bundle.verify(path)["status"], "PASS")
 
     def test_mixed_v1_v2_and_capture_modes_reject_before_publication(self):
@@ -169,23 +200,40 @@ class BgpBundleTests(unittest.TestCase):
         newer["schema"] = bgp.SCHEMA_V2
         for peer in (generic, newer):
             path = self.root / "absent-parent" / "bad.zip"
-            with self.subTest(schema=peer["schema"]), self.assertRaisesRegex(InvalidResearch, "schema mismatch"):
+            with (
+                self.subTest(schema=peer["schema"]),
+                self.assertRaisesRegex(InvalidResearch, "schema mismatch"),
+            ):
                 bundle.create(path, self.source, self.left, peer, specifications=[])
             self.assertFalse(path.parent.exists())
 
     def test_nontext_interpretation_schemas_are_typed_api_and_cli_refusals(self):
-        left, right, specifications = (self.root / name for name in ("left.json", "right.json", "specs.json"))
+        left, right, specifications = (
+            self.root / name for name in ("left.json", "right.json", "specs.json")
+        )
         right.write_bytes(canonical(self.right))
         specifications.write_text("[]")
         for index, schema in enumerate(([], {})):
             document = copy.deepcopy(self.left)
             document["schema"] = schema
             path = self.root / ("invalid-schema-" + str(index)) / "bad.zip"
-            with self.subTest(schema=schema), self.assertRaisesRegex(InvalidResearch, "schema must be text"):
+            with (
+                self.subTest(schema=schema),
+                self.assertRaisesRegex(InvalidResearch, "schema must be text"),
+            ):
                 bundle.create(path, self.source, document, self.right, specifications=[])
             self.assertFalse(path.parent.exists())
             left.write_bytes(canonical(document))
-            rejected = self.cli("bundle", self.source, left, right, "--specifications", specifications, "--output", path)
+            rejected = self.cli(
+                "bundle",
+                self.source,
+                left,
+                right,
+                "--specifications",
+                specifications,
+                "--output",
+                path,
+            )
             self.assertEqual(rejected.returncode, 1)
             self.assertEqual(json.loads(rejected.stdout)["status"], "ERROR")
             self.assertIn("schema must be text", json.loads(rejected.stdout)["reason"])
@@ -199,7 +247,10 @@ class BgpBundleTests(unittest.TestCase):
             manifest["schema"] = schema
             members["manifest.json"] = canonical(manifest) + b"\n"
             path = self.rebuild(members, "manifest-schema-" + str(index) + ".zip")
-            with self.subTest(schema=schema), self.assertRaisesRegex(InvalidResearch, "invalid bundle manifest"):
+            with (
+                self.subTest(schema=schema),
+                self.assertRaisesRegex(InvalidResearch, "invalid bundle manifest"),
+            ):
                 bundle.verify(path)
             rejected = self.cli("verify-bundle", path)
             self.assertEqual(rejected.returncode, 1)
@@ -217,11 +268,16 @@ class BgpBundleTests(unittest.TestCase):
 
     def test_source_change_during_capture_rejects(self):
         original = bundle.file_identity
+
         def changed(path, **kwargs):
             result = original(path, **kwargs)
             Path(path).write_bytes(b"ponmlkjihgfedcba")
             return result
-        with patch.object(bundle, "file_identity", side_effect=changed), self.assertRaisesRegex(InvalidResearch, "source changed"):
+
+        with (
+            patch.object(bundle, "file_identity", side_effect=changed),
+            self.assertRaisesRegex(InvalidResearch, "source changed"),
+        ):
             self.create()
         self.assertFalse((self.root / "case.zip").exists())
 
@@ -230,7 +286,10 @@ class BgpBundleTests(unittest.TestCase):
         members = self.members(path)
         members["source.capture"] = b"ponmlkjihgfedcba"
         manifest = json.loads(members["manifest.json"])
-        manifest["source"] = {"sha256": hashlib.sha256(members["source.capture"]).hexdigest(), "bytes": "16"}
+        manifest["source"] = {
+            "sha256": hashlib.sha256(members["source.capture"]).hexdigest(),
+            "bytes": "16",
+        }
         members["manifest.json"] = canonical(manifest) + b"\n"
         with self.assertRaisesRegex(InvalidResearch, "recomputed divergence"):
             bundle.verify(self.rebuild(members, "source-tamper.zip"))
@@ -243,8 +302,11 @@ class BgpBundleTests(unittest.TestCase):
 
     def test_rehashed_differential_and_dataset_claims_reject(self):
         path = self.create()
-        for mutation, reason in (("differential", "recomputed divergence"),
-                                 ("provenance", "derived dataset"), ("claims", "bundle claims")):
+        for mutation, reason in (
+            ("differential", "recomputed divergence"),
+            ("provenance", "derived dataset"),
+            ("claims", "bundle claims"),
+        ):
             members = self.members(path)
             manifest = json.loads(members["manifest.json"])
             if mutation == "differential":
@@ -297,17 +359,28 @@ class BgpBundleTests(unittest.TestCase):
         members = self.members(baseline)
         expanded = sum(map(len, members.values()))
         maximum = max(map(len, members.values()))
-        with patch.object(bundle, "MAX_BUNDLE", expanded), patch.object(bundle, "MAX_MEMBER", maximum):
+        with (
+            patch.object(bundle, "MAX_BUNDLE", expanded),
+            patch.object(bundle, "MAX_MEMBER", maximum),
+        ):
             self.assertEqual(bundle.verify(self.create("exact.zip"))["status"], "PASS")
         for constant, limit in (("MAX_BUNDLE", expanded - 1), ("MAX_MEMBER", maximum - 1)):
-            with self.subTest(consumer="verify", constant=constant), patch.object(bundle, constant, limit):
+            with (
+                self.subTest(consumer="verify", constant=constant),
+                patch.object(bundle, constant, limit),
+            ):
                 with self.assertRaises(InvalidResearch):
                     bundle.verify(baseline)
-        for constant, limit, reason in (("MAX_BUNDLE", expanded - 1, "expanded bundle"),
-                                        ("MAX_MEMBER", maximum - 1, "member size"),
-                                        ("MAX_MEMBER", len(RAW) - 1, "input byte")):
+        for constant, limit, reason in (
+            ("MAX_BUNDLE", expanded - 1, "expanded bundle"),
+            ("MAX_MEMBER", maximum - 1, "member size"),
+            ("MAX_MEMBER", len(RAW) - 1, "input byte"),
+        ):
             path = self.root / (constant + str(limit)) / "case.zip"
-            with self.subTest(constant=constant, limit=limit), patch.object(bundle, constant, limit):
+            with (
+                self.subTest(constant=constant, limit=limit),
+                patch.object(bundle, constant, limit),
+            ):
                 with self.assertRaisesRegex(InvalidResearch, reason):
                     bundle.create(path, self.source, self.left, self.right, specifications=[])
                 self.assertFalse(path.parent.exists())
@@ -331,17 +404,21 @@ class BgpBundleTests(unittest.TestCase):
         manifest = json.loads(self.members(path)["manifest.json"])
         self.assertEqual(manifest["schema"], bundle.SCHEMA)
         self.assertNotIn("derived_dataset", manifest)
-        self.assertEqual(bundle.verify(path)["schema"], "pcap-evidence.research-bundle-verification.v1")
+        self.assertEqual(
+            bundle.verify(path)["schema"], "pcap-evidence.research-bundle-verification.v1"
+        )
 
     def test_physical_archive_size_admission_precedes_no_clobber_publication(self):
         # Use the real accepted ZIP_STORED codec to separate physical archive
         # size from expanded size without a large incompressible fixture.
         original_zip = zipfile.ZipFile
+
         class StoredZip(original_zip):
             def writestr(self, entry, data, *args, **kwargs):
                 entry = copy.copy(entry)
                 entry.compress_type = zipfile.ZIP_STORED
                 return super().writestr(entry, data, *args, **kwargs)
+
         with patch.object(bundle.zipfile, "ZipFile", StoredZip):
             baseline = self.create("stored.zip")
             actual = baseline.stat().st_size
@@ -352,7 +429,10 @@ class BgpBundleTests(unittest.TestCase):
                 self.assertEqual(exact.stat().st_size, actual)
                 self.assertEqual(bundle.verify(exact)["status"], "PASS")
             output = self.root / "archive-one-below.zip"
-            with patch.object(bundle, "MAX_BUNDLE", actual - 1), patch.object(bundle.os, "link", wraps=bundle.os.link) as publish:
+            with (
+                patch.object(bundle, "MAX_BUNDLE", actual - 1),
+                patch.object(bundle.os, "link", wraps=bundle.os.link) as publish,
+            ):
                 with self.assertRaisesRegex(InvalidResearch, "bundle size limit"):
                     self.create(output.name)
                 publish.assert_not_called()
@@ -360,12 +440,23 @@ class BgpBundleTests(unittest.TestCase):
             self.assertEqual(list(self.root.glob(".research-*")), [])
 
     def test_public_cli_create_verify_refusals_and_no_clobber(self):
-        left, right, specifications = (self.root / name for name in ("left.json", "right.json", "specs.json"))
+        left, right, specifications = (
+            self.root / name for name in ("left.json", "right.json", "specs.json")
+        )
         left.write_bytes(canonical(self.left))
         right.write_bytes(canonical(self.right))
         specifications.write_text("[]")
         output = self.root / "cli.zip"
-        args = ("bundle", self.source, left, right, "--specifications", specifications, "--output", output)
+        args = (
+            "bundle",
+            self.source,
+            left,
+            right,
+            "--specifications",
+            specifications,
+            "--output",
+            output,
+        )
         created = self.cli(*args)
         self.assertEqual(created.returncode, 0, created.stdout + created.stderr)
         before = output.read_bytes()
