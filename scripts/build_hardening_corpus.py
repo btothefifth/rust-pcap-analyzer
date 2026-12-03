@@ -1,14 +1,19 @@
 #!/usr/bin/env python3
 """Generate deterministic synthetic fuzz seeds; no traffic capture or downloads.
 
+    python3 -m scripts.build_hardening_corpus --output DIRECTORY
+    python3 -m scripts.build_hardening_corpus --check
+
 Every input has a construction note and SHA-256. Expected properties are authored
 expectations, NOT assertions that the candidate Rust implementation passed them.
-Default writes are create-only/idempotent: conflicting existing bytes are refused.
+Writes are create-only and idempotent: conflicting existing bytes are refused.
+
+The corpus itself is not checked in. `--check` generates it in memory and compares
+the SHA-256 of its manifest, which hashes every seed, with MANIFEST_SHA256 below.
 """
 
 from __future__ import annotations
 
-import argparse
 import hashlib
 import ipaddress
 import json
@@ -17,7 +22,22 @@ from dataclasses import dataclass
 from fractions import Fraction
 from pathlib import Path
 
+from scripts import fixture_builder as build
+from scripts.fixture_builder import modbus_adu as modbus
+from scripts.fixture_builder import pcapng_block as block
+from scripts.fixture_builder import pcapng_option as option
+from scripts.fixture_builder import pcapng_section_header as shb
+
 TARGETS = ("capture", "engine", "capture_parity", "wire", "tcp", "protocols", "provenance", "index")
+
+# SHA-256 of the generated MANIFEST.json. A change to any seed changes it. Update it in
+# the same commit as an intended change to the seeds, and say so in the commit message.
+MANIFEST_SHA256 = "6a7375a5e108d9d95cf6f6403c5f1cf46dae625e818a8fec3969cefa4311fb49"
+
+SOURCE = bytes([10, 0, 0, 1])
+DESTINATION = bytes([10, 0, 0, 2])
+SOURCE_V6 = ipaddress.IPv6Address("2001:db8::1").packed
+DESTINATION_V6 = ipaddress.IPv6Address("2001:db8::2").packed
 
 
 @dataclass(frozen=True)
@@ -30,40 +50,8 @@ class Seed:
     packet_count: int | None = None
 
 
-def checksum(data: bytes) -> int:
-    padded = data + (b"\0" if len(data) % 2 else b"")
-    total = sum(struct.unpack("!" + "H" * (len(padded) // 2), padded)) if padded else 0
-    while total > 0xFFFF:
-        total = (total & 0xFFFF) + (total >> 16)
-    return (~total) & 0xFFFF
-
-
-def dnp_crc(data: bytes) -> int:
-    # MSB polynomial with reflected operands, independent of the Rust LSB loop.
-    crc = 0
-    for byte in data:
-        crc ^= int(f"{byte:08b}"[::-1], 2) << 8
-        for _ in range(8):
-            crc = ((crc << 1) ^ (0x3D65 if crc & 0x8000 else 0)) & 0xFFFF
-    return int(f"{(~crc) & 0xFFFF:016b}"[::-1], 2)
-
-
 def dnp_frame(user: bytes, source: int = 1, destination: int = 2) -> bytes:
-    if len(user) > 250:
-        raise ValueError("DNP3 user data exceeds one link frame")
-    head = bytes([5, 0x64, len(user) + 5, 0xC4]) + struct.pack("<HH", destination, source)
-    return (
-        head
-        + struct.pack("<H", dnp_crc(head))
-        + b"".join(
-            user[i : i + 16] + struct.pack("<H", dnp_crc(user[i : i + 16]))
-            for i in range(0, len(user), 16)
-        )
-    )
-
-
-def modbus(pdu: bytes, transaction: int = 42, unit: int = 1) -> bytes:
-    return struct.pack("!HHHB", transaction, 0, len(pdu) + 1, unit) + pdu
+    return build.dnp3_frame(user, source, destination, 0xC4)
 
 
 def ipv4(
@@ -71,70 +59,30 @@ def ipv4(
 ) -> bytes:
     if offset % 8 or len(payload) + 20 > 65535:
         raise ValueError("invalid IPv4 construction operands")
-    header = bytearray(
-        struct.pack(
-            "!BBHHHBBH4s4s",
-            0x45,
-            0,
-            20 + len(payload),
-            identification,
-            offset // 8 | (0x2000 if more else 0),
-            64,
-            protocol,
-            0,
-            bytes([10, 0, 0, 1]),
-            bytes([10, 0, 0, 2]),
-        )
+    fragment = offset // 8 | (0x2000 if more else 0)
+    return build.ipv4(
+        payload, protocol, SOURCE, DESTINATION, identification=identification, fragment=fragment
     )
-    struct.pack_into("!H", header, 10, checksum(header))
-    return bytes(header) + payload
 
 
 def udp(payload: bytes, destination: int = 20000, *, ipv6: bool = False) -> bytes:
-    packet = bytearray(struct.pack("!HHHH", 12000, destination, len(payload) + 8, 0) + payload)
     if ipv6:
-        pseudo = (
-            ipaddress.IPv6Address("2001:db8::1").packed
-            + ipaddress.IPv6Address("2001:db8::2").packed
-        )
-        pseudo += struct.pack("!I", len(packet)) + b"\0\0\0\x11"
-    else:
-        pseudo = bytes([10, 0, 0, 1, 10, 0, 0, 2, 0, 17]) + struct.pack("!H", len(packet))
-    struct.pack_into("!H", packet, 6, checksum(pseudo + packet) or 0xFFFF)
-    return bytes(packet)
+        return build.udp(payload, SOURCE_V6, DESTINATION_V6, 12000, destination)
+    return build.udp(payload, SOURCE, DESTINATION, 12000, destination)
 
 
 def ipv6_fragment(payload: bytes, *, offset: int, more: bool, next_header: int = 17) -> bytes:
     if offset % 8:
         raise ValueError("unaligned fragment offset")
     header = struct.pack("!IHBB", 6 << 28, len(payload) + 8, 44, 64)
-    header += (
-        ipaddress.IPv6Address("2001:db8::1").packed + ipaddress.IPv6Address("2001:db8::2").packed
-    )
+    header += SOURCE_V6 + DESTINATION_V6
     return header + struct.pack("!BBHI", next_header, 0, offset | int(more), 123) + payload
 
 
 def pcap(packets: list[bytes], *, endian: str = "<", nanos: bool = False, link: int = 228) -> bytes:
-    output = struct.pack(
-        endian + "IHHIIII", 0xA1B23C4D if nanos else 0xA1B2C3D4, 2, 4, 0, 0, 65535, link
+    return build.pcap(
+        packets, lambda index: (123 + index, 456), endian=endian, nanos=nanos, link=link
     )
-    for i, packet in enumerate(packets):
-        output += struct.pack(endian + "IIII", 123 + i, 456, len(packet), len(packet)) + packet
-    return output
-
-
-def block(kind: int, body: bytes, endian: str = "<") -> bytes:
-    body += b"\0" * (-len(body) % 4)
-    size = len(body) + 12
-    return struct.pack(endian + "II", kind, size) + body + struct.pack(endian + "I", size)
-
-
-def option(kind: int, value: bytes, endian: str = "<") -> bytes:
-    return struct.pack(endian + "HH", kind, len(value)) + value + b"\0" * (-len(value) % 4)
-
-
-def shb(endian: str = "<", declared: int = -1) -> bytes:
-    return block(0x0A0D0D0A, struct.pack(endian + "IHHq", 0x1A2B3C4D, 1, 0, declared), endian)
 
 
 def pcapng(
@@ -400,31 +348,19 @@ def seeds() -> list[Seed]:
     return output
 
 
-def write_new_or_same(path: Path, data: bytes) -> None:
-    for component in (path, *path.parents):
-        if component.is_symlink():
-            raise ValueError(f"refusing symlink: {component}")
-    path.parent.mkdir(parents=True, exist_ok=True)
-    if path.exists():
-        if path.read_bytes() != data:
-            raise ValueError(f"refusing different existing content: {path}")
-        return
-    with path.open("xb") as stream:
-        stream.write(data)
-
-
-def generate(output: Path) -> dict:
+def generated() -> tuple[dict[str, bytes], dict]:
+    """Every corpus file by relative path, and the manifest that describes the seeds."""
+    files: dict[str, bytes] = {}
     records = []
     for seed in seeds():
-        sha = hashlib.sha256(seed.data).hexdigest()
         for target in seed.targets:
             if target not in TARGETS:
                 raise ValueError(f"unknown target: {target}")
-            write_new_or_same(output / target / (seed.name + ".bin"), seed.data)
+            files[f"{target}/{seed.name}.bin"] = seed.data
         records.append(
             {
                 "name": seed.name,
-                "sha256": sha,
+                "sha256": hashlib.sha256(seed.data).hexdigest(),
                 "bytes": len(seed.data),
                 "targets": seed.targets,
                 "expectation": seed.expectation,
@@ -440,17 +376,38 @@ def generate(output: Path) -> dict:
         "target_copies": sum(len(x["targets"]) for x in records),
         "seeds": records,
     }
-    write_new_or_same(
-        output / "MANIFEST.json", (json.dumps(manifest, indent=2, sort_keys=True) + "\n").encode()
-    )
+    files["MANIFEST.json"] = (json.dumps(manifest, indent=2, sort_keys=True) + "\n").encode()
+    return files, manifest
+
+
+def generate(output: Path) -> dict:
+    """Create the corpus under `output`; refuse to replace differing existing bytes."""
+    files, manifest = generated()
+    for name, data in files.items():
+        build.write_new_or_same(Path(output) / name, data)
     return manifest
 
 
-def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--output", type=Path, required=True)
-    args = parser.parse_args()
-    manifest = generate(args.output)
+def check() -> int:
+    files, manifest = generated()
+    actual = hashlib.sha256(files["MANIFEST.json"]).hexdigest()
+    if actual != MANIFEST_SHA256:
+        print(f"hardening corpus: manifest SHA-256 is {actual}, pinned {MANIFEST_SHA256}")
+        print("hardening corpus: the generated seeds changed; see MANIFEST_SHA256")
+        return 1
+    print(f"hardening corpus: verified {manifest['seed_count']} seeds against the pinned manifest")
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build.parser(__doc__)
+    parser.add_argument("--output", type=Path, help="new or matching corpus directory")
+    arguments = parser.parse_args(argv)
+    if arguments.check:
+        return check()
+    if arguments.output is None:
+        parser.error("--output is required unless --check is given")
+    manifest = generate(arguments.output)
     print(json.dumps({k: v for k, v in manifest.items() if k != "seeds"}, indent=2))
     return 0
 

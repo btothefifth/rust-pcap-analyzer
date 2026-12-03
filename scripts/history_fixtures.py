@@ -1,47 +1,33 @@
 """Independent byte construction for focused TCP-history acceptance cases.
 
+    python3 -m scripts.history_fixtures [--check]
+
 RFC 9293 §§3.4, 3.6; RFC 791 §3.1. This builder does not import the Rust
 encoder. Traffic is synthetic documentation-address traffic, never transmitted.
 """
 
 import hashlib
 import json
-import struct
-from pathlib import Path
 
+from scripts import fixture_builder as build
+from scripts.fixture_builder import ROOT
 
-def checksum(data):
-    if len(data) % 2:
-        data += b"\0"
-    value = sum(struct.unpack("!" + "H" * (len(data) // 2), data))
-    while value >> 16:
-        value = (value & 65535) + (value >> 16)
-    return (~value) & 65535
+DIRECTORY = ROOT / "crates" / "history" / "fixtures"
+SOURCE = bytes([192, 0, 2, 1])
+DESTINATION = bytes([192, 0, 2, 2])
 
 
 def frame(seq, flags, payload=b"", src_port=12000):
-    src = b"\xc0\x00\x02\x01"
-    dst = b"\xc0\x00\x02\x02"
-    tcp = struct.pack("!HHIIBBHHH", src_port, 20000, seq, 0, 0x50, flags, 4096, 0, 0) + payload
-    value = checksum(src + dst + b"\0\x06" + struct.pack("!H", len(tcp)) + tcp)
-    tcp = tcp[:16] + struct.pack("!H", value) + tcp[18:]
-    ip = struct.pack("!BBHHHBBH4s4s", 0x45, 0, 20 + len(tcp), 1, 0, 64, 6, 0, src, dst)
-    ip = ip[:10] + struct.pack("!H", checksum(ip)) + ip[12:]
-    return bytes.fromhex("0200000000020200000000010800") + ip + tcp
+    segment = build.tcp(payload, SOURCE, DESTINATION, src_port, 20000, seq, 0, flags, window=4096)
+    return build.ethernet(build.ipv4(segment, build.PROTOCOL_TCP, SOURCE, DESTINATION))
 
 
 def capture(rows):
-    out = bytearray(struct.pack("<IHHIIII", 0xA1B2C3D4, 2, 4, 0, 0, 65535, 1))
-    for n, p in enumerate(rows):
-        out.extend(struct.pack("<IIII", 1, n, len(p), len(p)))
-        out.extend(p)
-    return bytes(out)
+    return build.pcap(rows, lambda index: (1, index))
 
 
-def generate(root):
-    root = Path(root)
-    root.mkdir(parents=True, exist_ok=True)
-    cases = {
+def cases():
+    return {
         "reorder": capture(
             [frame(100, 2), frame(104, 16, b"def"), frame(101, 16, b"abc"), frame(101, 16, b"abc")]
         ),
@@ -58,6 +44,10 @@ def generate(root):
         "missing-handshake": capture([frame(9000, 16, b"abc"), frame(9003, 16, b"def")]),
         "wrap": capture([frame(0xFFFFFFFD, 2), frame(0xFFFFFFFE, 16, b"ab"), frame(0, 16, b"cd")]),
     }
+
+
+def generated():
+    """Every generated file by name: the captures and the manifest that hashes them."""
     manifest = {
         "schema": "pcap-evidence.history-fixtures.v1",
         "sources": [
@@ -66,16 +56,24 @@ def generate(root):
         ],
         "fixtures": {},
     }
-    for name, data in cases.items():
-        (root / (name + ".pcap")).write_bytes(data)
+    files = {}
+    for name, data in cases().items():
+        files[name + ".pcap"] = data
         manifest["fixtures"][name] = {
             "sha256": hashlib.sha256(data).hexdigest(),
             "bytes": len(data),
             "rights": "original synthetic test data",
             "normative_review": "NOT_REVIEWED",
         }
-    (root / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+    files["manifest.json"] = (json.dumps(manifest, indent=2) + "\n").encode()
+    return files
+
+
+def main(argv=None):
+    arguments = build.parser(__doc__).parse_args(argv)
+    mode = build.Mode.CHECK if arguments.check else build.Mode.WRITE
+    return build.store(DIRECTORY, generated(), mode, label="history fixtures")
 
 
 if __name__ == "__main__":
-    generate(Path(__file__).resolve().parents[1] / "crates" / "history" / "fixtures")
+    raise SystemExit(main())

@@ -1,22 +1,25 @@
 #!/usr/bin/env python3
 """Generate independently built, public-safe parser differential cases.
 
-No oracle output is used as a golden value. The catalog distinguishes normative
-requirements, project policies and open research questions. Generation is explicit;
-ordinary builds and research runs never change the committed vectors.
+    python3 -m scripts.research_cases [--check]
+
+Writes crates/product/research/catalog.json and the fixtures it names. No oracle
+output is used as a golden value. The catalog distinguishes normative requirements,
+project policies and open research questions. Generation is explicit; ordinary
+builds and research runs never change the committed vectors.
 """
 
 from __future__ import annotations
 
-import argparse
 import hashlib
 import json
 import struct
-from pathlib import Path
 
-from scripts.product_fixtures import checksum, examples, links, packet, pcap, tcp_capture
+from scripts import fixture_builder as build
+from scripts.fixture_builder import ROOT
+from scripts.product_fixtures import examples, links, packet, pcap, tcp_capture
 
-ROOT = Path(__file__).resolve().parents[1]
+RESEARCH = "crates/product/research"
 
 
 def identity(b):
@@ -263,24 +266,12 @@ def core_vectors():
         bytes.fromhex("20010db8000000000000000000000002"),
     ) + struct.pack("!HHHH", 40000, 41000, 8, 1)
     icmp = b"\x08\0\0\0\0\1\0\1"
-    icmp = icmp[:2] + struct.pack("!H", checksum(icmp)) + icmp[4:]
+    icmp = icmp[:2] + struct.pack("!H", build.internet_checksum(icmp)) + icmp[4:]
 
     def v4(body, proto):
-        h = struct.pack(
-            "!BBHHHBBH4s4s",
-            0x45,
-            0,
-            20 + len(body),
-            1,
-            0,
-            64,
-            proto,
-            0,
-            bytes([192, 0, 2, 1]),
-            bytes([198, 51, 100, 2]),
+        return build.ethernet(
+            build.ipv4(body, proto, bytes([192, 0, 2, 1]), bytes([198, 51, 100, 2]))
         )
-        h = h[:10] + struct.pack("!H", checksum(h)) + h[12:]
-        return eth[:12] + b"\x08\0" + h + body
 
     def outer_udp(body, port):
         base = packet(body, "udp")
@@ -322,17 +313,15 @@ def core_vectors():
     }
 
 
-def generate(root=ROOT):
-    root = Path(root)
-    folder = root / "crates/product/research/fixtures"
-    folder.mkdir(parents=True, exist_ok=True)
+def generated():
+    """Every generated file by path below the research directory, and the catalog."""
+    files = {}
     cases = []
     families = []
 
     def store(name, b):
-        rel = "crates/product/research/fixtures/" + name
-        (root / rel).write_bytes(b)
-        return {"path": rel, "identity": identity(b)}
+        files["fixtures/" + name] = b
+        return {"path": f"{RESEARCH}/fixtures/{name}", "identity": identity(b)}
 
     def family(
         name,
@@ -476,12 +465,11 @@ def generate(root=ROOT):
     raw = packet(b"\0", "udp")
     for endian in ("le", "be"):
         for precision in ("us", "ns"):
-            e = "<" if endian == "le" else ">"
-            magic = 0xA1B2C3D4 if precision == "us" else 0xA1B23C4D
-            cap = (
-                struct.pack(e + "IHHIIII", magic, 2, 4, 0, 0, 65535, 1)
-                + struct.pack(e + "IIII", 7, 123, len(raw), len(raw))
-                + raw
+            cap = build.pcap(
+                [raw],
+                lambda index: (7, 123),
+                endian="<" if endian == "le" else ">",
+                nanos=precision == "ns",
             )
             name = "pcap_" + endian + "_" + precision
             entry = store(name + ".pcap", cap)
@@ -527,8 +515,6 @@ def generate(root=ROOT):
             family(name, "capture_record", [good], [bad], "reader_chunking_preserves_record_bytes")
     # Inherited families get independent, minimal wire fixtures as research seeds.
     # Native whole-protocol qualification remains separate from container checks.
-    from scripts.product_fixtures import crc
-
     dhcp = bytearray(240)
     dhcp[:4] = bytes([1, 1, 6, 0])
     dhcp[4:8] = bytes.fromhex("01020304")
@@ -539,14 +525,7 @@ def generate(root=ROOT):
     tls = bytes.fromhex("160303") + len(handshake).to_bytes(2, "big") + handshake
     smb = bytes.fromhex("fe534d424000") + bytes(58)
     smb = len(smb).to_bytes(4, "big") + smb
-    dnpheader = bytes.fromhex("056408c401000200")
-    user = bytes.fromhex("c0c001")
-    dnp = (
-        dnpheader
-        + crc(dnpheader, 16, 0xA6BC, 0, True, 65535).to_bytes(2, "little")
-        + user
-        + crc(user, 16, 0xA6BC, 0, True, 65535).to_bytes(2, "little")
-    )
+    dnp = build.dnp3_frame(bytes.fromhex("c0c001"), source=2, destination=1, control=0xC4)
     inherited = {
         "http1": b"GET / HTTP/1.1\r\nHost: example.test\r\n\r\n",
         "tls": tls,
@@ -571,15 +550,10 @@ def generate(root=ROOT):
             )
     # PCAPNG exact timestamp and missing-time representations.
     raw = packet(b"x", "udp")
-
-    def block(ty, body):
-        body += bytes((-len(body)) % 4)
-        n = 12 + len(body)
-        return struct.pack("<II", ty, n) + body + struct.pack("<I", n)
-
-    shb = block(0x0A0D0D0A, struct.pack("<IHHq", 0x1A2B3C4D, 1, 0, -1))
+    block = build.pcapng_block
     idb = block(1, struct.pack("<HHI", 1, 0, 65535))
-    ng = shb + idb + block(6, struct.pack("<IIIII", 0, 0, 1000001, len(raw), len(raw)) + raw)
+    epb = block(6, struct.pack("<IIIII", 0, 0, 1000001, len(raw), len(raw)) + raw)
+    ng = build.pcapng_section_header() + idb + epb
     add("pcapng", "capture_record", ng, ng)
     cases[-2]["expected_container"] = {
         "packets": 1,
@@ -614,16 +588,19 @@ def generate(root=ROOT):
     }
     # Nonoverlapping two-fragment IPv4 datagram; header checksum is recomputed.
     raw = packet(bytes(range(32)), "udp")
-    h = raw[14:34]
-    payload = raw[34:]
-    frags = []
-    for off, data, more in [(0, payload[:16], True), (16, payload[16:], False)]:
-        ip = bytearray(h)
-        ip[2:4] = (20 + len(data)).to_bytes(2, "big")
-        ip[6:8] = ((0x2000 if more else 0) | off // 8).to_bytes(2, "big")
-        ip[10:12] = b"\0\0"
-        ip[10:12] = checksum(bytes(ip)).to_bytes(2, "big")
-        frags.append(raw[:14] + bytes(ip) + data)
+    source, destination, payload = raw[26:30], raw[30:34], raw[34:]
+    frags = [
+        build.ethernet(
+            build.ipv4(
+                data,
+                build.PROTOCOL_UDP,
+                source,
+                destination,
+                fragment=(0x2000 if more else 0) | offset // 8,
+            )
+        )
+        for offset, data, more in [(0, payload[:16], True), (16, payload[16:], False)]
+    ]
     fragcap = pcap(frags)
     add("ip_fragments", "fragment_set", fragcap, fragcap, spec="ipv4")
     catalog = {
@@ -635,15 +612,20 @@ def generate(root=ROOT):
         "families": families,
         "cases": cases,
     }
-    (root / "crates/product/research/catalog.json").write_text(
-        json.dumps(catalog, indent=2) + "\n", encoding="utf-8"
+    files["catalog.json"] = (json.dumps(catalog, indent=2) + "\n").encode()
+    return files, catalog
+
+
+def main(argv=None):
+    arguments = build.parser(__doc__).parse_args(argv)
+    files, catalog = generated()
+    mode = build.Mode.CHECK if arguments.check else build.Mode.WRITE
+    status = build.store(
+        ROOT / RESEARCH, files, mode, owned=("fixtures",), label="research catalog"
     )
-    return catalog
+    print(json.dumps({"families": len(catalog["families"]), "cases": len(catalog["cases"])}))
+    return status
 
 
 if __name__ == "__main__":
-    p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--root", type=Path, default=ROOT)
-    a = p.parse_args()
-    result = generate(a.root)
-    print(json.dumps({"families": len(result["families"]), "cases": len(result["cases"])}))
+    raise SystemExit(main())

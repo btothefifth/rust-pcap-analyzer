@@ -1,18 +1,27 @@
 #!/usr/bin/env python3
-"""Deterministic, synthetic, non-sensitive fixtures. No Rust implementation imports.
-A separate TRUTH.json contains hand-authored semantic expectations, not regenerated
-by this script. CRC uses the forward polynomial plus bit reflection, unlike Rust.
+"""Deterministic, synthetic, non-sensitive fixtures for the snapshot crate.
+
+    python3 -m scripts.make_fixtures [--check]
+
+No Rust implementation is imported. TRUTH.json beside the fixtures holds hand-authored
+semantic expectations and is never regenerated here.
 """
 
 from __future__ import annotations
 
-import argparse
 import hashlib
 import json
 import struct
-from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
+from scripts import fixture_builder as build
+from scripts.fixture_builder import ROOT
+from scripts.fixture_builder import dnp3_crc as dnp_crc
+from scripts.fixture_builder import ethernet as eth
+from scripts.fixture_builder import pad32 as padded
+from scripts.fixture_builder import pcapng_block as block
+from scripts.fixture_builder import pcapng_option as opt
+from scripts.fixture_builder import pcapng_section_header as shb
+
 FIX = ROOT / "crates" / "snapshot" / "tests" / "fixtures"
 
 # These fixtures are authored semantic vectors rather than outputs of the
@@ -26,49 +35,18 @@ AUTHORED_FIXTURES = (
     "dnp3_confirmations_capture.hex",
 )
 
-
-def checksum(data: bytes) -> int:
-    data += b"\0" * (len(data) % 2)
-    total = sum(struct.unpack(f">{len(data) // 2}H", data))
-    while total >> 16:
-        total = (total & 65535) + (total >> 16)
-    return total ^ 65535
-
-
-def reflect(value: int, width: int) -> int:
-    return int(f"{value:0{width}b}"[::-1], 2)
-
-
-def dnp_crc(data: bytes) -> int:
-    reg = 0
-    for byte in data:
-        reg ^= reflect(byte, 8) << 8
-        for _ in range(8):
-            reg = ((reg << 1) ^ (0x3D65 if reg & 0x8000 else 0)) & 65535
-    return reflect(reg, 16) ^ 65535
-
-
 A = bytes([10, 0, 0, 1])
 B = bytes([10, 0, 0, 2])
-
-
-def eth(payload: bytes, ether_type: int = 0x0800) -> bytes:
-    return bytes.fromhex("020000000002020000000001") + struct.pack(">H", ether_type) + payload
 
 
 def ipv4(
     payload: bytes, proto: int, src: bytes = A, dst: bytes = B, ident: int = 1, frag: int = 0
 ) -> bytes:
-    h = struct.pack(
-        ">BBHHHBBH4s4s", 0x45, 0, 20 + len(payload), ident, frag, 64, proto, 0, src, dst
-    )
-    return h[:10] + struct.pack(">H", checksum(h)) + h[12:] + payload
+    return build.ipv4(payload, proto, src, dst, identification=ident, fragment=frag)
 
 
 def udp(data: bytes, src: bytes = A, dst: bytes = B) -> bytes:
-    h = struct.pack(">HHHH", 12000, 12001, 8 + len(data), 0)
-    c = checksum(src + dst + struct.pack(">BBH", 0, 17, len(h + data)) + h + data)
-    return h[:6] + struct.pack(">H", c or 65535) + data
+    return build.udp(data, src, dst, 12000, 12001)
 
 
 def tcp(
@@ -81,20 +59,10 @@ def tcp(
     src: bytes = A,
     dst: bytes = B,
 ) -> bytes:
-    h = struct.pack(
-        ">HHIIBBHHH",
-        source_port,
-        destination_port,
-        seq & 0xFFFFFFFF,
-        ack & 0xFFFFFFFF,
-        0x50,
-        flags,
-        65535,
-        0,
-        0,
+    segment = build.tcp(
+        data, src, dst, source_port, destination_port, seq, ack, flags, window=65535
     )
-    c = checksum(src + dst + struct.pack(">BBH", 0, 6, len(h + data)) + h + data)
-    return eth(ipv4(h[:16] + struct.pack(">H", c) + h[18:] + data, 6, src, dst))
+    return eth(ipv4(segment, build.PROTOCOL_TCP, src, dst))
 
 
 def conversation(client_port: int, server_port: int):
@@ -110,30 +78,10 @@ def conversation(client_port: int, server_port: int):
 
 
 def pcap(packets: list[bytes], endian: str = "<", nano: bool = False, link: int = 1) -> bytes:
-    magic = 0xA1B23C4D if nano else 0xA1B2C3D4
-    out = struct.pack(endian + "IHHIIII", magic, 2, 4, 0, 0, 65535, link)
     fraction = 123456789 if nano else 123456
-    for i, data in enumerate(packets):
-        out += struct.pack(endian + "IIII", 1700000000 + i, fraction, len(data), len(data)) + data
-    return out
-
-
-def padded(data: bytes) -> bytes:
-    return data + b"\0" * (-len(data) % 4)
-
-
-def block(kind: int, body: bytes, e: str = "<") -> bytes:
-    body = padded(body)
-    length = 12 + len(body)
-    return struct.pack(e + "II", kind, length) + body + struct.pack(e + "I", length)
-
-
-def opt(code: int, data: bytes, e: str = "<") -> bytes:
-    return struct.pack(e + "HH", code, len(data)) + padded(data)
-
-
-def shb(e: str = "<") -> bytes:
-    return block(0x0A0D0D0A, struct.pack(e + "IHHq", 0x1A2B3C4D, 1, 0, -1), e)
+    return build.pcap(
+        packets, lambda index: (1700000000 + index, fraction), endian=endian, nanos=nano, link=link
+    )
 
 
 def idb(link: int, snap: int, res: int = 6, offset: int = 0, e: str = "<") -> bytes:
@@ -152,16 +100,11 @@ def epb(interface: int, ticks: int, data: bytes, e: str = "<") -> bytes:
 
 
 def dnp(user: bytes, src: int = 1024, dst: int = 1, control: int = 0xC4) -> bytes:
-    h = bytes([5, 0x64, len(user) + 5, control]) + struct.pack("<HH", dst, src)
-    out = h + struct.pack("<H", dnp_crc(h))
-    for i in range(0, len(user), 16):
-        part = user[i : i + 16]
-        out += part + struct.pack("<H", dnp_crc(part))
-    return out
+    return build.dnp3_frame(user, src, dst, control)
 
 
 def mb(tx: int, pdu: bytes) -> bytes:
-    return struct.pack(">HHHB", tx, 0, len(pdu) + 1, 1) + pdu
+    return build.modbus_adu(pdu, tx)
 
 
 def fixtures() -> dict[str, bytes]:
@@ -273,34 +216,25 @@ def authored_fixtures() -> dict[str, bytes]:
     return out
 
 
-def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument(
-        "--check", action="store_true", help="verify exact generated bytes; do not modify"
-    )
-    args = parser.parse_args()
+def generated() -> dict[str, bytes]:
+    """Every file this generator owns: the fixtures and the manifest that hashes them."""
     files = fixtures()
-    files.update(authored_fixtures())
+    inventory = {**files, **authored_fixtures()}
     manifest = {
         "schema": "pcap-evidence.synthetic-fixtures.v1",
         "files": {
             name: {"bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}
-            for name, data in sorted(files.items())
+            for name, data in sorted(inventory.items())
         },
     }
     files["MANIFEST.json"] = (json.dumps(manifest, indent=2, sort_keys=True) + "\n").encode()
-    for name, data in files.items():
-        path = FIX / name
-        if args.check:
-            if not path.exists() or path.read_bytes() != data:
-                raise SystemExit(f"fixture drift: {name}")
-        elif name not in AUTHORED_FIXTURES:
-            FIX.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(data)
-    print(
-        f"{'verified' if args.check else 'wrote'} {len(files) - 1} deterministic synthetic fixtures"
-    )
-    return 0
+    return files
+
+
+def main(argv: list[str] | None = None) -> int:
+    arguments = build.parser(__doc__).parse_args(argv)
+    mode = build.Mode.CHECK if arguments.check else build.Mode.WRITE
+    return build.store(FIX, generated(), mode, label="snapshot fixtures")
 
 
 if __name__ == "__main__":

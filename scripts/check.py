@@ -103,6 +103,23 @@ def script(name: str, *arguments: str) -> Command:
     return [PYTHON, "-m", f"scripts.{name}", *arguments]
 
 
+# Every fixture generator. `--check` regenerates in memory and compares with the
+# checked-in bytes; nothing is written.
+FIXTURE_GENERATORS = (
+    "make_fixtures",
+    "make_semantic_fixtures",
+    "product_fixtures",
+    "history_fixtures",
+    "research_cases",
+    "build_hardening_corpus",
+)
+
+
+def fixture_steps(_: Context) -> list[Step]:
+    checks = [script(name, "--check") for name in FIXTURE_GENERATORS]
+    return ok(*checks, script("reference_verify"))
+
+
 def live_denial_steps(context: Context) -> list[Step]:
     binary = str(context.out / "capture-denied")
     compile_command = [
@@ -174,9 +191,7 @@ GATES: tuple[Gate, ...] = (
         cargo("clippy", "--workspace", "--all-targets", *CARGO_FLAGS, "--", "-D", "warnings"))),
     Gate("test", "quick", lambda c: ok(
         cargo("test", "--workspace", "--all-targets", *CARGO_FLAGS))),
-    Gate("fixtures", "quick", lambda c: ok(
-        script("make_fixtures", "--check"),
-        script("reference_verify"))),
+    Gate("fixtures", "quick", fixture_steps),
     Gate("script-tests", "quick", lambda c: ok(
         [PYTHON, "-m", "unittest", "discover", "-s", "tools/tests", "-t", "."])),
     Gate("web-tests", "quick", lambda c: ok(

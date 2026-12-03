@@ -8,6 +8,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from scripts import fixture_builder as build
 from scripts import make_semantic_fixtures as maker
 from scripts import semantic_case_runner as runner
 
@@ -61,9 +62,11 @@ class SemanticTools(unittest.TestCase):
                 self.assertEqual(len(p), cap)
                 ip = p[14:34]
                 tcp = p[34:]
-                self.assertEqual(maker.checksum(ip), 0, name)
+                self.assertEqual(build.internet_checksum(ip), 0, name)
                 self.assertEqual(
-                    maker.checksum(ip[12:20] + b"\0\x06" + struct.pack("!H", len(tcp)) + tcp),
+                    build.internet_checksum(
+                        ip[12:20] + b"\0\x06" + struct.pack("!H", len(tcp)) + tcp
+                    ),
                     0,
                     name,
                 )
@@ -73,15 +76,15 @@ class SemanticTools(unittest.TestCase):
             self.assertGreaterEqual(frames, 6)
 
     def test_dnp_crc_independent_published_check_value(self):
-        self.assertEqual(maker.dnp_crc(b"123456789"), 0xEA82)
+        self.assertEqual(build.dnp3_crc(b"123456789"), 0xEA82)
 
     def test_single_byte_mutation_breaks_crc(self):
         source = bytes.fromhex("c0c081000001010000094d03")
         raw = maker.link(source, True)
-        self.assertEqual(maker.dnp_crc(raw[:8]), int.from_bytes(raw[8:10], "little"))
+        self.assertEqual(build.dnp3_crc(raw[:8]), int.from_bytes(raw[8:10], "little"))
         bad = bytearray(raw[:8])
         bad[3] ^= 1
-        self.assertNotEqual(maker.dnp_crc(bad), int.from_bytes(raw[8:10], "little"))
+        self.assertNotEqual(build.dnp3_crc(bad), int.from_bytes(raw[8:10], "little"))
 
     def test_primitive_witness_reconstructed_from_bytes(self):
         payload = b"\x34\x12"

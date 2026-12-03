@@ -1,5 +1,7 @@
 """Independent minimal byte constructors for framing contracts.
 
+    python3 -m scripts.product_fixtures [--check]
+
 Synthetic documentation ranges only. These fixtures establish the documented
 subset, not valid whole-device transactions or proof of every normative rule.
 No parser under test or external analyzer supplies expected values.
@@ -9,30 +11,15 @@ from __future__ import annotations
 
 import json
 import struct
-from pathlib import Path
 
+from scripts import fixture_builder as build
+from scripts.fixture_builder import ROOT, crc
+from scripts.fixture_builder import internet_checksum as checksum
 
-def checksum(data):
-    data += bytes(len(data) % 2)
-    n = sum(struct.unpack("!" + "H" * (len(data) // 2), data))
-    while n >> 16:
-        n = (n & 65535) + (n >> 16)
-    return (~n) & 65535
+__all__ = ["checksum", "crc", "examples", "generated", "links", "packet", "pcap", "tcp_capture"]
 
-
-def crc(data, width, poly, initial, reflected, xor):
-    c = initial
-    mask = (1 << width) - 1
-    for v in data:
-        c ^= v if reflected else v << (width - 8)
-        for _ in range(8):
-            c = (
-                ((c >> 1) ^ poly if c & 1 else c >> 1)
-                if reflected
-                else ((c << 1) ^ poly if c & (1 << (width - 1)) else c << 1)
-            )
-            c &= mask
-    return c ^ xor
+DIRECTORY = ROOT / "crates" / "product" / "tests" / "fixtures"
+DONT_FRAGMENT = 0x4000
 
 
 def packet(
@@ -45,33 +32,22 @@ def packet(
     src_port=40000,
     dst_port=41000,
 ):
+    """One Ethernet frame carrying `payload` over TCP or UDP between documentation hosts."""
     a, b = bytes([192, 0, 2, 1]), bytes([198, 51, 100, 2])
     if reverse:
         a, b = b, a
         src_port, dst_port = dst_port, src_port
     if transport == "tcp":
-        proto = 6
-        body = (
-            struct.pack("!HHIIBBHHH", src_port, dst_port, seq, ack, 0x50, flags, 32768, 0, 0)
-            + payload
-        )
-        checkat = 16
+        protocol = build.PROTOCOL_TCP
+        body = build.tcp(payload, a, b, src_port, dst_port, seq, ack, flags, window=32768)
     else:
-        proto = 17
-        body = struct.pack("!HHHH", src_port, dst_port, 8 + len(payload), 0) + payload
-        checkat = 6
-    check = checksum(a + b + struct.pack("!BBH", 0, proto, len(body)) + body)
-    body = body[:checkat] + struct.pack("!H", check or 65535) + body[checkat + 2 :]
-    h = struct.pack("!BBHHHBBH4s4s", 0x45, 0, len(body) + 20, 1, 0x4000, 64, proto, 0, a, b)
-    h = h[:10] + struct.pack("!H", checksum(h)) + h[12:]
-    return bytes.fromhex("0200000000020200000000010800") + h + body
+        protocol = build.PROTOCOL_UDP
+        body = build.udp(payload, a, b, src_port, dst_port)
+    return build.ethernet(build.ipv4(body, protocol, a, b, fragment=DONT_FRAGMENT))
 
 
 def pcap(packets, link=1):
-    out = bytearray(struct.pack("<IHHIIII", 0xA1B2C3D4, 2, 4, 0, 0, 65535, link))
-    for i, p in enumerate(packets):
-        out += struct.pack("<IIII", 7, i, len(p), len(p)) + p
-    return bytes(out)
+    return build.pcap(packets, lambda index: (7, index), link=link)
 
 
 def tcp_capture(payload):
@@ -232,22 +208,30 @@ def links():
     }
 
 
-def generate(root):
-    root = Path(root)
-    folder = root / "crates/product/tests/fixtures"
-    folder.mkdir(parents=True, exist_ok=True)
+def generated():
+    """Every generated file by name, and the protocol inventory written beside them."""
+    files = {}
     inventory = []
-    for name, (variant, t, body, feature) in examples().items():
-        (folder / (name + ".bin")).write_bytes(body)
-        (folder / (name + ".pcap")).write_bytes(
-            tcp_capture(body) if t == "tcp" else pcap([packet(body, t)])
+    for name, (variant, transport, body, feature) in examples().items():
+        files[name + ".bin"] = body
+        files[name + ".pcap"] = (
+            tcp_capture(body) if transport == "tcp" else pcap([packet(body, transport)])
         )
-        inventory.append({"protocol": name, "variant": variant, "transport": t, "feature": feature})
+        inventory.append(
+            {"protocol": name, "variant": variant, "transport": transport, "feature": feature}
+        )
     for name, (body, link, _feature) in links().items():
-        (folder / (name + ".pcap")).write_bytes(pcap([body], link))
-    (folder / "inventory.json").write_text(json.dumps(inventory, indent=2) + "\n")
-    return inventory
+        files[name + ".pcap"] = pcap([body], link)
+    files["inventory.json"] = (json.dumps(inventory, indent=2) + "\n").encode()
+    return files, inventory
+
+
+def main(argv=None):
+    arguments = build.parser(__doc__).parse_args(argv)
+    files, _ = generated()
+    mode = build.Mode.CHECK if arguments.check else build.Mode.WRITE
+    return build.store(DIRECTORY, files, mode, label="product fixtures")
 
 
 if __name__ == "__main__":
-    generate(Path(__file__).resolve().parents[1])
+    raise SystemExit(main())

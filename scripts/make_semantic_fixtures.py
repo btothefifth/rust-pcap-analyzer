@@ -1,50 +1,36 @@
 """Original minimal fixtures; no network, external captures, or Rust encoder use.
 
+    python3 -m scripts.make_semantic_fixtures [--check] [--output DIRECTORY]
+
 Modbus FC15/16 request bytes follow the published V1.1b3 worked examples.
 DNP3 payloads are explicit project subset cases, not IEEE certification vectors.
+Existing files are never overwritten: a differing file is an error.
 """
 
-import argparse
 import hashlib
 import json
 import struct
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
+from scripts import fixture_builder as build
+from scripts.fixture_builder import ROOT
+from scripts.fixture_builder import modbus_adu as adu
 
-
-def checksum(data):
-    data = data + b"\0" * (len(data) % 2)
-    total = sum(struct.unpack("!" + "H" * (len(data) // 2), data))
-    while total >> 16:
-        total = (total & 65535) + (total >> 16)
-    return (~total) & 65535
+DIRECTORY = ROOT / "fixtures" / "semantics"
+CLIENT = bytes([192, 0, 2, 1])
+SERVER = bytes([192, 0, 2, 2])
 
 
 def tcp(payload, seq, ack, flags, *, reverse=False, port=502):
-    src, dst = (bytes([192, 0, 2, 1]), bytes([192, 0, 2, 2]))
-    sp, dp = 41000, port
+    src, dst, sp, dp = CLIENT, SERVER, 41000, port
     if reverse:
         src, dst, sp, dp = dst, src, dp, sp
-    header = struct.pack("!HHIIBBHHH", sp, dp, seq, ack, 0x50, flags, 32768, 0, 0)
-    packet = header + payload
-    ck = checksum(src + dst + bytes([0, 6]) + struct.pack("!H", len(packet)) + packet)
-    packet = packet[:16] + struct.pack("!H", ck) + packet[18:]
-    ip = struct.pack("!BBHHHBBH4s4s", 0x45, 0, len(packet) + 20, 1, 0, 64, 6, 0, src, dst)
-    ip = ip[:10] + struct.pack("!H", checksum(ip)) + ip[12:]
-    return bytes.fromhex("0200000000020200000000010800") + ip + packet
+    segment = build.tcp(payload, src, dst, sp, dp, seq, ack, flags, window=32768)
+    return build.ethernet(build.ipv4(segment, build.PROTOCOL_TCP, src, dst))
 
 
 def pcap(packets):
-    out = bytearray(struct.pack("<IHHIIII", 0xA1B2C3D4, 2, 4, 0, 0, 65535, 1))
-    for i, p in enumerate(packets):
-        out.extend(struct.pack("<IIII", 1700000000, i * 1000, len(p), len(p)))
-        out.extend(p)
-    return bytes(out)
-
-
-def adu(pdu):
-    return struct.pack("!HHHB", 42, 0, len(pdu) + 1, 1) + pdu
+    return build.pcap(packets, lambda index: (1700000000, index * 1000))
 
 
 def handshake(port):
@@ -55,25 +41,9 @@ def handshake(port):
     ]
 
 
-def dnp_crc(data):
-    value = 0
-    for b in data:
-        value ^= b
-        for _ in range(8):
-            value = (value >> 1) ^ (0xA6BC if value & 1 else 0)
-    return value ^ 65535
-
-
 def link(user, reverse=False):
-    source, dest = (2, 1) if reverse else (1, 2)
-    header = bytes([5, 100, 5 + len(user), 0x44 if reverse else 0xC4]) + struct.pack(
-        "<HH", dest, source
-    )
-    out = header + struct.pack("<H", dnp_crc(header))
-    for at in range(0, len(user), 16):
-        block = user[at : at + 16]
-        out += block + struct.pack("<H", dnp_crc(block))
-    return out
+    source, destination = (2, 1) if reverse else (1, 2)
+    return build.dnp3_frame(user, source, destination, 0x44 if reverse else 0xC4)
 
 
 def fixtures():
@@ -355,18 +325,12 @@ def cases():
     return out
 
 
-def write(destination):
-    destination.mkdir(parents=True, exist_ok=True)
+def generated():
+    """Every generated file by name, and the manifest that describes them."""
     values = fixtures()
     cases_list = cases()
     for case in cases_list:
         values[case["path"]] = bytes.fromhex(case["hex"])
-    for name, data in values.items():
-        path = destination / name
-        if path.exists() and path.read_bytes() != data:
-            raise ValueError("refuse to overwrite differing fixture " + name)
-        if not path.exists():
-            path.write_bytes(data)
     manifest = dict(
         schema="pcap-evidence.semantic-cases.v1",
         cases=cases_list,
@@ -379,17 +343,26 @@ def write(destination):
         source="scripts/make_semantic_fixtures.py",
         qualified=False,
     )
-    path = destination / "manifest.json"
-    data = (json.dumps(manifest, indent=2) + "\n").encode()
-    if path.exists() and path.read_bytes() != data:
-        raise ValueError("differing manifest exists")
-    if not path.exists():
-        path.write_bytes(data)
+    values["manifest.json"] = (json.dumps(manifest, indent=2) + "\n").encode()
+    return values, manifest
+
+
+def write(destination):
+    """Create the fixtures; refuse to replace a file that holds different bytes."""
+    values, manifest = generated()
+    for name, data in values.items():
+        build.write_new_or_same(Path(destination) / name, data)
     return manifest
 
 
+def main(argv=None):
+    parser = build.parser(__doc__)
+    parser.add_argument("--output", type=Path, default=DIRECTORY)
+    arguments = parser.parse_args(argv)
+    values, _ = generated()
+    mode = build.Mode.CHECK if arguments.check else build.Mode.CREATE
+    return build.store(arguments.output, values, mode, owned=(".",), label="semantic fixtures")
+
+
 if __name__ == "__main__":
-    p = argparse.ArgumentParser()
-    p.add_argument("--output", type=Path, default=ROOT / "fixtures/semantics")
-    a = p.parse_args()
-    print(json.dumps(dict(cases=len(write(a.output)["cases"]), status="GENERATED_NOT_QUALIFIED")))
+    raise SystemExit(main())
