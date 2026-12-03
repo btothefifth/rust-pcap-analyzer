@@ -1,11 +1,11 @@
 //! Tiny capture -> sealed history -> actual application consumer regressions.
-#[path = "../../../snapshot/tests/support/tiny_capture.rs"]
-mod tiny_capture;
 use pcap_evidence_history::{analyze_file, query::History, Cancellation, Config};
 use pcap_evidence_history_app::{analyze, Request};
 use pcap_evidence_product::deep::Limits;
+use pcap_evidence_testkit::scratch::Scratch;
+use pcap_evidence_testkit::tiny_capture::{capture, tcp};
+use pcap_evidence_testkit::{json, scratch};
 use std::sync::atomic::AtomicBool;
-use tiny_capture::{tcp, Temp};
 
 fn consume(
     protocol: &str,
@@ -39,15 +39,15 @@ fn consume_packets(
     page_bytes: usize,
     limits: Limits,
 ) -> (pcap_evidence::Result<()>, String) {
-    let temp = Temp::new();
+    let temp = scratch!("history-app");
     let mut frames = vec![tcp(false, 100, 0, 2, &[])];
     let mut length = 0;
     for &piece in pieces {
         frames.push(tcp(false, 101 + length as u32, 0, 0x18, piece));
         length += piece.len();
     }
-    let source = temp.source(&frames);
-    let workspace = temp.0.join("history");
+    let source = temp.write("source.pcap", capture(&frames));
+    let workspace = temp.join("history");
     analyze_file(
         &source,
         &workspace,
@@ -77,6 +77,15 @@ fn consume_packets(
     );
     (result, String::from_utf8(output).unwrap())
 }
+/// Whether some event's `data` object has every one of `members`.
+fn some_event_data_has(events: &[json::Value], members: &[(&str, &str)]) -> bool {
+    events.iter().any(|event| {
+        let data = event.at("event.data");
+        members
+            .iter()
+            .all(|(name, value)| data.member_is(name, *value))
+    })
+}
 fn ua(request: u32, sequence: u32, flag: u8, payload: &[u8]) -> Vec<u8> {
     let mut bytes = Vec::from(*b"MSG");
     bytes.push(flag);
@@ -105,7 +114,10 @@ fn cotp_completion_survives_history_pages_and_releases_payload_budget() {
     ];
     let (result, output) = consume("iso_cotp", &payload, 2, 3);
     result.unwrap();
-    assert_eq!(output.matches("\"kind\":\"protocol.message\"").count(), 2);
+    assert_eq!(
+        json::count_members(&json::lines(&output), "kind", "protocol.message"),
+        2
+    );
     assert!(output.contains("analysis.complete"));
     assert!(!output.contains("analysis.aborted"));
 }
@@ -117,9 +129,7 @@ fn empty_cotp_fragment_is_incomplete_until_eot_in_actual_history_consumer() {
         let (result, output) = consume("iso_cotp", &payload, 2, page_bytes);
         result.unwrap();
         assert_eq!(
-            output
-                .matches("\"kind\":\"application.incomplete\"")
-                .count(),
+            json::count_members(&json::lines(&output), "kind", "application.incomplete"),
             1
         );
         assert!(!output.contains("protocol.message"));
@@ -128,7 +138,10 @@ fn empty_cotp_fragment_is_incomplete_until_eot_in_actual_history_consumer() {
         payload.extend_from_slice(&[3, 0, 0, 9, 2, 0xf0, 0x80, 5, 0]);
         let (result, output) = consume("iso_cotp", &payload, 2, page_bytes);
         result.unwrap();
-        assert_eq!(output.matches("\"kind\":\"protocol.message\"").count(), 1);
+        assert_eq!(
+            json::count_members(&json::lines(&output), "kind", "protocol.message"),
+            1
+        );
         assert!(!output.contains("application.incomplete"));
         assert!(output.contains("analysis.complete"));
     }
@@ -155,7 +168,10 @@ fn ua_abort_advances_channel_and_allows_new_message_through_history_pages() {
     payload.extend_from_slice(&ua(2, 3, b'F', &[0, 1]));
     let (result, output) = consume("opcua_tcp", &payload, 2, 5);
     result.unwrap();
-    assert_eq!(output.matches("\"kind\":\"protocol.message\"").count(), 2);
+    assert_eq!(
+        json::count_members(&json::lines(&output), "kind", "protocol.message"),
+        2
+    );
     assert!(output.contains("message_aborted"));
     assert!(output.contains("opcua.service"));
     assert!(output.contains("analysis.complete"));
@@ -220,7 +236,10 @@ fn ua_renewal_and_close_complete_actual_history_consumer_across_pages() {
     for page_bytes in [5, payload.len()] {
         let (result, output) = consume("opcua_tcp", &payload, 256, page_bytes);
         result.unwrap();
-        assert_eq!(output.matches("\"kind\":\"protocol.message\"").count(), 4);
+        assert_eq!(
+            json::count_members(&json::lines(&output), "kind", "protocol.message"),
+            4
+        );
         assert_eq!(output.matches("read_options").count(), 2);
         assert!(output.contains("analysis.complete"));
         assert!(!output.contains("analysis.aborted"));
@@ -255,7 +274,10 @@ fn ua_opaque_policy_preserves_actual_history_consumer_sequence() {
     payload.extend_from_slice(&ua(3, 2, b'F', &body));
     let (result, output) = consume("opcua_tcp", &payload, 256, 5);
     result.unwrap();
-    assert_eq!(output.matches("\"kind\":\"protocol.message\"").count(), 3);
+    assert_eq!(
+        json::count_members(&json::lines(&output), "kind", "protocol.message"),
+        3
+    );
     assert_eq!(output.matches("read_options").count(), 2);
     assert!(output.contains("secure_payload_requires_explicit_crypto_context"));
     assert!(output.contains("analysis.complete"));
@@ -307,12 +329,20 @@ fn history_modbus_nested_interpretations_obey_field_budget() {
                 "{fields}/{elements}/{spans}, page {page}"
             );
             if spans == 13 {
-                assert!(output.contains(r#""code":"semantic_tail_spans""#));
+                let events = json::lines(&output);
+                assert!(events
+                    .iter()
+                    .any(|event| event.any_member("code", "semantic_tail_spans")));
                 let digest = pcap_evidence::sha256::hex(&pcap_evidence::sha256::digest(&adu[8..]));
-                let expected = format!(
-                    r#""undecoded_tail":{{"range":{{"start":"8","end":"14"}},"evidence":{{"sha256":"{digest}","spans":[]}}}}"#
+                let expected = json::document(format!(
+                    r#"{{"range":{{"start":"8","end":"14"}},"evidence":{{"sha256":"{digest}","spans":[]}}}}"#
+                ));
+                assert!(
+                    events
+                        .iter()
+                        .any(|event| event.find_all("undecoded_tail").contains(&&expected)),
+                    "limited v1 tail: {output}"
                 );
-                assert!(output.contains(&expected), "limited v1 tail: {output}");
             }
             assert_eq!(output.contains("limit_exceeded"), decoded < 2);
         }
@@ -335,14 +365,23 @@ fn modbus_history_message_quota_is_shared_across_pages() {
                     ..Limits::default()
                 },
             );
-            assert_eq!(output.matches("\"kind\":\"protocol.message\"").count(), 2);
+            assert_eq!(
+                json::count_members(&json::lines(&output), "kind", "protocol.message"),
+                2
+            );
             if count == 2 {
                 result.unwrap();
                 assert!(output.contains("analysis.complete"));
             } else {
                 assert_eq!(result.unwrap_err().field, "messages_per_feed");
                 assert!(output.contains("analysis.aborted"));
-                assert!(output.contains("\"consumed_until\":\"28\""));
+                assert_eq!(
+                    json::lines(&output)
+                        .last()
+                        .unwrap()
+                        .at("event.data.consumed_until"),
+                    "28"
+                );
             }
             assert_eq!(reference.get_or_insert_with(|| output.clone()), &output);
         }
@@ -379,9 +418,12 @@ fn history_drains_a_complete_frame_before_charging_later_packet_spans() {
 
 #[test]
 fn a_sparse_selection_obeys_the_same_work_limit_at_any_page_size() {
-    let temp = Temp::new();
-    let source = temp.source(&[tcp(false, 100, 0, 2, &[]), tcp(false, 101, 0, 0x18, b"abc")]);
-    let workspace = temp.0.join("history");
+    let temp = scratch!("history-app");
+    let source = temp.write(
+        "source.pcap",
+        capture(&[tcp(false, 100, 0, 2, &[]), tcp(false, 101, 0, 0x18, b"abc")]),
+    );
+    let workspace = temp.join("history");
     let config = Config {
         max_query_work: 4096,
         ..Config::default()
@@ -421,32 +463,39 @@ fn a_sparse_selection_obeys_the_same_work_limit_at_any_page_size() {
                 &AtomicBool::new(false),
             );
             let report = String::from_utf8(output).unwrap();
+            let events = json::lines(&report);
             if length == 4096 {
                 result.unwrap();
                 assert_eq!(
-                    report.matches(r#""kind":"application.boundary""#).count(),
+                    json::count_members(&events, "kind", "application.boundary"),
                     1
                 );
-                assert!(report.contains(r#""start":"3","end":"4099""#));
+                assert!(some_event_data_has(
+                    &events,
+                    &[("start", "3"), ("end", "4099")]
+                ));
                 assert!(report.contains("analysis.complete"));
             } else {
                 assert_eq!(result.unwrap_err().field, "history_app_range_work");
                 assert!(report.contains("analysis.aborted"));
-                assert!(report.contains(r#""consumed_until":"3""#));
+                assert_eq!(events.last().unwrap().at("event.data.consumed_until"), "3");
             }
             assert_eq!(expected.get_or_insert_with(|| report.clone()), &report);
         }
     }
 }
 
-fn history_with_gap(config: Config) -> (Temp, History, [u8; 32]) {
-    let temp = Temp::new();
-    let source = temp.source(&[
-        tcp(false, 100, 0, 2, &[]),
-        tcp(false, 101, 0, 0x18, &[10, 20]),
-        tcp(false, 105, 0, 0x18, &[0, 1, 0, 0, 0, 4, 1, 24, 0, 7]),
-    ]);
-    let workspace = temp.0.join("history");
+fn history_with_gap(config: Config) -> (Scratch, History, [u8; 32]) {
+    let temp = scratch!("history-app");
+    let source = temp.write(
+        "source.pcap",
+        capture(&[
+            tcp(false, 100, 0, 2, &[]),
+            tcp(false, 101, 0, 0x18, &[10, 20]),
+            tcp(false, 105, 0, 0x18, &[0, 1, 0, 0, 0, 4, 1, 24, 0, 7]),
+        ]),
+    );
+    let workspace = temp.join("history");
     analyze_file(&source, &workspace, config, &Cancellation::default()).unwrap();
     let mut history = History::open(&source, &workspace).unwrap();
     let generation = history.generations(None, 10).unwrap()[0];
@@ -493,14 +542,18 @@ fn mixed_sparse_pages_fit_the_work_limit_without_changing_the_event_chain() {
                 &AtomicBool::new(false),
             );
             let events = String::from_utf8(output).unwrap();
+            let parsed = json::lines(&events);
             if end == 512 {
                 result.unwrap();
-                assert_eq!(events.matches(r#""kind":"protocol.message""#).count(), 1);
-                assert!(events.contains(r#""start":"14","end":"512""#));
+                assert_eq!(json::count_members(&parsed, "kind", "protocol.message"), 1);
+                assert!(some_event_data_has(
+                    &parsed,
+                    &[("start", "14"), ("end", "512")]
+                ));
                 assert!(events.contains("analysis.complete"));
             } else {
                 assert_eq!(result.unwrap_err().field, "query_work");
-                assert!(events.contains(r#""consumed_until":"0""#));
+                assert_eq!(parsed.last().unwrap().at("event.data.consumed_until"), "0");
             }
             assert_eq!(reference.get_or_insert_with(|| events.clone()), &events);
         }
@@ -562,10 +615,16 @@ fn cancellation_from_the_event_writer_aborts_at_the_published_prefix() {
         assert_eq!(result.unwrap_err().field, "history_app_cancelled");
         let events = std::str::from_utf8(writer.output.get_ref()).unwrap();
         let mut lines = events.lines().rev();
-        let abort = lines.next().unwrap();
-        assert!(abort.contains(r#""kind":"analysis.aborted""#));
-        assert!(abort.contains(&format!(r#""consumed_until":"{until}""#)));
-        assert!(lines.next().unwrap().contains(&writer.trigger));
+        let abort = json::document(lines.next().unwrap());
+        assert_eq!(abort.at("event.kind"), "analysis.aborted");
+        assert_eq!(
+            abort.at("event.data.consumed_until"),
+            until.to_string().as_str()
+        );
+        assert_eq!(
+            json::document(lines.next().unwrap()).at("event.kind"),
+            trigger
+        );
         assert!(!events.contains("analysis.complete"));
     }
 }
@@ -597,11 +656,15 @@ fn a_paged_gap_emits_one_boundary_with_the_discarded_prefix() {
             )
             .unwrap();
             let report = std::str::from_utf8(&output).unwrap();
+            let events = json::lines(report);
             assert_eq!(
-                report.matches(r#""kind":"application.boundary""#).count(),
+                json::count_members(&events, "kind", "application.boundary"),
                 1
             );
-            assert!(report.contains(r#""start":"2","end":"4""#));
+            assert!(some_event_data_has(
+                &events,
+                &[("start", "2"), ("end", "4")]
+            ));
             assert!(
                 report.contains(&pcap_evidence::sha256::hex(&pcap_evidence::sha256::digest(
                     &[10, 20]
@@ -630,8 +693,10 @@ fn a_paged_gap_emits_one_boundary_with_the_discarded_prefix() {
                     .lines()
                     .last()
                     .unwrap();
-                assert!(last.contains(r#""sequence":"3","kind":"analysis.aborted""#));
-                assert!(last.contains(r#""consumed_until":"4""#));
+                let last = json::document(last);
+                assert_eq!(last.at("event.sequence"), "3");
+                assert_eq!(last.at("event.kind"), "analysis.aborted");
+                assert_eq!(last.at("event.data.consumed_until"), "4");
             }
         }
     }
@@ -639,18 +704,21 @@ fn a_paged_gap_emits_one_boundary_with_the_discarded_prefix() {
 
 #[test]
 fn partially_agreeing_observations_preserve_messages_across_pages_and_retries() {
-    let temp = Temp::new();
+    let temp = scratch!("history-app");
     let adu = [0, 1, 0, 0, 0, 4, 1, 24, 0, 7];
     let first = [adu.as_slice(), &[1, 2, 3], &adu].concat();
     let mut second = first.clone();
     second[10] = 4;
     second[12] = 5;
-    let source = temp.source(&[
-        tcp(false, 100, 0, 2, &[]),
-        tcp(false, 101, 0, 0x18, &first),
-        tcp(false, 101, 0, 0x18, &second),
-    ]);
-    let workspace = temp.0.join("history");
+    let source = temp.write(
+        "source.pcap",
+        capture(&[
+            tcp(false, 100, 0, 2, &[]),
+            tcp(false, 101, 0, 0x18, &first),
+            tcp(false, 101, 0, 0x18, &second),
+        ]),
+    );
+    let workspace = temp.join("history");
     analyze_file(
         &source,
         &workspace,
@@ -692,12 +760,17 @@ fn partially_agreeing_observations_preserve_messages_across_pages_and_retries() 
             &AtomicBool::new(false),
         )
         .unwrap();
-        let events = std::str::from_utf8(&output).unwrap();
-        assert_eq!(events.matches(r#""kind":"protocol.message""#).count(), 2);
-        for (a, b) in [(10, 11), (12, 13)] {
-            assert!(events.contains(&format!(
-                r#""start":"{a}","end":"{b}","transport_status":"conflicting_bytes""#
-            )));
+        let events = json::lines(&output);
+        assert_eq!(json::count_members(&events, "kind", "protocol.message"), 2);
+        for (a, b) in [("10", "11"), ("12", "13")] {
+            assert!(some_event_data_has(
+                &events,
+                &[
+                    ("start", a),
+                    ("end", b),
+                    ("transport_status", "conflicting_bytes")
+                ]
+            ));
         }
         assert_eq!(reference.get_or_insert_with(|| output.clone()), &output);
     }
@@ -728,7 +801,10 @@ fn completion_output_limit_flushes_accepted_events_to_the_underlying_writer() {
     .unwrap();
     let chain = std::str::from_utf8(&complete).unwrap();
     let terminal = chain.lines().last().unwrap();
-    assert!(terminal.contains(r#""kind":"analysis.complete""#));
+    assert_eq!(
+        json::document(terminal).at("event.kind"),
+        "analysis.complete"
+    );
     let prefix_len = chain.len() - terminal.len() - 1;
 
     for cap in [prefix_len, complete.len() - 1, complete.len()] {

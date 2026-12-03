@@ -1,64 +1,36 @@
-use std::{
-    fs,
-    path::PathBuf,
-    process::{Command, Output},
-    sync::atomic::{AtomicU64, Ordering},
-};
+use pcap_evidence_testkit::cli::{self, Run};
+use pcap_evidence_testkit::scratch;
+use std::{ffi::OsStr, fs};
 
-static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
-
-struct TestRoot(PathBuf);
-
-impl TestRoot {
-    fn new() -> Self {
-        loop {
-            let path = std::env::temp_dir().join(format!(
-                "pcap-history-app-generation-{}-{}",
-                std::process::id(),
-                NEXT_TEMP.fetch_add(1, Ordering::Relaxed)
-            ));
-            match fs::create_dir(&path) {
-                Ok(()) => return Self(path),
-                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
-                Err(error) => panic!("create test root {}: {error}", path.display()),
-            }
-        }
-    }
-}
-
-impl Drop for TestRoot {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
-fn invoke(generation: &str) -> Output {
-    let root = TestRoot::new();
-    let history = root.0.join("history");
+fn invoke(generation: &str) -> Run {
+    let root = scratch!("history-app-cli");
+    let history = root.join("history");
     fs::create_dir(&history).expect("create empty history workspace");
-    Command::new(env!("CARGO_BIN_EXE_pcap-evidence-history-app"))
-        .arg(root.0.join("missing.pcap"))
-        .arg(history)
-        .arg(generation)
-        .arg("0")
-        .arg("dns")
-        .arg(root.0.join("out.ndjson"))
-        .output()
-        .expect("run history-app CLI")
+    cli::run(
+        env!("CARGO_BIN_EXE_pcap-evidence-history-app"),
+        [
+            root.join("missing.pcap").as_os_str(),
+            history.as_os_str(),
+            OsStr::new(generation),
+            OsStr::new("0"),
+            OsStr::new("dns"),
+            root.join("out.ndjson").as_os_str(),
+        ],
+    )
 }
 
-fn assert_rejected_generation(output: Output) {
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert_eq!(output.status.code(), Some(4), "stderr: {stderr}");
+fn assert_rejected_generation(run: Run) {
+    let stderr = run.stderr_text();
+    assert_eq!(run.code, Some(4), "stderr: {stderr}");
     assert_eq!(
         stderr.trim(),
         "history application analysis: generation must be 64 hexadecimal characters"
     );
 }
 
-fn assert_valid_generation_reaches_history_open(output: Output) {
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert_eq!(output.status.code(), Some(4), "stderr: {stderr}");
+fn assert_valid_generation_reaches_history_open(run: Run) {
+    let stderr = run.stderr_text();
+    assert_eq!(run.code, Some(4), "stderr: {stderr}");
     assert!(
         stderr.contains("history application analysis: io at byte 0 (io):"),
         "stderr: {stderr}"
