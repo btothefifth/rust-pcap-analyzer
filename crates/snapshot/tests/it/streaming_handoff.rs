@@ -32,7 +32,7 @@ fn root_engine_recognizes_modbus_without_configured_fixture_port() {
         dnp3_ports: vec![65002],
         ..Config::default()
     };
-    let analysis = analyze(include_bytes!("fixtures/modbus_tcp.pcap"), config).unwrap();
+    let analysis = analyze(include_bytes!("../fixtures/modbus_tcp.pcap"), config).unwrap();
     assert!(analysis
         .applications()
         .iter()
@@ -47,7 +47,7 @@ fn root_engine_recognizes_modbus_without_configured_fixture_port() {
 }
 #[test]
 fn timestamp_secondary_index_preserves_file_order_and_unknowns() {
-    let source = include_bytes!("fixtures/mixed_sections.pcapng");
+    let source = include_bytes!("../fixtures/mixed_sections.pcapng");
     let index = VerifiedIndex::build(source, Limits::default()).unwrap();
     for (start, end) in [(i128::MIN, i128::MAX), (0, 1_000_000_000), (0, 0)] {
         let q = index.time_range(start, end).unwrap();

@@ -1160,7 +1160,7 @@ fn mp_nlri_without_bilateral_family_capability_stays_opaque() {
 #[test]
 #[cfg(all(feature = "standard", feature = "binary"))]
 fn typed_open_capability_reaches_real_pcap_depth_output() {
-    let original = include_bytes!("fixtures/bgp.pcap");
+    let original = include_bytes!("../fixtures/bgp.pcap");
     let mut offset = 24usize;
     for _ in 0..3 {
         let length =

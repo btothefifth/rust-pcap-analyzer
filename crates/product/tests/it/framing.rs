@@ -9,7 +9,7 @@ use pcap_evidence_product::protocols::Protocol;
 #[cfg(feature = "standard")]
 #[test]
 fn netflow9_framing_known_answer() {
-    let bytes = include_bytes!("fixtures/netflow9.bin");
+    let bytes = include_bytes!("../fixtures/netflow9.bin");
     let d = Protocol::Netflow9
         .decode(bytes)
         .expect("independent framing fixture");
@@ -27,7 +27,7 @@ fn netflow9_framing_known_answer() {
 #[cfg(feature = "extensions")]
 #[test]
 fn bgp_framing_known_answer() {
-    let bytes = include_bytes!("fixtures/bgp.bin");
+    let bytes = include_bytes!("../fixtures/bgp.bin");
     let d = Protocol::Bgp
         .decode(bytes)
         .expect("independent framing fixture");
@@ -45,7 +45,7 @@ fn bgp_framing_known_answer() {
 #[cfg(feature = "extensions")]
 #[test]
 fn snmp_framing_known_answer() {
-    let bytes = include_bytes!("fixtures/snmp.bin");
+    let bytes = include_bytes!("../fixtures/snmp.bin");
     let d = Protocol::Snmp
         .decode(bytes)
         .expect("independent framing fixture");
@@ -63,7 +63,7 @@ fn snmp_framing_known_answer() {
 #[cfg(feature = "extensions")]
 #[test]
 fn ftp_framing_known_answer() {
-    let bytes = include_bytes!("fixtures/ftp.bin");
+    let bytes = include_bytes!("../fixtures/ftp.bin");
     let d = Protocol::Ftp
         .decode(bytes)
         .expect("independent framing fixture");
@@ -81,7 +81,7 @@ fn ftp_framing_known_answer() {
 #[cfg(feature = "extensions")]
 #[test]
 fn pop3_framing_known_answer() {
-    let bytes = include_bytes!("fixtures/pop3.bin");
+    let bytes = include_bytes!("../fixtures/pop3.bin");
     let d = Protocol::Pop3
         .decode(bytes)
         .expect("independent framing fixture");
@@ -99,7 +99,7 @@ fn pop3_framing_known_answer() {
 #[cfg(feature = "extensions")]
 #[test]
 fn imap_framing_known_answer() {
-    let bytes = include_bytes!("fixtures/imap.bin");
+    let bytes = include_bytes!("../fixtures/imap.bin");
     let d = Protocol::Imap
         .decode(bytes)
         .expect("independent framing fixture");
@@ -117,7 +117,7 @@ fn imap_framing_known_answer() {
 #[cfg(feature = "extensions")]
 #[test]
 fn telnet_framing_known_answer() {
-    let bytes = include_bytes!("fixtures/telnet.bin");
+    let bytes = include_bytes!("../fixtures/telnet.bin");
     let d = Protocol::Telnet
         .decode(bytes)
         .expect("independent framing fixture");
@@ -135,7 +135,7 @@ fn telnet_framing_known_answer() {
 #[cfg(feature = "extensions")]
 #[test]
 fn tftp_framing_known_answer() {
-    let bytes = include_bytes!("fixtures/tftp.bin");
+    let bytes = include_bytes!("../fixtures/tftp.bin");
     let d = Protocol::Tftp
         .decode(bytes)
         .expect("independent framing fixture");
@@ -153,7 +153,7 @@ fn tftp_framing_known_answer() {
 #[cfg(feature = "extensions")]
 #[test]
 fn sip_framing_known_answer() {
-    let bytes = include_bytes!("fixtures/sip.bin");
+    let bytes = include_bytes!("../fixtures/sip.bin");
     let d = Protocol::Sip
         .decode(bytes)
         .expect("independent framing fixture");
@@ -171,7 +171,7 @@ fn sip_framing_known_answer() {
 #[cfg(feature = "extensions")]
 #[test]
 fn rtp_framing_known_answer() {
-    let bytes = include_bytes!("fixtures/rtp.bin");
+    let bytes = include_bytes!("../fixtures/rtp.bin");
     let d = Protocol::Rtp
         .decode(bytes)
         .expect("independent framing fixture");
@@ -189,7 +189,7 @@ fn rtp_framing_known_answer() {
 #[cfg(feature = "extensions")]
 #[test]
 fn pptp_framing_known_answer() {
-    let bytes = include_bytes!("fixtures/pptp.bin");
+    let bytes = include_bytes!("../fixtures/pptp.bin");
     let d = Protocol::Pptp
         .decode(bytes)
         .expect("independent framing fixture");
@@ -207,7 +207,7 @@ fn pptp_framing_known_answer() {
 #[cfg(feature = "industrial")]
 #[test]
 fn bacnet_ip_framing_known_answer() {
-    let bytes = include_bytes!("fixtures/bacnet_ip.bin");
+    let bytes = include_bytes!("../fixtures/bacnet_ip.bin");
     let d = Protocol::BacnetIp
         .decode(bytes)
         .expect("independent framing fixture");
@@ -225,7 +225,7 @@ fn bacnet_ip_framing_known_answer() {
 #[cfg(feature = "industrial")]
 #[test]
 fn enip_cip_framing_known_answer() {
-    let bytes = include_bytes!("fixtures/enip_cip.bin");
+    let bytes = include_bytes!("../fixtures/enip_cip.bin");
     let d = Protocol::Enip
         .decode(bytes)
         .expect("independent framing fixture");
@@ -243,7 +243,7 @@ fn enip_cip_framing_known_answer() {
 #[cfg(feature = "industrial")]
 #[test]
 fn mms_framing_known_answer() {
-    let bytes = include_bytes!("fixtures/mms.bin");
+    let bytes = include_bytes!("../fixtures/mms.bin");
     let d = Protocol::Mms
         .decode(bytes)
         .expect("independent framing fixture");
@@ -261,7 +261,7 @@ fn mms_framing_known_answer() {
 #[cfg(feature = "industrial-full")]
 #[test]
 fn iec104_framing_known_answer() {
-    let bytes = include_bytes!("fixtures/iec104.bin");
+    let bytes = include_bytes!("../fixtures/iec104.bin");
     let d = Protocol::Iec104
         .decode(bytes)
         .expect("independent framing fixture");
@@ -279,7 +279,7 @@ fn iec104_framing_known_answer() {
 #[cfg(feature = "industrial-full")]
 #[test]
 fn s7_framing_known_answer() {
-    let bytes = include_bytes!("fixtures/s7.bin");
+    let bytes = include_bytes!("../fixtures/s7.bin");
     let d = Protocol::S7
         .decode(bytes)
         .expect("independent framing fixture");
@@ -297,7 +297,7 @@ fn s7_framing_known_answer() {
 #[cfg(feature = "industrial-full")]
 #[test]
 fn hart_ip_framing_known_answer() {
-    let bytes = include_bytes!("fixtures/hart_ip.bin");
+    let bytes = include_bytes!("../fixtures/hart_ip.bin");
     let d = Protocol::HartIp
         .decode(bytes)
         .expect("independent framing fixture");
@@ -315,7 +315,7 @@ fn hart_ip_framing_known_answer() {
 #[cfg(feature = "industrial-full")]
 #[test]
 fn fins_udp_framing_known_answer() {
-    let bytes = include_bytes!("fixtures/fins_udp.bin");
+    let bytes = include_bytes!("../fixtures/fins_udp.bin");
     let d = Protocol::FinsUdp
         .decode(bytes)
         .expect("independent framing fixture");
@@ -333,7 +333,7 @@ fn fins_udp_framing_known_answer() {
 #[cfg(feature = "industrial-full")]
 #[test]
 fn fins_tcp_framing_known_answer() {
-    let bytes = include_bytes!("fixtures/fins_tcp.bin");
+    let bytes = include_bytes!("../fixtures/fins_tcp.bin");
     let d = Protocol::FinsTcp
         .decode(bytes)
         .expect("independent framing fixture");
@@ -351,7 +351,7 @@ fn fins_tcp_framing_known_answer() {
 #[cfg(feature = "industrial-full")]
 #[test]
 fn ads_framing_known_answer() {
-    let bytes = include_bytes!("fixtures/ads.bin");
+    let bytes = include_bytes!("../fixtures/ads.bin");
     let d = Protocol::Ads
         .decode(bytes)
         .expect("independent framing fixture");
@@ -369,7 +369,7 @@ fn ads_framing_known_answer() {
 #[cfg(feature = "industrial-full")]
 #[test]
 fn opcua_tcp_framing_known_answer() {
-    let bytes = include_bytes!("fixtures/opcua_tcp.bin");
+    let bytes = include_bytes!("../fixtures/opcua_tcp.bin");
     let d = Protocol::OpcUa
         .decode(bytes)
         .expect("independent framing fixture");
@@ -387,7 +387,7 @@ fn opcua_tcp_framing_known_answer() {
 #[cfg(feature = "industrial-full")]
 #[test]
 fn melsec_3e_framing_known_answer() {
-    let bytes = include_bytes!("fixtures/melsec_3e.bin");
+    let bytes = include_bytes!("../fixtures/melsec_3e.bin");
     let d = Protocol::Melsec
         .decode(bytes)
         .expect("independent framing fixture");
@@ -405,7 +405,7 @@ fn melsec_3e_framing_known_answer() {
 #[cfg(feature = "industrial-full")]
 #[test]
 fn c37118_framing_known_answer() {
-    let bytes = include_bytes!("fixtures/c37118.bin");
+    let bytes = include_bytes!("../fixtures/c37118.bin");
     let d = Protocol::Synchrophasor
         .decode(bytes)
         .expect("independent framing fixture");

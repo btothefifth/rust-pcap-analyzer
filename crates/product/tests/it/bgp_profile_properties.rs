@@ -1,4 +1,4 @@
-#[path = "support/bgp_profile_campaign.rs"]
+#[path = "../support/bgp_profile_campaign.rs"]
 mod campaign;
 
 #[test]

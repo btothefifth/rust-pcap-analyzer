@@ -1,4 +1,4 @@
-mod common;
+use crate::common;
 use common::*;
 use pcap_evidence::fragment::{FragmentOutcome, FragmentReassembler};
 use pcap_evidence::provenance::EvidenceBytes;
@@ -612,5 +612,5 @@ fn prefix_decoding_cannot_admit_partial_transport_or_fragment_bytes() {
     assert_eq!(segment.payload.data(), b"12345678");
 }
 
-#[path = "support/tiny_capture.rs"]
+#[path = "../support/tiny_capture.rs"]
 mod small_tcp;

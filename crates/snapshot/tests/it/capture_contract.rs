@@ -1,4 +1,4 @@
-mod common;
+use crate::common;
 use common::*;
 use pcap_evidence::capture::*;
 use pcap_evidence::time::{Resolution, Timestamp};

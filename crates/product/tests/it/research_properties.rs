@@ -25,31 +25,46 @@ fn outcome(protocol: Protocol, bytes: &[u8]) -> String {
 #[test]
 fn all_protocol_mutations_are_deterministic() {
     let fixtures: &[(Protocol, &[u8])] = &[
-        (Protocol::Netflow9, include_bytes!("fixtures/netflow9.bin")),
-        (Protocol::Bgp, include_bytes!("fixtures/bgp.bin")),
-        (Protocol::Snmp, include_bytes!("fixtures/snmp.bin")),
-        (Protocol::Ftp, include_bytes!("fixtures/ftp.bin")),
-        (Protocol::Tftp, include_bytes!("fixtures/tftp.bin")),
-        (Protocol::Pop3, include_bytes!("fixtures/pop3.bin")),
-        (Protocol::Imap, include_bytes!("fixtures/imap.bin")),
-        (Protocol::Telnet, include_bytes!("fixtures/telnet.bin")),
-        (Protocol::Sip, include_bytes!("fixtures/sip.bin")),
-        (Protocol::Rtp, include_bytes!("fixtures/rtp.bin")),
-        (Protocol::Pptp, include_bytes!("fixtures/pptp.bin")),
-        (Protocol::BacnetIp, include_bytes!("fixtures/bacnet_ip.bin")),
-        (Protocol::Enip, include_bytes!("fixtures/enip_cip.bin")),
-        (Protocol::Mms, include_bytes!("fixtures/mms.bin")),
-        (Protocol::Iec104, include_bytes!("fixtures/iec104.bin")),
-        (Protocol::S7, include_bytes!("fixtures/s7.bin")),
-        (Protocol::HartIp, include_bytes!("fixtures/hart_ip.bin")),
-        (Protocol::FinsUdp, include_bytes!("fixtures/fins_udp.bin")),
-        (Protocol::FinsTcp, include_bytes!("fixtures/fins_tcp.bin")),
-        (Protocol::Ads, include_bytes!("fixtures/ads.bin")),
-        (Protocol::OpcUa, include_bytes!("fixtures/opcua_tcp.bin")),
-        (Protocol::Melsec, include_bytes!("fixtures/melsec_3e.bin")),
+        (
+            Protocol::Netflow9,
+            include_bytes!("../fixtures/netflow9.bin"),
+        ),
+        (Protocol::Bgp, include_bytes!("../fixtures/bgp.bin")),
+        (Protocol::Snmp, include_bytes!("../fixtures/snmp.bin")),
+        (Protocol::Ftp, include_bytes!("../fixtures/ftp.bin")),
+        (Protocol::Tftp, include_bytes!("../fixtures/tftp.bin")),
+        (Protocol::Pop3, include_bytes!("../fixtures/pop3.bin")),
+        (Protocol::Imap, include_bytes!("../fixtures/imap.bin")),
+        (Protocol::Telnet, include_bytes!("../fixtures/telnet.bin")),
+        (Protocol::Sip, include_bytes!("../fixtures/sip.bin")),
+        (Protocol::Rtp, include_bytes!("../fixtures/rtp.bin")),
+        (Protocol::Pptp, include_bytes!("../fixtures/pptp.bin")),
+        (
+            Protocol::BacnetIp,
+            include_bytes!("../fixtures/bacnet_ip.bin"),
+        ),
+        (Protocol::Enip, include_bytes!("../fixtures/enip_cip.bin")),
+        (Protocol::Mms, include_bytes!("../fixtures/mms.bin")),
+        (Protocol::Iec104, include_bytes!("../fixtures/iec104.bin")),
+        (Protocol::S7, include_bytes!("../fixtures/s7.bin")),
+        (Protocol::HartIp, include_bytes!("../fixtures/hart_ip.bin")),
+        (
+            Protocol::FinsUdp,
+            include_bytes!("../fixtures/fins_udp.bin"),
+        ),
+        (
+            Protocol::FinsTcp,
+            include_bytes!("../fixtures/fins_tcp.bin"),
+        ),
+        (Protocol::Ads, include_bytes!("../fixtures/ads.bin")),
+        (Protocol::OpcUa, include_bytes!("../fixtures/opcua_tcp.bin")),
+        (
+            Protocol::Melsec,
+            include_bytes!("../fixtures/melsec_3e.bin"),
+        ),
         (
             Protocol::Synchrophasor,
-            include_bytes!("fixtures/c37118.bin"),
+            include_bytes!("../fixtures/c37118.bin"),
         ),
     ];
     for &(protocol, bytes) in fixtures {
@@ -186,11 +201,11 @@ impl Read for ShortReads<'_> {
 #[test]
 fn reader_chunking_preserves_record_bytes() {
     for bytes in [
-        &include_bytes!("../research/fixtures/pcap_le_us.pcap")[..],
-        &include_bytes!("../research/fixtures/pcap_be_us.pcap")[..],
-        &include_bytes!("../research/fixtures/pcap_le_ns.pcap")[..],
-        &include_bytes!("../research/fixtures/pcap_be_ns.pcap")[..],
-        &include_bytes!("../research/fixtures/pcapng.valid.pcap")[..],
+        &include_bytes!("../../research/fixtures/pcap_le_us.pcap")[..],
+        &include_bytes!("../../research/fixtures/pcap_be_us.pcap")[..],
+        &include_bytes!("../../research/fixtures/pcap_le_ns.pcap")[..],
+        &include_bytes!("../../research/fixtures/pcap_be_ns.pcap")[..],
+        &include_bytes!("../../research/fixtures/pcapng.valid.pcap")[..],
     ] {
         let baseline: Vec<_> = CaptureReader::new(bytes, Limits::default(), ParseMode::Strict)
             .unwrap()

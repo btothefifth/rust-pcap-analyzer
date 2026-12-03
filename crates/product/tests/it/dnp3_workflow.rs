@@ -10,7 +10,7 @@ use pcap_evidence_product::deep::{
     Context, Limits, Status,
 };
 
-const VECTORS: &str = include_str!("../../snapshot/tests/fixtures/dnp3_workflows.hex");
+const VECTORS: &str = include_str!("../../../snapshot/tests/fixtures/dnp3_workflows.hex");
 fn wire(name: &str, frame: u64) -> EvidenceBytes {
     let hex = VECTORS
         .lines()

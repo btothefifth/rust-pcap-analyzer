@@ -34,7 +34,7 @@ fn fixture(temp: &Temp, name: &str, bytes: &[u8]) -> PathBuf {
 #[test]
 fn streaming_journal_reassembles_reordering_and_duplicates() {
     let t = Temp::new();
-    let source = fixture(&t, "a.pcap", include_bytes!("../fixtures/reorder.pcap"));
+    let source = fixture(&t, "a.pcap", include_bytes!("../../fixtures/reorder.pcap"));
     let dir = t.0.join("journal");
     let c = Config {
         sort_entries: 2,
@@ -59,7 +59,7 @@ fn late_conflicts_are_not_last_writer_wins() {
     let source = fixture(
         &t,
         "a.pcap",
-        include_bytes!("../fixtures/late-conflict.pcap"),
+        include_bytes!("../../fixtures/late-conflict.pcap"),
     );
     let dir = t.0.join("journal");
     analyze_file(&source, &dir, Config::default(), &Cancellation::default()).unwrap();
@@ -74,7 +74,11 @@ fn late_conflicts_are_not_last_writer_wins() {
 #[test]
 fn eviction_and_external_sort_are_replay_deterministic() {
     let t = Temp::new();
-    let source = fixture(&t, "a.pcap", include_bytes!("../fixtures/interleaved.pcap"));
+    let source = fixture(
+        &t,
+        "a.pcap",
+        include_bytes!("../../fixtures/interleaved.pcap"),
+    );
     let dir = t.0.join("journal");
     let c = Config {
         hot_tuples: 1,
@@ -89,7 +93,7 @@ fn eviction_and_external_sort_are_replay_deterministic() {
 #[test]
 fn changed_source_is_not_accepted() {
     let t = Temp::new();
-    let source = fixture(&t, "a.pcap", include_bytes!("../fixtures/reorder.pcap"));
+    let source = fixture(&t, "a.pcap", include_bytes!("../../fixtures/reorder.pcap"));
     let dir = t.0.join("journal");
     analyze_file(&source, &dir, Config::default(), &Cancellation::default()).unwrap();
     fs::write(&source, b"changed").unwrap();
@@ -98,7 +102,7 @@ fn changed_source_is_not_accepted() {
 #[test]
 fn partial_tail_requires_explicit_recovery() {
     let t = Temp::new();
-    let source = fixture(&t, "a.pcap", include_bytes!("../fixtures/reorder.pcap"));
+    let source = fixture(&t, "a.pcap", include_bytes!("../../fixtures/reorder.pcap"));
     let dir = t.0.join("journal");
     analyze_file(&source, &dir, Config::default(), &Cancellation::default()).unwrap();
     let file = dir.join("journal.bin");
@@ -126,7 +130,7 @@ fn partial_tail_requires_explicit_recovery() {
 #[test]
 fn corruption_is_not_torn_tail_recovery() {
     let t = Temp::new();
-    let source = fixture(&t, "a.pcap", include_bytes!("../fixtures/reorder.pcap"));
+    let source = fixture(&t, "a.pcap", include_bytes!("../../fixtures/reorder.pcap"));
     let dir = t.0.join("journal");
     analyze_file(&source, &dir, Config::default(), &Cancellation::default()).unwrap();
     let path = dir.join("journal.bin");
@@ -146,7 +150,11 @@ fn corruption_is_not_torn_tail_recovery() {
 #[test]
 fn output_quota_does_not_create_a_complete_seal() {
     let t = Temp::new();
-    let source = fixture(&t, "a.pcap", include_bytes!("../fixtures/interleaved.pcap"));
+    let source = fixture(
+        &t,
+        "a.pcap",
+        include_bytes!("../../fixtures/interleaved.pcap"),
+    );
     let dir = t.0.join("journal");
     let c = Config {
         max_disk_bytes: 4096,
@@ -158,7 +166,7 @@ fn output_quota_does_not_create_a_complete_seal() {
 #[test]
 fn cancellation_before_start_has_no_false_completion() {
     let t = Temp::new();
-    let source = fixture(&t, "a.pcap", include_bytes!("../fixtures/reorder.pcap"));
+    let source = fixture(&t, "a.pcap", include_bytes!("../../fixtures/reorder.pcap"));
     let cancel = Cancellation::default();
     cancel.cancel();
     let dir = t.0.join("journal");
@@ -168,7 +176,7 @@ fn cancellation_before_start_has_no_false_completion() {
 #[test]
 fn duplicate_destination_is_no_clobber() {
     let t = Temp::new();
-    let source = fixture(&t, "a.pcap", include_bytes!("../fixtures/reorder.pcap"));
+    let source = fixture(&t, "a.pcap", include_bytes!("../../fixtures/reorder.pcap"));
     let dir = t.0.join("journal");
     analyze_file(&source, &dir, Config::default(), &Cancellation::default()).unwrap();
     let before = fs::read(dir.join("journal.bin")).unwrap();

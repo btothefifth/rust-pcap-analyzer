@@ -21,7 +21,7 @@ use pcap_evidence_product::deep::{
     Limits,
 };
 
-const VECTORS: &str = include_str!("fixtures/bgp_producer.hex");
+const VECTORS: &str = include_str!("../fixtures/bgp_producer.hex");
 fn wire(name: &str) -> Vec<u8> {
     let row = VECTORS
         .lines()

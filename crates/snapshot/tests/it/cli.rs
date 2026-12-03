@@ -1,4 +1,4 @@
-mod common;
+use crate::common;
 use common::*;
 use std::process::Command;
 fn run(args: &[&str]) -> std::process::Output {

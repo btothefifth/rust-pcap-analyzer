@@ -10,7 +10,7 @@ use pcap_evidence::{
     ErrorCode, Limits,
 };
 
-const VECTORS: &str = include_str!("fixtures/dnp3_workflows.hex");
+const VECTORS: &str = include_str!("../fixtures/dnp3_workflows.hex");
 fn wire(name: &str) -> Vec<u8> {
     let line = VECTORS
         .lines()

@@ -876,7 +876,7 @@ fn authority_claims_are_false_and_positive_nested_claims_are_rejected() {
 fn source_kind_parity_does_not_turn_captured_or_legacy_records_into_imported_feeds() {
     let c = declaration();
     let imported = normalized(&c, "a", Some(0), 7, RouteAction::Announce, Some(100), 5);
-    let hex = include_str!("fixtures/bgp_state.hex")
+    let hex = include_str!("../fixtures/bgp_state.hex")
         .lines()
         .find(|s| s.starts_with("announce "))
         .unwrap()
@@ -1312,7 +1312,7 @@ fn replaying_the_same_declared_sequence_in_a_fresh_instance_is_reproducible() {
 #[test]
 fn fixed_independent_cursor_vectors_match_the_typed_normalized_feed() {
     fn expected(name: &str) -> &str {
-        include_str!("fixtures/bgp_replay_hashes.tsv")
+        include_str!("../fixtures/bgp_replay_hashes.tsv")
             .lines()
             .find_map(|line| {
                 let (key, value) = line.split_once('\t')?;

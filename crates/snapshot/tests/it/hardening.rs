@@ -1,6 +1,6 @@
 //! Regression specifications for the hardening candidate. These are authored native tests;
 //! the bundle receipt separately states whether they were actually executed.
-mod common;
+use crate::common;
 use common::*;
 use pcap_evidence::capture::{Decode, Decoder, Endian, ParseMode};
 use pcap_evidence::checksum::InternetChecksum;

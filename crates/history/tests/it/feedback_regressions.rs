@@ -1,4 +1,4 @@
-#[path = "../../snapshot/tests/support/tiny_capture.rs"]
+#[path = "../../../snapshot/tests/support/tiny_capture.rs"]
 mod tiny_capture;
 use pcap_evidence_history::{
     analyze_file,

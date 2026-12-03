@@ -32,7 +32,7 @@ fn set(value: &mut Json, key: &'static str, item: Json) {
     }
 }
 fn vector(name: &str) -> Vec<u8> {
-    let hex = include_str!("fixtures/bgp_state.hex")
+    let hex = include_str!("../fixtures/bgp_state.hex")
         .lines()
         .find_map(|line| {
             let mut words = line.split_whitespace();

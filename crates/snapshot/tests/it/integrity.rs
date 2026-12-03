@@ -1,4 +1,4 @@
-mod common;
+use crate::common;
 use common::*;
 use pcap_evidence::correlate::{apply_labels, parse_labels, LABEL_HEADER};
 use pcap_evidence::engine::{analyze, Config};

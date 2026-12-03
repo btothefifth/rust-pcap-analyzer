@@ -1183,7 +1183,7 @@ fn selection_failure_cannot_mutate_caller_candidate_state() {
 
 #[test]
 fn fixed_independent_time_vectors_reach_the_native_association_seam() {
-    let vectors = include_str!("fixtures/bgp_association_time.tsv");
+    let vectors = include_str!("../fixtures/bgp_association_time.tsv");
     let parse_i = |s: &str| {
         if s == "unknown" {
             None

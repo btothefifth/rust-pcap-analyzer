@@ -1,4 +1,4 @@
-mod common;
+use crate::common;
 use common::*;
 use pcap_evidence::dnp3::{self, MessageClass};
 use pcap_evidence::engine::{analyze, ApplicationData, Config, Disposition};

@@ -5,6 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
+autotests = false
 
 [lib]
 name = "pcap_evidence_stream"
@@ -16,6 +17,10 @@ path = "src/main.rs"
 
 [dependencies]
 pcap-evidence = { path = "../snapshot" }
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"
 
 [lints]
 workspace = true

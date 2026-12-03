@@ -1,6 +1,6 @@
 //! Fixed independent wire fixtures plus mutations at the public evidence seam.
 //! These tests do not use the candidate implementation to compute expected keys.
-mod common;
+use crate::common;
 use pcap_evidence::{
     correlate::{self, Dnp3ConfirmationCandidate, FragmentRef},
     dnp3::{self, Dnp3Result, MessageClass},
@@ -14,7 +14,7 @@ use pcap_evidence::{
     ErrorCode, Limits,
 };
 
-const WIRES: &str = include_str!("fixtures/dnp3_confirmations.hex");
+const WIRES: &str = include_str!("../fixtures/dnp3_confirmations.hex");
 fn hex(text: &str) -> Vec<u8> {
     (0..text.len())
         .step_by(2)
@@ -92,7 +92,7 @@ fn no_candidate(rows: &[Dnp3ConfirmationCandidate]) {
     assert!(rows.iter().all(|r| r.status != "candidate_confirmation"));
 }
 fn capture() -> Vec<u8> {
-    let text = include_str!("fixtures/dnp3_confirmations_capture.hex");
+    let text = include_str!("../fixtures/dnp3_confirmations_capture.hex");
     hex(text
         .lines()
         .find(|line| !line.starts_with('#') && !line.is_empty())

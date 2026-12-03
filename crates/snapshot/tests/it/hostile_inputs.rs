@@ -1,4 +1,4 @@
-mod common;
+use crate::common;
 use common::*;
 use pcap_evidence::capture::{CaptureIter, ParseMode};
 use pcap_evidence::engine::{analyze, Config};
