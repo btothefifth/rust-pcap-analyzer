@@ -25,7 +25,7 @@ prints the gates, and any gate can be run by name.
 One test-only Python package is needed for the schema tests:
 
 ```sh
-python3 -m pip install -r scripts/requirements-qualification.txt
+python3 -m pip install -r scripts/requirements-dev.txt
 ```
 
 `golden/` pins the output of every command-line tool over the checked-in
