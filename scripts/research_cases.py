@@ -223,7 +223,7 @@ for name, title, section, url in [
     }
 SPECS["evidence-policy"] = {
     "id": "evidence-policy-v1",
-    "section": "docs/implementation/TRUST_ROOT.md; docs/streaming/CONTRACT.md",
+    "section": "docs/ENGINEERING.md (Policy decisions); docs/streaming/CONTRACT.md",
     "title": "Independent evidence policy",
     "url": None,
     "basis": "project_invariant",

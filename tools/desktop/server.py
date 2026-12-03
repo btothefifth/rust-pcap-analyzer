@@ -558,7 +558,7 @@ class Manager:
         specs = [
             {
                 "id": "independent-evidence-policy-v1",
-                "section": "docs/implementation/TRUST_ROOT.md",
+                "section": "docs/ENGINEERING.md (Policy decisions)",
                 "basis": "research_question",
                 "requirement": (
                     "Adjudicate this disagreement from exact captured bytes and applicable "

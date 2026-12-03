@@ -486,7 +486,7 @@
     },
     "evidence-policy": {
       "id": "evidence-policy-v1",
-      "section": "docs/implementation/TRUST_ROOT.md; docs/streaming/CONTRACT.md",
+      "section": "docs/ENGINEERING.md (Policy decisions); docs/streaming/CONTRACT.md",
       "title": "Independent evidence policy",
       "url": null,
       "basis": "project_invariant",
