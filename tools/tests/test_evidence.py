@@ -20,7 +20,6 @@ from evidence.minimize import ddmin, write_subset, minimize
 from evidence.corpus import destination, validate_url, verify_entry, entries
 from evidence.differential import first_difference
 from evidence.process import run
-from evidence.qualify import aggregate
 
 
 def pcap(data=b"abc", *, endian="<", exponent=6, seconds=1700000000, fraction=123456):
@@ -285,8 +284,5 @@ class OperationalTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             result=run([sys.executable,"-c","import time;time.sleep(2)"],Path(d),"slow",timeout=0.05)
             self.assertEqual(result["status"],"FAIL");self.assertEqual(result["reason"],"timeout")
-    def test_gate_aggregation(self):
-        self.assertEqual(aggregate([{"status":"PASS"},{"status":"BLOCKED"}]),"BLOCKED")
-        self.assertEqual(aggregate([{"status":"FAIL"},{"status":"BLOCKED"}]),"FAIL")
 
 if __name__=="__main__":unittest.main()

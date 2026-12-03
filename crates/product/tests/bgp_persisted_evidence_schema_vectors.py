@@ -6,7 +6,7 @@ import unittest
 import jsonschema
 import bgp_persisted_schema_vectors as legacy
 
-SCHEMA = json.loads((Path(__file__).resolve().parents[2] / "docs/product/bgp-association-evidence.schema.json").read_text())
+SCHEMA = json.loads((Path(__file__).resolve().parents[3] / "docs/product/bgp-association-evidence.schema.json").read_text())
 
 def full_report():
     value = legacy.report(2, 2, "route_evidence")
@@ -44,7 +44,7 @@ class EvidenceVersions(unittest.TestCase):
         with self.assertRaises(jsonschema.ValidationError):
             jsonschema.validate(changed, SCHEMA)
 
-OCCURRENCE_SCHEMA = json.loads((Path(__file__).resolve().parents[2] / "docs/product/bgp-route-occurrence-reference.schema.json").read_text())
+OCCURRENCE_SCHEMA = json.loads((Path(__file__).resolve().parents[3] / "docs/product/bgp-route-occurrence-reference.schema.json").read_text())
 
 def occurrence(version):
     value = {

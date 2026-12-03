@@ -11,7 +11,7 @@ from .contract import (InvalidResearch, read_json, safe_file, file_identity, ass
                        decode_json, canonical, digest)
 from .adapters import execute
 
-CATALOG = "product/research/catalog.json"
+CATALOG = "crates/product/research/catalog.json"
 REQUIRED = ("conformance", "adversarial", "properties", "fuzz", "differential")
 
 def audit(root, *, required_families=None):

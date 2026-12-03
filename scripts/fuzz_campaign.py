@@ -20,8 +20,24 @@ import time
 sys.dont_write_bytecode = True
 from build_hardening_corpus import generate
 from owned_process import run as run_owned
-from validation_frontier import source_snapshot
 import tomllib
+
+SNAPSHOT_EXCLUDED = {'target', '.git', '__pycache__', '.pytest_cache', '.local-tooling', '.local-build', 'out'}
+
+
+def source_snapshot(root):
+    """SHA-256 of every source file under root, skipping build and tool output."""
+    root = Path(root)
+    hashes = {}
+    for directory, subdirs, files in os.walk(root, followlinks=False):
+        subdirs[:] = sorted(name for name in subdirs if name not in SNAPSHOT_EXCLUDED)
+        for name in sorted(files):
+            path = Path(directory) / name
+            if path.is_symlink() or not path.is_file() or path.suffix in {'.zip', '.pyc'}:
+                continue
+            hashes[path.relative_to(root).as_posix()] = hashlib.sha256(path.read_bytes()).hexdigest()
+    return hashes
+
 
 TARGETS = ('capture', 'engine', 'capture_parity', 'wire', 'tcp', 'protocols', 'provenance', 'index', 'semantics')
 

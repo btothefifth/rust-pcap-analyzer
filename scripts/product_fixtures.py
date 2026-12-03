@@ -98,7 +98,7 @@ def links():
             "stp":(header+struct.pack("!H",7)+bytes.fromhex("42420300000080"),1,"standard")}
 
 def generate(root):
-    root=Path(root);folder=root/"product/tests/fixtures";folder.mkdir(parents=True,exist_ok=True)
+    root=Path(root);folder=root/"crates/product/tests/fixtures";folder.mkdir(parents=True,exist_ok=True)
     inventory=[]
     for name,(variant,t,body,feature) in examples().items():
         (folder/(name+".bin")).write_bytes(body)

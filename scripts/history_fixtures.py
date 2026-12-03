@@ -42,4 +42,4 @@ def generate(root):
     for name,data in cases.items():
         (root/(name+".pcap")).write_bytes(data);manifest["fixtures"][name]={"sha256":hashlib.sha256(data).hexdigest(),"bytes":len(data),"rights":"original synthetic test data","normative_review":"NOT_REVIEWED"}
     (root/"manifest.json").write_text(json.dumps(manifest,indent=2)+"\n")
-if __name__=="__main__":generate(Path(__file__).resolve().parents[1]/"history"/"fixtures")
+if __name__=="__main__":generate(Path(__file__).resolve().parents[1]/"crates"/"history"/"fixtures")

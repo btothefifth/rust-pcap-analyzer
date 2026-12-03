@@ -4,7 +4,7 @@ from pathlib import Path
 import unittest
 import jsonschema
 
-SCHEMA = json.loads((Path(__file__).resolve().parents[2] / "docs/product/bgp-association.schema.json").read_text())
+SCHEMA = json.loads((Path(__file__).resolve().parents[3] / "docs/product/bgp-association.schema.json").read_text())
 
 
 def report(version, input_version, side):

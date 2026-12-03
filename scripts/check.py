@@ -1,0 +1,312 @@
+#!/usr/bin/env python3
+"""The one local gate for this repository.
+
+    python3 scripts/check.py quick          # format, lint, debug tests, script tests
+    python3 scripts/check.py full           # everything a change must pass before it lands
+    python3 scripts/check.py clippy golden  # named gates only
+    python3 scripts/check.py --list
+
+Every gate writes its log to out/check/<commit>[-dirty]/<gate>.log and the run writes
+summary.json beside them. out/ is ignored by git. Nothing is downloaded or installed.
+Exit status is 0 only when every selected gate passed.
+"""
+from __future__ import annotations
+
+import argparse
+import dataclasses
+import json
+import os
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+from typing import Callable
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from owned_process import run as run_owned  # noqa: E402
+
+ROOT = Path(__file__).resolve().parents[1]
+PYTHON = sys.executable
+CARGO_FLAGS = ["--locked", "--offline"]
+PRODUCT = "pcap-evidence-product"
+FEATURE_PROFILES = ("", "standard", "extensions", "industrial", "industrial-full", "binary")
+MAX_LOG_BYTES = 64 * 1024 * 1024
+
+# Crate -> crates it may depend on. A dependency outside this table, or any dependency
+# that is not a workspace path, fails the `deps` gate.
+ALLOWED_DEPENDENCIES: dict[str, set[str]] = {
+    "pcap-evidence": set(),
+    "pcap-evidence-stream": {"pcap-evidence"},
+    "pcap-evidence-history": {"pcap-evidence", "pcap-evidence-stream"},
+    "pcap-evidence-product": {"pcap-evidence", "pcap-evidence-stream"},
+    "pcap-evidence-history-app": {
+        "pcap-evidence", "pcap-evidence-history", "pcap-evidence-product",
+    },
+    "pcap-evidence-ffi": {"pcap-evidence"},
+}
+
+
+@dataclasses.dataclass(frozen=True)
+class Context:
+    out: Path
+    target: Path
+
+    def binary(self, profile: str, name: str) -> str:
+        return str(self.target / profile / name)
+
+
+Command = list[str]
+Step = tuple[Command, int]  # command and the exit status that means success
+
+
+@dataclasses.dataclass(frozen=True)
+class Gate:
+    name: str
+    tier: str  # "quick" gates also run in "full"
+    steps: Callable[[Context], list[Step]]
+    timeout: int = 900
+    needs: tuple[str, ...] = ()
+    after: Callable[[Context], str | None] | None = None  # returns a failure reason
+    env: tuple[tuple[str, str], ...] = ()
+
+
+def ok(*commands: Command) -> list[Step]:
+    return [(command, 0) for command in commands]
+
+
+def cargo(*arguments: str) -> Command:
+    return ["cargo", *arguments]
+
+
+def feature_steps(_: Context) -> list[Step]:
+    steps: list[Step] = []
+    for verb in ("check", "test"):
+        for features in FEATURE_PROFILES:
+            command = cargo(verb, "-p", PRODUCT, *CARGO_FLAGS, "--all-targets",
+                            "--no-default-features")
+            if features:
+                command += ["--features", features]
+            steps.append((command, 0))
+    return steps
+
+
+def script_test_steps(_: Context) -> list[Step]:
+    return ok(
+        [PYTHON, "-m", "unittest", "discover", "-s", "tools/tests"],
+        [PYTHON, "-m", "unittest", "discover", "-s", "crates/product/tests", "-p", "*vectors.py"],
+        [PYTHON, "-m", "unittest", "tools.depth.test_opcua_crypto"],
+        [PYTHON, "scripts/test_semantic_tools.py"],
+        [PYTHON, "scripts/test_owned_process.py"],
+        [PYTHON, "scripts/test_oracle.py"],
+    )
+
+
+def live_denial_steps(context: Context) -> list[Step]:
+    binary = str(context.out / "capture-denied")
+    compile_command = ["cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-DPCAP_TEST_DENY_SOCKET",
+                       "crates/product/live/capture_linux.c", "-o", binary]
+    run_command = [binary, "--allow-live-capture", "--interface", "test0", "--output",
+                   str(context.out / "must-not-exist.pcap")]
+    return [(compile_command, 0), (run_command, 3)]
+
+
+def live_denial_after(context: Context) -> str | None:
+    if (context.out / "must-not-exist.pcap").exists():
+        return "the denied capture still created its output file"
+    return None
+
+
+def dependency_check(context: Context) -> str | None:
+    """Enforce the crate layering and the no-external-dependency rule."""
+    done = subprocess.run(
+        ["cargo", "metadata", "--format-version", "1", "--no-deps", *CARGO_FLAGS],
+        cwd=ROOT, capture_output=True, text=True, check=False,
+    )
+    if done.returncode != 0:
+        return "cargo metadata failed: " + done.stderr.strip()[-400:]
+    problems = []
+    packages = json.loads(done.stdout)["packages"]
+    for package in packages:
+        allowed = ALLOWED_DEPENDENCIES.get(package["name"])
+        if allowed is None:
+            problems.append(f"{package['name']}: crate is not in ALLOWED_DEPENDENCIES")
+            continue
+        for dependency in package["dependencies"]:
+            if dependency.get("path") is None:
+                problems.append(f"{package['name']}: external dependency {dependency['name']}")
+            elif dependency["name"] not in allowed:
+                problems.append(f"{package['name']}: may not depend on {dependency['name']}")
+    missing = set(ALLOWED_DEPENDENCIES) - {package["name"] for package in packages}
+    problems += [f"{name}: listed in ALLOWED_DEPENDENCIES but not in the workspace"
+                 for name in sorted(missing)]
+    (context.out / "deps.log").write_text("\n".join(problems or ["ok"]) + "\n", encoding="utf-8")
+    return "; ".join(problems) or None
+
+
+GATES: tuple[Gate, ...] = (
+    Gate("fmt", "quick", lambda c: ok(cargo("fmt", "--all", "--check"))),
+    Gate("deps", "quick", lambda c: [], after=dependency_check),
+    Gate("clippy", "quick", lambda c: ok(
+        cargo("clippy", "--workspace", "--all-targets", *CARGO_FLAGS, "--", "-D", "warnings"))),
+    Gate("test", "quick", lambda c: ok(
+        cargo("test", "--workspace", "--all-targets", *CARGO_FLAGS))),
+    Gate("fixtures", "quick", lambda c: ok(
+        [PYTHON, "scripts/make_fixtures.py", "--check"],
+        [PYTHON, "scripts/reference_verify.py"])),
+    Gate("script-tests", "quick", script_test_steps),
+    Gate("web-tests", "quick", lambda c: ok(
+        ["node", "--test", "desktop/web/model.test.mjs", "desktop/web/app.test.mjs"])),
+    Gate("golden", "quick", lambda c: ok([PYTHON, "scripts/golden.py", "--check"]),
+         needs=("test",)),
+    Gate("doctest", "full", lambda c: ok(cargo("test", "--workspace", "--doc", *CARGO_FLAGS))),
+    Gate("doc", "full", lambda c: ok(cargo("doc", "--workspace", "--no-deps", *CARGO_FLAGS)),
+         env=(("RUSTDOCFLAGS", "-D warnings"),)),
+    Gate("test-release", "full", lambda c: ok(
+        cargo("test", "--workspace", "--all-targets", "--release", *CARGO_FLAGS)), timeout=2400),
+    Gate("build-release", "full", lambda c: ok(
+        cargo("build", "--workspace", "--all-targets", "--release", *CARGO_FLAGS)), timeout=2400),
+    Gate("features", "full", feature_steps, timeout=2400),
+    Gate("cli", "full", lambda c: ok(
+        [PYTHON, "scripts/check_cli.py", "--binary", c.binary("debug", "pcap-evidence")],
+        [PYTHON, "scripts/check_hardening_cli.py", "--binary",
+         c.binary("debug", "pcap-evidence")]), needs=("test",)),
+    Gate("semantic-cases", "full", lambda c: ok(
+        [PYTHON, "scripts/semantic_case_runner.py", "--probe",
+         c.binary("release", "examples/semantic_probe"), "--output",
+         str(c.out / "semantic-cases.json")]), needs=("build-release",)),
+    Gate("output-parity", "full", lambda c: ok(
+        [PYTHON, "scripts/validate_semantic_product.py", "--binary",
+         c.binary("release", "pcap-product"), "--output-dir", str(c.out / "output-parity")]),
+         needs=("build-release",)),
+    Gate("research-audit", "full", lambda c: ok(
+        [PYTHON, "-m", "tools.research", "audit", "--root", str(ROOT)])),
+    Gate("linked-abi", "full", lambda c: ok(
+        [PYTHON, "scripts/check_linked_abi.py", "--output", str(c.out / "linked-abi"),
+         "--library", c.binary("release", "libpcap_evidence_ffi.so")]), needs=("build-release",)),
+    Gate("live-denial", "full", live_denial_steps, after=live_denial_after),
+    Gate("mutation", "full", lambda c: ok([PYTHON, "scripts/mutation_check.py"]), timeout=1800),
+)
+
+
+def run_directory() -> Path:
+    def git(*arguments: str) -> str:
+        return subprocess.run(["git", *arguments], cwd=ROOT, capture_output=True, text=True,
+                              check=False).stdout.strip()
+    commit = git("rev-parse", "--short=12", "HEAD") or "unknown"
+    dirty = "-dirty" if git("status", "--porcelain") else ""
+    return ROOT / "out" / "check" / (commit + dirty)
+
+
+def run_gate(gate: Gate, context: Context, environment: dict[str, str]) -> dict:
+    started = time.monotonic()
+    row: dict = {"gate": gate.name, "status": "PASS"}
+    log_path = context.out / (gate.name + ".log")
+    gate_environment = dict(environment, **dict(gate.env))
+    steps = gate.steps(context)
+    if steps:
+        with log_path.open("wb") as log:
+            for command, expected in steps:
+                log.write(("$ " + " ".join(command) + "\n").encode())
+                log.flush()
+                try:
+                    result = run_owned(command, cwd=ROOT, env=gate_environment, stdout=log,
+                                       stderr=log, timeout=gate.timeout,
+                                       max_output_bytes=MAX_LOG_BYTES)
+                except FileNotFoundError as error:
+                    row.update(status="FAIL", reason=f"cannot run {command[0]}: {error}")
+                    break
+                if result.reason or result.returncode != expected:
+                    row.update(status="FAIL", command=command, returncode=result.returncode,
+                               reason=result.reason or f"exit {result.returncode}, "
+                               f"expected {expected}")
+                    break
+        row["log"] = log_path.name
+    if row["status"] == "PASS" and gate.after:
+        reason = gate.after(context)
+        if reason:
+            row.update(status="FAIL", reason=reason)
+    row["seconds"] = round(time.monotonic() - started, 1)
+    return row
+
+
+def tail(path: Path, limit: int = 3000) -> str:
+    with path.open("rb") as handle:
+        handle.seek(max(0, path.stat().st_size - limit))
+        return handle.read().decode("utf-8", errors="replace")
+
+
+def select(names: list[str]) -> list[Gate]:
+    by_name = {gate.name: gate for gate in GATES}
+    chosen: list[str] = []
+    for name in names:
+        if name == "quick":
+            chosen += [gate.name for gate in GATES if gate.tier == "quick"]
+        elif name == "full":
+            chosen += [gate.name for gate in GATES]
+        elif name in by_name:
+            chosen.append(name)
+        else:
+            raise SystemExit(f"unknown gate or tier: {name} (see --list)")
+    return [gate for gate in GATES if gate.name in set(chosen)]
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("gates", nargs="*", default=["quick"], help="quick, full or gate names")
+    parser.add_argument("--list", action="store_true", help="print the gate table and exit")
+    parser.add_argument("--fail-fast", action="store_true", help="stop at the first failure")
+    arguments = parser.parse_args()
+    if arguments.list:
+        for gate in GATES:
+            print(f"{gate.name:<16}{gate.tier}")
+        return 0
+
+    selected = select(arguments.gates)
+    out = run_directory()
+    if out.exists():
+        shutil.rmtree(out)
+    out.mkdir(parents=True)
+    target = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target"))
+    context = Context(out=out, target=target if target.is_absolute() else ROOT / target)
+    environment = dict(os.environ, PYTHONDONTWRITEBYTECODE="1", PYTHONHASHSEED="0",
+                       CARGO_TERM_COLOR="never")
+
+    rows: list[dict] = []
+    failed: set[str] = set()
+    names = {gate.name for gate in selected}
+    for gate in selected:
+        blocking = [need for need in gate.needs if need in failed]
+        if blocking:
+            row = {"gate": gate.name, "status": "SKIPPED",
+                   "reason": "needs " + ", ".join(blocking)}
+        else:
+            missing = [need for need in gate.needs if need not in names]
+            if missing:
+                print(f"note: {gate.name} uses build output from: {', '.join(missing)}")
+            print(f"{gate.name} ...", flush=True)
+            row = run_gate(gate, context, environment)
+        rows.append(row)
+        if row["status"] != "PASS":
+            failed.add(gate.name)
+        print(f"  {row['status']} {gate.name}"
+              + (f" ({row['seconds']}s)" if "seconds" in row else "")
+              + (f": {row['reason']}" if "reason" in row else ""), flush=True)
+        if row["status"] == "FAIL" and "log" in row:
+            print(tail(out / row["log"]))
+        if failed and arguments.fail_fast:
+            break
+
+    status = "FAIL" if failed else "PASS"
+    summary = {"schema": "pcap-evidence.check.v1", "status": status, "gates": rows,
+               "requested": arguments.gates}
+    (out / "summary.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+    print(f"{status}: {len(rows) - len(failed)}/{len(rows)} gates passed; receipts in "
+          f"{out.relative_to(ROOT)}")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

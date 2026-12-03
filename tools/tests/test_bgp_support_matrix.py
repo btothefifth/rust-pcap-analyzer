@@ -73,7 +73,7 @@ class BgpSupportMatrixTests(unittest.TestCase):
     def test_cli_help_matches_the_reviewed_source_snapshot(self):
         # pcap-depth prints usage().detail for --help. Pin that exact public
         # string without executing the native binary in this static contract check.
-        source = (ROOT / "product" / "src" / "bin" / "pcap-depth.rs").read_text(
+        source = (ROOT / "crates" / "product" / "src" / "bin" / "pcap-depth.rs").read_text(
             encoding="utf-8"
         )
         marker = 'Error::new(ErrorCode::Usage,0,"arguments","'

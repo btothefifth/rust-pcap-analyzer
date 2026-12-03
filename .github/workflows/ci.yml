@@ -1,24 +1,32 @@
-name: native-validation
+# Hosted mirror of the local gate. Acceptance is decided locally with
+# `python3 scripts/check.py full`; this run only repeats it on a clean machine.
+name: check
 on: [push, pull_request, workflow_dispatch]
 permissions:
   contents: read
 jobs:
-  test:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 25
+  check:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Install the declared toolchain
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.11'
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - name: Install the test-only Python dependency
+        run: python -m pip install --only-binary=:all: -r scripts/requirements-qualification.txt
+      - name: Install the pinned toolchain
         run: rustup toolchain install 1.85.1 --profile minimal --component clippy --component rustfmt
-      - name: Independent fixture preflight and native validation
-        env:
-          PYTHONDONTWRITEBYTECODE: "1"
-        run: python scripts/validate.py
-      - name: API documentation build
-        run: cargo doc --locked --offline --no-deps
+      - name: Run every gate
+        run: python scripts/check.py full
+      - name: Keep the gate logs
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: check-logs
+          path: out/check

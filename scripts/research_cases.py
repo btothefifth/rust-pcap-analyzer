@@ -128,15 +128,15 @@ def core_vectors():
 
 
 def generate(root=ROOT):
-    root=Path(root);folder=root/"product/research/fixtures";folder.mkdir(parents=True,exist_ok=True)
+    root=Path(root);folder=root/"crates/product/research/fixtures";folder.mkdir(parents=True,exist_ok=True)
     cases=[];families=[]
     def store(name,b):
-        rel="product/research/fixtures/"+name;(root/rel).write_bytes(b)
+        rel="crates/product/research/fixtures/"+name;(root/rel).write_bytes(b)
         return {"path":rel,"identity":identity(b)}
     def family(name,layer,conformance,adversarial,prop="all_protocol_mutations_are_deterministic",semantic=False):
         families.append({"id":name,"layer":layer,"conformance":conformance,"adversarial":adversarial,
-          "properties":[{"path":"product/tests/research_properties.rs","selector":prop}],
-          "fuzz":[{"path":"product/fuzz/fuzz_targets/research.rs","selector":"fuzz_target!"}],
+          "properties":[{"path":"crates/product/tests/it/research_properties.rs","selector":prop}],
+          "fuzz":[{"path":"crates/product/fuzz/fuzz_targets/research.rs","selector":"fuzz_target!"}],
           "differential":[{"adapter":"native-probe" if semantic else "product-events","status":"semantic_adapter_implemented" if semantic else "capture_fields_only"},
                           {"adapter":"tshark-fields","status":"capture_transport_fields_only"},
                           {"adapter":"attributed-normalized-import","status":"explicit_per_field_normalization_required"}],
@@ -194,7 +194,7 @@ def generate(root=ROOT):
         add(name,"protocol_message",body,cap)
         if name == "modbus":
             families[-1]["properties"].append({
-                "path": "tests/semantic_subset.rs",
+                "path": "crates/snapshot/tests/it/semantic_subset.rs",
                 "selector": "modbus_extended_role_and_pair_vectors",
             })
     # PCAPNG exact timestamp and missing-time representations.
@@ -211,7 +211,7 @@ def generate(root=ROOT):
     add("ieee8023_llc","link_layer",ethernet,pcap([ethernet]),spec="ethernet")
     segs=[packet(b"","tcp",1000,0,2),packet(b"ab","tcp",1001),packet(b"ef","tcp",1005),packet(b"cd","tcp",1003),packet(b"cd","tcp",1003)]
     tcp_cap=pcap(segs);add("tcp_reassembly","tcp_reconstruction",tcp_cap,tcp_cap,spec="tcp")
-    families[-1]["properties"]=[{"path":"product/tests/research_properties.rs","selector":"tcp_sequence_wrap_reordering_and_duplicate_invariants"}]
+    families[-1]["properties"]=[{"path":"crates/product/tests/it/research_properties.rs","selector":"tcp_sequence_wrap_reordering_and_duplicate_invariants"}]
     cases[-2]["state_witness"]={"stream_hex":"616263646566","duplicate_bytes":2,"ordering":"sequence_not_capture_time","handshake_incomplete":True}
     # Nonoverlapping two-fragment IPv4 datagram; header checksum is recomputed.
     raw=packet(bytes(range(32)),"udp");h=raw[14:34];payload=raw[34:]
@@ -223,7 +223,7 @@ def generate(root=ROOT):
     catalog={"schema":"pcap-evidence.research-catalog.v1","objective":"parser_differentials_are_first_class_security_research_targets",
       "authority":"source_bytes_primary_specs_explicit_state_not_consensus","case_coverage_is_not_qualification":True,
       "specifications":SPECS,"families":families,"cases":cases}
-    (root/"product/research/catalog.json").write_text(json.dumps(catalog,indent=2)+"\n",encoding="utf-8")
+    (root/"crates/product/research/catalog.json").write_text(json.dumps(catalog,indent=2)+"\n",encoding="utf-8")
     return catalog
 
 if __name__=="__main__":

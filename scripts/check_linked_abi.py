@@ -28,7 +28,7 @@ def check(destination,compiler=None,library=None):
             'compiler':None,'library_sha256':None,'commands':[], 'status':'BLOCKED'}
     compiler=compiler or shutil.which('cl' if os.name=='nt' else 'cc')
     suffix='pcap_evidence_ffi.dll.lib' if os.name=='nt' else 'libpcap_evidence_ffi.dylib' if platform.system()=='Darwin' else 'libpcap_evidence_ffi.so'
-    target=Path(os.environ.get('CARGO_TARGET_DIR', 'product/ffi/target'))
+    target=Path(os.environ.get('CARGO_TARGET_DIR', 'target'))
     if not target.is_absolute():target=ROOT/target
     library=Path(library)if library else target/'debug'/suffix
     def finish():
@@ -37,9 +37,9 @@ def check(destination,compiler=None,library=None):
     if not compiler or not library.is_file():
         result['reason']='C compiler or native Rust ABI library unavailable';return finish()
     compiler=shutil.which(str(compiler))or str(Path(compiler).resolve(strict=True));library=library.resolve(strict=True)
-    result.update(compiler=compiler,library_sha256=sha(library),header_sha256=sha(ROOT/'product/ffi/pcap_evidence.h'))
+    result.update(compiler=compiler,library_sha256=sha(library),header_sha256=sha(ROOT/'crates/ffi/pcap_evidence.h'))
     executable=destination.resolve()/('linked-contract.exe' if os.name=='nt' else 'linked-contract')
-    harness=ROOT/'product/ffi/tests/linked_contract.c'
+    harness=ROOT/'crates/ffi/tests/linked_contract.c'
     if Path(compiler).name.lower()in {'cl','cl.exe','clang-cl','clang-cl.exe'}:
         command=[compiler,'/nologo','/W4','/WX','/std:c11',str(harness),str(library),'/Fe:'+str(executable),'/Fo:'+str(destination.resolve()/'linked-contract.obj')]
         if os.name=='nt':command+=['/link','ws2_32.lib','userenv.lib','ntdll.lib']

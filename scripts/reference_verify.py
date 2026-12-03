@@ -10,7 +10,7 @@ import struct
 from fractions import Fraction
 from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
-FIX = ROOT / "tests" / "fixtures"
+FIX = ROOT / "crates" / "snapshot" / "tests" / "fixtures"
 
 
 class InvalidCapture(ValueError):

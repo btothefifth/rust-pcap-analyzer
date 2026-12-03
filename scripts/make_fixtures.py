@@ -10,7 +10,7 @@ import json
 import struct
 from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
-FIX = ROOT / "tests" / "fixtures"
+FIX = ROOT / "crates" / "snapshot" / "tests" / "fixtures"
 
 # These fixtures are authored semantic vectors rather than outputs of the
 # deterministic container generator below.  They still belong in the single

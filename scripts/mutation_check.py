@@ -13,14 +13,14 @@ import sys
 import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 MUTANTS = [
-    ("src/time.rs", "value & 0x80 == 0", "value & 0x70 == 0", "capture_contract", "section_endianness_interface_reset_and_signed_offset"),
-    ("src/tcp.rs", "if policy == OverlapPolicy::RejectConflict {", "if false && policy == OverlapPolicy::RejectConflict {", "reconstruction", "conflicting_overlap_is_an_explicit_gap_not_fabricated_payload"),
-    ("src/index.rs", "if index.encode()?.as_slice() != sidecar {", "if false && index.encode()?.as_slice() != sidecar {", "integrity", "sidecar_self_hash_cannot_authorize_forged_metadata"),
+    ("crates/snapshot/src/time.rs", "value & 0x80 == 0", "value & 0x70 == 0", "capture_contract", "section_endianness_interface_reset_and_signed_offset"),
+    ("crates/snapshot/src/tcp.rs", "if policy == OverlapPolicy::RejectConflict {", "if false && policy == OverlapPolicy::RejectConflict {", "reconstruction", "conflicting_overlap_is_an_explicit_gap_not_fabricated_payload"),
+    ("crates/snapshot/src/index.rs", "if index.encode()?.as_slice() != sidecar {", "if false && index.encode()?.as_slice() != sidecar {", "integrity", "sidecar_self_hash_cannot_authorize_forged_metadata"),
 ]
 
 
 def run(root: Path, suite: str, test: str) -> subprocess.CompletedProcess:
-    return subprocess.run(["cargo", "test", "--locked", "--offline", "--test", suite, test, "--", "--exact"],
+    return subprocess.run(["cargo", "test", "-p", "pcap-evidence", "--locked", "--offline", "--test", "it", f"{suite}::{test}", "--", "--exact"],
                           cwd=root, env=dict(os.environ, CARGO_TERM_COLOR="never", CARGO_TARGET_DIR=str(root.parent / "mutation-target")), capture_output=True, text=True, timeout=180)
 
 
@@ -31,7 +31,7 @@ def main() -> int:
     receipts = []
     with tempfile.TemporaryDirectory(prefix="pcap-evidence-mutation-") as directory:
         root = Path(directory) / "repo"
-        shutil.copytree(ROOT, root, ignore=shutil.ignore_patterns(".git", "target", ".local-tooling", ".local-build", "__pycache__", "evidence", "*.zip"))
+        shutil.copytree(ROOT, root, ignore=shutil.ignore_patterns(".git", "target", ".local-tooling", ".local-build", "__pycache__", "out", "golden", "docs", "*.zip"))
         for file, old, new, suite, test in MUTANTS:
             baseline = run(root, suite, test)
             assert baseline.returncode == 0 and "1 passed" in baseline.stdout, baseline.stdout + baseline.stderr
@@ -41,7 +41,7 @@ def main() -> int:
             path.write_text(original.replace(old, new))
             try:
                 mutant = run(root, suite, test)
-                killed = mutant.returncode != 0 and f"test {test} ... FAILED" in mutant.stdout and "1 failed" in mutant.stdout
+                killed = mutant.returncode != 0 and f"test {suite}::{test} ... FAILED" in mutant.stdout and "1 failed" in mutant.stdout
                 assert killed, "mutant survived, did not reach target test, or did not compile:\n" + mutant.stdout + mutant.stderr
                 receipts.append({"file": file, "test": f"{suite}::{test}", "status": "SEMANTIC_MUTANT_KILLED", "stdout": mutant.stdout})
             finally:

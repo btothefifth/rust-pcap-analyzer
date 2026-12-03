@@ -8,7 +8,7 @@ from evidence.common import InvalidEvidence
 
 def main() -> int:
     if len(sys.argv) < 2:
-        print("usage: evidence_tool.py index|oracle|corpus|differential|minimize|qualify|benchmark ...", file=sys.stderr)
+        print("usage: evidence_tool.py index|oracle|corpus|differential|minimize|benchmark ...", file=sys.stderr)
         return 2
     command, args = sys.argv[1], sys.argv[2:]
     if command == "index":
@@ -21,8 +21,6 @@ def main() -> int:
         from evidence.differential import main as run
     elif command == "minimize":
         from evidence.minimize import main as run
-    elif command == "qualify":
-        from evidence.qualify import main as run
     elif command == "benchmark":
         from evidence.benchmark import main as run
     else:
