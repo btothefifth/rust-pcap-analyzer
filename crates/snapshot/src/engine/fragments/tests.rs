@@ -7,7 +7,7 @@ use crate::wire::{ChecksumContext, FragmentInfo, Transport};
 
 #[test]
 fn pending_checksum_verdict_keeps_its_capture_witness_until_retirement() {
-    let input = include_bytes!("../../../fixtures/semantics/modbus_fc23_split.pcap");
+    let input = include_bytes!("../../../../../fixtures/semantics/modbus_fc23_split.pcap");
     let config = Config {
         checksum_policy: ChecksumPolicy::RequireValid,
         ..Config::default()

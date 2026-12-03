@@ -863,7 +863,7 @@ pub(crate) fn inspect_scheduled_tcp_path(
 }
 
 #[cfg(test)]
-#[path = "../../tests/support/tiny_capture.rs"]
+#[path = "../../snapshot/tests/support/tiny_capture.rs"]
 mod tiny_capture;
 
 #[cfg(test)]

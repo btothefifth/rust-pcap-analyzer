@@ -5,7 +5,7 @@ use pcap_evidence::{
 fn capture(name: &str) -> Vec<u8> {
     std::fs::read(
         std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("fixtures/semantics")
+            .join("../../fixtures/semantics")
             .join(name),
     )
     .unwrap()

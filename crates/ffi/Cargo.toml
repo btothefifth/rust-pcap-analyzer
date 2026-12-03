@@ -1,16 +1,18 @@
 [package]
 name = "pcap-evidence-ffi"
 version = "0.1.0"
-edition = "2021"
-rust-version = "1.85"
-license = "MIT"
-publish = false
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
 [lib]
 name = "pcap_evidence_ffi"
 crate-type = ["cdylib", "staticlib", "rlib"]
+
 [dependencies]
-pcap-evidence = { path = "../.." }
-[workspace]
-[profile.release]
-overflow-checks = true
-panic = "unwind"
+pcap-evidence = { path = "../snapshot" }
+
+# The C ABI needs `unsafe`; this crate does not inherit the workspace forbid.
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"

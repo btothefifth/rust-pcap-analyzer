@@ -1,13 +1,10 @@
 [package]
 name = "pcap-evidence-stream"
 version = "0.1.0"
-edition = "2021"
-rust-version = "1.85"
-license = "MIT"
-publish = false
-
-[dependencies]
-pcap-evidence = { path = ".." }
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
 
 [lib]
 name = "pcap_evidence_stream"
@@ -17,12 +14,8 @@ path = "src/lib.rs"
 name = "pcap-stream"
 path = "src/main.rs"
 
-[workspace]
-exclude = ["fuzz"]
+[dependencies]
+pcap-evidence = { path = "../snapshot" }
 
-[profile.release]
-overflow-checks = true
-lto = "thin"
-
-[lints.rust]
-unsafe_code = "forbid"
+[lints]
+workspace = true

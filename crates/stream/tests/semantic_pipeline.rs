@@ -18,13 +18,13 @@ impl EventSink for Collect {
 fn capture(name: &str) -> Vec<u8> {
     std::fs::read(
         std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../fixtures/semantics")
+            .join("../../fixtures/semantics")
             .join(name),
     )
     .unwrap()
 }
 fn confirmation_capture() -> Vec<u8> {
-    let text = include_str!("../../tests/fixtures/dnp3_confirmations_capture.hex");
+    let text = include_str!("../../snapshot/tests/fixtures/dnp3_confirmations_capture.hex");
     let hex = text.lines().find(|line| !line.starts_with('#')).unwrap();
     (0..hex.len())
         .step_by(2)
@@ -436,7 +436,7 @@ fn device_competitors_and_echo_disagreements_reach_both_correlators() {
     assert_eq!(blockers.len(), 1);
 }
 
-#[path = "../../tests/support/tiny_capture.rs"]
+#[path = "../../snapshot/tests/support/tiny_capture.rs"]
 mod tiny_capture;
 
 #[test]
@@ -1137,7 +1137,7 @@ fn strict_checksum_adjudication_releases_only_completed_reassembly() {
 #[test]
 fn native_modbus_limits_apply_across_stream_directions() {
     let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../fixtures/semantics/modbus_fc23_split.pcap");
+        .join("../../fixtures/semantics/modbus_fc23_split.pcap");
     for (bytes, messages, issue) in [
         ("19", "2", None),
         ("18", "2", Some("modbus_application_bytes")),
@@ -1224,7 +1224,7 @@ fn native_message_budget_admits_earliest_completed_exchange() {
 fn ipv6_tunnel_loss_survives_fragment_set_refusal() {
     // Frame 6 occupies a fragment slot. Frame 7 contains the start of a GRE
     // tunnel after IPv6 destination options, including the inner TCP header.
-    let capture = include_bytes!("../../tests/fixtures/ipv6_gre_fragment.pcap");
+    let capture = include_bytes!("../../snapshot/tests/fixtures/ipv6_gre_fragment.pcap");
     for slots in [1, 2] {
         let mut config = StreamConfig {
             max_tunnel_contexts: 1,

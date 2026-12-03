@@ -171,9 +171,7 @@ fn parsed_assert(value: &str, assertion: &str) {
 }
 fn validate_occurrence_refs(value: &str) {
     let schema = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .unwrap()
-        .join("docs/product/bgp-route-occurrence-reference.schema.json");
+        .join("../../docs/product/bgp-route-occurrence-reference.schema.json");
     parsed_assert(value, &format!("import jsonschema\ns=json.load(open({:?}))\nrefs=[o for r in x.get('routes',x.get('alternatives',[])) for v in r['version_occurrences'] for o in v['occurrences']]\nassert refs\nfor o in refs: jsonschema.validate(o,s)", schema.to_str().unwrap()));
 }
 fn policy() -> Policy {

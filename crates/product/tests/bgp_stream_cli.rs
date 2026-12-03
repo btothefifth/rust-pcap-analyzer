@@ -345,7 +345,7 @@ fn ordinary_rib_chronology_joins_native_comparison_without_admitting_incomplete_
             "python3".into()
         }
     });
-    let repository = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let repository = &Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let interpreted = Command::new(&python)
         .current_dir(repository)
         .env("PYTHONDONTWRITEBYTECODE", "1")

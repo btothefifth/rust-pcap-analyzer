@@ -208,7 +208,7 @@ for case in ('valid','withdraw','incomplete','hidden'):
     rejects(newraw,bad)
 "#;
     let output = Command::new(python)
-        .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap())
+        .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
         .args(["-B", "-c", script])
         .arg(&scratch.0)
         .output()

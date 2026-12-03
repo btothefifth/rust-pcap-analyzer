@@ -457,7 +457,7 @@ mod tests {
     fn snapshot_parses_each_configured_role_once() {
         super::pdu::PARSES.with(|n| n.set(0));
         let snapshot = crate::engine::analyze(
-            include_bytes!("../fixtures/semantics/modbus_fc23_split.pcap"),
+            include_bytes!("../../../fixtures/semantics/modbus_fc23_split.pcap"),
             Default::default(),
         )
         .unwrap();
@@ -470,7 +470,7 @@ mod tests {
             ..Default::default()
         };
         let snapshot = crate::engine::analyze(
-            include_bytes!("../fixtures/semantics/modbus_fc23_split.pcap"),
+            include_bytes!("../../../fixtures/semantics/modbus_fc23_split.pcap"),
             ambiguous,
         )
         .unwrap();

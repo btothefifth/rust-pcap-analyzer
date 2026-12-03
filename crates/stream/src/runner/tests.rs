@@ -14,7 +14,7 @@ impl EventSink for Events {
 
 #[test]
 fn provisional_rejection_and_quarantine_keep_the_original_transaction_witness() {
-    let input = include_bytes!("../../../fixtures/semantics/modbus_fc23_split.pcap");
+    let input = include_bytes!("../../../../fixtures/semantics/modbus_fc23_split.pcap");
     let mut config = StreamConfig::default();
     config.base.checksum_policy = ChecksumPolicy::RequireValid;
     let registry = Registry::builtins(&config).unwrap();

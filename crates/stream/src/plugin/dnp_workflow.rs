@@ -330,9 +330,9 @@ mod tests {
     use pcap_evidence::{provenance::PacketId, wire::Endpoint};
     use std::net::{IpAddr, Ipv4Addr};
 
-    const VECTORS: &str = include_str!("../../../tests/fixtures/dnp3_workflows.hex");
+    const VECTORS: &str = include_str!("../../../snapshot/tests/fixtures/dnp3_workflows.hex");
     const CONFIRMATION_VECTORS: &str =
-        include_str!("../../../tests/fixtures/dnp3_confirmations.hex");
+        include_str!("../../../snapshot/tests/fixtures/dnp3_confirmations.hex");
     #[derive(Default)]
     struct Sink(Vec<Event>);
     impl EventSink for Sink {

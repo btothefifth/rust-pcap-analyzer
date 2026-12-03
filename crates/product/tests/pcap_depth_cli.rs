@@ -271,7 +271,8 @@ fn capture_ordered_bgp_session() -> Vec<u8> {
 
 #[test]
 fn dnp3_pcap_depth_consumes_assembled_and_fragment_evidence() {
-    let input = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../tests/fixtures/dnp3_tcp.pcap");
+    let input =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../snapshot/tests/fixtures/dnp3_tcp.pcap");
     let nonce = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .expect("clock after epoch")

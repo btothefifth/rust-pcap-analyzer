@@ -36,16 +36,29 @@ def binary_dir() -> Path:
     return target / os.environ.get("GOLDEN_PROFILE", "debug")
 
 
-def captures(*directories: str) -> list[Path]:
+# Case names use these labels, not the directories, so moving fixtures does not rename cases.
+FIXTURE_SETS = {
+    "tests/fixtures": "crates/snapshot/tests/fixtures",
+    "fixtures/semantics": "fixtures/semantics",
+    "product/tests/fixtures": "crates/product/tests/fixtures",
+    "history/fixtures": "crates/history/fixtures",
+}
+CASE_NAMES: dict[Path, str] = {}
+
+
+def captures(*labels: str) -> list[Path]:
     found: list[Path] = []
-    for directory in directories:
-        base = ROOT / directory
-        found += sorted(p for p in base.rglob("*") if p.suffix in {".pcap", ".pcapng"})
+    for label in labels:
+        base = ROOT / FIXTURE_SETS[label]
+        for path in sorted(p for p in base.rglob("*") if p.suffix in {".pcap", ".pcapng"}):
+            parts = [*label.split("/"), *path.relative_to(base).with_suffix("").parts]
+            CASE_NAMES[path] = "__".join(parts) + path.suffix.replace(".", "-")
+            found.append(path)
     return found
 
 
 def case_name(path: Path) -> str:
-    return "__".join(path.relative_to(ROOT).with_suffix("").parts) + path.suffix.replace(".", "-")
+    return CASE_NAMES[path]
 
 
 # ---------------------------------------------------------------------------
@@ -242,7 +255,7 @@ def collect() -> dict[str, dict]:
             scrub,
             stream_workspace,
         )
-        captured = scratch / "depth" / case_name(ROOT / "product/tests/fixtures/bgp.pcap")
+        captured = scratch / "depth" / case_name(ROOT / FIXTURE_SETS["product/tests/fixtures"] / "bgp.pcap")
         for candidate in sorted(captured.glob("*")) if captured.exists() else []:
             if candidate.read_bytes()[:8] == b"PCBGP001":
                 stores["captured"] = candidate
