@@ -164,6 +164,25 @@ pub fn where_str<'a>(values: &'a [Value], path: &str, expected: &str) -> Vec<&'a
         .collect()
 }
 
+/// How many members called `name`, at any depth of any document in `values`, equal
+/// `expected`. This is the typed form of counting `"name":value` in encoded output.
+///
+/// ```
+/// use pcap_evidence_testkit::json;
+/// let events = json::lines("{\"kind\":\"a\",\"inner\":{\"kind\":\"a\"}}\n{\"kind\":\"ab\"}\n");
+/// assert_eq!(json::count_members(&events, "kind", "a"), 2);
+/// ```
+pub fn count_members<T: ?Sized>(values: &[Value], name: &str, expected: &T) -> usize
+where
+    Value: PartialEq<T>,
+{
+    values
+        .iter()
+        .flat_map(|value| value.find_all(name))
+        .filter(|value| *value == expected)
+        .count()
+}
+
 struct Parser<'a> {
     text: &'a str,
     at: usize,
@@ -1235,6 +1254,11 @@ mod tests {
         assert_eq!(matched[1].u64_at("n"), 2);
         assert!(where_str(&events, "kind", "7").is_empty());
         assert!(where_str(&events, "missing", "a").is_empty());
+        assert_eq!(count_members(&events, "kind", "a"), 2);
+        assert_eq!(count_members(&events, "kind", &7u64), 1);
+        assert_eq!(count_members(&events, "n", &2u64), 1);
+        assert_eq!(count_members(&events, "kind", "c"), 0);
+        assert_eq!(count_members(std::slice::from_ref(&value), "id", &8u64), 1);
     }
 
     #[test]

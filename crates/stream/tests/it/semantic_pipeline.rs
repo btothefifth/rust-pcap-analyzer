@@ -2,6 +2,7 @@ use pcap_evidence::{json::Json, sha256};
 use pcap_evidence_stream::{
     analyze_reader, Event, EventKind, EventSink, EvidenceStatus, Registry, Result, StreamConfig,
 };
+use pcap_evidence_testkit::{cli, hex, json, tiny_capture};
 #[derive(Default)]
 struct Collect {
     events: Vec<Event>,
@@ -25,11 +26,7 @@ fn capture(name: &str) -> Vec<u8> {
 }
 fn confirmation_capture() -> Vec<u8> {
     let text = include_str!("../../../snapshot/tests/fixtures/dnp3_confirmations_capture.hex");
-    let hex = text.lines().find(|line| !line.starts_with('#')).unwrap();
-    (0..hex.len())
-        .step_by(2)
-        .map(|p| u8::from_str_radix(&hex[p..p + 2], 16).unwrap())
-        .collect()
+    hex::decode(text.lines().find(|line| !line.starts_with('#')).unwrap())
 }
 fn run(b: &[u8], c: StreamConfig) -> Collect {
     let registry = Registry::builtins(&c).unwrap();
@@ -185,10 +182,13 @@ fn modbus_read_mapping_retains_conditional_boundary_and_both_witnesses() {
             .find(|e| e.kind == EventKind::Transaction && e.status == EvidenceStatus::Candidate)
             .unwrap();
         assert_eq!(tx.related_events.len(), 2);
-        let json = tx.data.encode();
-        assert!(json.contains(&format!("\"read_mapping\":{{\"status\":\"{status}\"")));
-        assert!(json.contains("\"quantity\":9"));
-        assert!(json.contains("\"padding_checked\":true"));
+        let json = json::document(tx.data.encode());
+        assert!(json
+            .find_all("read_mapping")
+            .iter()
+            .any(|mapping| mapping.member_is("status", status)));
+        assert!(json.any_member("quantity", &9u64));
+        assert!(json.any_member("padding_checked", &true));
     }
 }
 
@@ -435,9 +435,6 @@ fn device_competitors_and_echo_disagreements_reach_both_correlators() {
     };
     assert_eq!(blockers.len(), 1);
 }
-
-#[path = "../../../snapshot/tests/support/tiny_capture.rs"]
-mod tiny_capture;
 
 #[test]
 fn snapped_headers_follow_their_tunnel_and_later_tcp_generation() {
@@ -1143,10 +1140,11 @@ fn native_modbus_limits_apply_across_stream_directions() {
         ("18", "2", Some("modbus_application_bytes")),
         ("19", "1", Some("modbus_protocol_messages")),
     ] {
-        let output = std::process::Command::new(env!("CARGO_BIN_EXE_pcap-stream"))
-            .arg("analyze")
-            .arg(&fixture)
-            .args([
+        let output = cli::run(
+            env!("CARGO_BIN_EXE_pcap-stream"),
+            [
+                "analyze",
+                fixture.to_str().unwrap(),
                 "--source-bytes",
                 "4096",
                 "--window-bytes",
@@ -1159,20 +1157,21 @@ fn native_modbus_limits_apply_across_stream_directions() {
                 bytes,
                 "--native-messages",
                 messages,
-            ])
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
+            ],
         );
-        let events = String::from_utf8(output.stdout).unwrap();
-        assert!(events.lines().last().unwrap().contains("capture.complete"));
-        assert_eq!(events.contains("\"read_mapping\""), issue.is_none());
+        output.expect_success();
+        let events = json::lines(&output.stdout);
+        assert_eq!(
+            events.last().unwrap().str_at("event.kind"),
+            "capture.complete"
+        );
+        let mapped = events
+            .iter()
+            .any(|event| !event.find_all("read_mapping").is_empty());
+        assert_eq!(mapped, issue.is_none());
         if let Some(code) = issue {
-            assert!(events.contains(code));
-            assert_eq!(events.matches("\"kind\":\"protocol.message\"").count(), 1);
+            assert!(events.iter().any(|event| event.any_member("reason", code)));
+            assert_eq!(json::count_members(&events, "kind", "protocol.message"), 1);
         }
     }
 }
@@ -1212,10 +1211,8 @@ fn native_message_budget_admits_earliest_completed_exchange() {
             .collect();
         assert_eq!(mappings.len(), expected_pairs);
         if limit == 2 && second_id == 2 {
-            assert!(mappings[0]
-                .data
-                .encode()
-                .contains("\"starting_address_zero_based\":9"));
+            assert!(json::document(mappings[0].data.encode())
+                .any_member("starting_address_zero_based", &9u64));
         }
     }
 }
@@ -1244,7 +1241,7 @@ fn ipv6_tunnel_loss_survives_fragment_set_refusal() {
             .filter(|data| data.contains("read_mapping"))
             .collect();
         assert_eq!(mappings.len(), 1);
-        assert!(mappings[0].contains(r#""starting_address_zero_based":17"#));
+        assert!(json::document(&mappings[0]).any_member("starting_address_zero_based", &17u64));
         let losses: Vec<_> = events
             .iter()
             .filter(|e| e.data.encode().contains("tcp_generation_payload_uncertain"))
@@ -1526,17 +1523,15 @@ fn late_predecessor_payload_does_not_belong_to_a_known_successor() {
         let root = pcap_evidence::engine::analyze(&bytes, config.base.clone()).unwrap();
         let report = pcap_evidence::report::analysis(&root, false).encode();
         assert_eq!(report.matches("read_mapping").count(), 1);
-        assert!(report.contains(r#""starting_address_zero_based":17"#));
+        assert!(json::document(&report).any_member("starting_address_zero_based", &17u64));
         let mapped: Vec<_> = run(&bytes, config)
             .events
             .into_iter()
             .filter(|e| e.data.encode().contains("read_mapping"))
             .collect();
         assert_eq!(mapped.len(), 1);
-        assert!(mapped[0]
-            .data
-            .encode()
-            .contains(r#""starting_address_zero_based":17"#));
+        assert!(json::document(mapped[0].data.encode())
+            .any_member("starting_address_zero_based", &17u64));
     }
 }
 
@@ -2055,7 +2050,8 @@ mod provisional_transport {
                     assert_eq!(
                         run(&source, c).events.iter().any(|e| {
                             e.kind == EventKind::Transaction
-                                && e.data.encode().contains("\"status\":\"candidate_pair\"")
+                                && json::document(e.data.encode())
+                                    .any_member("status", "candidate_pair")
                         }),
                         verified
                     );
@@ -2161,11 +2157,12 @@ mod provisional_transport {
                     .collect();
                 assert!(addresses
                     .iter()
-                    .any(|v| v.contains("\"starting_address_zero_based\":11")));
+                    .any(|v| json::document(v).any_member("starting_address_zero_based", &11u64)));
                 assert_eq!(
                     addresses
                         .iter()
-                        .any(|v| v.contains("\"starting_address_zero_based\":9")),
+                        .any(|v| json::document(v)
+                            .any_member("starting_address_zero_based", &9u64)),
                     completion > 123
                 );
             }
