@@ -512,7 +512,7 @@
       ],
       "fuzz": [
         {
-          "path": "crates/product/fuzz/fuzz_targets/research.rs",
+          "path": "fuzz/fuzz_targets/research.rs",
           "selector": "fuzz_target!"
         }
       ],
@@ -551,7 +551,7 @@
       ],
       "fuzz": [
         {
-          "path": "crates/product/fuzz/fuzz_targets/research.rs",
+          "path": "fuzz/fuzz_targets/research.rs",
           "selector": "fuzz_target!"
         }
       ],
@@ -590,7 +590,7 @@
       ],
       "fuzz": [
         {
-          "path": "crates/product/fuzz/fuzz_targets/research.rs",
+          "path": "fuzz/fuzz_targets/research.rs",
           "selector": "fuzz_target!"
         }
       ],
@@ -629,7 +629,7 @@
       ],
       "fuzz": [
         {
-          "path": "crates/product/fuzz/fuzz_targets/research.rs",
+          "path": "fuzz/fuzz_targets/research.rs",
           "selector": "fuzz_target!"
         }
       ],
@@ -668,7 +668,7 @@
       ],
       "fuzz": [
         {
-          "path": "crates/product/fuzz/fuzz_targets/research.rs",
+          "path": "fuzz/fuzz_targets/research.rs",
           "selector": "fuzz_target!"
         }
       ],
@@ -707,7 +707,7 @@
       ],
       "fuzz": [
         {
-          "path": "crates/product/fuzz/fuzz_targets/research.rs",
+          "path": "fuzz/fuzz_targets/research.rs",
           "selector": "fuzz_target!"
         }
       ],
@@ -746,7 +746,7 @@
       ],
       "fuzz": [
         {
-          "path": "crates/product/fuzz/fuzz_targets/research.rs",
+          "path": "fuzz/fuzz_targets/research.rs",
           "selector": "fuzz_target!"
         }
       ],
@@ -785,7 +785,7 @@
       ],
       "fuzz": [
         {
-          "path": "crates/product/fuzz/fuzz_targets/research.rs",
+          "path": "fuzz/fuzz_targets/research.rs",
           "selector": "fuzz_target!"
         }
       ],
@@ -824,7 +824,7 @@
       ],
       "fuzz": [
         {
-          "path": "crates/product/fuzz/fuzz_targets/research.rs",
+          "path": "fuzz/fuzz_targets/research.rs",
           "selector": "fuzz_target!"
         }
       ],
@@ -863,7 +863,7 @@
       ],
       "fuzz": [
         {
-          "path": "crates/product/fuzz/fuzz_targets/research.rs",
+          "path": "fuzz/fuzz_targets/research.rs",
           "selector": "fuzz_target!"
         }
       ],
@@ -902,7 +902,7 @@
       ],
       "fuzz": [
         {
-          "path": "crates/product/fuzz/fuzz_targets/research.rs",
+          "path": "fuzz/fuzz_targets/research.rs",
           "selector": "fuzz_target!"
         }
       ],
@@ -941,7 +941,7 @@
       ],
       "fuzz": [
         {
-          "path": "crates/product/fuzz/fuzz_targets/research.rs",
+          "path": "fuzz/fuzz_targets/research.rs",
           "selector": "fuzz_target!"
         }
       ],
@@ -980,7 +980,7 @@
       ],
       "fuzz": [
         {
-          "path": "crates/product/fuzz/fuzz_targets/research.rs",
+          "path": "fuzz/fuzz_targets/research.rs",
           "selector": "fuzz_target!"
         }
       ],
@@ -1019,7 +1019,7 @@
       ],
       "fuzz": [
         {
-          "path": "crates/product/fuzz/fuzz_targets/research.rs",
+          "path": "fuzz/fuzz_targets/research.rs",
           "selector": "fuzz_target!"
         }
       ],
@@ -1058,7 +1058,7 @@
       ],
       "fuzz": [
         {
-          "path": "crates/product/fuzz/fuzz_targets/research.rs",
+          "path": "fuzz/fuzz_targets/research.rs",
           "selector": "fuzz_target!"
         }
       ],
@@ -1097,7 +1097,7 @@
       ],
       "fuzz": [
         {
-          "path": "crates/product/fuzz/fuzz_targets/research.rs",
+          "path": "fuzz/fuzz_targets/research.rs",
           "selector": "fuzz_target!"
         }
       ],
@@ -1136,7 +1136,7 @@
       ],
       "fuzz": [
         {
-          "path": "crates/product/fuzz/fuzz_targets/research.rs",
+          "path": "fuzz/fuzz_targets/research.rs",
           "selector": "fuzz_target!"
         }
       ],
@@ -1175,7 +1175,7 @@
       ],
       "fuzz": [
         {
-          "path": "crates/product/fuzz/fuzz_targets/research.rs",
+          "path": "fuzz/fuzz_targets/research.rs",
           "selector": "fuzz_target!"
         }
       ],
@@ -1214,7 +1214,7 @@
       ],
       "fuzz": [
         {
-          "path": "crates/product/fuzz/fuzz_targets/research.rs",
+          "path": "fuzz/fuzz_targets/research.rs",
           "selector": "fuzz_target!"
         }
       ],
@@ -1253,7 +1253,7 @@
       ],
       "fuzz": [
         {
-          "path": "crates/product/fuzz/fuzz_targets/research.rs",
+          "path": "fuzz/fuzz_targets/research.rs",
           "selector": "fuzz_target!"
         }
       ],
@@ -1292,7 +1292,7 @@
       ],
       "fuzz": [
         {
-          "path": "crates/product/fuzz/fuzz_targets/research.rs",
+          "path": "fuzz/fuzz_targets/research.rs",
           "selector": "fuzz_target!"
         }
       ],
@@ -1331,7 +1331,7 @@
       ],
       "fuzz": [
         {
-          "path": "crates/product/fuzz/fuzz_targets/research.rs",
+          "path": "fuzz/fuzz_targets/research.rs",
           "selector": "fuzz_target!"
         }
       ],
@@ -1370,7 +1370,7 @@
       ],
       "fuzz": [
         {
-          "path": "crates/product/fuzz/fuzz_targets/research.rs",
+          "path": "fuzz/fuzz_targets/research.rs",
           "selector": "fuzz_target!"
         }
       ],
@@ -1409,7 +1409,7 @@
       ],
       "fuzz": [
         {
-          "path": "crates/product/fuzz/fuzz_targets/research.rs",
+          "path": "fuzz/fuzz_targets/research.rs",
           "selector": "fuzz_target!"
         }
       ],
@@ -1448,7 +1448,7 @@
       ],
       "fuzz": [
         {
-          "path": "crates/product/fuzz/fuzz_targets/research.rs",
+          "path": "fuzz/fuzz_targets/research.rs",
           "selector": "fuzz_target!"
         }
       ],
@@ -1487,7 +1487,7 @@
       ],
       "fuzz": [
         {
-          "path": "crates/product/fuzz/fuzz_targets/research.rs",
+          "path": "fuzz/fuzz_targets/research.rs",
           "selector": "fuzz_target!"
         }
       ],
@@ -1526,7 +1526,7 @@
       ],
       "fuzz": [
         {
-          "path": "crates/product/fuzz/fuzz_targets/research.rs",
+          "path": "fuzz/fuzz_targets/research.rs",
           "selector": "fuzz_target!"
         }
       ],
@@ -1565,7 +1565,7 @@
       ],
       "fuzz": [
         {
-          "path": "crates/product/fuzz/fuzz_targets/research.rs",
+          "path": "fuzz/fuzz_targets/research.rs",
           "selector": "fuzz_target!"
         }
       ],
@@ -1604,7 +1604,7 @@
       ],
       "fuzz": [
         {
-          "path": "crates/product/fuzz/fuzz_targets/research.rs",
+          "path": "fuzz/fuzz_targets/research.rs",
           "selector": "fuzz_target!"
         }
       ],
@@ -1643,7 +1643,7 @@
       ],
       "fuzz": [
         {
-          "path": "crates/product/fuzz/fuzz_targets/research.rs",
+          "path": "fuzz/fuzz_targets/research.rs",
           "selector": "fuzz_target!"
         }
       ],
@@ -1682,7 +1682,7 @@
       ],
       "fuzz": [
         {
-          "path": "crates/product/fuzz/fuzz_targets/research.rs",
+          "path": "fuzz/fuzz_targets/research.rs",
           "selector": "fuzz_target!"
         }
       ],
@@ -1721,7 +1721,7 @@
       ],
       "fuzz": [
         {
-          "path": "crates/product/fuzz/fuzz_targets/research.rs",
+          "path": "fuzz/fuzz_targets/research.rs",
           "selector": "fuzz_target!"
         }
       ],
@@ -1760,7 +1760,7 @@
       ],
       "fuzz": [
         {
-          "path": "crates/product/fuzz/fuzz_targets/research.rs",
+          "path": "fuzz/fuzz_targets/research.rs",
           "selector": "fuzz_target!"
         }
       ],
@@ -1799,7 +1799,7 @@
       ],
       "fuzz": [
         {
-          "path": "crates/product/fuzz/fuzz_targets/research.rs",
+          "path": "fuzz/fuzz_targets/research.rs",
           "selector": "fuzz_target!"
         }
       ],
@@ -1838,7 +1838,7 @@
       ],
       "fuzz": [
         {
-          "path": "crates/product/fuzz/fuzz_targets/research.rs",
+          "path": "fuzz/fuzz_targets/research.rs",
           "selector": "fuzz_target!"
         }
       ],
@@ -1877,7 +1877,7 @@
       ],
       "fuzz": [
         {
-          "path": "crates/product/fuzz/fuzz_targets/research.rs",
+          "path": "fuzz/fuzz_targets/research.rs",
           "selector": "fuzz_target!"
         }
       ],
@@ -1916,7 +1916,7 @@
       ],
       "fuzz": [
         {
-          "path": "crates/product/fuzz/fuzz_targets/research.rs",
+          "path": "fuzz/fuzz_targets/research.rs",
           "selector": "fuzz_target!"
         }
       ],
@@ -1955,7 +1955,7 @@
       ],
       "fuzz": [
         {
-          "path": "crates/product/fuzz/fuzz_targets/research.rs",
+          "path": "fuzz/fuzz_targets/research.rs",
           "selector": "fuzz_target!"
         }
       ],
@@ -1994,7 +1994,7 @@
       ],
       "fuzz": [
         {
-          "path": "crates/product/fuzz/fuzz_targets/research.rs",
+          "path": "fuzz/fuzz_targets/research.rs",
           "selector": "fuzz_target!"
         }
       ],
@@ -2033,7 +2033,7 @@
       ],
       "fuzz": [
         {
-          "path": "crates/product/fuzz/fuzz_targets/research.rs",
+          "path": "fuzz/fuzz_targets/research.rs",
           "selector": "fuzz_target!"
         }
       ],
@@ -2072,7 +2072,7 @@
       ],
       "fuzz": [
         {
-          "path": "crates/product/fuzz/fuzz_targets/research.rs",
+          "path": "fuzz/fuzz_targets/research.rs",
           "selector": "fuzz_target!"
         }
       ],
@@ -2111,7 +2111,7 @@
       ],
       "fuzz": [
         {
-          "path": "crates/product/fuzz/fuzz_targets/research.rs",
+          "path": "fuzz/fuzz_targets/research.rs",
           "selector": "fuzz_target!"
         }
       ],
@@ -2150,7 +2150,7 @@
       ],
       "fuzz": [
         {
-          "path": "crates/product/fuzz/fuzz_targets/research.rs",
+          "path": "fuzz/fuzz_targets/research.rs",
           "selector": "fuzz_target!"
         }
       ],
@@ -2189,7 +2189,7 @@
       ],
       "fuzz": [
         {
-          "path": "crates/product/fuzz/fuzz_targets/research.rs",
+          "path": "fuzz/fuzz_targets/research.rs",
           "selector": "fuzz_target!"
         }
       ],
@@ -2228,7 +2228,7 @@
       ],
       "fuzz": [
         {
-          "path": "crates/product/fuzz/fuzz_targets/research.rs",
+          "path": "fuzz/fuzz_targets/research.rs",
           "selector": "fuzz_target!"
         }
       ],
@@ -2267,7 +2267,7 @@
       ],
       "fuzz": [
         {
-          "path": "crates/product/fuzz/fuzz_targets/research.rs",
+          "path": "fuzz/fuzz_targets/research.rs",
           "selector": "fuzz_target!"
         }
       ],
@@ -2306,7 +2306,7 @@
       ],
       "fuzz": [
         {
-          "path": "crates/product/fuzz/fuzz_targets/research.rs",
+          "path": "fuzz/fuzz_targets/research.rs",
           "selector": "fuzz_target!"
         }
       ],
@@ -2345,7 +2345,7 @@
       ],
       "fuzz": [
         {
-          "path": "crates/product/fuzz/fuzz_targets/research.rs",
+          "path": "fuzz/fuzz_targets/research.rs",
           "selector": "fuzz_target!"
         }
       ],
@@ -2384,7 +2384,7 @@
       ],
       "fuzz": [
         {
-          "path": "crates/product/fuzz/fuzz_targets/research.rs",
+          "path": "fuzz/fuzz_targets/research.rs",
           "selector": "fuzz_target!"
         }
       ],
@@ -2423,7 +2423,7 @@
       ],
       "fuzz": [
         {
-          "path": "crates/product/fuzz/fuzz_targets/research.rs",
+          "path": "fuzz/fuzz_targets/research.rs",
           "selector": "fuzz_target!"
         }
       ],
@@ -2462,7 +2462,7 @@
       ],
       "fuzz": [
         {
-          "path": "crates/product/fuzz/fuzz_targets/research.rs",
+          "path": "fuzz/fuzz_targets/research.rs",
           "selector": "fuzz_target!"
         }
       ],
@@ -2501,7 +2501,7 @@
       ],
       "fuzz": [
         {
-          "path": "crates/product/fuzz/fuzz_targets/research.rs",
+          "path": "fuzz/fuzz_targets/research.rs",
           "selector": "fuzz_target!"
         }
       ],
@@ -2540,7 +2540,7 @@
       ],
       "fuzz": [
         {
-          "path": "crates/product/fuzz/fuzz_targets/research.rs",
+          "path": "fuzz/fuzz_targets/research.rs",
           "selector": "fuzz_target!"
         }
       ],
@@ -2579,7 +2579,7 @@
       ],
       "fuzz": [
         {
-          "path": "crates/product/fuzz/fuzz_targets/research.rs",
+          "path": "fuzz/fuzz_targets/research.rs",
           "selector": "fuzz_target!"
         }
       ],
@@ -2618,7 +2618,7 @@
       ],
       "fuzz": [
         {
-          "path": "crates/product/fuzz/fuzz_targets/research.rs",
+          "path": "fuzz/fuzz_targets/research.rs",
           "selector": "fuzz_target!"
         }
       ],
@@ -2657,7 +2657,7 @@
       ],
       "fuzz": [
         {
-          "path": "crates/product/fuzz/fuzz_targets/research.rs",
+          "path": "fuzz/fuzz_targets/research.rs",
           "selector": "fuzz_target!"
         }
       ],
@@ -2696,7 +2696,7 @@
       ],
       "fuzz": [
         {
-          "path": "crates/product/fuzz/fuzz_targets/research.rs",
+          "path": "fuzz/fuzz_targets/research.rs",
           "selector": "fuzz_target!"
         }
       ],
@@ -2735,7 +2735,7 @@
       ],
       "fuzz": [
         {
-          "path": "crates/product/fuzz/fuzz_targets/research.rs",
+          "path": "fuzz/fuzz_targets/research.rs",
           "selector": "fuzz_target!"
         }
       ],
@@ -2774,7 +2774,7 @@
       ],
       "fuzz": [
         {
-          "path": "crates/product/fuzz/fuzz_targets/research.rs",
+          "path": "fuzz/fuzz_targets/research.rs",
           "selector": "fuzz_target!"
         }
       ],
@@ -2813,7 +2813,7 @@
       ],
       "fuzz": [
         {
-          "path": "crates/product/fuzz/fuzz_targets/research.rs",
+          "path": "fuzz/fuzz_targets/research.rs",
           "selector": "fuzz_target!"
         }
       ],
@@ -2852,7 +2852,7 @@
       ],
       "fuzz": [
         {
-          "path": "crates/product/fuzz/fuzz_targets/research.rs",
+          "path": "fuzz/fuzz_targets/research.rs",
           "selector": "fuzz_target!"
         }
       ],
@@ -2891,7 +2891,7 @@
       ],
       "fuzz": [
         {
-          "path": "crates/product/fuzz/fuzz_targets/research.rs",
+          "path": "fuzz/fuzz_targets/research.rs",
           "selector": "fuzz_target!"
         }
       ],
@@ -2930,7 +2930,7 @@
       ],
       "fuzz": [
         {
-          "path": "crates/product/fuzz/fuzz_targets/research.rs",
+          "path": "fuzz/fuzz_targets/research.rs",
           "selector": "fuzz_target!"
         }
       ],
@@ -2973,7 +2973,7 @@
       ],
       "fuzz": [
         {
-          "path": "crates/product/fuzz/fuzz_targets/research.rs",
+          "path": "fuzz/fuzz_targets/research.rs",
           "selector": "fuzz_target!"
         }
       ],
@@ -3012,7 +3012,7 @@
       ],
       "fuzz": [
         {
-          "path": "crates/product/fuzz/fuzz_targets/research.rs",
+          "path": "fuzz/fuzz_targets/research.rs",
           "selector": "fuzz_target!"
         }
       ],
@@ -3051,7 +3051,7 @@
       ],
       "fuzz": [
         {
-          "path": "crates/product/fuzz/fuzz_targets/research.rs",
+          "path": "fuzz/fuzz_targets/research.rs",
           "selector": "fuzz_target!"
         }
       ],
@@ -3090,7 +3090,7 @@
       ],
       "fuzz": [
         {
-          "path": "crates/product/fuzz/fuzz_targets/research.rs",
+          "path": "fuzz/fuzz_targets/research.rs",
           "selector": "fuzz_target!"
         }
       ],
@@ -3129,7 +3129,7 @@
       ],
       "fuzz": [
         {
-          "path": "crates/product/fuzz/fuzz_targets/research.rs",
+          "path": "fuzz/fuzz_targets/research.rs",
           "selector": "fuzz_target!"
         }
       ],

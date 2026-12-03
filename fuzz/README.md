@@ -1,19 +1,29 @@
-# Optional coverage-guided fuzzing
+# Coverage-guided fuzzing
 
-These are real cargo-fuzz/libFuzzer targets, excluded from the zero-dependency
-production workspace. `libfuzzer-sys` is pinned to 0.4.10 and the dev-only graph
-is pinned by `Cargo.lock`. On the current Windows host, Rust nightly 1.100.0 and
-`cargo-fuzz 0.12.0` successfully build the `semantics` target. That is a build
-receipt only; no sustained fuzz campaign has been executed.
+One crate holds every cargo-fuzz/libFuzzer target. It is excluded from the
+workspace because `libfuzzer-sys` (pinned to 0.4.10, graph pinned by
+`fuzz/Cargo.lock`) is the only external dependency in the repository.
 
-With cargo-fuzz and a supported nightly already installed:
+| Target | Exercises |
+|---|---|
+| `capture`, `capture_parity` | PCAP/PCAPNG container parsing, slice and reader paths |
+| `wire`, `tcp`, `provenance`, `index` | link/network decoding, TCP reassembly, spans, sidecar index |
+| `engine`, `protocols`, `semantics` | snapshot analysis, protocol probes, DNP3/Modbus semantics |
+| `streaming`, `stream_protocols`, `network` | streaming runner, its protocol plugins and layer walk |
+| `state_transitions` | history tuple state machine |
+| `research` | product protocol decoders |
+
+`python3 scripts/check.py fuzz-build` type-checks every target with
+`--cfg fuzzing`; it needs the dependency in the local Cargo cache
+(`cargo fetch --manifest-path fuzz/Cargo.toml --locked`, once, online).
+
+With cargo-fuzz and a nightly toolchain installed:
 
 ```sh
 cargo +nightly fuzz run capture -- -max_total_time=300 -rss_limit_mb=2048
-cargo +nightly fuzz run engine -- -max_total_time=300 -rss_limit_mb=2048
 ```
 
 Use only synthetic or explicitly authorized sanitized corpus bytes. Reproduce
-crashes as ordinary deterministic Rust tests at the earliest owning boundary.
-Existing `tests/hostile_inputs.rs` covers bounded prefix/mutation families without
-any third-party dependency; it is not a substitute for a sustained fuzz campaign.
+a crash as an ordinary deterministic Rust test at the earliest owning
+boundary. The build gate is not a fuzz campaign; no sustained campaign has
+been run.

@@ -136,7 +136,7 @@ def generate(root=ROOT):
     def family(name,layer,conformance,adversarial,prop="all_protocol_mutations_are_deterministic",semantic=False):
         families.append({"id":name,"layer":layer,"conformance":conformance,"adversarial":adversarial,
           "properties":[{"path":"crates/product/tests/it/research_properties.rs","selector":prop}],
-          "fuzz":[{"path":"crates/product/fuzz/fuzz_targets/research.rs","selector":"fuzz_target!"}],
+          "fuzz":[{"path":"fuzz/fuzz_targets/research.rs","selector":"fuzz_target!"}],
           "differential":[{"adapter":"native-probe" if semantic else "product-events","status":"semantic_adapter_implemented" if semantic else "capture_fields_only"},
                           {"adapter":"tshark-fields","status":"capture_transport_fields_only"},
                           {"adapter":"attributed-normalized-import","status":"explicit_per_field_normalization_required"}],

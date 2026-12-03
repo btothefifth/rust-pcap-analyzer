@@ -168,6 +168,9 @@ GATES: tuple[Gate, ...] = (
     Gate("build-release", "full", lambda c: ok(
         cargo("build", "--workspace", "--all-targets", "--release", *CARGO_FLAGS)), timeout=2400),
     Gate("features", "full", feature_steps, timeout=2400),
+    Gate("fuzz-build", "full", lambda c: ok(
+        cargo("check", "--manifest-path", "fuzz/Cargo.toml", "--target-dir",
+              str(c.target / "fuzz"), *CARGO_FLAGS)), env=(("RUSTFLAGS", "--cfg fuzzing"),)),
     Gate("cli", "full", lambda c: ok(
         [PYTHON, "scripts/check_cli.py", "--binary", c.binary("debug", "pcap-evidence")],
         [PYTHON, "scripts/check_hardening_cli.py", "--binary",

@@ -39,7 +39,8 @@ def source_snapshot(root):
     return hashes
 
 
-TARGETS = ('capture', 'engine', 'capture_parity', 'wire', 'tcp', 'protocols', 'provenance', 'index', 'semantics')
+TARGETS = ('capture', 'engine', 'capture_parity', 'wire', 'tcp', 'protocols', 'provenance', 'index',
+           'semantics', 'streaming', 'stream_protocols', 'network', 'state_transitions', 'research')
 
 
 def execute(command: list[str], cwd: Path, log: Path, timeout: int) -> dict:

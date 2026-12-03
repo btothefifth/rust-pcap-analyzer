@@ -9,7 +9,10 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "=0.4.10"
-pcap-evidence = { path = ".." }
+pcap-evidence = { path = "../crates/snapshot" }
+pcap-evidence-stream = { path = "../crates/stream" }
+pcap-evidence-history = { path = "../crates/history" }
+pcap-evidence-product = { path = "../crates/product" }
 
 [[bin]]
 name = "capture"
@@ -74,5 +77,40 @@ test = false
 doc = false
 bench = false
 
+[[bin]]
+name = "streaming"
+path = "fuzz_targets/streaming.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "stream_protocols"
+path = "fuzz_targets/stream_protocols.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "network"
+path = "fuzz_targets/network.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "state_transitions"
+path = "fuzz_targets/state_transitions.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "research"
+path = "fuzz_targets/research.rs"
+test = false
+doc = false
+bench = false
+
+# Not a member of the root workspace: this crate has the only external dependency.
 [workspace]
-members = ["."]
