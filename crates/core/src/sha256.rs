@@ -124,12 +124,7 @@ pub fn digest(data: &[u8]) -> [u8; 32] {
     h.update(data);
     h.finalize()
 }
+/// Lowercase hexadecimal text; the encoder itself lives in [`crate::hex`].
 pub fn hex(data: &[u8]) -> String {
-    const ALPHABET: &[u8; 16] = b"0123456789abcdef";
-    let mut out = String::with_capacity(data.len() * 2);
-    for b in data {
-        out.push(ALPHABET[(b >> 4) as usize] as char);
-        out.push(ALPHABET[(b & 15) as usize] as char);
-    }
-    out
+    crate::hex::encode(data)
 }
