@@ -36,6 +36,7 @@ MAX_LOG_BYTES = 64 * 1024 * 1024
 
 # Crate -> crates it may depend on. A dependency outside this table, or any dependency
 # that is not a workspace path, fails the `deps` gate.
+# fmt: off
 ALLOWED_DEPENDENCIES: dict[str, set[str]] = {
     "pcap-evidence": set(),
     "pcap-evidence-stream": {"pcap-evidence"},
@@ -46,6 +47,7 @@ ALLOWED_DEPENDENCIES: dict[str, set[str]] = {
     },
     "pcap-evidence-ffi": {"pcap-evidence"},
 }
+# fmt: on
 
 
 @dataclasses.dataclass(frozen=True)
@@ -145,6 +147,8 @@ def dependency_check(context: Context) -> str | None:
     return "; ".join(problems) or None
 
 
+# The gate table is laid out by hand, one gate per entry, so that it reads as a table.
+# fmt: off
 GATES: tuple[Gate, ...] = (
     Gate("fmt", "quick", lambda c: ok(cargo("fmt", "--all", "--check"))),
     Gate("deps", "quick", lambda c: [], after=dependency_check),
@@ -191,6 +195,7 @@ GATES: tuple[Gate, ...] = (
     Gate("live-denial", "full", live_denial_steps, after=live_denial_after),
     Gate("mutation", "full", lambda c: ok([PYTHON, "scripts/mutation_check.py"]), timeout=1800),
 )
+# fmt: on
 
 
 def run_directory() -> Path:
