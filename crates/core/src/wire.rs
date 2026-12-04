@@ -156,18 +156,8 @@ pub fn decode_packet(
 }
 
 /// Read only enough of a snapped packet to locate a TCP generation which
-/// may be missing data. Its bytes never enter transport reassembly.
-pub fn snapped_tcp(
-    link_type: u32,
-    packet: &[u8],
-    id: PacketId,
-    scope: Scope,
-) -> Option<(Scope, TcpHeader)> {
-    snapped_tcp_with_policy(link_type, packet, id, scope, ChecksumPolicy::Observe)
-}
-
-/// [`snapped_tcp`] with an explicit checksum policy. Public because the snapshot
-/// engine lives in another crate.
+/// may be missing data, under `policy`. Its bytes never enter transport
+/// reassembly.
 pub fn snapped_tcp_with_policy(
     link_type: u32,
     packet: &[u8],

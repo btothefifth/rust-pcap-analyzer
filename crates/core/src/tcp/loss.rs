@@ -344,18 +344,6 @@ impl TcpTracker {
                 .count()
         })
     }
-    /// A terminal fragment can establish an empty payload while TCP options are
-    /// still missing. Preserve each contributor's arrival and candidate flows.
-    pub fn refine_reassembly_extent(
-        &mut self,
-        scope: &Scope,
-        header: TcpHeader,
-        packets: &[PacketId],
-    ) {
-        if header.payload_len == Some(0) {
-            self.set_reassembly_prefix_rejected(scope, header, packets, false);
-        }
-    }
     /// A pending fragment set can change its verdict. Update the existing
     /// witnesses in place so their original generation candidates survive.
     pub fn set_reassembly_prefix_rejected(
