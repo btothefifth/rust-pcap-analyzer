@@ -66,9 +66,7 @@ impl Pairing for ModbusPairing {
         };
         let capture = message.raw.capture_scope();
         let admitted = if let Some(capture) = capture {
-            if !message.mbap_matches_fields() {
-                Err(Single::MetadataMismatch)
-            } else if context.direction > 1 || !message.pairable_pdu() {
+            if context.direction > 1 || !message.pairable_pdu() {
                 Err(Single::UnpairableShapeOrRole)
             } else {
                 let bytes = &message.raw.data()[7..];

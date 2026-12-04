@@ -297,13 +297,14 @@ filesystem result without clobbering an existing output.
 Use `--help` for the exact schema. Paths and arguments must be UTF-8 in the CLI;
 library callers can use normal Rust path/read APIs. Flags with values accept one
 occurrence. `--dnp3-port` and `--modbus-port` replace their respective default port;
-use the library config for lists. `--tunnel-depth N` (1-16) sets `Config::tunnels`:
-the snapshot then decodes link extensions and up to N tunnels as the stream engine does,
-reports tunnelled TCP flows with a `tunnel_path` in their scope and packets, and echoes
-`tunnels` in its configuration; a UDP datagram whose tunnel candidate was rejected keeps
-the rejection as a packet warning (`tunnel_candidate_rejected:<reason>`). Without it the
-walk decodes the capture link straight to IP; `docs/streaming/CONTRACT.md` says why that is
-the default. No environment variable silently changes analysis.
+use the library config for lists. `--tunnel-depth N` (0-16, default 4) sets
+`Config::tunnels`: the snapshot decodes link extensions and up to N tunnels as the stream
+engine does, reports tunnelled TCP flows with a `tunnel_path` in their scope and packets,
+and echoes `tunnels` in its configuration; a UDP datagram whose tunnel candidate was
+rejected keeps the rejection as a packet warning (`tunnel_candidate_rejected:<reason>`).
+The context with no tunnel path keeps the whole fragment budget; tunnel contexts share it.
+`--tunnel-depth 0` decodes the capture link straight to IP and reports a tunnel protocol
+as an unsupported transport. No environment variable silently changes analysis.
 
 The external label format is strict UTF-8 TSV with this header (tab separators):
 

@@ -40,12 +40,6 @@ each deviation, is archived at
 [`archive/2026/implementation/ARCHITECTURE_PLAN.md`](archive/2026/implementation/ARCHITECTURE_PLAN.md).
 Left open there:
 
-- Protocols: Modbus messages still have public fields; DNP3 Group 70 file
-  objects are read by three decoders with different accepted layouts; in the
-  stream engine a non-budget analyzer error mid-window is a protocol issue, and
-  the messages it prevented from decoding are unknown to the correlator.
-- Correlation: an unfinished DNP3 transport reassembly (a first segment with no
-  final one) is not a competing observation.
 - BGP: the module split is mostly done; some files keep several concerns (see
   the P6 row). BGP and history store outputs keep their v1 encodings: 64-bit
   values are numbers, and BGP keeps its own span and packet shapes.
@@ -55,19 +49,22 @@ Left open there:
 
 ## Backlog
 
-Found while refactoring and not yet fixed. Each is pinned by a test so it
-cannot change silently.
+Found while refactoring and not yet fixed: none open. Fixed since the refactor:
 
-- The streaming HTTP/1 detector selects SIP traffic as HTTP and then reports a
-  framing error (`crates/product/tests/fixtures/sip.pcap`). Documented in
-  `docs/streaming/CONTRACT.md` (Plugins); the detector itself is unchanged.
-  Pinned by the `http1` rows of the parity allowlist
-  (`crates/stream/tests/it/parity/allowlist.rs`).
-- Snapshot decodes tunnels only with `--tunnel-depth` (`Config::tunnels`);
-  its default walk still reports GRE as an unsupported transport. The parity
-  test runs the snapshot with tunnels on, so this is pinned instead by
-  `tunnel_decoding_is_configured_and_reports_tunnelled_tcp_flows` in
-  `crates/snapshot/tests/it/wire.rs`.
+- The streaming HTTP/1 detector requires an `HTTP/1.0` or `HTTP/1.1` version on
+  the request or status line, so SIP (`crates/product/tests/fixtures/sip.pcap`)
+  is no longer selected as HTTP.
+- The snapshot engine decodes tunnels by default (`Config::tunnels`, depth 4;
+  `--tunnel-depth 0` turns it off), so GRE is no longer an unsupported
+  transport in its default walk. The stream engine keeps tunnels off unless
+  `max_tunnel_depth` is set.
+- Modbus messages have private fields; DNP3 Group 70 file objects have one
+  parser (`protocols::dnp3::file_object`) for the semantic, depth and
+  file-transfer readers.
+- A stream DNP3 analyzer that fails mid-window leaves its flow's transactions
+  and confirmations ambiguous, as in the snapshot engine.
+- A DNP3 transport fragment dropped before its final segment competes with the
+  transactions of its key in both engines.
 
 ## Not done
 

@@ -210,7 +210,7 @@ fn partial_mbap_requires_one_capture_to_compete_with_a_pair() {
     let engine::ApplicationData::Modbus(data) = &app.data else {
         unreachable!()
     };
-    let raw = &data.messages[pair.requests[0].message].raw;
+    let raw = &data.messages[pair.requests[0].message].raw();
     let first = raw.spans()[0].packet;
     for (capture, expect_pair) in [([7; 32], true), (first.capture, false)] {
         let mut bytes = raw.slice(0..2).unwrap();
@@ -332,80 +332,7 @@ fn read_message(
 }
 
 #[test]
-fn edited_mbap_fields_compete_under_the_observed_key() {
-    use pcap_evidence::{
-        correlate::{transactions, MessageRef},
-        engine::{ApplicationAnalysis, ApplicationData},
-    };
-    use pcap_evidence_core::Limits;
-    use pcap_evidence_protocols::modbus::{ModbusResult, Role};
-
-    let wire = (1, 2, 3);
-    for peer in [(11, 2, 3), (1, 12, 3), (1, 2, 4)] {
-        for role in [Role::Request, Role::Response] {
-            let mut apps = Vec::new();
-            for (direction, side) in [Role::Request, Role::Response].into_iter().enumerate() {
-                let mut result = ModbusResult::default();
-                let frame = direction as u64 + 1;
-                result.messages.push(read_message(wire, side, frame));
-                result.messages.push(read_message(peer, side, frame + 2));
-                if side == role {
-                    let mut edited = read_message(wire, side, 5);
-                    (edited.transaction, edited.unit, edited.function) = peer;
-                    result.messages.push(edited);
-                }
-                apps.push(ApplicationAnalysis {
-                    flow: 0,
-                    direction,
-                    protocol: "modbus",
-                    data: ApplicationData::Modbus(result),
-                });
-            }
-            let rows = transactions(
-                &apps,
-                &Limits::default(),
-                pcap_evidence::correlate::BoundaryEvidence::AttestedByCaller,
-            )
-            .unwrap();
-            let at = |application, message| MessageRef {
-                application,
-                message,
-            };
-            assert_eq!(rows.len(), 3);
-            let pair = rows
-                .iter()
-                .find(|row| row.verdict == pcap_evidence::correlate::Verdict::Pair)
-                .unwrap();
-            assert_eq!(pair.requests, [at(0, 1)]);
-            assert_eq!(pair.responses, [at(1, 1)]);
-            let ambiguous = rows
-                .iter()
-                .find(|row| row.verdict.status().as_str() == "ambiguous")
-                .unwrap();
-            assert_eq!(ambiguous.verdict.reason(), "competing_observation");
-            assert_eq!(ambiguous.requests, [at(0, 0)]);
-            assert_eq!(ambiguous.responses, [at(1, 0)]);
-            let edited = rows
-                .iter()
-                .find(|row| row.verdict.status().as_str() == "unsupported")
-                .unwrap();
-            assert_eq!(edited.verdict.reason(), "modbus_mbap_metadata_mismatch");
-            let witness = at(usize::from(role == Role::Response), 2);
-            assert_eq!(
-                edited
-                    .requests
-                    .iter()
-                    .chain(&edited.responses)
-                    .copied()
-                    .collect::<Vec<_>>(),
-                [witness]
-            );
-        }
-    }
-}
-
-#[test]
-fn edited_pdu_shape_is_classified_like_a_fresh_observation() {
+fn a_malformed_pdu_shape_is_unsupported_and_never_pairs() {
     use pcap_evidence::{
         correlate::transactions,
         engine::{ApplicationAnalysis, ApplicationData},
@@ -415,16 +342,16 @@ fn edited_pdu_shape_is_classified_like_a_fresh_observation() {
     let key = (1, 2, 3);
     for role in [Role::Request, Role::Response] {
         let good = read_message(key, role, 1);
-        let mut bytes = good.raw.data().to_vec();
+        let mut bytes = good.raw().data().to_vec();
         match role {
             Role::Request => bytes[11] = 0, // Zero register quantity.
             Role::Response => bytes[8] = 4, // Only two register bytes follow.
             Role::Unknown => unreachable!(),
         }
-        let raw = EvidenceBytes::from_packet(&bytes, good.raw.spans()[0].packet, 54);
-        let fresh = ModbusMessage::from_adu(raw.clone(), role, 0, true).unwrap();
-        let mut restored = fresh.clone();
-        restored.raw = good.raw.clone();
+        let raw = EvidenceBytes::from_packet(&bytes, good.raw().spans()[0].packet, 54);
+        // The shape flag is fixed with the bytes it was read from; a message's
+        // fields cannot be edited to pair them with other bytes.
+        let fresh = ModbusMessage::from_adu(raw, role, 0, true).unwrap();
         let matches_peer = |message: &ModbusMessage| match role {
             Role::Request => pcap_evidence_protocols::modbus::response_matches(
                 message,
@@ -436,13 +363,10 @@ fn edited_pdu_shape_is_classified_like_a_fresh_observation() {
             ),
             Role::Unknown => unreachable!(),
         };
-        let mut edited = good;
-        edited.raw = raw;
-        assert!(!fresh.shape_valid && edited.shape_valid);
-        assert!(!matches_peer(&edited));
-        assert!(!restored.shape_valid && matches_peer(&restored));
+        assert!(good.shape_valid() && matches_peer(&good));
+        assert!(!fresh.shape_valid() && !matches_peer(&fresh));
         for peer_present in [false, true] {
-            for observed in [&fresh, &edited] {
+            for observed in [&fresh] {
                 let mut apps = Vec::new();
                 for (direction, side) in [Role::Request, Role::Response].into_iter().enumerate() {
                     let mut result = ModbusResult::default();

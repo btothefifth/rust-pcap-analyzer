@@ -40,17 +40,20 @@ impl Role {
         }
     }
 }
+/// One decoded MBAP frame. Its fields are read-only: they, the raw bytes and
+/// the cached PDU interpretations are fixed together by [`ModbusMessage::from_adu`],
+/// so no caller can pair a message's fields with bytes they were not read from.
 #[derive(Clone, Debug)]
 pub struct ModbusMessage {
-    pub stream_offset: i64,
-    pub transaction: u16,
-    pub unit: u8,
-    pub function: u8,
-    pub role: Role,
-    pub shape_valid: bool,
-    pub semantics_supported: bool,
-    pub boundary_verified: bool,
-    pub raw: EvidenceBytes,
+    stream_offset: i64,
+    transaction: u16,
+    unit: u8,
+    function: u8,
+    role: Role,
+    shape_valid: bool,
+    semantics_supported: bool,
+    boundary_verified: bool,
+    raw: EvidenceBytes,
     parsed: std::sync::Arc<Interpretation>,
 }
 #[derive(Debug)]
@@ -61,6 +64,43 @@ struct Interpretation {
     other_role: Option<Result<pdu::Pdu>>,
 }
 impl ModbusMessage {
+    /// The offset of the frame's first byte in its direction's stream.
+    pub fn stream_offset(&self) -> i64 {
+        self.stream_offset
+    }
+    /// The MBAP transaction identifier.
+    pub fn transaction(&self) -> u16 {
+        self.transaction
+    }
+    /// The MBAP unit identifier.
+    pub fn unit(&self) -> u8 {
+        self.unit
+    }
+    /// The PDU function code (with the exception bit, as on the wire).
+    pub fn function(&self) -> u8 {
+        self.function
+    }
+    /// The role the caller supplied.
+    pub fn role(&self) -> Role {
+        self.role
+    }
+    /// Whether the PDU parses completely under the role (or, for an unknown
+    /// role, under either role).
+    pub fn shape_valid(&self) -> bool {
+        self.shape_valid
+    }
+    /// Whether the function has a supported grammar and the role is known.
+    pub fn semantics_supported(&self) -> bool {
+        self.semantics_supported
+    }
+    /// Whether the frame's start was observed at a verified stream boundary.
+    pub fn boundary_verified(&self) -> bool {
+        self.boundary_verified
+    }
+    /// The frame's bytes with their source spans.
+    pub fn raw(&self) -> &EvidenceBytes {
+        &self.raw
+    }
     /// How many times this message's PDU grammar ran when it was decoded: once
     /// for a configured role, twice when the role is unknown. Later projection
     /// and correlation reuse these interpretations.
@@ -77,7 +117,7 @@ impl ModbusMessage {
     /// let source = PacketId { capture: [7; 32], frame: 1, record_offset: 24 };
     /// let raw = EvidenceBytes::from_packet(&[0, 1, 0, 0, 0, 6, 1, 3, 0, 8, 0, 1], source, 54);
     /// let message = ModbusMessage::from_adu(raw, Role::Request, 0, true)?;
-    /// assert_eq!((message.transaction, message.function), (1, 3));
+    /// assert_eq!((message.transaction(), message.function()), (1, 3));
     /// let mut result = ModbusResult::default();
     /// result.messages.push(message);
     /// # Ok::<(), pcap_evidence_core::Error>(())
@@ -132,14 +172,6 @@ impl ModbusMessage {
             raw,
         })
     }
-    pub fn mbap_matches_fields(&self) -> bool {
-        let raw = self.raw.data();
-        fields::envelope(raw).is_ok()
-            && self.transaction == be16(&raw[..2])
-            && self.unit == raw[6]
-            && self.function == raw[7]
-    }
-
     fn cached_interpretation(&self, role: Role) -> Option<&Result<pdu::Pdu>> {
         if self.raw.data() != self.parsed.bytes.as_ref() {
             return None;
@@ -487,9 +519,6 @@ pub fn pair_summaries(
         || request.unit != response.unit
         || request.function != (response.function & 0x7f)
     {
-        return None;
-    }
-    if !request.mbap_matches_fields() || !response.mbap_matches_fields() {
         return None;
     }
     let req = request.raw.data();

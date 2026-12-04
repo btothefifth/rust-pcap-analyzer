@@ -1,8 +1,8 @@
 //! The differences between the two engines that are accepted today.
 //!
 //! A row names the captures it applies to (or `*`), the facets, optionally which
-//! subjects, and what each engine reports. `Documented` rows cite
-//! `docs/streaming/CONTRACT.md`. P8 removed the last undocumented rows, which differed
+//! subjects, and what each engine reports. `Documented` rows quote
+//! `docs/streaming/CONTRACT.md`, and the quote must be there. P8 removed the last undocumented rows, which differed
 //! only in names: both engines now render one diagnostic and one verdict vocabulary, so
 //! those facts compare directly. Delete a row when the test reports that it matches
 //! nothing any more.
@@ -21,7 +21,8 @@ use std::collections::BTreeSet;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Class {
-    /// Stated by `docs/streaming/CONTRACT.md` at these lines.
+    /// Stated by `docs/streaming/CONTRACT.md`, which contains this phrase
+    /// (compared with runs of whitespace collapsed).
     Documented(&'static str),
 }
 
@@ -172,11 +173,6 @@ fn row(
         note,
     }
 }
-fn names(names: &[&str]) -> Expect {
-    Expect::Is(Value::Names(
-        names.iter().map(|name| (*name).to_owned()).collect(),
-    ))
-}
 
 /// The port `engine::Config::default()` treats as DNP3.
 const DNP3_PORT: u16 = 20000;
@@ -190,7 +186,7 @@ pub(super) fn rows() -> Vec<Row> {
             &[Facet::PacketNamespace],
             Is(Value::PacketNamespace(PacketNamespace::SourceSha256)),
             Is(Value::PacketNamespace(PacketNamespace::RunLocal)),
-            Documented("62-67"),
+            Documented("The final `capture.complete` binds that run to `source_sha256`"),
             "packet identifiers: snapshot binds them to the capture SHA-256, stream to a \
              provisional run namespace until capture.complete",
         ),
@@ -201,27 +197,25 @@ pub(super) fn rows() -> Vec<Row> {
                 matches!(value, Value::Datagram(datagram)
                     if datagram.source.port != DNP3_PORT && datagram.destination.port != DNP3_PORT)
             }),
-            Documented("223-226"),
+            Documented(
+                "UDP payload evidence: the stream engine reports every reconstructed UDP datagram",
+            ),
             "UDP payload evidence: snapshot keeps a datagram's bytes only when a port is a \
              configured DNP3 port, stream reports every datagram",
         ),
-        row(
-            &[Facet::Selection],
-            Absent,
-            names(&["http1"]),
-            Documented("217-221"),
-            "detectors: stream has an HTTP/1 detector, snapshot knows DNP3 and Modbus \
-             only (the one hit is SIP, whose request line the HTTP detector accepts)",
-        ),
-        row(
-            &[Facet::ProtocolIssues],
-            Absent,
-            names(&["http1:protocol_framing(http)"]),
-            Documented("217-221"),
-            "the HTTP/1 analyzer then fails on the SIP request line",
-        ),
     ];
+    let contract = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/streaming/CONTRACT.md"),
+    )
+    .expect("docs/streaming/CONTRACT.md");
+    let collapse = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let contract = collapse(&contract);
     for (index, row) in rows.iter().enumerate() {
+        let Documented(phrase) = row.class;
+        assert!(
+            contract.contains(&collapse(phrase)),
+            "allowlist row {index} quotes text docs/streaming/CONTRACT.md lacks: {phrase}"
+        );
         let absent = |expect: &Expect| matches!(expect, Expect::Absent);
         let unpinned = absent(&row.snapshot) && absent(&row.stream);
         assert!(!unpinned, "allowlist row {index} pins nothing: {row:?}");

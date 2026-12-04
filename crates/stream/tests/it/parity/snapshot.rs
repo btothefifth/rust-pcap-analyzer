@@ -423,12 +423,12 @@ fn applications(facts: &mut Facts, analysis: &Analysis, flows: &[FlowId]) {
                         .messages
                         .iter()
                         .map(|message| ModbusMessage {
-                            offset: message.stream_offset,
-                            sha256: sha256::digest(message.raw.data()),
-                            transaction: message.transaction,
-                            unit: message.unit,
-                            function: message.function,
-                            boundary_verified: message.boundary_verified,
+                            offset: message.stream_offset(),
+                            sha256: sha256::digest(message.raw().data()),
+                            transaction: message.transaction(),
+                            unit: message.unit(),
+                            function: message.function(),
+                            boundary_verified: message.boundary_verified(),
                         })
                         .collect();
                     put(
@@ -440,7 +440,7 @@ fn applications(facts: &mut Facts, analysis: &Analysis, flows: &[FlowId]) {
                     let roles = result
                         .messages
                         .iter()
-                        .map(|message| match message.role {
+                        .map(|message| match message.role() {
                             modbus::Role::Request => Role::Request,
                             modbus::Role::Response => Role::Response,
                             modbus::Role::Unknown => Role::Unknown,
@@ -473,11 +473,11 @@ fn resolve(analysis: &Analysis, reference: &EngineRef) -> (String, MessageRef) {
             (
                 format!(
                     "{}:{}:{}",
-                    message.transaction,
-                    message.unit,
-                    message.function & 0x7f
+                    message.transaction(),
+                    message.unit(),
+                    message.function() & 0x7f
                 ),
-                message_ref(application.direction, &message.raw),
+                message_ref(application.direction, message.raw()),
             )
         }
         ApplicationData::Dnp3(result) => {

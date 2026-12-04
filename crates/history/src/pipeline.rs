@@ -214,6 +214,7 @@ fn walk_config(capture: [u8; 32], walk: &WalkLimits) -> WalkConfig {
         }),
         loss_witnesses: false,
         contexts: Contexts {
+            outer: None,
             limits: Limits {
                 max_retained_payload: walk.fragment_bytes,
                 max_fragment_sets: walk.fragment_sets,

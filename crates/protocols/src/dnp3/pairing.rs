@@ -6,9 +6,10 @@
 //! correlated separately ([`super::confirm`]); unsolicited responses, requests
 //! whose function suppresses a response and other classes are single-message
 //! transactions. Link frames delimit themselves and carry CRCs, so transport
-//! loss on the flow does not keep complete messages out of pairing.
+//! loss on the flow does not keep complete messages out of pairing. A transport
+//! fragment dropped before its final segment competes with the groups of its key.
 use super::{Dnp3Result, FunctionCode, MessageClass};
-use crate::transaction::{Admission, Admitted, Budget, Context, Pairing, Side, Single};
+use crate::transaction::{Admission, Admitted, Budget, Context, Evidence, Pairing, Side, Single};
 use crate::{Error, ErrorCode, Result};
 
 /// One application message of a decode.
@@ -140,5 +141,26 @@ impl Pairing for Dnp3Pairing {
 
     fn compatible(&self, _request: &(), _response: &()) -> bool {
         true
+    }
+
+    /// An unfinished transport fragment of the same key, or one whose
+    /// application header was too short to name a key
+    /// ([`super::UnfinishedFragment`]).
+    fn competing<W: Copy>(
+        &self,
+        evidence: &Evidence<W>,
+        key: &Key,
+        _responses: &[&()],
+        remaining: &mut usize,
+    ) -> Result<Vec<W>> {
+        let mut witnesses = Vec::new();
+        for prefix in [key.to_string(), String::new()] {
+            let items = evidence.get(&prefix);
+            *remaining = remaining
+                .checked_sub(items.len())
+                .ok_or_else(|| Error::limit("dnp3_competing_references"))?;
+            witnesses.extend_from_slice(items);
+        }
+        Ok(witnesses)
     }
 }

@@ -27,7 +27,11 @@ pub struct StreamConfig {
 impl Default for StreamConfig {
     fn default() -> Self {
         Self {
-            base: Config::default(),
+            // The stream engine decodes tunnels under its own options below.
+            base: Config {
+                tunnels: None,
+                ..Config::default()
+            },
             max_active_keys: 256,
             max_active_payload: 32 * 1024 * 1024,
             window_payload: 256 * 1024,

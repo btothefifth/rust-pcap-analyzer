@@ -8,7 +8,8 @@ use pcap_evidence_protocols::dnp3::{self, Dnp3Result};
 use pcap_evidence_protocols::modbus::pairing::ModbusPairing;
 use pcap_evidence_protocols::modbus::{ModbusMessage, Role};
 use pcap_evidence_protocols::transaction::{
-    correlate, Budget, Context, Input, Pairing, Side, Single, Transaction, Verdict,
+    correlate, Ambiguity, Budget, Competitor, Context, Input, Pairing, Side, Single, Transaction,
+    Verdict,
 };
 use pcap_evidence_testkit::{dnp3 as frames, modbus};
 
@@ -92,6 +93,95 @@ fn run_dnp3(
         &mut Budget::new(&limits),
     )
     .unwrap()
+}
+
+/// The decode of one outstation link frame whose transport segment starts a
+/// fragment (FIR) but never finishes it, carrying `application` bytes.
+fn dnp3_unfinished(application: &[u8], frame: u64) -> Dnp3Result {
+    let mut user = vec![0x40];
+    user.extend_from_slice(application);
+    let wire = frames::link_frame(0x44, MASTER, OUTSTATION, &user);
+    let stream = StreamResult {
+        base_sequence: None,
+        anchored_by_syn: true,
+        chunks: vec![StreamChunk {
+            offset: 0,
+            bytes: bytes(&wire, frame),
+        }],
+        gaps: vec![],
+        conflicts: vec![],
+        duplicate_observed_bytes: 0,
+    };
+    dnp3::decode(&stream, &Limits::default()).expect("DNP3 decode")
+}
+
+#[test]
+fn an_unfinished_transport_fragment_competes_with_the_groups_of_its_key() {
+    // A solicited response (sequence 3) dropped before its final segment: its
+    // key is the request's, so the request's absence verdict is unsupported.
+    let partial = dnp3_unfinished(&[0xc3, 0x81, 0, 0], 2);
+    assert!(partial.messages().is_empty());
+    let [unfinished] = partial.unfinished() else {
+        panic!("one unfinished fragment: {:?}", partial.unfinished())
+    };
+    assert_eq!(unfinished.prefix, "1:10:3");
+    assert_eq!(unfinished.capture, [7; 32]);
+    assert_eq!(
+        partial.issues()[unfinished.issue].code,
+        "incomplete_dnp3_transport_at_gap_or_eof"
+    );
+
+    let request = dnp3_decode(1, 3, false, 1);
+    let inputs = [Input::<Dnp3Pairing, usize> {
+        context: context(0),
+        message: MessageAt {
+            result: &request,
+            index: 0,
+        },
+        reference: 0,
+    }];
+    let limits = Limits::default();
+    let run = |competitors: &[Competitor<usize>]| {
+        correlate(
+            &Dnp3Pairing,
+            &inputs,
+            competitors,
+            |r| *r,
+            &mut Budget::new(&limits),
+        )
+        .unwrap()
+    };
+    let competitor = |prefix: &str| Competitor {
+        flow: 0,
+        capture: unfinished.capture,
+        prefix: prefix.into(),
+        witness: Some(99),
+    };
+    assert_eq!(run(&[])[0].verdict, Verdict::Unanswered);
+    for prefix in ["1:10:3", ""] {
+        let competed = run(&[competitor(prefix)]);
+        assert_eq!(
+            competed[0].verdict,
+            Verdict::Ambiguous(Ambiguity::CompetingObservation)
+        );
+        assert_eq!(competed[0].competing, [99]);
+    }
+    // Another sequence, or another capture, does not compete.
+    assert_eq!(run(&[competitor("1:10:4")])[0].verdict, Verdict::Unanswered);
+    let other_capture = Competitor {
+        capture: [8; 32],
+        ..competitor("1:10:3")
+    };
+    assert_eq!(run(&[other_capture])[0].verdict, Verdict::Unanswered);
+
+    // An unsolicited response has its own sequence space: no competitor.
+    assert!(dnp3_unfinished(&[0xd3, 0x82, 0, 0], 3)
+        .unfinished()
+        .is_empty());
+    // A header too short to name a function competes with every key.
+    let short = dnp3_unfinished(&[0xc3], 4);
+    assert_eq!(short.unfinished().len(), 1);
+    assert_eq!(short.unfinished()[0].prefix, "");
 }
 
 fn dnp3_verdicts(decodes: &[(&Dnp3Result, Context)]) -> Vec<Verdict> {

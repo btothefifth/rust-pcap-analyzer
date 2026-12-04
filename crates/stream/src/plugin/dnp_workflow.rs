@@ -7,7 +7,7 @@
 use super::{
     builtin::{native_limits, one_stream},
     correlate::transaction_event,
-    AnalyzerLimits, Output, Retained, Spent,
+    AnalyzerLimits, IssueEvidence, Output, Retained, Spent,
 };
 use crate::{
     config::StreamConfig,
@@ -26,12 +26,12 @@ use pcap_evidence_protocols::dnp3::{
     pairing::{Dnp3Pairing, MessageAt},
     workflow::{self, FragmentWitness},
 };
-use pcap_evidence_protocols::transaction::{self, Budget, Input};
+use pcap_evidence_protocols::transaction::{self, Budget, Competitor, Input};
 use pcap_evidence_protocols::{
     report::{self as semantics},
     Correlator, ProbeTransport,
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// One TCP decode of a window, retained for the confirmation correlator. The
 /// correlator verifies every fragment of the decode again, so a fragment that
@@ -55,6 +55,9 @@ struct Decoded {
     events: Vec<Option<usize>>,
     /// Per message, the index in [`Retained::events`] of its message event.
     messages: Vec<usize>,
+    /// Per unfinished transport fragment, the index in [`Retained::events`]
+    /// of the issue event that reported its drop.
+    unfinished: Vec<usize>,
 }
 
 fn retained_state(detail: &'static str) -> Error {
@@ -112,11 +115,18 @@ pub(super) fn close_window(
     spent: &mut Spent,
 ) -> Result<()> {
     let mut decoded = Vec::with_capacity(retained.len());
+    // Flows where the analyzer failed: the messages it did not decode are
+    // unknown, so the flow's context is ambiguous, as in the snapshot engine.
+    let mut failed = BTreeSet::new();
     for item in retained {
-        let state = item
-            .state::<Decoded>()
-            .ok_or_else(|| retained_state("DNP3 state of another type"))?;
-        decoded.push((state, item.events()));
+        if let Some(state) = item.state::<Decoded>() {
+            decoded.push((state, item.events()));
+        } else if let Some(issue) = item.state::<IssueEvidence>() {
+            let c = &issue.context;
+            failed.insert((c.session, c.window, c.generation));
+        } else {
+            return Err(retained_state("DNP3 state of another type"));
+        }
     }
     let mut flows: BTreeMap<(u64, u64, Option<usize>), usize> = BTreeMap::new();
     for (d, _) in &decoded {
@@ -136,7 +146,8 @@ pub(super) fn close_window(
             direction: usize::from(d.direction),
             protocol: "dnp3",
             dnp3: Some(&d.result),
-            ambiguous: d.confirmation_ambiguous,
+            ambiguous: d.confirmation_ambiguous
+                || failed.contains(&(d.session, d.window, d.generation)),
             boundary_verified: d.boundary_verified,
         })
         .collect();
@@ -146,7 +157,7 @@ pub(super) fn close_window(
         max_application_bytes: config.max_plugin_bytes,
         ..config.base.limits.clone()
     };
-    let mut events = transactions(&decoded, &flows, &sessions, &limits, spent)?;
+    let mut events = transactions(&decoded, &flows, &failed, &sessions, &limits, spent)?;
     let candidates = Confirmations { limits: &limits }.correlate(&inputs)?;
     for candidate in &candidates {
         if !candidate.confirms.is_empty() {
@@ -163,6 +174,7 @@ pub(super) fn close_window(
 fn transactions(
     decoded: &[(&Decoded, &[u64])],
     flows: &BTreeMap<(u64, u64, Option<usize>), usize>,
+    failed: &BTreeSet<(u64, u64, Option<usize>)>,
     sessions: &[u64],
     limits: &Limits,
     spent: &mut Spent,
@@ -180,7 +192,8 @@ fn transactions(
                     // Transport loss does not keep DNP3 out of pairing: a pair
                     // on such a flow has an unverified boundary, and a missing
                     // side may lie in the lost bytes.
-                    ambiguous: d.ambiguous_beyond_loss,
+                    ambiguous: d.ambiguous_beyond_loss
+                        || failed.contains(&(d.session, d.window, d.generation)),
                     transport_loss: d.transport_loss,
                     boundary_verified: d.boundary_verified,
                 },
@@ -192,9 +205,30 @@ fn transactions(
             });
         }
     }
+    // A transport fragment dropped before its final segment competes with
+    // the groups of its key, as in the snapshot engine.
+    let mut competitors = Vec::new();
+    for (d, ids) in decoded {
+        for (fragment, index) in d.result.unfinished().iter().zip(&d.unfinished) {
+            let event = *ids
+                .get(*index)
+                .ok_or_else(|| retained_state("unfinished fragment without an issue event"))?;
+            competitors.push(Competitor {
+                flow: flows[&(d.session, d.window, d.generation)],
+                capture: fragment.capture,
+                prefix: fragment.prefix.clone(),
+                witness: Some(event),
+            });
+        }
+    }
     let mut budget = Budget::new(limits).with_spent(*spent);
-    let transactions =
-        transaction::correlate(&Dnp3Pairing, &inputs, &[], |event| *event, &mut budget)?;
+    let transactions = transaction::correlate(
+        &Dnp3Pairing,
+        &inputs,
+        &competitors,
+        |event| *event,
+        &mut budget,
+    )?;
     *spent = budget.spent();
     Ok(transactions
         .iter()
@@ -337,8 +371,9 @@ pub(super) fn decode(
     let native = native_limits(limits, out.native());
     let semantic = semantics::Limits::from_capture(&native);
     let d = dnp3::decode(&one_stream(raw, at, boundary), &native)?;
+    let mut issue_events = Vec::with_capacity(d.issues().len());
     for issue in d.issues() {
-        out.issue("dnp3", issue.code, raw)?;
+        issue_events.push(out.issue_event("dnp3", issue.code, raw, Vec::new())?);
     }
     for rejected in d.rejected_link_ranges() {
         if *out.remaining == 0 {
@@ -559,6 +594,14 @@ pub(super) fn decode(
         }
     }
     if out.context.transport == ProbeTransport::Tcp {
+        let mut unfinished = Vec::with_capacity(d.unfinished().len());
+        for fragment in d.unfinished() {
+            let event = *issue_events
+                .get(fragment.issue)
+                .ok_or_else(|| retained_state("unfinished fragment without its issue"))?;
+            ids.push(event);
+            unfinished.push(ids.len() - 1);
+        }
         let state = Decoded {
             session: out.context.session,
             window: out.context.window,
@@ -571,6 +614,7 @@ pub(super) fn decode(
             result: d,
             events: fragment_events,
             messages: message_events,
+            unfinished,
         };
         out.retain(ids, Box::new(state));
     }
@@ -638,6 +682,19 @@ mod tests {
         records: &mut Vec<MessageRecord>,
         retained: &mut Vec<Retained>,
     ) {
+        with_output(direction, sink, records, retained, |out, limits| {
+            decode(&raw(names), 0, true, out, limits).unwrap();
+        });
+    }
+
+    /// Runs `f` with the DNP3 plugin's output for one direction of flow 7/1/1.
+    fn with_output(
+        direction: u8,
+        sink: &mut Sink,
+        records: &mut Vec<MessageRecord>,
+        retained: &mut Vec<Retained>,
+        f: impl FnOnce(&mut Output<'_>, &AnalyzerLimits),
+    ) {
         let context = Context {
             session: 7,
             window: 1,
@@ -679,7 +736,7 @@ mod tests {
             max_messages: 1000,
             max_work_bytes: 1048576,
         };
-        decode(&raw(names), 0, true, &mut out, &limits).unwrap();
+        f(&mut out, &limits);
     }
 
     fn observe(names: &[&str], direction: u8, sink: &mut Sink, records: &mut Vec<MessageRecord>) {
@@ -944,6 +1001,93 @@ mod tests {
             .collect();
         assert_eq!(confirmations.len(), 1);
         assert_eq!(confirmations[0].status, EvidenceStatus::Incomplete);
+    }
+
+    #[test]
+    fn a_failed_analyzer_leaves_its_flow_ambiguous_as_in_snapshot() {
+        for failed in [false, true] {
+            let mut sink = Sink::default();
+            let mut records = Vec::new();
+            let mut retained = Vec::new();
+            observe_with_projection(
+                &["class_scan_15"],
+                0,
+                &mut sink,
+                &mut records,
+                &mut retained,
+            );
+            if failed {
+                // The response direction's analyzer fails: its messages are unknown.
+                with_output(1, &mut sink, &mut records, &mut retained, |out, _| {
+                    let error = Error::new(ErrorCode::Invariant, 0, "dnp3_test", "failed");
+                    out.error_issue("dnp3", &error, &raw(&["event_response_15"]))
+                        .unwrap();
+                });
+            }
+            let before = sink.0.len();
+            project(&retained, &mut sink, 100_000).unwrap();
+            let verdicts: Vec<String> = sink.0[before..]
+                .iter()
+                .filter(|e| e.kind() == EventKind::Transaction)
+                .map(|e| e.data_json().encode())
+                .collect();
+            assert_eq!(verdicts.len(), 1);
+            if failed {
+                assert!(
+                    verdicts[0].contains("ambiguous_stream_context"),
+                    "{}",
+                    verdicts[0]
+                );
+            } else {
+                assert!(
+                    verdicts[0].contains("response_not_observed"),
+                    "{}",
+                    verdicts[0]
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn an_unfinished_response_fragment_competes_as_in_snapshot() {
+        let mut sink = Sink::default();
+        let mut records = Vec::new();
+        let mut retained = Vec::new();
+        observe_with_projection(
+            &["class_scan_15"],
+            0,
+            &mut sink,
+            &mut records,
+            &mut retained,
+        );
+        // The outstation's response to sequence 15 starts (FIR) and never
+        // finishes before the window ends.
+        let wire = pcap_evidence_testkit::dnp3::link_frame(0x44, 1, 10, &[0x40, 0xcf, 0x81, 0, 0]);
+        let partial = EvidenceBytes::from_packet(
+            &wire,
+            PacketId {
+                capture: [3; 32],
+                frame: 9,
+                record_offset: 900,
+            },
+            54,
+        );
+        with_output(1, &mut sink, &mut records, &mut retained, |out, limits| {
+            decode(&partial, 0, true, out, limits).unwrap();
+        });
+        let before = sink.0.len();
+        project(&retained, &mut sink, 100_000).unwrap();
+        let verdicts: Vec<String> = sink.0[before..]
+            .iter()
+            .filter(|e| e.kind() == EventKind::Transaction)
+            .map(|e| e.data_json().encode())
+            .collect();
+        assert_eq!(verdicts.len(), 1);
+        assert!(
+            verdicts[0].contains("competing_observation"),
+            "{}",
+            verdicts[0]
+        );
     }
 
     #[test]

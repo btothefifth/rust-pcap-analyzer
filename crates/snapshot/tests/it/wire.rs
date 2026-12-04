@@ -516,14 +516,27 @@ fn tunnel_config() -> pcap_evidence::engine::Config {
 fn tunnel_decoding_is_configured_and_reports_tunnelled_tcp_flows() {
     use pcap_evidence::engine::{analyze, Disposition};
     let bytes = fixture("ipv6_gre_fragment.pcap");
-    // Direct decoding: GRE is an unsupported transport; no flow is tunnelled.
-    let direct = analyze(&bytes, Default::default()).unwrap();
+    // Direct decoding (`--tunnel-depth 0`): GRE is an unsupported transport;
+    // no flow is tunnelled.
+    let direct = analyze(
+        &bytes,
+        pcap_evidence::engine::Config {
+            tunnels: None,
+            ..Default::default()
+        },
+    )
+    .unwrap();
     assert!(direct
         .flows()
         .iter()
         .all(|flow| flow.key.scope.tunnel.v1_labels().is_empty()));
     assert!(direct.packets.iter().all(|p| p.tunnel_path.is_empty()));
-    let layered = analyze(&bytes, tunnel_config()).unwrap();
+    // Tunnel decoding is the default.
+    assert_eq!(
+        pcap_evidence::engine::Config::default().tunnels,
+        tunnel_config().tunnels
+    );
+    let layered = analyze(&bytes, Default::default()).unwrap();
     let tunnelled = layered
         .flows()
         .iter()
@@ -541,6 +554,53 @@ fn tunnel_decoding_is_configured_and_reports_tunnelled_tcp_flows() {
     assert!(report.contains("\"tunnel_path\":[\"gre:"));
     let direct_report = pcap_evidence::report::analysis(&direct, false).encode();
     assert!(!direct_report.contains("tunnel"));
+}
+
+#[test]
+fn an_untunnelled_capture_keeps_its_whole_fragment_budget_with_tunnels_on() {
+    use pcap_evidence::engine::analyze;
+    use pcap_evidence_testkit::packet::Ipv4;
+    // Forty first fragments of distinct UDP datagrams, none completed: forty
+    // concurrent fragment sets, more than the 1024/32 a tunnel context gets.
+    let packets: Vec<Vec<u8>> = (0..40u16)
+        .map(|id| {
+            Ipv4 {
+                identification: id,
+                flags_and_offset: 0x2000,
+                ..Ipv4::new([10, 0, 0, 1], [10, 0, 0, 2], 17)
+            }
+            .packet(&[0; 16])
+        })
+        .collect();
+    let bytes = Pcap::new(101)
+        .packets(&packets, |index| (1, index as u32))
+        .bytes();
+    let tunnels = pcap_evidence::engine::Config::default().tunnels.unwrap();
+    assert!(packets.len() > Limits::default().max_fragment_sets / tunnels.max_contexts);
+    let analysis = analyze(&bytes, Default::default()).unwrap();
+    assert_eq!(analysis.packets.len(), packets.len());
+    // The untunnelled context's limit is the configured one, exactly as under
+    // direct decoding: forty sets fit a limit of forty and not of thirty-nine,
+    // whose tunnel share would be one.
+    for (sets, fits) in [(40, true), (39, false)] {
+        for tunnels in [Some(tunnels), None] {
+            let config = pcap_evidence::engine::Config {
+                limits: Limits {
+                    max_fragment_sets: sets,
+                    ..Limits::default()
+                },
+                tunnels,
+                ..Default::default()
+            };
+            match analyze(&bytes, config) {
+                Ok(_) => assert!(fits, "{sets} sets with {tunnels:?}"),
+                Err(error) => {
+                    assert!(!fits, "{sets} sets with {tunnels:?}: {error:?}");
+                    assert_eq!(error.field, "fragment_sets");
+                }
+            }
+        }
+    }
 }
 
 #[test]

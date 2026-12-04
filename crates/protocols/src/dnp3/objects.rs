@@ -476,22 +476,8 @@ fn is_boolean_attribute(variation: u8) -> bool {
         219 | 222 | 225 | 226 | 227 | 230 | 231 | 234 | 237
     )
 }
-fn need_file_object_field(
-    object_end: usize,
-    at: usize,
-    count: usize,
-    field: &'static str,
-) -> Result<()> {
-    let end = at
-        .checked_add(count)
-        .ok_or_else(|| fail(ErrorCode::InvalidLength, at, field))?;
-    if end > object_end {
-        return Err(fail(ErrorCode::InvalidLength, at, field));
-    }
-    Ok(())
-}
-
 fn file_object_fields(b: &[u8], variation: u8, base: usize, length: usize) -> Result<Vec<Field>> {
+    use super::file_object::{layout::*, parse, FileObject, FileObjectError};
     let mut fields = vec![Field::new(
         "length",
         Value::Unsigned(length as u64),
@@ -502,275 +488,193 @@ fn file_object_fields(b: &[u8], variation: u8, base: usize, length: usize) -> Re
         .checked_add(length)
         .ok_or_else(|| fail(ErrorCode::InvalidLength, data, "dnp3_file_object_range"))?;
     need(b, data, length, "dnp3_file_object_truncated")?;
-    match variation {
-        2 => {
+    let body = &b[data..object_end];
+    let object = parse(variation, body).map_err(|error| match error {
+        FileObjectError::Short { .. } => fail(
+            ErrorCode::InvalidLength,
+            data,
+            match variation {
+                3 => "dnp3_file_command",
+                4 => "dnp3_file_command_status",
+                5 => "dnp3_file_transport",
+                6 => "dnp3_file_transport_status",
+                _ => "dnp3_file_descriptor",
+            },
+        ),
+        FileObjectError::NameRange => fail(ErrorCode::InvalidLength, data, "dnp3_file_name_range"),
+        FileObjectError::Variation => fail(
+            ErrorCode::UnsupportedTransport,
+            data,
+            "dnp3_file_object_variation",
+        ),
+    })?;
+    // A field's bytes in the message, from its range in the object body.
+    let at = |range: std::ops::Range<usize>| data + range.start..data + range.end;
+    let unsigned = |name, range: std::ops::Range<usize>, value: u64| {
+        Field::new(name, Value::Unsigned(value), at(range))
+    };
+    let octets = |name, range: std::ops::Range<usize>| {
+        Field::new(
+            name,
+            Value::OctetsSha256 {
+                length: range.len(),
+                digest: crate::sha256::digest(&body[range.clone()]),
+            },
+            at(range),
+        )
+    };
+    match object {
+        FileObject::Authentication => {
             return Err(fail(
                 ErrorCode::UnsupportedTransport,
                 data,
                 "dnp3_file_authentication_opaque",
             ));
         }
-        3 => {
-            need_file_object_field(object_end, data, 26, "dnp3_file_command")?;
-            let name_offset = usize::from(uint(b, data, 2, true) as u16);
-            let name_length = usize::from(uint(b, data + 2, 2, true) as u16);
-            let name_end = name_offset
-                .checked_add(name_length)
-                .ok_or_else(|| fail(ErrorCode::InvalidLength, data, "dnp3_file_name_range"))?;
-            if name_offset != 26 || name_end != length {
-                return Err(fail(ErrorCode::InvalidLength, data, "dnp3_file_name_range"));
-            }
+        FileObject::Command {
+            name,
+            creation_ms,
+            permissions,
+            auth_key,
+            file_size,
+            mode,
+            maximum_block_size,
+            request_id,
+        } => {
             fields.extend([
-                Field::new(
-                    "file_name_offset",
-                    Value::Unsigned(name_offset as u64),
-                    data..data + 2,
-                ),
-                Field::new(
-                    "file_name_length",
-                    Value::Unsigned(name_length as u64),
-                    data + 2..data + 4,
-                ),
+                unsigned("file_name_offset", command::NAME_OFFSET, name.start as u64),
+                unsigned("file_name_length", command::NAME_LENGTH, name.len() as u64),
                 Field::new(
                     "creation_time",
-                    Value::Milliseconds48(uint(b, data + 4, 6, true)),
-                    data + 4..data + 10,
+                    Value::Milliseconds48(creation_ms),
+                    at(command::CREATION),
                 ),
-                Field::new(
-                    "permissions",
-                    Value::Unsigned(uint(b, data + 10, 2, true)),
-                    data + 10..data + 12,
-                ),
-                Field::new(
-                    "auth_key",
-                    Value::OctetsSha256 {
-                        length: 4,
-                        digest: crate::sha256::digest(&b[data + 12..data + 16]),
-                    },
-                    data + 12..data + 16,
-                ),
-                Field::new(
-                    "file_size",
-                    Value::Unsigned(uint(b, data + 16, 4, true)),
-                    data + 16..data + 20,
-                ),
-                Field::new(
-                    "mode",
-                    Value::Unsigned(uint(b, data + 20, 2, true)),
-                    data + 20..data + 22,
-                ),
-                Field::new(
+                unsigned("permissions", command::PERMISSIONS, permissions.into()),
+                octets("auth_key", auth_key),
+                unsigned("file_size", command::FILE_SIZE, file_size.into()),
+                unsigned("mode", command::MODE, mode.into()),
+                unsigned(
                     "maximum_block_size",
-                    Value::Unsigned(uint(b, data + 22, 2, true)),
-                    data + 22..data + 24,
+                    command::MAXIMUM_BLOCK,
+                    maximum_block_size.into(),
                 ),
-                Field::new(
-                    "request_id",
-                    Value::Unsigned(uint(b, data + 24, 2, true)),
-                    data + 24..data + 26,
-                ),
+                unsigned("request_id", command::REQUEST_ID, request_id.into()),
             ]);
-            if name_length > 0 {
-                fields.push(Field::new(
-                    "file_name",
-                    Value::OctetsSha256 {
-                        length: name_length,
-                        digest: crate::sha256::digest(&b[data + name_offset..data + name_end]),
-                    },
-                    data + name_offset..data + name_end,
-                ));
+            if !name.is_empty() {
+                fields.push(octets("file_name", name));
             }
         }
-        4 => {
-            need_file_object_field(object_end, data, 13, "dnp3_file_command_status")?;
+        FileObject::CommandStatus {
+            handle,
+            file_size,
+            maximum_block_size,
+            request_id,
+            status,
+            text,
+        } => {
             fields.extend([
-                Field::new(
-                    "file_handle",
-                    Value::Unsigned(uint(b, data, 4, true)),
-                    data..data + 4,
-                ),
-                Field::new(
-                    "file_size",
-                    Value::Unsigned(uint(b, data + 4, 4, true)),
-                    data + 4..data + 8,
-                ),
-                Field::new(
+                unsigned("file_handle", command_status::HANDLE, handle.into()),
+                unsigned("file_size", command_status::FILE_SIZE, file_size.into()),
+                unsigned(
                     "maximum_block_size",
-                    Value::Unsigned(uint(b, data + 8, 2, true)),
-                    data + 8..data + 10,
+                    command_status::MAXIMUM_BLOCK,
+                    maximum_block_size.into(),
                 ),
-                Field::new(
-                    "request_id",
-                    Value::Unsigned(uint(b, data + 10, 2, true)),
-                    data + 10..data + 12,
-                ),
-                Field::new(
-                    "status",
-                    Value::Unsigned(b[data + 12].into()),
-                    data + 12..data + 13,
+                unsigned("request_id", command_status::REQUEST_ID, request_id.into()),
+                unsigned("status", command_status::STATUS, status.into()),
+                Field::derived(
+                    "status_text_length",
+                    text.len() as u64,
+                    at(command_status::STATUS),
+                    "file_object_length_minus_fixed_status_header",
                 ),
             ]);
-            let text_length = length - 13;
-            fields.push(Field::derived(
-                "status_text_length",
-                text_length as u64,
-                data + 12..data + 13,
-                "file_object_length_minus_fixed_status_header",
-            ));
-            if text_length > 0 {
-                fields.push(Field::new(
-                    "status_text",
-                    Value::OctetsSha256 {
-                        length: text_length,
-                        digest: crate::sha256::digest(&b[data + 13..object_end]),
-                    },
-                    data + 13..object_end,
-                ));
+            if !text.is_empty() {
+                fields.push(octets("status_text", text));
             }
         }
-        5 => {
-            need_file_object_field(object_end, data, 8, "dnp3_file_transport")?;
+        FileObject::Transport {
+            handle,
+            block,
+            content,
+        } => {
             fields.extend([
-                Field::new(
-                    "file_handle",
-                    Value::Unsigned(uint(b, data, 4, true)),
-                    data..data + 4,
-                ),
-                Field::new(
-                    "block_number",
-                    Value::Unsigned(uint(b, data + 4, 4, true)),
-                    data + 4..data + 8,
-                ),
+                unsigned("file_handle", transport::HANDLE, handle.into()),
+                unsigned("block_number", transport::BLOCK, block.into()),
                 Field::derived(
                     "content_length",
-                    (length - 8) as u64,
-                    data + 4..data + 8,
+                    content.len() as u64,
+                    at(transport::BLOCK),
                     "file_object_length_minus_fixed_transport_header",
                 ),
             ]);
-            if length > 8 {
-                fields.push(Field::new(
-                    "content",
-                    Value::OctetsSha256 {
-                        length: length - 8,
-                        digest: crate::sha256::digest(&b[data + 8..object_end]),
-                    },
-                    data + 8..object_end,
-                ));
+            if !content.is_empty() {
+                fields.push(octets("content", content));
             }
         }
-        6 => {
-            need_file_object_field(object_end, data, 9, "dnp3_file_transport_status")?;
+        FileObject::TransportStatus {
+            handle,
+            block,
+            status,
+            text,
+        } => {
             fields.extend([
-                Field::new(
-                    "file_handle",
-                    Value::Unsigned(uint(b, data, 4, true)),
-                    data..data + 4,
-                ),
-                Field::new(
-                    "block_number",
-                    Value::Unsigned(uint(b, data + 4, 4, true)),
-                    data + 4..data + 8,
-                ),
-                Field::new(
-                    "status",
-                    Value::Unsigned(b[data + 8].into()),
-                    data + 8..data + 9,
+                unsigned("file_handle", transport_status::HANDLE, handle.into()),
+                unsigned("block_number", transport_status::BLOCK, block.into()),
+                unsigned("status", transport_status::STATUS, status.into()),
+                Field::derived(
+                    "status_text_length",
+                    text.len() as u64,
+                    at(transport_status::STATUS),
+                    "file_object_length_minus_fixed_status_header",
                 ),
             ]);
-            let text_length = length - 9;
-            fields.push(Field::derived(
-                "status_text_length",
-                text_length as u64,
-                data + 8..data + 9,
-                "file_object_length_minus_fixed_status_header",
-            ));
-            if text_length > 0 {
-                fields.push(Field::new(
-                    "status_text",
-                    Value::OctetsSha256 {
-                        length: text_length,
-                        digest: crate::sha256::digest(&b[data + 9..object_end]),
-                    },
-                    data + 9..object_end,
-                ));
+            if !text.is_empty() {
+                fields.push(octets("status_text", text));
             }
         }
-        7 => {
-            need_file_object_field(object_end, data, 20, "dnp3_file_descriptor")?;
-            let name_offset = usize::from(uint(b, data, 2, true) as u16);
-            let name_length = usize::from(uint(b, data + 2, 2, true) as u16);
-            let name_end = name_offset
-                .checked_add(name_length)
-                .ok_or_else(|| fail(ErrorCode::InvalidLength, data, "dnp3_file_name_range"))?;
-            if name_offset != 20 || name_end != length {
-                return Err(fail(ErrorCode::InvalidLength, data, "dnp3_file_name_range"));
-            }
+        FileObject::Descriptor {
+            name,
+            file_type,
+            file_size,
+            creation_ms,
+            permissions,
+            request_id,
+        } => {
             fields.extend([
-                Field::new(
+                unsigned(
                     "file_name_offset",
-                    Value::Unsigned(name_offset as u64),
-                    data..data + 2,
+                    descriptor::NAME_OFFSET,
+                    name.start as u64,
                 ),
-                Field::new(
+                unsigned(
                     "file_name_length",
-                    Value::Unsigned(name_length as u64),
-                    data + 2..data + 4,
+                    descriptor::NAME_LENGTH,
+                    name.len() as u64,
                 ),
-                Field::new(
-                    "file_type",
-                    Value::Unsigned(uint(b, data + 4, 2, true)),
-                    data + 4..data + 6,
-                ),
-                Field::new(
-                    "file_size",
-                    Value::Unsigned(uint(b, data + 6, 4, true)),
-                    data + 6..data + 10,
-                ),
+                unsigned("file_type", descriptor::FILE_TYPE, file_type.into()),
+                unsigned("file_size", descriptor::FILE_SIZE, file_size.into()),
                 Field::new(
                     "creation_time",
-                    Value::Milliseconds48(uint(b, data + 10, 6, true)),
-                    data + 10..data + 16,
+                    Value::Milliseconds48(creation_ms),
+                    at(descriptor::CREATION),
                 ),
-                Field::new(
-                    "permissions",
-                    Value::Unsigned(uint(b, data + 16, 2, true)),
-                    data + 16..data + 18,
-                ),
-                Field::new(
-                    "request_id",
-                    Value::Unsigned(uint(b, data + 18, 2, true)),
-                    data + 18..data + 20,
-                ),
+                unsigned("permissions", descriptor::PERMISSIONS, permissions.into()),
+                unsigned("request_id", descriptor::REQUEST_ID, request_id.into()),
             ]);
-            if name_length > 0 {
-                fields.push(Field::new(
-                    "file_name",
-                    Value::OctetsSha256 {
-                        length: name_length,
-                        digest: crate::sha256::digest(&b[data + name_offset..object_end]),
-                    },
-                    data + name_offset..object_end,
-                ));
+            if !name.is_empty() {
+                fields.push(octets("file_name", name));
             }
         }
-        8 => {
+        FileObject::Specification { bytes } => {
             fields.push(Field::derived(
                 "file_specification_length",
-                length as u64,
+                bytes.len() as u64,
                 base..base + 2,
                 "file_object_payload_length",
             ));
-            fields.push(Field::new(
-                "file_specification",
-                Value::OctetsSha256 {
-                    length,
-                    digest: crate::sha256::digest(&b[data..object_end]),
-                },
-                data..object_end,
-            ));
+            fields.push(octets("file_specification", bytes));
         }
-        _ => unreachable!(),
     }
     Ok(fields)
 }

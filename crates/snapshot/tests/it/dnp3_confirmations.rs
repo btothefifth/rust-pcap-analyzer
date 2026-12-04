@@ -733,6 +733,29 @@ fn all_budget_values_below_the_first_success_are_explicit_limits() {
 }
 
 #[test]
+fn the_adapter_refuses_more_applications_than_checks_with_the_correlators_error() {
+    // The correlator charges one check per application first; the adapter
+    // refuses before building one input per application, with the same error.
+    let apps = pair();
+    for checks in [0, apps.len() - 1, apps.len()] {
+        let limits = Limits {
+            max_correlation_checks: checks,
+            ..Limits::default()
+        };
+        let error = correlate::dnp3_confirmation_candidates(&apps, &limits, ATTESTED).unwrap_err();
+        assert_eq!(error.code, ErrorCode::LimitExceeded);
+        // With exactly one check per application the adapter proceeds and the
+        // first fragment's witness check exhausts the budget instead.
+        let field = if checks < apps.len() {
+            "dnp3_confirmation_correlation_work"
+        } else {
+            "dnp3_correlation_work"
+        };
+        assert_eq!(error.field, field);
+    }
+}
+
+#[test]
 fn response_only_and_unrelated_read_do_not_create_confirmation_rows() {
     assert!(candidates(&[app(&["solicited_target"], 1), app(&["read_unrelated"], 0)]).is_empty());
     assert!(candidates(&[]).is_empty());

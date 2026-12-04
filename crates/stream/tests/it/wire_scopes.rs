@@ -205,15 +205,19 @@ fn stream_checksum_diagnostics_distinguish_unsupported_operands_from_invalid_byt
     let mut output = Collect::default();
     let summary = analyze_reader(bytes.as_slice(), config, &registry, &mut output).unwrap();
     assert_eq!(summary.windows, 0);
-    assert!(output
+    // A plain UDP datagram (no tunnel port) is refused by the transport stage,
+    // as the snapshot does, not as an outer tunnel layer.
+    assert!(output.0.iter().any(|event| {
+        let data = event.data_json().encode();
+        event.kind() == EventKind::Diagnostic
+            && event.status == EvidenceStatus::Unsupported
+            && data.contains("\"reason\":\"transport_rejected\"")
+            && data.contains("transport_checksum_operands")
+    }));
+    assert!(!output
         .0
         .iter()
-        .any(|event| event.kind() == EventKind::Diagnostic
-            && event.status == EvidenceStatus::Rejected
-            && event
-                .data_json()
-                .encode()
-                .contains("transport_checksum_operands")));
+        .any(|event| event.data_json().encode().contains("outer_udp")));
 }
 
 #[test]

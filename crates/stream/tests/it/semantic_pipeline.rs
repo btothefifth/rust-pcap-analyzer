@@ -312,8 +312,8 @@ fn modbus_mapping_references_resolve_to_both_wire_values() {
                     panic!("wrong protocol")
                 };
                 let message = &data.messages[index];
-                assert_eq!(message.role.as_str(), role);
-                message.raw.spans()
+                assert_eq!(message.role().as_str(), role);
+                message.raw().spans()
             };
             let reconstructed: Vec<_> = spans
                 .iter()

@@ -206,12 +206,12 @@ fn modbus_coalesced_pdus_and_function_shapes() {
     .unwrap();
     assert_eq!(result.messages.len(), 2);
     assert!(result.issues.is_empty());
-    assert_eq!(result.messages[0].transaction, 42);
-    assert_eq!(result.messages[1].transaction, 43);
+    assert_eq!(result.messages[0].transaction(), 42);
+    assert_eq!(result.messages[1].transaction(), 43);
     assert!(result
         .messages
         .iter()
-        .all(|m| m.shape_valid && m.boundary_verified));
+        .all(|m| m.shape_valid() && m.boundary_verified()));
 }
 #[test]
 fn modbus_server_initiated_tcp_does_not_invert_protocol_roles() {
@@ -228,11 +228,17 @@ fn modbus_server_initiated_tcp_does_not_invert_protocol_roles() {
         .collect();
     assert_eq!(messages.len(), 2);
     assert_eq!(
-        messages.iter().filter(|m| m.role == Role::Request).count(),
+        messages
+            .iter()
+            .filter(|m| m.role() == Role::Request)
+            .count(),
         1
     );
     assert_eq!(
-        messages.iter().filter(|m| m.role == Role::Response).count(),
+        messages
+            .iter()
+            .filter(|m| m.role() == Role::Response)
+            .count(),
         1
     );
     assert_eq!(
@@ -254,7 +260,7 @@ fn modbus_midstream_boundary_is_not_claimed_verified() {
     input.anchored_by_syn = false;
     let result = modbus::decode(&input, Role::Request, &Limits::default()).unwrap();
     assert_eq!(result.messages.len(), 2);
-    assert!(result.messages.iter().all(|m| !m.boundary_verified));
+    assert!(result.messages.iter().all(|m| !m.boundary_verified()));
 }
 #[test]
 fn end_to_end_fragmentation_keeps_all_packet_dispositions_terminal() {
@@ -311,7 +317,7 @@ fn malformed_modbus_quantities_counts_and_values_are_not_validated() {
     for (role, pdu) in cases {
         let result = modbus::decode(&stream(&adu(pdu)), *role, &Limits::default()).unwrap();
         assert_eq!(result.messages.len(), 1);
-        assert!(!result.messages[0].shape_valid, "{pdu:?}");
+        assert!(!result.messages[0].shape_valid(), "{pdu:?}");
     }
 }
 
@@ -325,7 +331,7 @@ fn valid_modbus_boundary_quantities_still_pass() {
     ] {
         let result =
             modbus::decode(&stream(&adu(&pdu)), Role::Request, &Limits::default()).unwrap();
-        assert!(result.messages[0].shape_valid, "{pdu:?}");
+        assert!(result.messages[0].shape_valid(), "{pdu:?}");
         assert!(result.issues.is_empty());
     }
 }
@@ -550,23 +556,33 @@ fn valid_modbus_response_matches_but_forged_flags_do_not_authorize_unknown_funct
     )
     .unwrap();
     assert!(modbus::response_matches(&req.messages[0], &rsp.messages[0]));
-    let mut unknown_req =
+    let unknown_req =
         modbus::decode(&stream(&adu(&[0x41])), Role::Request, &Limits::default()).unwrap();
-    let mut unknown_rsp = modbus::decode(
+    let unknown_rsp = modbus::decode(
         &stream(&adu(&[0xc1, 2])),
         Role::Response,
         &Limits::default(),
     )
     .unwrap();
-    unknown_req.messages[0].semantics_supported = true;
-    unknown_rsp.messages[0].semantics_supported = true;
+    // The flags are read-only and fixed by the decoder: an unknown function is
+    // never supported, so it never pairs.
+    assert!(!unknown_req.messages[0].semantics_supported());
+    assert!(!unknown_rsp.messages[0].semantics_supported());
     assert!(!modbus::response_matches(
         &unknown_req.messages[0],
         &unknown_rsp.messages[0]
     ));
-    let mut forged = req.messages[0].clone();
-    forged.transaction = 99;
-    assert!(!modbus::response_matches(&forged, &rsp.messages[0]));
+    // Another transaction identifier is another frame, decoded from its bytes.
+    let mut bytes = req.messages[0].raw().data().to_vec();
+    bytes[..2].copy_from_slice(&99u16.to_be_bytes());
+    let raw = pcap_evidence_core::provenance::EvidenceBytes::from_packet(
+        &bytes,
+        req.messages[0].raw().spans()[0].packet,
+        54,
+    );
+    let other = modbus::ModbusMessage::from_adu(raw, Role::Request, 0, true).unwrap();
+    assert_eq!(other.transaction(), 99);
+    assert!(!modbus::response_matches(&other, &rsp.messages[0]));
 }
 
 fn modbus_pdu_parses(snapshot: &pcap_evidence::engine::Analysis) -> usize {

@@ -112,105 +112,90 @@ fn le16(b: &[u8], at: usize) -> Result<u16> {
     Ok(u16::from_le_bytes([v[0], v[1]]))
 }
 
-fn le32(b: &[u8], at: usize) -> Result<u32> {
-    let v = b
-        .get(at..at + 4)
-        .ok_or_else(|| truncated("dnp_file_field", at))?;
-    Ok(u32::from_le_bytes([v[0], v[1], v[2], v[3]]))
-}
-
 fn parse_object(variation: u8, b: &[u8]) -> Result<FileObject> {
-    match variation {
-        2 => Ok(FileObject::Authentication),
-        3 => {
-            if b.len() < 26 {
-                return Err(truncated("dnp_file_command", b.len()));
-            }
-            let name_offset = usize::from(le16(b, 0)?);
-            let name_length = usize::from(le16(b, 2)?);
-            if name_offset != 26
-                || name_offset
-                    .checked_add(name_length)
-                    .is_none_or(|end| end != b.len())
-            {
-                return Err(Error::new(
-                    pcap_evidence_core::ErrorCode::InvalidLength,
-                    0,
-                    "dnp_file_name_range",
-                    "descriptor filename range is not exact",
-                ));
-            }
-            Ok(FileObject::Descriptor {
-                variation,
-                request_id: le16(b, 24)?,
-                file_size: le32(b, 16)?,
-                maximum_block_size: le16(b, 22)?,
-            })
-        }
-        4 => {
-            if b.len() < 13 {
-                return Err(truncated("dnp_file_status", b.len()));
-            }
-            Ok(FileObject::Status {
-                variation,
-                handle: le32(b, 0)?,
-                file_size: le32(b, 4)?,
-                maximum_block_size: le16(b, 8)?,
-                request_id: le16(b, 10)?,
-                status: b[12],
-            })
-        }
-        5 => {
-            if b.len() < 8 {
-                return Err(truncated("dnp_file_transport", b.len()));
-            }
-            Ok(FileObject::Block {
-                variation,
-                handle: le32(b, 0)?,
-                block: le32(b, 4)?,
-                length: b.len() - 8,
-                sha256: sha256::hex(&sha256::digest(&b[8..])),
-            })
-        }
-        6 => {
-            if b.len() < 9 {
-                return Err(truncated("dnp_file_transport_status", b.len()));
-            }
-            Ok(FileObject::BlockStatus {
-                variation,
-                handle: le32(b, 0)?,
-                block: le32(b, 4)?,
-                status: b[8],
-            })
-        }
-        7 => {
-            if b.len() < 20 {
-                return Err(truncated("dnp_file_descriptor", b.len()));
-            }
-            let name_offset = usize::from(le16(b, 0)?);
-            let name_length = usize::from(le16(b, 2)?);
-            if name_offset != 20
-                || name_offset
-                    .checked_add(name_length)
-                    .is_none_or(|end| end != b.len())
-            {
-                return Err(Error::new(
-                    pcap_evidence_core::ErrorCode::InvalidLength,
-                    0,
-                    "dnp_file_name_range",
-                    "descriptor filename range is not exact",
-                ));
-            }
-            Ok(FileObject::Descriptor {
-                variation,
-                request_id: le16(b, 18)?,
-                file_size: le32(b, 6)?,
-                maximum_block_size: 0,
-            })
-        }
-        8 => Ok(FileObject::Specification { variation }),
-        _ => Err(unsupported("dnp_file_variation")),
-    }
+    use super::file_object::{self as layout, FileObjectError};
+    let object = layout::parse(variation, b).map_err(|error| match error {
+        FileObjectError::Short { .. } => truncated(
+            match variation {
+                3 => "dnp_file_command",
+                4 => "dnp_file_status",
+                5 => "dnp_file_transport",
+                6 => "dnp_file_transport_status",
+                _ => "dnp_file_descriptor",
+            },
+            b.len(),
+        ),
+        FileObjectError::NameRange => Error::new(
+            pcap_evidence_core::ErrorCode::InvalidLength,
+            0,
+            "dnp_file_name_range",
+            "descriptor filename range is not exact",
+        ),
+        FileObjectError::Variation => unsupported("dnp_file_variation"),
+    })?;
+    Ok(match object {
+        layout::FileObject::Authentication => FileObject::Authentication,
+        layout::FileObject::Command {
+            file_size,
+            maximum_block_size,
+            request_id,
+            ..
+        } => FileObject::Descriptor {
+            variation,
+            request_id,
+            file_size,
+            maximum_block_size,
+        },
+        layout::FileObject::CommandStatus {
+            handle,
+            file_size,
+            maximum_block_size,
+            request_id,
+            status,
+            ..
+        } => FileObject::Status {
+            variation,
+            handle,
+            request_id,
+            file_size,
+            maximum_block_size,
+            status,
+        },
+        layout::FileObject::Transport {
+            handle,
+            block,
+            content,
+        } => FileObject::Block {
+            variation,
+            handle,
+            block,
+            length: content.len(),
+            sha256: sha256::hex(&sha256::digest(&b[content])),
+        },
+        layout::FileObject::TransportStatus {
+            handle,
+            block,
+            status,
+            ..
+        } => FileObject::BlockStatus {
+            variation,
+            handle,
+            block,
+            status,
+        },
+        // A descriptor (variation 7) declares no maximum block size.
+        layout::FileObject::Descriptor {
+            file_size,
+            request_id,
+            ..
+        } => FileObject::Descriptor {
+            variation,
+            request_id,
+            file_size,
+            maximum_block_size: 0,
+        },
+        layout::FileObject::Specification { .. } => FileObject::Specification { variation },
+    })
 }
 
 fn parse(bytes: &EvidenceBytes, limits: &Limits) -> Result<Parsed> {

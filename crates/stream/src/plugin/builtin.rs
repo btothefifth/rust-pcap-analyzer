@@ -58,6 +58,60 @@ fn matched(protocol: &'static str, examined_bytes: usize) -> ProbeResult {
         reason: "bounded_structural_candidate_not_authenticated_identity",
     }
 }
+/// An HTTP/1 status line, or a request line that ends in an HTTP/1 version: a
+/// SIP request (`OPTIONS sip:x SIP/2.0`) shares the method but not the version.
+fn http_probe(b: &[u8]) -> ProbeResult {
+    const METHODS: [&[u8]; 9] = [
+        b"GET ",
+        b"POST ",
+        b"HEAD ",
+        b"PUT ",
+        b"DELETE ",
+        b"OPTIONS ",
+        b"CONNECT ",
+        b"TRACE ",
+        b"PATCH ",
+    ];
+    if b.len() < 8 {
+        return ProbeResult::NeedMore { minimum_total: 8 };
+    }
+    if b.starts_with(b"HTTP/1.") {
+        if b.len() < 9 {
+            return ProbeResult::NeedMore { minimum_total: 9 };
+        }
+        return if b.starts_with(b"HTTP/1.0 ") || b.starts_with(b"HTTP/1.1 ") {
+            matched("http1", 9)
+        } else {
+            ProbeResult::NoMatch
+        };
+    }
+    if !METHODS.iter().any(|m| b.starts_with(m)) {
+        return ProbeResult::NoMatch;
+    }
+    // The request line is printable up to its CRLF.
+    let Some(end) = b
+        .iter()
+        .position(|&c| c == b'\r' || !(c == b' ' || c.is_ascii_graphic()))
+    else {
+        return ProbeResult::NeedMore {
+            minimum_total: b.len() + 1,
+        };
+    };
+    if b[end] != b'\r' {
+        return ProbeResult::NoMatch;
+    }
+    if b.len() < end + 2 {
+        return ProbeResult::NeedMore {
+            minimum_total: end + 2,
+        };
+    }
+    let line = &b[..end];
+    if b[end + 1] == b'\n' && (line.ends_with(b" HTTP/1.0") || line.ends_with(b" HTTP/1.1")) {
+        matched("http1", end + 2)
+    } else {
+        ProbeResult::NoMatch
+    }
+}
 impl ProtocolDetector for Builtin {
     fn protocol(&self) -> &'static str {
         self.name()
@@ -104,29 +158,7 @@ impl ProtocolDetector for Builtin {
                 if !tcp {
                     return ProbeResult::NoMatch;
                 }
-                if b.len() < 8 {
-                    return ProbeResult::NeedMore { minimum_total: 8 };
-                }
-                if b.starts_with(b"HTTP/1.0 ")
-                    || b.starts_with(b"HTTP/1.1 ")
-                    || [
-                        b"GET ".as_slice(),
-                        b"POST ",
-                        b"HEAD ",
-                        b"PUT ",
-                        b"DELETE ",
-                        b"OPTIONS ",
-                        b"CONNECT ",
-                        b"TRACE ",
-                        b"PATCH ",
-                    ]
-                    .iter()
-                    .any(|p| b.starts_with(p))
-                {
-                    matched("http1", b.len().min(16))
-                } else {
-                    ProbeResult::NoMatch
-                }
+                http_probe(b)
             }
             Kind::Tls => {
                 if !tcp {
@@ -211,6 +243,9 @@ impl AnalyzerPlugin for Builtin {
     fn issue_key(&self, code: &str, bytes: &EvidenceBytes, out: &Output<'_>) -> Option<String> {
         match self.0 {
             Kind::Modbus => modbus_issue_key(code, bytes, out),
+            // A failed DNP3 analyzer leaves the flow's other messages unknown;
+            // its window-close correlation makes that flow's context ambiguous.
+            Kind::Dnp3 => (code == super::ANALYZER_REJECTED).then(String::new),
             _ => None,
         }
     }
@@ -851,10 +886,10 @@ fn emit_modbus(
     )?;
     let message = ModbusMessage::from_adu(raw.clone(), decoded_role, at, boundary)?;
     // The snapshot decoder's issues for the same message.
-    if !message.semantics_supported {
+    if !message.semantics_supported() {
         out.issue("modbus", "unsupported_modbus_function_or_role", raw)?;
     }
-    if !message.shape_valid {
+    if !message.shape_valid() {
         out.issue("modbus", "invalid_modbus_pdu_shape", raw)?;
     }
     let unit = ModbusUnit {
@@ -863,4 +898,33 @@ fn emit_modbus(
     };
     out.retain(vec![id], Box::new(unit));
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn is_http(bytes: &[u8]) -> Option<bool> {
+        match http_probe(bytes) {
+            ProbeResult::Match { .. } => Some(true),
+            ProbeResult::NoMatch => Some(false),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn the_http_probe_needs_an_http_version_on_the_request_line() {
+        assert_eq!(is_http(b"GET /x HTTP/1.1\r\nHost: a\r\n"), Some(true));
+        assert_eq!(is_http(b"HTTP/1.0 200 OK\r\n"), Some(true));
+        assert_eq!(
+            is_http(b"OPTIONS sip:example.test SIP/2.0\r\nVia: x\r\n"),
+            Some(false)
+        );
+        assert_eq!(is_http(b"GET /x HTTP/1.1\nHost"), Some(false));
+        assert_eq!(is_http(b"GET /x\x00 HTTP/1.1\r\n"), Some(false));
+        // Until the line ends, the probe cannot tell.
+        assert_eq!(is_http(b"GET /x HTTP/1."), None);
+        assert_eq!(is_http(b"GET /x HTTP/1.1\r"), None);
+        assert_eq!(is_http(b"GET /"), None);
+    }
 }

@@ -32,6 +32,12 @@ pub fn dnp3_confirmation_candidates(
     limits: &Limits,
     boundaries: BoundaryEvidence<'_>,
 ) -> Result<Vec<Dnp3ConfirmationCandidate>> {
+    // The correlator charges one unit of work per application before anything
+    // else; refuse here, with its error, before building an input per
+    // application.
+    if applications.len() > limits.max_correlation_checks {
+        return Err(Error::limit("dnp3_confirmation_correlation_work"));
+    }
     // A flow with a failed DNP3 direction has unknown messages: its context is
     // ambiguous, as for transport loss.
     let failed: BTreeSet<usize> = applications
@@ -168,7 +174,7 @@ fn bound_flow<'f>(
         ApplicationData::Modbus(result) => result
             .messages
             .iter()
-            .flat_map(|message| message.raw.packets())
+            .flat_map(|message| message.raw().packets())
             .collect(),
         ApplicationData::Failed(_) | ApplicationData::DecodeFailed { .. } => Vec::new(),
     };
@@ -250,6 +256,14 @@ pub(crate) fn transactions_with_flows(
         };
         match &application.data {
             ApplicationData::Dnp3(result) => {
+                for unfinished in result.unfinished() {
+                    dnp3_competitors.push(Competitor {
+                        flow: application.flow,
+                        capture: unfinished.capture,
+                        prefix: unfinished.prefix.clone(),
+                        witness: Some((ai, "issue", unfinished.issue)),
+                    });
+                }
                 for index in 0..result.messages().len() {
                     dnp3.push(Input {
                         context: context(ProtocolId::Dnp3, loss),
@@ -390,7 +404,7 @@ fn modbus_pair(
         &b.messages[response.message],
     )?;
     Some(ModbusPair {
-        capture: a.messages[request.message].raw.capture_scope()?,
+        capture: a.messages[request.message].raw().capture_scope()?,
         flow,
         // Only a flow bound to both sides' bytes names their generation.
         generation: bound[request.application]

@@ -75,19 +75,20 @@ fn modbus_transaction_candidates_separate_capture_identity_from_flow_numbers() {
 }
 
 #[test]
-fn mixed_or_absent_modbus_capture_scope_is_unclassified() {
-    for absent in [false, true] {
+fn mixed_modbus_capture_scope_is_unclassified() {
+    // A message's capture scope comes from its bytes' sources; one whose bytes
+    // come from two captures has none. (A message with no source bytes cannot
+    // be built: `ModbusMessage::from_adu` needs a complete frame.)
+    {
         let mut request = application(Role::Request, [7; 32]);
         let ApplicationData::Modbus(result) = &mut request.data else {
             unreachable!()
         };
-        let original = result.messages[0].raw.data().to_vec();
+        let original = result.messages[0].raw().data().to_vec();
         let mut raw = EvidenceBytes::default();
-        if !absent {
-            raw.append(&source(&original[..8], [7; 32], 1), 64).unwrap();
-            raw.append(&source(&original[8..], [8; 32], 2), 64).unwrap();
-        }
-        result.messages[0].raw = raw;
+        raw.append(&source(&original[..8], [7; 32], 1), 64).unwrap();
+        raw.append(&source(&original[8..], [8; 32], 2), 64).unwrap();
+        result.messages[0] = modbus::ModbusMessage::from_adu(raw, Role::Request, 0, true).unwrap();
         let rows = correlate::transactions(
             &[request, application(Role::Response, [7; 32])],
             &Limits::default(),

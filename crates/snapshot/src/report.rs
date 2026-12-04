@@ -535,19 +535,19 @@ fn snapshot_fields(
                                         P::object([
                                             (
                                                 "stream_offset",
-                                                message.stream_offset.to_string().into(),
+                                                message.stream_offset().to_string().into(),
                                             ),
-                                            ("transaction", message.transaction.into()),
-                                            ("unit", message.unit.into()),
-                                            ("function", message.function.into()),
-                                            ("role", message.role.as_str().into()),
-                                            ("shape_valid", message.shape_valid.into()),
+                                            ("transaction", message.transaction().into()),
+                                            ("unit", message.unit().into()),
+                                            ("function", message.function().into()),
+                                            ("role", message.role().as_str().into()),
+                                            ("shape_valid", message.shape_valid().into()),
                                             (
                                                 "semantics_supported",
-                                                message.semantics_supported.into(),
+                                                message.semantics_supported().into(),
                                             ),
-                                            ("boundary_verified", message.boundary_verified.into()),
-                                            ("raw", evidence(&message.raw, include_payload)),
+                                            ("boundary_verified", message.boundary_verified().into()),
+                                            ("raw", evidence(message.raw(), include_payload)),
                                             (
                                                 "semantic_subset",
                                                 pcap_evidence_protocols::modbus::fields::message_fields(

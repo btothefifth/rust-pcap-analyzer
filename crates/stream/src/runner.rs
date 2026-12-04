@@ -179,6 +179,7 @@ fn walk_config(c: &StreamConfig, namespace: [u8; 32]) -> WalkConfig {
         }),
         loss_witnesses: true,
         contexts: Contexts {
+            outer: None,
             limits: c.fragment_limits(),
             max: c.max_tunnel_contexts,
             overflow: Overflow::EvictOldest,

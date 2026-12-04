@@ -34,7 +34,7 @@ OPTIONS
   --require-clean        analyze: exit 4 if any diagnosed degradation; still emit report.
   --dnp3-port N          analyze: repeat or CSV; first replaces default 20000.
   --modbus-port N        analyze: repeat or CSV; first replaces default 502.
-  --tunnel-depth N       analyze: decode up to N (1-16) tunnels, as the stream engine does.
+  --tunnel-depth N       analyze: decode up to N (1-16, default 4) tunnels; 0 decodes none.
   --index PATH           verify-index/packet: fully verify source + sidecar semantics.
   --frame N              packet: 1-based packet ordinal, NOT PCAPNG block ordinal.
   -h, --help             Print help.
@@ -176,10 +176,10 @@ fn parse_args(args: Vec<String>) -> Result<Args> {
                 )?;
             }
             "--tunnel-depth" => {
-                let max_depth = value
+                let max_depth: usize = value
                     .parse()
                     .map_err(|_| usage("tunnel depth must be a number"))?;
-                out.config.tunnels = Some(pcap_evidence::engine::Tunnels {
+                out.config.tunnels = (max_depth > 0).then(|| pcap_evidence::engine::Tunnels {
                     max_depth,
                     ..Default::default()
                 });

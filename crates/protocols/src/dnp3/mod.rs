@@ -10,6 +10,7 @@ pub mod confirm;
 pub(crate) mod continuation;
 pub mod depth;
 pub mod file;
+pub(crate) mod file_object;
 pub mod link;
 pub mod objects;
 pub mod opacity;
@@ -43,6 +44,21 @@ pub struct Dnp3Result {
     messages: Vec<ApplicationMessage>,
     issues: Vec<ProtocolIssue>,
     rejected_link_ranges: Vec<RejectedLinkRange>,
+    unfinished: Vec<UnfinishedFragment>,
+}
+
+/// A transport fragment dropped before its final segment. It is not a message,
+/// but it may be the request or response another message's transaction lacks,
+/// so it competes with the groups of its key ([`pairing::Dnp3Pairing`]).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct UnfinishedFragment {
+    /// The one capture its bytes came from.
+    pub capture: [u8; 32],
+    /// `controller:outstation:sequence` of a request or solicited response,
+    /// or empty when the application header does not name its function.
+    pub prefix: String,
+    /// Index of the issue that reported the drop in [`Dnp3Result::issues`].
+    pub issue: usize,
 }
 impl Dnp3Result {
     pub fn frames(&self) -> &[LinkFrame] {
@@ -59,6 +75,10 @@ impl Dnp3Result {
     }
     pub fn rejected_link_ranges(&self) -> &[RejectedLinkRange] {
         &self.rejected_link_ranges
+    }
+    /// Transport fragments dropped before their final segment, in drop order.
+    pub fn unfinished(&self) -> &[UnfinishedFragment] {
+        &self.unfinished
     }
 }
 

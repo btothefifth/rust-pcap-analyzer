@@ -395,134 +395,26 @@ pub fn objects(bytes: &EvidenceBytes, function: u8, l: &Limits) -> Result<Report
     Ok(r)
 }
 fn file(r: &mut Report, _g: u8, v: u8, b: &[u8], base: usize, i: usize, _l: &Limits) -> Result<()> {
-    let mut fields = vec![("variation", v.into())];
-    match v {
-        2 => {
-            r.note(
-                Status::Unsupported,
-                "file_authentication_credentials_not_extracted",
-                base,
-                base + b.len(),
-            )?;
-            return Ok(());
+    use super::file_object::{parse, FileObject, FileObjectError};
+    let digest = |range: std::ops::Range<usize>| -> Json {
+        pcap_evidence_core::sha256::hex(&pcap_evidence_core::sha256::digest(&b[range])).into()
+    };
+    let object = match parse(v, b) {
+        Ok(object) => object,
+        Err(FileObjectError::Short { minimum }) => {
+            let field = match v {
+                3 => "file_command",
+                4 => "file_status",
+                5 | 6 => "file_transport",
+                _ => "file_descriptor",
+            };
+            need(b, minimum, field)?;
+            unreachable!("a short body fails `need`");
         }
-        3 => {
-            need(b, 26, "file_command")?;
-            let at = usize::from(le16(b, 0)?);
-            let n = usize::from(le16(b, 2)?);
-            let end = at
-                .checked_add(n)
-                .ok_or_else(|| bad("file_name_range", base, "filename range overflow"))?;
-            if at != 26 || end != b.len() {
-                return Err(bad("file_name_range", base, "invalid filename range"));
-            }
-            fields.extend([
-                ("file_name_offset", at.to_string().into()),
-                ("file_name_length", n.to_string().into()),
-                (
-                    "creation_time_ms48",
-                    uint(&b[4..10], true)?.to_string().into(),
-                ),
-                ("permissions", le16(b, 10)?.into()),
-                ("authentication_key_present_not_extracted", true.into()),
-                ("file_size", le32(b, 16)?.into()),
-                ("mode", le16(b, 20)?.into()),
-                ("maximum_block", le16(b, 22)?.into()),
-                ("request_id", le16(b, 24)?.into()),
-                (
-                    "filename_sha256",
-                    pcap_evidence_core::sha256::hex(&pcap_evidence_core::sha256::digest(
-                        &b[at..end],
-                    ))
-                    .into(),
-                ),
-            ]);
+        Err(FileObjectError::NameRange) => {
+            return Err(bad("file_name_range", base, "invalid filename range"))
         }
-        4 => {
-            need(b, 13, "file_status")?;
-            fields.extend([
-                ("file_handle", le32(b, 0)?.into()),
-                ("file_size", le32(b, 4)?.into()),
-                ("maximum_block", le16(b, 8)?.into()),
-                ("request_id", le16(b, 10)?.into()),
-                ("status", b[12].into()),
-            ]);
-            if b.len() > 13 {
-                fields.push((
-                    "status_text_sha256",
-                    pcap_evidence_core::sha256::hex(&pcap_evidence_core::sha256::digest(&b[13..]))
-                        .into(),
-                ));
-                fields.push(("status_text_bytes", (b.len() - 13).to_string().into()));
-            }
-        }
-        5 | 6 => {
-            need(b, if v == 5 { 8 } else { 9 }, "file_transport")?;
-            fields.extend([
-                ("file_handle", le32(b, 0)?.into()),
-                ("block_number", le32(b, 4)?.into()),
-            ]);
-            if v == 5 {
-                fields.push((
-                    "content_sha256",
-                    pcap_evidence_core::sha256::hex(&pcap_evidence_core::sha256::digest(&b[8..]))
-                        .into(),
-                ));
-                fields.push(("content_bytes", (b.len() - 8).to_string().into()));
-            } else {
-                fields.push(("status", b[8].into()));
-                if b.len() > 9 {
-                    fields.push((
-                        "status_text_sha256",
-                        pcap_evidence_core::sha256::hex(&pcap_evidence_core::sha256::digest(
-                            &b[9..],
-                        ))
-                        .into(),
-                    ));
-                    fields.push(("status_text_bytes", (b.len() - 9).to_string().into()));
-                }
-            }
-        }
-        7 => {
-            need(b, 20, "file_descriptor")?;
-            let at = usize::from(le16(b, 0)?);
-            let n = usize::from(le16(b, 2)?);
-            let end = at
-                .checked_add(n)
-                .ok_or_else(|| bad("file_name_range", base, "filename range overflow"))?;
-            if at != 20 || end != b.len() {
-                return Err(bad("file_name_range", base, "invalid filename range"));
-            }
-            fields.extend([
-                ("file_name_offset", at.to_string().into()),
-                ("file_name_length", n.to_string().into()),
-                ("file_type", le16(b, 4)?.into()),
-                ("file_size", le32(b, 6)?.into()),
-                (
-                    "creation_time_ms48",
-                    uint(&b[10..16], true)?.to_string().into(),
-                ),
-                ("permissions", le16(b, 16)?.into()),
-                ("request_id", le16(b, 18)?.into()),
-                (
-                    "filename_sha256",
-                    pcap_evidence_core::sha256::hex(&pcap_evidence_core::sha256::digest(
-                        &b[at..end],
-                    ))
-                    .into(),
-                ),
-            ]);
-        }
-        8 => {
-            fields.extend([
-                ("file_specification_bytes", b.len().to_string().into()),
-                (
-                    "file_specification_sha256",
-                    pcap_evidence_core::sha256::hex(&pcap_evidence_core::sha256::digest(b)).into(),
-                ),
-            ]);
-        }
-        _ => {
+        Err(FileObjectError::Variation) => {
             r.note(
                 Status::Unsupported,
                 "file_object_variation_opaque",
@@ -531,6 +423,108 @@ fn file(r: &mut Report, _g: u8, v: u8, b: &[u8], base: usize, i: usize, _l: &Lim
             )?;
             return Ok(());
         }
+    };
+    let mut fields = vec![("variation", v.into())];
+    match object {
+        FileObject::Authentication => {
+            r.note(
+                Status::Unsupported,
+                "file_authentication_credentials_not_extracted",
+                base,
+                base + b.len(),
+            )?;
+            return Ok(());
+        }
+        FileObject::Command {
+            name,
+            creation_ms,
+            permissions,
+            auth_key: _,
+            file_size,
+            mode,
+            maximum_block_size,
+            request_id,
+        } => fields.extend([
+            ("file_name_offset", name.start.to_string().into()),
+            ("file_name_length", name.len().to_string().into()),
+            ("creation_time_ms48", creation_ms.to_string().into()),
+            ("permissions", permissions.into()),
+            ("authentication_key_present_not_extracted", true.into()),
+            ("file_size", file_size.into()),
+            ("mode", mode.into()),
+            ("maximum_block", maximum_block_size.into()),
+            ("request_id", request_id.into()),
+            ("filename_sha256", digest(name)),
+        ]),
+        FileObject::CommandStatus {
+            handle,
+            file_size,
+            maximum_block_size,
+            request_id,
+            status,
+            text,
+        } => {
+            fields.extend([
+                ("file_handle", handle.into()),
+                ("file_size", file_size.into()),
+                ("maximum_block", maximum_block_size.into()),
+                ("request_id", request_id.into()),
+                ("status", status.into()),
+            ]);
+            if !text.is_empty() {
+                let length = text.len().to_string();
+                fields.push(("status_text_sha256", digest(text)));
+                fields.push(("status_text_bytes", length.into()));
+            }
+        }
+        FileObject::Transport {
+            handle,
+            block,
+            content,
+        } => fields.extend([
+            ("file_handle", handle.into()),
+            ("block_number", block.into()),
+            ("content_sha256", digest(content.clone())),
+            ("content_bytes", content.len().to_string().into()),
+        ]),
+        FileObject::TransportStatus {
+            handle,
+            block,
+            status,
+            text,
+        } => {
+            fields.extend([
+                ("file_handle", handle.into()),
+                ("block_number", block.into()),
+                ("status", status.into()),
+            ]);
+            if !text.is_empty() {
+                let length = text.len().to_string();
+                fields.push(("status_text_sha256", digest(text)));
+                fields.push(("status_text_bytes", length.into()));
+            }
+        }
+        FileObject::Descriptor {
+            name,
+            file_type,
+            file_size,
+            creation_ms,
+            permissions,
+            request_id,
+        } => fields.extend([
+            ("file_name_offset", name.start.to_string().into()),
+            ("file_name_length", name.len().to_string().into()),
+            ("file_type", file_type.into()),
+            ("file_size", file_size.into()),
+            ("creation_time_ms48", creation_ms.to_string().into()),
+            ("permissions", permissions.into()),
+            ("request_id", request_id.into()),
+            ("filename_sha256", digest(name)),
+        ]),
+        FileObject::Specification { bytes } => fields.extend([
+            ("file_specification_bytes", bytes.len().to_string().into()),
+            ("file_specification_sha256", digest(bytes)),
+        ]),
     }
     r.add(
         format!("file_object[{i}]"),

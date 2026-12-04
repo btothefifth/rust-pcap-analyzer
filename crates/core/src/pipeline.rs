@@ -476,6 +476,10 @@ pub enum OnError {
 #[derive(Clone, Debug)]
 pub struct Contexts {
     pub limits: Limits,
+    /// The limits of the context with no tunnel path, when it does not share
+    /// `limits` with the tunnel contexts (the snapshot: an untunnelled capture
+    /// keeps its whole fragment budget).
+    pub outer: Option<Limits>,
     pub max: usize,
     pub overflow: Overflow,
     /// Only fragments enter a context; whole datagrams pass by (history).
@@ -771,8 +775,11 @@ impl LayerWalk {
         if fragmented {
             observer.reassembled(&datagram, &contributors)?;
         }
+        // A UDP datagram without a tunnel port is plain UDP: its checksum and
+        // header belong to the transport stage, not to an outer tunnel layer.
+        let plain_udp = datagram.protocol == 17 && !layers::udp_tunnel_hinted(&datagram);
         // Outer UDP checksums must be evaluated before tunnel decapsulation.
-        if datagram.protocol == 17 {
+        if datagram.protocol == 17 && !plain_udp {
             let kind = match wire::decode_transport(&datagram, self.config.checksum_policy) {
                 Ok(Transport::Udp(u)) if u.checksum == Checksum::Invalid => {
                     Some(DiagnosticKind::OuterUdpChecksumInvalid)
@@ -802,7 +809,12 @@ impl LayerWalk {
                 observer.diagnostic(Diagnostic::new(kind, contributors.clone(), at.frame))?;
             }
         }
-        match layers::peel(&datagram) {
+        let peeled = if plain_udp {
+            Ok(None)
+        } else {
+            layers::peel(&datagram)
+        };
+        match peeled {
             Ok(Some((inner, hop))) => {
                 if level.depth >= layered.max_tunnel_depth {
                     return observer.diagnostic(Diagnostic::new(
@@ -952,7 +964,10 @@ impl LayerWalk {
             self.contexts.insert(
                 path.clone(),
                 Context {
-                    reassembly: Reassembly::new(self.config.contexts.limits.clone())?,
+                    reassembly: Reassembly::new(match &self.config.contexts.outer {
+                        Some(outer) if path.is_empty() => outer.clone(),
+                        _ => self.config.contexts.limits.clone(),
+                    })?,
                     last_frame: at.frame,
                 },
             );

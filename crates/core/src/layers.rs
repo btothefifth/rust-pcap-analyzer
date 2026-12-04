@@ -371,6 +371,16 @@ pub fn normalize(mut d: Datagram) -> Result<Datagram> {
 /// conflicting hints, unknown critical options, GRE routing/version extensions,
 /// and encrypted tunnels never authorize inner decoding.
 /// The inner datagram's scope already includes the returned hop.
+/// Whether a UDP datagram names a UDP tunnel port (VXLAN 4789, Geneve 6081)
+/// on either side: only such a datagram is an outer tunnel layer to `peel`.
+pub fn udp_tunnel_hinted(d: &Datagram) -> bool {
+    let b = d.payload.data();
+    d.protocol == 17
+        && b.len() >= 4
+        && [u16be(b, 0), u16be(b, 2)]
+            .iter()
+            .any(|port| *port == 4789 || *port == 6081)
+}
 pub fn peel(d: &Datagram) -> Result<Option<(Decoded, TunnelHop)>> {
     d.require_complete()?;
     peel_extent(d, TunnelExtent::Complete)

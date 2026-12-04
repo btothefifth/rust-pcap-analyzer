@@ -372,6 +372,17 @@ impl Output<'_> {
         bytes: &EvidenceBytes,
         fields: Vec<(&'static str, Json)>,
     ) -> Result<()> {
+        self.issue_event(protocol, code, bytes, fields).map(drop)
+    }
+    /// [`Output::issue_with`], returning the issue's event id for a state the
+    /// plugin retains ([`Output::retain`]).
+    pub fn issue_event(
+        &mut self,
+        protocol: &'static str,
+        code: impl Into<String>,
+        bytes: &EvidenceBytes,
+        fields: Vec<(&'static str, Json)>,
+    ) -> Result<u64> {
         if *self.remaining == 0 {
             return Err(Error::limit("plugin_events"));
         }
@@ -398,7 +409,7 @@ impl Output<'_> {
             };
             self.retain(vec![event], Box::new(evidence));
         }
-        Ok(())
+        Ok(event)
     }
 }
 pub trait StreamAnalyzer: Send {

@@ -44,8 +44,6 @@ pub enum Single {
     TransportDiscontinuity,
     /// The message's bytes are not bound to one capture.
     CaptureScopeInvalid,
-    /// The message's header metadata disagrees with its bytes.
-    MetadataMismatch,
     /// Invalid or unsupported PDU shape, or no endpoint role.
     UnpairableShapeOrRole,
     /// The driver found the message open to more than one interpretation.
@@ -66,7 +64,6 @@ impl Single {
                 | Self::Unverified(_)
                 | Self::TransportDiscontinuity
                 | Self::CaptureScopeInvalid
-                | Self::MetadataMismatch
                 | Self::AmbiguousContext
         )
     }
@@ -157,7 +154,6 @@ impl Verdict {
                 Single::CaptureScopeInvalid => {
                     (Unsupported, "modbus_transaction_capture_scope_invalid")
                 }
-                Single::MetadataMismatch => (Unsupported, "modbus_mbap_metadata_mismatch"),
                 Single::UnpairableShapeOrRole => (
                     Unsupported,
                     "invalid_or_unsupported_pdu_shape_or_endpoint_role",

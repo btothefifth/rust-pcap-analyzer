@@ -27,14 +27,16 @@ pub struct Config {
     pub idle_timeout_ns: i128,
     pub dnp3_ports: Vec<u16>,
     pub modbus_ports: Vec<u16>,
-    /// Tunnel decoding (`--tunnel-depth`). `None`, the default, decodes the
-    /// capture link straight to IP and reports a tunnel protocol as an
-    /// unsupported transport.
+    /// Tunnel decoding (`--tunnel-depth`). The default decodes tunnels as the
+    /// stream engine does; `None` (`--tunnel-depth 0`) decodes the capture link
+    /// straight to IP and reports a tunnel protocol as an unsupported transport.
     pub tunnels: Option<Tunnels>,
 }
 /// The layered walk the stream engine uses: link extensions, normalization and
 /// up to `max_depth` tunnels, with one fragment reassembly context per tunnel
-/// path. The fragment budgets are shared among `max_contexts` contexts.
+/// path. The tunnel contexts share the fragment budgets (`max_retained_payload`,
+/// `max_fragment_sets`) among `max_contexts`; the context with no tunnel path
+/// keeps the whole budget, as under direct decoding.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Tunnels {
     pub max_depth: usize,
@@ -59,7 +61,7 @@ impl Default for Config {
             idle_timeout_ns: 120_000_000_000,
             dnp3_ports: vec![20000],
             modbus_ports: vec![502],
-            tunnels: None,
+            tunnels: Some(Tunnels::default()),
         }
     }
 }
@@ -212,7 +214,7 @@ impl ApplicationData {
     pub fn message_packets(&self) -> Vec<Vec<PacketId>> {
         match self {
             Self::Dnp3(d) => d.messages().iter().map(|m| m.packets().to_vec()).collect(),
-            Self::Modbus(m) => m.messages.iter().map(|m| m.raw.packets()).collect(),
+            Self::Modbus(m) => m.messages.iter().map(|m| m.raw().packets()).collect(),
             Self::Failed(_) | Self::DecodeFailed { .. } => Vec::new(),
         }
     }
@@ -366,9 +368,13 @@ fn fragment_notice(packets: &mut [PacketObservation], notice: &FragmentNotice) -
 /// engine's layered decoding; reassembly failures abort the analysis; TCP loss
 /// witnesses.
 fn walk_config(config: &Config, capture: [u8; 32]) -> WalkConfig {
-    let (decoder, contexts) = match config.tunnels {
+    let (decoder, contexts, outer) = match config.tunnels {
         // A direct decode has no tunnel path, so there is one context.
-        None => (Decoder::Direct, (config.limits.clone(), usize::MAX)),
+        None => (Decoder::Direct, (config.limits.clone(), usize::MAX), None),
+        // The tunnel contexts share the fragment budgets; the untunnelled
+        // context keeps all of it, so an untunnelled capture reassembles as
+        // under direct decoding, and the walk retains less than twice the
+        // configured fragment payload.
         Some(tunnels) => {
             let mut limits = config.limits.clone();
             limits.max_retained_payload /= tunnels.max_contexts;
@@ -382,6 +388,7 @@ fn walk_config(config: &Config, capture: [u8; 32]) -> WalkConfig {
                     transports: Transports::MetadataFirst,
                 }),
                 (limits, tunnels.max_contexts),
+                Some(config.limits.clone()),
             )
         }
     };
@@ -392,6 +399,7 @@ fn walk_config(config: &Config, capture: [u8; 32]) -> WalkConfig {
         loss_witnesses: true,
         contexts: Contexts {
             limits: contexts.0,
+            outer,
             max: contexts.1,
             overflow: Overflow::EvictOldest,
             fragments_only: false,

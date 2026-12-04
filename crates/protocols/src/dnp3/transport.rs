@@ -1,7 +1,7 @@
 //! DNP3 transport function: one-octet FIR/FIN/sequence headers joining link user
 //! data into application fragments, per link address pair. Any discontinuity
 //! drops the partial fragment; nothing is bridged across bytes that did not join.
-use super::{issue, Dnp3Result};
+use super::{issue, Dnp3Result, FunctionCode, MessageClass, UnfinishedFragment};
 use crate::provenance::EvidenceBytes;
 use crate::{Error, Limits, Result};
 use std::collections::BTreeMap;
@@ -36,6 +36,47 @@ pub(super) struct Segment<'a> {
     pub at: i64,
 }
 
+/// Report the drop of `partial` (whose link addresses are `key`) as `code`
+/// over `packets`, and record it as an unfinished fragment when its bytes came
+/// from one capture. A partial whose first application octets name an
+/// unsolicited response, a confirmation or a function outside the
+/// request/response model answers no request, so it competes with nothing.
+fn drop_partial(
+    out: &mut Dnp3Result,
+    key: Key,
+    partial: &Assembly,
+    code: &'static str,
+    packets: Vec<crate::provenance::PacketId>,
+    at: i64,
+    limits: &Limits,
+) -> Result<()> {
+    let index = out.issues.len();
+    issue(out, code, packets, at, limits)?;
+    let Some(capture) = partial.bytes.capture_scope() else {
+        return Ok(());
+    };
+    let (source, destination) = key;
+    let prefix = match partial.bytes.data() {
+        [control, function, ..] => {
+            let unsolicited = control & 0x10 != 0;
+            let (controller, outstation) =
+                match FunctionCode::from_wire(*function).class(unsolicited) {
+                    MessageClass::Request => (source, destination),
+                    MessageClass::Response => (destination, source),
+                    _ => return Ok(()),
+                };
+            format!("{controller}:{outstation}:{}", control & 0x0f)
+        }
+        _ => String::new(),
+    };
+    out.unfinished.push(UnfinishedFragment {
+        capture,
+        prefix,
+        issue: index,
+    });
+    Ok(())
+}
+
 #[derive(Default)]
 pub(super) struct Transport {
     assemblies: BTreeMap<Key, Assembly>,
@@ -60,17 +101,27 @@ impl Transport {
         at: i64,
         limits: &Limits,
     ) -> Result<()> {
-        for (_, partial) in std::mem::take(&mut self.assemblies) {
-            issue(out, code, partial.bytes.packets(), at, limits)?;
+        for (key, partial) in std::mem::take(&mut self.assemblies) {
+            drop_partial(
+                out,
+                key,
+                &partial,
+                code,
+                partial.bytes.packets(),
+                at,
+                limits,
+            )?;
         }
         Ok(())
     }
 
     /// Partial fragments left when the contiguous bytes end.
     pub(super) fn finish(self, out: &mut Dnp3Result, at: i64, limits: &Limits) -> Result<()> {
-        for (_, pending) in self.assemblies {
-            issue(
+        for (key, pending) in self.assemblies {
+            drop_partial(
                 out,
+                key,
+                &pending,
                 "incomplete_dnp3_transport_at_gap_or_eof",
                 pending.bytes.packets(),
                 at,
@@ -135,8 +186,10 @@ impl Transport {
             packets.extend(data.packets());
             packets.sort();
             packets.dedup();
-            issue(
+            drop_partial(
                 out,
+                key,
+                &old,
                 "conflicting_dnp3_transport_duplicate",
                 packets,
                 at,
@@ -147,8 +200,10 @@ impl Transport {
         }
         if first {
             if let Some(old) = self.assemblies.remove(&key) {
-                issue(
+                drop_partial(
                     out,
+                    key,
+                    &old,
                     "dnp3_transport_restart_before_fin",
                     old.bytes.packets(),
                     at,
@@ -192,8 +247,10 @@ impl Transport {
                     ids.extend(data.packets());
                     ids.sort();
                     ids.dedup();
-                    issue(
+                    drop_partial(
                         out,
+                        key,
+                        &old,
                         "dnp3_transport_sequence_gap_or_conflict",
                         ids,
                         at,

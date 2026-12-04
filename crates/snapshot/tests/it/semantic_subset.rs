@@ -1465,7 +1465,7 @@ fn modbus_extended_role_and_pair_vectors() {
             pcap_evidence_protocols::modbus::response_matches(&request, &response),
             "{req:?}"
         );
-        let report = modbus::decode(&response.raw, Role::Response, Limits::default()).unwrap();
+        let report = modbus::decode(response.raw(), Role::Response, Limits::default()).unwrap();
         assert!(report
             .records()
             .iter()
@@ -1578,7 +1578,7 @@ fn modbus_rejects_disagreeing_extended_replies_but_allows_device_stream_restart(
     let paired = |req: &[u8], rsp: &[u8]| {
         let req = root_message(&adu(req), Role::Request);
         let rsp = root_message(&adu(rsp), Role::Response);
-        assert!(req.shape_valid && rsp.shape_valid);
+        assert!(req.shape_valid() && rsp.shape_valid());
         pcap_evidence_protocols::modbus::response_matches(&req, &rsp)
     };
     assert!(!paired(
@@ -1712,7 +1712,7 @@ fn modbus_file_read_limits_and_a_malformed_second_record() {
         assert_eq!(report.status(), Status::Rejected);
         assert_eq!(report.consumed(), 13);
         assert_eq!(values(&report, "register_u16"), [&Value::Unsigned(0x1234)]);
-        assert!(!root_message(&wire, Role::Response).shape_valid);
+        assert!(!root_message(&wire, Role::Response).shape_valid());
     }
     let clipped = adu(&[20, 3, 3, 6, 0x12, 0x34]);
     let report = modbus::decode(&clipped, Role::Response, Limits::default()).unwrap();
@@ -1731,7 +1731,7 @@ fn device_pages_keep_valid_objects_before_a_rejected_suffix() {
         &adu(&[43, 14, 2, 2, 255, 3, 3, 0, 1, b'A', 1, 1, b'B', 2, 1, b'C']),
         Role::Response,
     );
-    assert!(req.shape_valid && rsp.shape_valid);
+    assert!(req.shape_valid() && rsp.shape_valid());
     assert!(!pcap_evidence_protocols::modbus::response_matches(
         &req, &rsp
     ));

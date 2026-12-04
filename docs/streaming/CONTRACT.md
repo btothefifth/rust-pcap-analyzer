@@ -253,7 +253,7 @@ status and reason.
 | unverified | `unsupported` | the failed check's field label |
 | unsupported function or role | `unsupported` | `function_or_role_not_supported` |
 | unpairable shape or role | `unsupported` | `invalid_or_unsupported_pdu_shape_or_endpoint_role` |
-| capture scope invalid, MBAP metadata mismatch | `unsupported` | `modbus_transaction_capture_scope_invalid`, `modbus_mbap_metadata_mismatch` |
+| capture scope invalid | `unsupported` | `modbus_transaction_capture_scope_invalid` |
 | transport discontinuity | `incomplete` | `transport_discontinuity` |
 | ambiguous context | `ambiguous` | `ambiguous_stream_context` |
 
@@ -306,9 +306,9 @@ in-process Rust; it is NOT a plugin sandbox.
 
 The stream engine has plugins the snapshot report lacks (HTTP/1, TLS, DNS, QUIC, DHCP,
 DHCPv6, SMB2); the snapshot decodes DNP3 and Modbus only. A stream selection of such a
-plugin has no snapshot counterpart. So has a protocol issue it raises: the HTTP/1
-detector accepts a SIP request line, for example, and the HTTP/1 analyzer then refuses
-it with `protocol_framing(http)`.
+plugin has no snapshot counterpart, and neither has a protocol issue it raises. The
+HTTP/1 detector accepts a status line or a request line that ends in `HTTP/1.0` or
+`HTTP/1.1`, so a SIP request (`OPTIONS sip:x SIP/2.0`) is not selected as HTTP.
 
 UDP payload evidence: the stream engine reports every reconstructed UDP datagram with its
 payload evidence. The snapshot report keeps a datagram's payload only when a port is a
@@ -317,10 +317,12 @@ as packet observations.
 
 Tunnels: the stream engine always decodes link extensions and up to `max_tunnel_depth`
 tunnels, with the fragment and retained-payload budgets shared by `max_tunnel_contexts`
-reassembly contexts. The snapshot decodes the capture link straight to IP unless
-`Config::tunnels` (`--tunnel-depth N`) is set, because those shared budgets would give an
-untunnelled capture's one context a fraction of the snapshot's default budget. With it set,
-the snapshot walk is the stream's (the parity harness runs it that way). A UDP datagram
+reassembly contexts. The snapshot walk is the stream's by default (`Config::tunnels`,
+depth 4 and 32 contexts; `--tunnel-depth N` sets the depth, `--tunnel-depth 0` decodes the
+capture link straight to IP), except that its context with no tunnel path keeps the whole
+fragment budget, so an untunnelled capture reassembles as under direct decoding; only the
+tunnel contexts share it. Both engines inspect UDP for VXLAN or Geneve only on their
+registered ports (4789, 6081). A UDP datagram
 whose tunnel candidate was rejected is still delivered as UDP by both; the snapshot keeps
 the rejection as a packet warning `tunnel_candidate_rejected:<reason>`.
 
