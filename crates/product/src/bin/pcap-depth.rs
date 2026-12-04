@@ -1,10 +1,7 @@
 //! Actual opt-in pipeline. Does not change the established pcap-product default.
 #![forbid(unsafe_code)]
-#[path = "pcap_depth_support/bgp_query_selectors.rs"]
-mod bgp_query_selectors;
-#[path = "pcap_depth_support/bgp_stream_commands.rs"]
-mod bgp_stream_commands;
 use pcap_evidence_bgp::budget::{Profile, MAX_SOURCE_BYTES};
+use pcap_evidence_bgp::cli::{selectors as bgp_query_selectors, stream as bgp_stream_commands};
 use pcap_evidence_core::{
     json::Json,
     provenance::{EvidenceBytes, PacketId},
@@ -26,12 +23,7 @@ fn usage() -> Error {
 }
 
 fn parse_peer_relationship(value: &str) -> Result<deep::bgp::PeerRelationship> {
-    match value {
-        "unknown" => Ok(deep::bgp::PeerRelationship::Unknown),
-        "internal" => Ok(deep::bgp::PeerRelationship::Internal),
-        "external" => Ok(deep::bgp::PeerRelationship::External),
-        _ => Err(usage()),
-    }
+    pcap_evidence_bgp::cli::parse_peer_relationship(value, usage)
 }
 fn run(v: &[String]) -> Result<()> {
     if v.len() < 3 {
@@ -534,10 +526,10 @@ fn bgp(v: &[String]) -> Result<()> {
     }
     let command = v[1].as_str();
     if command == "import-mrt-stream" {
-        return bgp_stream_commands::import(v);
+        return bgp_stream_commands::import(v, usage);
     }
     if matches!(command, "chronology" | "window") {
-        return bgp_stream_commands::export(v);
+        return bgp_stream_commands::export(v, usage);
     }
     if command == "import-bmp" {
         return import_bmp(v);

@@ -1,7 +1,9 @@
 //! Incremental source/evidence commands for the opt-in depth executable.
-use super::{parse_peer_relationship, usage};
+use super::parse_peer_relationship;
+use crate::import::mrt::container::MrtSource;
+use crate::store::mrt_stream::MrtStreamLimits;
+use pcap_evidence_core::depth::Limits;
 use pcap_evidence_core::{json::Json, Error, Result};
-use pcap_evidence_product::deep::{self, bgp_mrt_stream_store::MrtStreamLimits, Limits};
 use std::{
     collections::BTreeSet,
     fs::{self, File, OpenOptions},
@@ -36,7 +38,7 @@ fn publish_link(workspace: &Path, name: &str) -> Result<()> {
     Ok(())
 }
 
-fn validate_storage(limits: &MrtStreamLimits) -> Result<()> {
+fn validate_storage(limits: &MrtStreamLimits, usage: fn() -> Error) -> Result<()> {
     limits.validate()?;
     // Explicit admission for this command family, including input/store and
     // bounded export coexistence. This is not a filesystem quota.
@@ -58,7 +60,7 @@ fn validate_storage(limits: &MrtStreamLimits) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn import(v: &[String]) -> Result<()> {
+pub fn import(v: &[String], usage: fn() -> Error) -> Result<()> {
     let input = PathBuf::from(v.get(2).ok_or_else(usage)?);
     let mut workspace = None;
     let mut source_id = None;
@@ -88,8 +90,8 @@ pub(super) fn import(v: &[String]) -> Result<()> {
         }
         at += 2;
     }
-    validate_storage(&limits)?;
-    let source = deep::bgp_mrt::MrtSource {
+    validate_storage(&limits, usage)?;
+    let source = MrtSource {
         source_id: source_id.ok_or_else(usage)?,
         checkpoint_id: checkpoint_id.ok_or_else(usage)?,
     };
@@ -102,7 +104,7 @@ pub(super) fn import(v: &[String]) -> Result<()> {
     fs::create_dir(&workspace)?;
     let output = new_file(&workspace.join("bgp.mrt-stream.partial"))?;
     let mut output = BufWriter::new(output);
-    let receipt = deep::bgp_mrt_stream_store::write_stream(
+    let receipt = crate::store::mrt_stream::write_stream(
         &mut BufReader::new(file),
         &mut output,
         metadata.len(),
@@ -117,8 +119,8 @@ pub(super) fn import(v: &[String]) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn export(v: &[String]) -> Result<()> {
-    use deep::bgp_evidence::{
+pub fn export(v: &[String], usage: fn() -> Error) -> Result<()> {
+    use crate::persisted::evidence::{
         AsnRole, AsnSelector, ClockScope, ComparisonFields, EvidenceLimits, TimeBasis, WindowQuery,
     };
     let mut paths = vec![PathBuf::from(v.get(2).ok_or_else(usage)?)];
@@ -155,7 +157,7 @@ pub(super) fn export(v: &[String]) -> Result<()> {
                 }
                 paths.push(PathBuf::from(value));
             }
-            "--peer-relationship" => relationship = Some(parse_peer_relationship(value)?),
+            "--peer-relationship" => relationship = Some(parse_peer_relationship(value, usage)?),
             "--comparison-fields" => {
                 evidence.comparison_fields = match value.as_str() {
                     "legacy-v1" => ComparisonFields::Legacy,
@@ -197,7 +199,7 @@ pub(super) fn export(v: &[String]) -> Result<()> {
         }
         at += 2;
     }
-    validate_storage(&stream)?;
+    validate_storage(&stream, usage)?;
     evidence.source_bytes = stream.source_bytes;
     evidence.store_bytes = stream.store_bytes;
     evidence.work = stream.work;
@@ -207,7 +209,7 @@ pub(super) fn export(v: &[String]) -> Result<()> {
     let selector = if v[1] == "window" {
         let clock_scope = match (scope, source_scope) {
             (Some(value), None) if !value.trim().is_empty() => {
-                if value == deep::bgp_evidence::ALL_SOURCE_CLOCKS {
+                if value == crate::persisted::evidence::ALL_SOURCE_CLOCKS {
                     ClockScope::AllSourceClocks
                 } else {
                     ClockScope::Source(value)
@@ -251,12 +253,12 @@ pub(super) fn export(v: &[String]) -> Result<()> {
         input_bytes: stream.record_bytes,
         ..Limits::default()
     };
-    let manifest = deep::bgp_evidence::export_sequence(
+    let manifest = crate::persisted::evidence::export_sequence(
         &paths,
         &stream,
         &limits,
         &evidence,
-        &deep::bgp_mrt_store::MrtReplayOptions {
+        &crate::store::mrt_blob::MrtReplayOptions {
             peer_relationship: relationship,
         },
         selector.as_ref(),

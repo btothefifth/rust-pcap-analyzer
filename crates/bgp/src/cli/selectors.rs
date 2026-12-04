@@ -1,13 +1,10 @@
 //! Strict parsing for the additive persisted selector interface.
-use pcap_evidence_core::{Error, ErrorCode, Result};
-use pcap_evidence_product::deep::{
-    bgp_import::ClockPolicy,
-    bgp_persisted::{
-        AsnRole, AsnSelector, AttributeScope, PrefixRelation, PrefixSelector, Query,
-        ReportedTimeWindow,
-    },
-    bgp_rib::PathId,
+use crate::model::source::ClockPolicy;
+use crate::persisted::{
+    AsnRole, AsnSelector, AttributeScope, PrefixRelation, PrefixSelector, Query, ReportedTimeWindow,
 };
+use crate::rib::adj_rib_in::PathId;
+use pcap_evidence_core::{Error, ErrorCode, Result};
 use std::{net::IpAddr, str::FromStr};
 fn malformed() -> Error {
     Error::new(

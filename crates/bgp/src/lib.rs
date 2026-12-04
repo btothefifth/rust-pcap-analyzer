@@ -10,6 +10,7 @@
 
 pub mod analysis;
 pub mod budget;
+pub mod cli;
 pub mod import;
 pub mod model;
 pub mod persisted;
