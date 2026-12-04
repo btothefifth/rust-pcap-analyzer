@@ -1,10 +1,21 @@
-//! X.690 BER structural reader. Definite/constructed-indefinite forms, bounded
-//! depth and element count; no schema-free guess that a context tag is a number.
+//! The one X.690 BER structural reader. Definite and constructed-indefinite
+//! forms, bounded depth and element count; no schema-free guess that a context
+//! tag is a number.
+//!
+//! Two profiles share the grammar and differ only in what they admit and how a
+//! defect is reported. [`parse`] is the depth profile: high tag numbers,
+//! constructed indefinite lengths, up to eight length octets, a sequence of
+//! elements, limits from the depth budget. [`envelope`] is the framing subset:
+//! low tag numbers, definite lengths of at most four octets, one element, a fixed
+//! tree budget, and the framers' error vocabulary.
 use crate::depth::model::*;
-use pcap_evidence_core::{json::Json, Error, Result};
+use crate::framing::{self, MAX_FRAME};
+use pcap_evidence_core::{json::Json, Error, ErrorCode, Result};
 use std::ops::Range;
 #[derive(Clone, Debug)]
 pub struct Element {
+    /// The first identifier octet: class, constructed bit and low tag number.
+    pub identifier: u8,
     pub class: u8,
     pub tag: u32,
     pub constructed: bool,
@@ -48,133 +59,314 @@ impl Element {
         ])
     }
 }
+
+/// What a profile admits beyond the common grammar.
+#[derive(Clone, Copy, Debug)]
+struct Rules {
+    /// Depth at which an element is refused (exclusive bound).
+    max_depth: usize,
+    max_elements: usize,
+    /// Refuse before reading the tag unless two octets (identifier and length)
+    /// are present.
+    two_octet_header: bool,
+    high_tags: bool,
+    indefinite: bool,
+    /// Class 0 tag 0 is the end-of-contents marker, not an element.
+    reject_eoc: bool,
+    max_length_octets: usize,
+}
+
+/// The first rule an element broke. `at` is the offset the rule names.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Defect {
+    Budget,
+    ShortHeader { need: usize },
+    MissingTag { at: usize },
+    HighTagUnsupported { at: usize },
+    UnterminatedHighTag { at: usize },
+    NonminimalHighTag { at: usize },
+    HighTagTooLong,
+    UnnecessaryHighTag { at: usize },
+    MissingLength { at: usize },
+    EndOfContents { at: usize },
+    IndefiniteUnsupported { at: usize },
+    LengthOctets { at: usize },
+    ShortLengthOctets { at: usize, need: usize },
+    LengthOverflow,
+    ValueOverflow { at: usize },
+    ShortValue { at: usize, need: usize },
+    PrimitiveIndefinite { at: usize },
+    MissingEndOfContents { at: usize },
+}
+
+struct Walker<'a> {
+    b: &'a [u8],
+    rules: Rules,
+    elements: usize,
+}
+impl Walker<'_> {
+    fn element(
+        &mut self,
+        start: usize,
+        ceiling: usize,
+        depth: usize,
+    ) -> std::result::Result<Element, Defect> {
+        let (b, rules) = (self.b, self.rules);
+        if depth >= rules.max_depth || self.elements >= rules.max_elements {
+            return Err(Defect::Budget);
+        }
+        self.elements += 1;
+        if rules.two_octet_header && start.checked_add(2).is_none_or(|n| n > ceiling) {
+            return Err(Defect::ShortHeader { need: start + 2 });
+        }
+        if start >= ceiling {
+            return Err(Defect::MissingTag { at: start });
+        }
+        let first = b[start];
+        let mut at = start + 1;
+        let mut tag = u32::from(first & 31);
+        if tag == 31 {
+            if !rules.high_tags {
+                return Err(Defect::HighTagUnsupported { at: start });
+            }
+            tag = 0;
+            let mut n = 0;
+            loop {
+                if at >= ceiling {
+                    return Err(Defect::UnterminatedHighTag { at });
+                }
+                let v = b[at];
+                at += 1;
+                n += 1;
+                if n == 1 && v & 127 == 0 {
+                    return Err(Defect::NonminimalHighTag { at: at - 1 });
+                }
+                if n > 5 || tag > u32::MAX >> 7 {
+                    return Err(Defect::HighTagTooLong);
+                }
+                tag = (tag << 7) | u32::from(v & 127);
+                if v & 128 == 0 {
+                    break;
+                }
+            }
+            if tag < 31 {
+                return Err(Defect::UnnecessaryHighTag { at: start });
+            }
+        }
+        if at >= ceiling {
+            return Err(Defect::MissingLength { at });
+        }
+        let length_byte = b[at];
+        let constructed = first & 32 != 0;
+        let class = first >> 6;
+        let indefinite = length_byte == 128;
+        if indefinite && !rules.indefinite {
+            return Err(Defect::IndefiniteUnsupported { at: start });
+        }
+        at += 1;
+        if rules.reject_eoc && class == 0 && tag == 0 {
+            return Err(Defect::EndOfContents { at: start });
+        }
+        let len = if length_byte < 128 {
+            usize::from(length_byte)
+        } else if indefinite {
+            0
+        } else {
+            let n = usize::from(length_byte & 127);
+            if n == 0 || n > rules.max_length_octets {
+                return Err(Defect::LengthOctets { at });
+            }
+            if at.checked_add(n).is_none_or(|x| x > ceiling) {
+                return Err(Defect::ShortLengthOctets { at, need: at + n });
+            }
+            // At most eight octets: the fold cannot overflow a u64.
+            let value = b[at..at + n]
+                .iter()
+                .fold(0u64, |v, x| (v << 8) | u64::from(*x));
+            at += n;
+            usize::try_from(value).map_err(|_| Defect::LengthOverflow)?
+        };
+        let value_start = at;
+        let mut children = Vec::new();
+        let (content_end, end) = if indefinite {
+            if !constructed {
+                return Err(Defect::PrimitiveIndefinite { at: start });
+            }
+            loop {
+                if at.checked_add(2).is_none_or(|n| n > ceiling) {
+                    return Err(Defect::MissingEndOfContents { at });
+                }
+                if b[at..at + 2] == [0, 0] {
+                    break (at, at + 2);
+                }
+                let child = self.element(at, ceiling, depth + 1)?;
+                at = child.end;
+                children.push(child);
+            }
+        } else {
+            let content_end = at.checked_add(len).ok_or(Defect::ValueOverflow { at })?;
+            if content_end > ceiling {
+                return Err(Defect::ShortValue {
+                    at,
+                    need: content_end,
+                });
+            }
+            if constructed {
+                while at < content_end {
+                    let child = self.element(at, content_end, depth + 1)?;
+                    at = child.end;
+                    children.push(child);
+                }
+            }
+            (content_end, content_end)
+        };
+        Ok(Element {
+            identifier: first,
+            class,
+            tag,
+            constructed,
+            header: start..value_start,
+            content: value_start..content_end,
+            end,
+            indefinite,
+            children,
+        })
+    }
+}
+
+/// The depth profile: every element of `b`, in order.
 pub fn parse(b: &[u8], limits: &Limits) -> Result<Vec<Element>> {
     limits.validate()?;
     if b.len() > limits.input_bytes {
         return Err(Error::limit("ber_input"));
     }
+    let mut walker = Walker {
+        b,
+        rules: Rules {
+            max_depth: limits.depth,
+            max_elements: limits.elements,
+            two_octet_header: false,
+            high_tags: true,
+            indefinite: true,
+            reject_eoc: true,
+            max_length_octets: 8,
+        },
+        elements: 0,
+    };
     let mut out = Vec::new();
-    let (mut at, mut count) = (0, 0);
+    let mut at = 0;
     while at < b.len() {
-        let e = one(b, at, b.len(), 0, &mut count, limits)?;
+        let e = walker.element(at, b.len(), 0).map_err(depth_error)?;
         at = e.end;
         out.push(e);
     }
     Ok(out)
 }
-fn one(
-    b: &[u8],
-    start: usize,
-    ceiling: usize,
-    depth: usize,
-    count: &mut usize,
-    l: &Limits,
-) -> Result<Element> {
-    if depth >= l.depth || *count >= l.elements {
-        return Err(Error::limit("ber_structure"));
-    }
-    *count += 1;
-    if start >= ceiling {
-        return Err(bad("ber", start, "missing tag"));
-    }
-    let first = b[start];
-    let mut at = start + 1;
-    let mut tag = u32::from(first & 31);
-    if tag == 31 {
-        tag = 0;
-        let mut n = 0;
-        loop {
-            if at >= ceiling {
-                return Err(bad("ber_tag", at, "unterminated high tag"));
-            }
-            let v = b[at];
-            at += 1;
-            n += 1;
-            if n == 1 && v & 127 == 0 {
-                return Err(bad("ber_tag", at - 1, "nonminimal high tag"));
-            }
-            if n > 5 || tag > u32::MAX >> 7 {
-                return Err(Error::limit("ber_tag"));
-            }
-            tag = (tag << 7) | u32::from(v & 127);
-            if v & 128 == 0 {
-                break;
-            }
+fn depth_error(defect: Defect) -> Error {
+    match defect {
+        Defect::Budget => Error::limit("ber_structure"),
+        Defect::MissingTag { at } => bad("ber", at, "missing tag"),
+        Defect::UnterminatedHighTag { at } => bad("ber_tag", at, "unterminated high tag"),
+        Defect::NonminimalHighTag { at } => bad("ber_tag", at, "nonminimal high tag"),
+        Defect::HighTagTooLong => Error::limit("ber_tag"),
+        Defect::UnnecessaryHighTag { at } => bad("ber_tag", at, "unnecessary high tag"),
+        Defect::MissingLength { at } => bad("ber_length", at, "missing length"),
+        Defect::EndOfContents { at } => bad("ber_eoc", at, "EOC outside indefinite terminator"),
+        Defect::LengthOctets { at } | Defect::ShortLengthOctets { at, .. } => {
+            bad("ber_length", at, "invalid long-form length")
         }
-        if tag < 31 {
-            return Err(bad("ber_tag", start, "unnecessary high tag"));
+        Defect::LengthOverflow => Error::limit("ber_length"),
+        Defect::ValueOverflow { at } | Defect::ShortValue { at, .. } => {
+            bad("ber_length", at, "value exceeds parent")
         }
-    }
-    if at >= ceiling {
-        return Err(bad("ber_length", at, "missing length"));
-    }
-    let length_byte = b[at];
-    at += 1;
-    let constructed = first & 32 != 0;
-    let class = first >> 6;
-    let indefinite = length_byte == 128;
-    if class == 0 && tag == 0 {
-        return Err(bad("ber_eoc", start, "EOC outside indefinite terminator"));
-    }
-    let len = if length_byte < 128 {
-        usize::from(length_byte)
-    } else if indefinite {
-        0
-    } else {
-        let n = usize::from(length_byte & 127);
-        if n == 0 || n > 8 || at.checked_add(n).is_none_or(|x| x > ceiling) {
-            return Err(bad("ber_length", at, "invalid long-form length"));
+        Defect::PrimitiveIndefinite { at } => {
+            bad("ber_indefinite", at, "primitive indefinite length")
         }
-        let value = usize::try_from(uint(&b[at..at + n], false)?)
-            .map_err(|_| Error::limit("ber_length"))?;
-        at += n;
-        value
+        Defect::MissingEndOfContents { at } => bad("ber_indefinite", at, "missing EOC"),
+        // The depth profile admits what these refuse and reads one octet at a time.
+        Defect::ShortHeader { .. }
+        | Defect::HighTagUnsupported { .. }
+        | Defect::IndefiniteUnsupported { .. } => Error::new(
+            ErrorCode::Invariant,
+            0,
+            "ber_profile",
+            "framing-subset defect in the depth profile",
+        ),
+    }
+}
+
+/// The framing subset: exactly one element at the start of `b`. Indefinite
+/// encoding and high tag numbers are UNSUPPORTED, not malformed. Constructed
+/// data is walked with a fixed depth/element budget.
+pub fn envelope(b: &[u8]) -> Result<Element> {
+    if b.len() > MAX_FRAME {
+        return Err(Error::limit("ber_input"));
+    }
+    let mut walker = Walker {
+        b,
+        rules: Rules {
+            max_depth: 17,
+            max_elements: 1024,
+            two_octet_header: true,
+            high_tags: false,
+            indefinite: false,
+            reject_eoc: false,
+            max_length_octets: 4,
+        },
+        elements: 0,
     };
-    let value_start = at;
-    let mut children = Vec::new();
-    let content_end;
-    let end;
-    if indefinite {
-        if !constructed {
-            return Err(bad("ber_indefinite", start, "primitive indefinite length"));
+    walker.element(0, b.len(), 0).map_err(envelope_error)
+}
+fn envelope_error(defect: Defect) -> Error {
+    match defect {
+        Defect::Budget => Error::limit("ber_tree"),
+        Defect::ShortHeader { need } => framing::short("ber_header", need),
+        Defect::HighTagUnsupported { at } => Error::new(
+            ErrorCode::UnsupportedTransport,
+            at as u64,
+            "ber_tag",
+            "high-tag-number BER is outside this subset",
+        ),
+        Defect::IndefiniteUnsupported { at } => Error::new(
+            ErrorCode::UnsupportedTransport,
+            at as u64,
+            "ber_length",
+            "indefinite BER not implemented",
+        ),
+        Defect::LengthOctets { .. } => {
+            framing::bad("ber_length", "invalid or excessive length width")
         }
-        loop {
-            if at.checked_add(2).is_none_or(|n| n > ceiling) {
-                return Err(bad("ber_indefinite", at, "missing EOC"));
-            }
-            if b[at..at + 2] == [0, 0] {
-                content_end = at;
-                end = at + 2;
-                break;
-            }
-            let child = one(b, at, ceiling, depth + 1, count, l)?;
-            at = child.end;
-            children.push(child);
-        }
-    } else {
-        content_end = at
-            .checked_add(len)
-            .filter(|n| *n <= ceiling)
-            .ok_or_else(|| bad("ber_length", at, "value exceeds parent"))?;
-        end = content_end;
-        if constructed {
-            while at < content_end {
-                let child = one(b, at, content_end, depth + 1, count, l)?;
-                at = child.end;
-                children.push(child);
-            }
-        }
+        Defect::ShortLengthOctets { need, .. } => framing::short("ber_length", need),
+        Defect::LengthOverflow | Defect::ValueOverflow { .. } => Error::limit("ber_length"),
+        Defect::ShortValue { need, .. } => framing::short("ber_value", need),
+        // Two octets are present before the tag is read, high tags and
+        // indefinite lengths are refused first, and EOC is not checked.
+        Defect::MissingTag { .. }
+        | Defect::UnterminatedHighTag { .. }
+        | Defect::NonminimalHighTag { .. }
+        | Defect::HighTagTooLong
+        | Defect::UnnecessaryHighTag { .. }
+        | Defect::MissingLength { .. }
+        | Defect::EndOfContents { .. }
+        | Defect::PrimitiveIndefinite { .. }
+        | Defect::MissingEndOfContents { .. } => Error::new(
+            ErrorCode::Invariant,
+            0,
+            "ber_profile",
+            "depth-profile defect in the framing subset",
+        ),
     }
-    Ok(Element {
-        class,
-        tag,
-        constructed,
-        header: start..value_start,
-        content: value_start..content_end,
-        end,
-        indefinite,
-        children,
-    })
+}
+/// A non-negative INTEGER of at most eight content octets (framing subset).
+pub fn envelope_uint(b: &[u8], e: &Element) -> Result<u64> {
+    let x = &b[e.content.clone()];
+    if x.is_empty() || x.len() > 8 || x[0] & 0x80 != 0 {
+        return Err(framing::bad(
+            "ber_integer",
+            "unsupported negative or oversized integer",
+        ));
+    }
+    Ok(x.iter().fold(0u64, |a, v| (a << 8) | u64::from(*v)))
 }
 /// ASN.1 OBJECT IDENTIFIER, including a multi-octet first subidentifier.
 pub fn oid(b: &[u8]) -> Result<Vec<u64>> {

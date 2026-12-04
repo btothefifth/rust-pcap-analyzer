@@ -177,47 +177,55 @@ pub fn netflow(b: &[u8]) -> Result<Frame> {
 }
 
 pub fn snmp(b: &[u8]) -> Result<Frame> {
-    let tree = ber(b)?;
-    if tree.tag != 0x30 || tree.children.len() < 3 {
+    let tree = crate::ber::envelope(b)?;
+    if tree.identifier != 0x30 || tree.children.len() < 3 {
         return Err(bad(
             "snmp",
             "expected outer sequence and version/security/PDU",
         ));
     }
     let ver = &tree.children[0];
-    if ver.tag != 2 {
+    if ver.identifier != 2 {
         return Err(bad("snmp_version", "INTEGER version required"));
     }
-    let version = ber_uint(b, ver)?;
+    let version = crate::ber::envelope_uint(b, ver)?;
     if ![0, 1, 3].contains(&version) {
         return Err(bad("snmp_version", "unsupported version"));
     }
-    let mut d = Frame::new(tree.end).num("version", version, ver.start, ver.end);
+    let mut d = Frame::new(tree.end).num("version", version, ver.header.start, ver.end);
     if version == 3 {
         d.issues
             .push("snmpv3_security_parameters_and_scoped_data_opaque");
         return Ok(d);
     }
-    if tree.children.len() != 3 || tree.children[1].tag != 4 {
+    if tree.children.len() != 3 || tree.children[1].identifier != 4 {
         return Err(bad("snmp_community", "invalid v1/v2c envelope"));
     }
     let security = &tree.children[1];
     d = d.num(
         "community_length",
-        (security.end - security.value_start) as u64,
-        security.start,
+        (security.end - security.content.start) as u64,
+        security.header.start,
         security.end,
     );
     let pdu = &tree.children[2];
-    if !(0xa0..=0xa8).contains(&pdu.tag) {
+    if !(0xa0..=0xa8).contains(&pdu.identifier) {
         return Err(bad("snmp_pdu", "unsupported PDU tag"));
     }
-    d = d.num("pdu_tag", pdu.tag, pdu.start, pdu.value_start);
-    if pdu.tag == 0xa4 {
+    d = d.num(
+        "pdu_tag",
+        pdu.identifier,
+        pdu.header.start,
+        pdu.content.start,
+    );
+    if pdu.identifier == 0xa4 {
         d.issues.push("v1_trap_body_opaque");
         return Ok(d);
     }
-    if pdu.children.len() != 4 || pdu.children[0].tag != 2 || pdu.children[3].tag != 0x30 {
+    if pdu.children.len() != 4
+        || pdu.children[0].identifier != 2
+        || pdu.children[3].identifier != 0x30
+    {
         return Err(bad("snmp_pdu", "invalid request/response structure"));
     }
     let bindings = &pdu.children[3];
@@ -225,14 +233,14 @@ pub fn snmp(b: &[u8]) -> Result<Frame> {
         return Err(Error::limit("snmp_varbinds"));
     }
     for v in &bindings.children {
-        if v.tag != 0x30 || v.children.len() != 2 || v.children[0].tag != 6 {
+        if v.identifier != 0x30 || v.children.len() != 2 || v.children[0].identifier != 6 {
             return Err(bad("snmp_varbind", "invalid binding envelope"));
         }
     }
     d = d.num(
         "varbind_count",
         bindings.children.len() as u64,
-        bindings.start,
+        bindings.header.start,
         bindings.end,
     );
     d.issues

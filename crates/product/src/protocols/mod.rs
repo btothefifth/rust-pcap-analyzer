@@ -2,7 +2,7 @@
 //! Per-field offsets describe the current message, never an invented packet.
 use pcap_evidence_core::{json::Json, Error, ErrorCode, Result};
 use pcap_evidence_protocols::framing as common;
-pub use pcap_evidence_protocols::framing::{ber, BerElement, Field, Frame, MAX_FRAME};
+pub use pcap_evidence_protocols::framing::{Field, Frame, MAX_FRAME};
 use pcap_evidence_protocols::it::{self, TextProtocol};
 use pcap_evidence_protocols::{
     bacnet, cip, fieldbus, iec104, iec61850, industrial, iso, opcua, stp,

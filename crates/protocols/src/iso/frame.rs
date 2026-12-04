@@ -2,13 +2,18 @@
 use crate::framing::*;
 use pcap_evidence_core::{Error, ErrorCode, Result};
 pub fn mms(b: &[u8]) -> Result<Frame> {
-    let t = ber(b)?;
-    if !(0xa0..=0xad).contains(&t.tag) {
+    let t = crate::ber::envelope(b)?;
+    if !(0xa0..=0xad).contains(&t.identifier) {
         return Err(bad("mms_pdu", "MMS envelope tag outside subset"));
     }
-    let mut d = Frame::new(t.end).num("pdu_tag", t.tag, 0, 1);
-    if let Some(c) = t.children.first().filter(|c| c.tag == 2) {
-        d = d.num("invoke_id", ber_uint(b, c)?, c.value_start, c.end);
+    let mut d = Frame::new(t.end).num("pdu_tag", t.identifier, 0, 1);
+    if let Some(c) = t.children.first().filter(|c| c.identifier == 2) {
+        d = d.num(
+            "invoke_id",
+            crate::ber::envelope_uint(b, c)?,
+            c.content.start,
+            c.end,
+        );
     }
     d.issues
         .push("mms_service_and_iso_presentation_layers_not_decoded");

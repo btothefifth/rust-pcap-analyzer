@@ -2,9 +2,10 @@
 use pcap_evidence::json::Json;
 #[cfg(feature = "extensions")]
 use pcap_evidence::protocol::{ProbeInput, ProbeResult, ProbeTransport};
-use pcap_evidence_product::{layer, protocols::ber};
+use pcap_evidence_product::layer;
 #[cfg(feature = "extensions")]
 use pcap_evidence_product::{protocols::Protocol, registry::FramingPlugin};
+use pcap_evidence_protocols::ber::envelope as ber;
 #[cfg(feature = "extensions")]
 use pcap_evidence_stream::plugin::ProtocolDetector;
 #[test]

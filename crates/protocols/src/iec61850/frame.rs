@@ -18,9 +18,9 @@ pub fn iec61850(goose: bool, b: &[u8]) -> Result<Frame> {
             "security/extension words outside subset",
         ));
     }
-    let tree = ber(&b[8..n])?;
+    let tree = crate::ber::envelope(&b[8..n])?;
     let tag = if goose { 0x61 } else { 0x60 };
-    if tree.tag != tag || tree.end != n - 8 {
+    if tree.identifier != tag || tree.end != n - 8 {
         return Err(bad("iec61850_ber", "wrong tag or trailing bytes"));
     }
     let mut d = Frame::new(n)
@@ -28,14 +28,19 @@ pub fn iec61850(goose: bool, b: &[u8]) -> Result<Frame> {
         .num("length", n as u64, 2, 4)
         .num("ber_children", tree.children.len() as u64, 8, n);
     for c in &tree.children {
-        let name = match (goose, c.tag) {
+        let name = match (goose, c.identifier) {
             (true, 0x85) => Some("state_number"),
             (true, 0x86) => Some("sequence_number"),
             (false, 0x80) => Some("asdu_count"),
             _ => None,
         };
         if let Some(name) = name {
-            d = d.num(name, ber_uint(&b[8..n], c)?, 8 + c.value_start, 8 + c.end);
+            d = d.num(
+                name,
+                crate::ber::envelope_uint(&b[8..n], c)?,
+                8 + c.content.start,
+                8 + c.end,
+            );
         }
     }
     d.issues
