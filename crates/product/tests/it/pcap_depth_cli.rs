@@ -1,6 +1,7 @@
 use pcap_evidence_testkit::bgp::{
     as_path_segment, attribute, mrt, prefix, AS_PATH, AS_SEQUENCE, NEXT_HOP, ORIGIN,
 };
+use pcap_evidence_testkit::json::{self, Value};
 use pcap_evidence_testkit::{cli, scratch};
 use std::{fs, path::PathBuf};
 
@@ -32,7 +33,6 @@ use pcap_evidence_testkit::{
     bgp::{self, Open},
     capture::{Pcap, LINKTYPE_IPV4},
     hex,
-    json::{self, Value},
     packet::{Ipv4, Tcp, PROTOCOL_TCP},
     sha256,
 };
@@ -198,9 +198,19 @@ fn dnp3_pcap_depth_consumes_assembled_and_fragment_evidence() {
         String::from_utf8_lossy(&result.stderr)
     );
     let events = fs::read_to_string(workspace.join("events.ndjson")).expect("events output");
-    assert!(events.contains("\"depth_fragments\""));
-    assert!(events.contains("\"depth_assembled\""));
-    assert!(events.contains("\"application_object_evidence\""));
+    let events = json::lines(events);
+    for member in [
+        "depth_fragments",
+        "depth_assembled",
+        "application_object_evidence",
+    ] {
+        assert!(
+            events
+                .iter()
+                .any(|event| !event.find_all(member).is_empty()),
+            "no event has a {member:?} member"
+        );
+    }
 }
 
 // Each fixture traverses TCP reconstruction, the shallow framer, DeepSink,
@@ -683,30 +693,82 @@ fn bgp_pcap_depth_emits_normalized_route_evidence() {
         String::from_utf8_lossy(&result.stderr)
     );
     let events = fs::read_to_string(workspace.join("events.ndjson")).expect("events output");
-    assert!(events.contains("\"protocol\":\"bgp\""));
-    assert!(events.contains("\"depth_bgp\""));
-    assert!(events.contains("\"depth_bgp_pipeline\""));
+    let event_values = json::lines(&events);
+    assert!(!json::where_str(&event_values, "event.protocol", "bgp").is_empty());
+    for path in [
+        "event.data.depth_bgp",
+        "event.data.depth_bgp_pipeline",
+        "event.data.depth_bgp_session_summary",
+    ] {
+        assert!(
+            event_values.iter().any(|event| event.has(path)),
+            "no event has {path}"
+        );
+    }
     assert!(events.contains("pcap-evidence.bgp.pipeline-receipt.v1"));
-    assert!(events.contains("\"depth_bgp_session_summary\""));
     assert!(events.contains("pcap-evidence.bgp.session-summary.v1"));
     assert!(events.contains("event-sha256:"));
     assert!(events.contains("pcap-evidence.bgp.route-evidence.v1"));
-    assert!(events.contains("\"source_kind\":\"captured\""));
+    assert!(!json::where_str(
+        &event_values,
+        "event.data.depth_bgp.source_kind",
+        "captured"
+    )
+    .is_empty());
     // A passive capture proves bilateral advertisements and observed ordering,
     // not endpoint negotiation truth. The UPDATE must nevertheless be decoded
     // only after both OPEN records have been observed in capture order.
-    assert!(events.contains("\"negotiation_established\":false"));
-    assert!(events.contains("\"basis\":\"both_four_octet_advertisements\""));
-    assert!(events.contains("\"active_routes\":1"));
-    assert!(events.contains("\"route_entries\":1"));
-    assert!(events.contains("\"session_events\":3"));
-    assert!(events.contains("\"prefix\":{\"address\":\"203.0.113.0\",\"afi\":1,\"length\":24"));
-    assert!(events.contains("\"effective_as_path\":[{\"kind\":2,\"values\":[70000]}]"));
-    let reverse_open = events
-        .find("\"identifier\":\"192.0.2.2\"")
+    assert!(event_values.iter().any(|event| event
+        .get("event.data.depth_bgp.negotiation_established")
+        .is_some_and(|value| *value == false)));
+    assert!(!json::where_str(
+        &event_values,
+        "event.data.depth_bgp.producer_context.capability_layout.basis",
+        "both_four_octet_advertisements"
+    )
+    .is_empty());
+    let summary = event_values
+        .iter()
+        .find_map(|event| event.get("event.data.depth_bgp_session_summary"))
+        .expect("session summary event");
+    assert_eq!(summary.u64_at("active_routes"), 1);
+    assert_eq!(summary.u64_at("route_entries"), 1);
+    assert_eq!(summary.u64_at("session_events"), 3);
+    // A prefix object that opens with exactly these three members, in this order.
+    let prefix_head = [
+        ("address", Value::String("203.0.113.0".into())),
+        ("afi", Value::Number("1".into())),
+        ("length", Value::Number("24".into())),
+    ];
+    assert!(event_values
+        .iter()
+        .flat_map(|event| event.find_all("prefix"))
+        .any(|prefix| prefix.as_object().is_some_and(|members| {
+            members.len() >= prefix_head.len()
+                && members.iter().zip(&prefix_head).all(
+                    |((name, value), (expected_name, expected))| {
+                        name == expected_name && value == expected
+                    },
+                )
+        })));
+    let effective_as_path = json::document(r#"[{"kind":2,"values":[70000]}]"#);
+    assert!(event_values
+        .iter()
+        .flat_map(|event| event.find_all("effective_as_path"))
+        .any(|path| *path == effective_as_path));
+    // Objects in output order, across lines: the opposite-direction OPEN identifier
+    // must come before the UPDATE's route prefix.
+    let objects: Vec<&Value> = event_values
+        .iter()
+        .flat_map(|event| event.descendants())
+        .collect();
+    let reverse_open = objects
+        .iter()
+        .position(|value| value.member_is("identifier", "192.0.2.2"))
         .expect("opposite-direction OPEN evidence");
-    let update = events
-        .find("\"address\":\"203.0.113.0\"")
+    let update = objects
+        .iter()
+        .position(|value| value.member_is("address", "203.0.113.0"))
         .expect("UPDATE evidence");
     assert!(
         reverse_open < update,
@@ -716,7 +778,7 @@ fn bgp_pcap_depth_emits_normalized_route_evidence() {
 
     let receipt = fs::read_to_string(workspace.join("receipt.json")).expect("depth receipt");
     assert!(receipt.contains("pcap-evidence.bgp.source-journal.v1"));
-    assert!(receipt.contains("\"sealed\":true"));
+    assert!(json::document(&receipt).bool_at("bgp_journal.sealed"));
     assert!(receipt.contains(&capture_sha256));
     let journal = workspace.join("bgp.journal");
     assert!(journal.is_file());
@@ -741,10 +803,17 @@ fn bgp_pcap_depth_emits_normalized_route_evidence() {
     let state_bytes = fs::read(&state).expect("persisted BGP state");
     let state_text = String::from_utf8(state_bytes.clone()).expect("state is UTF-8");
     assert!(state_text.contains("pcap-evidence.bgp.journal-replay.v1"));
-    assert!(state_text.contains("\"fresh_process_reduction\":true"));
-    assert!(state_text.contains("\"active_routes\":1"));
-    assert!(state_text.contains("\"address\":\"203.0.113.0\""));
-    assert!(state_text.contains("\"values\":[70000]"));
+    let state_value = json::document(&state_text);
+    assert!(state_value.bool_at("fresh_process_reduction"));
+    assert_eq!(state_value.u64_at("sessions[0].summary.active_routes"), 1);
+    assert_eq!(
+        state_value.str_at("sessions[0].state.routes[0].prefix.address"),
+        "203.0.113.0"
+    );
+    assert_eq!(
+        state_value.at("sessions[0].state.routes[0].versions[0].attributes.as_path[0].values"),
+        &json::document("[70000]")
+    );
 
     let query = root.join("bgp-session.json");
     let queried = cli::run(
@@ -767,7 +836,10 @@ fn bgp_pcap_depth_emits_normalized_route_evidence() {
     let query_text = fs::read_to_string(&query).expect("BGP session query");
     assert!(query_text.contains("pcap-evidence.bgp.session-query.v1"));
     assert!(query_text.contains("pcap-evidence.bgp.session-snapshot.v1"));
-    assert!(query_text.contains("\"status\":\"active\""));
+    assert_eq!(
+        json::document(&query_text).str_at("occurrences[0].state.routes[0].status"),
+        "active"
+    );
 
     let export = root.join("bgp-export.ndjson");
     let exported = cli::run(
@@ -914,8 +986,9 @@ fn bgp_mrt_cli_persists_replays_queries_and_exports_source_bound_candidates() {
     assert!(!workspace.join("bgp.mrt.partial").exists());
     let receipt = fs::read_to_string(workspace.join("receipt.json")).expect("MRT receipt");
     assert!(receipt.contains("pcap-evidence.bgp.mrt-import-receipt.v2"));
-    assert!(receipt.contains("\"collector_candidates\":\"1\""));
-    assert!(receipt.contains("\"source_authenticated\":false"));
+    let receipt_value = json::document(&receipt);
+    assert_eq!(receipt_value.str_at("collector_candidates"), "1");
+    assert!(!receipt_value.bool_at("source_authenticated"));
 
     let state = root.join("mrt-state.json");
     let replayed = cli::run(
@@ -936,11 +1009,23 @@ fn bgp_mrt_cli_persists_replays_queries_and_exports_source_bound_candidates() {
     let state_bytes = fs::read(&state).expect("MRT state output");
     let state_text = String::from_utf8(state_bytes.clone()).expect("MRT state is UTF-8");
     assert!(state_text.contains("pcap-evidence.bgp.mrt-replay.v4"));
-    assert!(state_text.contains("\"status\":\"collector_candidate\""));
-    assert!(state_text.contains("\"status\":\"missing_scope\""));
-    assert!(state_text.contains("\"address\":\"203.0.113.0\""));
-    assert!(state_text.contains("\"direction\":null"));
-    assert!(state_text.contains("\"endpoint_state_claimed\":false"));
+    let state_value = json::document(&state_text);
+    assert_eq!(
+        state_value.str_at("collector_candidates[0].status"),
+        "collector_candidate"
+    );
+    assert_eq!(
+        state_value.str_at("candidate_state.outcomes[0].status"),
+        "missing_scope"
+    );
+    assert_eq!(
+        state_value.str_at("collector_candidates[0].prefix.address"),
+        "203.0.113.0"
+    );
+    assert!(state_value
+        .at("collector_candidates[0].direction")
+        .is_null());
+    assert!(!state_value.bool_at("endpoint_state_claimed"));
 
     let query = root.join("mrt-session.json");
     let queried = cli::run(
@@ -959,8 +1044,9 @@ fn bgp_mrt_cli_persists_replays_queries_and_exports_source_bound_candidates() {
     let query_text = fs::read_to_string(&query).expect("MRT query output");
     assert!(query_text.contains("pcap-evidence.bgp.imported-session-query.v4"));
     assert!(query_text.contains("collector_candidate"));
-    assert!(query_text.contains("\"observation_index\":\"0\""));
-    assert!(query_text.contains("\"observations\":["));
+    let query_value = json::document(&query_text);
+    assert_eq!(query_value.str_at("observations[0].observation_index"), "0");
+    assert!(!query_value.array_at("observations").is_empty());
 
     let export = root.join("mrt-export.ndjson");
     let exported = cli::run(
@@ -976,18 +1062,30 @@ fn bgp_mrt_cli_persists_replays_queries_and_exports_source_bound_candidates() {
     assert!(exported.success());
     let export_text = fs::read_to_string(&export).expect("MRT export output");
     assert!(export_text.contains("pcap-evidence.bgp.export-header.v4"));
-    assert!(export_text.contains("\"source_kind\":\"imported\""));
+    let export_values = json::lines(&export_text);
+    assert_eq!(export_values[0].str_at("source_kind"), "imported");
     assert!(export_text.contains("pcap-evidence.bgp.mrt-record-summary.v1"));
     assert!(export_text.contains("pcap-evidence.bgp.mrt-observation.v1"));
     assert!(export_text.contains("pcap-evidence.bgp.collector-candidate.v2"));
-    assert_eq!(export_text.matches("\"normalized_observation\"").count(), 1);
+    // Exactly one member, and no string value, is called "normalized_observation".
+    assert_eq!(
+        export_values
+            .iter()
+            .map(|line| line.find_all("normalized_observation").len())
+            .sum::<usize>(),
+        1
+    );
+    assert!(!export_values
+        .iter()
+        .flat_map(Value::descendants)
+        .any(|value| *value == "normalized_observation"));
     let export_lines: Vec<_> = export_text.lines().collect();
     assert_eq!(export_lines.len(), 6);
     assert!(export_lines[0].contains("pcap-evidence.bgp.export-header.v4"));
     assert!(export_lines[1].contains("pcap-evidence.bgp.adj-rib-in-candidate.v1"));
-    assert!(export_lines[1].contains("\"entries\":[]"));
-    assert!(export_lines[1].contains("\"end_of_rib\":[]"));
-    assert!(export_lines[1].contains("\"endpoint_state_claimed\":false"));
+    assert!(export_values[1].array_at("entries").is_empty());
+    assert!(export_values[1].array_at("end_of_rib").is_empty());
+    assert!(!export_values[1].bool_at("endpoint_state_claimed"));
 
     let overwrite = cli::run(
         env!("CARGO_BIN_EXE_pcap-depth"),
