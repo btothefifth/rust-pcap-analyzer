@@ -1,12 +1,19 @@
 //! Integration with the existing typed event pipeline. A disk-backed packet map
 //! permits late message witnesses without a capture-sized RAM hash map.
+//!
+//! Packet rows are written from the bytes each packet event carries. The
+//! source is read again only to materialise a span on request, and each such
+//! read is held against the row's digest (`SourceMismatch` when the capture
+//! changed). The whole capture is hashed when the sink starts and again at
+//! `finish`, where that hash must also equal the digest of the bytes the
+//! stream analysed.
 use super::{model::*, Context, Limits};
 use pcap_evidence_core::{
     json::Json,
     provenance::{EvidenceBytes, PacketId},
     sha256, Error, ErrorCode, Result,
 };
-use pcap_evidence_stream::{Event, EventKind, EventSink};
+use pcap_evidence_stream::{CapturedPacket, Event, EventKind, EventSink};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs::{File, OpenOptions},
@@ -42,8 +49,11 @@ impl PacketMap {
             namespace,
         })
     }
-    pub fn record(&mut self, event: &Event) -> Result<EvidenceBytes> {
-        let frame = number(get(&event.data, "frame"))?;
+    /// Writes the packet's row from the bytes its event carried and the
+    /// digest the stream computed for them; the source is not read. A later
+    /// `span` re-reads the source and holds it against this digest.
+    pub fn record(&mut self, packet: &CapturedPacket<'_>) -> Result<EvidenceBytes> {
+        let frame = packet.id.frame;
         if frame
             != self
                 .rows
@@ -52,24 +62,10 @@ impl PacketMap {
         {
             return Err(bad("packet_map", 0, "packet ordinals must be contiguous"));
         }
-        let record = number(get(&event.data, "record_offset"))?;
-        let offset = number(get(&event.data, "data_offset"))?;
-        let cap = usize::try_from(number(get(&event.data, "captured_length"))?)
-            .map_err(|_| Error::limit("packet_length"))?;
-        if cap > 1024 * 1024 {
+        let record = packet.id.record_offset;
+        let raw = packet.data;
+        if raw.len() > 1024 * 1024 {
             return Err(Error::limit("packet_map_input"));
-        }
-        let mut raw = vec![0; cap];
-        self.source.seek(SeekFrom::Start(offset))?;
-        self.source.read_exact(&mut raw)?;
-        let hash = sha256::digest(&raw);
-        if get(&event.data, "packet_sha256") != Some(&Json::String(sha256::hex(&hash))) {
-            return Err(Error::new(
-                ErrorCode::SourceMismatch,
-                offset,
-                "depth_source",
-                "packet changed during analysis",
-            ));
         }
         let end = frame
             .checked_mul(ROW as u64)
@@ -77,10 +73,11 @@ impl PacketMap {
             .ok_or_else(|| Error::limit("depth_packet_map_disk"))?;
         let mut row = [0u8; ROW];
         row[..8].copy_from_slice(&record.to_le_bytes());
-        row[8..16].copy_from_slice(&offset.to_le_bytes());
-        row[16..24].copy_from_slice(&(cap as u64).to_le_bytes());
-        row[24..56].copy_from_slice(&hash);
-        if let Some(time) = capture_time(get(&event.data, "timestamp_ns")) {
+        row[8..16].copy_from_slice(&packet.data_offset.to_le_bytes());
+        row[16..24].copy_from_slice(&(raw.len() as u64).to_le_bytes());
+        row[24..56].copy_from_slice(&packet.sha256);
+        // Times outside i64 nanoseconds are recorded as unavailable.
+        if let Some(time) = packet.time.and_then(|t| i64::try_from(t).ok()) {
             row[56..64].copy_from_slice(&time.to_le_bytes());
             row[64] = 1;
         }
@@ -88,7 +85,7 @@ impl PacketMap {
         self.index.write_all(&row)?;
         self.rows = frame;
         Ok(EvidenceBytes::from_packet(
-            &raw,
+            raw,
             PacketId {
                 capture: self.namespace,
                 frame,
@@ -220,14 +217,6 @@ impl PacketMap {
         self.index.sync_all()?;
         Ok(())
     }
-}
-
-fn capture_time(value: Option<&Json>) -> Option<i64> {
-    let Some(Json::String(text)) = value else {
-        return None;
-    };
-    let time = text.parse::<i64>().ok()?;
-    (time.to_string() == *text).then_some(time)
 }
 
 // The stream producer names canonical endpoint a as source and b as
@@ -478,7 +467,22 @@ impl<'a> DeepSink<'a> {
         Ok(())
     }
 
-    pub fn finish(mut self) -> Result<Option<pcap_evidence_bgp::store::captured::JournalReceipt>> {
+    /// Binds the run to its source: `analysed_sha256` is the digest of the
+    /// bytes the stream read (its `Summary::source_sha256`). It must equal the
+    /// capture hash taken when the sink started, and the capture must still
+    /// hash to it now.
+    pub fn finish(
+        mut self,
+        analysed_sha256: &[u8; 32],
+    ) -> Result<Option<pcap_evidence_bgp::store::captured::JournalReceipt>> {
+        if *analysed_sha256 != self.map.namespace() {
+            return Err(Error::new(
+                ErrorCode::SourceMismatch,
+                0,
+                "depth_source",
+                "capture changed during analysis",
+            ));
+        }
         self.map.verify_source()?;
         self.bgp_journal
             .take()
@@ -546,6 +550,14 @@ impl<'a> DeepSink<'a> {
         }
     }
     fn augment(&mut self, e: &Event) -> Result<Event> {
+        self.observe(e, None)
+    }
+    fn augment_packet(&mut self, e: &Event, packet: &CapturedPacket<'_>) -> Result<Event> {
+        self.observe(e, Some(packet))
+    }
+    /// `packet` is the captured packet behind a `Packet` event, and None for
+    /// every other event.
+    fn observe(&mut self, e: &Event, packet: Option<&CapturedPacket<'_>>) -> Result<Event> {
         let mut own = e.clone();
         if e.kind == EventKind::CaptureStart {
             set(
@@ -560,8 +572,16 @@ impl<'a> DeepSink<'a> {
             )?;
         }
         if e.kind == EventKind::Packet {
-            let raw = self.map.record(e)?;
-            let link = number(get(&e.data, "link_type"))?;
+            let packet = packet.ok_or_else(|| {
+                Error::new(
+                    ErrorCode::Invariant,
+                    0,
+                    "depth_packet",
+                    "packet event without its captured bytes",
+                )
+            })?;
+            let raw = self.map.record(packet)?;
+            let link = packet.link_type;
             if link == 195 || link == 230 {
                 set(
                     &mut own.data,
@@ -946,6 +966,10 @@ impl EventSink for DeepSink<'_> {
         let own = self.augment(event)?;
         self.inner.emit(&own)
     }
+    fn emit_packet(&mut self, event: &Event, packet: &CapturedPacket<'_>) -> Result<u64> {
+        let own = self.augment_packet(event, packet)?;
+        self.inner.emit_packet(&own, packet)
+    }
 }
 
 #[cfg(test)]
@@ -1038,13 +1062,8 @@ mod tests {
                 |sink, _| {
                     for (i, raw) in [a.as_slice(), b.as_slice()].into_iter().enumerate() {
                         let frame = i as u64 + 1;
-                        sink.augment(&captured_packet(
-                            frame,
-                            if i == 0 { 0 } else { a.len() },
-                            raw,
-                            Json::Null,
-                        ))
-                        .unwrap();
+                        record_packet(sink, frame, if i == 0 { 0 } else { a.len() }, raw, None)
+                            .unwrap();
                         let mut event = message(frame);
                         event.protocol = Some("bacnet_ip".into());
                         event.evidence = Evidence::bytes(&EvidenceBytes::from_packet(
@@ -1090,19 +1109,15 @@ mod tests {
     }
 
     fn map_message(sink: &mut DeepSink<'_>, bytes: &[u8]) -> Event {
-        let packet = Event::new(
-            EventKind::Packet,
-            EvidenceStatus::Observed,
-            Json::object([
-                ("frame", "1".into()),
-                ("record_offset", "0".into()),
-                ("data_offset", "0".into()),
-                ("captured_length", bytes.len().to_string().into()),
-                ("packet_sha256", sha256::hex(&sha256::digest(bytes)).into()),
-                ("link_type", 228usize.into()),
-            ]),
-        );
-        sink.augment(&packet).unwrap();
+        let (packet, captured) = captured_packet(1, 0, bytes, None);
+        let captured = CapturedPacket {
+            id: PacketId {
+                record_offset: 0,
+                ..captured.id
+            },
+            ..captured
+        };
+        sink.augment_packet(&packet, &captured).unwrap();
         let mut event = message(1);
         event.evidence = Evidence::bytes(&EvidenceBytes::from_packet(
             bytes,
@@ -1116,8 +1131,15 @@ mod tests {
         event
     }
 
-    fn captured_packet(frame: u64, offset: usize, bytes: &[u8], time: Json) -> Event {
-        Event::new(
+    /// A packet event and the captured packet the stream would hand over
+    /// with it.
+    fn captured_packet(
+        frame: u64,
+        offset: usize,
+        bytes: &[u8],
+        time: Option<i128>,
+    ) -> (Event, CapturedPacket<'_>) {
+        let event = Event::new(
             EventKind::Packet,
             EvidenceStatus::Observed,
             Json::object([
@@ -1127,9 +1149,35 @@ mod tests {
                 ("captured_length", bytes.len().to_string().into()),
                 ("packet_sha256", sha256::hex(&sha256::digest(bytes)).into()),
                 ("link_type", 228usize.into()),
-                ("timestamp_ns", time),
+                (
+                    "timestamp_ns",
+                    time.map_or(Json::Null, |t| t.to_string().into()),
+                ),
             ]),
-        )
+        );
+        let packet = CapturedPacket {
+            id: PacketId {
+                capture: [3; 32],
+                frame,
+                record_offset: frame * 100,
+            },
+            link_type: 228,
+            data_offset: offset as u64,
+            time,
+            data: bytes,
+            sha256: sha256::digest(bytes),
+        };
+        (event, packet)
+    }
+    fn record_packet(
+        sink: &mut DeepSink<'_>,
+        frame: u64,
+        offset: usize,
+        bytes: &[u8],
+        time: Option<i128>,
+    ) -> Result<Event> {
+        let (event, packet) = captured_packet(frame, offset, bytes, time);
+        sink.augment_packet(&event, &packet)
     }
 
     fn flow_start(session: u64, a: &str, b: &str) -> Event {
@@ -1170,25 +1218,25 @@ mod tests {
             let mut source: Vec<u8> = chunks.iter().flat_map(|c| c.iter().copied()).collect();
             source.push(b'x');
             for latest in [
-                Json::from("-50"),
-                Json::from("0"),
-                Json::from("-9223372036854775808"),
-                Json::Null,
-                Json::from("9223372036854775808"),
-                Json::from("not-a-time"),
+                Some(-50),
+                Some(0),
+                Some(i128::from(i64::MIN)),
+                None,
+                // Exact, but outside the i64 nanoseconds a row can hold.
+                Some(i128::from(i64::MAX) + 1),
+                Some(i128::from(i64::MIN) - 1),
             ] {
                 with_test_sink(Limits::default(), &source, |sink, root| {
                     let journal = root.join("metadata.journal");
                     sink.enable_bgp_journal(&journal, 8192).unwrap();
                     sink.augment(&flow_start(9, "198.51.100.1", "198.51.100.2"))
                         .unwrap();
-                    let times = [Json::from("1000"), Json::from("9000"), latest.clone()];
+                    let times = [Some(1000), Some(9000), latest];
                     let mut offset = 0;
                     let mut pieces = Vec::new();
                     for (index, chunk) in chunks.iter().enumerate() {
                         let frame = index as u64 + 1;
-                        sink.augment(&captured_packet(frame, offset, chunk, times[index].clone()))
-                            .unwrap();
+                        record_packet(sink, frame, offset, chunk, times[index]).unwrap();
                         pieces.push(EvidenceBytes::from_packet(
                             chunk,
                             PacketId {
@@ -1202,8 +1250,7 @@ mod tests {
                     }
                     // An unrelated later packet is carried only in packet refs;
                     // it contributes no raw span and must not select message time.
-                    sink.augment(&captured_packet(4, offset, b"x", "20000".into()))
-                        .unwrap();
+                    record_packet(sink, 4, offset, b"x", Some(20000)).unwrap();
                     let mut raw = pieces[frame_order[0] - 1].clone();
                     raw.append(&pieces[frame_order[1] - 1], 4096).unwrap();
                     raw.append(&pieces[frame_order[2] - 1], 4096).unwrap();
@@ -1223,10 +1270,10 @@ mod tests {
                         record_offset: 400,
                     });
                     let output = sink.augment(&event).unwrap();
-                    let expected = match &latest {
-                        Json::String(text) if text == "-50" => Some(-50),
-                        Json::String(text) if text == "0" => Some(0),
-                        Json::String(text) if text == "-9223372036854775808" => Some(i64::MIN),
+                    let expected = match latest {
+                        Some(-50) => Some(-50),
+                        Some(0) => Some(0),
+                        Some(t) if t == i128::from(i64::MIN) => Some(i64::MIN),
                         _ => None,
                     };
                     assert_eq!(
@@ -1380,9 +1427,8 @@ mod tests {
                     "run",
                 )
                 .unwrap();
-                map.record(&captured_packet(1, 0, b"a", "0".into()))
-                    .unwrap();
-                let result = map.record(&captured_packet(2, 1, b"b", "-1".into()));
+                map.record(&captured_packet(1, 0, b"a", Some(0)).1).unwrap();
+                let result = map.record(&captured_packet(2, 1, b"b", Some(-1)).1);
                 if budget == ROW as u64 * 2 {
                     result.unwrap();
                     assert_eq!(std::fs::metadata(&path).unwrap().len(), budget);
@@ -1660,6 +1706,159 @@ mod tests {
         let error = map.verify_source().unwrap_err();
         assert_eq!(error.code, ErrorCode::SourceMismatch);
         drop(map);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    fn span_of(sink: &DeepSink<'_>, bytes: &[u8], frame: u64, start: usize) -> Evidence {
+        Evidence::bytes(&EvidenceBytes::from_packet(
+            bytes,
+            PacketId {
+                capture: sink.map.namespace(),
+                frame,
+                record_offset: frame * 100,
+            },
+            start,
+        ))
+    }
+
+    #[test]
+    fn packet_rows_come_from_the_carried_bytes_without_reading_the_source() {
+        // The source holds none of the packet's bytes: a row written from a
+        // source read would fail; one written from the carried bytes does not.
+        with_test_sink(Limits::default(), &[], |sink, _| {
+            let output = record_packet(sink, 1, 0, b"abc", Some(5)).unwrap();
+            assert_eq!(output.kind, EventKind::Packet);
+            assert_eq!(sink.map.rows, 1);
+            // Materialising the span is the read, and it is refused.
+            let limits = sink.limits.clone();
+            let evidence = span_of(sink, b"bc", 1, 1);
+            assert_eq!(
+                sink.map.materialize(&evidence, &limits).unwrap_err().code,
+                ErrorCode::Io
+            );
+        });
+    }
+
+    #[test]
+    fn a_packet_changed_after_the_pass_is_refused_when_its_span_is_materialised() {
+        with_test_sink(Limits::default(), b"abcdef", |sink, root| {
+            record_packet(sink, 1, 0, b"abc", None).unwrap();
+            record_packet(sink, 2, 3, b"def", None).unwrap();
+            let limits = sink.limits.clone();
+            let first = span_of(sink, b"bc", 1, 1);
+            let second = span_of(sink, b"ef", 2, 1);
+            assert_eq!(
+                sink.map.materialize(&second, &limits).unwrap().data(),
+                b"ef"
+            );
+            // The second packet changes in place; the first does not.
+            std::fs::write(root.join("source.bin"), b"abcdXf").unwrap();
+            assert_eq!(sink.map.materialize(&first, &limits).unwrap().data(), b"bc");
+            let error = sink.map.materialize(&second, &limits).unwrap_err();
+            assert_eq!(error.code, ErrorCode::SourceMismatch);
+            assert_eq!(error.field, "depth_source");
+            assert_eq!(error.offset, 3);
+            assert_eq!(error.detail, "packet no longer matches producer");
+            assert_eq!(
+                sink.map.verify_source().unwrap_err().code,
+                ErrorCode::SourceMismatch
+            );
+        });
+    }
+
+    #[test]
+    fn zigbee_link_frames_are_decoded_from_the_carried_bytes() {
+        // A data frame, then a header the decoder refuses: either outcome
+        // must come from the bytes the packet event carried.
+        let frames: [&[u8]; 2] = [
+            &[0x41, 0x88, 7, 0x34, 0x12, 0xff, 0xff, 0, 0, 1, 2],
+            &[0x41],
+        ];
+        // The source does not hold these bytes, so no outcome can come from it.
+        with_test_sink(Limits::default(), &[], |sink, _| {
+            for (index, bytes) in frames.into_iter().enumerate() {
+                for link in [195u32, 230, 228] {
+                    let frame = sink.map.rows + 1;
+                    let (event, packet) = captured_packet(frame, index, bytes, None);
+                    let packet = CapturedPacket {
+                        link_type: link,
+                        ..packet
+                    };
+                    let output = sink.augment_packet(&event, &packet).unwrap();
+                    let observed = get(&output.data, "depth_observation");
+                    if link == 228 {
+                        assert!(observed.is_none());
+                        continue;
+                    }
+                    let raw = EvidenceBytes::from_packet(
+                        bytes,
+                        PacketId {
+                            capture: sink.map.namespace(),
+                            frame,
+                            record_offset: frame * 100,
+                        },
+                        0,
+                    );
+                    let expected = outcome(pcap_evidence_protocols::zigbee::decode(
+                        &raw,
+                        link == 195,
+                        &sink.limits,
+                    ));
+                    assert_eq!(observed, Some(&expected));
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn a_packet_event_without_its_bytes_is_refused() {
+        with_test_sink(Limits::default(), b"abc", |sink, _| {
+            let (event, _) = captured_packet(1, 0, b"abc", None);
+            let error = EventSink::emit(sink, &event).unwrap_err();
+            assert_eq!(error.code, ErrorCode::Invariant);
+            assert_eq!(error.field, "depth_packet");
+            assert_eq!(sink.map.rows, 0);
+        });
+    }
+
+    #[test]
+    fn finish_binds_the_analysed_bytes_to_the_source() {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "pcap-depth-source-binding-{}-{nonce}",
+            std::process::id()
+        ));
+        std::fs::create_dir(&root).unwrap();
+        let source_path = root.join("source.pcap");
+        std::fs::write(&source_path, b"original capture").unwrap();
+        for (index, analysed) in [b"original capture", b"changed capture!"]
+            .into_iter()
+            .enumerate()
+        {
+            let mut inner = NullSink::default();
+            let sink = DeepSink::new(
+                &mut inner,
+                File::open(&source_path).unwrap(),
+                &root.join(format!("packet-{index}.map")),
+                4096,
+                Limits::default(),
+                Context::default(),
+            )
+            .unwrap();
+            // The source is unchanged; only what the stream read differs.
+            let result = sink.finish(&sha256::digest(analysed));
+            if index == 0 {
+                assert!(result.unwrap().is_none());
+            } else {
+                let error = result.unwrap_err();
+                assert_eq!(error.code, ErrorCode::SourceMismatch);
+                assert_eq!(error.field, "depth_source");
+                assert_eq!(error.detail, "capture changed during analysis");
+            }
+        }
         std::fs::remove_dir_all(root).unwrap();
     }
 }

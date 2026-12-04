@@ -166,8 +166,9 @@ fn analyze(v: &[String]) -> Result<()> {
                     profile: "ics-full".into(),
                     emitted: 0,
                 };
-                analyze_reader(BufReader::new(f), config.clone(), &registry, &mut product)?;
-                bgp_receipt = sink.finish()?;
+                let summary =
+                    analyze_reader(BufReader::new(f), config.clone(), &registry, &mut product)?;
+                bgp_receipt = sink.finish(&summary.source_sha256)?;
             }
             output.finish()?;
         } else {
@@ -198,8 +199,9 @@ fn analyze(v: &[String]) -> Result<()> {
                         profile: "ics-full".into(),
                         emitted: 0,
                     };
-                    analyze_reader(BufReader::new(f), config.clone(), &registry, &mut product)?;
-                    bgp_receipt = sink.finish()?;
+                    let summary =
+                        analyze_reader(BufReader::new(f), config.clone(), &registry, &mut product)?;
+                    bgp_receipt = sink.finish(&summary.source_sha256)?;
                 }
                 output.finish()?;
             }
