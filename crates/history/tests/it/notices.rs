@@ -11,11 +11,10 @@ use std::fs;
 
 /// Verifies a workspace written by the first journal format, then recovers it from the prefix
 /// before its seal and expects the sealed journal back byte for byte.
-fn check_v1_replay(fixture: &str, notices: u64) {
-    let old = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("fixtures")
-        .join(fixture);
-    let source = old.join("source.pcap");
+fn check_v1_replay(capture: &str, fixture: &str, notices: u64) {
+    let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures");
+    let old = fixtures.join(fixture);
+    let source = fixtures.join(capture);
     let temp = scratch!("history");
     let cancel = Cancellation::default();
     let verified = verify_file(&source, &old, &temp.join("verified"), &cancel).unwrap();
@@ -122,12 +121,12 @@ fn unsupported_checksum_operands_survive_history_journal_and_query_projection() 
 fn gre_rejection_notices_replay_from_the_v1_seal() {
     // Written by pcap-history at 03a86f8 from a bad checksum, a nonzero GRE
     // reserved field with a valid checksum, and an ordinary TCP data segment.
-    check_v1_replay("gre-checksum-v1", 2);
+    check_v1_replay("gre-checksum.pcap", "gre-checksum-v1", 2);
 }
 
 #[test]
 fn ipv4_rejection_precedence_replays_from_the_v1_seal() {
     // The base writer saw a short IPv4 packet with a reserved flag, followed
     // by shorter, longer, and byte-conflicting terminal fragments.
-    check_v1_replay("ipv4-notices-v1", 7);
+    check_v1_replay("ipv4-notices.pcap", "ipv4-notices-v1", 7);
 }
