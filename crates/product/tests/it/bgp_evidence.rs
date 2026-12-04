@@ -234,11 +234,11 @@ fn caller_order_and_all_records_survive_clock_regressions() {
     let lines: Vec<_> = text.lines().collect();
     let line_docs = json::lines(&text);
     assert_eq!(lines.len(), 6);
-    assert!(line_docs[0].any_member("seconds", "30"));
-    assert!(line_docs[1].any_member("seconds", "20"));
+    assert!(line_docs[0].any_member("seconds", &30u64));
+    assert!(line_docs[1].any_member("seconds", &20u64));
     assert!(lines[2].contains("opaque_record"));
     assert!(line_docs[3].any_member("sequence_ordinal", "1"));
-    assert!(line_docs[3].any_member("seconds", "2"));
+    assert!(line_docs[3].any_member("seconds", &2u64));
     assert!(line_docs.last().unwrap().any_member("complete", &true));
 }
 
@@ -407,7 +407,7 @@ fn exact_microseconds_and_clock_scope_never_sort_or_merge_sources() {
     );
     assert_eq!(manifest.coverage.selected, 1);
     let text = String::from_utf8(bytes).unwrap();
-    assert!(json::lines(&text)[0].any_member("microseconds", "123456"));
+    assert!(json::lines(&text)[0].any_member("microseconds", &123456u64));
     assert!(text.lines().nth(1).unwrap().contains("outside_clock_scope"));
 }
 
@@ -528,17 +528,17 @@ fn missing_and_invalid_et_microseconds_remain_unknown_without_zero_fallback() {
     let row_docs = json::lines(&text);
     assert!(row_docs[0].any_member("validity", "seconds"));
     assert!(row_docs[0].any_member("time_ns", "30000000000"));
-    assert!(row_docs[1].any_member("seconds", "31"));
+    assert!(row_docs[1].any_member("seconds", &31u64));
     assert!(row_docs[1].any_member("microseconds", &Value::Null));
     assert!(row_docs[1].any_member("validity", "missing_microseconds"));
     assert!(row_docs[1].any_member("precision", "unknown"));
     assert!(row_docs[1].any_member("time_ns", &Value::Null));
     assert!(row_docs[1].any_member("window_disposition", "unknown_time"));
-    assert!(row_docs[2].any_member("microseconds", "1000000"));
+    assert!(row_docs[2].any_member("microseconds", &1000000u64));
     assert!(row_docs[2].any_member("validity", "invalid_microseconds"));
     assert!(row_docs[2].any_member("time_ns", &Value::Null));
     assert!(row_docs[2].any_member("selected", &false));
-    assert!(row_docs[4].any_member("microseconds", "999999"));
+    assert!(row_docs[4].any_member("microseconds", &999999u64));
     assert!(row_docs[4].any_member("validity", "microseconds"));
     assert!(row_docs[4].any_member("time_ns", "33999999000"));
     assert!(manifest
@@ -600,7 +600,7 @@ fn invalid_et_cannot_acquire_numeric_precision_through_observation_clock() {
     assert_eq!(manifest.coverage.selected, 0);
     let text = String::from_utf8(bytes).unwrap();
     let update_doc = json::document(text.lines().nth(5).unwrap());
-    assert!(update_doc.any_member("microseconds", "1000000"));
+    assert!(update_doc.any_member("microseconds", &1000000u64));
     assert!(update_doc.any_member("observation_time_ns", &Value::Null));
     assert!(update_doc.any_member("observed_at_ns", &Value::Null));
     assert!(update_doc.any_member("window_disposition", "unknown_time"));

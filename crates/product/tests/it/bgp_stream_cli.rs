@@ -226,6 +226,17 @@ fn int_at(value: &Value, path: &str) -> i128 {
     int(value.at(path))
 }
 
+/// The MRT record time's seconds: a u32, so a JSON number.
+#[track_caller]
+fn seconds_at(row: &Value) -> i128 {
+    let value = row.at("mrt_record_time.seconds");
+    value
+        .as_u64()
+        .filter(|n| *n <= u64::from(u32::MAX))
+        .map(i128::from)
+        .unwrap_or_else(|| panic!("not a u32 number: {value}"))
+}
+
 fn ordinal(row: &Value) -> i128 {
     int_at(row, "record_ordinal")
 }
@@ -331,7 +342,7 @@ fn validate_source(root: &Path, rows: &[&Value], input: &str, source_id: &str, c
         assert_eq!(int_at(row, "record_bytes"), record.size as i128, "{row}");
         assert_eq!(row.str_at("record_sha256"), record.sha256, "{row}");
         let seconds = i128::from(record.seconds);
-        assert_eq!(int_at(row, "mrt_record_time.seconds"), seconds, "{row}");
+        assert_eq!(seconds_at(row), seconds, "{row}");
         assert!(row.at("mrt_record_time.microseconds").is_null(), "{row}");
         assert_eq!(
             int_at(row, "mrt_record_time.time_ns"),
@@ -451,10 +462,7 @@ fn ordinary_stream_import_and_fresh_chronology_preserve_reverse_clock_source_ord
     );
     let (rows, manifest, sequence) = validate_export(&root, "chronology");
     validate_source(&root, &all(&rows), "source.mrt", "collector-a", "source");
-    let seconds: Vec<i128> = rows
-        .iter()
-        .map(|row| int_at(row, "mrt_record_time.seconds"))
-        .collect();
+    let seconds: Vec<i128> = rows.iter().map(seconds_at).collect();
     assert_eq!(seconds, [30, 20, 10]);
     assert!(rows
         .iter()
