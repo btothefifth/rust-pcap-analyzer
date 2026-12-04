@@ -1,6 +1,4 @@
 //! Capture analysis, transport reconstruction, and protocol correlation.
-mod fragments;
-
 use crate::capture::{CaptureIter, PacketMeta, ParseMode, RecordKind};
 use crate::correlate::{AttemptMatch, Transaction};
 use crate::dnp3::{self, Dnp3Result};
@@ -11,6 +9,7 @@ use crate::sha256;
 use crate::tcp::{Assignment, FlowResult, HeaderDisposition, OverlapPolicy, TcpTracker};
 use crate::wire::{self, Checksum, ChecksumPolicy, Endpoint, Scope, Transport};
 use crate::{Error, ErrorCode, Limits, Result};
+use pcap_evidence_core::reassembly::{DirectTcp, Reassembly, Retired};
 
 #[derive(Clone, Debug)]
 pub struct Config {
@@ -236,6 +235,13 @@ fn each_packet<F: FnMut(&mut PacketObservation)>(
     }
     Ok(())
 }
+/// Release an expired set's rejected header, then report the set.
+fn retire(retired: Retired, tracker: &mut TcpTracker) -> Result<FragmentNotice> {
+    if let Some(resolution) = retired.resolution() {
+        resolution.apply(tracker, None)?;
+    }
+    Ok(retired.notice)
+}
 fn fragment_notice(packets: &mut [PacketObservation], notice: &FragmentNotice) -> Result<()> {
     each_packet(packets, &notice.packets, |packet| {
         packet.disposition = Disposition::FragmentIncomplete {
@@ -249,8 +255,10 @@ pub fn analyze(input: &[u8], config: Config) -> Result<Analysis> {
         return Err(Error::limit("input_bytes"));
     }
     let identity = sha256::digest(input);
-    let mut fragments =
-        fragments::SnapshotFragments::new(config.limits.clone(), config.checksum_policy);
+    let mut fragments = Reassembly::new(config.limits.clone());
+    let classifier = DirectTcp {
+        policy: config.checksum_policy,
+    };
     let mut tracker = TcpTracker::new(config.limits.clone(), config.idle_timeout_ns)?;
     let mut packets = Vec::new();
     let mut notices = Vec::new();
@@ -272,7 +280,8 @@ pub fn analyze(input: &[u8], config: Config) -> Result<Analysis> {
                 continue;
             }
         };
-        for notice in fragments.expire(metadata.frame, &mut tracker) {
+        for retired in fragments.expire(metadata.frame) {
+            let notice = retire(retired, &mut tracker)?;
             fragment_notice(&mut packets, &notice)?;
             notices.push(notice);
         }
@@ -357,19 +366,21 @@ pub fn analyze(input: &[u8], config: Config) -> Result<Analysis> {
             };
             continue;
         }
-        let (datagram, mut contributors) =
-            match fragments.push(network, metadata.frame, time, &mut tracker)? {
-                FragmentOutcome::Pending => {
-                    packets[at].disposition = Disposition::FragmentPending;
-                    continue;
-                }
-                FragmentOutcome::Rejected(notice) => {
-                    fragment_notice(&mut packets, &notice)?;
-                    notices.push(notice);
-                    continue;
-                }
-                FragmentOutcome::Complete(d, ids) => (d, ids),
-            };
+        let (datagram, mut contributors) = match fragments
+            .push(network, metadata.frame, &[], &classifier)
+            .apply(&mut tracker, time)?
+        {
+            FragmentOutcome::Pending => {
+                packets[at].disposition = Disposition::FragmentPending;
+                continue;
+            }
+            FragmentOutcome::Rejected(notice) => {
+                fragment_notice(&mut packets, &notice)?;
+                notices.push(notice);
+                continue;
+            }
+            FragmentOutcome::Complete(d, ids) => (d, ids),
+        };
         if contributors.is_empty() {
             contributors.push(id);
         }
@@ -463,7 +474,8 @@ pub fn analyze(input: &[u8], config: Config) -> Result<Analysis> {
             }
         }
     }
-    for notice in fragments.finish() {
+    // The tracker finishes immediately afterwards and ignores rejected prefixes.
+    for Retired { notice, .. } in fragments.finish() {
         fragment_notice(&mut packets, &notice)?;
         notices.push(notice);
     }
@@ -577,3 +589,6 @@ pub fn analyze(input: &[u8], config: Config) -> Result<Analysis> {
         correlation_error,
     })
 }
+
+#[cfg(test)]
+mod reassembly_tests;
