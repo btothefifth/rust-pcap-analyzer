@@ -6,8 +6,8 @@
    "sha256": "09fa2993bb3c3b14dbb5df7cf8c14cd12194b2e1a162ee2c617cd9c80b5ae1fc"
   },
   "events.ndjson": {
-   "bytes": 82508,
-   "sha256": "f761b0d51b57c4542e1337cb980e8a9d64f1a3e4cdb298d4f23a8b6b3eb45ac4"
+   "bytes": 82499,
+   "sha256": "04862d3b155ec62c669ceb6f92d597d54e0d7734085f1a57dcde1cf87d4f255c"
   },
   "packets.map": {
    "bytes": 455,

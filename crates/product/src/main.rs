@@ -13,7 +13,7 @@ use std::{
     io::{self, BufReader, BufWriter, Write},
     path::{Path, PathBuf},
 };
-const HELP:&str="pcap-product 0.2.0\nUSAGE: pcap-product analyze CAPTURE [--profile it-light|it-full|ics-core|ics-full]\n [--format ndjson|tlv] [-o NEW_FILE] [--max-packets N] [--max-output-bytes N]\n [--run-id ID] [--window-bytes N] [--include-payload] [--evidence]\n [--strict-checksums] [--overlap reject|first|last] [--allow-port-hints]\n [--dnp3-port N[,N...]] [--modbus-port N[,N...]]\n pcap-product registry\n pcap-product --version\nOffline local files only. Full-history reconstruction is NOT claimed.\n";
+const HELP:&str="pcap-product 0.2.0\nUSAGE: pcap-product analyze CAPTURE [--profile it-light|it-full|ics-core|ics-full]\n [--format ndjson|tlv] [-o NEW_FILE] [--max-packets N] [--max-output-bytes N]\n [--max-source-bytes N] [--run-id ID] [--window-bytes N] [--include-payload] [--evidence]\n [--strict-checksums] [--overlap reject|first|last] [--allow-port-hints]\n [--dnp3-port N[,N...]] [--modbus-port N[,N...]]\n pcap-product registry\n pcap-product --version\nOffline local files only. Full-history reconstruction is NOT claimed.\n";
 struct Args {
     input: PathBuf,
     output: Option<PathBuf>,
@@ -51,7 +51,8 @@ fn args(v: &[String]) -> Result<Args> {
         format: "ndjson".into(),
         run: "analysis".into(),
         max_packets: u64::MAX,
-        max_output: 1u64 << 40,
+        // AD-9: no default above 1 GiB; `--max-output-bytes` raises it.
+        max_output: 1024 * 1024 * 1024,
         c: StreamConfig::default(),
     };
     a.c.max_detectors = 64;
@@ -92,6 +93,9 @@ fn args(v: &[String]) -> Result<Args> {
             }
             "--max-output-bytes" => {
                 a.max_output = value.parse().map_err(|_| usage("invalid output budget"))?
+            }
+            "--max-source-bytes" => {
+                a.c.max_source_bytes = value.parse().map_err(|_| usage("invalid source budget"))?
             }
             "--window-bytes" => {
                 a.c.window_payload = value.parse().map_err(|_| usage("invalid window budget"))?

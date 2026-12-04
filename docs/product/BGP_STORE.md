@@ -75,7 +75,7 @@ offline evidence candidate and never claims endpoint RIB installation,
 negotiation, reachability, causality, or source authenticity.
 
 `--max-journal-bytes` bounds accepted input and `--max-output-bytes` bounds new
-output. The analyze path separately accepts `--max-bgp-journal-bytes`. A budget
+output; both default to 1 GiB. The analyze path separately accepts `--max-bgp-journal-bytes`. A budget
 failure leaves a `.partial` recovery artifact and never publishes the requested
 final path.
 

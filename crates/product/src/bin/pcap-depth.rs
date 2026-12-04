@@ -17,7 +17,7 @@ use std::{
     path::Path,
 };
 fn usage() -> Error {
-    Error::new(ErrorCode::Usage,0,"arguments","pcap-depth bgp import-mrt-stream MRT --workspace NEW_DIR --source-id ID --checkpoint ID [STREAM_LIMITS] | bgp chronology STORE [--with-store STORE] --workspace NEW_DIR [--peer-relationship unknown|internal|external] [--comparison-fields legacy-v1|per-field-v2] [STREAM_LIMITS] | bgp window STORE [--with-store STORE] --workspace NEW_DIR --asn N --asn-role origin|path-member --time-basis mrt-record|rib-originated|observation (--clock-source SOURCE_ID|--clock-scope SOURCE_ID|all-source-clocks) --start-ns I --end-ns I [--comparison-fields legacy-v1|per-field-v2] [STREAM_LIMITS] | analyze CAPTURE --workspace NEW_DIR [--format ndjson|tlv] [--ua-security-none] [--max-bgp-journal-bytes N] | decode PROTOCOL UNIT [--function N] [--fcs] [--ua-security-none] | bgp import-mrt MRT --workspace NEW_DIR --source-id ID --checkpoint ID [--peer-relationship unknown|internal|external] [--max-mrt-bytes N] [--max-journal-bytes N] | bgp import-bmp BMP --workspace NEW_DIR --source-id ID --checkpoint ID [--peer-relationship unknown|internal|external] [--max-bmp-bytes N] [--max-journal-bytes N] | bgp changes STORE --output NEW_FILE [FILTERS] | bgp expectations STORE --profile PROFILE --output NEW_FILE | bgp policy STORE --policy-profile PROFILE --output NEW_FILE [FILTERS] [--peer-relationship unknown|internal|external] | bgp associate STORE --with-store STORE --comparison-namespace ID --clock-policy same-clock|ignore [--clock-basis BASIS] [--peer-relationship unknown|internal|external] [--other-peer-relationship unknown|internal|external] --output NEW_FILE | bgp replay|state|export STORE --output NEW_FILE [--peer-relationship unknown|internal|external] [--max-journal-bytes N] [--max-output-bytes N] | bgp query STORE --output NEW_FILE [--session ID] [--prefix CIDR] [--afi N] [--safi N] [--peer ID] [--source ID] [--checkpoint ID] [--status active|withdrawn|unresolved|collector_candidate] [--evidence legacy|full] [RICH_SELECTORS] [--peer-relationship unknown|internal|external] [--max-journal-bytes N] [--max-output-bytes N] | STREAM_LIMITS: --max-source-bytes N --max-store-bytes N --max-record-bytes N --max-records N --max-work N (exports also --max-output-bytes N) | RICH_SELECTORS: --prefix-mode exact|contains|contained-by --asn N --asn-role origin|path-member --community U16:U16 --large-community U32:U32:U32 --extended-community HEX16 --next-hop IP --partition ID --generation N --direction 0|1 --path-id absent|unknown|N --lifecycle N --attribute-scope current-effective|any-retained-version|observation-event --version-index N --occurrence-id ID --reported-clock-policy source-label|ingestion-label --reported-clock-id ID --reported-clock-source ID --reported-start-ns I --reported-end-ns I")
+    Error::new(ErrorCode::Usage,0,"arguments","pcap-depth bgp import-mrt-stream MRT --workspace NEW_DIR --source-id ID --checkpoint ID [STREAM_LIMITS] | bgp chronology STORE [--with-store STORE] --workspace NEW_DIR [--peer-relationship unknown|internal|external] [--comparison-fields legacy-v1|per-field-v2] [STREAM_LIMITS] | bgp window STORE [--with-store STORE] --workspace NEW_DIR --asn N --asn-role origin|path-member --time-basis mrt-record|rib-originated|observation (--clock-source SOURCE_ID|--clock-scope SOURCE_ID|all-source-clocks) --start-ns I --end-ns I [--comparison-fields legacy-v1|per-field-v2] [STREAM_LIMITS] | analyze CAPTURE --workspace NEW_DIR [--format ndjson|tlv] [--ua-security-none] [--max-source-bytes N] [--max-output-bytes N] [--max-bgp-journal-bytes N] | decode PROTOCOL UNIT [--function N] [--fcs] [--ua-security-none] | bgp import-mrt MRT --workspace NEW_DIR --source-id ID --checkpoint ID [--peer-relationship unknown|internal|external] [--max-mrt-bytes N] [--max-journal-bytes N] | bgp import-bmp BMP --workspace NEW_DIR --source-id ID --checkpoint ID [--peer-relationship unknown|internal|external] [--max-bmp-bytes N] [--max-journal-bytes N] | bgp changes STORE --output NEW_FILE [FILTERS] | bgp expectations STORE --profile PROFILE --output NEW_FILE | bgp policy STORE --policy-profile PROFILE --output NEW_FILE [FILTERS] [--peer-relationship unknown|internal|external] | bgp associate STORE --with-store STORE --comparison-namespace ID --clock-policy same-clock|ignore [--clock-basis BASIS] [--peer-relationship unknown|internal|external] [--other-peer-relationship unknown|internal|external] --output NEW_FILE | bgp replay|state|export STORE --output NEW_FILE [--peer-relationship unknown|internal|external] [--max-journal-bytes N] [--max-output-bytes N] | bgp query STORE --output NEW_FILE [--session ID] [--prefix CIDR] [--afi N] [--safi N] [--peer ID] [--source ID] [--checkpoint ID] [--status active|withdrawn|unresolved|collector_candidate] [--evidence legacy|full] [RICH_SELECTORS] [--peer-relationship unknown|internal|external] [--max-journal-bytes N] [--max-output-bytes N] | STREAM_LIMITS: --max-source-bytes N --max-store-bytes N --max-record-bytes N --max-records N --max-work N (exports also --max-output-bytes N) | RICH_SELECTORS: --prefix-mode exact|contains|contained-by --asn N --asn-role origin|path-member --community U16:U16 --large-community U32:U32:U32 --extended-community HEX16 --next-hop IP --partition ID --generation N --direction 0|1 --path-id absent|unknown|N --lifecycle N --attribute-scope current-effective|any-retained-version|observation-event --version-index N --occurrence-id ID --reported-clock-policy source-label|ingestion-label --reported-clock-id ID --reported-clock-source ID --reported-start-ns I --reported-end-ns I")
 }
 
 fn run(v: &[String]) -> Result<()> {
@@ -85,8 +85,10 @@ fn analyze(v: &[String]) -> Result<()> {
     let mut context = Context::default();
     let mut format = "ndjson";
     let mut max_index = 1024u64 * 1024 * 1024;
-    let mut max_output = 8u64 * 1024 * 1024 * 1024;
-    let mut max_bgp_journal = 8u64 * 1024 * 1024 * 1024;
+    // AD-9: no default above 1 GiB; the `--max-*-bytes` flags raise them.
+    let mut max_output = 1024u64 * 1024 * 1024;
+    let mut max_bgp_journal = 1024u64 * 1024 * 1024;
+    let mut max_source = StreamConfig::default().max_source_bytes;
     let mut i = 4;
     let mut seen = std::collections::BTreeSet::new();
     while i < v.len() {
@@ -107,6 +109,10 @@ fn analyze(v: &[String]) -> Result<()> {
             "--max-output-bytes" => {
                 i += 1;
                 max_output = v.get(i).ok_or_else(usage)?.parse().map_err(|_| usage())?;
+            }
+            "--max-source-bytes" => {
+                i += 1;
+                max_source = v.get(i).ok_or_else(usage)?.parse().map_err(|_| usage())?;
             }
             "--max-bgp-journal-bytes" => {
                 i += 1;
@@ -142,6 +148,7 @@ fn analyze(v: &[String]) -> Result<()> {
     };
     let config = StreamConfig {
         max_detectors: 64,
+        max_source_bytes: max_source,
         ..StreamConfig::default()
     };
     let registry = registry::registry(&config, "ics-full")?;

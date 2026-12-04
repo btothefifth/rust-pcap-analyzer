@@ -2,7 +2,7 @@
  "exit": 4,
  "stderr": "{\"error\":\"truncated\",\"field\":\"record\",\"detail\":\"EOF after 65 bytes; need 66\"}\n",
  "stdout": {
-  "bytes": 3718,
-  "sha256": "a42403734870a7055b04c068b91e2a8f2eb30f5e44fdc800dcc494aefc7882e9"
+  "bytes": 3709,
+  "sha256": "8815d0c1a95f43568e435cde806c440553a9871218c8c7a0b81600f2a7543e89"
  }
 }

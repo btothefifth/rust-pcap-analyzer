@@ -38,7 +38,7 @@ impl Default for MrtStreamLimits {
     fn default() -> Self {
         Self {
             source_bytes: 1024 * 1024 * 1024,
-            store_bytes: 2 * 1024 * 1024 * 1024,
+            store_bytes: 1024 * 1024 * 1024,
             records: 1_000_000,
             record_bytes: 1024 * 1024,
             peers: 4096,

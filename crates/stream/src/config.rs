@@ -42,7 +42,8 @@ impl Default for StreamConfig {
             max_detectors: 16,
             max_probe_bytes: 4096,
             // SHA-256's standard bit-length field is u64. Do not wrap it.
-            max_source_bytes: u64::MAX / 8,
+            // AD-9: no default above 1 GiB; `--source-bytes` raises it.
+            max_source_bytes: 1024 * 1024 * 1024,
             include_payload: false,
             allow_port_hints: false,
         }
@@ -108,6 +109,11 @@ impl StreamConfig {
         }
         Ok(())
     }
+    /// Container limits for the streaming reader. Two base limits are
+    /// replaced on purpose: the input-size limit is `max_source_bytes` (the
+    /// one source budget a streaming run has), and the record count is not
+    /// limited because records are released as they are read and their
+    /// number is already bounded by the source size.
     pub fn reader_limits(&self) -> Limits {
         let mut l = self.base.limits.clone();
         l.max_input_bytes = self.max_source_bytes as usize;

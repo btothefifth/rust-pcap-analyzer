@@ -448,6 +448,14 @@ Adj-RIB-In candidate, not endpoint truth. See
 See docs/product/DEPTH_CONTRACT.md for the supported protocol subsets and their
 security, provenance and endpoint-effect boundaries.
 
+No size budget defaults above 1 GiB. `pcap-stream` (`--source-bytes`),
+`pcap-product` and `pcap-depth analyze` (`--max-source-bytes`) refuse a capture
+larger than 1 GiB; `pcap-product` and `pcap-depth` limit output to 1 GiB
+(`--max-output-bytes`); `pcap-depth` limits the BGP journal it writes
+(`--max-bgp-journal-bytes`) and the BGP commands limit the journal they read
+(`--max-journal-bytes`) to 1 GiB. A larger budget is always an explicit flag;
+a run that exceeds its budget fails rather than truncating.
+
 The history-app executable consumes a sealed history workspace, verifies source
 and index identities through History::evidence_range, and carries application
 state across selected pages. A gap, conflict, sequence discontinuity or range

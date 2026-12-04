@@ -50,7 +50,7 @@ impl Default for EvidenceLimits {
             comparison_fields: ComparisonFields::Legacy,
             checkpoints: 128,
             source_bytes: 1024 * 1024 * 1024,
-            store_bytes: 2 * 1024 * 1024 * 1024,
+            store_bytes: 1024 * 1024 * 1024,
             work: 8 * 1024 * 1024 * 1024,
             rows: 1_000_000,
             output_bytes: 64 * 1024 * 1024,

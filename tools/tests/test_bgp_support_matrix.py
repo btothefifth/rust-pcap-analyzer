@@ -78,7 +78,7 @@ class BgpSupportMatrixTests(unittest.TestCase):
         help_detail = source[start:end]
         self.assertEqual(
             hashlib.sha256(help_detail.encode("utf-8")).hexdigest(),
-            "9ab96b19f7ee46025860c58d23c056b713150938a1469178ba4be48407f0cda1",
+            "abc178f093531ad5c6659b27d22739d2d790442227cd52fcc98344f8d02514d9",
         )
         for selector in (
             "bgp query STORE",

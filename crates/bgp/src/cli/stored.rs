@@ -148,8 +148,10 @@ fn parse(v: &[String], usage: fn() -> Error) -> Result<StoreArgs> {
     let mut clock_basis = None;
     let mut peer_relationship = None;
     let mut other_peer_relationship = None;
-    let mut maximum = 8u64 * 1024 * 1024 * 1024;
-    let mut max_output = 8u64 * 1024 * 1024 * 1024;
+    // AD-9: no default above 1 GiB; `--max-journal-bytes` and
+    // `--max-output-bytes` raise them.
+    let mut maximum = 1024u64 * 1024 * 1024;
+    let mut max_output = 1024u64 * 1024 * 1024;
     let mut flags = Flags::after(v, 3, usage);
     while let Some((flag, value)) = flags.next()? {
         match flag.as_str() {

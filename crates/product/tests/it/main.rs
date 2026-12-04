@@ -40,3 +40,4 @@ mod pcap_depth_cli;
 mod rendered_claims;
 mod research_properties;
 mod service_fields;
+mod source_budget;

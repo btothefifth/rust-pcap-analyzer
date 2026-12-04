@@ -321,9 +321,22 @@ fn config_rejects_inconsistent_budgets() {
 }
 #[test]
 fn source_size_limit_is_separate_from_active_memory() {
+    // AD-9: the default source budget is 1 GiB; a larger one is explicit and
+    // reaches the reader unchanged, independent of the active-memory budget.
     let c = StreamConfig::default();
-    assert!(c.reader_limits().max_input_bytes > 500_000_000_000usize);
+    assert_eq!(c.max_source_bytes, 1 << 30);
+    assert_eq!(c.reader_limits().max_input_bytes, 1 << 30);
     assert_eq!(c.tracker_limits().max_retained_payload, c.window_payload);
+    let large = StreamConfig {
+        max_source_bytes: 600_000_000_000,
+        ..StreamConfig::default()
+    };
+    large.validate().unwrap();
+    assert_eq!(large.reader_limits().max_input_bytes, 600_000_000_000usize);
+    assert_eq!(
+        large.tracker_limits().max_retained_payload,
+        c.window_payload
+    );
 }
 
 struct Marker(&'static str);
