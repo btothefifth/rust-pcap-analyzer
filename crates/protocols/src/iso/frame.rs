@@ -1,5 +1,7 @@
 //! MMS and TPKT/COTP/S7 envelope framing.
+use super::{s7_header, S7Defect, TpktDefect, TpktFramer};
 use crate::framing::*;
+use crate::{Framer, Framing};
 use pcap_evidence_core::{Error, ErrorCode, Result};
 pub fn mms(b: &[u8]) -> Result<Frame> {
     let t = crate::ber::envelope(b)?;
@@ -21,10 +23,14 @@ pub fn mms(b: &[u8]) -> Result<Frame> {
 }
 pub fn s7(b: &[u8]) -> Result<Frame> {
     need(b, 7, "tpkt_cotp")?;
-    if b[0] != 3 || b[1] != 0 {
-        return Err(bad("tpkt", "version/reserved invalid"));
-    }
-    let n = usize::from(be16(b, 2));
+    let n = match TpktFramer.frame(b) {
+        Framing::Invalid(TpktDefect::Header) => {
+            return Err(bad("tpkt", "version/reserved invalid"))
+        }
+        Framing::Invalid(TpktDefect::Short) => return Err(bad("s7_length", "short TPKT")),
+        Framing::NeedMore { minimum_total: n } | Framing::Unit { length: n } => n,
+    };
+    // The smallest TPKT that holds a two-octet COTP DT and an S7 header.
     if n < 17 {
         return Err(bad("s7_length", "short TPKT"));
     }
@@ -43,25 +49,26 @@ pub fn s7(b: &[u8]) -> Result<Frame> {
             "only complete COTP data TPDU supported",
         ));
     }
-    if b[at] != 0x32 || ![1, 2, 3, 7].contains(&b[at + 1]) {
-        return Err(bad("s7", "unknown S7 header"));
-    }
-    let header = if b[at + 1] == 2 || b[at + 1] == 3 {
-        12
-    } else {
-        10
+    // The envelope accepts the job, ack, ack-data and user-data ROSCTRs only.
+    let h = match s7_header(&b[at..n]) {
+        Err(S7Defect::ProtocolId) => return Err(bad("s7", "unknown S7 header")),
+        Ok(h) if ![1, 2, 3, 7].contains(&h.rosctr) => return Err(bad("s7", "unknown S7 header")),
+        Err(S7Defect::Short { need }) => return Err(short("s7_ack", at + need)),
+        Ok(h) => h,
     };
-    need(&b[..n], at + header, "s7_ack")?;
-    let par = usize::from(be16(b, at + 6));
-    let data = usize::from(be16(b, at + 8));
-    if at + header + par + data != n {
+    if at + h.total() != n {
         return Err(bad("s7_lengths", "parameter/data lengths disagree"));
     }
     let mut d = Frame::new(n)
-        .num("rosctr", b[at + 1], at + 1, at + 2)
-        .num("pdu_reference", be16(b, at + 4), at + 4, at + 6)
-        .num("parameter_length", par as u64, at + 6, at + 8)
-        .num("data_length", data as u64, at + 8, at + 10);
+        .num("rosctr", h.rosctr, at + 1, at + 2)
+        .num("pdu_reference", h.reference, at + 4, at + 6)
+        .num(
+            "parameter_length",
+            h.parameter_length as u64,
+            at + 6,
+            at + 8,
+        )
+        .num("data_length", h.data_length as u64, at + 8, at + 10);
     d.issues.push("s7_function_parameters_opaque");
     Ok(d)
 }

@@ -57,14 +57,18 @@ impl Limits {
 pub fn bad(field: &'static str, offset: usize, detail: &'static str) -> Error {
     Error::new(ErrorCode::ProtocolFraming, offset as u64, field, detail)
 }
+/// The error for a field that runs past the end of `b`.
+pub fn truncated(b: &[u8], field: &'static str) -> Error {
+    Error::new(
+        ErrorCode::Truncated,
+        b.len() as u64,
+        field,
+        "incomplete field",
+    )
+}
 pub fn need(b: &[u8], end: usize, field: &'static str) -> Result<()> {
     if end > b.len() {
-        Err(Error::new(
-            ErrorCode::Truncated,
-            b.len() as u64,
-            field,
-            "incomplete field",
-        ))
+        Err(truncated(b, field))
     } else {
         Ok(())
     }

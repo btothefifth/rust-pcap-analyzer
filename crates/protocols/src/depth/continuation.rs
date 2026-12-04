@@ -2,7 +2,13 @@
 //! A real gap/conflict resets state; a page boundary does not. Use after final
 //! history adjudication so a late TCP conflict cannot invalidate earlier output.
 use super::{model::*, reassembly::StreamBuffer, Context};
-use crate::{dnp3::link::LinkFramer, iec104::ApduFramer, modbus::mbap, Framer, Framing};
+use crate::{
+    dnp3::link::LinkFramer,
+    iec104::ApduFramer,
+    iso::{TpktDefect, TpktFramer, TPKT_HEADER_LEN},
+    modbus::mbap,
+    Framer, Framing,
+};
 use pcap_evidence_core::{json::Json, provenance::EvidenceBytes, Error, Result};
 use std::collections::BTreeMap;
 
@@ -79,19 +85,14 @@ impl Parser {
                 }
                 Framing::NeedMore { minimum_total: n } | Framing::Unit { length: n } => n,
             },
-            "s7" | "iso_cotp" => {
-                if b.len() < 4 {
-                    return Ok(None);
+            "s7" | "iso_cotp" => match TpktFramer.frame(b) {
+                Framing::NeedMore { .. } if b.len() < TPKT_HEADER_LEN => return Ok(None),
+                Framing::Invalid(TpktDefect::Header) => {
+                    return Err(bad("tpkt", 0, "lost TPKT boundary"))
                 }
-                if b[0] != 3 || b[1] != 0 {
-                    return Err(bad("tpkt", 0, "lost TPKT boundary"));
-                }
-                let n = usize::from(be16(b, 2)?);
-                if n < 7 {
-                    return Err(bad("tpkt", 2, "short TPKT"));
-                }
-                n
-            }
+                Framing::Invalid(TpktDefect::Short) => return Err(bad("tpkt", 2, "short TPKT")),
+                Framing::NeedMore { minimum_total: n } | Framing::Unit { length: n } => n,
+            },
             "iec104" => match ApduFramer.frame(b) {
                 Framing::NeedMore { .. } if b.len() < 2 => return Ok(None),
                 Framing::Invalid(_) => return Err(bad("iec104", 0, "lost APCI boundary")),

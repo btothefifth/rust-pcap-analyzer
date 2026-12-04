@@ -1,7 +1,7 @@
 use pcap_evidence_core::{json::Json, provenance::EvidenceBytes, sha256, Error, Result};
 use std::ops::Range;
 
-pub use pcap_evidence_core::depth::{bad, be16, be32, need, Limits};
+pub use pcap_evidence_core::depth::{bad, be16, be32, need, truncated, Limits};
 
 pub const VERSION: &str = "pcap-evidence.depth.v1";
 #[derive(Clone, Debug, Default)]
