@@ -1,0 +1,688 @@
+//! The one request/response transaction correlator.
+//!
+//! The snapshot engine calls [`correlate`] over the messages of a whole capture,
+//! the stream engine over the messages of one closing analysis window. Each
+//! protocol supplies its rules as a [`Pairing`]: the identity key of a message,
+//! its side, whether it can enter pairing at all, the summary that decides
+//! whether a unique request and response agree, and the evidence that competes
+//! with a group. A driver states what it knows about each message's context
+//! ([`Context`]); the rules are the same for every driver.
+//!
+//! The result is a typed [`Verdict`] per transaction. Each driver renders it in
+//! its own output vocabulary; nothing here is an output string. A candidate is
+//! an identifier relation inside one flow, never proof of receipt, causality or
+//! an attack.
+use crate::{Error, Limits, Result};
+use std::collections::{BTreeMap, BTreeSet};
+
+/// Which list of a transaction a message belongs to.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
+pub enum Side {
+    Request,
+    Response,
+}
+
+/// Why a message is a transaction of its own instead of entering pairing.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Single {
+    /// The message is not complete (application fragments are missing).
+    Incomplete,
+    /// The message's direction or identifiers could not be verified; the field
+    /// names the check that failed.
+    Unverified(&'static str),
+    /// The captured function explicitly suppresses a response.
+    NoResponseExpected,
+    /// An unsolicited response needs no request.
+    Unsolicited,
+    /// A confirmation; confirmations are correlated separately.
+    Confirmation,
+    /// A function or message class outside the request/response model.
+    UnsupportedFunctionOrRole,
+    /// The flow lost or rejected transport bytes, and this protocol does not
+    /// pair across such a flow.
+    TransportDiscontinuity,
+    /// The message's bytes are not bound to one capture.
+    CaptureScopeInvalid,
+    /// The message's header metadata disagrees with its bytes.
+    MetadataMismatch,
+    /// Invalid or unsupported PDU shape, or no endpoint role.
+    UnpairableShapeOrRole,
+    /// The driver found the message open to more than one interpretation.
+    AmbiguousContext,
+}
+
+/// Why a group of messages under one key is ambiguous.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Ambiguity {
+    /// Unpairable observations of the same key compete with the group.
+    CompetingObservation,
+    /// Several requests or responses share the key.
+    IdentifierReuse,
+    /// The unique request and response travelled in the same capture direction.
+    DirectionsNotOpposite,
+}
+
+/// The outcome for one transaction.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Verdict {
+    /// A unique request and response with matching identifiers that agree.
+    Pair,
+    /// As [`Verdict::Pair`], but a message's start boundary was not verified.
+    PairUnverifiedBoundary,
+    /// A unique request and response whose summaries disagree.
+    Inconsistent,
+    Ambiguous(Ambiguity),
+    /// Requests without a response.
+    Unanswered,
+    /// Responses without a request.
+    Orphan,
+    /// One message that does not enter pairing.
+    Single(Single),
+}
+
+/// What the driver knows about one message's context.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Context {
+    /// The driver's flow (one TCP generation, in one window for the stream
+    /// engine). Messages pair only within a flow.
+    pub flow: usize,
+    /// Capture direction, 0 or 1; anything else is unknown.
+    pub direction: usize,
+    /// The driver found the bytes open to more than one interpretation.
+    pub ambiguous: bool,
+    /// The flow lost or rejected transport bytes (a gap, a rejected overlap,
+    /// uncertain payload or a reconstruction error).
+    pub transport_loss: bool,
+    /// The start boundary of the message's direction was verified (a SYN
+    /// anchor and no gap, conflict or reconstruction error).
+    pub boundary_verified: bool,
+}
+
+/// What a protocol makes of one message.
+#[derive(Clone, Debug)]
+pub struct Admission<K, S> {
+    /// The message's identity key, also for a message that does not pair.
+    pub key: K,
+    pub side: Side,
+    pub admitted: std::result::Result<Admitted<S>, Single>,
+}
+
+/// A message that can enter pairing.
+#[derive(Clone, Debug)]
+pub struct Admitted<S> {
+    /// The capture the message's bytes are bound to; messages pair only
+    /// within one capture.
+    pub capture: [u8; 32],
+    pub summary: S,
+    /// Whether a pair with this message has a verified start boundary.
+    pub boundary_verified: bool,
+}
+
+/// Correlation budgets: messages against `max_protocol_messages`, work and
+/// competing references against `max_correlation_checks`. One budget may be
+/// shared by several [`correlate`] calls over one analysis.
+#[derive(Debug)]
+pub struct Budget<'l> {
+    limits: &'l Limits,
+    messages: usize,
+    work: usize,
+}
+impl<'l> Budget<'l> {
+    pub fn new(limits: &'l Limits) -> Self {
+        Self {
+            limits,
+            messages: 0,
+            work: 0,
+        }
+    }
+    pub fn limits(&self) -> &'l Limits {
+        self.limits
+    }
+    /// Counts one observation (a message or a competing observation).
+    pub fn message(&mut self) -> Result<()> {
+        self.messages = self
+            .messages
+            .checked_add(1)
+            .filter(|n| *n <= self.limits.max_protocol_messages)
+            .ok_or_else(|| Error::limit("correlation_messages"))?;
+        Ok(())
+    }
+    /// The work spent so far, for protocol checks that charge it themselves.
+    pub fn work(&mut self) -> &mut usize {
+        &mut self.work
+    }
+    /// Charges `amount` work, failing with `field` past the limit.
+    pub fn charge(&mut self, amount: usize, field: &'static str) -> Result<()> {
+        self.work = self
+            .work
+            .checked_add(amount)
+            .filter(|n| *n <= self.limits.max_correlation_checks)
+            .ok_or_else(|| Error::limit(field))?;
+        Ok(())
+    }
+}
+
+/// Unpairable observations of one flow by key prefix, each with a witness.
+pub struct Evidence<W>(BTreeMap<String, Vec<W>>);
+impl<W> Default for Evidence<W> {
+    fn default() -> Self {
+        Self(BTreeMap::new())
+    }
+}
+impl<W: Copy> Evidence<W> {
+    pub fn record(&mut self, prefix: String, witness: W) {
+        self.0.entry(prefix).or_default().push(witness);
+    }
+    /// The witnesses recorded under exactly `prefix`.
+    pub fn get(&self, prefix: &str) -> &[W] {
+        self.0.get(prefix).map_or(&[], Vec::as_slice)
+    }
+}
+
+/// An unpairable observation that is not a message (an incomplete unit, a
+/// failed decode) and competes with the groups of its flow.
+#[derive(Clone, Debug)]
+pub struct Competitor<W> {
+    pub flow: usize,
+    /// The capture the observation's bytes are bound to.
+    pub capture: [u8; 32],
+    pub prefix: String,
+    /// `None` competes with every group of the flow without a reference.
+    pub witness: Option<W>,
+}
+
+/// What a protocol's identifiers mean to [`correlate`].
+pub trait Pairing {
+    /// One message as the driver holds it.
+    type Message<'m>;
+    /// The identity of a transaction within a flow and capture; groups are
+    /// reported in its order.
+    type Key: Ord + Clone;
+    /// What decides whether a unique request and response agree.
+    type Summary;
+    /// Classifies one message, charging its checks to `budget`.
+    fn admit(
+        &self,
+        message: &Self::Message<'_>,
+        context: &Context,
+        budget: &mut Budget<'_>,
+    ) -> Result<Admission<Self::Key, Self::Summary>>;
+    /// Whether a unique request and response agree.
+    fn compatible(&self, request: &Self::Summary, response: &Self::Summary) -> bool;
+    /// Whether several requests or responses under one key are ambiguous
+    /// before a missing partner is reported.
+    fn reuse_is_ambiguous(&self) -> bool {
+        false
+    }
+    /// Whether transport loss on the flow keeps this protocol's messages out of
+    /// pairing.
+    fn loss_blocks_pairing(&self) -> bool {
+        false
+    }
+    /// The capture and competing-evidence prefix of a message that does not
+    /// pair, if the protocol keeps such evidence.
+    fn competing_prefix(&self, _message: &Self::Message<'_>) -> Option<([u8; 32], String)> {
+        None
+    }
+    /// The recorded observations that compete with the group of `key`,
+    /// charging every reference to `remaining`.
+    fn competing<W: Copy>(
+        &self,
+        _evidence: &Evidence<W>,
+        _key: &Self::Key,
+        _responses: &[&Self::Summary],
+        _remaining: &mut usize,
+    ) -> Result<Vec<W>> {
+        Ok(Vec::new())
+    }
+}
+
+/// One message offered to [`correlate`]; `reference` is the driver's name for it.
+pub struct Input<'m, P: Pairing + ?Sized, R> {
+    pub context: Context,
+    pub message: P::Message<'m>,
+    pub reference: R,
+}
+
+/// One transaction: a group of messages under one key, or a single message.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Transaction<K, R, W> {
+    pub flow: usize,
+    pub key: K,
+    pub requests: Vec<R>,
+    pub responses: Vec<R>,
+    /// Competing observations that made the group ambiguous.
+    pub competing: Vec<W>,
+    pub verdict: Verdict,
+}
+
+struct Member<'a, S, R> {
+    side: Side,
+    direction: usize,
+    summary: S,
+    boundary_verified: bool,
+    reference: &'a R,
+}
+
+/// Correlates `inputs` under `pairing`. Single-message transactions come first,
+/// in input order, then one transaction per (capture, flow, key) group in that
+/// order. A single message the protocol keeps as competing evidence is recorded
+/// with the witness `witness(reference)`. Exhausting `budget` returns an error,
+/// never a partial list.
+pub fn correlate<P: Pairing, R: Clone, W: Copy>(
+    pairing: &P,
+    inputs: &[Input<'_, P, R>],
+    competitors: &[Competitor<W>],
+    witness: impl Fn(&R) -> W,
+    budget: &mut Budget<'_>,
+) -> Result<Vec<Transaction<P::Key, R, W>>> {
+    type Groups<'a, K, S, R> = BTreeMap<([u8; 32], usize, K), Vec<Member<'a, S, R>>>;
+    let mut evidence: BTreeMap<([u8; 32], usize), Evidence<W>> = BTreeMap::new();
+    let mut blocked = BTreeSet::new();
+    for competitor in competitors {
+        match competitor.witness {
+            Some(witness) => {
+                budget.message()?;
+                evidence
+                    .entry((competitor.capture, competitor.flow))
+                    .or_default()
+                    .record(competitor.prefix.clone(), witness);
+            }
+            None => {
+                blocked.insert((competitor.capture, competitor.flow));
+            }
+        }
+    }
+    let mut groups: Groups<'_, P::Key, P::Summary, R> = BTreeMap::new();
+    let mut output = Vec::new();
+    for input in inputs {
+        budget.message()?;
+        let context = &input.context;
+        let admission = pairing.admit(&input.message, context, budget)?;
+        let single = if pairing.loss_blocks_pairing() && context.transport_loss {
+            Err(Single::TransportDiscontinuity)
+        } else if context.ambiguous {
+            admission.admitted.and(Err(Single::AmbiguousContext))
+        } else {
+            admission.admitted
+        };
+        match single {
+            Err(reason) => {
+                if let Some((capture, prefix)) = pairing.competing_prefix(&input.message) {
+                    evidence
+                        .entry((capture, context.flow))
+                        .or_default()
+                        .record(prefix, witness(&input.reference));
+                }
+                let (requests, responses) = match admission.side {
+                    Side::Request => (vec![input.reference.clone()], Vec::new()),
+                    Side::Response => (Vec::new(), vec![input.reference.clone()]),
+                };
+                output.push(Transaction {
+                    flow: context.flow,
+                    key: admission.key,
+                    requests,
+                    responses,
+                    competing: Vec::new(),
+                    verdict: Verdict::Single(reason),
+                });
+            }
+            Ok(admitted) => groups
+                .entry((admitted.capture, context.flow, admission.key))
+                .or_default()
+                .push(Member {
+                    side: admission.side,
+                    direction: context.direction,
+                    summary: admitted.summary,
+                    boundary_verified: admitted.boundary_verified,
+                    reference: &input.reference,
+                }),
+        }
+    }
+    let mut remaining = budget
+        .limits
+        .max_correlation_checks
+        .saturating_sub(budget.work);
+    let empty = Evidence::default();
+    for ((capture, flow, key), group) in groups {
+        let requests: Vec<_> = group.iter().filter(|m| m.side == Side::Request).collect();
+        let responses: Vec<_> = group.iter().filter(|m| m.side == Side::Response).collect();
+        let summaries: Vec<_> = responses.iter().map(|m| &m.summary).collect();
+        let competing = pairing.competing(
+            evidence.get(&(capture, flow)).unwrap_or(&empty),
+            &key,
+            &summaries,
+            &mut remaining,
+        )?;
+        let verdict = verdict(
+            pairing,
+            &requests,
+            &responses,
+            !competing.is_empty() || blocked.contains(&(capture, flow)),
+        );
+        output.push(Transaction {
+            flow,
+            key,
+            requests: requests.iter().map(|m| m.reference.clone()).collect(),
+            responses: responses.iter().map(|m| m.reference.clone()).collect(),
+            competing,
+            verdict,
+        });
+    }
+    budget.work = budget.limits.max_correlation_checks - remaining;
+    Ok(output)
+}
+
+fn verdict<P: Pairing, R>(
+    pairing: &P,
+    requests: &[&Member<'_, P::Summary, R>],
+    responses: &[&Member<'_, P::Summary, R>],
+    competing: bool,
+) -> Verdict {
+    let unique = match (requests, responses) {
+        ([request], [response]) => Some((request, response)),
+        _ => None,
+    };
+    if competing {
+        Verdict::Ambiguous(Ambiguity::CompetingObservation)
+    } else if pairing.reuse_is_ambiguous() && (requests.len() > 1 || responses.len() > 1) {
+        Verdict::Ambiguous(Ambiguity::IdentifierReuse)
+    } else if let Some((request, response)) = unique {
+        if request.direction == response.direction {
+            Verdict::Ambiguous(Ambiguity::DirectionsNotOpposite)
+        } else if !pairing.compatible(&request.summary, &response.summary) {
+            Verdict::Inconsistent
+        } else if !request.boundary_verified || !response.boundary_verified {
+            Verdict::PairUnverifiedBoundary
+        } else {
+            Verdict::Pair
+        }
+    } else if requests.is_empty() {
+        Verdict::Orphan
+    } else if responses.is_empty() {
+        Verdict::Unanswered
+    } else {
+        Verdict::Ambiguous(Ambiguity::IdentifierReuse)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A protocol whose messages state their own admission.
+    struct Toy {
+        reuse: bool,
+        loss_blocks: bool,
+    }
+    #[derive(Clone)]
+    struct Message {
+        key: u8,
+        side: Side,
+        admitted: std::result::Result<u8, Single>,
+        boundary: bool,
+        competes: bool,
+    }
+    impl Pairing for Toy {
+        type Message<'m> = &'m Message;
+        type Key = u8;
+        type Summary = u8;
+        fn admit(
+            &self,
+            message: &&Message,
+            _: &Context,
+            budget: &mut Budget<'_>,
+        ) -> Result<Admission<u8, u8>> {
+            budget.charge(1, "toy_work")?;
+            Ok(Admission {
+                key: message.key,
+                side: message.side,
+                admitted: message.admitted.map(|summary| Admitted {
+                    capture: [1; 32],
+                    summary,
+                    boundary_verified: message.boundary,
+                }),
+            })
+        }
+        fn compatible(&self, request: &u8, response: &u8) -> bool {
+            request == response
+        }
+        fn reuse_is_ambiguous(&self) -> bool {
+            self.reuse
+        }
+        fn loss_blocks_pairing(&self) -> bool {
+            self.loss_blocks
+        }
+        fn competing_prefix(&self, message: &&Message) -> Option<([u8; 32], String)> {
+            message.competes.then(|| ([1; 32], message.key.to_string()))
+        }
+        fn competing<W: Copy>(
+            &self,
+            evidence: &Evidence<W>,
+            key: &u8,
+            _: &[&u8],
+            remaining: &mut usize,
+        ) -> Result<Vec<W>> {
+            let found = evidence.get(&key.to_string());
+            *remaining = remaining
+                .checked_sub(found.len())
+                .ok_or_else(|| Error::limit("toy_references"))?;
+            Ok(found.to_vec())
+        }
+    }
+    const TOY: Toy = Toy {
+        reuse: false,
+        loss_blocks: false,
+    };
+
+    fn message(key: u8, side: Side) -> Message {
+        Message {
+            key,
+            side,
+            admitted: Ok(0),
+            boundary: true,
+            competes: true,
+        }
+    }
+    fn context(direction: usize) -> Context {
+        Context {
+            flow: 0,
+            direction,
+            ambiguous: false,
+            transport_loss: false,
+            boundary_verified: true,
+        }
+    }
+    fn run_with(
+        pairing: &Toy,
+        messages: &[(Message, Context)],
+        competitors: &[Competitor<usize>],
+        limits: &Limits,
+    ) -> Result<Vec<Transaction<u8, usize, usize>>> {
+        let inputs: Vec<Input<'_, Toy, usize>> = messages
+            .iter()
+            .enumerate()
+            .map(|(reference, (message, context))| Input {
+                context: *context,
+                message,
+                reference,
+            })
+            .collect();
+        correlate(
+            pairing,
+            &inputs,
+            competitors,
+            |r| *r,
+            &mut Budget::new(limits),
+        )
+    }
+    fn verdicts(pairing: &Toy, messages: &[(Message, Context)]) -> Vec<Verdict> {
+        run_with(pairing, messages, &[], &Limits::default())
+            .unwrap()
+            .iter()
+            .map(|t| t.verdict)
+            .collect()
+    }
+
+    #[test]
+    fn a_unique_pair_needs_opposite_directions_agreement_and_verified_boundaries() {
+        let request = (message(1, Side::Request), context(0));
+        let response = (message(1, Side::Response), context(1));
+        assert_eq!(
+            verdicts(&TOY, &[request.clone(), response.clone()]),
+            [Verdict::Pair]
+        );
+        let same = (message(1, Side::Response), context(0));
+        assert_eq!(
+            verdicts(&TOY, &[request.clone(), same]),
+            [Verdict::Ambiguous(Ambiguity::DirectionsNotOpposite)]
+        );
+        let mut other = response.clone();
+        other.0.admitted = Ok(9);
+        assert_eq!(
+            verdicts(&TOY, &[request.clone(), other]),
+            [Verdict::Inconsistent]
+        );
+        let mut midstream = response.clone();
+        midstream.0.boundary = false;
+        assert_eq!(
+            verdicts(&TOY, &[request.clone(), midstream]),
+            [Verdict::PairUnverifiedBoundary]
+        );
+        assert_eq!(verdicts(&TOY, &[request]), [Verdict::Unanswered]);
+        assert_eq!(verdicts(&TOY, &[response]), [Verdict::Orphan]);
+    }
+
+    #[test]
+    fn reuse_is_ambiguous_before_a_missing_partner_only_when_the_protocol_says_so() {
+        let request = (message(1, Side::Request), context(0));
+        let two = [request.clone(), request.clone()];
+        assert_eq!(verdicts(&TOY, &two), [Verdict::Unanswered]);
+        let reuse = Toy {
+            reuse: true,
+            loss_blocks: false,
+        };
+        assert_eq!(
+            verdicts(&reuse, &two),
+            [Verdict::Ambiguous(Ambiguity::IdentifierReuse)]
+        );
+        let response = (message(1, Side::Response), context(1));
+        assert_eq!(
+            verdicts(&TOY, &[request.clone(), request, response]),
+            [Verdict::Ambiguous(Ambiguity::IdentifierReuse)]
+        );
+    }
+
+    #[test]
+    fn singles_come_first_in_input_order_and_compete_with_their_key() {
+        let mut incomplete = message(1, Side::Request);
+        incomplete.admitted = Err(Single::Incomplete);
+        let messages = [
+            (message(2, Side::Request), context(0)),
+            (message(1, Side::Request), context(0)),
+            (message(1, Side::Response), context(1)),
+            (incomplete, context(0)),
+        ];
+        let out = run_with(&TOY, &messages, &[], &Limits::default()).unwrap();
+        let summary: Vec<_> = out
+            .iter()
+            .map(|t| (t.key, t.verdict, t.competing.clone()))
+            .collect();
+        assert_eq!(
+            summary,
+            [
+                (1, Verdict::Single(Single::Incomplete), vec![]),
+                (
+                    1,
+                    Verdict::Ambiguous(Ambiguity::CompetingObservation),
+                    vec![3]
+                ),
+                (2, Verdict::Unanswered, vec![]),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_competitor_without_a_witness_blocks_its_flow_and_capture_only() {
+        let messages = [
+            (message(1, Side::Request), context(0)),
+            (message(1, Side::Response), context(1)),
+        ];
+        let blanket = |capture| Competitor {
+            flow: 0,
+            capture,
+            prefix: String::new(),
+            witness: None,
+        };
+        let verdict = |competitor| {
+            run_with(&TOY, &messages, &[competitor], &Limits::default()).unwrap()[0].verdict
+        };
+        assert_eq!(
+            verdict(blanket([1; 32])),
+            Verdict::Ambiguous(Ambiguity::CompetingObservation)
+        );
+        assert_eq!(verdict(blanket([2; 32])), Verdict::Pair);
+    }
+
+    #[test]
+    fn loss_and_ambiguity_make_singles_according_to_the_protocol() {
+        let mut lossy = context(0);
+        lossy.transport_loss = true;
+        let request = (message(1, Side::Request), lossy);
+        assert_eq!(verdicts(&TOY, &[request.clone()]), [Verdict::Unanswered]);
+        let blocks = Toy {
+            reuse: false,
+            loss_blocks: true,
+        };
+        assert_eq!(
+            verdicts(&blocks, &[request]),
+            [Verdict::Single(Single::TransportDiscontinuity)]
+        );
+        let mut ambiguous = context(0);
+        ambiguous.ambiguous = true;
+        assert_eq!(
+            verdicts(&TOY, &[(message(1, Side::Request), ambiguous)]),
+            [Verdict::Single(Single::AmbiguousContext)]
+        );
+        // The protocol's own reason comes before the driver's ambiguity.
+        let mut incomplete = message(1, Side::Request);
+        incomplete.admitted = Err(Single::Incomplete);
+        assert_eq!(
+            verdicts(&TOY, &[(incomplete, ambiguous)]),
+            [Verdict::Single(Single::Incomplete)]
+        );
+    }
+
+    #[test]
+    fn budgets_fail_the_whole_correlation() {
+        let messages = [
+            (message(1, Side::Request), context(0)),
+            (message(1, Side::Response), context(1)),
+        ];
+        let limits = Limits {
+            max_protocol_messages: 1,
+            ..Limits::default()
+        };
+        let error = run_with(&TOY, &messages, &[], &limits).unwrap_err();
+        assert_eq!(error.field, "correlation_messages");
+        let limits = Limits {
+            max_correlation_checks: 1,
+            ..Limits::default()
+        };
+        let error = run_with(&TOY, &messages, &[], &limits).unwrap_err();
+        assert_eq!(error.field, "toy_work");
+        // References are charged to what admission left over.
+        let mut single = message(1, Side::Request);
+        single.admitted = Err(Single::Incomplete);
+        let messages = [
+            (single, context(0)),
+            (message(1, Side::Request), context(0)),
+        ];
+        let limits = Limits {
+            max_correlation_checks: 2,
+            ..Limits::default()
+        };
+        let error = run_with(&TOY, &messages, &[], &limits).unwrap_err();
+        assert_eq!(error.field, "toy_references");
+    }
+}

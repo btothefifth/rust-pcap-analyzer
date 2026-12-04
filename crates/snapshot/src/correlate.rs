@@ -39,8 +39,12 @@ use crate::engine::{Analysis, ApplicationAnalysis, ApplicationData};
 use pcap_evidence_core::provenance::PacketId;
 use pcap_evidence_core::wire::Endpoint;
 use pcap_evidence_core::{Error, ErrorCode, Limits, Result};
-use pcap_evidence_protocols::dnp3::MessageClass;
-use pcap_evidence_protocols::modbus::Role;
+use pcap_evidence_protocols::dnp3::pairing::{Dnp3Pairing, MessageAt};
+use pcap_evidence_protocols::modbus::pairing::ModbusPairing;
+use pcap_evidence_protocols::transaction::{
+    self, Ambiguity, Budget, Competitor, Context, Input, Single, Verdict,
+};
+use pcap_evidence_protocols::ProtocolId;
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::IpAddr;
 
@@ -70,13 +74,6 @@ pub(crate) struct ModbusPair {
     pub bindings: [pcap_evidence_protocols::modbus::MessageBinding; 2],
     pub summaries: [pcap_evidence_protocols::modbus::transaction::Summary; 2],
 }
-#[derive(Default)]
-struct Group {
-    requests: Vec<MessageRef>,
-    responses: Vec<MessageRef>,
-    uncertain_boundary: bool,
-}
-
 /// Group application observations by capture and caller-assigned flow. Reused
 /// identifiers remain ambiguous. Use `engine::analyze` for snapshot mappings
 /// checked against transport generations, gaps and conflicts.
@@ -87,353 +84,239 @@ pub fn transactions(
     transactions_with_flows(applications, limits, &[])
 }
 
+/// A competing observation: an application and the index of an issue or a
+/// message in it.
+type Witness = (usize, &'static str, usize);
+
+/// The snapshot report's v1 status and reason for a correlator verdict.
+fn v1_vocabulary(protocol: &'static str, verdict: Verdict) -> (&'static str, &'static str) {
+    let dnp3 = protocol == ProtocolId::Dnp3.as_str();
+    match verdict {
+        Verdict::Pair => (
+            "candidate_pair",
+            "matching_protocol_identifiers_not_attack_proof",
+        ),
+        Verdict::PairUnverifiedBoundary => (
+            "candidate_unverified_boundary",
+            "midstream_mbap_alignment_not_independently_proven",
+        ),
+        Verdict::Inconsistent => (
+            "inconsistent_response",
+            "request_response_pdu_fields_disagree",
+        ),
+        Verdict::Ambiguous(Ambiguity::CompetingObservation) => {
+            ("ambiguous", "competing_modbus_observation")
+        }
+        Verdict::Ambiguous(Ambiguity::IdentifierReuse) => (
+            "ambiguous",
+            "identifier_reuse_or_duplicate_application_messages",
+        ),
+        Verdict::Ambiguous(Ambiguity::DirectionsNotOpposite) => (
+            "ambiguous",
+            if dnp3 {
+                "dnp3_request_response_capture_directions_not_opposite"
+            } else {
+                "modbus_request_response_capture_directions_not_opposite"
+            },
+        ),
+        Verdict::Unanswered => ("unanswered", "response_not_observed"),
+        Verdict::Orphan => ("orphan_response", "request_not_observed"),
+        Verdict::Single(single) => match single {
+            Single::Incomplete => ("incomplete", "application_fragments_missing"),
+            Single::Unverified(field) => ("unclassified", field),
+            Single::NoResponseExpected => (
+                "no_response_expected",
+                "captured_function_explicitly_suppresses_response",
+            ),
+            Single::Unsolicited => ("unsolicited", "no_request_required"),
+            Single::Confirmation => (
+                "confirmation",
+                "fragment_confirmation_observed_pairing_not_implemented",
+            ),
+            Single::UnsupportedFunctionOrRole => ("unclassified", "function_or_role_not_supported"),
+            Single::TransportDiscontinuity => ("unclassified", "modbus_transport_discontinuity"),
+            Single::CaptureScopeInvalid => {
+                ("unclassified", "modbus_transaction_capture_scope_invalid")
+            }
+            Single::MetadataMismatch => ("unclassified", "modbus_mbap_metadata_mismatch"),
+            Single::UnpairableShapeOrRole => (
+                "unclassified",
+                "invalid_or_unsupported_pdu_shape_or_endpoint_role",
+            ),
+            Single::AmbiguousContext => ("ambiguous", "ambiguous_stream_context"),
+        },
+    }
+}
+
+/// The transactions of a capture: the one correlator
+/// ([`pcap_evidence_protocols::transaction`]) over the DNP3 and the Modbus
+/// messages of its TCP applications, sharing one budget. Single-message
+/// transactions come first in application and message order, then the DNP3
+/// and the Modbus groups.
 pub(crate) fn transactions_with_flows(
     applications: &[ApplicationAnalysis],
     limits: &Limits,
     flows: &[pcap_evidence_core::tcp::FlowResult],
 ) -> Result<Vec<Transaction>> {
-    // Protocol, capture, flow, controller address/unit, outstation address, sequence/tx ID, function.
-    type Key = (&'static str, [u8; 32], usize, u16, u16, u16, u8);
-    let mut groups: BTreeMap<Key, Group> = BTreeMap::new();
-    let mut incomplete: BTreeMap<_, pcap_evidence_protocols::modbus::CompetingEvidence<_>> =
-        BTreeMap::new();
-    let mut failed_modbus_flows = BTreeSet::new();
-    let mut output = Vec::new();
-    let mut count = 0usize;
-    let mut dnp_work = 0usize;
+    let mut dnp3 = Vec::new();
+    let mut modbus = Vec::new();
+    let mut competitors = Vec::new();
     for (ai, application) in applications.iter().enumerate() {
+        let context = |protocol: ProtocolId, transport_loss: bool| Context {
+            flow: application.flow,
+            // A protocol label that disagrees with the data leaves the direction unknown.
+            direction: if application.protocol == protocol.as_str() {
+                application.direction
+            } else {
+                usize::MAX
+            },
+            ambiguous: false,
+            transport_loss,
+            boundary_verified: true,
+        };
         match &application.data {
             ApplicationData::Dnp3(result) => {
-                for (mi, message) in result.messages().iter().enumerate() {
-                    count += 1;
-                    if count > limits.max_protocol_messages {
-                        return Err(Error::limit("correlation_messages"));
-                    }
-                    let reference = MessageRef {
-                        application: ai,
-                        message: mi,
-                    };
-                    let verified = if message.complete()
-                        && application.direction <= 1
-                        && application.protocol == "dnp3"
-                    {
-                        pcap_evidence_protocols::dnp3::workflow::message_direction(
-                            result,
-                            mi,
-                            limits,
-                            &mut dnp_work,
-                        )
-                    } else {
-                        Err(Error::new(
-                            ErrorCode::Truncated,
-                            0,
-                            "dnp3_pairing_incomplete_or_direction_unknown",
-                            "not pairable",
-                        ))
-                    };
-                    if verified
-                        .as_ref()
-                        .is_err_and(|e| e.code == ErrorCode::LimitExceeded)
-                    {
-                        return Err(Error::limit("dnp3_correlation_work"));
-                    }
-                    let no_response = message.class() == MessageClass::Request
-                        && pcap_evidence_protocols::dnp3::FunctionCode::from_wire(
-                            message.function(),
-                        )
-                        .suppresses_response();
-                    if !message.complete()
-                        || verified.is_err()
-                        || no_response
-                        || !matches!(
-                            message.class(),
-                            MessageClass::Request | MessageClass::Response
-                        )
-                    {
-                        let (status, reason) = if !message.complete() {
-                            ("incomplete", "application_fragments_missing")
-                        } else if let Err(e) = verified {
-                            ("unclassified", e.field)
-                        } else if no_response {
-                            (
-                                "no_response_expected",
-                                "captured_function_explicitly_suppresses_response",
-                            )
-                        } else {
-                            match message.class() {
-                                MessageClass::Unsolicited => ("unsolicited", "no_request_required"),
-                                MessageClass::Confirm => (
-                                    "confirmation",
-                                    "fragment_confirmation_observed_pairing_not_implemented",
-                                ),
-                                _ => ("unclassified", "function_or_role_not_supported"),
-                            }
-                        };
-                        output.push(Transaction {
-                            modbus_pair: None,
-                            competing: vec![],
-                            protocol: "dnp3",
-                            flow: application.flow,
-                            requests: if message.class() == MessageClass::Request {
-                                vec![reference]
-                            } else {
-                                Vec::new()
-                            },
-                            responses: if message.class() != MessageClass::Request {
-                                vec![reference]
-                            } else {
-                                Vec::new()
-                            },
-                            status,
-                            reason,
-                        });
-                        continue;
-                    }
-                    let (controller, outstation) = if message.class() == MessageClass::Request {
-                        (message.source(), message.destination())
-                    } else {
-                        (message.destination(), message.source())
-                    };
-                    let group = groups
-                        .entry((
-                            "dnp3",
-                            message.packets()[0].capture, // the verifier established one nonempty capture
-                            application.flow,
-                            controller,
-                            outstation,
-                            message.first_sequence() as u16,
-                            0,
-                        ))
-                        .or_default();
-                    if message.class() == MessageClass::Request {
-                        group.requests.push(reference);
-                    } else {
-                        group.responses.push(reference);
-                    }
+                for index in 0..result.messages().len() {
+                    dnp3.push(Input {
+                        context: context(ProtocolId::Dnp3, false),
+                        message: MessageAt { result, index },
+                        reference: MessageRef {
+                            application: ai,
+                            message: index,
+                        },
+                    });
                 }
             }
             ApplicationData::Modbus(result) => {
-                count = count
-                    .checked_add(result.unfinished.len())
-                    .filter(|n| *n <= limits.max_protocol_messages)
-                    .ok_or_else(|| Error::limit("correlation_messages"))?;
                 for (capture, prefix, index) in &result.unfinished {
-                    incomplete
-                        .entry((*capture, application.flow))
-                        .or_default()
-                        .record(prefix.clone(), (ai, "issue", *index));
+                    competitors.push(Competitor {
+                        flow: application.flow,
+                        capture: *capture,
+                        prefix: prefix.clone(),
+                        witness: Some((ai, "issue", *index)),
+                    });
                 }
                 let discontinuous = flows
                     .get(application.flow)
                     .is_some_and(pcap_evidence_core::tcp::FlowResult::has_transport_loss);
                 for (mi, message) in result.messages.iter().enumerate() {
-                    count += 1;
-                    if count > limits.max_protocol_messages {
-                        return Err(Error::limit("correlation_messages"));
-                    }
-                    let reference = MessageRef {
-                        application: ai,
-                        message: mi,
-                    };
-                    dnp_work = dnp_work
-                        .checked_add(message.raw.spans().len())
-                        .and_then(|work| work.checked_add(1))
-                        .filter(|work| *work <= limits.max_correlation_checks)
-                        .ok_or_else(|| Error::limit("transaction_capture_scope_work"))?;
-                    let capture = message.raw.capture_scope();
-                    let mbap_matches = message.mbap_matches_fields();
-                    if discontinuous
-                        || application.direction > 1
-                        || application.protocol != "modbus"
-                        || !mbap_matches
-                        || capture.is_none()
-                        || !message.pairable_pdu()
-                    {
-                        if let Some(capture) = capture {
-                            incomplete
-                                .entry((capture, application.flow))
-                                .or_default()
-                                .record(
-                                    pcap_evidence_protocols::modbus::observation_prefix(
-                                        message.raw.data(),
-                                        message.role,
-                                    ),
-                                    (ai, "message", mi),
-                                );
-                        }
-                        output.push(Transaction {
-                            modbus_pair: None,
-                            competing: vec![],
-                            protocol: "modbus",
-                            flow: application.flow,
-                            requests: if message.role == Role::Request {
-                                vec![reference]
-                            } else {
-                                Vec::new()
-                            },
-                            responses: if message.role != Role::Request {
-                                vec![reference]
-                            } else {
-                                Vec::new()
-                            },
-                            status: "unclassified",
-                            reason: if discontinuous {
-                                "modbus_transport_discontinuity"
-                            } else if capture.is_none() {
-                                "modbus_transaction_capture_scope_invalid"
-                            } else if !mbap_matches {
-                                "modbus_mbap_metadata_mismatch"
-                            } else {
-                                "invalid_or_unsupported_pdu_shape_or_endpoint_role"
-                            },
-                        });
-                        continue;
-                    }
-                    let group = groups
-                        .entry((
-                            "modbus",
-                            capture.expect("capture scope was checked"),
-                            application.flow,
-                            message.unit as u16,
-                            0,
-                            message.transaction,
-                            message.function & 0x7f,
-                        ))
-                        .or_default();
-                    group.uncertain_boundary |= !message.boundary_verified;
-                    if message.role == Role::Request {
-                        group.requests.push(reference);
-                    } else {
-                        group.responses.push(reference);
-                    }
+                    modbus.push(Input {
+                        context: context(ProtocolId::Modbus, discontinuous),
+                        message,
+                        reference: MessageRef {
+                            application: ai,
+                            message: mi,
+                        },
+                    });
                 }
             }
-            ApplicationData::ModbusFailed { capture, .. } => {
-                failed_modbus_flows.insert((*capture, application.flow));
-            }
+            ApplicationData::ModbusFailed { capture, .. } => competitors.push(Competitor {
+                flow: application.flow,
+                capture: *capture,
+                prefix: String::new(),
+                witness: None,
+            }),
             ApplicationData::Failed(_) => {}
         }
     }
-    let mut reference_budget = limits.max_correlation_checks.saturating_sub(dnp_work);
-    for ((protocol, capture, flow, unit, _, transaction, function), group) in groups {
-        let witnesses = if protocol == "modbus" {
-            let key = format!("{transaction}:{unit}:{function}");
-            let exception =
-                group
-                    .responses
-                    .iter()
-                    .any(|r| match &applications[r.application].data {
-                        ApplicationData::Modbus(result) => {
-                            result.messages[r.message].function & 0x80 != 0
-                        }
-                        _ => false,
-                    });
-            match incomplete.get(&(capture, flow)) {
-                Some(evidence) => evidence.witnesses(&key, exception, &mut reference_budget)?,
-                None => Vec::new(),
-            }
-        } else {
-            Vec::new()
-        };
-        let competing = !witnesses.is_empty()
-            || (protocol == "modbus" && failed_modbus_flows.contains(&(capture, flow)));
-        let mut pair = None;
-        let inconsistent_modbus = if protocol == "modbus"
-            && group.requests.len() == 1
-            && group.responses.len() == 1
-        {
-            let request = &group.requests[0];
-            let response = &group.responses[0];
-            match (
-                &applications[request.application].data,
-                &applications[response.application].data,
-            ) {
-                (ApplicationData::Modbus(a), ApplicationData::Modbus(b)) => {
-                    match pcap_evidence_protocols::modbus::pair_summaries(
-                        &a.messages[request.message],
-                        &b.messages[response.message],
-                    ) {
-                        Some((left, right)) => {
-                            let agrees = left.agrees(&right);
-                            pair = Some(ModbusPair {
-                                capture,
-                                flow,
-                                generation: flows.get(flow).map(|f| (f.generation, f.key.clone())),
-                                refs: [*request, *response],
-                                directions: [
-                                    applications[request.application].direction,
-                                    applications[response.application].direction,
-                                ],
-                                bindings: [
-                                    a.messages[request.message].binding(),
-                                    b.messages[response.message].binding(),
-                                ],
-                                summaries: [left, right],
-                            });
-                            !agrees
-                        }
-                        None => true,
-                    }
-                }
-                _ => false,
-            }
-        } else {
-            false
-        };
-        let same_direction = group.requests.len() == 1
-            && group.responses.len() == 1
-            && applications[group.requests[0].application].direction
-                == applications[group.responses[0].application].direction;
-        let (status, reason) = match (group.requests.len(), group.responses.len()) {
-            _ if competing => ("ambiguous", "competing_modbus_observation"),
-            (2.., _) | (_, 2..) if protocol == "modbus" => (
-                "ambiguous",
-                "identifier_reuse_or_duplicate_application_messages",
-            ),
-            (1, 1) if same_direction => (
-                "ambiguous",
-                if protocol == "dnp3" {
-                    "dnp3_request_response_capture_directions_not_opposite"
-                } else {
-                    "modbus_request_response_capture_directions_not_opposite"
-                },
-            ),
-            (1, 1) if inconsistent_modbus => (
-                "inconsistent_response",
-                "request_response_pdu_fields_disagree",
-            ),
-            (1, 1) if group.uncertain_boundary => (
-                "candidate_unverified_boundary",
-                "midstream_mbap_alignment_not_independently_proven",
-            ),
-            (1, 1) => (
-                "candidate_pair",
-                "matching_protocol_identifiers_not_attack_proof",
-            ),
-            (0, _) => ("orphan_response", "request_not_observed"),
-            (_, 0) => ("unanswered", "response_not_observed"),
-            _ => (
-                "ambiguous",
-                "identifier_reuse_or_duplicate_application_messages",
-            ),
-        };
-        output.push(Transaction {
-            modbus_pair: match status {
-                "candidate_pair" | "candidate_unverified_boundary" | "inconsistent_response" => {
-                    pair.map(|pair| (status, reason, pair))
-                }
-                _ => None,
-            },
-            competing: witnesses,
-            protocol,
-            flow,
-            requests: group.requests,
-            responses: group.responses,
+    let mut budget = Budget::new(limits);
+    let witness = |r: &MessageRef| -> Witness { (r.application, "message", r.message) };
+    let dnp3 = transaction::correlate(&Dnp3Pairing, &dnp3, &[], witness, &mut budget)?;
+    let modbus =
+        transaction::correlate(&ModbusPairing, &modbus, &competitors, witness, &mut budget)?;
+    let mut singles = Vec::new();
+    let mut groups = Vec::new();
+    for transaction in dnp3 {
+        let single = matches!(transaction.verdict, Verdict::Single(_));
+        let (status, reason) = v1_vocabulary("dnp3", transaction.verdict);
+        let output = Transaction {
+            protocol: "dnp3",
+            flow: transaction.flow,
+            requests: transaction.requests,
+            responses: transaction.responses,
             status,
             reason,
-        });
+            competing: transaction.competing,
+            modbus_pair: None,
+        };
+        if single {
+            singles.push(output);
+        } else {
+            groups.push(output);
+        }
     }
-    Ok(output)
+    for transaction in modbus {
+        let single = matches!(transaction.verdict, Verdict::Single(_));
+        let (status, reason) = v1_vocabulary("modbus", transaction.verdict);
+        let modbus_pair = match (
+            transaction.verdict,
+            transaction.requests.as_slice(),
+            transaction.responses.as_slice(),
+        ) {
+            (
+                Verdict::Pair | Verdict::PairUnverifiedBoundary | Verdict::Inconsistent,
+                [request],
+                [response],
+            ) => modbus_pair(applications, flows, transaction.flow, *request, *response)
+                .map(|pair| (status, reason, pair)),
+            _ => None,
+        };
+        let output = Transaction {
+            protocol: "modbus",
+            flow: transaction.flow,
+            requests: transaction.requests,
+            responses: transaction.responses,
+            status,
+            reason,
+            competing: transaction.competing,
+            modbus_pair,
+        };
+        if single {
+            singles.push(output);
+        } else {
+            groups.push(output);
+        }
+    }
+    // Each protocol's singles are in input order; merged, they are in
+    // application and message order.
+    singles.sort_by_key(|t| t.requests.first().or(t.responses.first()).copied());
+    singles.extend(groups);
+    Ok(singles)
+}
+
+/// The typed projection of a unique Modbus pair, when both PDUs have summaries.
+fn modbus_pair(
+    applications: &[ApplicationAnalysis],
+    flows: &[pcap_evidence_core::tcp::FlowResult],
+    flow: usize,
+    request: MessageRef,
+    response: MessageRef,
+) -> Option<ModbusPair> {
+    let (ApplicationData::Modbus(a), ApplicationData::Modbus(b)) = (
+        &applications[request.application].data,
+        &applications[response.application].data,
+    ) else {
+        return None;
+    };
+    let (left, right) = pcap_evidence_protocols::modbus::pair_summaries(
+        &a.messages[request.message],
+        &b.messages[response.message],
+    )?;
+    Some(ModbusPair {
+        capture: a.messages[request.message].raw.capture_scope()?,
+        flow,
+        generation: flows.get(flow).map(|f| (f.generation, f.key.clone())),
+        refs: [request, response],
+        directions: [
+            applications[request.application].direction,
+            applications[response.application].direction,
+        ],
+        bindings: [
+            a.messages[request.message].binding(),
+            b.messages[response.message].binding(),
+        ],
+        summaries: [left, right],
+    })
 }
 
 pub const LABEL_HEADER: &str =

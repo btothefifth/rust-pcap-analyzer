@@ -29,6 +29,7 @@ pub mod modbus;
 pub mod opcua;
 pub mod registry;
 pub mod stp;
+pub mod transaction;
 pub mod zigbee;
 
 pub use api::report;

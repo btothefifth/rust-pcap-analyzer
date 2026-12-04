@@ -1,0 +1,127 @@
+//! DNP3 rules for the transaction correlator ([`crate::transaction`]).
+//!
+//! A complete request or solicited response pairs when its link frames verify
+//! one capture direction ([`super::workflow::message_direction`]); the key is
+//! controller, outstation and first application sequence. Confirmations are
+//! correlated separately ([`super::confirm`]); unsolicited responses, requests
+//! whose function suppresses a response and other classes are single-message
+//! transactions. Link frames delimit themselves and carry CRCs, so transport
+//! loss on the flow does not keep complete messages out of pairing.
+use super::{Dnp3Result, FunctionCode, MessageClass};
+use crate::transaction::{Admission, Admitted, Budget, Context, Pairing, Side, Single};
+use crate::{Error, ErrorCode, Result};
+
+/// One application message of a decode.
+#[derive(Clone, Copy, Debug)]
+pub struct MessageAt<'a> {
+    pub result: &'a Dnp3Result,
+    /// Index in [`Dnp3Result::messages`].
+    pub index: usize,
+}
+
+/// Transaction identity: controller and outstation addresses and the first
+/// application sequence number.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
+pub struct Key {
+    pub controller: u16,
+    pub outstation: u16,
+    pub sequence: u8,
+}
+impl std::fmt::Display for Key {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{}:{}:{}",
+            self.controller, self.outstation, self.sequence
+        )
+    }
+}
+
+/// The DNP3 rules.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Dnp3Pairing;
+
+impl Pairing for Dnp3Pairing {
+    type Message<'m> = MessageAt<'m>;
+    type Key = Key;
+    type Summary = ();
+
+    fn admit(
+        &self,
+        at: &MessageAt<'_>,
+        context: &Context,
+        budget: &mut Budget<'_>,
+    ) -> Result<Admission<Key, ()>> {
+        let message = at.result.messages().get(at.index).ok_or_else(|| {
+            Error::new(
+                ErrorCode::Invariant,
+                0,
+                "dnp3_pairing_witness_mismatch",
+                "message index outside the decode",
+            )
+        })?;
+        let class = message.class();
+        let (controller, outstation) = if class == MessageClass::Request {
+            (message.source(), message.destination())
+        } else {
+            (message.destination(), message.source())
+        };
+        let key = Key {
+            controller,
+            outstation,
+            sequence: message.first_sequence(),
+        };
+        let side = if class == MessageClass::Request {
+            Side::Request
+        } else {
+            Side::Response
+        };
+        let verified = if message.complete() && context.direction <= 1 {
+            let limits = budget.limits();
+            super::workflow::message_direction(at.result, at.index, limits, budget.work())
+        } else {
+            Err(Error::new(
+                ErrorCode::Truncated,
+                0,
+                "dnp3_pairing_incomplete_or_direction_unknown",
+                "not pairable",
+            ))
+        };
+        if verified
+            .as_ref()
+            .is_err_and(|e| e.code == ErrorCode::LimitExceeded)
+        {
+            return Err(Error::limit("dnp3_correlation_work"));
+        }
+        let no_response = class == MessageClass::Request
+            && FunctionCode::from_wire(message.function()).suppresses_response();
+        let admitted = if !message.complete() {
+            Err(Single::Incomplete)
+        } else if let Err(error) = verified {
+            Err(Single::Unverified(error.field))
+        } else if no_response {
+            Err(Single::NoResponseExpected)
+        } else {
+            match class {
+                MessageClass::Request | MessageClass::Response => Ok(Admitted {
+                    // The verifier established one nonempty capture.
+                    capture: message.packets()[0].capture,
+                    summary: (),
+                    boundary_verified: context.boundary_verified,
+                }),
+                MessageClass::Unsolicited => Err(Single::Unsolicited),
+                MessageClass::Confirm => Err(Single::Confirmation),
+                MessageClass::Unknown => Err(Single::UnsupportedFunctionOrRole),
+            }
+        };
+        Ok(Admission {
+            key,
+            side,
+            admitted,
+        })
+    }
+
+    fn compatible(&self, _request: &(), _response: &()) -> bool {
+        true
+    }
+}

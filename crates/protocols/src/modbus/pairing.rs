@@ -1,0 +1,131 @@
+//! Modbus rules for the transaction correlator ([`crate::transaction`]).
+//!
+//! A message pairs only when its role comes from configuration, its PDU is
+//! supported and complete, its MBAP metadata agrees with its bytes and its
+//! bytes are bound to one capture. Transport loss on the flow keeps every
+//! message out of pairing: MBAP framing has no checksum, so alignment after a
+//! gap is not established. Unpairable observations compete with the groups
+//! whose key they could belong to, and several requests or responses under one
+//! key are ambiguous before a missing partner is reported.
+use super::{competing_witnesses, observation_prefix, ModbusMessage, Role};
+use crate::transaction::{Admission, Admitted, Budget, Context, Evidence, Pairing, Side, Single};
+use crate::Result;
+
+/// Transaction identity: unit, transaction identifier and function without
+/// the exception bit, in that order.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
+pub struct Key {
+    pub unit: u8,
+    pub transaction: u16,
+    pub function: u8,
+}
+impl std::fmt::Display for Key {
+    /// `transaction:unit:function`, the form competing prefixes extend.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}:{}:{}", self.transaction, self.unit, self.function)
+    }
+}
+
+/// What a message contributes to agreement within a pair.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PairSummary {
+    /// `None` when the PDU has no summary (an opaque PDU).
+    pub summary: Option<super::transaction::Summary>,
+    /// The function has the exception bit.
+    pub exception: bool,
+}
+
+/// The Modbus rules.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ModbusPairing;
+
+impl Pairing for ModbusPairing {
+    type Message<'m> = &'m ModbusMessage;
+    type Key = Key;
+    type Summary = PairSummary;
+
+    fn admit(
+        &self,
+        message: &&ModbusMessage,
+        context: &Context,
+        budget: &mut Budget<'_>,
+    ) -> Result<Admission<Key, PairSummary>> {
+        budget.charge(
+            message.raw.spans().len().saturating_add(1),
+            "transaction_capture_scope_work",
+        )?;
+        let key = Key {
+            unit: message.unit,
+            transaction: message.transaction,
+            function: message.function & 0x7f,
+        };
+        let side = if message.role == Role::Request {
+            Side::Request
+        } else {
+            Side::Response
+        };
+        let capture = message.raw.capture_scope();
+        let admitted = if let Some(capture) = capture {
+            if !message.mbap_matches_fields() {
+                Err(Single::MetadataMismatch)
+            } else if context.direction > 1 || !message.pairable_pdu() {
+                Err(Single::UnpairableShapeOrRole)
+            } else {
+                let bytes = &message.raw.data()[7..];
+                let summary = message
+                    .interpretation(message.role)
+                    .ok()
+                    .and_then(|pdu| super::transaction::Summary::from_pdu(bytes, &pdu));
+                Ok(Admitted {
+                    capture,
+                    summary: PairSummary {
+                        summary,
+                        exception: message.function & 0x80 != 0,
+                    },
+                    boundary_verified: message.boundary_verified,
+                })
+            }
+        } else {
+            Err(Single::CaptureScopeInvalid)
+        };
+        Ok(Admission {
+            key,
+            side,
+            admitted,
+        })
+    }
+
+    fn compatible(&self, request: &PairSummary, response: &PairSummary) -> bool {
+        match (&request.summary, &response.summary) {
+            (Some(request), Some(response)) => request.agrees(response),
+            _ => false,
+        }
+    }
+
+    fn reuse_is_ambiguous(&self) -> bool {
+        true
+    }
+
+    fn loss_blocks_pairing(&self) -> bool {
+        true
+    }
+
+    fn competing_prefix(&self, message: &&ModbusMessage) -> Option<([u8; 32], String)> {
+        let capture = message.raw.capture_scope()?;
+        Some((
+            capture,
+            observation_prefix(message.raw.data(), message.role),
+        ))
+    }
+
+    fn competing<W: Copy>(
+        &self,
+        evidence: &Evidence<W>,
+        key: &Key,
+        responses: &[&PairSummary],
+        remaining: &mut usize,
+    ) -> Result<Vec<W>> {
+        let exception = responses.iter().any(|r| r.exception);
+        competing_witnesses(evidence, &key.to_string(), exception, remaining)
+    }
+}

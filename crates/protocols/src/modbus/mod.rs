@@ -14,6 +14,7 @@ pub mod instrumentation {
     }
 }
 pub mod mbap;
+pub mod pairing;
 pub(crate) mod pdu;
 pub mod probe;
 pub mod registers;
@@ -260,7 +261,8 @@ pub fn observation_prefix(header: &[u8], role: Role) -> String {
     key
 }
 
-pub struct CompetingEvidence<W>(std::collections::BTreeMap<String, Vec<W>>);
+/// Unpairable Modbus observations of one flow by transaction prefix.
+pub struct CompetingEvidence<W>(crate::transaction::Evidence<W>);
 impl<W> Default for CompetingEvidence<W> {
     fn default() -> Self {
         Self(Default::default())
@@ -268,36 +270,47 @@ impl<W> Default for CompetingEvidence<W> {
 }
 impl<W: Copy> CompetingEvidence<W> {
     pub fn record(&mut self, key: String, witness: W) {
-        self.0.entry(key).or_default().push(witness);
+        self.0.record(key, witness);
     }
     /// Expand only matching observations and charge every emitted reference.
     pub fn witnesses(&self, key: &str, exception: bool, remaining: &mut usize) -> Result<Vec<W>> {
-        let mut witnesses = Vec::new();
-        let mut add = |prefix: &str| -> Result<()> {
-            if let Some(items) = self.0.get(prefix) {
-                *remaining = remaining
-                    .checked_sub(items.len())
-                    .ok_or_else(|| Error::limit("modbus_competing_references"))?;
-                witnesses.extend_from_slice(items);
-            }
-            Ok(())
-        };
-        add(key)?;
-        if let Some((tx_unit, _)) = key.rsplit_once(':') {
-            if let Some((tx, _)) = tx_unit.split_once(':') {
-                add(tx_unit)?;
-                add(tx)?;
-                if let Ok(id) = tx.parse::<u16>() {
-                    add(&format!("hi-{}", id >> 8))?;
-                }
-            }
-        }
-        add("")?;
-        if exception {
-            add(&format!("{key}:opaque-request"))?;
-        }
-        Ok(witnesses)
+        competing_witnesses(&self.0, key, exception, remaining)
     }
+}
+/// The observations in `evidence` that compete with the transaction `key`
+/// (`transaction:unit:function`): every observation whose captured prefix
+/// could still belong to it, and for an exception response also the opaque
+/// requests of the key. Charges every emitted reference to `remaining`.
+pub fn competing_witnesses<W: Copy>(
+    evidence: &crate::transaction::Evidence<W>,
+    key: &str,
+    exception: bool,
+    remaining: &mut usize,
+) -> Result<Vec<W>> {
+    let mut witnesses = Vec::new();
+    let mut add = |prefix: &str| -> Result<()> {
+        let items = evidence.get(prefix);
+        *remaining = remaining
+            .checked_sub(items.len())
+            .ok_or_else(|| Error::limit("modbus_competing_references"))?;
+        witnesses.extend_from_slice(items);
+        Ok(())
+    };
+    add(key)?;
+    if let Some((tx_unit, _)) = key.rsplit_once(':') {
+        if let Some((tx, _)) = tx_unit.split_once(':') {
+            add(tx_unit)?;
+            add(tx)?;
+            if let Ok(id) = tx.parse::<u16>() {
+                add(&format!("hi-{}", id >> 8))?;
+            }
+        }
+    }
+    add("")?;
+    if exception {
+        add(&format!("{key}:opaque-request"))?;
+    }
+    Ok(witnesses)
 }
 fn be16(b: &[u8]) -> u16 {
     u16::from_be_bytes([b[0], b[1]])

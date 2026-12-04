@@ -13,6 +13,7 @@ pub mod file;
 pub mod link;
 pub mod objects;
 pub mod opacity;
+pub mod pairing;
 pub mod probe;
 mod transport;
 pub mod workflow;
