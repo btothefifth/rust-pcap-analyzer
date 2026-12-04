@@ -47,7 +47,14 @@
           ],
           "properties": {
             "byte_length": {
-              "$ref": "#/$defs/dec"
+              "anyOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "$ref": "#/$defs/dec"
+                }
+              ]
             },
             "packets": {
               "type": "array",
@@ -415,7 +422,14 @@
               ],
               "properties": {
                 "asn_width": {
-                  "$ref": "#/$defs/u32"
+                  "anyOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "$ref": "#/$defs/u32"
+                    }
+                  ]
                 },
                 "layout_source": {
                   "type": "string"
@@ -497,24 +511,31 @@
               ]
             },
             "message_range": {
-              "type": "object",
-              "required": [
-                "end",
-                "sha256",
-                "start"
-              ],
-              "properties": {
-                "end": {
-                  "$ref": "#/$defs/dec"
+              "anyOf": [
+                {
+                  "type": "null"
                 },
-                "sha256": {
-                  "$ref": "#/$defs/sha256"
-                },
-                "start": {
-                  "$ref": "#/$defs/dec"
+                {
+                  "type": "object",
+                  "required": [
+                    "end",
+                    "sha256",
+                    "start"
+                  ],
+                  "properties": {
+                    "end": {
+                      "$ref": "#/$defs/dec"
+                    },
+                    "sha256": {
+                      "$ref": "#/$defs/sha256"
+                    },
+                    "start": {
+                      "$ref": "#/$defs/dec"
+                    }
+                  },
+                  "additionalProperties": false
                 }
-              },
-              "additionalProperties": false
+              ]
             },
             "missing_mandatory_attributes": {
               "type": "array",
@@ -580,10 +601,24 @@
               }
             },
             "peer_relationship": {
-              "type": "string"
+              "anyOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "type": "string"
+                }
+              ]
             },
             "peer_relationship_basis": {
-              "type": "string"
+              "anyOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "type": "string"
+                }
+              ]
             },
             "peer_relationship_unresolved": {
               "type": "boolean"
@@ -592,7 +627,14 @@
               "type": "boolean"
             },
             "message_sha256": {
-              "$ref": "#/$defs/sha256"
+              "anyOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "$ref": "#/$defs/sha256"
+                }
+              ]
             },
             "known_update_disposition": {
               "type": "string"
@@ -851,7 +893,14 @@
       "const": false
     },
     "record_id": {
-      "type": "string"
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "string"
+        }
+      ]
     },
     "rib_established": {
       "const": false
@@ -1190,7 +1239,14 @@
             }
           },
           "path_id": {
-            "$ref": "#/$defs/u32"
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/$defs/u32"
+              }
+            ]
           }
         },
         "additionalProperties": false
@@ -1213,7 +1269,14 @@
       "const": false
     },
     "source_id": {
-      "type": "string"
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "string"
+        }
+      ]
     },
     "source_kind": {
       "type": "string"

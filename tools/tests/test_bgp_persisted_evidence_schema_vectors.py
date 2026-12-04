@@ -1,4 +1,4 @@
-"""Named v3 structural migration; no runtime source or semantic proof."""
+"""Named v4 structural migration (decimal-string witness indices); no runtime proof."""
 
 import copy
 import json
@@ -8,25 +8,35 @@ from tools.schemas import ValidationError, validate
 from tools.tests import ROOT
 from tools.tests import test_bgp_persisted_schema_vectors as legacy
 
-SCHEMA = json.loads((ROOT / "docs/schemas/bgp.association.v3.schema.json").read_text())
+SCHEMA = json.loads((ROOT / "docs/schemas/bgp.association.v4.schema.json").read_text())
 
 
 def full_report():
     value = legacy.report(2, 3, "route_evidence")
-    value["schema"] = "pcap-evidence.bgp.association.v3"
+    value["schema"] = "pcap-evidence.bgp.association.v4"
     value["associations"][0]["semantic_relation"] = "unavailable"
     value["selection_notes"] = [
         {
             "reason": "metadata_only",
             "source_event_kind": "gap",
-            "witness": {"note_plane": "source_container_event", "source_record_index": 1},
+            "witness": {
+                "side": "right",
+                "source_store": {},
+                "note_plane": "source_container_event",
+                "source_event_index": "2",
+                "source_record_index": "1",
+                "bound_observation_index": None,
+                "context": None,
+                "continuity_cuts": [],
+                "source_event": {},
+            },
         }
     ]
     return value
 
 
 class EvidenceVersions(unittest.TestCase):
-    def test_v3_and_route_free_shape_are_admitted(self):
+    def test_v4_and_route_free_shape_are_admitted(self):
         value = full_report()
         validate(value, SCHEMA)
         value["internal_evidence"] = []
@@ -51,6 +61,17 @@ class EvidenceVersions(unittest.TestCase):
                 validate(changed, SCHEMA)
         changed = copy.deepcopy(value)
         changed["selection_notes"][0]["source_event_kind"] = "withdraw"
+        with self.assertRaises(ValidationError):
+            validate(changed, SCHEMA)
+
+    def test_v3_numeric_witness_indices_are_denied(self):
+        for key in ("source_event_index", "source_record_index", "bound_observation_index"):
+            changed = full_report()
+            changed["selection_notes"][0]["witness"][key] = 1
+            with self.assertRaises(ValidationError):
+                validate(changed, SCHEMA)
+        changed = full_report()
+        changed["selection_notes"][0]["witness"]["source_event_index"] = "01"
         with self.assertRaises(ValidationError):
             validate(changed, SCHEMA)
 

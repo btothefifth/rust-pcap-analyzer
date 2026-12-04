@@ -182,7 +182,14 @@
           "$ref": "#/$defs/dec"
         },
         "selected": {
-          "$ref": "#/$defs/dec"
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/dec"
+            }
+          ]
         },
         "timestamp_regressions": {
           "$ref": "#/$defs/dec"
@@ -214,7 +221,14 @@
                 "$ref": "#/$defs/dec"
               },
               "record_sha256": {
-                "$ref": "#/$defs/sha256"
+                "anyOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/$defs/sha256"
+                  }
+                ]
               },
               "entry_index": {
                 "anyOf": [
@@ -249,7 +263,7 @@
       "const": false
     },
     "resume_cursor_supported": {
-      "type": "boolean"
+      "const": false
     },
     "semantic_identity": {
       "type": "string"

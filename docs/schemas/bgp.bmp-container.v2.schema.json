@@ -70,7 +70,14 @@
               "type": "string"
             },
             "asn": {
-              "$ref": "#/$defs/u32"
+              "anyOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "$ref": "#/$defs/u32"
+                }
+              ]
             },
             "bgp_id": {
               "type": "string"
@@ -82,10 +89,24 @@
               "$ref": "#/$defs/u32"
             },
             "microseconds": {
-              "$ref": "#/$defs/u32"
+              "anyOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "$ref": "#/$defs/u32"
+                }
+              ]
             },
             "observed_at_ns": {
-              "$ref": "#/$defs/dec"
+              "anyOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "$ref": "#/$defs/dec"
+                }
+              ]
             },
             "clock_accuracy": {
               "type": "null"

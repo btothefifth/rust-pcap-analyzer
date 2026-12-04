@@ -39,10 +39,24 @@
       "const": "pcap-evidence.bgp.mrt-session-event.v2"
     },
     "source_id": {
-      "type": "string"
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "string"
+        }
+      ]
     },
     "checkpoint_id": {
-      "type": "string"
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "string"
+        }
+      ]
     },
     "record_index": {
       "$ref": "#/$defs/dec"
@@ -51,27 +65,41 @@
       "$ref": "#/$defs/dec"
     },
     "record_sha256": {
-      "$ref": "#/$defs/sha256"
-    },
-    "record_range": {
-      "type": "object",
-      "required": [
-        "start",
-        "end",
-        "sha256"
-      ],
-      "properties": {
-        "start": {
-          "$ref": "#/$defs/dec"
+      "anyOf": [
+        {
+          "type": "null"
         },
-        "end": {
-          "$ref": "#/$defs/dec"
-        },
-        "sha256": {
+        {
           "$ref": "#/$defs/sha256"
         }
-      },
-      "additionalProperties": false
+      ]
+    },
+    "record_range": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "object",
+          "required": [
+            "start",
+            "end",
+            "sha256"
+          ],
+          "properties": {
+            "start": {
+              "$ref": "#/$defs/dec"
+            },
+            "end": {
+              "$ref": "#/$defs/dec"
+            },
+            "sha256": {
+              "$ref": "#/$defs/sha256"
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
     },
     "event_kind": {
       "type": "string"
@@ -309,25 +337,74 @@
                       "type": "string"
                     },
                     "source_id": {
-                      "type": "string"
+                      "anyOf": [
+                        {
+                          "type": "null"
+                        },
+                        {
+                          "type": "string"
+                        }
+                      ]
                     },
                     "checkpoint_id": {
-                      "type": "string"
+                      "anyOf": [
+                        {
+                          "type": "null"
+                        },
+                        {
+                          "type": "string"
+                        }
+                      ]
                     },
                     "record_id": {
-                      "type": "string"
+                      "anyOf": [
+                        {
+                          "type": "null"
+                        },
+                        {
+                          "type": "string"
+                        }
+                      ]
                     },
                     "session": {
-                      "type": "string"
+                      "anyOf": [
+                        {
+                          "type": "null"
+                        },
+                        {
+                          "type": "string"
+                        }
+                      ]
                     },
                     "direction": {
-                      "$ref": "#/$defs/u32"
+                      "anyOf": [
+                        {
+                          "type": "null"
+                        },
+                        {
+                          "$ref": "#/$defs/u32"
+                        }
+                      ]
                     },
                     "peer": {
-                      "type": "string"
+                      "anyOf": [
+                        {
+                          "type": "null"
+                        },
+                        {
+                          "type": "string"
+                        }
+                      ]
                     },
                     "local": {
-                      "type": "string"
+                      "anyOf": [
+                        {
+                          "type": "null"
+                        },
+                        {
+                          "type": "string"
+                        }
+                      ]
                     }
                   },
                   "additionalProperties": false
@@ -544,7 +621,14 @@
                       "$ref": "#/$defs/dec"
                     },
                     "record_sha256": {
-                      "$ref": "#/$defs/sha256"
+                      "anyOf": [
+                        {
+                          "type": "null"
+                        },
+                        {
+                          "$ref": "#/$defs/sha256"
+                        }
+                      ]
                     },
                     "record_type": {
                       "$ref": "#/$defs/u32"
@@ -553,13 +637,27 @@
                       "$ref": "#/$defs/u32"
                     },
                     "asn_width": {
-                      "$ref": "#/$defs/u32"
+                      "anyOf": [
+                        {
+                          "type": "null"
+                        },
+                        {
+                          "$ref": "#/$defs/u32"
+                        }
+                      ]
                     },
                     "add_path_layout": {
                       "type": "boolean"
                     },
                     "locally_generated": {
-                      "type": "boolean"
+                      "anyOf": [
+                        {
+                          "type": "null"
+                        },
+                        {
+                          "type": "boolean"
+                        }
+                      ]
                     },
                     "source_range": {
                       "type": "object",
@@ -621,17 +719,31 @@
                 ],
                 "properties": {
                   "session": {
-                    "type": "string"
+                    "anyOf": [
+                      {
+                        "type": "null"
+                      },
+                      {
+                        "type": "string"
+                      }
+                    ]
                   },
                   "generation": {
-                    "$ref": "#/$defs/dec"
+                    "anyOf": [
+                      {
+                        "type": "null"
+                      },
+                      {
+                        "$ref": "#/$defs/dec"
+                      }
+                    ]
                   }
                 },
                 "additionalProperties": false
               }
             },
             "decoder_generation_advanced": {
-              "type": "boolean"
+              "const": false
             },
             "code": {
               "type": "string"
@@ -640,7 +752,14 @@
               "$ref": "#/$defs/dec"
             },
             "message_sha256": {
-              "$ref": "#/$defs/sha256"
+              "anyOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "$ref": "#/$defs/sha256"
+                }
+              ]
             },
             "error_code": {
               "$ref": "#/$defs/u32"
@@ -655,7 +774,14 @@
               "$ref": "#/$defs/dec"
             },
             "container_add_path": {
-              "type": "boolean"
+              "anyOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "type": "boolean"
+                }
+              ]
             },
             "afi": {
               "$ref": "#/$defs/u32"

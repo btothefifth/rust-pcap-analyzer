@@ -43,7 +43,14 @@
           "$ref": "#/$defs/dec"
         },
         "record_sha256": {
-          "$ref": "#/$defs/sha256"
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/sha256"
+            }
+          ]
         },
         "entry_index": {
           "anyOf": [
@@ -76,7 +83,14 @@
         ],
         "properties": {
           "route_index": {
-            "$ref": "#/$defs/dec"
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/$defs/dec"
+              }
+            ]
           },
           "action": {
             "type": "string"

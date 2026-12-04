@@ -30,7 +30,14 @@
       }
     },
     "session": {
-      "type": "string"
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "string"
+        }
+      ]
     },
     "bmp_rib": {
       "type": "object",

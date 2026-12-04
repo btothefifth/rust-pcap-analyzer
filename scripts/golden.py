@@ -705,6 +705,29 @@ def collect() -> dict[str, dict]:
                 scrub,
                 fields,
             )
+            rib_fields = bgp / "rib-chronology-fields-workspace"
+            cases["bgp/chronology-fields/rib"] = run(
+                "pcap-depth",
+                [
+                    "bgp",
+                    "chronology",
+                    str(rib_workspace / "bgp.mrt-stream"),
+                    "--workspace",
+                    str(rib_fields),
+                    "--peer-relationship",
+                    "unknown",
+                    "--comparison-fields",
+                    "per-field-v2",
+                    "--max-source-bytes",
+                    "1048576",
+                    "--max-store-bytes",
+                    "4194304",
+                    "--max-output-bytes",
+                    "2097152",
+                ],
+                scrub,
+                rib_fields,
+            )
     return cases
 
 

@@ -37,28 +37,77 @@
       "type": "string"
     },
     "source_id": {
-      "type": "string"
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "string"
+        }
+      ]
     },
     "checkpoint_id": {
-      "type": "string"
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "string"
+        }
+      ]
     },
     "record_id": {
-      "type": "string"
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "string"
+        }
+      ]
     },
     "session": {
-      "type": "string"
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "string"
+        }
+      ]
     },
     "peer": {
-      "type": "string"
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "string"
+        }
+      ]
     },
     "observed_at_ns": {
-      "$ref": "#/$defs/dec"
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "$ref": "#/$defs/dec"
+        }
+      ]
     },
     "record_index": {
       "$ref": "#/$defs/dec"
     },
     "entry_index": {
-      "$ref": "#/$defs/dec"
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "$ref": "#/$defs/dec"
+        }
+      ]
     },
     "observation_sha256": {
       "$ref": "#/$defs/sha256"
@@ -97,7 +146,14 @@
       "$ref": "#/$defs/dec"
     },
     "route_index": {
-      "$ref": "#/$defs/dec"
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "$ref": "#/$defs/dec"
+        }
+      ]
     },
     "direction": {
       "anyOf": [
@@ -114,6 +170,9 @@
     },
     "endpoint_state_claimed": {
       "const": false
+    },
+    "path_id": {
+      "$ref": "#/$defs/u32"
     }
   },
   "additionalProperties": false,

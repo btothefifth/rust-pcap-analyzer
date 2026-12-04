@@ -482,7 +482,7 @@ fn assert_capture_bgp_omission(mode: &str) {
         .collect();
     assert!(policy_objects
         .iter()
-        .any(|x| x.member_is("schema", "pcap-evidence.bgp.policy-result.v1")));
+        .any(|x| x.member_is("schema", "pcap-evidence.bgp.policy-result.v2")));
     assert!(policy_objects
         .iter()
         .filter_map(|x| x.member("selected"))

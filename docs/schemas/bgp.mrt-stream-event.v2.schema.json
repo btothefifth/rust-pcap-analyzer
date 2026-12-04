@@ -21,10 +21,10 @@
       "type": "string"
     },
     "record_type": {
-      "$ref": "#/$defs/u32"
+      "$ref": "#/$defs/u16"
     },
     "subtype": {
-      "$ref": "#/$defs/u32"
+      "$ref": "#/$defs/u16"
     },
     "reason": {
       "anyOf": [
@@ -49,6 +49,11 @@
       "type": "integer",
       "minimum": 0,
       "maximum": 4294967295
+    },
+    "u16": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 65535
     }
   }
 }

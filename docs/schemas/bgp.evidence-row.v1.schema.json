@@ -41,10 +41,24 @@
       "$ref": "#/$defs/dec"
     },
     "source_id": {
-      "type": "string"
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "string"
+        }
+      ]
     },
     "checkpoint_id": {
-      "type": "string"
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "string"
+        }
+      ]
     },
     "source_sha256": {
       "$ref": "#/$defs/sha256"
@@ -71,7 +85,14 @@
       "$ref": "#/$defs/u32"
     },
     "record_sha256": {
-      "$ref": "#/$defs/sha256"
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "$ref": "#/$defs/sha256"
+        }
+      ]
     },
     "entry_index": {
       "anyOf": [
@@ -198,7 +219,14 @@
       ]
     },
     "selected": {
-      "type": "boolean"
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "boolean"
+        }
+      ]
     },
     "certain_occurrence_time_claimed": {
       "const": false

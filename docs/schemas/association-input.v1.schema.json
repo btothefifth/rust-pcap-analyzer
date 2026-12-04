@@ -4,6 +4,57 @@
   "title": "Association input, v1",
   "$comment": "The id is named in crates/bgp/src/analysis/association.rs. Derived from every golden output carrying this id and from every output the CLI binaries wrote under the test suites, then corrected from the writers for members no output showed. Objects are closed; a member is required when every observed instance carries it, so variants of one id (for example accepted and rejected records) share one object whose variant-only members are optional. A nested object with its own `schema` id is checked here only by that id and against its own file where one exists. Integer rule: a value typed 32 bits or narrower is a JSON number (`u32`); a 64-bit or wider value is a decimal string (`dec`). Structural only: hashes, cross-field ranges, ordering and source identity are checked by code.",
   "$defs": {
+    "caller_tree": {
+      "$comment": "Caller-supplied details, carried as given; the report's authority claims are refused anywhere in them unless false (`analysis::association` Budget::member).",
+      "anyOf": [
+        {
+          "type": [
+            "null",
+            "boolean",
+            "string",
+            "number"
+          ]
+        },
+        {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/caller_tree"
+          }
+        },
+        {
+          "type": "object",
+          "properties": {
+            "endpoint_state_established": {
+              "const": false
+            },
+            "rib_established": {
+              "const": false
+            },
+            "best_path_selected": {
+              "const": false
+            },
+            "reachability_established": {
+              "const": false
+            },
+            "attack_established": {
+              "const": false
+            },
+            "causality_established": {
+              "const": false
+            },
+            "source_authority_established": {
+              "const": false
+            },
+            "normative_conformance_certified": {
+              "const": false
+            }
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/caller_tree"
+          }
+        }
+      ]
+    },
     "dec": {
       "type": "string",
       "pattern": "^-?[0-9]+$"
@@ -109,13 +160,34 @@
                   ]
                 },
                 "generation": {
-                  "$ref": "#/$defs/dec"
+                  "anyOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "$ref": "#/$defs/dec"
+                    }
+                  ]
                 },
                 "namespace": {
-                  "type": "string"
+                  "anyOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "type": "string"
+                    }
+                  ]
                 },
                 "session": {
-                  "type": "string"
+                  "anyOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "type": "string"
+                    }
+                  ]
                 }
               },
               "additionalProperties": false
@@ -143,7 +215,14 @@
                       "const": false
                     },
                     "clock_id": {
-                      "type": "string"
+                      "anyOf": [
+                        {
+                          "type": "null"
+                        },
+                        {
+                          "type": "string"
+                        }
+                      ]
                     },
                     "policy": {
                       "type": "string"
@@ -178,7 +257,14 @@
           "additionalProperties": false
         },
         "route_index": {
-          "$ref": "#/$defs/dec"
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/dec"
+            }
+          ]
         },
         "schema": {
           "const": "pcap-evidence.association-input.v1"
@@ -239,10 +325,24 @@
           ],
           "properties": {
             "source_id": {
-              "type": "string"
+              "anyOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "type": "string"
+                }
+              ]
             },
             "record_id": {
-              "type": "string"
+              "anyOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "type": "string"
+                }
+              ]
             },
             "source_schema": {
               "type": "string"
@@ -550,7 +650,7 @@
               }
             },
             "details": {
-              "$comment": "Caller-supplied details, carried as given."
+              "$ref": "#/$defs/caller_tree"
             }
           },
           "additionalProperties": false

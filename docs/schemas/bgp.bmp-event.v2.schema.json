@@ -26,10 +26,24 @@
       "const": "pcap-evidence.bgp.bmp-event.v2"
     },
     "source_id": {
-      "type": "string"
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "string"
+        }
+      ]
     },
     "checkpoint_id": {
-      "type": "string"
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "string"
+        }
+      ]
     },
     "batch_sha256": {
       "$ref": "#/$defs/sha256"
@@ -38,24 +52,31 @@
       "$ref": "#/$defs/dec"
     },
     "record_range": {
-      "type": "object",
-      "required": [
-        "start",
-        "end",
-        "sha256"
-      ],
-      "properties": {
-        "start": {
-          "$ref": "#/$defs/dec"
+      "anyOf": [
+        {
+          "type": "null"
         },
-        "end": {
-          "$ref": "#/$defs/dec"
-        },
-        "sha256": {
-          "$ref": "#/$defs/sha256"
+        {
+          "type": "object",
+          "required": [
+            "start",
+            "end",
+            "sha256"
+          ],
+          "properties": {
+            "start": {
+              "$ref": "#/$defs/dec"
+            },
+            "end": {
+              "$ref": "#/$defs/dec"
+            },
+            "sha256": {
+              "$ref": "#/$defs/sha256"
+            }
+          },
+          "additionalProperties": false
         }
-      },
-      "additionalProperties": false
+      ]
     },
     "message_type": {
       "$ref": "#/$defs/u32"
@@ -71,7 +92,14 @@
       ]
     },
     "generation": {
-      "$ref": "#/$defs/dec"
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "$ref": "#/$defs/dec"
+        }
+      ]
     },
     "peer": {
       "anyOf": [
@@ -103,7 +131,14 @@
               "type": "string"
             },
             "asn": {
-              "$ref": "#/$defs/u32"
+              "anyOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "$ref": "#/$defs/u32"
+                }
+              ]
             },
             "bgp_id": {
               "type": "string"
@@ -115,10 +150,24 @@
               "$ref": "#/$defs/u32"
             },
             "microseconds": {
-              "$ref": "#/$defs/u32"
+              "anyOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "$ref": "#/$defs/u32"
+                }
+              ]
             },
             "observed_at_ns": {
-              "$ref": "#/$defs/dec"
+              "anyOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "$ref": "#/$defs/dec"
+                }
+              ]
             },
             "clock_accuracy": {
               "type": "null"
@@ -167,58 +216,93 @@
                   ],
                   "properties": {
                     "source_id": {
-                      "type": "string"
+                      "anyOf": [
+                        {
+                          "type": "null"
+                        },
+                        {
+                          "type": "string"
+                        }
+                      ]
                     },
                     "container_schema": {
                       "type": "string"
                     },
                     "peer": {
-                      "type": "object",
-                      "required": [
-                        "peer_type",
-                        "distinguisher",
-                        "address",
-                        "asn",
-                        "bgp_id",
-                        "flags",
-                        "seconds",
-                        "microseconds",
-                        "observed_at_ns",
-                        "clock_accuracy"
-                      ],
-                      "properties": {
-                        "peer_type": {
-                          "$ref": "#/$defs/u32"
-                        },
-                        "distinguisher": {
-                          "type": "string"
-                        },
-                        "address": {
-                          "type": "string"
-                        },
-                        "asn": {
-                          "$ref": "#/$defs/u32"
-                        },
-                        "bgp_id": {
-                          "type": "string"
-                        },
-                        "flags": {
-                          "$ref": "#/$defs/u32"
-                        },
-                        "seconds": {
-                          "$ref": "#/$defs/u32"
-                        },
-                        "microseconds": {
-                          "$ref": "#/$defs/u32"
-                        },
-                        "observed_at_ns": {
-                          "$ref": "#/$defs/dec"
-                        },
-                        "clock_accuracy": {
+                      "anyOf": [
+                        {
                           "type": "null"
+                        },
+                        {
+                          "type": "object",
+                          "required": [
+                            "peer_type",
+                            "distinguisher",
+                            "address",
+                            "asn",
+                            "bgp_id",
+                            "flags",
+                            "seconds",
+                            "microseconds",
+                            "observed_at_ns",
+                            "clock_accuracy"
+                          ],
+                          "properties": {
+                            "peer_type": {
+                              "$ref": "#/$defs/u32"
+                            },
+                            "distinguisher": {
+                              "type": "string"
+                            },
+                            "address": {
+                              "type": "string"
+                            },
+                            "asn": {
+                              "anyOf": [
+                                {
+                                  "type": "null"
+                                },
+                                {
+                                  "$ref": "#/$defs/u32"
+                                }
+                              ]
+                            },
+                            "bgp_id": {
+                              "type": "string"
+                            },
+                            "flags": {
+                              "$ref": "#/$defs/u32"
+                            },
+                            "seconds": {
+                              "$ref": "#/$defs/u32"
+                            },
+                            "microseconds": {
+                              "anyOf": [
+                                {
+                                  "type": "null"
+                                },
+                                {
+                                  "$ref": "#/$defs/u32"
+                                }
+                              ]
+                            },
+                            "observed_at_ns": {
+                              "anyOf": [
+                                {
+                                  "type": "null"
+                                },
+                                {
+                                  "$ref": "#/$defs/dec"
+                                }
+                              ]
+                            },
+                            "clock_accuracy": {
+                              "type": "null"
+                            }
+                          },
+                          "additionalProperties": false
                         }
-                      },
-                      "additionalProperties": false
+                      ]
                     }
                   },
                   "additionalProperties": false
@@ -456,58 +540,93 @@
                   ],
                   "properties": {
                     "source_id": {
-                      "type": "string"
+                      "anyOf": [
+                        {
+                          "type": "null"
+                        },
+                        {
+                          "type": "string"
+                        }
+                      ]
                     },
                     "container_schema": {
                       "type": "string"
                     },
                     "peer": {
-                      "type": "object",
-                      "required": [
-                        "peer_type",
-                        "distinguisher",
-                        "address",
-                        "asn",
-                        "bgp_id",
-                        "flags",
-                        "seconds",
-                        "microseconds",
-                        "observed_at_ns",
-                        "clock_accuracy"
-                      ],
-                      "properties": {
-                        "peer_type": {
-                          "$ref": "#/$defs/u32"
-                        },
-                        "distinguisher": {
-                          "type": "string"
-                        },
-                        "address": {
-                          "type": "string"
-                        },
-                        "asn": {
-                          "$ref": "#/$defs/u32"
-                        },
-                        "bgp_id": {
-                          "type": "string"
-                        },
-                        "flags": {
-                          "$ref": "#/$defs/u32"
-                        },
-                        "seconds": {
-                          "$ref": "#/$defs/u32"
-                        },
-                        "microseconds": {
-                          "$ref": "#/$defs/u32"
-                        },
-                        "observed_at_ns": {
-                          "$ref": "#/$defs/dec"
-                        },
-                        "clock_accuracy": {
+                      "anyOf": [
+                        {
                           "type": "null"
+                        },
+                        {
+                          "type": "object",
+                          "required": [
+                            "peer_type",
+                            "distinguisher",
+                            "address",
+                            "asn",
+                            "bgp_id",
+                            "flags",
+                            "seconds",
+                            "microseconds",
+                            "observed_at_ns",
+                            "clock_accuracy"
+                          ],
+                          "properties": {
+                            "peer_type": {
+                              "$ref": "#/$defs/u32"
+                            },
+                            "distinguisher": {
+                              "type": "string"
+                            },
+                            "address": {
+                              "type": "string"
+                            },
+                            "asn": {
+                              "anyOf": [
+                                {
+                                  "type": "null"
+                                },
+                                {
+                                  "$ref": "#/$defs/u32"
+                                }
+                              ]
+                            },
+                            "bgp_id": {
+                              "type": "string"
+                            },
+                            "flags": {
+                              "$ref": "#/$defs/u32"
+                            },
+                            "seconds": {
+                              "$ref": "#/$defs/u32"
+                            },
+                            "microseconds": {
+                              "anyOf": [
+                                {
+                                  "type": "null"
+                                },
+                                {
+                                  "$ref": "#/$defs/u32"
+                                }
+                              ]
+                            },
+                            "observed_at_ns": {
+                              "anyOf": [
+                                {
+                                  "type": "null"
+                                },
+                                {
+                                  "$ref": "#/$defs/dec"
+                                }
+                              ]
+                            },
+                            "clock_accuracy": {
+                              "type": "null"
+                            }
+                          },
+                          "additionalProperties": false
                         }
-                      },
-                      "additionalProperties": false
+                      ]
                     }
                   },
                   "additionalProperties": false
@@ -728,7 +847,14 @@
               "additionalProperties": false
             },
             "local_address": {
-              "type": "string"
+              "anyOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "type": "string"
+                }
+              ]
             },
             "local_port": {
               "$ref": "#/$defs/u32"
@@ -810,7 +936,14 @@
                         "type": "boolean"
                       },
                       "expected_flags": {
-                        "$ref": "#/$defs/u32"
+                        "anyOf": [
+                          {
+                            "type": "null"
+                          },
+                          {
+                            "$ref": "#/$defs/u32"
+                          }
+                        ]
                       },
                       "flags_valid": {
                         "type": "boolean"
@@ -908,10 +1041,24 @@
               ]
             },
             "peer_relationship": {
-              "type": "string"
+              "anyOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "type": "string"
+                }
+              ]
             },
             "peer_relationship_basis": {
-              "type": "string"
+              "anyOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "type": "string"
+                }
+              ]
             },
             "peer_relationship_unresolved": {
               "type": "boolean"
@@ -983,7 +1130,14 @@
                   ]
                 },
                 "base_as_path_start": {
-                  "type": "string"
+                  "anyOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "type": "string"
+                    }
+                  ]
                 },
                 "as4_path_start": {
                   "anyOf": [
@@ -1091,7 +1245,14 @@
               ],
               "properties": {
                 "asn_width": {
-                  "$ref": "#/$defs/u32"
+                  "anyOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "$ref": "#/$defs/u32"
+                    }
+                  ]
                 },
                 "layout_source": {
                   "type": "string"
@@ -1103,24 +1264,31 @@
               "type": "string"
             },
             "message_range": {
-              "type": "object",
-              "required": [
-                "start",
-                "end",
-                "sha256"
-              ],
-              "properties": {
-                "start": {
-                  "$ref": "#/$defs/dec"
+              "anyOf": [
+                {
+                  "type": "null"
                 },
-                "end": {
-                  "$ref": "#/$defs/dec"
-                },
-                "sha256": {
-                  "$ref": "#/$defs/sha256"
+                {
+                  "type": "object",
+                  "required": [
+                    "start",
+                    "end",
+                    "sha256"
+                  ],
+                  "properties": {
+                    "start": {
+                      "$ref": "#/$defs/dec"
+                    },
+                    "end": {
+                      "$ref": "#/$defs/dec"
+                    },
+                    "sha256": {
+                      "$ref": "#/$defs/sha256"
+                    }
+                  },
+                  "additionalProperties": false
                 }
-              },
-              "additionalProperties": false
+              ]
             },
             "affected_scopes": {
               "type": "array",
@@ -1132,10 +1300,24 @@
                 ],
                 "properties": {
                   "session": {
-                    "type": "string"
+                    "anyOf": [
+                      {
+                        "type": "null"
+                      },
+                      {
+                        "type": "string"
+                      }
+                    ]
                   },
                   "generation": {
-                    "$ref": "#/$defs/dec"
+                    "anyOf": [
+                      {
+                        "type": "null"
+                      },
+                      {
+                        "$ref": "#/$defs/dec"
+                      }
+                    ]
                   }
                 },
                 "additionalProperties": false

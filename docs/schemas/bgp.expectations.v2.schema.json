@@ -95,7 +95,11 @@
               ],
               "properties": {
                 "schema": {
-                  "const": "pcap-evidence.bgp.bmp-event.v2"
+                  "enum": [
+                    "pcap-evidence.bgp.bmp-event.v2",
+                    "pcap-evidence.bgp.mrt-record-summary.v1",
+                    "pcap-evidence.bgp.mrt-session-event.v2"
+                  ]
                 }
               }
             }
@@ -144,13 +148,34 @@
                 ]
               },
               "direction": {
-                "$ref": "#/$defs/u32"
+                "anyOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/$defs/u32"
+                  }
+                ]
               },
               "generation": {
-                "$ref": "#/$defs/dec"
+                "anyOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/$defs/dec"
+                  }
+                ]
               },
               "partition_id": {
-                "type": "string"
+                "anyOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "type": "string"
+                  }
+                ]
               },
               "path_id": {
                 "anyOf": [
@@ -182,10 +207,24 @@
                 "$ref": "#/$defs/u32"
               },
               "session": {
-                "type": "string"
+                "anyOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "type": "string"
+                  }
+                ]
               },
               "source_id": {
-                "type": "string"
+                "anyOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "type": "string"
+                  }
+                ]
               }
             },
             "additionalProperties": false
@@ -201,22 +240,11 @@
             "items": {
               "type": "object",
               "required": [
-                "evidence",
                 "reference",
-                "route_index"
+                "route_index",
+                "evidence"
               ],
               "properties": {
-                "evidence": {
-                  "type": "object",
-                  "required": [
-                    "schema"
-                  ],
-                  "properties": {
-                    "schema": {
-                      "const": "pcap-evidence.bgp.semantic-route-identity.v2"
-                    }
-                  }
-                },
                 "reference": {
                   "type": "object",
                   "required": [
@@ -260,7 +288,7 @@
                               "type": "null"
                             },
                             {
-                              "$ref": "#/$defs/dec"
+                              "type": "string"
                             }
                           ]
                         }
@@ -312,7 +340,14 @@
                       ]
                     },
                     "record_id": {
-                      "type": "string"
+                      "anyOf": [
+                        {
+                          "type": "null"
+                        },
+                        {
+                          "type": "string"
+                        }
+                      ]
                     },
                     "source_end": {
                       "anyOf": [
@@ -351,7 +386,35 @@
                   "additionalProperties": false
                 },
                 "route_index": {
-                  "$ref": "#/$defs/dec"
+                  "anyOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "$ref": "#/$defs/dec"
+                    }
+                  ]
+                },
+                "evidence": {
+                  "anyOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "type": "object",
+                      "required": [
+                        "schema"
+                      ],
+                      "properties": {
+                        "schema": {
+                          "enum": [
+                            "pcap-evidence.bgp.route-evidence.v2",
+                            "pcap-evidence.bgp.semantic-route-identity.v2"
+                          ]
+                        }
+                      }
+                    }
+                  ]
                 }
               },
               "additionalProperties": false
@@ -362,22 +425,11 @@
             "items": {
               "type": "object",
               "required": [
-                "evidence",
                 "reference",
-                "route_index"
+                "route_index",
+                "evidence"
               ],
               "properties": {
-                "evidence": {
-                  "type": "object",
-                  "required": [
-                    "schema"
-                  ],
-                  "properties": {
-                    "schema": {
-                      "const": "pcap-evidence.bgp.semantic-route-identity.v2"
-                    }
-                  }
-                },
                 "reference": {
                   "type": "object",
                   "required": [
@@ -421,7 +473,7 @@
                               "type": "null"
                             },
                             {
-                              "$ref": "#/$defs/dec"
+                              "type": "string"
                             }
                           ]
                         }
@@ -473,7 +525,14 @@
                       ]
                     },
                     "record_id": {
-                      "type": "string"
+                      "anyOf": [
+                        {
+                          "type": "null"
+                        },
+                        {
+                          "type": "string"
+                        }
+                      ]
                     },
                     "source_end": {
                       "anyOf": [
@@ -512,7 +571,35 @@
                   "additionalProperties": false
                 },
                 "route_index": {
-                  "$ref": "#/$defs/dec"
+                  "anyOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "$ref": "#/$defs/dec"
+                    }
+                  ]
+                },
+                "evidence": {
+                  "anyOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "type": "object",
+                      "required": [
+                        "schema"
+                      ],
+                      "properties": {
+                        "schema": {
+                          "enum": [
+                            "pcap-evidence.bgp.route-evidence.v2",
+                            "pcap-evidence.bgp.semantic-route-identity.v2"
+                          ]
+                        }
+                      }
+                    }
+                  ]
                 }
               },
               "additionalProperties": false
@@ -546,10 +633,24 @@
           "type": "string"
         },
         "peer_relationship": {
-          "type": "string"
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string"
+            }
+          ]
         },
         "peer_relationship_basis": {
-          "type": "string"
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string"
+            }
+          ]
         },
         "sealed_store": {
           "type": "object",
@@ -609,6 +710,56 @@
       "type": "integer",
       "minimum": 0,
       "maximum": 4294967295
+    },
+    "data": {
+      "$comment": "Open data carried as its producer rendered it: any JSON value whose integers fit 32 bits; wider integers are decimal strings.",
+      "anyOf": [
+        {
+          "type": [
+            "null",
+            "boolean",
+            "string"
+          ]
+        },
+        {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/data"
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/data"
+          },
+          "properties": {
+            "width_established": {
+              "const": false
+            }
+          }
+        }
+      ]
+    },
+    "family": {
+      "type": "object",
+      "required": [
+        "afi",
+        "safi"
+      ],
+      "properties": {
+        "afi": {
+          "$ref": "#/$defs/u32"
+        },
+        "safi": {
+          "$ref": "#/$defs/u32"
+        }
+      },
+      "additionalProperties": false
     }
   }
 }

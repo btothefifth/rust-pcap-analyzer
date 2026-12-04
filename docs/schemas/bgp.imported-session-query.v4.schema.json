@@ -19,7 +19,14 @@
       "const": "pcap-evidence.bgp.imported-session-query.v4"
     },
     "session": {
-      "type": "string"
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "string"
+        }
+      ]
     },
     "observations": {
       "type": "array",

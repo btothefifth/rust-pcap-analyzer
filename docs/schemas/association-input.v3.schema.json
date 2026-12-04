@@ -108,13 +108,34 @@
               ]
             },
             "generation": {
-              "$ref": "#/$defs/dec"
+              "anyOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "$ref": "#/$defs/dec"
+                }
+              ]
             },
             "namespace": {
-              "type": "string"
+              "anyOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "type": "string"
+                }
+              ]
             },
             "session": {
-              "type": "string"
+              "anyOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "type": "string"
+                }
+              ]
             }
           },
           "additionalProperties": false
@@ -181,7 +202,14 @@
               "type": "string"
             },
             "route_index": {
-              "$ref": "#/$defs/dec"
+              "anyOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "$ref": "#/$defs/dec"
+                }
+              ]
             },
             "source_occurrence": {
               "type": "string"
@@ -201,10 +229,24 @@
                   "type": "string"
                 },
                 "peer_relationship": {
-                  "type": "string"
+                  "anyOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "type": "string"
+                    }
+                  ]
                 },
                 "peer_relationship_basis": {
-                  "type": "string"
+                  "anyOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "type": "string"
+                    }
+                  ]
                 },
                 "sealed_store": {
                   "type": "object",
@@ -257,7 +299,14 @@
           }
         },
         "record_sha256": {
-          "$ref": "#/$defs/sha256"
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/sha256"
+            }
+          ]
         }
       },
       "additionalProperties": false
@@ -303,7 +352,14 @@
                   ]
                 },
                 "byte_length": {
-                  "$ref": "#/$defs/dec"
+                  "anyOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "$ref": "#/$defs/dec"
+                    }
+                  ]
                 },
                 "sha256": {
                   "$ref": "#/$defs/sha256"
@@ -324,10 +380,24 @@
           ]
         },
         "record_id": {
-          "type": "string"
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string"
+            }
+          ]
         },
         "source_id": {
-          "type": "string"
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string"
+            }
+          ]
         },
         "source_schema": {
           "type": "string"
@@ -365,7 +435,14 @@
               "const": false
             },
             "clock_id": {
-              "type": "string"
+              "anyOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "type": "string"
+                }
+              ]
             },
             "policy": {
               "type": "string"
@@ -384,7 +461,14 @@
           "additionalProperties": false
         },
         "observed_at_ns": {
-          "$ref": "#/$defs/dec"
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/dec"
+            }
+          ]
         }
       },
       "additionalProperties": false

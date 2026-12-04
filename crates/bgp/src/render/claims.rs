@@ -388,7 +388,7 @@ claims!(
         "pcap-evidence.bgp.persisted-association.v2",
         "pcap-evidence.bgp.expectations.v2",
         "pcap-evidence.bgp.changes.v2",
-        "pcap-evidence.bgp.association.v3",
+        "pcap-evidence.bgp.association.v4",
         "pcap-evidence.association-input.v1",
         "pcap-evidence.association-input.v3",
     ],
@@ -519,7 +519,7 @@ claims!(
     [
         "pcap-evidence.bgp.association.v1",
         "pcap-evidence.bgp.association.v2",
-        "pcap-evidence.bgp.association.v3",
+        "pcap-evidence.bgp.association.v4",
     ],
     "document",
     [

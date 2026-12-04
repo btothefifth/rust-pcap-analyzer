@@ -64,7 +64,14 @@
       "additionalProperties": false
     },
     "checkpoint_id": {
-      "type": "string"
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "string"
+        }
+      ]
     },
     "clock": {
       "type": "object",
@@ -115,7 +122,14 @@
       ]
     },
     "generation": {
-      "$ref": "#/$defs/dec"
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "$ref": "#/$defs/dec"
+        }
+      ]
     },
     "local": {
       "anyOf": [
@@ -171,13 +185,27 @@
       "const": "pcap-evidence.bgp.import-context.v1"
     },
     "session": {
-      "type": "string"
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "string"
+        }
+      ]
     },
     "source_authenticated": {
       "const": false
     },
     "source_id": {
-      "type": "string"
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "string"
+        }
+      ]
     },
     "source_schema": {
       "type": "string"

@@ -31,6 +31,7 @@ from tools.schemas import Validator
 ROOT = Path(__file__).resolve().parents[1]
 
 SCHEMAS = ROOT / "docs" / "schemas"
+SAMPLES = ROOT / "crates" / "product" / "tests" / "fixtures" / "schema_samples"
 
 # Schema id -> schema file. An object carrying the id validates against the file.
 BY_ID = {
@@ -49,7 +50,7 @@ BY_ID = {
     "pcap-evidence.history-range.v2": "history-range.v2.schema.json",
     "pcap-evidence.bgp.association.v1": "bgp.association.schema.json",
     "pcap-evidence.bgp.association.v2": "bgp.association.schema.json",
-    "pcap-evidence.bgp.association.v3": "bgp.association.v3.schema.json",
+    "pcap-evidence.bgp.association.v4": "bgp.association.v4.schema.json",
     "pcap-evidence.bgp.captured-source-event.v4": "bgp.captured-source-event.v4.schema.json",
     "pcap-evidence.association-input.v1": "association-input.v1.schema.json",
     "pcap-evidence.association-input.v3": "association-input.v3.schema.json",
@@ -87,7 +88,7 @@ BY_ID = {
     "pcap-evidence.bgp.persisted-query.v3": "bgp.persisted-query.v3.schema.json",
     "pcap-evidence.bgp.pipeline-boundary.v2": "bgp.pipeline-boundary.v2.schema.json",
     "pcap-evidence.bgp.pipeline-receipt.v1": "bgp.pipeline-receipt.v1.schema.json",
-    "pcap-evidence.bgp.policy-result.v1": "bgp.policy-result.v1.schema.json",
+    "pcap-evidence.bgp.policy-result.v2": "bgp.policy-result.v2.schema.json",
     "pcap-evidence.bgp.producer-context.v2": "bgp.producer-context.v2.schema.json",
     "pcap-evidence.bgp.route-evidence.v2": "bgp.route-evidence.v2.schema.json",
     "pcap-evidence.bgp.semantic-route-identity.v2": "bgp.semantic-route-identity.v2.schema.json",
@@ -186,16 +187,42 @@ def main() -> int:
     without_file: collections.Counter[str] = collections.Counter()
     failures: list[str] = []
 
-    def check(name: str, instance, schema, where: str) -> None:
+    samples: collections.Counter[str] = collections.Counter()
+
+    def check(name: str, instance, schema, where: str, tally=counts) -> None:
         validator = validators[name]
         errors = (
             validator.errors(instance)
             if schema is None
             else list(validator.iter_errors(instance, schema, "$"))[: validator.max_errors]
         )
-        counts[name] += 1
+        tally[name] += 1
         if errors and len(failures) < 50:
             failures.append(f"{where}: {name}: " + "; ".join(errors[:3]))
+
+    def visit(document, where: str, tally=counts) -> None:
+        for value in objects(document):
+            sid = value.get("schema")
+            if isinstance(sid, str) and sid.startswith("pcap-evidence."):
+                if sid in BY_ID:
+                    check(BY_ID[sid], value, None, where, tally)
+                else:
+                    without_file[sid] += 1
+            decoder = value.get("decoder_version")
+            if isinstance(decoder, str) and decoder in BY_DECODER:
+                check(BY_DECODER[decoder], value, None, where, tally)
+            event = value.get("event")
+            # An object around an event is checked against the event schema's
+            # `$defs/line` where it has one. Without one, the wrapper must carry
+            # its own id (a BGP evidence row), which validated it above.
+            event_sid = event.get("schema") if isinstance(event, dict) else None
+            if isinstance(event_sid, str) and event_sid in BY_ID:
+                name = BY_ID[event_sid]
+                line = validators[name].root.get("$defs", {}).get("line")
+                if line is not None:
+                    check(name, value, line, f"{where} (line)", tally)
+                elif sid is None:
+                    failures.append(f"{where}: {name} has no $defs/line for its lines")
 
     for case_name, case in cases.items():
         for field, text in outputs(case):
@@ -205,28 +232,14 @@ def main() -> int:
                     f"{case_name} {field}: line {broken} is not JSON in an NDJSON output"
                 )
             for document in values:
-                for value in objects(document):
-                    where = f"{case_name} {field}"
-                    sid = value.get("schema")
-                    if isinstance(sid, str) and sid.startswith("pcap-evidence."):
-                        if sid in BY_ID:
-                            check(BY_ID[sid], value, None, where)
-                        else:
-                            without_file[sid] += 1
-                    decoder = value.get("decoder_version")
-                    if isinstance(decoder, str) and decoder in BY_DECODER:
-                        check(BY_DECODER[decoder], value, None, where)
-                    event = value.get("event")
-                    # An object around an event is checked against the event schema's
-                    # `$defs/line` where it has one. Without one, the wrapper must carry
-                    # its own id (a BGP evidence row), which validated it above.
-                    if isinstance(event, dict) and event.get("schema") in BY_ID:
-                        name = BY_ID[event["schema"]]
-                        line = validators[name].root.get("$defs", {}).get("line")
-                        if line is not None:
-                            check(name, value, line, f"{where} (line)")
-                        elif sid is None:
-                            failures.append(f"{where}: {name} has no $defs/line for its lines")
+                visit(document, f"{case_name} {field}")
+    # The JSON samples CLI tests pin are checked too; they do not count as golden coverage.
+    for path in sorted(SAMPLES.rglob("*.json")):
+        values, broken = documents(path.read_text())
+        if broken is not None:
+            failures.append(f"{path}: line {broken} is not JSON")
+        for document in values:
+            visit(document, str(path.relative_to(ROOT)), samples)
 
     unused = [name for name in files if not counts[name] and name not in VECTOR_ONLY]
     for name in unused:
@@ -240,7 +253,10 @@ def main() -> int:
         listed = ", ".join(f"{sid} ({n})" for sid, n in sorted(without_file.items()))
         print(f"schemas: ids without a schema file: {listed}")
     total = sum(counts.values())
-    print(f"schemas: {total} instances, {len(failures)} failures")
+    print(
+        f"schemas: {total} instances, {sum(samples.values())} in pinned samples, "
+        f"{len(failures)} failures"
+    )
     return 1 if failures else 0
 
 

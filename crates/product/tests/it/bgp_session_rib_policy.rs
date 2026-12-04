@@ -1105,7 +1105,7 @@ fn policy_complete_trace_exact_limit_and_one_below() {
     assert!(canonical.starts_with("{\"candidate_set_fingerprint_sha256\":"));
     assert_eq!(
         parsed.str_at("schema"),
-        "pcap-evidence.bgp.policy-result.v1"
+        "pcap-evidence.bgp.policy-result.v2"
     );
     assert_eq!(
         parsed.str_at("candidate_store_binding"),

@@ -2370,7 +2370,7 @@ fn bmp_pre_and_post_policy_native_scopes_remain_separate_decisions() {
     assert!(out.contains("bmp:0:post"));
     let parsed = json::document(&out);
     assert_eq!(
-        count(&parsed, "schema", "pcap-evidence.bgp.policy-result.v1"),
+        count(&parsed, "schema", "pcap-evidence.bgp.policy-result.v2"),
         2,
         "{out}"
     );

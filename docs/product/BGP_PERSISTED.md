@@ -214,7 +214,7 @@ record order is never substituted for elapsed time.
 
 The wrappers are `pcap-evidence.bgp.persisted-query.v3` and
 `pcap-evidence.bgp.persisted-policy-result.v3`. Policy results embed typed
-`pcap-evidence.bgp.policy-result.v1` objects with the complete deterministic
+`pcap-evidence.bgp.policy-result.v2` objects with the complete deterministic
 ordered comparison trace. Their existing `candidate_store_binding` remains
 `not_provided_by_policy_api`; the outer persisted wrapper separately binds the
 input rows and decisions to the verified source-store receipt and terminal

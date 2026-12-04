@@ -24,7 +24,14 @@
       "type": "string"
     },
     "message_sha256": {
-      "$ref": "#/$defs/sha256"
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "$ref": "#/$defs/sha256"
+        }
+      ]
     },
     "message_suffix_hex": {
       "type": "string"

@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "urn:pcap-evidence:bgp:association:v3",
+  "$id": "urn:pcap-evidence:bgp:association:v4",
   "title": "Bounded source and semantic evidence association",
-  "$comment": "Opt-in v3 only. Semantic relation compares complete validated identities of the same schema; raw evidence, source scope, current candidate admission and endpoint authority remain independent. Source notes expose evidence planes, not route or source-event counts. Runtime bounds and source verification are independent obligations.",
+  "$comment": "Opt-in v4 only (v3 with the witness indices as decimal strings). Semantic relation compares complete validated identities of the same schema; raw evidence, source scope, current candidate admission and endpoint authority remain independent. Source notes expose evidence planes, not route or source-event counts. Runtime bounds and source verification are independent obligations.",
   "type": "object",
   "required": [
     "schema",
@@ -25,7 +25,7 @@
   "additionalProperties": false,
   "properties": {
     "schema": {
-      "const": "pcap-evidence.bgp.association.v3"
+      "const": "pcap-evidence.bgp.association.v4"
     },
     "policy": {
       "type": "object",
@@ -443,7 +443,176 @@
             ]
           },
           "witness": {
-            "type": "object"
+            "anyOf": [
+              {
+                "type": "object",
+                "required": [
+                  "schema"
+                ],
+                "properties": {
+                  "schema": {
+                    "const": "pcap-evidence.bgp.route-evidence.v2"
+                  }
+                }
+              },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "side",
+                  "source_store",
+                  "note_plane",
+                  "observation_index",
+                  "source_occurrence_id",
+                  "normalized_observation_sha256",
+                  "normalized_observation"
+                ],
+                "properties": {
+                  "side": {
+                    "enum": [
+                      "left",
+                      "right"
+                    ]
+                  },
+                  "source_store": {
+                    "type": "object"
+                  },
+                  "note_plane": {
+                    "const": "normalized_observation"
+                  },
+                  "observation_index": {
+                    "type": "string",
+                    "pattern": "^(0|[1-9][0-9]*)$"
+                  },
+                  "source_occurrence_id": {
+                    "type": "string"
+                  },
+                  "normalized_observation_sha256": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{64}$"
+                  },
+                  "normalized_observation": {
+                    "type": "object"
+                  }
+                }
+              },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "side",
+                  "source_store",
+                  "note_plane",
+                  "source_event_index",
+                  "source_event"
+                ],
+                "properties": {
+                  "side": {
+                    "enum": [
+                      "left",
+                      "right"
+                    ]
+                  },
+                  "source_store": {
+                    "type": "object"
+                  },
+                  "note_plane": {
+                    "const": "source_container_event"
+                  },
+                  "source_event_index": {
+                    "type": "string",
+                    "pattern": "^(0|[1-9][0-9]*)$"
+                  },
+                  "source_event": {
+                    "type": "object"
+                  }
+                }
+              },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "side",
+                  "source_store",
+                  "note_plane",
+                  "source_event_index",
+                  "source_record_index",
+                  "bound_observation_index",
+                  "context",
+                  "continuity_cuts",
+                  "source_event"
+                ],
+                "properties": {
+                  "side": {
+                    "enum": [
+                      "left",
+                      "right"
+                    ]
+                  },
+                  "source_store": {
+                    "type": "object"
+                  },
+                  "note_plane": {
+                    "const": "source_container_event"
+                  },
+                  "source_event_index": {
+                    "type": "string",
+                    "pattern": "^(0|[1-9][0-9]*)$"
+                  },
+                  "source_record_index": {
+                    "type": "string",
+                    "pattern": "^(0|[1-9][0-9]*)$"
+                  },
+                  "bound_observation_index": {
+                    "anyOf": [
+                      {
+                        "type": "null"
+                      },
+                      {
+                        "type": "string",
+                        "pattern": "^(0|[1-9][0-9]*)$"
+                      }
+                    ]
+                  },
+                  "context": {
+                    "anyOf": [
+                      {
+                        "type": "null"
+                      },
+                      {
+                        "type": "object"
+                      }
+                    ]
+                  },
+                  "continuity_cuts": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "context",
+                        "record_id",
+                        "reason"
+                      ],
+                      "properties": {
+                        "context": {
+                          "type": "object"
+                        },
+                        "record_id": {
+                          "type": "string"
+                        },
+                        "reason": {
+                          "type": "string"
+                        }
+                      }
+                    }
+                  },
+                  "source_event": {
+                    "type": "object"
+                  }
+                }
+              }
+            ]
           },
           "source_event_kind": {
             "enum": [

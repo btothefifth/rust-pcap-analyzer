@@ -79,13 +79,34 @@
                 "type": "string"
               },
               "source_id": {
-                "type": "string"
+                "anyOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "type": "string"
+                  }
+                ]
               },
               "record_id": {
-                "type": "string"
+                "anyOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "type": "string"
+                  }
+                ]
               },
               "session": {
-                "type": "string"
+                "anyOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "type": "string"
+                  }
+                ]
               },
               "generation": {
                 "anyOf": [
@@ -118,7 +139,14 @@
                 ]
               },
               "peer": {
-                "type": "string"
+                "anyOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "type": "string"
+                  }
+                ]
               },
               "local": {
                 "anyOf": [
@@ -240,13 +268,34 @@
             "type": "string"
           },
           "source_id": {
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "type": "string"
+              }
+            ]
           },
           "session": {
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "type": "string"
+              }
+            ]
           },
           "generation": {
-            "$ref": "#/$defs/dec"
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/$defs/dec"
+              }
+            ]
           },
           "closed": {
             "type": "boolean"
@@ -258,31 +307,25 @@
             "$ref": "#/$defs/dec"
           },
           "import_partition": {
-            "type": "object",
-            "required": [
-              "source_schema",
-              "source_version",
-              "batch",
-              "checkpoint_id",
-              "peer",
-              "local"
-            ],
-            "properties": {
-              "source_schema": {
-                "type": "string"
+            "anyOf": [
+              {
+                "type": "null"
               },
-              "source_version": {
-                "type": "string"
-              },
-              "batch": {
+              {
                 "type": "object",
                 "required": [
-                  "batch_id",
-                  "sha256",
-                  "byte_length"
+                  "source_schema",
+                  "source_version",
+                  "batch",
+                  "checkpoint_id",
+                  "peer",
+                  "local"
                 ],
                 "properties": {
-                  "batch_id": {
+                  "source_schema": {
+                    "type": "string"
+                  },
+                  "source_version": {
                     "anyOf": [
                       {
                         "type": "null"
@@ -292,33 +335,74 @@
                       }
                     ]
                   },
-                  "sha256": {
-                    "$ref": "#/$defs/sha256"
+                  "batch": {
+                    "type": "object",
+                    "required": [
+                      "batch_id",
+                      "sha256",
+                      "byte_length"
+                    ],
+                    "properties": {
+                      "batch_id": {
+                        "anyOf": [
+                          {
+                            "type": "null"
+                          },
+                          {
+                            "type": "string"
+                          }
+                        ]
+                      },
+                      "sha256": {
+                        "$ref": "#/$defs/sha256"
+                      },
+                      "byte_length": {
+                        "anyOf": [
+                          {
+                            "type": "null"
+                          },
+                          {
+                            "$ref": "#/$defs/dec"
+                          }
+                        ]
+                      }
+                    },
+                    "additionalProperties": false
                   },
-                  "byte_length": {
-                    "$ref": "#/$defs/dec"
+                  "checkpoint_id": {
+                    "anyOf": [
+                      {
+                        "type": "null"
+                      },
+                      {
+                        "type": "string"
+                      }
+                    ]
+                  },
+                  "peer": {
+                    "anyOf": [
+                      {
+                        "type": "null"
+                      },
+                      {
+                        "type": "string"
+                      }
+                    ]
+                  },
+                  "local": {
+                    "anyOf": [
+                      {
+                        "type": "null"
+                      },
+                      {
+                        "type": "string"
+                      }
+                    ]
                   }
                 },
                 "additionalProperties": false
-              },
-              "checkpoint_id": {
-                "type": "string"
-              },
-              "peer": {
-                "type": "string"
-              },
-              "local": {
-                "anyOf": [
-                  {
-                    "type": "null"
-                  },
-                  {
-                    "type": "string"
-                  }
-                ]
               }
-            },
-            "additionalProperties": false
+            ]
           }
         },
         "additionalProperties": false
@@ -344,16 +428,44 @@
             "type": "string"
           },
           "source_id": {
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "type": "string"
+              }
+            ]
           },
           "session": {
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "type": "string"
+              }
+            ]
           },
           "generation": {
-            "$ref": "#/$defs/dec"
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/$defs/dec"
+              }
+            ]
           },
           "direction": {
-            "$ref": "#/$defs/u32"
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/$defs/u32"
+              }
+            ]
           },
           "prefix": {
             "type": "object",
@@ -380,31 +492,25 @@
             "additionalProperties": false
           },
           "import_partition": {
-            "type": "object",
-            "required": [
-              "source_schema",
-              "source_version",
-              "batch",
-              "checkpoint_id",
-              "peer",
-              "local"
-            ],
-            "properties": {
-              "source_schema": {
-                "type": "string"
+            "anyOf": [
+              {
+                "type": "null"
               },
-              "source_version": {
-                "type": "string"
-              },
-              "batch": {
+              {
                 "type": "object",
                 "required": [
-                  "batch_id",
-                  "sha256",
-                  "byte_length"
+                  "source_schema",
+                  "source_version",
+                  "batch",
+                  "checkpoint_id",
+                  "peer",
+                  "local"
                 ],
                 "properties": {
-                  "batch_id": {
+                  "source_schema": {
+                    "type": "string"
+                  },
+                  "source_version": {
                     "anyOf": [
                       {
                         "type": "null"
@@ -414,33 +520,74 @@
                       }
                     ]
                   },
-                  "sha256": {
-                    "$ref": "#/$defs/sha256"
+                  "batch": {
+                    "type": "object",
+                    "required": [
+                      "batch_id",
+                      "sha256",
+                      "byte_length"
+                    ],
+                    "properties": {
+                      "batch_id": {
+                        "anyOf": [
+                          {
+                            "type": "null"
+                          },
+                          {
+                            "type": "string"
+                          }
+                        ]
+                      },
+                      "sha256": {
+                        "$ref": "#/$defs/sha256"
+                      },
+                      "byte_length": {
+                        "anyOf": [
+                          {
+                            "type": "null"
+                          },
+                          {
+                            "$ref": "#/$defs/dec"
+                          }
+                        ]
+                      }
+                    },
+                    "additionalProperties": false
                   },
-                  "byte_length": {
-                    "$ref": "#/$defs/dec"
+                  "checkpoint_id": {
+                    "anyOf": [
+                      {
+                        "type": "null"
+                      },
+                      {
+                        "type": "string"
+                      }
+                    ]
+                  },
+                  "peer": {
+                    "anyOf": [
+                      {
+                        "type": "null"
+                      },
+                      {
+                        "type": "string"
+                      }
+                    ]
+                  },
+                  "local": {
+                    "anyOf": [
+                      {
+                        "type": "null"
+                      },
+                      {
+                        "type": "string"
+                      }
+                    ]
                   }
                 },
                 "additionalProperties": false
-              },
-              "checkpoint_id": {
-                "type": "string"
-              },
-              "peer": {
-                "type": "string"
-              },
-              "local": {
-                "anyOf": [
-                  {
-                    "type": "null"
-                  },
-                  {
-                    "type": "string"
-                  }
-                ]
               }
-            },
-            "additionalProperties": false
+            ]
           },
           "status": {
             "type": "string"
@@ -663,7 +810,14 @@
                         ],
                         "properties": {
                           "expected_flags": {
-                            "$ref": "#/$defs/u32"
+                            "anyOf": [
+                              {
+                                "type": "null"
+                              },
+                              {
+                                "$ref": "#/$defs/u32"
+                              }
+                            ]
                           },
                           "flags_valid": {
                             "type": "boolean"

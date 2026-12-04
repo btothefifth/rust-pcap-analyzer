@@ -351,7 +351,7 @@ fn semantic_relation_is_separate_from_current_admission_and_keeps_source_occurre
             .unwrap();
         let x = json::document(&full);
         let r = x.at("association_report");
-        assert_eq!(r.str_at("schema"), "pcap-evidence.bgp.association.v3");
+        assert_eq!(r.str_at("schema"), "pcap-evidence.bgp.association.v4");
         let relations: Vec<&Value> = r
             .array_at("associations")
             .iter()

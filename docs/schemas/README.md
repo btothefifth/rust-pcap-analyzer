@@ -22,7 +22,7 @@ around the event (`event`, `previous_sha256`, `event_sha256`).
 | `history-range.v2.schema.json` | `pcap-evidence.history-range.v2` | `pcap-history range` |
 | `product-framing.v2.schema.json` | `decoder_version` `product-framing/2` (no `schema` member) | product framing in `network.observed` data |
 | `bgp.association.schema.json` | `pcap-evidence.bgp.association.v1`, `.v2` | BGP association reports |
-| `bgp.association.v3.schema.json` | `pcap-evidence.bgp.association.v3` | BGP association evidence reports |
+| `bgp.association.v4.schema.json` | `pcap-evidence.bgp.association.v4` | BGP association evidence reports |
 | `bgp.captured-source-event.v4.schema.json` | `pcap-evidence.bgp.captured-source-event.v4` | captured BGP source events with decoded continuity |
 | `bgp.route-occurrence-reference.schema.json` | `pcap-evidence.bgp.route-occurrence-reference.v3`, `.v4` | BGP route occurrence references |
 | `association-input.v1.schema.json` | `pcap-evidence.association-input.v1` | Association input |
@@ -69,7 +69,7 @@ around the event (`event`, `previous_sha256`, `event_sha256`).
 | `bgp.persisted-query.v4.schema.json` | `pcap-evidence.bgp.persisted-query.v4` | BGP persisted query (`--evidence full`) |
 | `bgp.pipeline-boundary.v2.schema.json` | `pcap-evidence.bgp.pipeline-boundary.v2` | BGP continuity boundary in `pcap-depth analyze` event data (`depth_bgp_boundary`); written from the writer and validated against a pinned sample |
 | `bgp.pipeline-receipt.v1.schema.json` | `pcap-evidence.bgp.pipeline-receipt.v1` | BGP pipeline receipt |
-| `bgp.policy-result.v1.schema.json` | `pcap-evidence.bgp.policy-result.v1` | BGP policy result |
+| `bgp.policy-result.v2.schema.json` | `pcap-evidence.bgp.policy-result.v2` | BGP policy result |
 | `bgp.producer-context.v2.schema.json` | `pcap-evidence.bgp.producer-context.v2` | BGP producer context |
 | `bgp.route-evidence.v2.schema.json` | `pcap-evidence.bgp.route-evidence.v2` | BGP route evidence |
 | `bgp.route-field-availability.v1.schema.json` | `pcap-evidence.bgp.route-field-availability.v1` | BGP route field availability |
@@ -85,8 +85,10 @@ around the event (`event`, `previous_sha256`, `event_sha256`).
 
 ## Encoding rules the v2 schemas enforce
 
-- A value whose Rust type is 32 bits wide or narrower is a JSON number with that
-  type's range (`u8`, `u16`, `u32` defs). A 64-bit or wider value (`u64`, `i64`,
+- A value whose Rust type is 32 bits wide or narrower is a JSON number. The
+  hand-written schemas check that type's range (`u8`, `u16`, `u32` defs); the
+  files derived from outputs check most narrow values only against the `u32`
+  range. A 64-bit or wider value (`u64`, `i64`,
   `usize`, `i128`) is a decimal string matching `^-?[0-9]+$` (`dec`).
 - One packet reference `{frame, record_offset}`, one span
   `{frame, record_offset, packet_start, start, end}`, one evidence object and one
@@ -105,9 +107,11 @@ inputs were every golden instance plus every document the CLI binaries wrote
 under the workspace tests. The golden cases include the full evidence profile
 (`--evidence full` on query, policy and associate), session queries,
 expectations, per-field chronology rows and a TABLE_DUMP_V2 RIB source, so every
-id a command-line tool writes is validated. `bgp.pipeline-boundary.v2` is the
-exception: no golden capture reaches a BGP continuity boundary, so its file was
-written from the writer and `tools/tests` validates the sample a CLI test pins. Library-test outputs were added only where their
+id a command-line tool writes is validated, with two exceptions that no golden
+capture reaches: `bgp.pipeline-boundary.v2` (a BGP continuity boundary) and
+`bgp.captured-source-event.v4` (a decoded continuity gap). Their files were
+written from the writers, and `tools/tests` validates them against vectors and
+the samples CLI tests pin. Library-test outputs were added only where their
 writer confirmed the variant, such as a BMP Peer Down detail, a route without
 `semantic_identity` from a non-captured source, or a member rendered through
 `optional()`. Members no output showed were filled in from their writers
@@ -126,7 +130,7 @@ as written.
 An object that carries its own `schema` id is checked here only by that id; the
 gate validates it against its own file. The enclosing document's id is not
 bumped when only such a nested object changes: a report carrying
-`association-input.v3` routes is still `bgp.association.v3`. A consumer reads
+`association-input.v3` routes is still `bgp.association.v2`. A consumer reads
 each nested object by its own id.
 
 ## Validation

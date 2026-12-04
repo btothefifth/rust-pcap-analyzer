@@ -18,7 +18,14 @@
       "const": "pcap-evidence.bgp.source-journal.v1"
     },
     "source_id": {
-      "type": "string"
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "string"
+        }
+      ]
     },
     "capture_namespace_sha256": {
       "$ref": "#/$defs/sha256"

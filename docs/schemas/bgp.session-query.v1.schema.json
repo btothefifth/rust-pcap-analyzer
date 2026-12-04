@@ -15,7 +15,14 @@
       "const": "pcap-evidence.bgp.session-query.v1"
     },
     "session": {
-      "$ref": "#/$defs/dec"
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "$ref": "#/$defs/dec"
+        }
+      ]
     },
     "occurrences": {
       "type": "array",

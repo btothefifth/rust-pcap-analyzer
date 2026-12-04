@@ -34,7 +34,14 @@
       "type": "string"
     },
     "journal_record_sha256": {
-      "$ref": "#/$defs/sha256"
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "$ref": "#/$defs/sha256"
+        }
+      ]
     },
     "metadata": {
       "type": [
@@ -52,10 +59,24 @@
       ],
       "properties": {
         "source_id": {
-          "type": "string"
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string"
+            }
+          ]
         },
         "record_id": {
-          "type": "string"
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string"
+            }
+          ]
         },
         "direction": {
           "type": [
@@ -96,7 +117,7 @@
       ]
     },
     "route_action_created": {
-      "type": "boolean"
+      "const": false
     },
     "schema": {
       "const": "pcap-evidence.bgp.captured-source-event.v3"
@@ -112,7 +133,14 @@
         ],
         "properties": {
           "captured_lifecycle": {
-            "$ref": "#/$defs/dec"
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/$defs/dec"
+              }
+            ]
           },
           "generation": {
             "anyOf": [
@@ -125,7 +153,14 @@
             ]
           },
           "session": {
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "type": "string"
+              }
+            ]
           }
         },
         "additionalProperties": false
@@ -135,13 +170,34 @@
       "const": false
     },
     "source_end": {
-      "$ref": "#/$defs/dec"
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "$ref": "#/$defs/dec"
+        }
+      ]
     },
     "source_record_index": {
-      "$ref": "#/$defs/dec"
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "$ref": "#/$defs/dec"
+        }
+      ]
     },
     "source_start": {
-      "$ref": "#/$defs/dec"
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "$ref": "#/$defs/dec"
+        }
+      ]
     },
     "spans": {
       "type": "array",

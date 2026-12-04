@@ -21,10 +21,24 @@
       "const": "pcap-evidence.bgp.mrt-source-store.v1"
     },
     "source_id": {
-      "type": "string"
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "string"
+        }
+      ]
     },
     "checkpoint_id": {
-      "type": "string"
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "string"
+        }
+      ]
     },
     "source_sha256": {
       "$ref": "#/$defs/sha256"

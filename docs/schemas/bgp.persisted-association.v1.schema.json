@@ -34,7 +34,7 @@
       "const": false
     },
     "occurrences_merged": {
-      "type": "boolean"
+      "const": false
     },
     "schema": {
       "const": "pcap-evidence.bgp.persisted-association.v1"
@@ -56,10 +56,24 @@
             "type": "string"
           },
           "peer_relationship": {
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "type": "string"
+              }
+            ]
           },
           "peer_relationship_basis": {
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "type": "string"
+              }
+            ]
           },
           "sealed_store": {
             "type": "object",

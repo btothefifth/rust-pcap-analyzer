@@ -10,7 +10,7 @@ use std::mem::size_of;
 use std::net::{IpAddr, Ipv4Addr};
 
 pub const SCHEMA: &str = "pcap-evidence.bgp.policy-candidate.v1";
-pub const RESULT_SCHEMA: &str = "pcap-evidence.bgp.policy-result.v1";
+pub const RESULT_SCHEMA: &str = "pcap-evidence.bgp.policy-result.v2";
 const STORE_BINDING_UNAVAILABLE: &str = "not_provided_by_policy_api";
 pub const ORDER: [&str; 10] = [
     "local_preference",

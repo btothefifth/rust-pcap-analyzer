@@ -20,7 +20,7 @@
       ],
       "properties": {
         "schema": {
-          "const": "pcap-evidence.bgp.association.v3"
+          "const": "pcap-evidence.bgp.association.v4"
         }
       }
     },
@@ -31,7 +31,7 @@
       "const": false
     },
     "occurrences_merged": {
-      "type": "boolean"
+      "const": false
     },
     "schema": {
       "const": "pcap-evidence.bgp.persisted-association.v2"
@@ -53,10 +53,24 @@
             "type": "string"
           },
           "peer_relationship": {
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "type": "string"
+              }
+            ]
           },
           "peer_relationship_basis": {
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "type": "string"
+              }
+            ]
           },
           "sealed_store": {
             "type": "object",
@@ -67,7 +81,8 @@
               "schema": {
                 "enum": [
                   "pcap-evidence.bgp.bmp-source-store.v2",
-                  "pcap-evidence.bgp.mrt-source-store.v1"
+                  "pcap-evidence.bgp.mrt-source-store.v1",
+                  "pcap-evidence.bgp.source-journal.v1"
                 ]
               }
             }

@@ -34,7 +34,14 @@
         ],
         "properties": {
           "checkpoint_id": {
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "type": "string"
+              }
+            ]
           },
           "continuity_cuts": {
             "type": "array",
@@ -61,7 +68,14 @@
                   "type": "string"
                 },
                 "record_id": {
-                  "type": "string"
+                  "anyOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "type": "string"
+                    }
+                  ]
                 }
               },
               "additionalProperties": false
@@ -128,16 +142,37 @@
                   "type": "string"
                 },
                 "native_status": {
-                  "type": "string"
+                  "anyOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "type": "string"
+                    }
+                  ]
                 },
                 "next_generation": {
                   "$ref": "#/$defs/dec"
                 },
                 "partition_id": {
-                  "type": "string"
+                  "anyOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "type": "string"
+                    }
+                  ]
                 },
                 "peer": {
-                  "type": "string"
+                  "anyOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "type": "string"
+                    }
+                  ]
                 },
                 "previous_generation": {
                   "$ref": "#/$defs/dec"
@@ -146,16 +181,37 @@
                   "type": "string"
                 },
                 "record_id": {
-                  "type": "string"
+                  "anyOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "type": "string"
+                    }
+                  ]
                 },
                 "reporting_generation": {
                   "$ref": "#/$defs/dec"
                 },
                 "session": {
-                  "type": "string"
+                  "anyOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "type": "string"
+                    }
+                  ]
                 },
                 "source_id": {
-                  "type": "string"
+                  "anyOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "type": "string"
+                    }
+                  ]
                 }
               },
               "additionalProperties": false
@@ -211,7 +267,14 @@
                     ],
                     "properties": {
                       "clock_id": {
-                        "type": "string"
+                        "anyOf": [
+                          {
+                            "type": "null"
+                          },
+                          {
+                            "type": "string"
+                          }
+                        ]
                       },
                       "policy": {
                         "type": "string"
@@ -264,10 +327,24 @@
                     "$ref": "#/$defs/dec"
                   },
                   "observed_at_ns": {
-                    "$ref": "#/$defs/dec"
+                    "anyOf": [
+                      {
+                        "type": "null"
+                      },
+                      {
+                        "$ref": "#/$defs/dec"
+                      }
+                    ]
                   },
                   "record_id": {
-                    "type": "string"
+                    "anyOf": [
+                      {
+                        "type": "null"
+                      },
+                      {
+                        "type": "string"
+                      }
+                    ]
                   },
                   "source_end": {
                     "anyOf": [
@@ -308,10 +385,24 @@
             ]
           },
           "source_id": {
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "type": "string"
+              }
+            ]
           },
           "source_record_index": {
-            "$ref": "#/$defs/dec"
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/$defs/dec"
+              }
+            ]
           },
           "after_attributes": {
             "anyOf": [
@@ -390,7 +481,14 @@
                       ],
                       "properties": {
                         "expected_flags": {
-                          "$ref": "#/$defs/u32"
+                          "anyOf": [
+                            {
+                              "type": "null"
+                            },
+                            {
+                              "$ref": "#/$defs/u32"
+                            }
+                          ]
                         },
                         "flags_valid": {
                           "type": "boolean"
@@ -499,7 +597,14 @@
                       ],
                       "properties": {
                         "expected_flags": {
-                          "$ref": "#/$defs/u32"
+                          "anyOf": [
+                            {
+                              "type": "null"
+                            },
+                            {
+                              "$ref": "#/$defs/u32"
+                            }
+                          ]
                         },
                         "flags_valid": {
                           "type": "boolean"
@@ -585,7 +690,14 @@
                             ],
                             "properties": {
                               "clock_id": {
-                                "type": "string"
+                                "anyOf": [
+                                  {
+                                    "type": "null"
+                                  },
+                                  {
+                                    "type": "string"
+                                  }
+                                ]
                               },
                               "policy": {
                                 "type": "string"
@@ -638,10 +750,24 @@
                             "$ref": "#/$defs/dec"
                           },
                           "observed_at_ns": {
-                            "$ref": "#/$defs/dec"
+                            "anyOf": [
+                              {
+                                "type": "null"
+                              },
+                              {
+                                "$ref": "#/$defs/dec"
+                              }
+                            ]
                           },
                           "record_id": {
-                            "type": "string"
+                            "anyOf": [
+                              {
+                                "type": "null"
+                              },
+                              {
+                                "type": "string"
+                              }
+                            ]
                           },
                           "source_end": {
                             "anyOf": [
@@ -682,7 +808,14 @@
                     ]
                   },
                   "route_index": {
-                    "$ref": "#/$defs/dec"
+                    "anyOf": [
+                      {
+                        "type": "null"
+                      },
+                      {
+                        "$ref": "#/$defs/dec"
+                      }
+                    ]
                   }
                 },
                 "additionalProperties": false
@@ -750,19 +883,54 @@
                 ]
               },
               "generation": {
-                "$ref": "#/$defs/dec"
+                "anyOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/$defs/dec"
+                  }
+                ]
               },
               "partition_id": {
-                "type": "string"
+                "anyOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "type": "string"
+                  }
+                ]
               },
               "peer": {
-                "type": "string"
+                "anyOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "type": "string"
+                  }
+                ]
               },
               "session": {
-                "type": "string"
+                "anyOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "type": "string"
+                  }
+                ]
               },
               "source_id": {
-                "type": "string"
+                "anyOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "type": "string"
+                  }
+                ]
               },
               "source_kind": {
                 "type": "string"
@@ -837,7 +1005,14 @@
                 "required": [],
                 "properties": {
                   "byte_length": {
-                    "$ref": "#/$defs/dec"
+                    "anyOf": [
+                      {
+                        "type": "null"
+                      },
+                      {
+                        "$ref": "#/$defs/dec"
+                      }
+                    ]
                   },
                   "reconstructed_sha256": {
                     "$ref": "#/$defs/sha256"
@@ -911,7 +1086,14 @@
                     "$ref": "#/$defs/dec"
                   },
                   "record_sha256": {
-                    "$ref": "#/$defs/sha256"
+                    "anyOf": [
+                      {
+                        "type": "null"
+                      },
+                      {
+                        "$ref": "#/$defs/sha256"
+                      }
+                    ]
                   },
                   "entry_index": {
                     "anyOf": [
@@ -931,6 +1113,170 @@
               },
               {
                 "type": "string"
+              },
+              {
+                "type": "object",
+                "required": [
+                  "reference",
+                  "route_index",
+                  "match_disposition",
+                  "unavailable_fields"
+                ],
+                "properties": {
+                  "reference": {
+                    "type": "object",
+                    "required": [
+                      "clock",
+                      "import_context",
+                      "journal_record_sha256",
+                      "normalized_observation_sha256",
+                      "observation_index",
+                      "observed_at_ns",
+                      "record_id",
+                      "source_end",
+                      "source_occurrence_id",
+                      "source_record_index",
+                      "source_start"
+                    ],
+                    "properties": {
+                      "clock": {
+                        "type": "object",
+                        "required": [
+                          "clock_id",
+                          "policy",
+                          "reported_uncertainty_ns"
+                        ],
+                        "properties": {
+                          "clock_id": {
+                            "anyOf": [
+                              {
+                                "type": "null"
+                              },
+                              {
+                                "type": "string"
+                              }
+                            ]
+                          },
+                          "policy": {
+                            "type": "string"
+                          },
+                          "reported_uncertainty_ns": {
+                            "anyOf": [
+                              {
+                                "type": "null"
+                              },
+                              {
+                                "type": "string"
+                              }
+                            ]
+                          }
+                        },
+                        "additionalProperties": false
+                      },
+                      "import_context": {
+                        "anyOf": [
+                          {
+                            "type": "object",
+                            "required": [
+                              "schema"
+                            ],
+                            "properties": {
+                              "schema": {
+                                "const": "pcap-evidence.bgp.import-context.v1"
+                              }
+                            }
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "journal_record_sha256": {
+                        "anyOf": [
+                          {
+                            "type": "null"
+                          },
+                          {
+                            "$ref": "#/$defs/sha256"
+                          }
+                        ]
+                      },
+                      "normalized_observation_sha256": {
+                        "$ref": "#/$defs/sha256"
+                      },
+                      "observation_index": {
+                        "$ref": "#/$defs/dec"
+                      },
+                      "observed_at_ns": {
+                        "anyOf": [
+                          {
+                            "type": "null"
+                          },
+                          {
+                            "$ref": "#/$defs/dec"
+                          }
+                        ]
+                      },
+                      "record_id": {
+                        "anyOf": [
+                          {
+                            "type": "null"
+                          },
+                          {
+                            "type": "string"
+                          }
+                        ]
+                      },
+                      "source_end": {
+                        "anyOf": [
+                          {
+                            "type": "null"
+                          },
+                          {
+                            "$ref": "#/$defs/dec"
+                          }
+                        ]
+                      },
+                      "source_occurrence_id": {
+                        "type": "string"
+                      },
+                      "source_record_index": {
+                        "anyOf": [
+                          {
+                            "type": "null"
+                          },
+                          {
+                            "$ref": "#/$defs/dec"
+                          }
+                        ]
+                      },
+                      "source_start": {
+                        "anyOf": [
+                          {
+                            "type": "null"
+                          },
+                          {
+                            "$ref": "#/$defs/dec"
+                          }
+                        ]
+                      }
+                    },
+                    "additionalProperties": false
+                  },
+                  "route_index": {
+                    "$ref": "#/$defs/dec"
+                  },
+                  "match_disposition": {
+                    "type": "string"
+                  },
+                  "unavailable_fields": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  }
+                },
+                "additionalProperties": false
               }
             ]
           }
@@ -956,10 +1302,24 @@
           "type": "string"
         },
         "peer_relationship": {
-          "type": "string"
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string"
+            }
+          ]
         },
         "peer_relationship_basis": {
-          "type": "string"
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string"
+            }
+          ]
         },
         "sealed_store": {
           "type": "object",

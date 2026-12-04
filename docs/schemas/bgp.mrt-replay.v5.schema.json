@@ -187,10 +187,24 @@
                 "$ref": "#/$defs/dec"
               },
               "record_sha256": {
-                "$ref": "#/$defs/sha256"
+                "anyOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/$defs/sha256"
+                  }
+                ]
               },
               "entry_index": {
-                "$ref": "#/$defs/dec"
+                "anyOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/$defs/dec"
+                  }
+                ]
               }
             },
             "additionalProperties": false
@@ -203,7 +217,14 @@
             ],
             "properties": {
               "byte_length": {
-                "$ref": "#/$defs/dec"
+                "anyOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/$defs/dec"
+                  }
+                ]
               },
               "block_sha256": {
                 "$ref": "#/$defs/sha256"

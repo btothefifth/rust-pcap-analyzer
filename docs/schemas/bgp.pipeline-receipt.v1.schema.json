@@ -14,7 +14,14 @@
       "const": "pcap-evidence.bgp.pipeline-receipt.v1"
     },
     "record_id": {
-      "type": "string"
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "string"
+        }
+      ]
     },
     "observation_sha256": {
       "$ref": "#/$defs/sha256"

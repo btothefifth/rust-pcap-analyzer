@@ -55,8 +55,9 @@ Left open:
   claims kept as data, outside the `render::claims` tables (a test sets one true
   to reach the terminal oracle). The schema pins both to `false`.
 - Every id a command-line tool writes has a schema file, and a golden case
-  produces it, except `bgp.pipeline-boundary.v2`, which a pinned CLI test
-  sample covers. The 54 BGP, association-input and DNP3 file reconciliation
+  produces it, except `bgp.pipeline-boundary.v2` and
+  `bgp.captured-source-event.v4` (a decoded continuity gap), which pinned CLI
+  test samples and `tools/tests` vectors cover. The 54 BGP, association-input and DNP3 file reconciliation
   files were derived from outputs (see [schemas/README](schemas/README.md)),
   so the variants of one id share one object with optional members. Open
   protocol data is checked only for the integer rule. Ids that only the

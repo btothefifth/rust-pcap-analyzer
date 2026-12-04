@@ -18,7 +18,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 pub const SCHEMA: &str = "pcap-evidence.bgp.association.v1";
 pub const INPUT_SCHEMA: &str = "pcap-evidence.association-input.v1";
 pub const ROUTE_INPUT_SCHEMA: &str = "pcap-evidence.association-input.v3";
-pub const EVIDENCE_REPORT_SCHEMA: &str = "pcap-evidence.bgp.association.v3";
+pub const EVIDENCE_REPORT_SCHEMA: &str = "pcap-evidence.bgp.association.v4";
 pub const ROUTE_REPORT_SCHEMA: &str = "pcap-evidence.bgp.association.v2";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

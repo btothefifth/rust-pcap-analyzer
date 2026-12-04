@@ -105,7 +105,14 @@
         ],
         "properties": {
           "direction": {
-            "$ref": "#/$defs/u32"
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/$defs/u32"
+              }
+            ]
           },
           "advertised_asn_width": {
             "anyOf": [
@@ -141,16 +148,44 @@
                   ],
                   "properties": {
                     "source_id": {
-                      "type": "string"
+                      "anyOf": [
+                        {
+                          "type": "null"
+                        },
+                        {
+                          "type": "string"
+                        }
+                      ]
                     },
                     "record_id": {
-                      "type": "string"
+                      "anyOf": [
+                        {
+                          "type": "null"
+                        },
+                        {
+                          "type": "string"
+                        }
+                      ]
                     },
                     "session": {
-                      "$ref": "#/$defs/dec"
+                      "anyOf": [
+                        {
+                          "type": "null"
+                        },
+                        {
+                          "$ref": "#/$defs/dec"
+                        }
+                      ]
                     },
                     "direction": {
-                      "$ref": "#/$defs/u32"
+                      "anyOf": [
+                        {
+                          "type": "null"
+                        },
+                        {
+                          "$ref": "#/$defs/u32"
+                        }
+                      ]
                     },
                     "peer": {
                       "anyOf": [
@@ -384,7 +419,14 @@
                   ],
                   "properties": {
                     "byte_length": {
-                      "$ref": "#/$defs/dec"
+                      "anyOf": [
+                        {
+                          "type": "null"
+                        },
+                        {
+                          "$ref": "#/$defs/dec"
+                        }
+                      ]
                     },
                     "reconstructed_sha256": {
                       "$ref": "#/$defs/sha256"
