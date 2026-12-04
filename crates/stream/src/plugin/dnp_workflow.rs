@@ -1,11 +1,15 @@
 //! DNP3 projections share the root evidence and workflow decoders. In particular,
 //! fragment-local object bytes never masquerade as a complete application body.
-use super::{dnp3, native_limits, one_stream, AnalyzerLimits, CorrelationHint, Output, Role};
+use super::{
+    builtin::{native_limits, one_stream},
+    AnalyzerLimits, CorrelationHint, Output, Role,
+};
 use crate::{
     events::{Event, EventKind, Evidence, EvidenceStatus},
     Error, Result,
 };
 use pcap_evidence_core::{json::Json, provenance::EvidenceBytes};
+use pcap_evidence_protocols::dnp3;
 use pcap_evidence_protocols::{
     dnp3::{objects, workflow},
     report::{self as semantics},
