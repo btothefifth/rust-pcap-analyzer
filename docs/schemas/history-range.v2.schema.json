@@ -1,0 +1,229 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:pcap-evidence.history-range.v2",
+  "title": "History range, v2",
+  "$comment": "The pieces of one generation direction between two stream offsets and the observations they come from, from `pcap-evidence-history range` (crates/history/src/query.rs). `observation_ids` index `observations`. Integer rule: a value typed 32 bits or narrower is a JSON number; a 64-bit or wider value (u64, i64, usize, i128) is a decimal string. Structural only: hashes, source binding and cross-field ranges are checked by code, not by this schema.",
+  "type": "object",
+  "required": [
+    "schema",
+    "source_sha256",
+    "generation",
+    "direction",
+    "integrity_checked",
+    "semantic_replay_verified",
+    "pieces",
+    "observations"
+  ],
+  "properties": {
+    "schema": {
+      "const": "pcap-evidence.history-range.v2"
+    },
+    "source_sha256": {
+      "$ref": "#/$defs/sha256"
+    },
+    "generation": {
+      "$ref": "#/$defs/generation"
+    },
+    "direction": {
+      "$ref": "#/$defs/u8"
+    },
+    "integrity_checked": {
+      "const": true
+    },
+    "semantic_replay_verified": {
+      "const": false
+    },
+    "pieces": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/piece"
+      }
+    },
+    "observations": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/observation"
+      }
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "dec": {
+      "type": "string",
+      "pattern": "^-?[0-9]+$"
+    },
+    "u8": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 255
+    },
+    "u32": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 4294967295
+    },
+    "sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "generation": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "piece": {
+      "type": "object",
+      "required": [
+        "start",
+        "end",
+        "status",
+        "observation_ids",
+        "bytes_hex"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "start": {
+          "$ref": "#/$defs/dec"
+        },
+        "end": {
+          "$ref": "#/$defs/dec"
+        },
+        "status": {
+          "enum": [
+            "candidate",
+            "gap",
+            "conflicting_bytes",
+            "ambiguous_sequence_placement"
+          ]
+        },
+        "observation_ids": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/dec"
+          }
+        },
+        "bytes_hex": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string",
+              "pattern": "^([0-9a-f]{2})*$"
+            }
+          ]
+        }
+      }
+    },
+    "witness": {
+      "type": "object",
+      "required": [
+        "frame",
+        "source_offset",
+        "packet_start",
+        "raw_start",
+        "raw_end"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "frame": {
+          "$ref": "#/$defs/dec"
+        },
+        "source_offset": {
+          "$ref": "#/$defs/dec"
+        },
+        "packet_start": {
+          "$ref": "#/$defs/u32"
+        },
+        "raw_start": {
+          "$ref": "#/$defs/u32"
+        },
+        "raw_end": {
+          "$ref": "#/$defs/u32"
+        }
+      }
+    },
+    "observation": {
+      "type": "object",
+      "required": [
+        "id",
+        "journal_sequence",
+        "packet",
+        "start",
+        "end",
+        "placement_selected",
+        "policy_assumption",
+        "decision_reasons",
+        "state_before_sha256",
+        "state_after_sha256",
+        "tcp_header_bytes",
+        "payload_sha256",
+        "witnesses"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/dec"
+        },
+        "journal_sequence": {
+          "$ref": "#/$defs/dec"
+        },
+        "packet": {
+          "$ref": "#/$defs/dec"
+        },
+        "start": {
+          "$ref": "#/$defs/dec"
+        },
+        "end": {
+          "$ref": "#/$defs/dec"
+        },
+        "placement_selected": {
+          "type": "boolean"
+        },
+        "policy_assumption": {
+          "type": "boolean"
+        },
+        "decision_reasons": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "repeated_syn_candidate_not_endpoint_identity",
+              "simultaneous_open_candidate",
+              "observed_syn_generation_boundary",
+              "missing_initial_syn",
+              "syn_ack_without_observed_generation",
+              "nearest_frontier_epoch_assumption_alternatives_retained",
+              "multiple_generation_or_sequence_epoch_candidates",
+              "outside_observed_generation_hypotheses",
+              "zero_advertised_window_no_scale_inference",
+              "late_packet_after_observed_close",
+              "capture_clock_reversal",
+              "timestamp_unavailable",
+              "payload_beyond_observed_fin",
+              "conflicting_fin_position",
+              "invalid_tcp_checksum_observed_not_repaired",
+              "unsupported_transport_checksum_operands"
+            ]
+          }
+        },
+        "state_before_sha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "state_after_sha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "tcp_header_bytes": {
+          "$ref": "#/$defs/dec"
+        },
+        "payload_sha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "witnesses": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/witness"
+          }
+        }
+      }
+    }
+  }
+}

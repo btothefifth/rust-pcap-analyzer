@@ -85,7 +85,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 false
             };
             Json::object([
-                ("schema", "pcap-evidence.history-generations.v1".into()),
+                ("schema", "pcap-evidence.history-generations.v2".into()),
                 (
                     "generations",
                     Json::array(ids.iter().map(|g| g.to_string().into())),

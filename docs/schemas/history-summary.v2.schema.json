@@ -1,0 +1,70 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:pcap-evidence.history-summary.v2",
+  "title": "History store summary, v2",
+  "$comment": "The summary of a history workspace that `pcap-evidence-history build` and `recover` print and `verify` nests under `summary` (crates/history/src/pipeline.rs). Integer rule: a value typed 32 bits or narrower is a JSON number; a 64-bit or wider value (u64, i64, usize, i128) is a decimal string. Structural only: hashes, source binding and cross-field ranges are checked by code, not by this schema.",
+  "type": "object",
+  "required": [
+    "schema",
+    "source_sha256",
+    "source_bytes",
+    "packets",
+    "tcp_records",
+    "notices",
+    "intervals",
+    "logical_disk_high_water",
+    "journal_sealed",
+    "history_scope",
+    "complete_application_history",
+    "endpoint_truth_established"
+  ],
+  "properties": {
+    "schema": {
+      "const": "pcap-evidence.history-summary.v2"
+    },
+    "source_sha256": {
+      "$ref": "#/$defs/sha256"
+    },
+    "source_bytes": {
+      "$ref": "#/$defs/dec"
+    },
+    "packets": {
+      "$ref": "#/$defs/dec"
+    },
+    "tcp_records": {
+      "$ref": "#/$defs/dec"
+    },
+    "notices": {
+      "$ref": "#/$defs/dec"
+    },
+    "intervals": {
+      "$ref": "#/$defs/dec"
+    },
+    "logical_disk_high_water": {
+      "$ref": "#/$defs/dec"
+    },
+    "journal_sealed": {
+      "type": "boolean"
+    },
+    "history_scope": {
+      "const": "retained_tcp_observations_and_generation_hypotheses"
+    },
+    "complete_application_history": {
+      "const": false
+    },
+    "endpoint_truth_established": {
+      "const": false
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "dec": {
+      "type": "string",
+      "pattern": "^-?[0-9]+$"
+    },
+    "sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    }
+  }
+}

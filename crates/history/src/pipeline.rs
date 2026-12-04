@@ -48,7 +48,7 @@ impl Cancellation {
         }
     }
 }
-/// The fixed claims of a pipeline summary (`pcap-evidence.history-summary.v1`,
+/// The fixed claims of a pipeline summary (`pcap-evidence.history-summary.v2`,
 /// [`pcap_evidence_core::claims`]).
 pub const SUMMARY_CLAIMS: Claims = &[
     ("complete_application_history", false),
@@ -69,7 +69,7 @@ impl Summary {
         use pcap_evidence_core::json::Json;
         Json::object(
             [
-                ("schema", "pcap-evidence.history-summary.v1".into()),
+                ("schema", "pcap-evidence.history-summary.v2".into()),
                 ("source_sha256", sha256::hex(&self.source.sha256).into()),
                 ("source_bytes", self.source.bytes.to_string().into()),
                 ("packets", self.packets.to_string().into()),

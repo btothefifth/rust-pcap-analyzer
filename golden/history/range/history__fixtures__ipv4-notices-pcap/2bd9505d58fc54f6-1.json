@@ -1,5 +1,5 @@
 {
  "exit": 0,
  "stderr": "",
- "stdout": "{\"schema\":\"pcap-evidence.history-range.v1\",\"source_sha256\":\"3666b6807f4a1c0cefece14942b845771e6cd05df442ab869e8af330a0a10e33\",\"generation\":\"2bd9505d58fc54f68f4c0e1bdecff47d81dd590ac62fae825ead9ffdac958084\",\"direction\":1,\"integrity_checked\":true,\"semantic_replay_verified\":false,\"pieces\":[{\"start\":\"0\",\"end\":\"65536\",\"status\":\"gap\",\"observation_ids\":[],\"bytes_hex\":null}],\"observations\":[]}\n"
+ "stdout": "{\"schema\":\"pcap-evidence.history-range.v2\",\"source_sha256\":\"3666b6807f4a1c0cefece14942b845771e6cd05df442ab869e8af330a0a10e33\",\"generation\":\"2bd9505d58fc54f68f4c0e1bdecff47d81dd590ac62fae825ead9ffdac958084\",\"direction\":1,\"integrity_checked\":true,\"semantic_replay_verified\":false,\"pieces\":[{\"start\":\"0\",\"end\":\"65536\",\"status\":\"gap\",\"observation_ids\":[],\"bytes_hex\":null}],\"observations\":[]}\n"
 }

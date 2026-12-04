@@ -16,6 +16,9 @@ around the event (`event`, `previous_sha256`, `event_sha256`).
 | `modbus-alternatives.v2.schema.json` | `pcap-evidence.modbus-alternatives.v2` | Modbus role alternatives nested in the above |
 | `depth.v2.schema.json` | `pcap-evidence.depth.v2` | depth reports in `depth_*` extensions and `history-app` events |
 | `history-app.v2.schema.json` | `pcap-evidence.history-app.v2` | `pcap-evidence-history-app` |
+| `history-summary.v2.schema.json` | `pcap-evidence.history-summary.v2` | `pcap-evidence-history build`, `recover`, `verify` |
+| `history-generations.v2.schema.json` | `pcap-evidence.history-generations.v2` | `pcap-evidence-history generations` |
+| `history-range.v2.schema.json` | `pcap-evidence.history-range.v2` | `pcap-evidence-history range` |
 | `product-framing.v2.schema.json` | `decoder_version` `product-framing/2` (no `schema` member) | product framing in `network.observed` data |
 | `bgp.association.schema.json` | `pcap-evidence.bgp.association.v1`, `.v2` | BGP association reports |
 | `bgp.association.v3.schema.json` | `pcap-evidence.bgp.association.v3` | BGP association evidence reports |
@@ -49,7 +52,7 @@ files use; any other keyword is refused. Every file must validate at least one
 golden output, except those no golden case produces, which `tools/tests` validates
 against pinned samples or vectors (listed in the gate as `VECTOR_ONLY`). Ids in
 the outputs without a file here are listed by the gate, not failed: the BGP
-replay, import and query outputs, the history store outputs and `depth-run.v1`
+replay, import and query outputs and `depth-run.v1`
 have no schema file yet.
 
 Structural validation does not check source identity, hash chains, cross-field

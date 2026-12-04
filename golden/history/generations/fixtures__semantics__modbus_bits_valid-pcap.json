@@ -1,5 +1,5 @@
 {
  "exit": 0,
  "stderr": "",
- "stdout": "{\"schema\":\"pcap-evidence.history-generations.v1\",\"generations\":[\"199f8b3c974df655de487e9951ed1dddfdb4cbb494dd58660b97ef9059464931\"],\"next\":\"199f8b3c974df655de487e9951ed1dddfdb4cbb494dd58660b97ef9059464931\",\"has_more\":false,\"scope\":\"payload_bearing_generation_hypotheses\"}\n"
+ "stdout": "{\"schema\":\"pcap-evidence.history-generations.v2\",\"generations\":[\"199f8b3c974df655de487e9951ed1dddfdb4cbb494dd58660b97ef9059464931\"],\"next\":\"199f8b3c974df655de487e9951ed1dddfdb4cbb494dd58660b97ef9059464931\",\"has_more\":false,\"scope\":\"payload_bearing_generation_hypotheses\"}\n"
 }

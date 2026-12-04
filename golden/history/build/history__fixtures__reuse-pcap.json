@@ -19,5 +19,5 @@
   }
  },
  "stderr": "",
- "stdout": "{\"schema\":\"pcap-evidence.history-summary.v1\",\"source_sha256\":\"3e03d7225142575ad148ae6f5f8304f2b3ca25e46b255f9012c7ed62034c6154\",\"source_bytes\":\"310\",\"packets\":\"4\",\"tcp_records\":\"4\",\"notices\":\"0\",\"intervals\":\"3\",\"logical_disk_high_water\":\"3479\",\"journal_sealed\":true,\"history_scope\":\"retained_tcp_observations_and_generation_hypotheses\",\"complete_application_history\":false,\"endpoint_truth_established\":false}\n"
+ "stdout": "{\"schema\":\"pcap-evidence.history-summary.v2\",\"source_sha256\":\"3e03d7225142575ad148ae6f5f8304f2b3ca25e46b255f9012c7ed62034c6154\",\"source_bytes\":\"310\",\"packets\":\"4\",\"tcp_records\":\"4\",\"notices\":\"0\",\"intervals\":\"3\",\"logical_disk_high_water\":\"3479\",\"journal_sealed\":true,\"history_scope\":\"retained_tcp_observations_and_generation_hypotheses\",\"complete_application_history\":false,\"endpoint_truth_established\":false}\n"
 }

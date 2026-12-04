@@ -1,0 +1,49 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:pcap-evidence.history-generations.v2",
+  "title": "History generation page, v2",
+  "$comment": "One page of generation ids from `pcap-evidence-history generations` (crates/history/src/main.rs): at most 200 ids, `next` is the last id of the page or null. Integer rule: a value typed 32 bits or narrower is a JSON number; a 64-bit or wider value (u64, i64, usize, i128) is a decimal string. Structural only: hashes, source binding and cross-field ranges are checked by code, not by this schema.",
+  "type": "object",
+  "required": [
+    "schema",
+    "generations",
+    "next",
+    "has_more",
+    "scope"
+  ],
+  "properties": {
+    "schema": {
+      "const": "pcap-evidence.history-generations.v2"
+    },
+    "generations": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/generation"
+      },
+      "maxItems": 200
+    },
+    "next": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "$ref": "#/$defs/generation"
+        }
+      ]
+    },
+    "has_more": {
+      "type": "boolean"
+    },
+    "scope": {
+      "const": "payload_bearing_generation_hypotheses"
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "generation": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    }
+  }
+}
