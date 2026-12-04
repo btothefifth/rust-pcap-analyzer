@@ -2,6 +2,7 @@
 //! carrier, synthetic PIT, or per-chunk checkpoint is introduced. Failed writes
 //! leave an unsealed, consumer-incompatible prefix. The caller owns publication.
 use crate::import::mrt::container::{self as bgp_mrt, MrtLimits, MrtSource};
+use crate::util::add_capped;
 use pcap_evidence_core::{
     json::Json,
     sha256::{self, Sha256},
@@ -212,10 +213,7 @@ fn admit(length: u64, hbytes: u64, l: &MrtStreamLimits) -> Result<()> {
     Ok(())
 }
 pub(crate) fn charge(total: &mut u64, amount: u64, cap: u64, field: &'static str) -> Result<()> {
-    *total = total
-        .checked_add(amount)
-        .filter(|n| *n <= cap)
-        .ok_or_else(|| Error::limit(field))?;
+    *total = add_capped(*total, amount, cap, field)?;
     Ok(())
 }
 fn chain(

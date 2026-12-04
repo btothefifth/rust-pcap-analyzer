@@ -1,6 +1,7 @@
 //! Offline observations of a caller-scoped BGP exchange. This is not a speaker FSM.
 //! Absence of a message, elapsed time, and peer labels never establish a transition.
 use crate::model::source::ImportContext;
+use crate::util::{checked_add, require_sha256_hex};
 use pcap_evidence_core::depth::{bad, Limits};
 use pcap_evidence_core::{sha256, Error, Result};
 use std::collections::{BTreeSet, HashMap};
@@ -833,8 +834,7 @@ impl SessionObserver {
 // Typed logical retention units. These bound the journal, indexes and current
 // projection; they are neither allocator/RSS accounting nor a CPU sandbox.
 fn add_size(left: usize, right: usize) -> Result<usize> {
-    left.checked_add(right)
-        .ok_or_else(|| Error::limit("bgp_session_budget"))
+    checked_add(left, right, "bgp_session_budget")
 }
 fn text_storage(text: &str) -> usize {
     std::mem::size_of::<String>() + text.len()
@@ -941,18 +941,11 @@ fn check_text(value: &str, limits: &Limits) -> Result<()> {
     Ok(())
 }
 fn check_sha256(value: &str) -> Result<()> {
-    if value.len() != 64
-        || !value
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-    {
-        return Err(bad(
-            "bgp_session_capability_hash",
-            0,
-            "expected 64 lowercase SHA-256 hexadecimal digits",
-        ));
-    }
-    Ok(())
+    require_sha256_hex(
+        value,
+        "bgp_session_capability_hash",
+        "expected 64 lowercase SHA-256 hexadecimal digits",
+    )
 }
 fn check_family(family: &Family) -> Result<()> {
     if family.afi == 0 || family.safi == 0 {

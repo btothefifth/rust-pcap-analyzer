@@ -71,27 +71,95 @@ pub(crate) fn optional_text(v: &Json) -> Result<Option<String>> {
     }
 }
 
-// Lenient accessors for projected events: absence and a wrong type are both `None`.
-pub(crate) fn event_value<'a>(event: &'a Json, name: &str) -> Option<&'a Json> {
-    match event {
+/// Checked `u64` addition that also enforces `cap`; overflow or a total above
+/// the cap is the named limit error.
+pub(crate) fn add_capped(value: u64, amount: u64, cap: u64, field: &'static str) -> Result<u64> {
+    value
+        .checked_add(amount)
+        .filter(|value| *value <= cap)
+        .ok_or_else(|| Error::limit(field))
+}
+
+// Lenient accessors for projected JSON: a missing key, a non-object and a
+// value of the wrong type are all `None`. The first member with the key wins.
+pub(crate) fn value_at<'a>(value: &'a Json, key: &str) -> Option<&'a Json> {
+    match value {
         Json::Object(fields) => fields
             .iter()
-            .find(|(key, _)| *key == name)
+            .find(|(name, _)| *name == key)
             .map(|(_, value)| value),
         _ => None,
     }
 }
 
-pub(crate) fn event_text<'a>(event: &'a Json, name: &str) -> Option<&'a str> {
-    match event_value(event, name)? {
+pub(crate) fn text_at<'a>(value: &'a Json, key: &str) -> Option<&'a str> {
+    match value_at(value, key)? {
         Json::String(value) => Some(value),
         _ => None,
     }
 }
 
-pub(crate) fn event_number(event: &Json, name: &str) -> Option<u64> {
-    match event_value(event, name)? {
+pub(crate) fn number_at(value: &Json, key: &str) -> Option<u64> {
+    match value_at(value, key)? {
         Json::Number(value) => Some(*value),
         _ => None,
+    }
+}
+
+/// Recursively orders object members by key. The sort is stable, so members
+/// with equal keys keep their order; array order is preserved. Hashes and
+/// identities are computed over this form, so it must not change.
+pub(crate) fn canonical_json(value: &Json) -> Json {
+    match value {
+        Json::Object(fields) => {
+            let mut fields: Vec<_> = fields
+                .iter()
+                .map(|(key, value)| (*key, canonical_json(value)))
+                .collect();
+            fields.sort_by_key(|(key, _)| *key);
+            Json::Object(fields)
+        }
+        Json::Array(values) => Json::array(values.iter().map(canonical_json)),
+        _ => value.clone(),
+    }
+}
+
+/// The in-place form of [`canonical_json`], for a tree the caller owns; the
+/// resulting value is the same.
+pub(crate) fn canonicalize(value: &mut Json) {
+    match value {
+        Json::Object(fields) => {
+            fields.sort_by_key(|(key, _)| *key);
+            for (_, v) in fields {
+                canonicalize(v)
+            }
+        }
+        Json::Array(values) => {
+            for v in values {
+                canonicalize(v)
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Exactly 64 lowercase hexadecimal digits: the text form of a SHA-256 digest.
+pub(crate) fn is_sha256_hex(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+/// [`is_sha256_hex`] as a check; each caller keeps its own error field and text.
+pub(crate) fn require_sha256_hex(
+    value: &str,
+    field: &'static str,
+    detail: &'static str,
+) -> Result<()> {
+    if is_sha256_hex(value) {
+        Ok(())
+    } else {
+        Err(bad(field, 0, detail))
     }
 }

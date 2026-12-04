@@ -6,6 +6,7 @@ use crate::rib::legacy::candidate_state::{Observation, ObservationKind, RoutePat
 use crate::store::mrt_blob::MrtReplayOptions;
 use crate::store::mrt_stream::{verify_stream, MrtStreamLimits, StreamReceipt};
 use crate::store::mrt_stream_visit::{visit_verified, StreamEvent};
+use crate::util::{add_capped as add, is_sha256_hex, text_at, value_at};
 use crate::wire::{self as bgp, PeerRelationship, RouteAction};
 use pcap_evidence_core::depth::{bad, Limits};
 use pcap_evidence_core::{json::Json, sha256, Error, Result};
@@ -285,7 +286,7 @@ impl SourceSequence {
                     &entry.entry_digest,
                 ]
                 .iter()
-                .all(|value| digest_text(value))
+                .all(|value| is_sha256_hex(value))
                 || entry.predecessor_digest != predecessor
             {
                 return Err(bad(
@@ -1189,12 +1190,6 @@ impl Budget {
         Ok(())
     }
 }
-fn add(value: u64, amount: u64, cap: u64, context: &'static str) -> Result<u64> {
-    value
-        .checked_add(amount)
-        .filter(|value| *value <= cap)
-        .ok_or_else(|| Error::limit(context))
-}
 fn increment(value: u64) -> Result<u64> {
     add(value, 1, u64::MAX, "bgp_evidence_count")
 }
@@ -1236,27 +1231,6 @@ fn number(value: &Json) -> Option<u64> {
         Json::Number(value) => Some(*value),
         _ => None,
     }
-}
-fn value_at<'a>(value: &'a Json, key: &str) -> Option<&'a Json> {
-    match value {
-        Json::Object(fields) => fields
-            .iter()
-            .find(|(name, _)| *name == key)
-            .map(|(_, value)| value),
-        _ => None,
-    }
-}
-fn text_at<'a>(value: &'a Json, key: &str) -> Option<&'a str> {
-    value_at(value, key).and_then(|value| match value {
-        Json::String(value) => Some(value.as_str()),
-        _ => None,
-    })
-}
-fn digest_text(value: &str) -> bool {
-    value.len() == 64
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 fn genesis() -> String {
     domain_digest(SEQUENCE_DOMAIN, b"genesis")

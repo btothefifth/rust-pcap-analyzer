@@ -10,6 +10,7 @@ use crate::util::{
     array, byte, checked_add as add, member, number, object, optional_direction, optional_text,
     text,
 };
+use crate::util::{canonical_json as canonical, require_sha256_hex};
 use crate::wire::{RouteAction, SourceKind, SCHEMA as ROUTE_SCHEMA};
 use pcap_evidence_core::depth::{bad, Limits};
 use pcap_evidence_core::{json::Json, sha256, Error, Result};
@@ -2954,18 +2955,11 @@ fn canonical_large_communities(value: &Json, limits: &Limits) -> Result<Json> {
 }
 
 fn validate_hash(value: &str) -> Result<()> {
-    if value.len() != 64
-        || !value
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-    {
-        return Err(bad(
-            "bgp_state_semantic_identity",
-            0,
-            "invalid SHA-256 shape",
-        ));
-    }
-    Ok(())
+    require_sha256_hex(
+        value,
+        "bgp_state_semantic_identity",
+        "invalid SHA-256 shape",
+    )
 }
 
 fn captured_evidence(e: &Json, l: &Limits) -> Result<(usize, usize, String)> {
@@ -2974,13 +2968,7 @@ fn captured_evidence(e: &Json, l: &Limits) -> Result<(usize, usize, String)> {
         return Err(Error::limit("bgp_state_evidence_bytes"));
     }
     let hash = text(member(e, "reconstructed_sha256")?)?;
-    if hash.len() != 64
-        || !hash
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-    {
-        return Err(bad("bgp_state_hash", 0, "invalid message digest shape"));
-    }
+    require_sha256_hex(hash, "bgp_state_hash", "invalid message digest shape")?;
     let spans = array(member(e, "spans")?)?;
     let packets = array(member(e, "packets")?)?;
     let count = add(spans.len(), packets.len(), "bgp_state_spans")?;
@@ -3048,17 +3036,6 @@ fn observation_work(observation: &Observation, nodes: usize) -> Result<usize> {
         bytes = add(bytes, value, "bgp_state_work")?;
     }
     Ok(bytes)
-}
-fn canonical(value: &Json) -> Json {
-    match value {
-        Json::Object(items) => {
-            let mut items: Vec<_> = items.iter().map(|(k, v)| (*k, canonical(v))).collect();
-            items.sort_by_key(|(k, _)| *k);
-            Json::Object(items)
-        }
-        Json::Array(items) => Json::array(items.iter().map(canonical)),
-        _ => value.clone(),
-    }
 }
 fn position(v: &Json) -> Result<usize> {
     usize::try_from(number(v)?).map_err(|_| Error::limit("bgp_state_offset"))

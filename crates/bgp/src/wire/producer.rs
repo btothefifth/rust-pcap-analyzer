@@ -1,38 +1,17 @@
 //! Transactional captured producer. All source identities are caller labels;
 //! advertisements and bounded layout interpretations are never negotiated truth.
-use super::attribute_range_json;
-use super::attributes_json;
-use super::envelope;
-use super::notification_detail;
-use super::parse_as_path;
-use super::parse_update;
-use super::payload_sha256;
-use super::pcap_evidence;
-use super::route_refresh_detail;
-use super::AsPathSegment;
-use super::AttributeRange;
-use super::EnvelopeDetails;
-use super::LayoutContext;
-use super::OpenState;
-use super::PathAttributes;
-use super::PcapMetadata;
-use super::Prefix;
-use super::SessionState;
-use super::Source;
-use super::SourceKind;
-use pcap_evidence_core::depth::bad;
-use pcap_evidence_core::depth::be16;
-use pcap_evidence_core::depth::be32;
-use pcap_evidence_core::depth::need;
-use pcap_evidence_core::depth::Limits;
+use super::{
+    attribute_range_json, attributes_json, envelope, notification_detail, parse_as_path,
+    parse_update, payload_sha256, pcap_evidence, route_refresh_detail, AsPathSegment,
+    AttributeRange, EnvelopeDetails, LayoutContext, OpenState, PathAttributes, PcapMetadata,
+    Prefix, SessionState, Source, SourceKind,
+};
+use crate::util::{canonical_json, value_at};
+use pcap_evidence_core::depth::{bad, be16, be32, need, Limits};
 use pcap_evidence_core::json::Json;
 use pcap_evidence_core::provenance::EvidenceBytes;
-use pcap_evidence_core::sha256;
-use pcap_evidence_core::Error;
-use pcap_evidence_core::ErrorCode;
-use pcap_evidence_core::Result;
-use std::collections::BTreeMap;
-use std::collections::BTreeSet;
+use pcap_evidence_core::{sha256, Error, ErrorCode, Result};
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::Ipv4Addr;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -231,8 +210,7 @@ impl<'a> Budget<'a> {
 }
 
 fn add(a: usize, b: usize) -> Result<usize> {
-    a.checked_add(b)
-        .ok_or_else(|| Error::limit("bgp_producer_arithmetic"))
+    crate::util::checked_add(a, b, "bgp_producer_arithmetic")
 }
 fn mul(a: usize, b: usize) -> Result<usize> {
     a.checked_mul(b)
@@ -278,16 +256,6 @@ fn metadata_json(m: &PcapMetadata) -> Json {
         ),
     ])
 }
-fn member<'a>(v: &'a Json, key: &str) -> Option<&'a Json> {
-    if let Json::Object(fields) = v {
-        fields
-            .iter()
-            .find(|(name, _)| *name == key)
-            .map(|(_, value)| value)
-    } else {
-        None
-    }
-}
 fn set(value: &mut Json, key: &'static str, replacement: Json) {
     if let Json::Object(fields) = value {
         if let Some((_, old)) = fields.iter_mut().find(|(name, _)| *name == key) {
@@ -295,20 +263,6 @@ fn set(value: &mut Json, key: &'static str, replacement: Json) {
         } else {
             fields.push((key, replacement));
         }
-    }
-}
-fn canonical_json(v: &Json) -> Json {
-    match v {
-        Json::Object(fields) => {
-            let mut fields: Vec<_> = fields
-                .iter()
-                .map(|(k, v)| (*k, canonical_json(v)))
-                .collect();
-            fields.sort_by_key(|(key, _)| *key);
-            Json::Object(fields)
-        }
-        Json::Array(items) => Json::array(items.iter().map(canonical_json)),
-        _ => v.clone(),
     }
 }
 
@@ -721,7 +675,7 @@ pub(crate) fn decode(
         1 => {
             let open = parse_open(bytes, &metadata, limits, &mut budget)?;
             issues.extend(open.capability_issues.iter().copied());
-            message_detail = member(&open.witness.value, "open").cloned();
+            message_detail = value_at(&open.witness.value, "open").cloned();
             if scoped {
                 let direction = metadata
                     .direction
@@ -792,7 +746,7 @@ pub(crate) fn decode(
             records = parsed.records;
             issues.extend(parsed.issues);
             let path_replacement_performed = matches!(
-                member(&parsed.as4_reconstruction, "status"),
+                value_at(&parsed.as4_reconstruction, "status"),
                 Some(Json::String(status)) if status.starts_with("old_new_reconstructed")
             );
             message_detail = Some(Json::object([
@@ -1474,23 +1428,23 @@ mod tests {
     fn declared_capability_values_keep_typed_ranges_and_invalid_evidence() {
         let (mp, valid, _) = capability_value(1, &[0, 2, 0x7f, 2], 41);
         assert_eq!(valid, Json::from(true));
-        assert_eq!(member(&mp, "afi"), Some(&Json::from(2u16)));
-        assert_eq!(member(&mp, "reserved"), Some(&Json::from(0x7fu8)));
+        assert_eq!(value_at(&mp, "afi"), Some(&Json::from(2u16)));
+        assert_eq!(value_at(&mp, "reserved"), Some(&Json::from(0x7fu8)));
         let (gr, valid, _) = capability_value(64, &[0x80, 0x3c, 0, 1, 1, 0x80], 50);
         assert_eq!(valid, Json::from(true));
         assert_eq!(
-            member(&gr, "restart_time_seconds"),
+            value_at(&gr, "restart_time_seconds"),
             Some(&Json::from(60u16))
         );
         let (llgr, valid, _) = capability_value(71, &[0, 1, 1, 0x80, 1, 2, 3], 60);
         assert_eq!(valid, Json::from(true));
         assert_eq!(
-            member(&llgr, "kind"),
+            value_at(&llgr, "kind"),
             Some(&Json::from("long_lived_graceful_restart"))
         );
         let (paths, valid, _) = capability_value(69, &[0, 1, 1, 3], 70);
         assert_eq!(valid, Json::from(true));
-        assert_eq!(member(&paths, "kind"), Some(&Json::from("add_path")));
+        assert_eq!(value_at(&paths, "kind"), Some(&Json::from("add_path")));
         for (code, bytes, reason) in [
             (1, &[0, 1, 1][..], "invalid_length"),
             (69, &[0, 1, 1, 4][..], "invalid_send_receive"),
@@ -1569,13 +1523,13 @@ mod tests {
         let limits = Limits::default();
         let mut budget = Budget::new(&limits);
         let open = parse_open(&bytes, &metadata, &limits, &mut budget).unwrap();
-        let detail = member(&open.witness.value, "open").unwrap();
+        let detail = value_at(&open.witness.value, "open").unwrap();
         assert_eq!(
-            member(detail, "extended_optional_parameters"),
+            value_at(detail, "extended_optional_parameters"),
             Some(&Json::from(true))
         );
         assert_eq!(
-            member(detail, "capabilities"),
+            value_at(detail, "capabilities"),
             Some(&Json::array([Json::from(2u8)]))
         );
     }

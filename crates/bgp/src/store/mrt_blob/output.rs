@@ -1,56 +1,35 @@
 //! Bounded, byte-compatible projections without an archive-sized JSON tree.
-use super::peer_relationship_name;
-use super::record_json;
-use super::MrtReplayArchive;
-use super::REPLAY_SCHEMA;
+use super::{peer_relationship_name, record_json, MrtReplayArchive, REPLAY_SCHEMA};
 use crate::rib::adj_rib_in::AdjRibIn;
 use crate::rib::legacy::candidate_state::PrefixIdentity;
 use crate::store::rib_support;
-use crate::util::event_text;
-use crate::util::event_value;
+use crate::util::{text_at, value_at};
 use pcap_evidence_core::depth::bad;
 use pcap_evidence_core::json::Json;
-use pcap_evidence_core::Error;
-use pcap_evidence_core::ErrorCode;
-use pcap_evidence_core::Result;
+use pcap_evidence_core::{Error, ErrorCode, Result};
 use std::collections::HashSet;
 use std::io::Write;
-
-fn event_session(event: &Json) -> Option<&str> {
-    match event {
-        Json::Object(fields) => {
-            fields
-                .iter()
-                .find(|(key, _)| *key == "session")
-                .and_then(|(_, value)| match value {
-                    Json::String(session) => Some(session.as_str()),
-                    _ => None,
-                })
-        }
-        _ => None,
-    }
-}
 
 /// Include the original source event without selecting a winner or rewriting
 /// its label when the queried real session belongs to its affected inventory.
 fn event_affects_session(event: &Json, session: &str) -> bool {
-    if event_session(event) == Some(session) {
+    if text_at(event, "session") == Some(session) {
         return true;
     }
     if !matches!(
-        event_text(event, "parse_status"),
+        text_at(event, "parse_status"),
         Some("quarantined_ambiguous_session" | "quarantined_coverage_unknown")
     ) {
         return false;
     }
     let Some(Json::Array(scopes)) =
-        event_value(event, "detail").and_then(|detail| event_value(detail, "affected_scopes"))
+        value_at(event, "detail").and_then(|detail| value_at(detail, "affected_scopes"))
     else {
         return false;
     };
     scopes
         .iter()
-        .any(|scope| event_text(scope, "session") == Some(session))
+        .any(|scope| text_at(scope, "session") == Some(session))
 }
 
 pub(crate) struct Projection<'a> {
@@ -268,7 +247,7 @@ pub(crate) fn project_rib(
             },
             false
         );
-        text!("status", rib_support::route_status(entry.status), false);
+        text!("status", entry.status.coarse_name(), false);
         text!("last_witness", &entry.last_witness, false);
         out.field("versions", false)?;
         out.raw("[")?;

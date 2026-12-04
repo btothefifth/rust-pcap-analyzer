@@ -13,6 +13,7 @@ use crate::rib::adj_rib_in::{PathId, RouteKey, RouteStatus, VersionDisposition};
 use crate::rib::legacy::candidate_state::{Observation, PrefixIdentity};
 use crate::session::observer::{Family, PartitionKind};
 use crate::store::{captured as bgp_store, mrt_blob as bgp_mrt_store};
+use crate::util::{canonicalize, number_at, value_at};
 use crate::wire as bgp;
 use pcap_evidence_core::depth::{bad, Limits};
 use pcap_evidence_core::{json::Json, sha256, Error, ErrorCode, Result};
@@ -316,7 +317,7 @@ impl RouteRow {
         if self.collector {
             "collector_candidate"
         } else {
-            status_name(self.status)
+            self.status.name()
         }
     }
     fn json(&self) -> Json {
@@ -1355,9 +1356,9 @@ impl VerifiedStore {
             let mut inputs = BestPathInputs::default();
             if let Some(attributes) = &row.attributes {
                 inputs.local_preference =
-                    number(attributes, "local_preference").and_then(|v| u32::try_from(v).ok());
-                inputs.origin = number(attributes, "origin").and_then(|v| u8::try_from(v).ok());
-                inputs.med = match member(attributes, "med") {
+                    number_at(attributes, "local_preference").and_then(|v| u32::try_from(v).ok());
+                inputs.origin = number_at(attributes, "origin").and_then(|v| u8::try_from(v).ok());
+                inputs.med = match value_at(attributes, "med") {
                     Some(Json::Number(v)) => u32::try_from(*v).ok().map(MedEvidence::Present),
                     Some(Json::Null) => Some(MedEvidence::Absent),
                     _ => None,
@@ -2321,7 +2322,7 @@ fn occurrence_reference(
                 (
                     "captured_evidence",
                     if context.is_none() {
-                        member(o.normalized(), "evidence")
+                        value_at(o.normalized(), "evidence")
                             .cloned()
                             .unwrap_or(Json::Null)
                     } else {
@@ -2333,31 +2334,18 @@ fn occurrence_reference(
         ("normalized_observation", o.normalized().clone()),
     ])
 }
-fn member<'a>(value: &'a Json, key: &str) -> Option<&'a Json> {
-    if let Json::Object(m) = value {
-        m.iter().find(|(k, _)| *k == key).map(|(_, v)| v)
-    } else {
-        None
-    }
-}
-fn number(value: &Json, key: &str) -> Option<u64> {
-    match member(value, key) {
-        Some(Json::Number(v)) => Some(*v),
-        _ => None,
-    }
-}
 fn path_inputs(attributes: &Json) -> (Option<u32>, Option<u32>) {
-    let Some(Json::Array(segments)) = member(attributes, "as_path") else {
+    let Some(Json::Array(segments)) = value_at(attributes, "as_path") else {
         return (None, None);
     };
     let mut count = 0u32;
     let mut neighbor = None;
     let mut first_external = true;
     for segment in segments {
-        let Some(kind) = number(segment, "kind") else {
+        let Some(kind) = number_at(segment, "kind") else {
             return (None, None);
         };
-        let Some(Json::Array(values)) = member(segment, "values") else {
+        let Some(Json::Array(values)) = value_at(segment, "values") else {
             return (None, None);
         };
         if values
@@ -2398,20 +2386,6 @@ fn path_inputs(attributes: &Json) -> (Option<u32>, Option<u32>) {
         }
     }
     (Some(count), neighbor)
-}
-fn status_name(status: RouteStatus) -> &'static str {
-    match status {
-        RouteStatus::Active => "active",
-        RouteStatus::Withdrawn => "withdrawn",
-        RouteStatus::Superseded => "superseded",
-        RouteStatus::Unresolved => "unresolved",
-        RouteStatus::Rejected => "rejected",
-        RouteStatus::StaleAtEor => "stale_at_eor",
-        RouteStatus::Stale(crate::session::observer::StaleKind::Graceful) => "stale_graceful",
-        RouteStatus::Stale(crate::session::observer::StaleKind::LongLivedGraceful) => {
-            "stale_long_lived_graceful"
-        }
-    }
 }
 
 fn clock_json(clock: &ObservationClock) -> Json {
@@ -2471,22 +2445,6 @@ fn bounded_output(mut value: Json, limits: &Limits) -> Result<String> {
         return Err(Error::limit("bgp_persisted_output_work"));
     }
     value.encode_bounded(size)
-}
-fn canonicalize(value: &mut Json) {
-    match value {
-        Json::Object(fields) => {
-            fields.sort_by_key(|(key, _)| *key);
-            for (_, v) in fields {
-                canonicalize(v)
-            }
-        }
-        Json::Array(values) => {
-            for v in values {
-                canonicalize(v)
-            }
-        }
-        _ => {}
-    }
 }
 fn inspect_borrowed(value: &Json, depth: usize, nodes: &mut usize, limits: &Limits) -> Result<()> {
     if depth > limits.depth {

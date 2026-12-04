@@ -5,7 +5,7 @@
 //! explicit; it does not infer endpoint identity or physical connection truth.
 use crate::pipeline::captured::{ApplyReceipt, BoundaryReceipt, CapturedSessionPipeline};
 use crate::rib::adj_rib_in::{PathId, RouteStatus, VersionDisposition};
-use crate::session::observer::{CapabilityContext, PartitionKind, StaleKind};
+use crate::session::observer::{CapabilityContext, PartitionKind};
 use crate::wire::{PcapMetadata, SessionState};
 use pcap_evidence_core::depth::Limits;
 use pcap_evidence_core::{json::Json, provenance::EvidenceBytes, Error, Result};
@@ -272,16 +272,7 @@ fn snapshot(session: u64, pipeline: &CapturedSessionPipeline) -> SessionSnapshot
             PathId::Present(value) => value.into(),
             PathId::Unknown => "unknown".into(),
         };
-        let status = match entry.status {
-            RouteStatus::Active => "active",
-            RouteStatus::Stale(StaleKind::Graceful) => "stale_graceful",
-            RouteStatus::Stale(StaleKind::LongLivedGraceful) => "stale_long_lived_graceful",
-            RouteStatus::StaleAtEor => "stale_at_eor",
-            RouteStatus::Withdrawn => "withdrawn",
-            RouteStatus::Superseded => "superseded",
-            RouteStatus::Unresolved => "unresolved",
-            RouteStatus::Rejected => "rejected",
-        };
+        let status = entry.status.name();
         Json::object([
             (
                 "scope",

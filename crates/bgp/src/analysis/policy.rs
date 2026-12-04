@@ -1,7 +1,7 @@
 //! Configured offline ranking of Adj-RIB-In candidates. A selection is an
 //! explanation of supplied evidence, never an installed or propagated route.
 use crate::rib::adj_rib_in::{validate_route_key, RouteKey, RouteStatus};
-use crate::session::observer::{PartitionKind, StaleKind};
+use crate::session::observer::PartitionKind;
 use pcap_evidence_core::depth::{bad, Limits};
 use pcap_evidence_core::{json::Json, sha256, Error, Result};
 use std::collections::BTreeMap;
@@ -158,10 +158,7 @@ impl PolicyResult {
             (
                 "excluded",
                 Json::array(self.excluded.iter().map(|(id, status)| {
-                    Json::object([
-                        ("id", id.clone().into()),
-                        ("status", route_status_name(*status).into()),
-                    ])
+                    Json::object([("id", id.clone().into()), ("status", status.name().into())])
                 })),
             ),
             ("identity_scope", "canonical_policy_inputs_only".into()),
@@ -602,7 +599,7 @@ fn candidate_identity_json(candidate: &PolicyCandidate) -> Json {
             Json::string("pcap-evidence.bgp.policy-candidate-identity.v1"),
         ),
         ("scope", scope),
-        ("status", Json::string(route_status_name(candidate.status))),
+        ("status", Json::string(candidate.status.name())),
     ])
 }
 
@@ -637,19 +634,6 @@ fn partition_kind_name(value: PartitionKind) -> &'static str {
     match value {
         PartitionKind::Captured => "captured",
         PartitionKind::Imported => "imported",
-    }
-}
-
-fn route_status_name(value: RouteStatus) -> &'static str {
-    match value {
-        RouteStatus::Active => "active",
-        RouteStatus::Stale(StaleKind::Graceful) => "stale_graceful",
-        RouteStatus::Stale(StaleKind::LongLivedGraceful) => "stale_long_lived_graceful",
-        RouteStatus::StaleAtEor => "stale_at_eor",
-        RouteStatus::Withdrawn => "withdrawn",
-        RouteStatus::Superseded => "superseded",
-        RouteStatus::Unresolved => "unresolved",
-        RouteStatus::Rejected => "rejected",
     }
 }
 
@@ -756,7 +740,7 @@ fn render_canonical(
         result.excluded.iter().map(|(id, status)| {
             Json::object([
                 ("id", Json::string(id.clone())),
-                ("status", Json::string(route_status_name(*status))),
+                ("status", Json::string(status.name())),
             ])
         }),
     )?;

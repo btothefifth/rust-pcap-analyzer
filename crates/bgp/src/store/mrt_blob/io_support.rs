@@ -1,14 +1,10 @@
 //! Fixed-snapshot reads: admit a size, reserve it fallibly, and never read an
 //! unbounded append stream. A one-byte probe detects growth without growing the
 //! source buffer. These checks establish byte consistency, not authenticity.
-use super::DIGEST_BYTES;
-use super::FIXED_HEADER;
-use pcap_evidence_core::Error;
-use pcap_evidence_core::ErrorCode;
-use pcap_evidence_core::Result;
+use super::{DIGEST_BYTES, FIXED_HEADER};
+use pcap_evidence_core::{Error, ErrorCode, Result};
 use std::fs::File;
-use std::io::ErrorKind;
-use std::io::Read;
+use std::io::{ErrorKind, Read};
 use std::path::Path;
 
 pub(super) fn read_snapshot(reader: &mut impl Read, size: usize) -> Result<Vec<u8>> {

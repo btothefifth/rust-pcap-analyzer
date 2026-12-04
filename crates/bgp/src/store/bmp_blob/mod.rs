@@ -4,6 +4,7 @@ use crate::model::source::ImportContext;
 use crate::rib::adj_rib_in::{AdjRibIn, RibEvent, RibEventKind, RibScope};
 use crate::rib::legacy::candidate_state::{CandidateState, Observation};
 use crate::session::observer::SourcePartition;
+use crate::util::value_at;
 use crate::wire::PeerRelationship;
 use pcap_evidence_core::depth::{bad, Limits};
 use pcap_evidence_core::{json::Json, sha256, Error, ErrorCode, Result};
@@ -148,24 +149,14 @@ impl BmpReplayArchive {
         ]))
     }
 }
-fn event_value<'a>(event: &'a Json, key: &str) -> Option<&'a Json> {
-    if let Json::Object(fields) = event {
-        fields
-            .iter()
-            .find(|(name, _)| *name == key)
-            .map(|(_, value)| value)
-    } else {
-        None
-    }
-}
 fn event_matches(event: &Json, session: &str) -> bool {
     if let Some(Json::Array(scopes)) =
-        event_value(event, "detail").and_then(|detail| event_value(detail, "affected_scopes"))
+        value_at(event, "detail").and_then(|detail| value_at(detail, "affected_scopes"))
     {
         // An explicit inventory owns membership, including an empty inventory.
         // A base label must not admit a policy stream first seen after this cut.
         return scopes.iter().any(|scope| {
-            if let Some(Json::String(label)) = event_value(scope, "session") {
+            if let Some(Json::String(label)) = value_at(scope, "session") {
                 label == session
                     || label
                         .strip_prefix(session)
@@ -175,7 +166,7 @@ fn event_matches(event: &Json, session: &str) -> bool {
             }
         });
     }
-    if let Some(Json::String(label)) = event_value(event, "session") {
+    if let Some(Json::String(label)) = value_at(event, "session") {
         label == session
             || session
                 .strip_prefix(label.as_str())

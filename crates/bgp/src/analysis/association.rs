@@ -6,6 +6,7 @@ use crate::model::source::{ClockPolicy, ObservationClock, SourceBatch, SourceRan
 use crate::rib::legacy::candidate_state::{
     ApplyStatus, CandidateState, Observation, PrefixIdentity, RoutePathId,
 };
+use crate::util::{self, canonical_json as canonical, require_sha256_hex};
 use crate::wire::{RouteAction, SourceKind};
 use pcap_evidence_core::depth::{bad, Limits};
 use pcap_evidence_core::{json::Json, sha256, Error, Result};
@@ -1913,22 +1914,10 @@ fn optional_identity(s: &Option<String>, l: &Limits) -> Result<()> {
     Ok(())
 }
 fn hash(s: &str) -> Result<()> {
-    if s.len() != 64
-        || !s
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-    {
-        return Err(bad(
-            "bgp_association_hash",
-            0,
-            "expected lowercase SHA-256 text",
-        ));
-    }
-    Ok(())
+    require_sha256_hex(s, "bgp_association_hash", "expected lowercase SHA-256 text")
 }
 fn checked_add(a: usize, b: usize) -> Result<usize> {
-    a.checked_add(b)
-        .ok_or_else(|| Error::limit("bgp_association_size"))
+    util::checked_add(a, b, "bgp_association_size")
 }
 fn freeze(
     data: Json,
@@ -2123,17 +2112,6 @@ fn reference_count(v: &Json, l: &Limits) -> Result<usize> {
         return Err(Error::limit("bgp_association_spans"));
     }
     Ok(n)
-}
-fn canonical(v: &Json) -> Json {
-    match v {
-        Json::Object(items) => {
-            let mut items: Vec<_> = items.iter().map(|(k, v)| (*k, canonical(v))).collect();
-            items.sort_by_key(|(k, _)| *k);
-            Json::Object(items)
-        }
-        Json::Array(items) => Json::Array(items.iter().map(canonical).collect()),
-        _ => v.clone(),
-    }
 }
 fn replace(v: &mut Json, key: &'static str, value: Json) {
     if let Json::Object(fields) = v {

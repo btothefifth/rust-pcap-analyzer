@@ -1,16 +1,12 @@
 //! Exact output preflight and borrowed streaming; convenience JSON trees are separate.
-use super::event_matches;
-use super::BmpReplayArchive;
-use super::REPLAY_SCHEMA;
+use super::{event_matches, BmpReplayArchive, REPLAY_SCHEMA};
 use crate::import::bmp::container as bgp_bmp;
 use crate::rib::legacy::candidate_state::Observation;
 use crate::store::mrt_blob::output::{project_rib, Projection};
 use crate::wire::PeerRelationship;
 use pcap_evidence_core::depth::bad;
 use pcap_evidence_core::json::Json;
-use pcap_evidence_core::sha256;
-use pcap_evidence_core::Error;
-use pcap_evidence_core::Result;
+use pcap_evidence_core::{sha256, Error, Result};
 use std::io::Write;
 #[derive(Clone, Copy)]
 enum OutputKind<'a> {

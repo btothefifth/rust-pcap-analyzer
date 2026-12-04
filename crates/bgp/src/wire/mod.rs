@@ -4,6 +4,7 @@
 //! caller-supplied imported observations. It deliberately distinguishes source
 //! provenance from route interpretation and never claims that a route was
 //! installed, selected, or caused an internal flow.
+use crate::util::canonical_json;
 use pcap_evidence_core::depth::{bad, be16, be32, need, Limits};
 use pcap_evidence_core::{json::Json, provenance::EvidenceBytes, sha256, Error, Result};
 use std::collections::{BTreeMap, BTreeSet};
@@ -233,7 +234,7 @@ pub(crate) fn semantic_route_identity(
         let mut large = evidence.large_communities.to_vec();
         large.sort_unstable();
         large.dedup();
-        let payload = canonical_semantic_json(&Json::object([
+        let payload = canonical_json(&Json::object([
             ("route_key", Json::object([("prefix", prefix.json())])),
             (
                 "attributes",
@@ -787,21 +788,6 @@ fn validation_bool(value: &Json, name: &str) -> Option<bool> {
             _ => None,
         }
     })
-}
-
-fn canonical_semantic_json(value: &Json) -> Json {
-    match value {
-        Json::Object(fields) => {
-            let mut fields: Vec<_> = fields
-                .iter()
-                .map(|(key, value)| (*key, canonical_semantic_json(value)))
-                .collect();
-            fields.sort_by_key(|(key, _)| *key);
-            Json::Object(fields)
-        }
-        Json::Array(values) => Json::array(values.iter().map(canonical_semantic_json)),
-        _ => value.clone(),
-    }
 }
 
 pub(crate) fn attribute_range_json(a: &AttributeRange) -> Json {

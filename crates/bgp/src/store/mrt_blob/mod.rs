@@ -24,7 +24,7 @@ use crate::rib::legacy::candidate_state::{
     CandidateState, Observation, PrefixIdentity, RoutePathId,
 };
 use crate::store::rib_support::{self, bgp4mp_reset_generation, prefix_json};
-use crate::util::event_text;
+use crate::util::{require_sha256_hex, text_at};
 use crate::wire::{self as bgp, RouteAction, SourceKind};
 use pcap_evidence_core::depth::{bad, Limits};
 use pcap_evidence_core::{json::Json, sha256, Error, ErrorCode, Result};
@@ -1068,15 +1068,15 @@ fn append_bgp4mp_generation_boundaries(input: Bgp4mpGenerationBoundaryInput<'_>)
     let Some((generation, reason)) = bgp4mp_reset_generation(event, record_index)? else {
         return Ok(());
     };
-    let session = event_text(event, "session").ok_or_else(|| {
+    let session = text_at(event, "session").ok_or_else(|| {
         bad(
             "bgp_mrt_generation_boundary",
             record_index,
             "reset event has no session identity",
         )
     })?;
-    if event_text(event, "source_id") != Some(batch.source.source_id.as_str())
-        || event_text(event, "checkpoint_id") != Some(batch.source.checkpoint_id.as_str())
+    if text_at(event, "source_id") != Some(batch.source.source_id.as_str())
+        || text_at(event, "checkpoint_id") != Some(batch.source.checkpoint_id.as_str())
     {
         return Err(bad(
             "bgp_mrt_generation_boundary",
@@ -1452,17 +1452,11 @@ fn as_u64(value: usize, field: &'static str) -> Result<u64> {
 }
 
 fn decode_hex_32(value: &str) -> Result<[u8; 32]> {
-    if value.len() != 64
-        || !value
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-    {
-        return Err(bad(
-            "bgp_mrt_source_sha256",
-            0,
-            "expected 64 lowercase hexadecimal digits",
-        ));
-    }
+    require_sha256_hex(
+        value,
+        "bgp_mrt_source_sha256",
+        "expected 64 lowercase hexadecimal digits",
+    )?;
     let mut output = [0u8; 32];
     for (index, byte) in output.iter_mut().enumerate() {
         *byte = u8::from_str_radix(&value[index * 2..index * 2 + 2], 16)

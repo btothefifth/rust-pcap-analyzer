@@ -1,40 +1,22 @@
 //! Bounded source-occurrence analysis. Caller expectations are assertions,
 //! never authentication, route installation, or source-coverage certification.
-use super::bounded_output;
-use super::bounded_read;
-use super::clock_json;
-use super::guard_projection;
-use super::identity;
-use super::imported_source_event_charge;
-use super::inspect_borrowed;
-use super::native_optional_identity;
-use super::observation_clock;
-use super::optional_ip;
-use super::optional_u32;
-use super::preflight_envelope;
-use super::preflight_store;
-use super::reference_spans;
-use super::Query;
-use super::VerifiedStore;
-use super::MAX_PROFILE_BYTES;
+use super::{
+    bounded_output, bounded_read, clock_json, guard_projection, identity,
+    imported_source_event_charge, inspect_borrowed, native_optional_identity, observation_clock,
+    optional_ip, optional_u32, preflight_envelope, preflight_store, reference_spans, Query,
+    VerifiedStore, MAX_PROFILE_BYTES,
+};
 use crate::model::source::ObservationClock;
 use crate::persisted::query::{AsnRole, AsnSelector, AttributeMatch};
 use crate::rib::adj_rib_in::PathId;
-use crate::rib::legacy::candidate_state::Observation;
-use crate::rib::legacy::candidate_state::PrefixIdentity;
+use crate::rib::legacy::candidate_state::{Observation, PrefixIdentity};
 use crate::rib::legacy::candidate_state::{ObservationKind, RouteObservation, RoutePathId};
-use crate::session::observer::Family;
-use crate::session::observer::PartitionKind;
+use crate::session::observer::{Family, PartitionKind};
 use crate::wire as bgp;
-use pcap_evidence_core::depth::bad;
-use pcap_evidence_core::depth::Limits;
+use pcap_evidence_core::depth::{bad, Limits};
 use pcap_evidence_core::json::Json;
-use pcap_evidence_core::sha256;
-use pcap_evidence_core::Error;
-use pcap_evidence_core::ErrorCode;
-use pcap_evidence_core::Result;
-use std::collections::BTreeMap;
-use std::collections::BTreeSet;
+use pcap_evidence_core::{sha256, Error, ErrorCode, Result};
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::path::Path;
 

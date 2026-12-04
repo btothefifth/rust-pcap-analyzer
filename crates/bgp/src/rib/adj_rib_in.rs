@@ -102,6 +102,37 @@ pub enum RouteStatus {
     Rejected,
 }
 
+impl RouteStatus {
+    /// The status text used in route and policy output. The two graceful-restart
+    /// stale kinds stay distinct.
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            RouteStatus::Active => "active",
+            RouteStatus::Stale(StaleKind::Graceful) => "stale_graceful",
+            RouteStatus::Stale(StaleKind::LongLivedGraceful) => "stale_long_lived_graceful",
+            RouteStatus::StaleAtEor => "stale_at_eor",
+            RouteStatus::Withdrawn => "withdrawn",
+            RouteStatus::Superseded => "superseded",
+            RouteStatus::Unresolved => "unresolved",
+            RouteStatus::Rejected => "rejected",
+        }
+    }
+    /// The coarser status text of the MRT and BMP store RIB projections: both
+    /// stale kinds are "stale". Those projections are byte-pinned, so this
+    /// stays a separate table from [`RouteStatus::name`].
+    pub(crate) fn coarse_name(self) -> &'static str {
+        match self {
+            RouteStatus::Active => "active",
+            RouteStatus::Stale(_) => "stale",
+            RouteStatus::StaleAtEor => "stale_at_eor",
+            RouteStatus::Withdrawn => "withdrawn",
+            RouteStatus::Superseded => "superseded",
+            RouteStatus::Unresolved => "unresolved",
+            RouteStatus::Rejected => "rejected",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum VersionDisposition {
     Current,

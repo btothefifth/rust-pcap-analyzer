@@ -8,6 +8,7 @@ use crate::model::source::{
     ClockPolicy, ImportContext, ImportContinuityCut, ImportPartition, ImportedSourceEventKind,
     ObservationClock, SourceBatch, SourceRange,
 };
+use crate::util::{number_at, text_at, value_at};
 use crate::wire::{
     attribute_range_json, capture_semantic_identity, envelope, parse_update, producer,
     AttributeRange, EnvelopeDetails, OpenState, PeerRelationship, RouteRecord, SessionState,
@@ -99,8 +100,8 @@ impl ReplayState {
             .checked_mul(2)
             .filter(|n| *n <= limits.work)
             .ok_or_else(|| Error::limit("bgp_mrt_gap_work"))?;
-        let session = event_text(event, "session");
-        let generation = event_number(event, "generation");
+        let session = text_at(event, "session");
+        let generation = number_at(event, "generation");
         let mut discovered = None;
         if let (Some(session), Some(generation)) = (session, generation) {
             let recovered;
@@ -170,7 +171,7 @@ impl ReplayState {
                 self.sessions[index].continuity_generation = Some(next);
             }
         }
-        let status = event_text(event, "parse_status").unwrap_or("");
+        let status = text_at(event, "parse_status").unwrap_or("");
         let rejected = status != "quarantined_session_reset"
             && (status == "rejected" || status.starts_with("quarantined"));
         let affected = if rejected
@@ -178,9 +179,7 @@ impl ReplayState {
                 status,
                 "quarantined_ambiguous_session" | "quarantined_coverage_unknown"
             ) {
-            match event_value(event, "detail")
-                .and_then(|detail| event_value(detail, "affected_scopes"))
-            {
+            match value_at(event, "detail").and_then(|detail| value_at(detail, "affected_scopes")) {
                 Some(Json::Array(scopes)) if scopes.len() <= limits.elements => Some(scopes),
                 _ => {
                     return Err(bad(
@@ -237,8 +236,8 @@ impl ReplayState {
                 && if let Some(scopes) = affected {
                     charge_cut_work(&mut work, scopes.len(), limits)?;
                     scopes.iter().any(|scope| {
-                        event_text(scope, "session") == Some(known.as_str())
-                            && event_number(scope, "generation") == Some(context.generation)
+                        text_at(scope, "session") == Some(known.as_str())
+                            && number_at(scope, "generation") == Some(context.generation)
                     })
                 } else {
                     session == Some(known.as_str()) && generation == Some(context.generation)
@@ -418,14 +417,13 @@ impl ReplayState {
         event: &Json,
         limits: &Limits,
     ) -> Result<Option<ImportContext>> {
-        let (Some(session), Some(generation)) = (
-            event_text(event, "session"),
-            event_number(event, "generation"),
-        ) else {
+        let (Some(session), Some(generation)) =
+            (text_at(event, "session"), number_at(event, "generation"))
+        else {
             return Ok(None);
         };
         if matches!(
-            event_text(event, "parse_status"),
+            text_at(event, "parse_status"),
             Some("quarantined_ambiguous_session" | "quarantined_coverage_unknown")
         ) {
             return Ok(None);
@@ -445,7 +443,7 @@ impl ReplayState {
         let Some(outer) = outer else {
             return Ok(None);
         };
-        let direction = event_number(event, "direction").and_then(|n| u8::try_from(n).ok());
+        let direction = number_at(event, "direction").and_then(|n| u8::try_from(n).ok());
         let mut context = import_context(
             RecordContext::new(batch, record_index, record, outer).event(
                 session,
@@ -472,17 +470,17 @@ impl ReplayState {
             && matches!(&record.body, MrtBody::Bgp4mp(outer)
             if matches!(&outer.payload, Bgp4mpPayload::State { old, new }
                 if *new == 1 || (*old == 4 && *new == 3)
-                    || matches!(event_text(event, "parse_status"), Some("rejected" | "quarantined"))));
+                    || matches!(text_at(event, "parse_status"), Some("rejected" | "quarantined"))));
         if boundary
             || state_advanced
             || matches!(
-                event_text(event, "parse_status"),
+                text_at(event, "parse_status"),
                 Some("decoded_notification_reset" | "quarantined_session_reset")
             )
         {
             return Kind::GenerationBoundary;
         }
-        if event_text(event, "parse_status").is_some_and(|status| {
+        if text_at(event, "parse_status").is_some_and(|status| {
             status == "rejected"
                 || status.starts_with("quarantined")
                 || status == "opaque_update_continuity_gap"
@@ -597,30 +595,6 @@ fn charge_cut_work(work: &mut usize, bytes: usize, limits: &Limits) -> Result<()
         .filter(|n| *n <= limits.work)
         .ok_or_else(|| Error::limit("bgp_mrt_gap_work"))?;
     Ok(())
-}
-fn event_value<'a>(event: &'a Json, name: &str) -> Option<&'a Json> {
-    if let Json::Object(fields) = event {
-        fields
-            .iter()
-            .find(|(key, _)| *key == name)
-            .map(|(_, value)| value)
-    } else {
-        None
-    }
-}
-fn event_text<'a>(event: &'a Json, name: &str) -> Option<&'a str> {
-    if let Some(Json::String(value)) = event_value(event, name) {
-        Some(value)
-    } else {
-        None
-    }
-}
-fn event_number(event: &Json, name: &str) -> Option<u64> {
-    if let Some(Json::Number(value)) = event_value(event, name) {
-        Some(*value)
-    } else {
-        None
-    }
 }
 
 #[derive(Default)]
@@ -2507,7 +2481,7 @@ mod continuity_budget_tests {
         let replay =
             replay_message_record(&batch, 0, &batch.records[0], range, &limits, &mut state)
                 .unwrap();
-        assert_eq!(event_text(&replay.event, "parse_status"), Some("rejected"));
+        assert_eq!(text_at(&replay.event, "parse_status"), Some("rejected"));
         (batch, state, replay.event)
     }
 

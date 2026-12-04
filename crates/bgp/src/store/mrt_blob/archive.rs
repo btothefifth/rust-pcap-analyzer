@@ -1,43 +1,24 @@
 //! One archive-preparation owner: decode source records, apply native replay,
 //! retain source occurrences, then bind candidate ordinals to reduced state.
-use super::append_bgp4mp_generation_boundaries;
-use super::append_opaque_source_cut;
-use super::as_u64;
-use super::decode_hex_32;
-use super::increment;
-use super::materialize_unsupported_rib_evidence;
-use super::native_external_retained;
-use super::preflight_unsupported_rib_evidence;
-use super::record_json;
-use super::retain_bgp4mp_event;
-use super::retain_source_event;
-use super::source_event_held_base;
-use super::Bgp4mpCandidate;
-use super::Bgp4mpGenerationBoundaryInput;
-use super::CollectorCandidate;
-use super::MrtReplayArchive;
-use super::MrtReplayOptions;
-use super::MrtStoreReceipt;
+use super::{
+    append_bgp4mp_generation_boundaries, append_opaque_source_cut, as_u64, decode_hex_32,
+    increment, materialize_unsupported_rib_evidence, native_external_retained,
+    preflight_unsupported_rib_evidence, record_json, retain_bgp4mp_event, retain_source_event,
+    source_event_held_base, Bgp4mpCandidate, Bgp4mpGenerationBoundaryInput, CollectorCandidate,
+    MrtReplayArchive, MrtReplayOptions, MrtStoreReceipt,
+};
 use crate::import::context::ImportedSourceEvent;
-use crate::import::mrt::container::Bgp4mpPayload;
-use crate::import::mrt::container::MrtBatch;
-use crate::import::mrt::container::MrtBody;
-use crate::model::source::ImportContext;
-use crate::model::source::ImportContinuityCut;
-use crate::model::source::ImportPartition;
-use crate::model::source::ImportedSourceEventKind;
+use crate::import::mrt::container::{Bgp4mpPayload, MrtBatch, MrtBody};
+use crate::model::source::{
+    ImportContext, ImportContinuityCut, ImportPartition, ImportedSourceEventKind,
+};
 use crate::rib::adj_rib_in::AdjRibIn;
-use crate::rib::legacy::candidate_state::CandidateState;
-use crate::rib::legacy::candidate_state::Observation;
-use crate::rib::legacy::candidate_state::ObservationKind;
+use crate::rib::legacy::candidate_state::{CandidateState, Observation, ObservationKind};
 use crate::store::rib_support;
 use crate::wire::SourceKind;
-use pcap_evidence_core::depth::bad;
-use pcap_evidence_core::depth::Limits;
+use pcap_evidence_core::depth::{bad, Limits};
 use pcap_evidence_core::json::Json;
-use pcap_evidence_core::sha256;
-use pcap_evidence_core::Error;
-use pcap_evidence_core::Result;
+use pcap_evidence_core::{sha256, Error, Result};
 use std::collections::BTreeMap;
 
 pub(super) fn build_archive(

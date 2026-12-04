@@ -1,7 +1,9 @@
 //! Generic, caller-asserted imported evidence context. No I/O or wire authority.
 //! Immutable identities partition observations; clocks never order them.
 use crate::budget::tree_budget;
-use crate::util::{array, member, number, optional_direction, optional_text, text};
+use crate::util::{
+    array, member, number, optional_direction, optional_text, require_sha256_hex, text,
+};
 use pcap_evidence_core::depth::{bad, Limits};
 use pcap_evidence_core::{json::Json, Error, Result};
 
@@ -155,18 +157,11 @@ pub(crate) fn optional_identity(s: &Option<String>, l: &Limits) -> Result<()> {
     Ok(())
 }
 fn hash(s: &str) -> Result<()> {
-    if s.len() != 64
-        || !s
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-    {
-        return Err(bad(
-            "bgp_import_hash",
-            0,
-            "expected 64 lowercase SHA-256 hexadecimal digits",
-        ));
-    }
-    Ok(())
+    require_sha256_hex(
+        s,
+        "bgp_import_hash",
+        "expected 64 lowercase SHA-256 hexadecimal digits",
+    )
 }
 fn exact_keys(value: &Json, keys: &[&str]) -> Result<()> {
     let Json::Object(items) = value else {

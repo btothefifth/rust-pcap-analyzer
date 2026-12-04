@@ -1,34 +1,18 @@
 //! Selectors consume validated native observations. Legacy projections are output only.
-use super::bounded_output;
-use super::guard_projection;
-use super::identity;
-use super::inspect_borrowed;
-use super::member;
-use super::native_optional_identity;
-use super::number;
-use super::preflight_envelope;
-use super::reference_spans;
-use super::RouteRow;
-use super::SelectorOccurrence;
-use super::SelectorVersion;
-use super::VerifiedStore;
-use crate::model::source::ClockPolicy;
-use crate::model::source::ObservationClock;
+use super::{
+    bounded_output, guard_projection, identity, inspect_borrowed, native_optional_identity,
+    preflight_envelope, reference_spans, RouteRow, SelectorOccurrence, SelectorVersion,
+    VerifiedStore,
+};
+use crate::model::source::{ClockPolicy, ObservationClock};
 pub use crate::persisted::evidence::{AsnRole, AsnSelector};
-use crate::rib::adj_rib_in::PathId;
-use crate::rib::adj_rib_in::RouteKey;
-use crate::rib::adj_rib_in::VersionDisposition;
-use crate::rib::legacy::candidate_state::Observation;
-use crate::rib::legacy::candidate_state::PrefixIdentity;
-use crate::rib::legacy::candidate_state::RouteObservation;
-use pcap_evidence_core::depth::bad;
-use pcap_evidence_core::depth::Limits;
+use crate::rib::adj_rib_in::{PathId, RouteKey, VersionDisposition};
+use crate::rib::legacy::candidate_state::{Observation, PrefixIdentity, RouteObservation};
+use crate::util::{number_at, value_at};
+use pcap_evidence_core::depth::{bad, Limits};
 use pcap_evidence_core::json::Json;
-use pcap_evidence_core::sha256;
-use pcap_evidence_core::Error;
-use pcap_evidence_core::Result;
-use std::collections::BTreeMap;
-use std::collections::BTreeSet;
+use pcap_evidence_core::{sha256, Error, Result};
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::IpAddr;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -495,7 +479,7 @@ impl Query {
             }
             for (oi, occurrence) in version.occurrences.iter().enumerate() {
                 if self.occurrence_id.as_ref().is_some_and(|v| {
-                    member(&occurrence.occurrence_ref, "source_occurrence_id").and_then(string)
+                    value_at(&occurrence.occurrence_ref, "source_occurrence_id").and_then(string)
                         != Some(v.as_str())
                 }) {
                     continue;
@@ -698,7 +682,7 @@ impl Query {
             }
         }
         if self.occurrence_id.as_ref().is_some_and(|v| {
-            member(&occurrence.occurrence_ref, "source_occurrence_id").and_then(string)
+            value_at(&occurrence.occurrence_ref, "source_occurrence_id").and_then(string)
                 != Some(v.as_str())
         }) {
             return result.excluded();
@@ -875,7 +859,7 @@ pub(crate) fn time_match(
 }
 pub(crate) fn complete(route: &RouteObservation) -> bool {
     !route.ambiguous_attributes()
-        && member(route.semantic_identity(), "completeness").and_then(string) == Some("complete")
+        && value_at(route.semantic_identity(), "completeness").and_then(string) == Some("complete")
 }
 
 fn membership(items: Option<&Json>, predicate: impl Fn(&Json) -> bool) -> Verdict {
@@ -895,7 +879,7 @@ fn community_match(route: &RouteObservation, value: u32) -> Verdict {
         return Verdict::Unknown;
     }
     membership(
-        member(route.attributes(), "communities"),
+        value_at(route.attributes(), "communities"),
         |v| matches!(v,Json::Number(n) if *n==u64::from(value)),
     )
 }
@@ -905,9 +889,9 @@ fn effective_raw(route: &RouteObservation, code: u64) -> Option<&Json> {
     };
     values
         .iter()
-        .find(|value| number(value, "type") == Some(code))
+        .find(|value| number_at(value, "type") == Some(code))
         .filter(|value| {
-            member(value, "disposition").and_then(string) == Some("accept_evidence_only")
+            value_at(value, "disposition").and_then(string) == Some("accept_evidence_only")
         })
 }
 fn large_match(route: &RouteObservation, value: [u32; 3]) -> Verdict {
@@ -916,11 +900,11 @@ fn large_match(route: &RouteObservation, value: [u32; 3]) -> Verdict {
     }
     if let Some(raw) = effective_raw(route, 32) {
         return membership(
-            member(raw, "decoded"),
+            value_at(raw, "decoded"),
             |v| matches!(v,Json::Array(xs) if xs.len()==3 && xs.iter().zip(value).all(|(n,v)|matches!(n,Json::Number(n) if *n==u64::from(v)))),
         );
     }
-    if let Some(values) = member(route.attributes(), "large_communities") {
+    if let Some(values) = value_at(route.attributes(), "large_communities") {
         return membership(
             Some(values),
             |v| matches!(v,Json::Array(xs) if xs.len()==3 && xs.iter().zip(value).all(|(n,v)|matches!(n,Json::Number(n) if *n==u64::from(v)))),
@@ -938,7 +922,7 @@ fn extended_match(
     route_index: usize,
     value: [u8; 8],
 ) -> Verdict {
-    let raw_route = member(normalized, "routes").and_then(|v| {
+    let raw_route = value_at(normalized, "routes").and_then(|v| {
         if let Json::Array(v) = v {
             v.get(route_index)
         } else {
@@ -946,7 +930,7 @@ fn extended_match(
         }
     });
     let ranges = raw_route
-        .and_then(|v| member(v, "attribute_ranges"))
+        .and_then(|v| value_at(v, "attribute_ranges"))
         .and_then(|v| {
             if let Json::Array(xs) = v {
                 Some(xs.as_slice())
@@ -957,8 +941,8 @@ fn extended_match(
         .filter(|v| !v.is_empty())
         .or_else(|| {
             raw_route
-                .and_then(|v| member(v, "imported_attribute_occurrences"))
-                .and_then(|v| member(v, "occurrences"))
+                .and_then(|v| value_at(v, "imported_attribute_occurrences"))
+                .and_then(|v| value_at(v, "occurrences"))
                 .and_then(|v| {
                     if let Json::Array(xs) = v {
                         Some(xs.as_slice())
@@ -968,8 +952,8 @@ fn extended_match(
                 })
         });
     let raw = ranges
-        .and_then(|ranges| ranges.iter().find(|v| number(v, "type") == Some(16)))
-        .filter(|v| member(v, "disposition").and_then(string) == Some("accept_evidence_only"));
+        .and_then(|ranges| ranges.iter().find(|v| number_at(v, "type") == Some(16)))
+        .filter(|v| value_at(v, "disposition").and_then(string) == Some("accept_evidence_only"));
     let Some(raw) = raw else {
         return if complete(route) {
             Verdict::No
@@ -977,7 +961,7 @@ fn extended_match(
             Verdict::Unknown
         };
     };
-    let Some(hex) = member(raw, "value_hex").and_then(string) else {
+    let Some(hex) = value_at(raw, "value_hex").and_then(string) else {
         return Verdict::Unknown;
     };
     let expected = sha256::hex(&value);
@@ -998,7 +982,7 @@ fn next_hop_match(route: &RouteObservation, value: IpAddr) -> Verdict {
     if route.ambiguous_attributes() {
         return Verdict::Unknown;
     }
-    let Some(text) = member(route.attributes(), "next_hop").and_then(string) else {
+    let Some(text) = value_at(route.attributes(), "next_hop").and_then(string) else {
         return Verdict::Unknown;
     };
     let mut found = false;

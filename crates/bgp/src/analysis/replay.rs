@@ -6,6 +6,7 @@
 use crate::analysis::association::{Coverage, RouteBatch, RouteContext};
 use crate::model::source::ImportContext;
 use crate::rib::legacy::candidate_state::{CandidateState, Observation, ObservationKind};
+use crate::util::{canonical_json as canonical, checked_add, require_sha256_hex};
 use crate::wire::SourceKind;
 use pcap_evidence_core::depth::{bad, Limits};
 use pcap_evidence_core::{json::Json, sha256, Error, Result};
@@ -854,36 +855,17 @@ fn digest(b: &[u8]) -> String {
     sha256::hex(&sha256::digest(b))
 }
 fn hash(s: &str) -> Result<()> {
-    if s.len() != 64
-        || !s
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-    {
-        return Err(bad(
-            "bgp_replay_hash",
-            0,
-            "64 lowercase SHA-256 hexadecimal digits required",
-        ));
-    }
-    Ok(())
+    require_sha256_hex(
+        s,
+        "bgp_replay_hash",
+        "64 lowercase SHA-256 hexadecimal digits required",
+    )
 }
 fn as_u64(n: usize) -> Result<u64> {
     u64::try_from(n).map_err(|_| Error::limit("bgp_replay_ordinal"))
 }
 fn add(a: usize, b: usize) -> Result<usize> {
-    a.checked_add(b)
-        .ok_or_else(|| Error::limit("bgp_replay_budget"))
-}
-fn canonical(v: &Json) -> Json {
-    match v {
-        Json::Object(items) => {
-            let mut items: Vec<_> = items.iter().map(|(k, v)| (*k, canonical(v))).collect();
-            items.sort_by_key(|(k, _)| *k);
-            Json::Object(items)
-        }
-        Json::Array(items) => Json::Array(items.iter().map(canonical).collect()),
-        _ => v.clone(),
-    }
+    checked_add(a, b, "bgp_replay_budget")
 }
 /// A logical work/node/reference budget, not an allocator/RSS or CPU-time claim.
 /// Recursion, array/key width and strings are checked before canonical cloning.
