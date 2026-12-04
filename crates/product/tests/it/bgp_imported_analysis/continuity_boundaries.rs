@@ -20,13 +20,14 @@ fn bmp_directional_cut_keeps_missing_prefix_unresolved_and_historical_match_supp
     };
     let out = f.store.changes(&q, &Limits::default()).unwrap();
     assert!(out.contains("malformed_known_record"), "{out}");
-    assert!(out.contains(&format!("\"start\":{start}")), "{out}");
-    assert!(out.contains(&format!("\"end\":{end}")), "{out}");
+    let document = json::document(&out);
+    assert!(document.any_member("start", &(start as u64)), "{out}");
+    assert!(document.any_member("end", &(end as u64)), "{out}");
     let text = profile(&f.store, "bmp:0:pre", "198.51.100.0/24", "absent");
     let path = f.root.join("profile.txt");
     fs::write(&path, text).unwrap();
     let out = cli(&f, "expectations", &["--profile", path.to_str().unwrap()]);
-    assert!(out.contains("\"status\":\"unresolved\""), "{out}");
+    assert_eq!(result_status(&out), "unresolved", "{out}");
     let out = cli(
         &f,
         "changes",
@@ -95,7 +96,7 @@ fn contextless_metadata_honors_known_source_for_metadata_only_and_route_stores()
             },
         );
         assert_eq!(all, matching);
-        assert!(!all.contains("\"events\":[]"));
+        assert!(!has_empty_array(&all, "events"));
         let wrong = changes(
             &f,
             &Query {
@@ -103,13 +104,20 @@ fn contextless_metadata_honors_known_source_for_metadata_only_and_route_stores()
                 ..Query::default()
             },
         );
-        assert!(wrong.contains("\"events\":[]"), "{wrong:?}");
+        assert!(
+            json::document(&wrong).array_at("events").is_empty(),
+            "{wrong:?}"
+        );
         for source in ["source-a", "source-b"] {
             let out = cli(&f, "changes", &["--source", source]);
-            assert_eq!(out.contains("\"events\":[]"), source == "source-b", "{out}");
+            assert_eq!(
+                has_empty_array(&out, "events"),
+                source == "source-b",
+                "{out}"
+            );
         }
         let out = cli(&f, "changes", &[]);
-        assert!(!out.contains("\"events\":[]"));
+        assert!(!has_empty_array(&out, "events"));
     }
 }
 
@@ -157,7 +165,7 @@ fn opaque_mrt_route_content_retains_coverage_uncertainty_without_native_mutation
     text = text.replace("|source-a|", "|source-b|");
     let p = ExpectationProfile::parse(text.as_bytes(), &Limits::default()).unwrap();
     let out = f.store.expectations(&p, &Limits::default()).unwrap();
-    assert!(out.contains("\"imported_boundary_witnesses\":[]"));
+    assert!(has_empty_array(&out, "imported_boundary_witnesses"));
     let events = changes(
         &f,
         &Query {
@@ -165,7 +173,7 @@ fn opaque_mrt_route_content_retains_coverage_uncertainty_without_native_mutation
             ..Query::default()
         },
     );
-    assert!(events.contains("\"events\":[]"));
+    assert!(json::document(&events).array_at("events").is_empty());
 }
 
 #[test]
@@ -217,7 +225,23 @@ fn imported_boundary_peer_filters_use_actual_peer_and_keep_omitted_filter_api_an
             ExpectationProfile::parse((lines.join("\n") + "\n").as_bytes(), &Limits::default())
                 .unwrap();
         let out = f.store.expectations(&parsed, &Limits::default()).unwrap();
-        assert!(out.contains("\"imported_boundary_witnesses\":[]"), "{out}");
-        assert!(out.contains("\"status\":\"unresolved\""));
+        assert!(
+            has_empty_array(&out, "imported_boundary_witnesses"),
+            "{out}"
+        );
+        assert_eq!(result_status(&out), "unresolved", "{out}");
     }
+}
+
+/// The status of the only result of an expectations document.
+fn result_status(output: &str) -> String {
+    let document = json::document(output);
+    let results = document.array_at("results");
+    assert_eq!(results.len(), 1, "{output}");
+    results[0].str_at("status").to_string()
+}
+
+/// Whether any member called `name`, at any depth, is an empty array.
+fn has_empty_array(output: &str, name: &str) -> bool {
+    json::document(output).any_member(name, &Value::Array(Vec::new()))
 }

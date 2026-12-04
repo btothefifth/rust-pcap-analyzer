@@ -54,12 +54,15 @@ fn v2_optional_text_preserves_literal_checkpoint_and_legacy_prefix_labels_api_an
             let text = checkpoint_profile(&f, checkpoint, prefix, presence);
             let p = ExpectationProfile::parse(text.as_bytes(), &Limits::default()).unwrap();
             let out = f.store.expectations(&p, &Limits::default()).unwrap();
-            assert!(out.contains(&format!("\"status\":\"{status}\"")), "{out}");
-            assert!(out.contains("\"profile_schema\":\"pcap-evidence.bgp.expectation-profile.v2\""));
+            assert_eq!(result_status(&out), status, "{out}");
+            assert_eq!(
+                json::document(&out).str_at("profile_schema"),
+                "pcap-evidence.bgp.expectation-profile.v2"
+            );
             let path = f.root.join("v2-profile.txt");
             fs::write(&path, text).unwrap();
             let out = cli(&f, "expectations", &["--profile", path.to_str().unwrap()]);
-            assert!(out.contains(&format!("\"status\":\"{status}\"")), "{out}");
+            assert_eq!(result_status(&out), status, "{out}");
         }
         if checkpoint == "text:foo" {
             expect(&f, "bmp:0:pre", "203.0.113.0/24", "present", "supported");
@@ -132,8 +135,9 @@ fn v2_optional_labels_are_canonical_bounded_and_header_order_independent() {
         );
         let p = ExpectationProfile::parse(text.as_bytes(), &Limits::default()).unwrap();
         let out = f.store.expectations(&p, &Limits::default()).unwrap();
-        assert!(
-            out.contains("\"status\":\"unresolved\""),
+        assert_eq!(
+            result_status(&out),
+            "unresolved",
             "literal peer cannot wildcard {out}"
         );
     }
@@ -252,12 +256,16 @@ fn captured_v2_exact_optional_absence_remains_distinct_from_literal_labels() {
         .store
         .query(&Query::default(), &Limits::default())
         .unwrap();
-    assert!(native.contains("\"status\":\"active\""), "{native}");
-    assert!(native.contains("\"native_current\":true"), "{native}");
+    let native_document = json::document(&native);
+    assert!(native_document.any_member("status", "active"), "{native}");
+    assert!(
+        native_document.any_member("native_current", &true),
+        "{native}"
+    );
     let text=format!("schema=pcap-evidence.bgp.expectation-profile.v2\nprovenance=source-built-capture\ntime_basis=source_occurrence_order\ncoverage=unknown\nexpectation=row|present|text:capture-a|capture-namespace-sha256:{}:captured-lifecycle:0|text:1|0|0|none|none|0|1|1|203.0.113.0/24|absent|origin:65001|unknown|unknown|unknown|unknown\n",sha256::hex(&[3;32]));
     let p = ExpectationProfile::parse(text.as_bytes(), &Limits::default()).unwrap();
     let out = f.store.expectations(&p, &Limits::default()).unwrap();
-    assert!(out.contains("\"status\":\"supported\""), "{out}");
+    assert_eq!(result_status(&out), "supported", "{out}");
     let path = f.root.join("capture-profile.txt");
     fs::write(&path, &text).unwrap();
     let out = cli_with_relationship(
@@ -266,7 +274,7 @@ fn captured_v2_exact_optional_absence_remains_distinct_from_literal_labels() {
         &["--profile", path.to_str().unwrap()],
         None,
     );
-    assert!(out.contains("\"status\":\"supported\""), "{out}");
+    assert_eq!(result_status(&out), "supported", "{out}");
     let p = ExpectationProfile::parse(
         text.replace("|none|none|0|", "|text:absent|none|0|")
             .as_bytes(),
@@ -274,7 +282,7 @@ fn captured_v2_exact_optional_absence_remains_distinct_from_literal_labels() {
     )
     .unwrap();
     let out = f.store.expectations(&p, &Limits::default()).unwrap();
-    assert!(out.contains("\"status\":\"unresolved\""), "{out}");
+    assert_eq!(result_status(&out), "unresolved", "{out}");
 }
 
 #[test]
@@ -292,16 +300,19 @@ fn v2_source_and_derived_mrt_session_preserve_native_labels_api_and_cli() {
         let partition = SourcePartition::from_import_context(c, &Limits::default()).unwrap();
         let text = format!("schema=pcap-evidence.bgp.expectation-profile.v2\nprovenance=source-built-fixture\ntime_basis=source_occurrence_order\ncoverage=unknown\nexpectation=row|present|{}|{}|{}|{}|{}|{}|{}|absent|1|1|203.0.113.0/24|absent|origin:65001|unknown|unknown|unknown|unknown\n", encode_optional_text(&c.source_id), partition.partition_id, encode_optional_text(&c.session), c.generation, c.direction.unwrap(), encode_optional_text(c.peer.as_ref().unwrap()), encode_optional_text(label));
         let parsed = ExpectationProfile::parse(text.as_bytes(), &Limits::default()).unwrap();
-        assert!(f
-            .store
-            .expectations(&parsed, &Limits::default())
-            .unwrap()
-            .contains("\"status\":\"supported\""));
+        assert_eq!(
+            result_status(&f.store.expectations(&parsed, &Limits::default()).unwrap()),
+            "supported"
+        );
         let path = f.root.join("profile-v2.txt");
         fs::write(&path, &text).unwrap();
-        assert!(
-            cli(&f, "expectations", &["--profile", path.to_str().unwrap()])
-                .contains("\"status\":\"supported\"")
+        assert_eq!(
+            result_status(&cli(
+                &f,
+                "expectations",
+                &["--profile", path.to_str().unwrap()]
+            )),
+            "supported"
         );
         let q = Query {
             source: Some(label.into()),
@@ -309,24 +320,25 @@ fn v2_source_and_derived_mrt_session_preserve_native_labels_api_and_cli() {
             checkpoint: Some(label.into()),
             ..Query::default()
         };
-        assert!(!f
-            .store
-            .query(&q, &Limits::default())
-            .unwrap()
-            .contains("\"rows\":[]"));
-        assert!(!cli(
-            &f,
-            "query",
-            &[
-                "--source",
-                label,
-                "--session",
-                &c.session,
-                "--checkpoint",
-                label
-            ]
-        )
-        .contains("\"rows\":[]"));
+        assert!(!has_empty_array(
+            &f.store.query(&q, &Limits::default()).unwrap(),
+            "rows"
+        ));
+        assert!(!has_empty_array(
+            &cli(
+                &f,
+                "query",
+                &[
+                    "--source",
+                    label,
+                    "--session",
+                    &c.session,
+                    "--checkpoint",
+                    label
+                ]
+            ),
+            "rows"
+        ));
         let window = pcap_evidence_bgp::persisted::query::ReportedTimeWindow {
             source: label.into(),
             clock_policy: pcap_evidence_bgp::model::source::ClockPolicy::SourceLabel,
@@ -339,34 +351,35 @@ fn v2_source_and_derived_mrt_session_preserve_native_labels_api_and_cli() {
             ..q.clone()
         };
         assert!(timed.validate().is_ok());
-        assert!(!f
-            .store
-            .query(&timed, &Limits::default())
-            .unwrap()
-            .contains("\"rows\":[]"));
-        assert!(!cli(
-            &f,
-            "query",
-            &[
-                "--source",
-                label,
-                "--session",
-                &c.session,
-                "--checkpoint",
-                label,
-                "--reported-clock-policy",
-                "source-label",
-                "--reported-clock-id",
-                "mrt-bgp4mp-record-timestamp",
-                "--reported-clock-source",
-                label,
-                "--reported-start-ns",
-                "0",
-                "--reported-end-ns",
-                "200000000000"
-            ]
-        )
-        .contains("\"rows\":[]"));
+        assert!(!has_empty_array(
+            &f.store.query(&timed, &Limits::default()).unwrap(),
+            "rows"
+        ));
+        assert!(!has_empty_array(
+            &cli(
+                &f,
+                "query",
+                &[
+                    "--source",
+                    label,
+                    "--session",
+                    &c.session,
+                    "--checkpoint",
+                    label,
+                    "--reported-clock-policy",
+                    "source-label",
+                    "--reported-clock-id",
+                    "mrt-bgp4mp-record-timestamp",
+                    "--reported-clock-source",
+                    label,
+                    "--reported-start-ns",
+                    "0",
+                    "--reported-end-ns",
+                    "200000000000"
+                ]
+            ),
+            "rows"
+        ));
         let wrong = Query {
             time_window: Some(pcap_evidence_bgp::persisted::query::ReportedTimeWindow {
                 source: "other-source".into(),
@@ -426,4 +439,17 @@ fn v2_source_and_derived_mrt_session_preserve_native_labels_api_and_cli() {
             }
         }
     }
+}
+
+/// The status of the only result of an expectations document.
+fn result_status(output: &str) -> String {
+    let document = json::document(output);
+    let results = document.array_at("results");
+    assert_eq!(results.len(), 1, "{output}");
+    results[0].str_at("status").to_string()
+}
+
+/// Whether any member called `name`, at any depth, is an empty array.
+fn has_empty_array(output: &str, name: &str) -> bool {
+    json::document(output).any_member(name, &Value::Array(Vec::new()))
 }
