@@ -69,11 +69,13 @@ They never imply complete object/device semantics. The plugin adapter uses
 `EvidenceBytes` so message-relative field ranges can be composed with source spans.
 Conflicting detector matches retain ambiguity through the existing registry.
 
-The product sink rereads each selected raw packet through a separate file handle,
-checks its packet hash, and emits supplemental L2 evidence with exact source ranges.
-The independent handle is essential: a cloned file handle may share its cursor with
-the streaming reader. This correctness-first reread incurs extra I/O; performance
-has not been qualified. The UI worker additionally verifies capture binding at EOF.
+The stream hands each packet event to the sink together with the captured bytes
+it read (`EventSink::emit_packet`). The product sink runs its link decoders on
+those bytes and emits supplemental L2 evidence with exact source ranges right
+after the packet event; it holds no source handle and never reads the capture
+again, so the supplemental evidence derives from the same bytes as the
+`source_sha256` the run reports. The UI worker additionally verifies capture
+binding at EOF.
 
 New metadata parsers do not fabricate request/response correlation. Existing DNP3/
 Modbus correlation remains inherited. Decoder/plugin failure is reported rather

@@ -411,7 +411,10 @@ journal workflows:
 
 The first command reads one standalone protocol unit and does not parse a PCAP.
 The second augments the existing event pipeline after independently hashing the
-complete capture and re-reading and hashing each packet. It writes a no-clobber
+complete capture. It decodes each packet from the bytes the stream read, re-reads
+the capture only to materialise a span (checked against that packet's hash), and
+refuses the run unless the analysed bytes and the capture before and after the
+run have the same SHA-256. It writes a no-clobber
 receipt, packet map, hash-chained event output, and sealed BGP source journal.
 The BGP replay/state/query/export commands accept a sealed, internally consistent
 captured journal or MRT source store and create new outputs atomically. Captured

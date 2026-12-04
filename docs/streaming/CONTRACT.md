@@ -24,6 +24,13 @@ and protocol messages are produced when a bounded active reconstruction window
 is flushed. A slow sink blocks the producer; a sink error stops processing. There
 is no unbounded internal event queue or final, capture-sized JSON tree.
 
+Each packet event reaches the sink through `EventSink::emit_packet`, together
+with the captured bytes the stream read, their source offset, link type, exact
+time and the SHA-256 the event carries; every other event goes through `emit`.
+The bytes are borrowed for that call only. A sink that decodes packets works
+from them instead of reading the source again; the default `emit_packet` emits
+the event and keeps nothing.
+
 An active key includes capture section, capture interface, optional SLL2 link
 interface index, VLANs, tunnel namespace,
 transport and normalized endpoints. Within each key, the original TCP tracker

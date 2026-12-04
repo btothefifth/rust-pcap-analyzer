@@ -64,7 +64,7 @@ opt-in through these entry points:
 | --- | --- | --- |
 | pcap-evidence-product::deep | Decode one already-framed protocol unit | The caller supplies the protocol hypothesis and EvidenceBytes; no port-only identity is inferred |
 | pcap-depth decode | Inspect a standalone protocol unit | The input is explicitly not a PCAP; the report says so and binds only to the supplied unit hash |
-| pcap-depth analyze | Add depth observations to the existing event stream | ProductSink re-reads packet bytes from the capture and PacketMap verifies their hashes before retaining witnesses |
+| pcap-depth analyze | Add depth observations to the existing event stream | Link decoders and the packet map use the bytes each packet event carries; PacketMap re-reads the capture only to materialise a span and refuses bytes that no longer match the packet's digest; the run is refused unless the analysed bytes, the capture at start and the capture at finish have one SHA-256 |
 | pcap-evidence-history-app | Apply stateful application framing to a sealed history range | History::evidence_page reads candidate bytes and their witnesses, and reports indexed gaps and conflicts |
 | tools.depth.opcua_crypto | Optional authorized OPC UA symmetric transform | Python-only tool boundary; the Rust parser never discovers keys or decrypts automatically |
 
