@@ -59,15 +59,15 @@ pub fn assert_source(source: &[u8], bytes: &EvidenceBytes) {
     }
 }
 pub fn assert_dnp(source: &[u8], parsed: &pcap_evidence::dnp3::Dnp3Result) {
-    for frame in &parsed.frames {
-        assert_source(source, &frame.raw);
-        assert_source(source, &frame.user_data);
+    for frame in parsed.frames() {
+        assert_source(source, &frame.raw());
+        assert_source(source, &frame.user_data());
     }
-    for fragment in &parsed.fragments {
-        assert_source(source, &fragment.raw);
-        assert_source(source, &fragment.objects);
+    for fragment in parsed.fragments() {
+        assert_source(source, &fragment.raw());
+        assert_source(source, &fragment.objects());
     }
-    for message in &parsed.messages {
-        assert_source(source, &message.objects);
+    for message in parsed.messages() {
+        assert_source(source, &message.objects());
     }
 }

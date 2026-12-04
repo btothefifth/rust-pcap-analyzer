@@ -102,7 +102,7 @@ fn group70_v5_objects(children: &[&[u8]]) -> Vec<u8> {
 
 fn dnp_apdu_from_frame(frame: &EvidenceBytes) -> EvidenceBytes {
     let (link, _) = pcap_evidence::dnp3::parse_link(frame, 0, 0).unwrap();
-    link.user_data.slice(1..link.user_data.len()).unwrap()
+    link.user_data().slice(1..link.user_data().len()).unwrap()
 }
 
 #[test]
@@ -243,7 +243,7 @@ fn multi_application_fragments_are_explicitly_incomplete_not_misparsed() {
 fn legacy_application_sequence_does_not_decode_a_middle_object_region() {
     let raw = wire("application_first", 1);
     let (link, _) = pcap_evidence::dnp3::parse_link(&raw, 0, 0).unwrap();
-    let objects = link.user_data.slice(5..link.user_data.len()).unwrap();
+    let objects = link.user_data().slice(5..link.user_data().len()).unwrap();
     let mut sequence = deep::dnp::ApplicationSequence::new(8).unwrap();
     let report = sequence
         .observe(0x8f, 0x81, &objects, &Limits::default())

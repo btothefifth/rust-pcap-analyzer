@@ -52,7 +52,7 @@ fn function_31_is_activate_configuration_a_request_outside_the_workflow_subset()
     assert_eq!(code.class(false), MessageClass::Request);
     assert_eq!(code.class(true), MessageClass::Unknown);
     let raw = apdu(&[0xc0, 31]);
-    assert_eq!(workflow::header(&raw).unwrap().function, 31);
+    assert_eq!(workflow::header(&raw).unwrap().function(), 31);
     let report = workflow::application(&raw, Limits::default()).unwrap();
     assert_eq!(report.status(), Status::Unsupported);
     assert_eq!(

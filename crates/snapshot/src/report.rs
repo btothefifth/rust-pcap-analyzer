@@ -156,15 +156,15 @@ fn fragment_reference(value: &crate::correlate::FragmentRef) -> J {
 }
 fn confirmation_fragment(value: &crate::correlate::Dnp3ConfirmationFragment) -> P<'_> {
     let witness = &value.witness;
-    let h = witness.header;
+    let h = witness.header();
     P::object([
         ("reference", fragment_reference(&value.reference).into()),
         ("captured_direction", value.direction.into()),
-        ("source", witness.source.into()),
-        ("destination", witness.destination.into()),
-        ("link_dir", witness.link_direction.into()),
-        ("raw_control", h.control.into()),
-        ("function", h.function.into()),
+        ("source", witness.source().into()),
+        ("destination", witness.destination().into()),
+        ("link_dir", witness.link_direction().into()),
+        ("raw_control", h.control().into()),
+        ("function", h.function().into()),
         ("sequence", h.sequence().into()),
         ("con", h.confirm_requested().into()),
         ("uns", h.unsolicited().into()),
@@ -172,19 +172,19 @@ fn confirmation_fragment(value: &crate::correlate::Dnp3ConfirmationFragment) -> 
         ("fin", h.final_fragment().into()),
         // These small non-secret headers are always exact; object payload is
         // neither decoded nor copied by confirmation correlation.
-        ("header", evidence(&witness.header_bytes, true)),
-        ("packets", ids(&witness.packets)),
+        ("header", evidence(witness.header_bytes(), true)),
+        ("packets", ids(witness.packets())),
         (
             "link_witnesses",
-            P::array(witness.links.iter().map(move |link| {
+            P::array(witness.links().iter().map(move |link| {
                 P::object([
-                    ("frame", link.frame.into()),
-                    ("raw_control", link.control.into()),
-                    ("header", evidence(&link.header, true)),
-                    ("transport_control", link.transport_control.into()),
-                    ("transport_header", evidence(&link.transport_header, true)),
-                    ("frame_length", link.frame_length.into()),
-                    ("frame_sha256", sha256::hex(&link.frame_sha256).into()),
+                    ("frame", link.frame().into()),
+                    ("raw_control", link.control().into()),
+                    ("header", evidence(link.header(), true)),
+                    ("transport_control", link.transport_control().into()),
+                    ("transport_header", evidence(link.transport_header(), true)),
+                    ("frame_length", link.frame_length().into()),
+                    ("frame_sha256", sha256::hex(&link.frame_sha256()).into()),
                 ])
             })),
         ),
@@ -802,76 +802,80 @@ fn dnp3_data<'a>(
             "object_semantics",
             "bounded_source_bound_non_secure_subset".into(),
         ),
-        ("issues", issues(&d.issues)),
+        ("issues", issues(d.issues())),
         (
             "rejected_link_ranges",
-            P::array(d.rejected_link_ranges.iter().map(move |range| {
+            P::array(d.rejected_link_ranges().iter().map(move |range| {
                 P::object([
-                    ("stream_offset", range.stream_offset.to_string().into()),
-                    ("captured_length", range.raw.len().to_string().into()),
+                    ("stream_offset", range.stream_offset().to_string().into()),
+                    ("captured_length", range.raw().len().to_string().into()),
                     (
                         "declared_length",
                         range
-                            .declared_length
+                            .declared_length()
                             .map_or(J::Null, |n| n.to_string().into())
                             .into(),
                     ),
                     (
                         "status",
-                        if range.incomplete {
+                        if range.incomplete() {
                             "incomplete"
                         } else {
                             "rejected"
                         }
                         .into(),
                     ),
-                    ("reason", range.code.into()),
-                    ("raw", evidence(&range.raw, false)),
+                    ("reason", range.code().into()),
+                    ("raw", evidence(range.raw(), false)),
                 ])
             })),
         ),
         (
             "link_frames",
-            P::array(d.frames.iter().map(move |frame| {
+            P::array(d.frames().iter().map(move |frame| {
                 P::object([
-                    ("stream_offset", frame.stream_offset.to_string().into()),
-                    ("control", frame.control.into()),
+                    ("stream_offset", frame.stream_offset().to_string().into()),
+                    ("control", frame.control().into()),
                     (
                         "control_semantics",
                         P::object([
-                            ("direction_bit", frame.link_control.direction.into()),
-                            ("primary", frame.link_control.primary.into()),
+                            ("direction_bit", frame.link_control().direction.into()),
+                            ("primary", frame.link_control().primary.into()),
                             (
                                 "fcb",
-                                frame.link_control.fcb.map_or(J::Null, J::from).into(),
+                                frame.link_control().fcb.map_or(J::Null, J::from).into(),
                             ),
                             (
                                 "fcv",
-                                frame.link_control.fcv.map_or(J::Null, J::from).into(),
+                                frame.link_control().fcv.map_or(J::Null, J::from).into(),
                             ),
                             (
                                 "dfc",
-                                frame.link_control.dfc.map_or(J::Null, J::from).into(),
+                                frame.link_control().dfc.map_or(J::Null, J::from).into(),
                             ),
                             (
                                 "reserved",
-                                frame.link_control.reserved.map_or(J::Null, J::from).into(),
+                                frame
+                                    .link_control()
+                                    .reserved
+                                    .map_or(J::Null, J::from)
+                                    .into(),
                             ),
-                            ("function", frame.link_control.function.into()),
-                            ("function_name", frame.link_control.function_name.into()),
+                            ("function", frame.link_control().function.into()),
+                            ("function_name", frame.link_control().function_name.into()),
                         ]),
                     ),
-                    ("source", frame.source.into()),
-                    ("destination", frame.destination.into()),
-                    ("broadcast", frame.broadcast.into()),
+                    ("source", frame.source().into()),
+                    ("destination", frame.destination().into()),
+                    ("broadcast", frame.broadcast().into()),
                     (
                         "destination_address_kind",
-                        crate::semantics::dnp3_workflow::address_kind(frame.destination).into(),
+                        crate::semantics::dnp3_workflow::address_kind(frame.destination()).into(),
                     ),
                     (
                         "broadcast_confirm_policy",
                         crate::semantics::dnp3_workflow::broadcast_confirm_policy(
-                            frame.destination,
+                            frame.destination(),
                         )
                         .map_or(J::Null, J::from)
                         .into(),
@@ -879,46 +883,46 @@ fn dnp3_data<'a>(
                     (
                         "link_workflow",
                         crate::semantics::as_json(crate::semantics::dnp3_workflow::link(
-                            &frame.raw,
+                            frame.raw(),
                             crate::semantics::Limits::from_capture(limits),
                         ))
                         .into(),
                     ),
-                    ("raw", evidence(&frame.raw, false)),
-                    ("user_data", evidence(&frame.user_data, include_payload)),
+                    ("raw", evidence(frame.raw(), false)),
+                    ("user_data", evidence(frame.user_data(), include_payload)),
                 ])
             })),
         ),
         (
             "application_fragments",
-            P::array(d.fragments.iter().map(move |fragment| {
+            P::array(d.fragments().iter().map(move |fragment| {
                 P::object([
-                    ("control", fragment.control.into()),
-                    ("function", fragment.function.into()),
+                    ("control", fragment.control().into()),
+                    ("function", fragment.function().into()),
                     (
                         "function_name",
-                        crate::dnp3::function_code(fragment.function)
+                        crate::dnp3::function_code(fragment.function())
                             .as_str()
                             .into(),
                     ),
-                    ("sequence", fragment.sequence.into()),
-                    ("class", fragment.class.as_str().into()),
-                    ("iin", fragment.iin.map_or(J::Null, J::from).into()),
-                    ("first", fragment.first.into()),
-                    ("final", fragment.final_fragment.into()),
+                    ("sequence", fragment.sequence().into()),
+                    ("class", fragment.class().as_str().into()),
+                    ("iin", fragment.iin().map_or(J::Null, J::from).into()),
+                    ("first", fragment.first().into()),
+                    ("final", fragment.final_fragment().into()),
                     (
                         "confirmation_requested",
-                        fragment.confirmation_requested.into(),
+                        fragment.confirmation_requested().into(),
                     ),
                     (
                         "link_frames",
-                        P::array(fragment.frames.iter().map(move |f| J::from(*f))),
+                        P::array(fragment.frames().iter().map(move |f| J::from(*f))),
                     ),
-                    ("raw", evidence(&fragment.raw, include_payload)),
+                    ("raw", evidence(fragment.raw(), include_payload)),
                     (
                         "application_workflow",
                         crate::semantics::as_json(crate::semantics::dnp3_workflow::application(
-                            &fragment.raw,
+                            fragment.raw(),
                             crate::semantics::Limits::from_capture(limits),
                         ))
                         .into(),
@@ -936,30 +940,32 @@ fn dnp3_data<'a>(
         ),
         (
             "messages",
-            P::array(d.messages.iter().map(move |message| {
+            P::array(d.messages().iter().map(move |message| {
                 P::object([
-                    ("source", message.source.into()),
-                    ("destination", message.destination.into()),
-                    ("function", message.function.into()),
+                    ("source", message.source().into()),
+                    ("destination", message.destination().into()),
+                    ("function", message.function().into()),
                     (
                         "function_name",
-                        crate::dnp3::function_code(message.function).as_str().into(),
+                        crate::dnp3::function_code(message.function())
+                            .as_str()
+                            .into(),
                     ),
-                    ("first_sequence", message.first_sequence.into()),
-                    ("class", message.class.as_str().into()),
-                    ("complete", message.complete.into()),
+                    ("first_sequence", message.first_sequence().into()),
+                    ("class", message.class().as_str().into()),
+                    ("complete", message.complete().into()),
                     (
                         "fragments",
-                        P::array(message.fragments.iter().map(move |f| J::from(*f))),
+                        P::array(message.fragments().iter().map(move |f| J::from(*f))),
                     ),
-                    ("packets", ids(&message.packets)),
-                    ("objects", evidence(&message.objects, include_payload)),
+                    ("packets", ids(message.packets())),
+                    ("objects", evidence(message.objects(), include_payload)),
                     (
                         "object_semantic_subset",
                         crate::semantics::dnp3::assembled_message_json(
-                            &message.objects,
-                            message.function,
-                            message.complete,
+                            message.objects(),
+                            message.function(),
+                            message.complete(),
                             crate::semantics::Limits::from_capture(limits),
                         )
                         .into(),

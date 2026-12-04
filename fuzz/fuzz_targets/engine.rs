@@ -6,16 +6,16 @@ use pcap_evidence::dnp3::Dnp3Result;
 use pcap_evidence::engine::{analyze, ApplicationData, Config, Disposition};
 use pcap_evidence::provenance::EvidenceBytes;
 fn dnp_bytes(value: &Dnp3Result, check: &impl Fn(&EvidenceBytes)) {
-    for frame in &value.frames {
-        check(&frame.raw);
-        check(&frame.user_data);
+    for frame in value.frames() {
+        check(&frame.raw());
+        check(&frame.user_data());
     }
-    for fragment in &value.fragments {
-        check(&fragment.raw);
-        check(&fragment.objects);
+    for fragment in value.fragments() {
+        check(&fragment.raw());
+        check(&fragment.objects());
     }
-    for message in &value.messages {
-        check(&message.objects);
+    for message in value.messages() {
+        check(&message.objects());
     }
 }
 fuzz_target!(|data: &[u8]| {

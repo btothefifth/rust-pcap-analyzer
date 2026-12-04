@@ -21,28 +21,28 @@ pub(super) fn decode(
     let native = native_limits(limits);
     let semantic = semantics::Limits::from_capture(&native);
     let d = dnp3::decode(&one_stream(raw, at, boundary), &native)?;
-    for issue in &d.issues {
+    for issue in d.issues() {
         out.issue("dnp3", issue.code, raw)?;
     }
-    for rejected in &d.rejected_link_ranges {
+    for rejected in d.rejected_link_ranges() {
         if *out.remaining == 0 {
             return Err(Error::limit("plugin_events"));
         }
         *out.remaining -= 1;
         let mut event = Event::new(
             EventKind::ProtocolIssue,
-            if rejected.incomplete {
+            if rejected.incomplete() {
                 EvidenceStatus::Incomplete
             } else {
                 EvidenceStatus::Rejected
             },
             Json::object([
-                ("reason", rejected.code.into()),
+                ("reason", rejected.code().into()),
                 ("layer", "link".into()),
                 (
                     "declared_length",
                     rejected
-                        .declared_length
+                        .declared_length()
                         .map_or(Json::Null, |n| n.to_string().into()),
                 ),
                 (
@@ -54,12 +54,12 @@ pub(super) fn decode(
         event.session = Some(out.context.session);
         event.direction = Some(out.context.direction);
         event.protocol = Some("dnp3".into());
-        event.evidence = Evidence::bytes(&rejected.raw);
+        event.evidence = Evidence::bytes(rejected.raw());
         event.stream_range = Some((
-            rejected.stream_offset,
+            rejected.stream_offset(),
             rejected
-                .stream_offset
-                .checked_add(rejected.raw.len() as i64)
+                .stream_offset()
+                .checked_add(rejected.raw().len() as i64)
                 .ok_or_else(|| Error::limit("stream_offset"))?,
         ));
         if let Err(error) = out.sink.emit(&event) {
@@ -67,11 +67,11 @@ pub(super) fn decode(
             return Err(error);
         }
     }
-    for frame in &d.frames {
+    for frame in d.frames() {
         if *out.remaining == 0 {
             return Err(Error::limit("plugin_events"));
         }
-        let decoded = workflow::link(&frame.raw, semantic.clone())?;
+        let decoded = workflow::link(frame.raw(), semantic.clone())?;
         let status = match decoded.status() {
             semantics::Status::DecodedSubset => {
                 if out.context.ambiguous {
@@ -91,18 +91,18 @@ pub(super) fn decode(
             status,
             Json::object([
                 ("layer", "link".into()),
-                ("control", frame.control.into()),
-                ("function_name", frame.link_control.function_name.into()),
-                ("source", frame.source.into()),
-                ("destination", frame.destination.into()),
-                ("broadcast", frame.broadcast.into()),
+                ("control", frame.control().into()),
+                ("function_name", frame.link_control().function_name.into()),
+                ("source", frame.source().into()),
+                ("destination", frame.destination().into()),
+                ("broadcast", frame.broadcast().into()),
                 (
                     "destination_address_kind",
-                    workflow::address_kind(frame.destination).into(),
+                    workflow::address_kind(frame.destination()).into(),
                 ),
                 (
                     "broadcast_confirm_policy",
-                    workflow::broadcast_confirm_policy(frame.destination)
+                    workflow::broadcast_confirm_policy(frame.destination())
                         .map_or(Json::Null, Json::from),
                 ),
                 ("link_workflow", decoded.json()?),
@@ -111,12 +111,12 @@ pub(super) fn decode(
         event.session = Some(out.context.session);
         event.direction = Some(out.context.direction);
         event.protocol = Some("dnp3".into());
-        event.evidence = Evidence::bytes(&frame.raw);
+        event.evidence = Evidence::bytes(frame.raw());
         event.stream_range = Some((
-            frame.stream_offset,
+            frame.stream_offset(),
             frame
-                .stream_offset
-                .checked_add(frame.raw.len() as i64)
+                .stream_offset()
+                .checked_add(frame.raw().len() as i64)
                 .ok_or_else(|| Error::limit("stream_offset"))?,
         ));
         if let Err(error) = out.sink.emit(&event) {
@@ -124,20 +124,19 @@ pub(super) fn decode(
             return Err(error);
         }
     }
-    let mut referenced = vec![false; d.fragments.len()];
+    let mut referenced = vec![false; d.fragments().len()];
     let mut verification_work = 0usize;
     if out.context.transport == ProbeTransport::Tcp {
-        for fragment in &d.fragments {
-            if !matches!(fragment.function, 0 | 0x81 | 0x82) {
+        for (index, fragment) in d.fragments().iter().enumerate() {
+            if !matches!(fragment.function(), 0 | 0x81 | 0x82) {
                 continue;
             }
-            match workflow::verified_fragment_witness(&d, fragment, &native, &mut verification_work)
-            {
+            match workflow::fragment_witness(&d, index, &native, &mut verification_work) {
                 Ok(witness) => {
                     out.dnp3_confirmation_fragment(
-                        &fragment.raw,
+                        fragment.raw(),
                         witness,
-                        dnp3::function_code(fragment.function).as_str(),
+                        dnp3::function_code(fragment.function()).as_str(),
                     )?;
                 }
                 Err(error) if error.code == pcap_evidence_core::ErrorCode::LimitExceeded => {
@@ -147,34 +146,33 @@ pub(super) fn decode(
                     out.issue(
                         "dnp3",
                         format!("dnp3_confirmation_fragment_unverified:{}", error.field),
-                        &fragment.raw,
+                        fragment.raw(),
                     )?;
                 }
             }
         }
     }
-    for message in &d.messages {
+    for (index, message) in d.messages().iter().enumerate() {
         let mut selected = EvidenceBytes::default();
-        for &index in &message.fragments {
+        for &index in message.fragments() {
             referenced[index] = true;
-            selected.append(&d.fragments[index].raw, limits.max_buffer_bytes)?;
+            selected.append(d.fragments()[index].raw(), limits.max_buffer_bytes)?;
         }
-        let role = match message.class {
+        let role = match message.class() {
             dnp3::MessageClass::Request => Role::Request,
             dnp3::MessageClass::Response => Role::Response,
             _ => Role::Unknown,
         };
         let no_response = role == Role::Request
-            && dnp3::FunctionCode::from_wire(message.function).suppresses_response();
-        let verified =
-            workflow::verified_message_direction(&d, message, &native, &mut verification_work);
+            && dnp3::FunctionCode::from_wire(message.function()).suppresses_response();
+        let verified = workflow::message_direction(&d, index, &native, &mut verification_work);
         if verified
             .as_ref()
             .is_err_and(|e| e.code == pcap_evidence_core::ErrorCode::LimitExceeded)
         {
             return Err(Error::limit("dnp3_correlation_work"));
         }
-        let pairing = if !message.complete {
+        let pairing = if !message.complete() {
             "incomplete"
         } else if no_response {
             "no_response_expected"
@@ -191,12 +189,12 @@ pub(super) fn decode(
         };
         let hint = if pairing == "eligible_identifier_candidate_only" {
             let (controller, outstation) = if role == Role::Request {
-                (message.source, message.destination)
+                (message.source(), message.destination())
             } else {
-                (message.destination, message.source)
+                (message.destination(), message.source())
             };
             Some(CorrelationHint {
-                key: format!("{controller}:{outstation}:{}", message.first_sequence),
+                key: format!("{controller}:{outstation}:{}", message.first_sequence()),
                 role,
                 compatibility: String::new(),
             })
@@ -209,16 +207,16 @@ pub(super) fn decode(
             None,
             Json::object([
                 ("layer", "application_message".into()),
-                ("source", message.source.into()),
-                ("destination", message.destination.into()),
-                ("function", message.function.into()),
+                ("source", message.source().into()),
+                ("destination", message.destination().into()),
+                ("function", message.function().into()),
                 (
                     "function_name",
-                    dnp3::function_code(message.function).as_str().into(),
+                    dnp3::function_code(message.function()).as_str().into(),
                 ),
-                ("sequence", message.first_sequence.into()),
-                ("class", message.class.as_str().into()),
-                ("complete", message.complete.into()),
+                ("sequence", message.first_sequence().into()),
+                ("class", message.class().as_str().into()),
+                ("complete", message.complete().into()),
                 ("pairing_eligibility", pairing.into()),
                 (
                     "object_semantics",
@@ -227,28 +225,28 @@ pub(super) fn decode(
                 (
                     "object_semantic_subset",
                     semantics::dnp3::assembled_message_json(
-                        &message.objects,
-                        message.function,
-                        message.complete,
+                        message.objects(),
+                        message.function(),
+                        message.complete(),
                         semantic.clone(),
                     ),
                 ),
                 (
                     "object_semantic_subsets",
-                    Json::array(message.fragments.iter().map(|index| {
+                    Json::array(message.fragments().iter().map(|index| {
                         Json::object([
                             ("fragment_index", (*index).into()),
                             (
                                 "object_fields",
                                 semantics::dnp3::fragment_json(
-                                    &d.fragments[*index],
+                                    &d.fragments()[*index],
                                     semantic.clone(),
                                 ),
                             ),
                             (
                                 "application_workflow",
                                 semantics::as_json(workflow::application(
-                                    &d.fragments[*index].raw,
+                                    d.fragments()[*index].raw(),
                                     semantic.clone(),
                                 )),
                             ),
@@ -257,21 +255,21 @@ pub(super) fn decode(
                 ),
                 (
                     "application_object_evidence",
-                    Evidence::bytes(&message.objects).json(),
+                    Evidence::bytes(message.objects()).json(),
                 ),
                 (
                     "application_fragment_evidence",
-                    Json::array(message.fragments.iter().map(|index| {
-                        let fragment = &d.fragments[*index];
+                    Json::array(message.fragments().iter().map(|index| {
+                        let fragment = &d.fragments()[*index];
                         Json::object([
                             ("fragment_index", (*index).into()),
-                            ("control", fragment.control.into()),
-                            ("function", fragment.function.into()),
-                            ("sequence", fragment.sequence.into()),
-                            ("first", fragment.first.into()),
-                            ("final", fragment.final_fragment.into()),
-                            ("objects", Evidence::bytes(&fragment.objects).json()),
-                            ("raw", Evidence::bytes(&fragment.raw).json()),
+                            ("control", fragment.control().into()),
+                            ("function", fragment.function().into()),
+                            ("sequence", fragment.sequence().into()),
+                            ("first", fragment.first().into()),
+                            ("final", fragment.final_fragment().into()),
+                            ("objects", Evidence::bytes(fragment.objects()).json()),
+                            ("raw", Evidence::bytes(fragment.raw()).json()),
                         ])
                     })),
                 ),
@@ -286,14 +284,14 @@ pub(super) fn decode(
                 ),
             ]),
             hint,
-            message.complete,
+            message.complete(),
         )?;
     }
-    for (index, fragment) in d.fragments.iter().enumerate() {
+    for (index, fragment) in d.fragments().iter().enumerate() {
         if !referenced[index] {
             out.message(
                 "dnp3",
-                &fragment.raw,
+                fragment.raw(),
                 None,
                 Json::object([
                     ("layer", "application_fragment".into()),
@@ -308,7 +306,7 @@ pub(super) fn decode(
                     ),
                     (
                         "application_workflow",
-                        semantics::as_json(workflow::application(&fragment.raw, semantic.clone())),
+                        semantics::as_json(workflow::application(fragment.raw(), semantic.clone())),
                     ),
                 ]),
                 None,

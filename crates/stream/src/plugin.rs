@@ -195,12 +195,15 @@ impl Output<'_> {
             Json::object([
                 ("projection", "dnp3_confirmation_fragment".into()),
                 ("function_name", function_name.into()),
-                ("function", witness.header.function.into()),
-                ("sequence", witness.header.sequence().into()),
-                ("unsolicited_namespace", witness.header.unsolicited().into()),
-                ("source", witness.source.into()),
-                ("destination", witness.destination.into()),
-                ("link_direction", witness.link_direction.into()),
+                ("function", witness.header().function().into()),
+                ("sequence", witness.header().sequence().into()),
+                (
+                    "unsolicited_namespace",
+                    witness.header().unsolicited().into(),
+                ),
+                ("source", witness.source().into()),
+                ("destination", witness.destination().into()),
+                ("link_direction", witness.link_direction().into()),
                 ("scope", "one_stream_session_generation".into()),
             ]),
         );
@@ -222,8 +225,8 @@ impl Output<'_> {
                 window: self.context.window,
                 generation: self.context.generation,
                 direction: self.context.direction,
-                source: witness.source,
-                destination: witness.destination,
+                source: witness.source(),
+                destination: witness.destination(),
                 witness,
                 raw: raw.clone(),
                 ambiguous: self.context.ambiguous,
@@ -550,14 +553,14 @@ struct Dnp3ConfirmationGroup {
 type Dnp3ConfirmationKey = ([u8; 32], u64, u64, Option<usize>, u16, u16, u8, bool);
 
 fn dnp3_confirmation_key(r: &Dnp3StreamingConfirmationRecord) -> Dnp3ConfirmationKey {
-    let (source, destination) = if r.witness.header.function == 0 {
+    let (source, destination) = if r.witness.header().function() == 0 {
         (r.source, r.destination)
     } else {
         (r.destination, r.source)
     };
     let capture = r
         .witness
-        .packets
+        .packets()
         .first()
         .map_or([0; 32], |packet| packet.capture);
     (
@@ -567,8 +570,8 @@ fn dnp3_confirmation_key(r: &Dnp3StreamingConfirmationRecord) -> Dnp3Confirmatio
         r.generation,
         source,
         destination,
-        r.witness.header.sequence(),
-        r.witness.header.unsolicited(),
+        r.witness.header().sequence(),
+        r.witness.header().unsolicited(),
     )
 }
 
@@ -585,17 +588,17 @@ fn dnp3_participant_json(r: &Dnp3StreamingConfirmationRecord) -> Json {
         ("direction", r.direction.into()),
         ("source", r.source.into()),
         ("destination", r.destination.into()),
-        ("function", r.witness.header.function.into()),
-        ("sequence", r.witness.header.sequence().into()),
+        ("function", r.witness.header().function().into()),
+        ("sequence", r.witness.header().sequence().into()),
         (
             "unsolicited_namespace",
-            r.witness.header.unsolicited().into(),
+            r.witness.header().unsolicited().into(),
         ),
         (
             "confirmation_requested",
-            r.witness.header.confirm_requested().into(),
+            r.witness.header().confirm_requested().into(),
         ),
-        ("link_direction", r.witness.link_direction.into()),
+        ("link_direction", r.witness.link_direction().into()),
         ("ambiguous_context", r.ambiguous.into()),
         ("boundary_verified", r.boundary_verified.into()),
         ("evidence", Evidence::bytes(&r.raw).json()),
@@ -615,14 +618,14 @@ pub fn correlate_dnp3_confirmations(
     let mut required = records.len();
     let mut groups: BTreeMap<Dnp3ConfirmationKey, Dnp3ConfirmationGroup> = BTreeMap::new();
     for record in records {
-        if !matches!(record.witness.header.function, 0 | 0x81 | 0x82) {
+        if !matches!(record.witness.header().function(), 0 | 0x81 | 0x82) {
             continue;
         }
         required = required
             .checked_add(1)
             .ok_or_else(|| Error::limit("dnp3_confirmation_checks"))?;
         let group = groups.entry(dnp3_confirmation_key(record)).or_default();
-        if record.witness.header.function == 0 {
+        if record.witness.header().function() == 0 {
             group.confirms.push(record.clone());
         } else {
             group.responses.push(record.clone());
@@ -651,7 +654,7 @@ pub fn correlate_dnp3_confirmations(
         let mut eligible = Vec::new();
         let mut excluded = Vec::new();
         for response in &group.responses {
-            let reason = if !response.witness.header.confirm_requested() {
+            let reason = if !response.witness.header().confirm_requested() {
                 "target_does_not_request_confirmation"
             } else if response.ambiguous {
                 "ambiguous_stream_context"
@@ -659,7 +662,7 @@ pub fn correlate_dnp3_confirmations(
                 "unverified_stream_boundary"
             } else if !group.confirms.iter().any(|confirm| {
                 confirm.direction != response.direction
-                    && confirm.witness.link_direction != response.witness.link_direction
+                    && confirm.witness.link_direction() != response.witness.link_direction()
             }) {
                 "direction_evidence_not_jointly_compatible"
             } else {
@@ -704,7 +707,7 @@ pub fn correlate_dnp3_confirmations(
         related.extend(group.responses.iter().map(|r| r.event));
         let mut packets = Vec::new();
         for r in group.confirms.iter().chain(group.responses.iter()) {
-            packets.extend(r.witness.packets.iter().copied());
+            packets.extend(r.witness.packets().iter().copied());
         }
         packets.sort();
         packets.dedup();

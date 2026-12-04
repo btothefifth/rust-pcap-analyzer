@@ -9,6 +9,7 @@ pub mod app;
 pub mod confirm;
 pub mod link;
 pub mod objects;
+pub mod opacity;
 mod transport;
 pub mod workflow;
 
@@ -27,13 +28,33 @@ pub struct ProtocolIssue {
     pub packets: Vec<PacketId>,
     pub stream_offset: i64,
 }
+/// Everything [`decode`] found in one stream. Fragments index `frames` and
+/// messages index `fragments`; the indices are valid because only the decoder
+/// builds a result (AD-5), so consumers do not re-derive them from raw bytes.
 #[derive(Clone, Debug, Default)]
 pub struct Dnp3Result {
-    pub frames: Vec<LinkFrame>,
-    pub fragments: Vec<ApplicationFragment>,
-    pub messages: Vec<ApplicationMessage>,
-    pub issues: Vec<ProtocolIssue>,
-    pub rejected_link_ranges: Vec<RejectedLinkRange>,
+    frames: Vec<LinkFrame>,
+    fragments: Vec<ApplicationFragment>,
+    messages: Vec<ApplicationMessage>,
+    issues: Vec<ProtocolIssue>,
+    rejected_link_ranges: Vec<RejectedLinkRange>,
+}
+impl Dnp3Result {
+    pub fn frames(&self) -> &[LinkFrame] {
+        &self.frames
+    }
+    pub fn fragments(&self) -> &[ApplicationFragment] {
+        &self.fragments
+    }
+    pub fn messages(&self) -> &[ApplicationMessage] {
+        &self.messages
+    }
+    pub fn issues(&self) -> &[ProtocolIssue] {
+        &self.issues
+    }
+    pub fn rejected_link_ranges(&self) -> &[RejectedLinkRange] {
+        &self.rejected_link_ranges
+    }
 }
 
 fn issue(
@@ -176,36 +197,40 @@ pub fn decode(stream: &StreamResult, limits: &Limits) -> Result<Dnp3Result> {
             if out.frames.len() >= limits.max_protocol_messages {
                 return Err(Error::limit("dnp3_frames"));
             }
-            let key = (frame.source, frame.destination);
-            let at = frame.stream_offset;
+            let key = (frame.source(), frame.destination());
+            let at = frame.stream_offset();
             let frame_id = out.frames.len();
-            let data = frame.user_data.clone();
-            let primary_user_data =
-                frame.link_control.primary && [3, 4].contains(&frame.link_control.function);
-            if frame.link_control.reserved == Some(true) {
+            let data = frame.user_data().clone();
+            let control = frame.link_control();
+            let primary_user_data = control.primary && [3, 4].contains(&control.function);
+            if control.reserved == Some(true) {
                 issue(
                     &mut out,
                     "dnp3_reserved_link_control_bit",
-                    frame.raw.packets(),
+                    frame.raw().packets(),
                     at,
                     limits,
                 )?;
             }
             if matches!(
-                frame.link_control.function_name,
+                control.function_name,
                 "primary_unknown" | "secondary_unknown"
             ) {
                 issue(
                     &mut out,
                     "unsupported_dnp3_link_function",
-                    frame.raw.packets(),
+                    frame.raw().packets(),
                     at,
                     limits,
                 )?;
             }
-            let link_issue =
-                workflow::link_issue(frame.control, frame.source, frame.destination, data.len());
-            let link_packets = frame.raw.packets();
+            let link_issue = workflow::link_issue(
+                frame.control(),
+                frame.source(),
+                frame.destination(),
+                data.len(),
+            );
+            let link_packets = frame.raw().packets();
             out.frames.push(frame);
             if let Some((_, code)) = link_issue {
                 issue(&mut out, code, link_packets, at, limits)?;
@@ -228,7 +253,7 @@ pub fn decode(stream: &StreamResult, limits: &Limits) -> Result<Dnp3Result> {
                 applications.interrupt(&mut out, key, limits)?;
                 continue;
             }
-            let direction = out.frames[frame_id].link_control.direction;
+            let direction = control.direction;
             if transport.direction_changed(key, direction)
                 || applications.direction_changed(key, direction)
             {

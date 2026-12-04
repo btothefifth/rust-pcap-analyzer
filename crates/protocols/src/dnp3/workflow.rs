@@ -5,7 +5,7 @@
 //! Object parsing is delegated to the reviewed root decoder, including its
 //! stop-at-unknown-layout rule. Incomplete application fragments are not decoded
 //! as standalone object regions by this API.
-use crate::dnp3::{link_control, parse_link, FunctionCode};
+use crate::dnp3::{link_control, parse_link, Dnp3Result, FunctionCode, MessageClass};
 use crate::provenance::EvidenceBytes;
 use crate::report::{fail, need, uint, Field, Limits, Record, Report, Status, Value};
 use crate::{ErrorCode, Result};
@@ -117,9 +117,9 @@ pub fn link(raw: &EvidenceBytes, limits: Limits) -> Result<Report<'_>> {
                 "dnp3_link_trailing_bytes",
             ));
         }
-        let c = frame.link_control;
+        let c = frame.link_control();
         let mut fields = vec![
-            Field::new("raw_control", Value::Unsigned(frame.control.into()), 3..4),
+            Field::new("raw_control", Value::Unsigned(frame.control().into()), 3..4),
             Field::bit_field("direction_bit", c.direction, 3, 7),
             Field::bit_field("primary", c.primary, 3, 6),
             Field::derived(
@@ -128,30 +128,30 @@ pub fn link(raw: &EvidenceBytes, limits: Limits) -> Result<Report<'_>> {
                 3..4,
                 "low_four_link_control_bits",
             ),
-            Field::new("source", Value::Unsigned(frame.source.into()), 6..8),
+            Field::new("source", Value::Unsigned(frame.source().into()), 6..8),
             Field::new(
                 "destination",
-                Value::Unsigned(frame.destination.into()),
+                Value::Unsigned(frame.destination().into()),
                 4..6,
             ),
             Field::derived(
                 "broadcast_address",
-                u64::from(is_broadcast(frame.destination)),
+                u64::from(is_broadcast(frame.destination())),
                 4..6,
                 "encoded_address_not_physical_topology",
             ),
         ];
         if c.primary {
-            fields.push(Field::bit_field("fcb", frame.control & 0x20 != 0, 3, 5));
-            fields.push(Field::bit_field("fcv", frame.control & 0x10 != 0, 3, 4));
+            fields.push(Field::bit_field("fcb", frame.control() & 0x20 != 0, 3, 5));
+            fields.push(Field::bit_field("fcv", frame.control() & 0x10 != 0, 3, 4));
         } else {
             fields.push(Field::bit_field(
                 "reserved",
-                frame.control & 0x20 != 0,
+                frame.control() & 0x20 != 0,
                 3,
                 5,
             ));
-            fields.push(Field::bit_field("dfc", frame.control & 0x10 != 0, 3, 4));
+            fields.push(Field::bit_field("dfc", frame.control() & 0x10 != 0, 3, 4));
         }
         for field in &mut fields {
             if field.bit.is_some() {
@@ -168,10 +168,10 @@ pub fn link(raw: &EvidenceBytes, limits: Limits) -> Result<Report<'_>> {
             fields,
         ))?;
         if let Some((code, field)) = link_issue(
-            frame.control,
-            frame.source,
-            frame.destination,
-            frame.user_data.len(),
+            frame.control(),
+            frame.source(),
+            frame.destination(),
+            frame.user_data().len(),
         ) {
             return Err(fail(code, 3, field));
         }
@@ -185,13 +185,24 @@ pub fn link(raw: &EvidenceBytes, limits: Limits) -> Result<Report<'_>> {
     Ok(out)
 }
 
+/// An application header that passed [`header`]; only that function builds one.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Header {
-    pub control: u8,
-    pub function: u8,
-    pub length: usize,
+    control: u8,
+    function: u8,
+    length: usize,
 }
 impl Header {
+    pub fn control(self) -> u8 {
+        self.control
+    }
+    pub fn function(self) -> u8 {
+        self.function
+    }
+    /// Header octets: 4 for a response (with IIN), otherwise 2.
+    pub fn length(self) -> usize {
+        self.length
+    }
     pub fn sequence(self) -> u8 {
         self.control & 15
     }
@@ -447,27 +458,33 @@ fn charge(work: &mut usize, amount: usize, limit: usize) -> Result<()> {
     Ok(())
 }
 
-/// Re-derive pairing authority from original CRC-checked link frames, not mutable
-/// public message metadata. Work is charged across the caller's entire query.
-/// This proves only a captured identifier/direction relation, not endpoint state.
-pub fn verified_message_direction(
-    result: &crate::dnp3::Dnp3Result,
-    message: &crate::dnp3::ApplicationMessage,
+/// Whether one complete message travelled in the request direction (`true`:
+/// request or confirm) or the response direction (`false`), for pairing.
+///
+/// The message, its fragments and their link frames were built by the decoder
+/// (AD-5), so nothing is re-parsed. What this checks are the pairing rules: the
+/// message is complete, both addresses are individual, its class is known and
+/// every fragment's link DIR agrees with that class, every fragment passes
+/// [`fragment_witness`], and all fragments share one capture. Work is charged
+/// across the caller's entire query. This proves only a captured
+/// identifier/direction relation, not endpoint state.
+pub fn message_direction(
+    result: &Dnp3Result,
+    message: usize,
     limits: &crate::Limits,
     work: &mut usize,
 ) -> Result<bool> {
-    use crate::dnp3::MessageClass;
-    use std::collections::BTreeSet;
     let mismatch = || fail(ErrorCode::Invariant, 0, "dnp3_pairing_witness_mismatch");
-    if !message.complete || message.fragments.is_empty() {
+    let message = result.messages().get(message).ok_or_else(mismatch)?;
+    if !message.complete() || message.fragments().is_empty() {
         return Err(fail(
             ErrorCode::Truncated,
             0,
             "dnp3_pairing_incomplete_message",
         ));
     }
-    if address_kind(message.source) != "individual"
-        || address_kind(message.destination) != "individual"
+    if address_kind(message.source()) != "individual"
+        || address_kind(message.destination()) != "individual"
     {
         return Err(fail(
             ErrorCode::UnsupportedTransport,
@@ -475,160 +492,164 @@ pub fn verified_message_direction(
             "dnp3_pairing_non_individual_address",
         ));
     }
-    let direction = match message.class {
+    let direction = match message.class() {
         MessageClass::Request | MessageClass::Confirm => true,
         MessageClass::Response | MessageClass::Unsolicited => false,
         MessageClass::Unknown => return Err(mismatch()),
     };
-    let mut objects = EvidenceBytes::default();
-    let mut packets = Vec::new();
-    let mut expected_app_sequence = message.first_sequence;
-    let mut fragment_indices = BTreeSet::new();
-    let mut frame_indices = BTreeSet::new();
+    let mut objects = 0usize;
     let mut capture = None;
-    for (ordinal, &index) in message.fragments.iter().enumerate() {
+    for &index in message.fragments() {
         charge(work, 1, limits.max_correlation_checks)?;
-        if !fragment_indices.insert(index) {
-            return Err(mismatch());
-        }
-        let fragment = result.fragments.get(index).ok_or_else(mismatch)?;
-        // One canonical transport verifier owns duplicate, post-FIN, link-field,
-        // CRC and same-capture checks for both transactions and confirmations.
-        let witness = verified_fragment_witness(result, fragment, limits, work)?;
-        let h = witness.header;
+        let witness = fragment_witness(result, index, limits, work)?;
         let observed_capture = witness.packets[0].capture;
-        if fragment.source != message.source
-            || fragment.destination != message.destination
-            || h.function != message.function
-            || fragment.class != message.class
-            || witness.link_direction != direction
-            || h.first() != (ordinal == 0)
-            || h.final_fragment() != (ordinal + 1 == message.fragments.len())
-            || h.sequence() != expected_app_sequence
-            || capture.is_some_and(|c| c != observed_capture)
-        {
+        if witness.link_direction != direction || capture.is_some_and(|c| c != observed_capture) {
             return Err(mismatch());
         }
         capture = Some(observed_capture);
-        for link in &witness.links {
-            charge(work, 1, limits.max_correlation_checks)?;
-            if !frame_indices.insert(link.frame) {
-                return Err(mismatch());
-            }
-        }
-        expected_app_sequence = (h.sequence() + 1) & 15;
-        packets.extend(witness.packets);
-        objects.append(&fragment.objects, limits.max_application_bytes)?;
+        charge(work, witness.links.len(), limits.max_correlation_checks)?;
+        // The assembled object bytes must fit the caller's budget, which can be
+        // smaller than the one the stream was decoded with.
+        objects = objects
+            .checked_add(result.fragments()[index].objects().len())
+            .filter(|n| *n <= limits.max_application_bytes)
+            .ok_or_else(|| crate::Error::limit("evidence_bytes"))?;
     }
-    charge(work, message.objects.len(), limits.max_correlation_checks)?;
+    charge(work, message.objects().len(), limits.max_correlation_checks)?;
     charge(
         work,
-        message.objects.spans().len(),
+        message.objects().spans().len(),
         limits.max_correlation_checks,
     )?;
-    charge(work, message.packets.len(), limits.max_correlation_checks)?;
-    packets.sort();
-    packets.dedup();
-    if objects != message.objects || packets != message.packets {
-        return Err(mismatch());
-    }
+    charge(work, message.packets().len(), limits.max_correlation_checks)?;
     Ok(direction)
 }
 
-/// A CRC-checked link-frame dependency of one verified application fragment.
-/// Only headers are copied here; the original frame remains in `Dnp3Result`.
+/// A CRC-checked link-frame dependency of one application fragment. Only
+/// headers are copied here; the original frame remains in `Dnp3Result`.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct FragmentLinkWitness {
-    pub frame: usize,
-    pub control: u8,
-    pub header: EvidenceBytes,
-    pub transport_control: u8,
-    pub transport_header: EvidenceBytes,
-    pub frame_length: usize,
-    pub frame_sha256: [u8; 32],
+    frame: usize,
+    control: u8,
+    header: EvidenceBytes,
+    transport_control: u8,
+    transport_header: EvidenceBytes,
+    frame_length: usize,
+    frame_sha256: [u8; 32],
+}
+impl FragmentLinkWitness {
+    /// Index of the frame in [`Dnp3Result::frames`].
+    pub fn frame(&self) -> usize {
+        self.frame
+    }
+    pub fn control(&self) -> u8 {
+        self.control
+    }
+    /// The ten-octet link header, including its CRC.
+    pub fn header(&self) -> &EvidenceBytes {
+        &self.header
+    }
+    pub fn transport_control(&self) -> u8 {
+        self.transport_control
+    }
+    pub fn transport_header(&self) -> &EvidenceBytes {
+        &self.transport_header
+    }
+    pub fn frame_length(&self) -> usize {
+        self.frame_length
+    }
+    pub fn frame_sha256(&self) -> [u8; 32] {
+        self.frame_sha256
+    }
 }
 
-/// Re-derived fragment identifiers, not a claim of receipt or device effects.
+/// Fragment identifiers, not a claim of receipt or device effects.
 /// `header_bytes` includes IIN on responses. All ranges are local to each
 /// EvidenceBytes value, with exact packet-relative source spans.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct FragmentWitness {
-    pub source: u16,
-    pub destination: u16,
-    pub link_direction: bool,
-    pub header: Header,
-    pub header_bytes: EvidenceBytes,
-    pub packets: Vec<crate::provenance::PacketId>,
-    pub links: Vec<FragmentLinkWitness>,
+    source: u16,
+    destination: u16,
+    link_direction: bool,
+    header: Header,
+    header_bytes: EvidenceBytes,
+    packets: Vec<crate::provenance::PacketId>,
+    links: Vec<FragmentLinkWitness>,
+}
+impl FragmentWitness {
+    pub fn source(&self) -> u16 {
+        self.source
+    }
+    pub fn destination(&self) -> u16 {
+        self.destination
+    }
+    /// The observed link DIR bit; no role-to-DIR mapping is assumed.
+    pub fn link_direction(&self) -> bool {
+        self.link_direction
+    }
+    pub fn header(&self) -> Header {
+        self.header
+    }
+    pub fn header_bytes(&self) -> &EvidenceBytes {
+        &self.header_bytes
+    }
+    /// Every packet of every link frame, sorted; never empty.
+    pub fn packets(&self) -> &[crate::provenance::PacketId] {
+        &self.packets
+    }
+    pub fn links(&self) -> &[FragmentLinkWitness] {
+        &self.links
+    }
 }
 
-/// Verify ONE transport-complete application fragment, even when its application
-/// message is incomplete or absent. This does not decode object bytes or consult
-/// ApplicationMessage metadata. Flow identity and capture direction are supplied
-/// by the caller, not derived from ports, timestamps or DNP3 endpoint state.
+/// The confirmation identifiers of ONE transport-complete application fragment,
+/// even when its application message is incomplete or absent. Object bytes are
+/// not decoded and message metadata is not consulted. Flow identity and capture
+/// direction are supplied by the caller, not derived from ports, timestamps or
+/// DNP3 endpoint state.
 ///
-/// Every supplied link frame is reparsed with CRC checking; transport continuity,
-/// raw APDU/provenance equality and every derived public fragment/link field must
-/// agree. Identical transport duplicates retain witnesses, never another selected
-/// byte value. Work is charged before traversal/copying across the caller's query.
-/// Unlike verified_message_direction, this returns the observed DIR bit without
-/// assuming a role-to-DIR mapping. A confirmation candidate must compare both DIRs.
-pub fn verified_fragment_witness(
-    result: &crate::dnp3::Dnp3Result,
-    fragment: &crate::dnp3::ApplicationFragment,
+/// The fragment and its link frames were built by the decoder (AD-5); they are
+/// not re-parsed. A fragment is refused when its header is outside the workflow
+/// subset ([`header`], ACTIVATE_CONFIG), either address is not individual, or its
+/// link frames come from more than one capture. Work is charged before
+/// traversal/copying across the caller's query. Unlike [`message_direction`],
+/// this returns the observed DIR bit without assuming a role-to-DIR mapping. A
+/// confirmation candidate must compare both DIRs.
+pub fn fragment_witness(
+    result: &Dnp3Result,
+    fragment: usize,
     limits: &crate::Limits,
     work: &mut usize,
 ) -> Result<FragmentWitness> {
-    use crate::dnp3::MessageClass;
-    use std::collections::{BTreeMap, BTreeSet};
     let mismatch = || fail(ErrorCode::Invariant, 0, "dnp3_fragment_witness_mismatch");
+    let fragment = result.fragments().get(fragment).ok_or_else(mismatch)?;
+    let raw = fragment.raw();
     charge(work, 1, limits.max_correlation_checks)?;
-    charge(work, fragment.raw.len(), limits.max_correlation_checks)?;
+    charge(work, raw.len(), limits.max_correlation_checks)?;
+    charge(work, raw.spans().len(), limits.max_correlation_checks)?;
     charge(
         work,
-        fragment.raw.spans().len(),
+        fragment.objects().len(),
         limits.max_correlation_checks,
     )?;
-    charge(work, fragment.objects.len(), limits.max_correlation_checks)?;
     charge(
         work,
-        fragment.objects.spans().len(),
+        fragment.objects().spans().len(),
         limits.max_correlation_checks,
     )?;
-    if fragment.raw.len() > limits.max_application_bytes {
+    if raw.len() > limits.max_application_bytes {
         return Err(crate::Error::limit("dnp3_fragment_witness_bytes"));
     }
-    let h = header(&fragment.raw)?;
-    let code = FunctionCode::from_wire(h.function);
-    let class = match code {
-        FunctionCode::ActivateConfiguration => {
-            return Err(fail(
-                ErrorCode::UnsupportedTransport,
-                1,
-                "dnp3_workflow_outside_subset",
-            ))
-        }
-        FunctionCode::Confirm => MessageClass::Confirm,
-        code if code.is_request() => MessageClass::Request,
-        FunctionCode::Response => MessageClass::Response,
-        FunctionCode::UnsolicitedResponse => MessageClass::Unsolicited,
-        _ => return Err(mismatch()),
-    };
-    if fragment.control != h.control
-        || fragment.function != h.function
-        || fragment.sequence != h.sequence()
-        || fragment.class != class
-        || fragment.first != h.first()
-        || fragment.final_fragment != h.final_fragment()
-        || fragment.confirmation_requested != h.confirm_requested()
-        || fragment.iin != (h.length == 4).then(|| uint(fragment.raw.data(), 2, 2, true) as u16)
-        || fragment.objects != fragment.raw.slice(h.length..fragment.raw.len())?
-        || fragment.frames.is_empty()
-    {
-        return Err(mismatch());
+    let h = header(raw)?;
+    if FunctionCode::from_wire(h.function) == FunctionCode::ActivateConfiguration {
+        return Err(fail(
+            ErrorCode::UnsupportedTransport,
+            1,
+            "dnp3_workflow_outside_subset",
+        ));
     }
-    if address_kind(fragment.source) != "individual"
-        || address_kind(fragment.destination) != "individual"
+    if address_kind(fragment.source()) != "individual"
+        || address_kind(fragment.destination()) != "individual"
     {
         return Err(fail(
             ErrorCode::UnsupportedTransport,
@@ -636,114 +657,53 @@ pub fn verified_fragment_witness(
             "dnp3_confirmation_non_individual_address",
         ));
     }
-    let capture = fragment
-        .raw
-        .spans()
-        .first()
-        .ok_or_else(mismatch)?
-        .packet
-        .capture;
-    let mut transport = EvidenceBytes::default();
+    let capture = raw.spans().first().ok_or_else(mismatch)?.packet.capture;
     let mut packets = Vec::new();
     let mut links = Vec::new();
-    let mut direction = None;
-    let mut previous = None;
-    let mut final_seen = false;
-    let mut seen: BTreeMap<u8, Vec<u8>> = BTreeMap::new();
-    let mut frame_indices = BTreeSet::new();
-    for &index in &fragment.frames {
+    for &index in fragment.frames() {
         charge(work, 1, limits.max_correlation_checks)?;
-        if !frame_indices.insert(index) {
-            return Err(mismatch()); // one captured link witness cannot be listed twice
-        }
-        let frame = result.frames.get(index).ok_or_else(mismatch)?;
-        charge(work, frame.raw.len(), limits.max_correlation_checks)?;
-        charge(work, frame.raw.spans().len(), limits.max_correlation_checks)?;
-        charge(work, frame.user_data.len(), limits.max_correlation_checks)?;
+        let frame = &result.frames()[index];
+        charge(work, frame.raw().len(), limits.max_correlation_checks)?;
         charge(
             work,
-            frame.user_data.spans().len(),
+            frame.raw().spans().len(),
             limits.max_correlation_checks,
         )?;
-        if !frame.raw.validate()
-            || frame
-                .raw
-                .spans()
-                .iter()
-                .any(|s| s.packet.capture != capture)
+        charge(work, frame.user_data().len(), limits.max_correlation_checks)?;
+        charge(
+            work,
+            frame.user_data().spans().len(),
+            limits.max_correlation_checks,
+        )?;
+        // One stream can join packets of several captures; a witness cannot.
+        if frame
+            .raw()
+            .spans()
+            .iter()
+            .any(|s| s.packet.capture != capture)
         {
             return Err(mismatch());
         }
-        let (parsed, used) = parse_link(&frame.raw, 0, frame.stream_offset)?;
-        if used != frame.raw.len()
-            || frame.control != parsed.control
-            || frame.link_control != parsed.link_control
-            || frame.source != parsed.source
-            || frame.destination != parsed.destination
-            || frame.broadcast != parsed.broadcast
-            || frame.user_data != parsed.user_data
-            || parsed.source != fragment.source
-            || parsed.destination != fragment.destination
-            || direction.is_some_and(|d| d != parsed.link_control.direction)
-            || !parsed.link_control.primary
-            || !matches!(parsed.link_control.function, 3 | 4)
-            || link_issue(
-                parsed.control,
-                parsed.source,
-                parsed.destination,
-                parsed.user_data.len(),
-            )
-            .is_some()
-        {
-            return Err(mismatch());
-        }
-        direction = Some(parsed.link_control.direction);
-        let b = parsed.user_data.data(); // link_issue established a nonempty data frame
-        let sequence = b[0] & 63;
-        let expected = previous.map(|last: u8| (last + 1) & 63);
-        let duplicate = expected != Some(sequence)
-            && seen.get(&sequence).is_some_and(|old| old.as_slice() == b);
-        // A post-FIN APDU is a separate observation, not an in-assembly
-        // retransmission. Do not launder duplicate confirms into one fragment.
-        if final_seen {
-            return Err(mismatch());
-        }
-        if !duplicate {
-            if (previous.is_none() != (b[0] & 64 != 0))
-                || previous.is_some() && expected != Some(sequence)
-            {
-                return Err(mismatch());
-            }
-            transport.append(
-                &parsed.user_data.slice(1..b.len())?,
-                limits.max_application_bytes,
-            )?;
-            previous = Some(sequence);
-            final_seen = b[0] & 128 != 0;
-            seen.insert(sequence, b.to_vec());
-        }
-        packets.extend(parsed.raw.packets());
+        packets.extend(frame.raw().packets());
         links.push(FragmentLinkWitness {
             frame: index,
-            control: parsed.control,
-            header: parsed.raw.slice(0..10)?,
-            transport_control: b[0],
-            transport_header: parsed.user_data.slice(0..1)?,
-            frame_length: parsed.raw.len(),
-            frame_sha256: crate::sha256::digest(parsed.raw.data()),
+            control: frame.control(),
+            header: frame.raw().slice(0..10)?,
+            transport_control: frame.user_data().data()[0],
+            transport_header: frame.user_data().slice(0..1)?,
+            frame_length: frame.raw().len(),
+            frame_sha256: crate::sha256::digest(frame.raw().data()),
         });
-    }
-    if !final_seen || transport != fragment.raw {
-        return Err(mismatch());
     }
     packets.sort();
     packets.dedup();
+    let first = fragment.frames().first().ok_or_else(mismatch)?;
     Ok(FragmentWitness {
-        source: fragment.source,
-        destination: fragment.destination,
-        link_direction: direction.ok_or_else(mismatch)?,
+        source: fragment.source(),
+        destination: fragment.destination(),
+        link_direction: result.frames()[*first].link_control().direction,
         header: h,
-        header_bytes: fragment.raw.slice(0..h.length)?,
+        header_bytes: raw.slice(0..h.length)?,
         packets,
         links,
     })

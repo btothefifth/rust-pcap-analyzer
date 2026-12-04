@@ -57,13 +57,13 @@ fn dnp_transport_sequence_63_to_0_reassembles() {
         &Limits::default(),
     )
     .unwrap();
-    assert_eq!(parsed.frames.len(), 2);
-    assert_eq!(parsed.fragments.len(), 1);
-    assert_eq!(parsed.messages.len(), 1);
-    assert_eq!(parsed.messages[0].objects.data(), &[0x3c, 2, 6]);
-    assert!(parsed.messages[0].complete);
-    assert_eq!(parsed.messages[0].class, MessageClass::Request);
-    assert!(parsed.issues.is_empty());
+    assert_eq!(parsed.frames().len(), 2);
+    assert_eq!(parsed.fragments().len(), 1);
+    assert_eq!(parsed.messages().len(), 1);
+    assert_eq!(parsed.messages()[0].objects().data(), &[0x3c, 2, 6]);
+    assert!(parsed.messages()[0].complete());
+    assert_eq!(parsed.messages()[0].class(), MessageClass::Request);
+    assert!(parsed.issues().is_empty());
 }
 #[test]
 fn dnp_application_sequence_15_to_0_keeps_fragment_boundaries() {
@@ -72,12 +72,12 @@ fn dnp_application_sequence_15_to_0_keeps_fragment_boundaries() {
         &Limits::default(),
     )
     .unwrap();
-    assert_eq!(parsed.fragments.len(), 2);
-    assert_eq!(parsed.messages.len(), 1);
-    assert_eq!(parsed.messages[0].objects.data(), b"AB");
-    assert!(parsed.messages[0].complete);
-    assert_eq!(parsed.messages[0].first_sequence, 15);
-    assert_eq!(parsed.messages[0].fragments, vec![0, 1]);
+    assert_eq!(parsed.fragments().len(), 2);
+    assert_eq!(parsed.messages().len(), 1);
+    assert_eq!(parsed.messages()[0].objects().data(), b"AB");
+    assert!(parsed.messages()[0].complete());
+    assert_eq!(parsed.messages()[0].first_sequence(), 15);
+    assert_eq!(parsed.messages()[0].fragments(), vec![0, 1]);
 }
 #[test]
 fn bad_link_between_application_fragments_cannot_bridge_to_success() {
@@ -86,14 +86,14 @@ fn bad_link_between_application_fragments_cannot_bridge_to_success() {
         &Limits::default(),
     )
     .unwrap();
-    assert!(parsed.messages.iter().all(|m| !m.complete));
-    assert!(parsed.issues.iter().any(|i| i.code == "dnp3_crc_failure"));
+    assert!(parsed.messages().iter().all(|m| !m.complete()));
+    assert!(parsed.issues().iter().any(|i| i.code == "dnp3_crc_failure"));
     assert!(parsed
-        .issues
+        .issues()
         .iter()
         .any(|i| i.code == "dnp3_link_boundary_lost_no_resynchronization"));
     assert!(!parsed
-        .issues
+        .issues()
         .iter()
         .any(|i| i.code == "orphan_dnp3_application_fragment"));
 }
@@ -113,9 +113,9 @@ fn tcp_gap_never_crosses_a_dnp_transport_assembly() {
         &Limits::default(),
     )
     .unwrap();
-    assert!(parsed.messages.is_empty());
+    assert!(parsed.messages().is_empty());
     assert!(parsed
-        .issues
+        .issues()
         .iter()
         .any(|i| i.code == "incomplete_dnp3_transport_at_gap_or_eof"));
 }
@@ -134,7 +134,7 @@ fn end_to_end_dnp_reorders_tcp_deduplicates_and_separates_unsolicited() {
         .applications()
         .iter()
         .filter_map(|a| match &a.data {
-            ApplicationData::Dnp3(d) => Some(&d.messages),
+            ApplicationData::Dnp3(d) => Some(d.messages()),
             _ => None,
         })
         .flatten()
@@ -143,16 +143,16 @@ fn end_to_end_dnp_reorders_tcp_deduplicates_and_separates_unsolicited() {
     assert_eq!(
         messages
             .iter()
-            .filter(|m| m.class == MessageClass::Unsolicited)
+            .filter(|m| m.class() == MessageClass::Unsolicited)
             .count(),
         1
     );
     assert_eq!(
         messages
             .iter()
-            .find(|m| m.class == MessageClass::Request)
+            .find(|m| m.class() == MessageClass::Request)
             .unwrap()
-            .objects
+            .objects()
             .data(),
         &[0x3c, 2, 6]
     );
@@ -182,14 +182,14 @@ fn crc_failure_report_does_not_reject_unrelated_valid_unsolicited_message() {
     for a in analysis.applications() {
         if let ApplicationData::Dnp3(d) = &a.data {
             unsolicited += d
-                .messages
+                .messages()
                 .iter()
-                .filter(|m| m.class == MessageClass::Unsolicited)
+                .filter(|m| m.class() == MessageClass::Unsolicited)
                 .count();
             responses += d
-                .messages
+                .messages()
                 .iter()
-                .filter(|m| m.class == MessageClass::Response)
+                .filter(|m| m.class() == MessageClass::Response)
                 .count();
         }
     }
@@ -430,9 +430,9 @@ fn dnp_transport_gap_cannot_bridge_application_fragments() {
     bytes.extend(dnp_frame(&[0x83, 0, 0, b'X'], 2, 1)); // missing transport sequence 2
     bytes.extend(dnp_frame(&[0xc4, 0x40, 0x81, 0, 0, b'B'], 2, 1));
     let parsed = dnp3::decode(&stream(&bytes), &Limits::default()).unwrap();
-    assert!(parsed.messages.iter().all(|m| !m.complete));
+    assert!(parsed.messages().iter().all(|m| !m.complete()));
     assert!(parsed
-        .issues
+        .issues()
         .iter()
         .any(|i| i.code == "orphan_dnp3_application_fragment"));
 }
@@ -445,9 +445,9 @@ fn valid_dnp_application_wrap_and_other_address_pair_survive() {
     bytes.extend(dnp_frame(&[0xc4, 0x40, 0x81, 0, 0, b'B'], 2, 1));
     let parsed = dnp3::decode(&stream(&bytes), &Limits::default()).unwrap();
     assert!(parsed
-        .messages
+        .messages()
         .iter()
-        .any(|m| m.complete && m.objects.data() == b"AB"));
+        .any(|m| m.complete() && m.objects().data() == b"AB"));
 }
 
 #[test]
@@ -497,14 +497,14 @@ fn dnp_reserved_and_unknown_link_controls_remain_explicit_diagnostics() {
     bytes.extend_from_slice(&secondary);
     let parsed = dnp3::decode(&stream(&bytes), &Limits::default()).unwrap();
 
-    assert_eq!(parsed.frames.len(), 2);
+    assert_eq!(parsed.frames().len(), 2);
     assert!(parsed
-        .issues
+        .issues()
         .iter()
         .any(|issue| issue.code == "dnp3_reserved_link_control_bit"));
     assert_eq!(
         parsed
-            .issues
+            .issues()
             .iter()
             .filter(|issue| issue.code == "dnp3_reserved_link_control_bit")
             .count(),
@@ -512,13 +512,13 @@ fn dnp_reserved_and_unknown_link_controls_remain_explicit_diagnostics() {
     );
     assert_eq!(
         parsed
-            .issues
+            .issues()
             .iter()
             .filter(|issue| issue.code == "unsupported_dnp3_link_function")
             .count(),
         2
     );
-    assert!(parsed.messages.is_empty());
+    assert!(parsed.messages().is_empty());
 }
 
 #[test]

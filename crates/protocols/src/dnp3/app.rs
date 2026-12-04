@@ -222,33 +222,110 @@ impl MessageClass {
         }
     }
 }
+/// One transport-complete application fragment. The header fields are read
+/// from `raw`, `objects` is `raw` after the header and `frames` index the link
+/// frames that carried it in the same [`Dnp3Result`]; only the decoder builds it.
 #[derive(Clone, Debug)]
 pub struct ApplicationFragment {
-    pub source: u16,
-    pub destination: u16,
-    pub control: u8,
-    pub function: u8,
-    pub sequence: u8,
-    pub class: MessageClass,
-    pub iin: Option<u16>,
-    pub first: bool,
-    pub final_fragment: bool,
-    pub confirmation_requested: bool,
-    pub frames: Vec<usize>,
-    pub raw: EvidenceBytes,
-    pub objects: EvidenceBytes,
+    source: u16,
+    destination: u16,
+    control: u8,
+    function: u8,
+    sequence: u8,
+    class: MessageClass,
+    iin: Option<u16>,
+    first: bool,
+    final_fragment: bool,
+    confirmation_requested: bool,
+    frames: Vec<usize>,
+    raw: EvidenceBytes,
+    objects: EvidenceBytes,
 }
+impl ApplicationFragment {
+    pub fn source(&self) -> u16 {
+        self.source
+    }
+    pub fn destination(&self) -> u16 {
+        self.destination
+    }
+    pub fn control(&self) -> u8 {
+        self.control
+    }
+    pub fn function(&self) -> u8 {
+        self.function
+    }
+    pub fn sequence(&self) -> u8 {
+        self.sequence
+    }
+    pub fn class(&self) -> MessageClass {
+        self.class
+    }
+    pub fn iin(&self) -> Option<u16> {
+        self.iin
+    }
+    pub fn first(&self) -> bool {
+        self.first
+    }
+    pub fn final_fragment(&self) -> bool {
+        self.final_fragment
+    }
+    pub fn confirmation_requested(&self) -> bool {
+        self.confirmation_requested
+    }
+    pub fn frames(&self) -> &[usize] {
+        &self.frames
+    }
+    pub fn raw(&self) -> &EvidenceBytes {
+        &self.raw
+    }
+    pub fn objects(&self) -> &EvidenceBytes {
+        &self.objects
+    }
+}
+
+/// Fragments of one address pair and class joined in FIR..FIN sequence order.
+/// `objects` concatenates their object bytes and `packets` lists every packet
+/// of every link frame involved; only the decoder builds it.
 #[derive(Clone, Debug)]
 pub struct ApplicationMessage {
-    pub source: u16,
-    pub destination: u16,
-    pub function: u8,
-    pub first_sequence: u8,
-    pub class: MessageClass,
-    pub complete: bool,
-    pub fragments: Vec<usize>,
-    pub packets: Vec<PacketId>,
-    pub objects: EvidenceBytes,
+    source: u16,
+    destination: u16,
+    function: u8,
+    first_sequence: u8,
+    class: MessageClass,
+    complete: bool,
+    fragments: Vec<usize>,
+    packets: Vec<PacketId>,
+    objects: EvidenceBytes,
+}
+impl ApplicationMessage {
+    pub fn source(&self) -> u16 {
+        self.source
+    }
+    pub fn destination(&self) -> u16 {
+        self.destination
+    }
+    pub fn function(&self) -> u8 {
+        self.function
+    }
+    pub fn first_sequence(&self) -> u8 {
+        self.first_sequence
+    }
+    pub fn class(&self) -> MessageClass {
+        self.class
+    }
+    pub fn complete(&self) -> bool {
+        self.complete
+    }
+    pub fn fragments(&self) -> &[usize] {
+        &self.fragments
+    }
+    pub fn packets(&self) -> &[PacketId] {
+        &self.packets
+    }
+    pub fn objects(&self) -> &EvidenceBytes {
+        &self.objects
+    }
 }
 
 pub(super) fn app_fragment(
@@ -412,7 +489,7 @@ impl Applications {
         let app_key = (frag.source, frag.destination, frag.class);
         let mut packets = Vec::new();
         for i in &frag.frames {
-            packets.extend(out.frames[*i].raw.packets());
+            packets.extend(out.frames[*i].raw().packets());
         }
         packets.sort();
         packets.dedup();

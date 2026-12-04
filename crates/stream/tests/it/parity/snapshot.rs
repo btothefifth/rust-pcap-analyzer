@@ -337,16 +337,16 @@ fn issue(facts: &mut Facts, scope: &Scope, protocol: &str, kind: &str) {
 
 fn dnp3(facts: &mut Facts, scope: &Scope, result: &Dnp3Result) {
     let subject = Subject::Scope(scope.clone());
-    if !result.frames.is_empty() {
+    if !result.frames().is_empty() {
         let links = result
-            .frames
+            .frames()
             .iter()
             .map(|frame| Dnp3Link {
-                offset: frame.stream_offset,
-                sha256: sha256::digest(frame.raw.data()),
-                control: frame.control,
-                source: frame.source,
-                destination: frame.destination,
+                offset: frame.stream_offset(),
+                sha256: sha256::digest(frame.raw().data()),
+                control: frame.control(),
+                source: frame.source(),
+                destination: frame.destination(),
             })
             .collect();
         put(
@@ -356,18 +356,18 @@ fn dnp3(facts: &mut Facts, scope: &Scope, result: &Dnp3Result) {
             Value::Dnp3Link(links),
         );
     }
-    if !result.messages.is_empty() {
+    if !result.messages().is_empty() {
         let messages = result
-            .messages
+            .messages()
             .iter()
             .map(|message| Dnp3Message {
-                source: message.source,
-                destination: message.destination,
-                function: message.function,
-                sequence: message.first_sequence,
-                class: message.class.as_str().to_owned(),
-                complete: message.complete,
-                objects_sha256: sha256::digest(message.objects.data()),
+                source: message.source(),
+                destination: message.destination(),
+                function: message.function(),
+                sequence: message.first_sequence(),
+                class: message.class().as_str().to_owned(),
+                complete: message.complete(),
+                objects_sha256: sha256::digest(message.objects().data()),
             })
             .collect();
         put(
@@ -377,12 +377,12 @@ fn dnp3(facts: &mut Facts, scope: &Scope, result: &Dnp3Result) {
             Value::Dnp3Messages(messages),
         );
     }
-    for code in result
-        .issues
-        .iter()
-        .map(|issue| issue.code)
-        .chain(result.rejected_link_ranges.iter().map(|range| range.code))
-    {
+    for code in result.issues().iter().map(|issue| issue.code).chain(
+        result
+            .rejected_link_ranges()
+            .iter()
+            .map(|range| range.code()),
+    ) {
         issue(facts, scope, "dnp3", code);
     }
 }
@@ -456,23 +456,23 @@ fn resolve(analysis: &Analysis, reference: &EngineRef) -> (String, MessageRef) {
             )
         }
         ApplicationData::Dnp3(result) => {
-            let message = &result.messages[reference.message];
-            let (controller, outstation) = if message.class == MessageClass::Request {
-                (message.source, message.destination)
+            let message = &result.messages()[reference.message];
+            let (controller, outstation) = if message.class() == MessageClass::Request {
+                (message.source(), message.destination())
             } else {
-                (message.destination, message.source)
+                (message.destination(), message.source())
             };
             let mut raw = Vec::new();
-            for index in &message.fragments {
-                raw.extend_from_slice(result.fragments[*index].raw.data());
+            for index in message.fragments() {
+                raw.extend_from_slice(result.fragments()[*index].raw().data());
             }
             let first_byte = message
-                .fragments
+                .fragments()
                 .first()
-                .and_then(|index| result.fragments[*index].raw.spans().first())
+                .and_then(|index| result.fragments()[*index].raw().spans().first())
                 .map(|span| (span.packet.frame, span.packet_start));
             (
-                format!("{controller}:{outstation}:{}", message.first_sequence),
+                format!("{controller}:{outstation}:{}", message.first_sequence()),
                 MessageRef {
                     direction: application.direction as u8,
                     first_byte,
@@ -527,17 +527,17 @@ fn confirmations(facts: &mut Facts, analysis: &Analysis, flows: &[FlowId]) {
         let ApplicationData::Dnp3(result) = &application.data else {
             panic!("snapshot view: confirmation fragment outside a DNP3 application");
         };
-        let header = fragment.witness.header;
+        let header = fragment.witness.header();
         Participant {
             direction: fragment.direction as u8,
-            source: fragment.witness.source,
-            destination: fragment.witness.destination,
-            function: header.function,
+            source: fragment.witness.source(),
+            destination: fragment.witness.destination(),
+            function: header.function(),
             sequence: header.sequence(),
             unsolicited: header.unsolicited(),
             confirm_requested: header.confirm_requested(),
-            link_direction: fragment.witness.link_direction,
-            sha256: sha256::digest(result.fragments[fragment.reference.fragment].raw.data()),
+            link_direction: fragment.witness.link_direction(),
+            sha256: sha256::digest(result.fragments()[fragment.reference.fragment].raw().data()),
         }
     };
     for candidate in &analysis.dnp3_confirmation_candidates {
@@ -567,10 +567,10 @@ fn confirmations(facts: &mut Facts, analysis: &Analysis, flows: &[FlowId]) {
         excluded.sort();
         let subject = Subject::Confirmation {
             flow,
-            source: first.witness.source,
-            destination: first.witness.destination,
-            sequence: first.witness.header.sequence(),
-            unsolicited: first.witness.header.unsolicited(),
+            source: first.witness.source(),
+            destination: first.witness.destination(),
+            sequence: first.witness.header().sequence(),
+            unsolicited: first.witness.header().unsolicited(),
         };
         put(
             facts,

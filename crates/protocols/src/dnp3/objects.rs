@@ -1321,35 +1321,10 @@ pub fn fragment_json(
     fragment: &crate::dnp3::ApplicationFragment,
     limits: Limits,
 ) -> crate::json::Json {
-    // The public fragment type is mutable by callers. Do not let a forged
-    // metadata field select semantics inconsistent with its actual raw bytes.
     let result = (|| -> Result<Report<'_>> {
-        let raw = fragment.raw.data();
-        let header = if matches!(fragment.function, 0x81 | 0x82) {
-            4
-        } else {
-            2
-        };
-        if raw.len() < header || raw[0] != fragment.control || raw[1] != fragment.function {
-            return Err(fail(
-                ErrorCode::Invariant,
-                0,
-                "dnp3_fragment_metadata_mismatch",
-            ));
-        }
-        let expected = fragment.raw.slice(header..raw.len())?;
-        if expected.data() != fragment.objects.data()
-            || expected.spans() != fragment.objects.spans()
-        {
-            return Err(fail(
-                ErrorCode::Invariant,
-                header,
-                "dnp3_fragment_object_witness_mismatch",
-            ));
-        }
-        if raw[0] & 0xc0 != 0xc0 {
+        if !fragment.first() || !fragment.final_fragment() {
             let mut out = Report::new(
-                &fragment.objects,
+                fragment.objects(),
                 "dnp3",
                 "incomplete_application_message",
                 limits,
@@ -1365,8 +1340,8 @@ pub fn fragment_json(
             return Ok(out);
         }
         decode(
-            &fragment.objects,
-            Context::from_function(fragment.function),
+            fragment.objects(),
+            Context::from_function(fragment.function()),
             limits,
         )
     })();

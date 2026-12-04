@@ -1,8 +1,9 @@
-//! Fixed independent wire fixtures plus mutations at the public evidence seam.
+//! Fixed independent wire fixtures and genuinely invalid decoded evidence. Forged
+//! decoder fields are compile errors; see `pcap_evidence_protocols::dnp3::opacity`.
 //! These tests do not use the candidate implementation to compute expected keys.
 use pcap_evidence::{
     correlate::{self, Dnp3ConfirmationCandidate, FragmentRef},
-    dnp3::{self, Dnp3Result, MessageClass},
+    dnp3::{self, Dnp3Result},
     engine::{self, ApplicationAnalysis, ApplicationData, Config},
     json::Json,
     provenance::{EvidenceBytes, PacketId, SourceSpan},
@@ -69,12 +70,6 @@ fn data(a: &ApplicationAnalysis) -> &Dnp3Result {
     };
     result
 }
-fn data_mut(a: &mut ApplicationAnalysis) -> &mut Dnp3Result {
-    let ApplicationData::Dnp3(result) = &mut a.data else {
-        panic!("DNP3 fixture")
-    };
-    result
-}
 fn pair() -> Vec<ApplicationAnalysis> {
     vec![
         app(&["solicited_confirm"], 0),
@@ -137,18 +132,18 @@ fn solicited_candidate_has_exact_fragment_and_crc_checked_header_witnesses() {
     );
     let confirm = &row.confirms[0].witness;
     let target = &row.targets[0].witness;
-    assert_eq!((confirm.source, confirm.destination), (1, 1024));
-    assert_eq!((target.source, target.destination), (1024, 1));
-    assert!(confirm.link_direction);
-    assert!(!target.link_direction);
-    assert_eq!(confirm.header_bytes.data(), &[0xc5, 0]);
-    assert_eq!(target.header_bytes.data(), &[0xe5, 0x81, 0, 0]);
-    assert_eq!(confirm.header.sequence(), 5);
-    assert!(!confirm.header.confirm_requested());
-    assert!(!confirm.header.unsolicited());
-    assert!(target.header.confirm_requested());
+    assert_eq!((confirm.source(), confirm.destination()), (1, 1024));
+    assert_eq!((target.source(), target.destination()), (1024, 1));
+    assert!(confirm.link_direction());
+    assert!(!target.link_direction());
+    assert_eq!(confirm.header_bytes().data(), &[0xc5, 0]);
+    assert_eq!(target.header_bytes().data(), &[0xe5, 0x81, 0, 0]);
+    assert_eq!(confirm.header().sequence(), 5);
+    assert!(!confirm.header().confirm_requested());
+    assert!(!confirm.header().unsolicited());
+    assert!(target.header().confirm_requested());
     assert_eq!(
-        confirm.header_bytes.spans(),
+        confirm.header_bytes().spans(),
         &[SourceSpan {
             start: 0,
             end: 2,
@@ -157,7 +152,7 @@ fn solicited_candidate_has_exact_fragment_and_crc_checked_header_witnesses() {
         }]
     );
     assert_eq!(
-        target.header_bytes.spans(),
+        target.header_bytes().spans(),
         &[SourceSpan {
             start: 0,
             end: 4,
@@ -165,28 +160,28 @@ fn solicited_candidate_has_exact_fragment_and_crc_checked_header_witnesses() {
             packet_start: 65,
         }]
     );
-    assert_eq!(confirm.packets, vec![id(10)]);
-    assert_eq!(target.packets, vec![id(20)]);
+    assert_eq!(confirm.packets(), vec![id(10)]);
+    assert_eq!(target.packets(), vec![id(20)]);
     assert_eq!(
-        confirm.links[0].header.data(),
+        confirm.links()[0].header().data(),
         &hex::decode("056408c4000401009a19")
     );
     assert_eq!(
-        target.links[0].header.data(),
+        target.links()[0].header().data(),
         &hex::decode("05640a44010000046788")
     );
-    assert_eq!(confirm.links[0].header.spans()[0].packet_start, 54);
+    assert_eq!(confirm.links()[0].header().spans()[0].packet_start, 54);
     assert_eq!(
-        confirm.links[0].transport_header.spans()[0].packet_start,
+        confirm.links()[0].transport_header().spans()[0].packet_start,
         64
     );
-    assert_eq!(confirm.links[0].transport_header.data(), &[0xc0]);
+    assert_eq!(confirm.links()[0].transport_header().data(), &[0xc0]);
     assert_eq!(
-        sha256::hex(&confirm.links[0].frame_sha256),
+        sha256::hex(&confirm.links()[0].frame_sha256()),
         "e7649410719699401bdec5959d3f8f3dce8cbe010b6f9dc10f040ed862c14cda"
     );
     assert_eq!(
-        sha256::hex(&target.links[0].frame_sha256),
+        sha256::hex(&target.links()[0].frame_sha256()),
         "4d97abd4e5103d92ed4f68c269cc063a32cdbd9d129001e067670806596ad698"
     );
     assert!(row.error.is_none());
@@ -202,10 +197,10 @@ fn unsolicited_confirm_pairs_only_inside_its_separate_namespace() {
     assert_eq!(rows.len(), 2);
     for (i, row) in rows.iter().enumerate() {
         assert_eq!(row.status, "candidate_confirmation");
-        assert_eq!(row.confirms[0].witness.header.unsolicited(), i == 1);
-        assert_eq!(row.targets[0].witness.header.unsolicited(), i == 1);
+        assert_eq!(row.confirms[0].witness.header().unsolicited(), i == 1);
+        assert_eq!(row.targets[0].witness.header().unsolicited(), i == 1);
         assert_eq!(
-            row.targets[0].witness.header.function,
+            row.targets[0].witness.header().function(),
             if i == 1 { 0x82 } else { 0x81 }
         );
     }
@@ -264,8 +259,8 @@ fn observed_opposite_dir_is_used_without_inventing_a_role_mapping() {
         app(&["target_same_dir"], 1),
     ]);
     assert_eq!(rows[0].status, "candidate_confirmation");
-    assert!(!rows[0].confirms[0].witness.link_direction);
-    assert!(rows[0].targets[0].witness.link_direction);
+    assert!(!rows[0].confirms[0].witness.link_direction());
+    assert!(rows[0].targets[0].witness.link_direction());
 }
 
 #[test]
@@ -279,7 +274,7 @@ fn target_without_con_is_excluded_not_promoted() {
     assert!(!rows[0].excluded_targets[0]
         .fragment
         .witness
-        .header
+        .header()
         .confirm_requested());
 }
 
@@ -305,8 +300,8 @@ fn duplicate_targets_are_all_retained_without_selecting_one() {
     assert_eq!(rows[0].status, "ambiguous");
     assert_eq!(rows[0].reason, "duplicate_or_reused_response_identifier");
     assert_eq!(rows[0].targets.len(), 2);
-    assert_eq!(rows[0].targets[0].witness.packets, vec![id(20)]);
-    assert_eq!(rows[0].targets[1].witness.packets, vec![id(21)]);
+    assert_eq!(rows[0].targets[0].witness.packets(), vec![id(20)]);
+    assert_eq!(rows[0].targets[1].witness.packets(), vec![id(21)]);
 }
 
 #[test]
@@ -349,8 +344,8 @@ fn multiple_outstations_remain_separate() {
     for row in rows {
         assert_eq!(row.status, "candidate_confirmation");
         assert_eq!(
-            row.confirms[0].witness.destination,
-            row.targets[0].witness.source
+            row.confirms[0].witness.destination(),
+            row.targets[0].witness.source()
         );
     }
 }
@@ -362,20 +357,20 @@ fn confirmation_targets_one_application_fragment_not_the_message_first_sequence(
         app(&["target_first_15", "target_final_0"], 1),
     ];
     let result = data(&apps[1]);
-    assert_eq!(result.messages.len(), 1);
-    assert!(result.messages[0].complete);
-    assert_eq!(result.messages[0].first_sequence, 15);
-    assert_eq!(result.fragments.len(), 2);
+    assert_eq!(result.messages().len(), 1);
+    assert!(result.messages()[0].complete());
+    assert_eq!(result.messages()[0].first_sequence(), 15);
+    assert_eq!(result.fragments().len(), 2);
     let rows = candidates(&apps);
     assert_eq!(rows[0].status, "candidate_confirmation");
     assert_eq!(rows[0].targets[0].reference.fragment, 1);
-    assert_eq!(rows[0].targets[0].witness.header.sequence(), 0);
+    assert_eq!(rows[0].targets[0].witness.header().sequence(), 0);
     assert_eq!(
-        rows[0].targets[0].witness.header_bytes.data(),
+        rows[0].targets[0].witness.header_bytes().data(),
         &[0x60, 0x81, 0, 0]
     );
-    assert_eq!(rows[0].targets[0].witness.packets, vec![id(21)]);
-    for fragment in &result.fragments {
+    assert_eq!(rows[0].targets[0].witness.packets(), vec![id(21)]);
+    for fragment in result.fragments() {
         let json = json::document(
             semantics::dnp3::fragment_json(fragment, semantics::Limits::default()).encode(),
         );
@@ -391,7 +386,7 @@ fn a_transport_complete_target_does_not_require_a_complete_application_message()
         ("target_final_0", "confirm_0"),
     ] {
         let apps = [app(&[confirm], 0), app(&[target], 1)];
-        assert!(data(&apps[1]).messages.iter().all(|m| !m.complete));
+        assert!(data(&apps[1]).messages().iter().all(|m| !m.complete()));
         let rows = candidates(&apps);
         assert_eq!(rows[0].status, "candidate_confirmation");
         assert_eq!(rows[0].targets[0].reference.fragment, 0);
@@ -414,11 +409,11 @@ fn sequence_rollover_is_not_an_invented_transaction_epoch() {
     assert_eq!(rows.len(), 2);
     let zero = rows
         .iter()
-        .find(|r| r.confirms[0].witness.header.sequence() == 0)
+        .find(|r| r.confirms[0].witness.header().sequence() == 0)
         .unwrap();
     let fifteen = rows
         .iter()
-        .find(|r| r.confirms[0].witness.header.sequence() == 15)
+        .find(|r| r.confirms[0].witness.header().sequence() == 15)
         .unwrap();
     assert_eq!(zero.status, "candidate_confirmation");
     assert_eq!(fifteen.status, "ambiguous");
@@ -446,128 +441,32 @@ fn malformed_confirm_controls_broadcast_and_bad_uns_remain_unclassified() {
 }
 
 #[test]
-fn every_public_fragment_metadata_field_is_rechecked_for_both_participants() {
+fn truncated_wire_prefixes_decode_to_no_witness_and_no_candidate() {
+    // Forged truncated `raw` fields are compile errors (`dnp3::opacity`); a
+    // capture that genuinely carries only a prefix must not yield a witness.
     for participant in 0..2 {
-        for mutation in 0..13 {
+        let name = ["solicited_confirm", "solicited_target"][participant];
+        let full = wire(name);
+        for n in 0..full.len() {
+            let raw = EvidenceBytes::from_packet(&full[..n], id(40), 54);
+            let stream = StreamResult {
+                base_sequence: Some(1000),
+                anchored_by_syn: true,
+                chunks: vec![StreamChunk {
+                    offset: 0,
+                    bytes: raw,
+                }],
+                gaps: vec![],
+                conflicts: vec![],
+                duplicate_observed_bytes: 0,
+            };
             let mut apps = pair();
-            let fragment = &mut data_mut(&mut apps[participant]).fragments[0];
-            match mutation {
-                0 => fragment.source ^= 1,
-                1 => fragment.destination ^= 1,
-                2 => fragment.control ^= 1,
-                3 => fragment.function = 1,
-                4 => fragment.sequence ^= 1,
-                5 => fragment.class = MessageClass::Unknown,
-                6 => fragment.iin = Some(9),
-                7 => fragment.first = !fragment.first,
-                8 => fragment.final_fragment = !fragment.final_fragment,
-                9 => fragment.confirmation_requested = !fragment.confirmation_requested,
-                10 => fragment.frames.clear(),
-                11 => fragment.frames[0] = usize::MAX,
-                _ => fragment.objects = EvidenceBytes::from_packet(&[9], id(90), 65),
-            }
-            let rows = candidates(&apps);
-            no_candidate(&rows);
+            apps[participant].data =
+                ApplicationData::Dnp3(dnp3::decode(&stream, &Limits::default()).unwrap());
             assert!(
-                rows.iter().any(|r| r.status == "unclassified"),
-                "{participant}/{mutation}"
+                data(&apps[participant]).fragments().is_empty(),
+                "{name}/{n}"
             );
-        }
-    }
-}
-
-#[test]
-fn forged_public_link_fields_crc_and_source_offsets_are_not_witnesses() {
-    for participant in 0..2 {
-        for mutation in 0..10 {
-            let mut apps = pair();
-            let frame = &mut data_mut(&mut apps[participant]).frames[0];
-            let packet = frame.raw.packets()[0];
-            match mutation {
-                0 => frame.control ^= 0x20,
-                1 => frame.link_control.direction = !frame.link_control.direction,
-                2 => frame.source ^= 1,
-                3 => frame.destination ^= 1,
-                4 => frame.broadcast = !frame.broadcast,
-                5 => {
-                    frame.user_data = EvidenceBytes::from_packet(frame.user_data.data(), packet, 65)
-                }
-                6 | 7 => {
-                    let mut raw = frame.raw.data().to_vec();
-                    let at = if mutation == 6 { 8 } else { raw.len() - 1 };
-                    raw[at] ^= 1;
-                    frame.raw = EvidenceBytes::from_packet(&raw, packet, 54);
-                }
-                8 => frame.raw = EvidenceBytes::from_packet(frame.raw.data(), packet, 55),
-                _ => frame.raw = EvidenceBytes::from_packet(frame.raw.data(), packet, usize::MAX),
-            }
-            let rows = candidates(&apps);
-            no_candidate(&rows);
-            assert!(rows.iter().any(|r| r.error.is_some()));
-        }
-    }
-}
-
-#[test]
-fn public_apdu_role_rewrite_cannot_hide_a_duplicate_confirm_from_verification() {
-    let mut apps = vec![
-        app(&["solicited_confirm", "solicited_confirm"], 0),
-        app(&["solicited_target"], 1),
-    ];
-    let f = &mut data_mut(&mut apps[0]).fragments[1];
-    // All public APDU fields agree with this forged READ, but the link frame
-    // still carries the second original CONFIRM. A prefilter would hide it.
-    f.raw = EvidenceBytes::from_packet(&[0xc5, 1], id(11), 65);
-    f.function = 1;
-    f.class = MessageClass::Request;
-    let rows = candidates(&apps);
-    no_candidate(&rows);
-    assert!(rows.iter().any(|r| r.status == "unclassified"));
-    assert!(rows
-        .iter()
-        .any(|r| r.status == "ambiguous" && !r.confirms.is_empty()));
-}
-
-#[test]
-fn reused_frame_indices_and_post_fin_duplicates_cannot_be_laundered() {
-    for duplicated_index in [true, false] {
-        let mut apps = pair();
-        let d = data_mut(&mut apps[0]);
-        let second = if duplicated_index {
-            0
-        } else {
-            d.frames.push(d.frames[0].clone());
-            1
-        };
-        d.fragments[0].frames.push(second);
-        no_candidate(&candidates(&apps));
-    }
-}
-
-#[test]
-fn selected_application_header_source_spans_are_rechecked_not_just_bytes() {
-    let mut apps = pair();
-    let f = &mut data_mut(&mut apps[1]).fragments[0];
-    f.raw = EvidenceBytes::from_packet(f.raw.data(), id(20), 66);
-    no_candidate(&candidates(&apps));
-}
-
-#[test]
-fn all_truncated_link_and_application_prefixes_are_explicit_not_candidates() {
-    for participant in 0..2 {
-        let original = pair();
-        let d = data(&original[participant]);
-        for n in 0..d.frames[0].raw.len() {
-            let mut apps = pair();
-            data_mut(&mut apps[participant]).frames[0].raw = d.frames[0].raw.slice(0..n).unwrap();
-            let rows = candidates(&apps);
-            no_candidate(&rows);
-            assert!(rows.iter().any(|r| r.error.is_some()));
-        }
-        for n in 0..d.fragments[0].raw.len() {
-            let mut apps = pair();
-            data_mut(&mut apps[participant]).fragments[0].raw =
-                d.fragments[0].raw.slice(0..n).unwrap();
             no_candidate(&candidates(&apps));
         }
     }
@@ -590,11 +489,11 @@ fn transport_wrap_and_reordered_duplicates_preserve_selected_header_and_all_pack
     let rows = candidates(&apps);
     assert_eq!(rows[0].status, "candidate_confirmation");
     let w = &rows[0].targets[0].witness;
-    assert_eq!(w.header_bytes.data(), &[0xe5, 0x81, 0, 0]);
-    assert_eq!(w.packets, vec![id(20), id(21), id(22), id(23)]);
-    assert_eq!(w.links.len(), 4);
+    assert_eq!(w.header_bytes().data(), &[0xe5, 0x81, 0, 0]);
+    assert_eq!(w.packets(), vec![id(20), id(21), id(22), id(23)]);
+    assert_eq!(w.links().len(), 4);
     assert_eq!(
-        w.header_bytes.spans(),
+        w.header_bytes().spans(),
         &[
             SourceSpan {
                 start: 0,
@@ -617,7 +516,7 @@ fn transport_wrap_and_reordered_duplicates_preserve_selected_header_and_all_pack
         ]
     );
     assert!(data(&apps[1])
-        .issues
+        .issues()
         .iter()
         .any(|i| i.code == "reordered_duplicate_dnp3_transport_segment"));
 }
@@ -634,8 +533,8 @@ fn missing_or_conflicting_transport_bytes_never_create_a_target() {
         ],
     ] {
         let apps = [app(&["solicited_confirm"], 0), app(&parts, 1)];
-        assert!(data(&apps[1]).fragments.is_empty());
-        assert!(!data(&apps[1]).issues.is_empty());
+        assert!(data(&apps[1]).fragments().is_empty());
+        assert!(!data(&apps[1]).issues().is_empty());
         let rows = candidates(&apps);
         assert_eq!(rows[0].status, "unmatched_confirmation");
     }
@@ -644,9 +543,9 @@ fn missing_or_conflicting_transport_bytes_never_create_a_target() {
 #[test]
 fn invalid_witness_taints_only_its_flow_without_using_its_forged_key() {
     let mut apps = pair();
-    let mut bad = app_at(&["solicited_target"], 1, 30, 0);
-    data_mut(&mut bad).fragments[0].sequence = 7;
-    apps.push(bad);
+    // UNS on a solicited response is a genuine application-control conflict,
+    // so this target has no verified identifier to choose a bucket with.
+    apps.push(app_at(&["target_bad_uns"], 1, 30, 0));
     let rows = candidates(&apps);
     no_candidate(&rows);
     assert!(rows.iter().any(|r| r.status == "ambiguous"));
@@ -680,12 +579,15 @@ fn object_payload_does_not_become_a_decoded_value_through_confirmation_correlati
     let rows = candidates(&apps);
     assert_eq!(rows[0].status, "candidate_confirmation");
     assert_eq!(
-        rows[0].targets[0].witness.header_bytes.data(),
+        rows[0].targets[0].witness.header_bytes().data(),
         &[0xe5, 0x81, 0, 0]
     );
     let objects = json::document(
-        semantics::dnp3::fragment_json(&data(&apps[1]).fragments[0], semantics::Limits::default())
-            .encode(),
+        semantics::dnp3::fragment_json(
+            &data(&apps[1]).fragments()[0],
+            semantics::Limits::default(),
+        )
+        .encode(),
     );
     assert!(!objects.any_member("kind", "object_value"));
 }
@@ -772,7 +674,7 @@ fn budget_exhaustion_is_typed_and_never_returns_partial_candidates() {
     let d = data(&apps[0]);
     let mut work = usize::MAX;
     assert_eq!(
-        workflow::verified_fragment_witness(d, &d.fragments[0], &Limits::default(), &mut work)
+        workflow::fragment_witness(d, 0, &Limits::default(), &mut work)
             .unwrap_err()
             .code,
         ErrorCode::LimitExceeded
@@ -834,12 +736,12 @@ fn fixed_capture_reaches_engine_and_deterministic_root_json_with_exact_timestamp
     assert_eq!(a.dnp3_confirmation_candidates.len(), 1);
     let row = &a.dnp3_confirmation_candidates[0];
     assert_eq!(row.status, "candidate_confirmation");
-    assert_eq!(row.targets[0].witness.packets[0].frame, 4);
-    assert_eq!(row.confirms[0].witness.packets[0].frame, 5);
-    assert_eq!(row.targets[0].witness.packets[0].record_offset, 234);
-    assert_eq!(row.confirms[0].witness.packets[0].record_offset, 321);
+    assert_eq!(row.targets[0].witness.packets()[0].frame, 4);
+    assert_eq!(row.confirms[0].witness.packets()[0].frame, 5);
+    assert_eq!(row.targets[0].witness.packets()[0].record_offset, 234);
+    assert_eq!(row.confirms[0].witness.packets()[0].record_offset, 321);
     assert_eq!(
-        row.confirms[0].witness.header_bytes.spans()[0].packet_start,
+        row.confirms[0].witness.header_bytes().spans()[0].packet_start,
         65
     );
     assert_eq!(a.packets[3].metadata.timestamp.unwrap().ticks, 4_000_000);
@@ -950,9 +852,7 @@ fn app_from_capture(name: &str, direction: usize, capture: [u8; 32]) -> Applicat
 #[test]
 fn invalid_fragment_taints_only_its_capture_and_numeric_flow() {
     let mut apps = pair();
-    let mut other = app_from_capture("solicited_target", 1, [43; 32]);
-    data_mut(&mut other).fragments[0].sequence = 7;
-    apps.push(other);
+    apps.push(app_from_capture("target_bad_uns", 1, [43; 32]));
     let rows = candidates(&apps);
     assert_eq!(
         rows.iter()
@@ -977,18 +877,43 @@ fn invalid_fragment_taints_only_its_capture_and_numeric_flow() {
 #[test]
 fn invalid_fragment_with_unknown_capture_scope_is_explicit_and_conservative() {
     let mut apps = pair();
-    let mut bad = app_from_capture("solicited_target", 1, [43; 32]);
-    // Keep the supplied link source in capture B while replacing APDU source
-    // with capture C. No coherent source scope can be assigned to this row.
-    let fragment = &mut data_mut(&mut bad).fragments[0];
-    fragment.raw = EvidenceBytes::from_packet(
-        fragment.raw.data(),
-        PacketId {
-            capture: [44; 32],
-            ..id(30)
-        },
-        65,
-    );
+    // The transport segments of one target arrive in packets from two captures,
+    // so the reassembled fragment has no coherent source scope.
+    let mut raw = EvidenceBytes::default();
+    for (i, name) in ["transport_first", "transport_middle", "transport_final"]
+        .into_iter()
+        .enumerate()
+    {
+        let capture = if i == 0 { [43; 32] } else { [44; 32] };
+        let packet = PacketId {
+            capture,
+            ..id(30 + i as u64)
+        };
+        raw.append(
+            &EvidenceBytes::from_packet(&wire(name), packet, 54),
+            1024 * 1024,
+        )
+        .unwrap();
+    }
+    let stream = StreamResult {
+        base_sequence: Some(1000),
+        anchored_by_syn: true,
+        chunks: vec![StreamChunk {
+            offset: 0,
+            bytes: raw,
+        }],
+        gaps: vec![],
+        conflicts: vec![],
+        duplicate_observed_bytes: 0,
+    };
+    let bad = ApplicationAnalysis {
+        flow: 0,
+        direction: 1,
+        protocol: "dnp3",
+        data: ApplicationData::Dnp3(dnp3::decode(&stream, &Limits::default()).unwrap()),
+    };
+    assert_eq!(data(&bad).fragments().len(), 1);
+    assert!(data(&bad).fragments()[0].raw().capture_scope().is_none());
     apps.push(bad);
     let rows = candidates(&apps);
     no_candidate(&rows);

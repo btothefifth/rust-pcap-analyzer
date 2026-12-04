@@ -1,5 +1,5 @@
 //! Fragment-level candidate identifiers, deliberately separate from transactions.
-use super::workflow::{verified_fragment_witness, FragmentWitness};
+use super::workflow::{fragment_witness, FragmentWitness};
 use crate::{Error, ErrorCode, Limits, Result};
 use std::collections::BTreeMap;
 
@@ -75,17 +75,17 @@ fn invalid_scope(
     work: &mut usize,
     limits: &Limits,
 ) -> Result<InvalidScope> {
-    charge(work, fragment.raw.spans().len(), limits)?;
-    let Some(capture) = fragment.raw.capture_scope() else {
+    charge(work, fragment.raw().spans().len(), limits)?;
+    let Some(capture) = fragment.raw().capture_scope() else {
         return Ok(InvalidScope::UnknownCapture(flow));
     };
-    for &index in &fragment.frames {
+    for &index in fragment.frames() {
         charge(work, 1, limits)?;
-        let Some(frame) = result.frames.get(index) else {
+        let Some(frame) = result.frames().get(index) else {
             return Ok(InvalidScope::UnknownCapture(flow));
         };
-        charge(work, frame.raw.spans().len(), limits)?;
-        if frame.raw.capture_scope() != Some(capture) {
+        charge(work, frame.raw().spans().len(), limits)?;
+        if frame.raw().capture_scope() != Some(capture) {
             return Ok(InvalidScope::UnknownCapture(flow));
         }
     }
@@ -126,21 +126,20 @@ pub fn confirmation_candidates(
         let Some(result) = application.dnp3 else {
             continue;
         };
-        for (fi, fragment) in result.fragments.iter().enumerate() {
+        for (fi, fragment) in result.fragments().iter().enumerate() {
             charge(&mut work, 1, limits)?;
             fragments = fragments
                 .checked_add(1)
                 .filter(|n| *n <= limits.max_protocol_messages)
                 .ok_or_else(|| Error::limit("dnp3_confirmation_fragments"))?;
-            // Verify before filtering by role: otherwise forged APDU/function
-            // metadata could hide a duplicate CONFIRM whose original link bytes
-            // still encode function 0. Unsupported contexts fail closed as well.
+            // Check every fragment before filtering by role, so an unsupported
+            // header still blocks its scope. Unsupported contexts fail closed.
             let reference = FragmentRef {
                 application: ai,
                 fragment: fi,
             };
             let verified = if application.direction <= 1 && application.protocol == "dnp3" {
-                verified_fragment_witness(result, fragment, limits, &mut work)
+                fragment_witness(result, fi, limits, &mut work)
             } else {
                 Err(Error::new(
                     ErrorCode::Invariant,
@@ -169,22 +168,22 @@ pub fn confirmation_candidates(
                     continue;
                 }
             };
-            if !matches!(witness.header.function, 0 | 0x81 | 0x82) {
+            if !matches!(witness.header().function(), 0 | 0x81 | 0x82) {
                 continue;
             }
-            let confirm = witness.header.function == 0;
+            let confirm = witness.header().function() == 0;
             let (source, destination) = if confirm {
-                (witness.source, witness.destination)
+                (witness.source(), witness.destination())
             } else {
-                (witness.destination, witness.source)
+                (witness.destination(), witness.source())
             };
             let key = (
-                witness.packets[0].capture, // verifier established nonempty, same-capture witnesses
+                witness.packets()[0].capture, // a witness has packets, all of one capture
                 application.flow,
                 source,
                 destination,
-                witness.header.sequence(),
-                witness.header.unsolicited(),
+                witness.header().sequence(),
+                witness.header().unsolicited(),
             );
             let group = groups.entry(key).or_default();
             let observed = Dnp3ConfirmationFragment {
@@ -214,12 +213,12 @@ pub fn confirmation_candidates(
             for confirm in &group.confirms {
                 charge(&mut work, 1, limits)?;
                 let capture = confirm.direction != response.direction;
-                let link = confirm.witness.link_direction != response.witness.link_direction;
+                let link = confirm.witness.link_direction() != response.witness.link_direction();
                 opposite_capture |= capture;
                 opposite_link |= link;
                 jointly_opposite |= capture && link;
             }
-            let reason = if !response.witness.header.confirm_requested() {
+            let reason = if !response.witness.header().confirm_requested() {
                 Some("target_does_not_request_confirmation")
             } else if !opposite_capture {
                 Some("captured_application_directions_not_opposite")

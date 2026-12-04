@@ -50,27 +50,72 @@ pub fn link_control(control: u8) -> LinkControl {
     }
 }
 
+/// One link frame whose header and data-block CRCs checked. Only [`parse_link`]
+/// constructs it, so every field agrees with `raw`.
 #[derive(Clone, Debug)]
 pub struct LinkFrame {
-    pub stream_offset: i64,
-    pub control: u8,
-    pub link_control: LinkControl,
-    pub source: u16,
-    pub destination: u16,
-    pub broadcast: bool,
-    pub user_data: EvidenceBytes,
-    pub raw: EvidenceBytes,
+    stream_offset: i64,
+    control: u8,
+    link_control: LinkControl,
+    source: u16,
+    destination: u16,
+    broadcast: bool,
+    user_data: EvidenceBytes,
+    raw: EvidenceBytes,
+}
+impl LinkFrame {
+    pub fn stream_offset(&self) -> i64 {
+        self.stream_offset
+    }
+    pub fn control(&self) -> u8 {
+        self.control
+    }
+    pub fn link_control(&self) -> LinkControl {
+        self.link_control
+    }
+    pub fn source(&self) -> u16 {
+        self.source
+    }
+    pub fn destination(&self) -> u16 {
+        self.destination
+    }
+    pub fn broadcast(&self) -> bool {
+        self.broadcast
+    }
+    pub fn user_data(&self) -> &EvidenceBytes {
+        &self.user_data
+    }
+    pub fn raw(&self) -> &EvidenceBytes {
+        &self.raw
+    }
 }
 
 /// A failed link boundary retained exactly as captured. A validated header can
 /// provide a declared length even when the payload is truncated or has bad CRC.
 #[derive(Clone, Debug)]
 pub struct RejectedLinkRange {
-    pub stream_offset: i64,
-    pub declared_length: Option<usize>,
-    pub code: &'static str,
-    pub incomplete: bool,
-    pub raw: EvidenceBytes,
+    pub(super) stream_offset: i64,
+    pub(super) declared_length: Option<usize>,
+    pub(super) code: &'static str,
+    pub(super) incomplete: bool,
+    pub(super) raw: EvidenceBytes,
+}
+impl RejectedLinkRange {
+    pub fn stream_offset(&self) -> i64 {
+        self.stream_offset
+    }
+    pub fn declared_length(&self) -> Option<usize> {
+        self.declared_length
+    }
+    pub fn code(&self) -> &'static str {
+        self.code
+    }
+    pub fn incomplete(&self) -> bool {
+        self.incomplete
+    }
+    pub fn raw(&self) -> &EvidenceBytes {
+        &self.raw
+    }
 }
 
 pub fn crc16_dnp(data: &[u8]) -> u16 {

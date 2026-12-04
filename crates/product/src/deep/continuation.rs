@@ -304,12 +304,12 @@ impl Parser {
             }
             "dnp3" => {
                 let (frame, _) = pcap_evidence::dnp3::parse_link(raw, 0, 0)?;
-                let key = (frame.source, frame.destination);
+                let key = (frame.source(), frame.destination());
                 if let Some((code, field)) = pcap_evidence::semantics::dnp3_workflow::link_issue(
-                    frame.control,
-                    frame.source,
-                    frame.destination,
-                    frame.user_data.len(),
+                    frame.control(),
+                    frame.source(),
+                    frame.destination(),
+                    frame.user_data().len(),
                 ) {
                     return Err(pcap_evidence_core::Error::new(
                         code,
@@ -318,7 +318,7 @@ impl Parser {
                         "link metadata cannot authorize application bytes",
                     ));
                 }
-                if frame.user_data.is_empty() {
+                if frame.user_data().is_empty() {
                     let mut report = Report::new("dnp3.link", raw, &self.limits)?;
                     report.add(
                         "link_workflow",
@@ -342,7 +342,7 @@ impl Parser {
                 })?;
                 let additional = raw
                     .len()
-                    .checked_add(frame.user_data.len().saturating_mul(2))
+                    .checked_add(frame.user_data().len().saturating_mul(2))
                     .ok_or_else(|| Error::limit("dnp_retained_bytes"))?;
                 if retained
                     .checked_add(additional)
@@ -350,11 +350,11 @@ impl Parser {
                 {
                     return Err(Error::limit("dnp_retained_bytes"));
                 }
-                let b = frame.user_data.data();
+                let b = frame.user_data().data();
                 let ctl = b[0];
                 let seq = ctl & 63;
                 if let Some(state) = self.dnp.get_mut(&key) {
-                    if state.direction != frame.link_control.direction {
+                    if state.direction != frame.link_control().direction {
                         return Err(bad(
                             "dnp_link_direction_conflict",
                             0,
@@ -395,9 +395,9 @@ impl Parser {
                         DnpTransport {
                             last: seq,
                             last_bytes: b.to_vec(),
-                            pending: frame.user_data.slice(1..frame.user_data.len())?,
+                            pending: frame.user_data().slice(1..frame.user_data().len())?,
                             wire: raw.clone(),
-                            direction: frame.link_control.direction,
+                            direction: frame.link_control().direction,
                         },
                     );
                 } else {
@@ -420,7 +420,7 @@ impl Parser {
                     }
                     state.wire.append(raw, self.limits.input_bytes)?;
                     state.pending.append(
-                        &frame.user_data.slice(1..frame.user_data.len())?,
+                        &frame.user_data().slice(1..frame.user_data().len())?,
                         self.limits.input_bytes,
                     )?;
                     if state.pending.spans().len() > self.limits.spans {

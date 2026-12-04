@@ -62,7 +62,7 @@ fn application(names: &[&str], direction: usize) -> ApplicationAnalysis {
     }
 }
 fn apdu(name: &str) -> EvidenceBytes {
-    decode(&[name]).fragments[0].raw.clone()
+    decode(&[name]).fragments()[0].raw().clone()
 }
 fn status(bytes: &[u8]) -> Status {
     workflow::application(&evidence(bytes, 1), SemanticLimits::default())
@@ -96,9 +96,9 @@ fn fixed_vectors_have_independent_crc_and_exact_frame_extent() {
         let source = evidence(&bytes, 1);
         let (frame, used) = dnp3::parse_link(&source, 0, 0).unwrap();
         assert_eq!(used, bytes.len(), "{name}");
-        assert_eq!(frame.raw, source);
+        assert_eq!(frame.raw(), &source);
         assert_eq!(independent_crc(&bytes[..8]).to_le_bytes(), bytes[8..10]);
-        assert!(frame.user_data.validate());
+        assert!(frame.user_data().validate());
     }
 }
 
@@ -142,8 +142,8 @@ fn link_subset_reports_reserved_unsupported_and_invalid_combinations() {
         let report = workflow::link(&source, SemanticLimits::default()).unwrap();
         assert_eq!(report.status(), expected, "{name}");
         let parsed = dnp3::decode(&stream(&[wire(name)]), &Limits::default()).unwrap();
-        assert_eq!(parsed.frames.len(), 1, "raw link evidence must remain");
-        assert!(parsed.messages.is_empty());
+        assert_eq!(parsed.frames().len(), 1, "raw link evidence must remain");
+        assert!(parsed.messages().is_empty());
     }
 }
 
@@ -152,8 +152,8 @@ fn fcb_is_retained_but_not_used_as_endpoint_state_when_fcv_is_zero() {
     for control in [0xc4, 0xe4] {
         let bytes = reheader(wire("record_time"), control);
         let parsed = dnp3::decode(&stream(&[bytes]), &Limits::default()).unwrap();
-        assert_eq!(parsed.messages.len(), 1);
-        assert!(parsed.issues.is_empty());
+        assert_eq!(parsed.messages().len(), 1);
+        assert!(parsed.issues().is_empty());
     }
 }
 
@@ -165,8 +165,8 @@ fn all_broadcast_addresses_are_explicit_and_not_pairable() {
         ("broadcast_ffff", 0xffff, "optional"),
     ] {
         let d = decode(&[name]);
-        assert!(d.frames[0].broadcast);
-        assert_eq!(d.frames[0].destination, address);
+        assert!(d.frames()[0].broadcast());
+        assert_eq!(d.frames()[0].destination(), address);
         assert_eq!(workflow::broadcast_confirm_policy(address), Some(policy));
         assert_eq!(workflow::address_kind(address), "broadcast");
         let transactions =
@@ -428,16 +428,8 @@ fn unmatched_no_response_confirm_and_unsolicited_are_not_fabricated_pairs() {
 
 #[test]
 fn forged_metadata_or_link_direction_cannot_authorize_pairing() {
-    let mut request = application(&["class_scan_15"], 0);
-    if let ApplicationData::Dnp3(d) = &mut request.data {
-        d.messages[0].first_sequence = 7;
-    }
-    let t = correlate::transactions(
-        &[request, application(&["event_response_15"], 1)],
-        &Limits::default(),
-    )
-    .unwrap();
-    assert!(t.iter().all(|t| t.status != "candidate_pair"));
+    // Forged message metadata is a compile error (`dnp3::opacity`); a genuine
+    // response whose link header claims the wrong direction must not pair.
     let wrong_wire = reheader(wire("event_response_15"), 0xc4);
     let response = ApplicationAnalysis {
         flow: 0,
@@ -458,21 +450,21 @@ fn forged_metadata_or_link_direction_cannot_authorize_pairing() {
 #[test]
 fn cross_application_fragment_object_completion_has_exact_two_packet_spans() {
     let d = decode(&["application_first", "application_final"]);
-    assert_eq!(d.messages.len(), 1);
-    let m = &d.messages[0];
-    assert!(m.complete);
-    assert_eq!(m.objects.data(), &[2, 1, 0x17, 1, 7, 0x81]);
-    assert_eq!(m.objects.spans().len(), 2);
-    assert_eq!(m.objects.spans()[0].packet.frame, 1);
-    assert_eq!(m.objects.spans()[0].start, 0);
-    assert_eq!(m.objects.spans()[0].end, 5);
-    assert_eq!(m.objects.spans()[0].packet_start, 69);
-    assert_eq!(m.objects.spans()[1].packet.frame, 2);
-    assert_eq!(m.objects.spans()[1].start, 5);
-    assert_eq!(m.objects.spans()[1].end, 6);
-    assert_eq!(m.objects.spans()[1].packet_start, 69);
+    assert_eq!(d.messages().len(), 1);
+    let m = &d.messages()[0];
+    assert!(m.complete());
+    assert_eq!(m.objects().data(), &[2, 1, 0x17, 1, 7, 0x81]);
+    assert_eq!(m.objects().spans().len(), 2);
+    assert_eq!(m.objects().spans()[0].packet.frame, 1);
+    assert_eq!(m.objects().spans()[0].start, 0);
+    assert_eq!(m.objects().spans()[0].end, 5);
+    assert_eq!(m.objects().spans()[0].packet_start, 69);
+    assert_eq!(m.objects().spans()[1].packet.frame, 2);
+    assert_eq!(m.objects().spans()[1].start, 5);
+    assert_eq!(m.objects().spans()[1].end, 6);
+    assert_eq!(m.objects().spans()[1].packet_start, 69);
     let r = semantics::dnp3::decode(
-        &m.objects,
+        m.objects(),
         semantics::dnp3::Context::ResponseValues,
         SemanticLimits::default(),
     )
@@ -486,7 +478,7 @@ fn cross_application_fragment_object_completion_has_exact_two_packet_spans() {
             .range(),
         4..6
     );
-    for fragment in &d.fragments {
+    for fragment in d.fragments() {
         let text = semantics::dnp3::fragment_json(fragment, SemanticLimits::default()).encode();
         let text = json::document(text);
         assert!(text.any_member("status", "incomplete"));
@@ -497,12 +489,12 @@ fn cross_application_fragment_object_completion_has_exact_two_packet_spans() {
 #[test]
 fn missing_middle_or_first_never_decodes_partial_objects_as_a_complete_message() {
     let d = decode(&["application_first", "application_skipped_final"]);
-    assert!(d.messages.iter().all(|m| !m.complete));
-    for m in &d.messages {
+    assert!(d.messages().iter().all(|m| !m.complete()));
+    for m in d.messages() {
         let text = semantics::dnp3::assembled_message_json(
-            &m.objects,
-            m.function,
-            m.complete,
+            m.objects(),
+            m.function(),
+            m.complete(),
             SemanticLimits::default(),
         )
         .encode();
@@ -510,11 +502,11 @@ fn missing_middle_or_first_never_decodes_partial_objects_as_a_complete_message()
         assert!(text.any_member("status", "incomplete"));
         assert!(!text.any_member("kind", "object_value"));
     }
-    assert!(decode(&["application_final"]).messages.is_empty());
+    assert!(decode(&["application_final"]).messages().is_empty());
     let d = decode(&["transport_first", "transport_final"]);
-    assert!(d.messages.is_empty());
+    assert!(d.messages().is_empty());
     assert!(d
-        .issues
+        .issues()
         .iter()
         .any(|i| i.code == "dnp3_transport_sequence_gap_or_conflict"));
 }
@@ -527,19 +519,16 @@ fn reordered_transport_duplicates_keep_all_witnesses_but_only_one_byte_value() {
         "transport_first",
         "transport_final",
     ]);
-    assert_eq!(d.messages.len(), 1);
-    assert!(d.messages[0].complete);
-    assert_eq!(d.messages[0].objects.data(), &[2, 1, 0x17, 1, 7, 0x81]);
-    assert_eq!(d.messages[0].packets.len(), 4);
-    assert_eq!(d.fragments[0].frames, vec![0, 1, 2, 3]);
+    assert_eq!(d.messages().len(), 1);
+    assert!(d.messages()[0].complete());
+    assert_eq!(d.messages()[0].objects().data(), &[2, 1, 0x17, 1, 7, 0x81]);
+    assert_eq!(d.messages()[0].packets().len(), 4);
+    assert_eq!(d.fragments()[0].frames(), vec![0, 1, 2, 3]);
     assert!(d
-        .issues
+        .issues()
         .iter()
         .any(|i| i.code == "reordered_duplicate_dnp3_transport_segment"));
-    assert!(
-        !workflow::verified_message_direction(&d, &d.messages[0], &Limits::default(), &mut 0)
-            .unwrap()
-    );
+    assert!(!workflow::message_direction(&d, 0, &Limits::default(), &mut 0).unwrap());
 }
 
 #[test]
@@ -551,16 +540,16 @@ fn conflicting_duplicates_and_late_continuations_never_majority_vote() {
         "transport_middle",
         "transport_final",
     ]);
-    assert!(d.messages.is_empty());
+    assert!(d.messages().is_empty());
     assert!(d
-        .issues
+        .issues()
         .iter()
         .any(|i| i.code == "conflicting_dnp3_transport_duplicate"));
     assert!(d
-        .issues
+        .issues()
         .iter()
         .any(|i| i.code == "orphan_dnp3_transport_segment"));
-    assert_eq!(d.frames.len(), 5);
+    assert_eq!(d.frames().len(), 5);
 }
 
 #[test]
@@ -571,32 +560,32 @@ fn declared_crc_failure_is_not_a_license_to_scan_nested_frames() {
         &Limits::default(),
     )
     .unwrap();
-    assert_eq!(d.frames.len(), 1);
-    assert_eq!(d.messages.len(), 1);
-    assert_eq!(d.messages[0].function, 24);
-    assert_eq!(d.rejected_link_ranges.len(), 1);
-    let rejected = &d.rejected_link_ranges[0];
-    assert_eq!(rejected.raw.data(), outer);
-    assert_eq!(rejected.declared_length, Some(outer.len()));
-    assert!(!rejected.incomplete);
-    assert_eq!(rejected.raw.spans()[0].packet_start, 54);
+    assert_eq!(d.frames().len(), 1);
+    assert_eq!(d.messages().len(), 1);
+    assert_eq!(d.messages()[0].function(), 24);
+    assert_eq!(d.rejected_link_ranges().len(), 1);
+    let rejected = &d.rejected_link_ranges()[0];
+    assert_eq!(rejected.raw().data(), outer);
+    assert_eq!(rejected.declared_length(), Some(outer.len()));
+    assert!(!rejected.incomplete());
+    assert_eq!(rejected.raw().spans()[0].packet_start, 54);
 }
 
 #[test]
 fn contradictory_length_and_bad_header_crc_do_not_silently_resynchronize() {
     let parts = [wire("declared_truncated"), wire("record_time")];
     let d = dnp3::decode(&stream(&parts), &Limits::default()).unwrap();
-    assert!(d.messages.is_empty());
-    assert_eq!(d.rejected_link_ranges.len(), 1);
-    let r = &d.rejected_link_ranges[0];
-    assert!(r.incomplete);
-    assert_eq!(r.declared_length, Some(95)); // 10 + 75 data + ten block CRC bytes
-    assert_eq!(r.raw.len(), parts[0].len() + parts[1].len());
+    assert!(d.messages().is_empty());
+    assert_eq!(d.rejected_link_ranges().len(), 1);
+    let r = &d.rejected_link_ranges()[0];
+    assert!(r.incomplete());
+    assert_eq!(r.declared_length(), Some(95)); // 10 + 75 data + ten block CRC bytes
+    assert_eq!(r.raw().len(), parts[0].len() + parts[1].len());
     let mut bad = wire("confirm_solicited");
     bad[8] ^= 1;
     let d = dnp3::decode(&stream(&[bad, wire("record_time")]), &Limits::default()).unwrap();
-    assert!(d.messages.is_empty());
-    assert_eq!(d.rejected_link_ranges[0].declared_length, None);
+    assert!(d.messages().is_empty());
+    assert_eq!(d.rejected_link_ranges()[0].declared_length(), None);
 }
 
 #[test]
@@ -659,30 +648,6 @@ fn workflow_json_is_deterministic_and_does_not_infer_time_or_effects() {
 }
 
 #[test]
-fn complete_message_pairing_rejects_duplicate_frame_refs_and_post_fin_clones() {
-    for repeated_index in [true, false] {
-        let mut request = application(&["class_scan_15"], 0);
-        let ApplicationData::Dnp3(result) = &mut request.data else {
-            unreachable!()
-        };
-        let extra = if repeated_index {
-            0
-        } else {
-            result.frames.push(result.frames[0].clone());
-            1
-        };
-        result.fragments[0].frames.push(extra);
-        let rows = correlate::transactions(
-            &[request, application(&["event_response_15"], 1)],
-            &Limits::default(),
-        )
-        .unwrap();
-        assert!(rows.iter().all(|row| row.status != "candidate_pair"));
-        assert!(rows.iter().any(|row| row.status == "unclassified"));
-    }
-}
-
-#[test]
 fn complete_message_pairing_preserves_in_assembly_transport_retransmissions() {
     let response = application(
         &[
@@ -696,16 +661,10 @@ fn complete_message_pairing_preserves_in_assembly_transport_retransmissions() {
     let ApplicationData::Dnp3(result) = &response.data else {
         unreachable!()
     };
-    assert_eq!(result.messages.len(), 1);
-    assert_eq!(result.messages[0].packets.len(), 4);
+    assert_eq!(result.messages().len(), 1);
+    assert_eq!(result.messages()[0].packets().len(), 4);
     let mut work = 0;
-    assert!(!workflow::verified_message_direction(
-        result,
-        &result.messages[0],
-        &Limits::default(),
-        &mut work
-    )
-    .unwrap());
+    assert!(!workflow::message_direction(result, 0, &Limits::default(), &mut work).unwrap());
     let rows = correlate::transactions(&[response], &Limits::default()).unwrap();
     assert_eq!(rows[0].status, "orphan_response");
 }
@@ -783,13 +742,7 @@ fn one_complete_message_cannot_merge_fragments_from_different_captures() {
     let mut input = stream(&[]);
     input.chunks[0].bytes = all;
     let result = dnp3::decode(&input, &Limits::default()).unwrap();
-    assert_eq!(result.messages.len(), 1);
+    assert_eq!(result.messages().len(), 1);
     let mut work = 0;
-    assert!(workflow::verified_message_direction(
-        &result,
-        &result.messages[0],
-        &Limits::default(),
-        &mut work
-    )
-    .is_err());
+    assert!(workflow::message_direction(&result, 0, &Limits::default(), &mut work).is_err());
 }

@@ -175,7 +175,7 @@ fn activate_configuration_is_defined_but_semantically_outside_the_profile() {
     );
     assert_eq!(dnp3::function_code(31).as_str(), "activate_configuration");
     let raw = evidence(&[0xc0, 31, 0, 196, 0, 0, 0]);
-    assert_eq!(workflow::header(&raw).unwrap().function, 31);
+    assert_eq!(workflow::header(&raw).unwrap().function(), 31);
     let report = workflow::application(&raw, Limits::default()).unwrap();
     assert_eq!(report.status(), Status::Unsupported);
     assert!(report
