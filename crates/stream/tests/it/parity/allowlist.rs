@@ -159,6 +159,18 @@ pub fn explain(rows: &[Row], capture: &str, difference: &Difference) -> Result<V
         .ok_or_else(|| "not in the allowlist".to_owned())
 }
 
+/// Whether a P8 naming row accepts `difference` for some capture: the two
+/// engines' names for one verdict, wherever it occurs. For captures outside
+/// the corpus, whose rows could not name them.
+pub fn is_naming(rows: &[Row], difference: &Difference) -> bool {
+    rows.iter().any(|row| {
+        row.class == Class::KnownDivergence(Package::P8)
+            && row.facets.contains(&difference.facet)
+            && row.snapshot.matches(difference.snapshot.as_ref())
+            && row.stream.matches(difference.stream.as_ref())
+    })
+}
+
 fn row(
     facets: &'static [Facet],
     snapshot: Expect,

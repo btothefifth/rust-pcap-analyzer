@@ -61,7 +61,10 @@ fn pending_checksum_verdict_keeps_its_capture_witness_until_retirement() {
                 else {
                     panic!("fixture must contain a TCP exchange");
                 };
-                tracker.ingest(scope, id, None, segment).unwrap();
+                // Packets in capture order with known times: a packet without
+                // one is a flow anomaly that keeps the flow out of pairing.
+                let time = Some(i128::from(meta.frame) * 1_000_000_000);
+                tracker.ingest(scope, id, time, segment).unwrap();
                 if meta.frame == 4 && interface == 0 {
                     request = Some(datagram);
                 }

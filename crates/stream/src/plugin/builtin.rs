@@ -760,11 +760,12 @@ impl StreamAnalyzer for Framer {
         self.buffer.len() + self.handshake.len()
     }
 }
-/// The configured native limits with the analyzer's byte and message budgets.
+/// The configured native limits, narrowed to the analyzer's byte and message
+/// budgets; an analyzer budget never raises a configured limit.
 pub(super) fn native_limits(l: &AnalyzerLimits, configured: &Limits) -> Limits {
     Limits {
-        max_application_bytes: l.max_buffer_bytes,
-        max_protocol_messages: l.max_messages,
+        max_application_bytes: configured.max_application_bytes.min(l.max_buffer_bytes),
+        max_protocol_messages: configured.max_protocol_messages.min(l.max_messages),
         ..configured.clone()
     }
 }

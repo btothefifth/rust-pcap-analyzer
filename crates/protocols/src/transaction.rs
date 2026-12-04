@@ -813,4 +813,33 @@ mod tests {
         );
         assert_eq!(transactions[1].requests, [0]);
     }
+
+    #[test]
+    fn a_budget_carries_what_earlier_correlators_spent() {
+        let limits = Limits {
+            max_protocol_messages: 2,
+            ..Limits::default()
+        };
+        let messages = [
+            (message(1, Side::Request), context(0)),
+            (message(1, Side::Response), context(1)),
+        ];
+        let inputs: Vec<Input<'_, Toy, usize>> = messages
+            .iter()
+            .enumerate()
+            .map(|(reference, (message, context))| Input {
+                context: *context,
+                message,
+                reference,
+            })
+            .collect();
+        let mut first = Budget::new(&limits);
+        correlate(&TOY, &inputs, &[], |r| *r, &mut first).unwrap();
+        // A fresh budget fits the same messages again; one that carries the
+        // first call's spending does not.
+        correlate(&TOY, &inputs, &[], |r| *r, &mut Budget::new(&limits)).unwrap();
+        let mut carried = Budget::new(&limits).with_spent(first.spent());
+        let error = correlate(&TOY, &inputs, &[], |r| *r, &mut carried).unwrap_err();
+        assert_eq!(error.field, "correlation_messages");
+    }
 }

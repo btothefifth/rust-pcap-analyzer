@@ -297,3 +297,131 @@ fn engines_differ_only_where_the_allowlist_says() {
         problems.join("\n")
     );
 }
+
+/// A SYN-anchored DNP3 request and response followed by payload that either of
+/// two TCP generations could own (`tcp_generation_payload_uncertain`).
+const DNP3_UNCERTAIN_PAYLOAD: &[&str] = &[
+    "d4c3b2a1020004000000000000000000ffff00000100000000f15365000000003600000036000000",
+    "020000000002020000000001080045000028000100004006f6cbc0000201c0000202a0284e200000",
+    "03e80000000050028000b9ad000000f15365e8030000360000003600000002000000000202000000",
+    "0001080045000028000100004006f6cbc0000202c00002014e20a02800001388000003e950128000",
+    "a614000000f15365d007000036000000360000000200000000020200000000010800450000280001",
+    "00004006f6cbc0000201c0000202a0284e20000003e90000138950108000a615000000f15365b80b",
+    "00004a0000004a00000002000000000202000000000108004500003c000100004006f6b7c0000201",
+    "c0000202a0284e20000003e9000013895018800051df000005640dc4020001005a4fc0c001010100",
+    "000920d800f15365a00f00004e0000004e0000000200000000020200000000010800450000400001",
+    "00004006f6b3c0000202c00002014e20a02800001389000003f5501880005ca00000056411440100",
+    "0200b73bc0c081000001010000094d03e89600f15365881300003600000036000000020000000002",
+    "020000000001080045000028000100004006f6cbc0000201c0000202a0284e20000003f400000000",
+    "50028000b9a1000000f15365701700004a0000004a00000002000000000202000000000108004500",
+    "003c000100004006f6b7c0000201c0000202a0284e20000003f5000013945018800051c800000564",
+    "0dc4020001005a4fc0c001010100000920d8",
+];
+
+/// A DNP3 response and its confirmation without the connection's SYN.
+const DNP3_MIDSTREAM_CONFIRMATION: &[&str] = &[
+    "d4c3b2a1020004000000000000000000ffff00000100000004000000000000004700000047000000",
+    "02000000000202000000000108004500003900044000400626b90a0000020a0000014e209c400000",
+    "07d1000003e950182000d61a000005640a44010000046788c0e581000068f5050000000000000045",
+    "0000004500000002000000000202000000000108004500003700054000400626ba0a0000010a0000",
+    "029c404e20000003e9000007e25018200010cd0000056408c4000401009a19c0c500b70a",
+];
+
+fn hex_bytes(lines: &[&str]) -> Vec<u8> {
+    let text = lines.concat();
+    (0..text.len())
+        .step_by(2)
+        .map(|at| u8::from_str_radix(&text[at..at + 2], 16).unwrap())
+        .collect()
+}
+
+/// `dnp3_tcp.pcap` with frame 7 stamped at frame 3's time: a capture clock
+/// reversal inside the flow.
+fn dnp3_clock_reversal(repository: &Path) -> Vec<u8> {
+    let mut bytes =
+        std::fs::read(repository.join("crates/snapshot/tests/fixtures/dnp3_tcp.pcap")).unwrap();
+    let mut records = Vec::new();
+    let mut at = 24;
+    while at < bytes.len() {
+        records.push(at);
+        at += 16 + u32::from_le_bytes(bytes[at + 8..at + 12].try_into().unwrap()) as usize;
+    }
+    let (third, seventh) = (records[2], records[6]);
+    let stamp = bytes[third..third + 8].to_vec();
+    bytes[seventh..seventh + 8].copy_from_slice(&stamp);
+    bytes
+}
+
+/// The two names of a pair with an unverified boundary (CONTRACT.md, the
+/// transaction verdict table), which no corpus capture produces for DNP3.
+fn unverified_pair_names(difference: &diff::Difference) -> bool {
+    use view::Value;
+    matches!(
+        (&difference.snapshot, &difference.stream),
+        (Some(Value::Verdict(snapshot)), Some(Value::Verdict(stream)))
+            if snapshot.status == "candidate_unverified_boundary"
+                && stream.status == "candidate"
+                && stream.reason == "candidate_unverified_boundary"
+    )
+}
+
+/// Review reproductions outside the fixture corpus: both engines reach the same
+/// verdicts, differing only in the names P8 unifies.
+#[test]
+fn review_reproductions_differ_only_where_the_allowlist_says() {
+    let repository = repository();
+    let base = Config {
+        tunnels: Some(Tunnels::default()),
+        ..Config::default()
+    };
+    let stream_options = stream_config(&base);
+    let rows = allowlist::rows();
+    let cases = [
+        ("dnp3_uncertain_payload", hex_bytes(DNP3_UNCERTAIN_PAYLOAD)),
+        (
+            "dnp3_midstream_confirmation",
+            hex_bytes(DNP3_MIDSTREAM_CONFIRMATION),
+        ),
+        ("dnp3_clock_reversal", dnp3_clock_reversal(&repository)),
+    ];
+    for (name, bytes) in &cases {
+        let snapshot = snapshot::reduce(bytes, &base);
+        let stream = stream::reduce(bytes, &stream_options);
+        let comparison = diff::compare(&snapshot, &stream);
+        assert!(comparison.subjects > 0, "{name}: nothing compared");
+        for difference in comparison.differences {
+            assert!(
+                allowlist::explain(&rows, name, &difference).is_ok()
+                    || allowlist::is_naming(&rows, &difference)
+                    || unverified_pair_names(&difference),
+                "{name}: {difference:?}"
+            );
+        }
+    }
+    // The verdicts themselves, in the snapshot's names.
+    let verdicts = |bytes: &[u8]| {
+        let analysis = pcap_evidence::engine::analyze(bytes, base.clone()).unwrap();
+        let transactions: Vec<_> = analysis.transactions.iter().map(|t| t.reason).collect();
+        let confirmations: Vec<_> = analysis
+            .dnp3_confirmation_candidates
+            .iter()
+            .map(|c| c.reason)
+            .collect();
+        (transactions, confirmations)
+    };
+    assert_eq!(
+        verdicts(&cases[0].1).0,
+        ["stream_start_boundary_not_verified"]
+    );
+    assert_eq!(verdicts(&cases[1].1).1, ["unverified_stream_boundary"]);
+    // The request and response no longer pair; the unsolicited response keeps
+    // its own reason.
+    assert_eq!(
+        verdicts(&cases[2].1).0,
+        [
+            "ambiguous_stream_context",
+            "ambiguous_stream_context",
+            "no_request_required"
+        ]
+    );
+}

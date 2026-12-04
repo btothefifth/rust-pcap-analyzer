@@ -163,8 +163,8 @@ rendered `transaction:unit:function` text.
   unmatched request or response on such a flow is `incomplete` with
   `response_may_lie_in_transport_loss` or `request_may_lie_in_transport_loss`, never
   unanswered or orphaned. Other ambiguity keeps a DNP3 message out of pairing as
-  `ambiguous_stream_context`: a flow anomaly (such as a capture clock reversal) or more
-  than one selected analyzer. The snapshot has neither.
+  `ambiguous_stream_context`: a flow anomaly (such as a capture clock reversal) in both
+  engines, or more than one selected analyzer in the stream engine.
 - Modbus issues carry the snapshot decoder's names: `modbus_start_boundary_unverified`,
   `unsupported_modbus_function_or_role`, `invalid_modbus_pdu_shape`,
   `truncated_modbus_mbap` (fewer than seven bytes) and `truncated_modbus_adu`. A stream

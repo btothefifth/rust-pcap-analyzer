@@ -35,7 +35,8 @@ pub(crate) fn dnp3_confirmation_candidates_with_flows(
             },
             // Competing selections never reach DNP3 decoding, and the snapshot
             // engine's blocking rules for gaps and unverified fragments are the
-            // scope rules of the correlator itself.
+            // scope rules of the correlator itself. Capture timestamps are not
+            // confirmation matching inputs, so a clock reversal is not either.
             ambiguous: false,
             boundary_verified: boundary_verified(application, flows),
         })
@@ -190,6 +191,17 @@ fn boundary_verified(
     })
 }
 
+/// Whether the application's flow has an anomaly (a capture clock reversal or
+/// an unavailable packet time).
+fn flow_anomalous(
+    application: &ApplicationAnalysis,
+    flows: &[pcap_evidence_core::tcp::FlowResult],
+) -> bool {
+    flows
+        .get(application.flow)
+        .is_some_and(|flow| !flow.anomalies.is_empty())
+}
+
 /// The transactions of a capture: the one correlator
 /// ([`pcap_evidence_protocols::transaction`]) over the DNP3 and the Modbus
 /// messages of its TCP applications, sharing one budget. Single-message
@@ -207,6 +219,7 @@ pub(crate) fn transactions_with_flows(
         let flow = flows.get(application.flow);
         let boundary_verified = boundary_verified(application, flows);
         let loss = flow.is_some_and(pcap_evidence_core::tcp::FlowResult::has_transport_loss);
+        let anomalous = flow_anomalous(application, flows);
         let context = |protocol: ProtocolId, transport_loss: bool| Context {
             flow: application.flow,
             // A protocol label that disagrees with the data leaves the direction unknown.
@@ -215,7 +228,9 @@ pub(crate) fn transactions_with_flows(
             } else {
                 usize::MAX
             },
-            ambiguous: false,
+            // A flow anomaly (such as a capture clock reversal) leaves the
+            // message order open, as in the stream engine.
+            ambiguous: anomalous,
             transport_loss,
             // The stream engine's rule: a SYN anchor and no gap, conflict or
             // reconstruction error. Modbus messages carry their own boundary.
