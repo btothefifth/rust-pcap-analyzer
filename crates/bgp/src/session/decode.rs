@@ -22,7 +22,7 @@ use pcap_evidence_core::json::Json;
 use pcap_evidence_core::provenance::{Evidence, EvidenceBytes};
 use pcap_evidence_core::Result;
 
-/// Decode one captured message and render its `route-evidence.v1` JSON.
+/// Decode one captured message and render its `route-evidence.v2` JSON.
 pub fn decode_pcap(
     bytes: &EvidenceBytes,
     metadata: PcapMetadata,

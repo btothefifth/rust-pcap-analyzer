@@ -1,4 +1,4 @@
-//! The stored-journal reader: an [`Observation`] from a `route-evidence.v1`
+//! The stored-journal reader: an [`Observation`] from a `route-evidence.v2`
 //! document read back from a journal, a store or a caller. This is the one
 //! place the candidate state parses route-evidence JSON; every field and
 //! cross-field rule of the document is checked here.

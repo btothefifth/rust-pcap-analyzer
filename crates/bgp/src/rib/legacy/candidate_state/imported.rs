@@ -1,7 +1,7 @@
 //! The observations of a BGP4MP or BMP UPDATE replayed in this process, of a
 //! TABLE_DUMP_V2 RIB entry imported in it and of a generation boundary an MRT
 //! or BMP replay emitted, built from their typed parts instead of being read
-//! back from their rendered `route-evidence.v1` envelopes.
+//! back from their rendered `route-evidence.v2` envelopes.
 use super::journal::{identity_attribute_mismatch, identity_label};
 use super::{
     prefix_identity, Observation, ObservationKind, ObservationParts, RouteObservation, RoutePathId,
@@ -24,7 +24,7 @@ use std::ops::Range;
 
 const IDENTITY: &str = "bgp_state_semantic_identity";
 
-/// A replayed BGP4MP or BMP UPDATE: its rendered `route-evidence.v1`
+/// A replayed BGP4MP or BMP UPDATE: its rendered `route-evidence.v2`
 /// envelope and the typed parts the envelope was rendered from.
 #[derive(Clone)]
 pub(crate) struct ImportedUpdate {
@@ -56,7 +56,7 @@ pub(crate) struct ImportedRoute {
 }
 
 impl ImportedUpdate {
-    /// The rendered `route-evidence.v1` envelope.
+    /// The rendered `route-evidence.v2` envelope.
     pub(crate) fn json(&self) -> &Json {
         &self.rendered
     }
@@ -83,7 +83,7 @@ pub(crate) struct ImportedBoundary {
 }
 
 impl ImportedBoundary {
-    /// The rendered `route-evidence.v1` envelope.
+    /// The rendered `route-evidence.v2` envelope.
     pub(crate) fn json(&self) -> &Json {
         &self.rendered
     }
@@ -94,7 +94,7 @@ impl ImportedBoundary {
 }
 
 /// A TABLE_DUMP_V2 RIB entry imported as one announced route: its rendered
-/// `route-evidence.v1` envelope and the typed parts it was rendered from.
+/// `route-evidence.v2` envelope and the typed parts it was rendered from.
 #[derive(Clone)]
 pub(crate) struct ImportedRibEntry {
     /// The envelope as journalled, retained, hashed and charged.
@@ -115,7 +115,7 @@ pub(crate) struct ImportedRibEntry {
 }
 
 impl ImportedRibEntry {
-    /// The rendered `route-evidence.v1` envelope.
+    /// The rendered `route-evidence.v2` envelope.
     #[cfg(any(test, feature = "fuzzing"))]
     pub(crate) fn json(&self) -> &Json {
         &self.rendered
@@ -134,7 +134,7 @@ pub(crate) enum ImportedObservation {
 }
 
 impl ImportedObservation {
-    /// The rendered `route-evidence.v1` envelope.
+    /// The rendered `route-evidence.v2` envelope.
     pub(crate) fn json(&self) -> &Json {
         match self {
             Self::Update(update) => update.json(),

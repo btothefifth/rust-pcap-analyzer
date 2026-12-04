@@ -333,7 +333,7 @@ pub(crate) fn rib_entry_attributes(
     Json::Object(fields)
 }
 
-/// The `route-evidence.v1` envelope of one TABLE_DUMP_V2 RIB entry imported
+/// The `route-evidence.v2` envelope of one TABLE_DUMP_V2 RIB entry imported
 /// under `context`: one announced route without source spans or attribute
 /// ranges, its [`rib_entry_attributes`] and its semantic identity.
 pub(crate) fn rib_entry(
@@ -371,7 +371,7 @@ pub(crate) fn rib_entry(
     ))
 }
 
-/// The `route-evidence.v1` envelope of a caller generation boundary: a route
+/// The `route-evidence.v2` envelope of a caller generation boundary: a route
 /// free imported observation carrying its import context and boundary.
 pub(crate) fn generation_boundary(
     context: &ImportContext,

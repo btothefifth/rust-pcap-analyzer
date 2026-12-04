@@ -157,7 +157,7 @@ impl Observation {
     /// typed message under the limits it was decoded with.
     ///
     /// It is the observation that [`Observation::from_normalized`] builds from
-    /// the message's journalled `route-evidence.v1` projection, with the same
+    /// the message's journalled `route-evidence.v2` projection, with the same
     /// accept/reject decisions and charges:
     ///
     /// - The tree, input and retention charges are defined over the rendered

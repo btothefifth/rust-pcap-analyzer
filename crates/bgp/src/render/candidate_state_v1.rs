@@ -2,7 +2,7 @@
 //! `pcap-evidence.bgp.candidate-state.v1` document.
 //!
 //! An observation built from a decoded message retains the same values that
-//! the stored-journal reader takes from the message's `route-evidence.v1`
+//! the stored-journal reader takes from the message's `route-evidence.v2`
 //! projection, so these functions render exactly the canonical form of the
 //! matching parts of that projection.
 use crate::model::attrs::{AttributeRange, PathAttributes};
