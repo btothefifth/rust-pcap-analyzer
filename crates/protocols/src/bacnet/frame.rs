@@ -1,4 +1,5 @@
 //! BACnet/IP and MS/TP envelope framing. Recognition never establishes device semantics.
+use super::{apdu_header_len, npdu, NpduDefect, NpduPart};
 use crate::framing::*;
 use pcap_evidence_core::{Error, ErrorCode, Result};
 pub fn bacnet_ip(b: &[u8]) -> Result<Frame> {
@@ -25,39 +26,24 @@ pub fn bacnet_ip(b: &[u8]) -> Result<Frame> {
             return Ok(d);
         }
     };
-    need(&b[..n], at + 2, "npdu")?;
-    if b[at] != 1 {
-        return Err(bad("npdu", "version outside subset"));
-    }
-    let ctl = b[at + 1];
-    if ctl & 0x50 != 0 {
-        return Err(bad("npdu", "reserved control bits"));
-    }
-    d = d.num("npdu_control", ctl, at + 1, at + 2);
-    at += 2;
-    if ctl & 0x20 != 0 {
-        need(&b[..n], at + 3, "npdu_destination")?;
-        let k = usize::from(b[at + 2]);
-        at += 3;
-        need(&b[..n], at + k, "npdu_destination")?;
-        at += k;
-    }
-    if ctl & 0x08 != 0 {
-        need(&b[..n], at + 3, "npdu_source")?;
-        let k = usize::from(b[at + 2]);
-        if k == 0 {
-            return Err(bad("npdu_source", "empty source address"));
-        }
-        at += 3;
-        need(&b[..n], at + k, "npdu_source")?;
-        at += k;
-    }
-    if ctl & 0x20 != 0 {
-        need(&b[..n], at + 1, "npdu_hop")?;
-        at += 1;
-    }
+    let net = npdu(&b[..n], at).map_err(|defect| match defect {
+        NpduDefect::Short { part, need } => shortfall(
+            match part {
+                NpduPart::Header => "npdu",
+                NpduPart::Destination => "npdu_destination",
+                NpduPart::Source => "npdu_source",
+                NpduPart::Hop => "npdu_hop",
+            },
+            need,
+        ),
+        NpduDefect::Version { .. } => bad("npdu", "version outside subset"),
+        NpduDefect::ReservedBits { .. } => bad("npdu", "reserved control bits"),
+        NpduDefect::EmptySource { .. } => bad("npdu_source", "empty source address"),
+    })?;
+    d = d.num("npdu_control", net.control, at + 1, at + 2);
+    at = net.payload;
     need(&b[..n], at + 1, "npdu_payload")?;
-    if ctl & 0x80 != 0 {
+    if net.network_message() {
         d = d.num("network_message_type", b[at], at, at + 1);
         if b[at] >= 0x80 {
             need(&b[..n], at + 3, "npdu_vendor")?;
@@ -65,28 +51,7 @@ pub fn bacnet_ip(b: &[u8]) -> Result<Frame> {
         d.issues.push("network_message_body_opaque");
     } else {
         let ty = b[at] >> 4;
-        let header = match ty {
-            0 => {
-                if b[at] & 8 != 0 {
-                    6
-                } else {
-                    4
-                }
-            }
-            1 => 2,
-            2 => 3,
-            3 => {
-                if b[at] & 8 != 0 {
-                    5
-                } else {
-                    3
-                }
-            }
-            4 => 4,
-            5 => 3,
-            6 | 7 => 3,
-            _ => return Err(bad("apdu", "unknown PDU type")),
-        };
+        let header = apdu_header_len(b[at]).ok_or_else(|| bad("apdu", "unknown PDU type"))?;
         need(&b[..n], at + header, "apdu")?;
         d = d.num("apdu_type", ty, at, at + 1);
         d.issues.push("bacnet_service_and_object_semantics_opaque");

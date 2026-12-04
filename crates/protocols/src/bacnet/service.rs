@@ -1,5 +1,6 @@
 //! BACnet service fields over a framed BACnet/IP envelope, not device execution or
 //! conformance. Public contract: docs/product/SERVICE_FIELDS.md. Unknown variants stay opaque.
+use super::npdu;
 use crate::framing::service::*;
 use crate::framing::Frame;
 use pcap_evidence_core::{json::Json, sha256, Error, Result};
@@ -151,25 +152,13 @@ fn bacnet(b: &[u8], d: &mut Frame) -> Result<()> {
         9..=11 => 4,
         _ => return Ok(()),
     };
-    let ctl = take(b, at, 2)?[1];
-    at += 2;
-    if ctl & 0x20 != 0 {
-        let len = usize::from(take(b, at, 3)?[2]);
-        take(b, at + 3, len)?;
-        at += 3 + len;
-    }
-    if ctl & 8 != 0 {
-        let len = usize::from(take(b, at, 3)?[2]);
-        take(b, at + 3, len)?;
-        at += 3 + len;
-    }
-    if ctl & 0x20 != 0 {
-        take(b, at, 1)?;
-        at += 1;
-    }
-    if ctl & 0x80 != 0 {
+    // The envelope framer accepted this NPDU, so only its extents matter here.
+    let net = npdu(b, at)
+        .map_err(|_| invalid("service_extent", "field extends beyond framed message"))?;
+    if net.network_message() {
         return Ok(());
     }
+    at = net.payload;
     let apdu = at;
     let control = take(b, at, 1)?[0];
     let kind = control >> 4;
