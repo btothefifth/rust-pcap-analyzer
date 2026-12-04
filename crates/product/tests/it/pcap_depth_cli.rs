@@ -1108,3 +1108,160 @@ assert json.loads((root/'opposite.json').read_text())['routes']==[]
     );
     fs::remove_dir_all(root).unwrap();
 }
+
+/// `sessions` BGP sessions one after another, each on its own port: both
+/// OPENs, `keepalives` KEEPALIVE messages from the left side, then a close.
+#[cfg(all(feature = "standard", feature = "binary"))]
+fn capture_sequential_sessions(sessions: u16, keepalives: usize) -> Vec<u8> {
+    let left = [10, 0, 0, 1];
+    let right = [10, 0, 0, 2];
+    let rp = 179;
+    let left_open = bgp_open(65_001, [192, 0, 2, 1], &[]);
+    let right_open = bgp_open(65_002, [192, 0, 2, 2], &[]);
+    let keepalive = bgp_message(4, &[]);
+    let mut packets = Vec::new();
+    let mut id = 0u16;
+    let mut next = || {
+        id = id.wrapping_add(1);
+        id
+    };
+    for session in 0..sessions {
+        let lp = 40_000 + session;
+        let mut l = 1_001u32;
+        let mut r = 2_001u32;
+        packets.push(tcp_packet(left, right, lp, rp, 1_000, 0, 0x02, next(), &[]));
+        packets.push(tcp_packet(right, left, rp, lp, 2_000, l, 0x12, next(), &[]));
+        packets.push(tcp_packet(left, right, lp, rp, l, r, 0x10, next(), &[]));
+        packets.push(tcp_packet(
+            left,
+            right,
+            lp,
+            rp,
+            l,
+            r,
+            0x18,
+            next(),
+            &left_open,
+        ));
+        l += u32::try_from(left_open.len()).unwrap();
+        packets.push(tcp_packet(
+            right,
+            left,
+            rp,
+            lp,
+            r,
+            l,
+            0x18,
+            next(),
+            &right_open,
+        ));
+        r += u32::try_from(right_open.len()).unwrap();
+        let payload = keepalive.repeat(keepalives);
+        packets.push(tcp_packet(
+            left,
+            right,
+            lp,
+            rp,
+            l,
+            r,
+            0x18,
+            next(),
+            &payload,
+        ));
+        l += u32::try_from(payload.len()).unwrap();
+        packets.push(tcp_packet(left, right, lp, rp, l, r, 0x11, next(), &[]));
+        packets.push(tcp_packet(right, left, rp, lp, r, l + 1, 0x11, next(), &[]));
+        packets.push(tcp_packet(
+            left,
+            right,
+            lp,
+            rp,
+            l + 1,
+            r + 1,
+            0x10,
+            next(),
+            &[],
+        ));
+    }
+    let mut writer = PcapWriter::new(
+        Vec::new(),
+        Endian::Little,
+        false,
+        228,
+        65_535,
+        Limits::default(),
+    )
+    .unwrap();
+    for (index, packet) in packets.iter().enumerate() {
+        writer
+            .packet(
+                Timestamp::legacy(u32::try_from(index + 1).unwrap(), 0, false).unwrap(),
+                u32::try_from(packet.len()).unwrap(),
+                packet,
+            )
+            .unwrap();
+    }
+    writer.finish().unwrap()
+}
+
+/// `analyze` journals far more than the depth defaults retain, and every read
+/// path must accept what it wrote. `bgp replay|state|export|query --session`
+/// used to read a captured journal with the depth defaults (128 active
+/// sessions, 16 MiB retained, 8 MiB work, a few thousand session events)
+/// while `bgp query` without `--session` used the 64 MiB source profile, so
+/// the same journal replayed through one command and was rejected by another.
+#[cfg(all(feature = "standard", feature = "binary"))]
+#[test]
+fn every_journal_read_path_accepts_what_analyze_wrote() {
+    const SESSIONS: u16 = 300;
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("clock after epoch")
+        .as_nanos();
+    let root = std::env::temp_dir().join(format!(
+        "pcap-evidence-depth-journal-limits-{}-{nonce}",
+        std::process::id()
+    ));
+    fs::create_dir(&root).unwrap();
+    let input = root.join("keepalives.pcap");
+    fs::write(&input, capture_sequential_sessions(SESSIONS, 4)).unwrap();
+    let workspace = root.join("analysis");
+    let depth = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_pcap-depth"))
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let analyzed = depth(&[
+        "analyze",
+        input.to_str().unwrap(),
+        "--workspace",
+        workspace.to_str().unwrap(),
+    ]);
+    assert!(
+        analyzed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&analyzed.stderr)
+    );
+    let journal = workspace.join("bgp.journal");
+    for (name, extra) in [
+        ("replay", &[][..]),
+        ("state", &[][..]),
+        ("export", &[][..]),
+        ("query", &["--session", "1"][..]),
+        ("query", &[][..]),
+    ] {
+        let output = root.join(format!("{name}-{}.json", extra.len()));
+        let mut args = vec!["bgp", name, journal.to_str().unwrap()];
+        args.extend_from_slice(extra);
+        args.extend_from_slice(&["--output", output.to_str().unwrap()]);
+        let result = depth(&args);
+        assert!(
+            result.status.success(),
+            "bgp {name} {extra:?}: {}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        assert!(output.is_file());
+    }
+    fs::remove_dir_all(root).unwrap();
+}

@@ -788,7 +788,8 @@ fn bgp(v: &[String]) -> Result<()> {
             if peer_relationship.is_some() {
                 return Err(usage());
             }
-            let archive = deep::bgp_store::replay(&journal, maximum, Limits::default())?;
+            let limits = Profile::default().state()?;
+            let archive = deep::bgp_store::replay(&journal, maximum, limits.clone())?;
             publish(&output, max_output, |writer| {
                 if command == "query" {
                     let id = session
@@ -814,7 +815,7 @@ fn bgp(v: &[String]) -> Result<()> {
                             ),
                             ("endpoint_state_claimed", false.into()),
                         ])
-                        .encode_bounded_line(Limits::default().output_bytes)?
+                        .encode_bounded_line(limits.output_bytes)?
                         .as_bytes(),
                     )?;
                 } else if command == "export" {
@@ -824,14 +825,14 @@ fn bgp(v: &[String]) -> Result<()> {
                             ("source_kind", "captured".into()),
                             ("journal", archive.receipt.json()),
                         ])
-                        .encode_bounded_line(Limits::default().output_bytes)?
+                        .encode_bounded_line(limits.output_bytes)?
                         .as_bytes(),
                     )?;
                     for snapshot in &archive.sessions {
                         writer.write_all(
                             snapshot
                                 .json()
-                                .encode_bounded_line(Limits::default().output_bytes)?
+                                .encode_bounded_line(limits.output_bytes)?
                                 .as_bytes(),
                         )?;
                     }
@@ -839,7 +840,7 @@ fn bgp(v: &[String]) -> Result<()> {
                     writer.write_all(
                         archive
                             .json()
-                            .encode_bounded_line(Limits::default().output_bytes)?
+                            .encode_bounded_line(limits.output_bytes)?
                             .as_bytes(),
                     )?;
                 }
