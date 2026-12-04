@@ -23,7 +23,7 @@ use crate::rib::adj_rib_in::AdjRibIn;
 use crate::rib::legacy::candidate_state::{
     CandidateState, Observation, PrefixIdentity, RoutePathId,
 };
-use crate::store::rib_support::{self, bgp4mp_reset_generation, prefix_json};
+use crate::store::rib_support::{self, bgp4mp_reset_generation};
 use crate::util::{require_sha256_hex, text_at};
 use crate::wire::{self as bgp, RouteAction, SourceKind};
 use pcap_evidence_core::depth::{bad, Limits};
@@ -65,14 +65,6 @@ pub struct MrtStoreReceipt {
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct MrtReplayOptions {
     pub peer_relationship: Option<bgp::PeerRelationship>,
-}
-
-fn peer_relationship_name(value: bgp::PeerRelationship) -> &'static str {
-    match value {
-        bgp::PeerRelationship::Unknown => "unknown",
-        bgp::PeerRelationship::Internal => "internal",
-        bgp::PeerRelationship::External => "external",
-    }
 }
 
 impl MrtStoreReceipt {
@@ -135,8 +127,8 @@ impl CollectorCandidate {
                 "observation_sha256",
                 sha256::hex(&self.observation_sha256).into(),
             ),
-            ("prefix", prefix_json(&self.prefix)),
-            ("action", action_name(self.action).into()),
+            ("prefix", self.prefix.json()),
+            ("action", self.action.as_str().into()),
             ("ambiguous_attributes", self.ambiguous_attributes.into()),
             (
                 "observation_index",
@@ -200,8 +192,8 @@ impl Bgp4mpCandidate {
                 "observation_sha256",
                 sha256::hex(&self.observation_sha256).into(),
             ),
-            ("prefix", prefix_json(&self.prefix)),
-            ("action", action_name(self.action).into()),
+            ("prefix", self.prefix.json()),
+            ("action", self.action.as_str().into()),
             (
                 "observation_index",
                 self.observation_index.to_string().into(),
@@ -256,7 +248,7 @@ impl MrtReplayArchive {
             (
                 "bgp4mp_peer_relationship",
                 self.peer_relationship
-                    .map_or("unknown", peer_relationship_name)
+                    .map_or("unknown", crate::wire::PeerRelationship::as_str)
                     .into(),
             ),
             (
@@ -1179,7 +1171,7 @@ fn record_json(record: &crate::import::mrt::container::MrtRecord) -> Json {
         MrtBody::Rib(rib) => Json::object([
             ("kind", "rib".into()),
             ("sequence", rib.sequence.into()),
-            ("prefix", mrt_prefix_json(&rib.prefix)),
+            ("prefix", rib.prefix.json()),
             ("entries", rib.entries.len().to_string().into()),
             (
                 "peer_table_offset",
@@ -1224,37 +1216,6 @@ fn record_json(record: &crate::import::mrt::container::MrtRecord) -> Json {
         ("sha256", record.sha256.clone().into()),
         ("body", body),
     ])
-}
-
-fn mrt_prefix_json(prefix: &crate::wire::Prefix) -> Json {
-    let address = match (prefix.afi, prefix.address.len()) {
-        (1, 4) => Ipv4Addr::new(
-            prefix.address[0],
-            prefix.address[1],
-            prefix.address[2],
-            prefix.address[3],
-        )
-        .to_string(),
-        (2, 16) => {
-            let mut octets = [0u8; 16];
-            octets.copy_from_slice(&prefix.address);
-            Ipv6Addr::from(octets).to_string()
-        }
-        _ => sha256::hex(&prefix.address),
-    };
-    Json::object([
-        ("afi", prefix.afi.into()),
-        ("safi", prefix.safi.into()),
-        ("length", prefix.length.into()),
-        ("address", address.into()),
-    ])
-}
-
-fn action_name(action: RouteAction) -> &'static str {
-    match action {
-        RouteAction::Announce => "announce",
-        RouteAction::Withdraw => "withdraw",
-    }
 }
 
 fn seal(bytes: &[u8]) -> [u8; 32] {

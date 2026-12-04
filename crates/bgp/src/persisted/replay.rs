@@ -270,10 +270,7 @@ fn collector_rows(
                 afi: c.prefix.afi,
                 safi: c.prefix.safi,
             },
-            path_id: match c.path_id {
-                crate::rib::legacy::candidate_state::RoutePathId::Absent => PathId::Absent,
-                crate::rib::legacy::candidate_state::RoutePathId::Present(v) => PathId::Present(v),
-            },
+            path_id: PathId::from(c.path_id),
             prefix: c.prefix.clone(),
         };
         let occurrence_charge = o

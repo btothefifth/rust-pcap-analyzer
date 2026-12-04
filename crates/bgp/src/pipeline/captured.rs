@@ -1,17 +1,19 @@
 //! Atomic join from captured BGP messages to the offline session observer and
 //! Adj-RIB-In candidate model. This is evidence reduction, not an active speaker.
 use crate::rib::adj_rib_in::{
-    AdjRibIn, ApplyStatus as RibApplyStatus, PathId, RibAction, RibEvent, RibEventKind, RibScope,
+    AdjRibIn, PathId, RibAction, RibApplyStatus, RibEvent, RibEventKind, RibScope,
 };
-use crate::rib::legacy::candidate_state::{
-    self as bgp_state, Observation, ObservationKind, RoutePathId,
-};
+use crate::rib::legacy::candidate_state::{self as bgp_state, Observation, ObservationKind};
+use crate::session::decode::decode_message;
+use crate::session::layout::SessionState;
 use crate::session::observer::{
-    ApplyStatus as SessionApplyStatus, Capability, Event, EventKind, Family, OpenAdvertisement,
-    OpenContinuityVerdict, PartitionKind, ProtocolResetKind, SessionKey, SessionObserver,
-    SourcePartition,
+    Capability, Event, EventKind, Family, OpenAdvertisement, OpenContinuityVerdict, PartitionKind,
+    ProtocolResetKind, SessionApplyStatus, SessionKey, SessionObserver, SourcePartition,
 };
-use crate::wire::{self as bgp, PcapMetadata, RouteAction, SessionState, SourceKind};
+use crate::wire::{
+    DecodedUpdate, Message, MessageDetail, OpenDetail, PcapMetadata, RouteAction, SourceKind,
+    UpdateDisposition,
+};
 use pcap_evidence_core::depth::{bad, Limits};
 use pcap_evidence_core::{json::Json, provenance::EvidenceBytes, sha256, Error, Result};
 use std::collections::{BTreeMap, HashMap};
@@ -303,10 +305,11 @@ impl CapturedSessionPipeline {
         self.require_usable()?;
 
         let mut wire = self.wire.clone();
-        let normalized = bgp::decode_pcap(bytes, metadata.clone(), &mut wire, &self.limits)?;
-        let observation = Observation::from_normalized(&normalized, None, &self.limits)?;
+        let message = decode_message(bytes, metadata.clone(), &mut wire, &self.limits)?;
+        let observation = Observation::from_message(&message, &self.limits)?;
         let mut event = session_event(
             &observation,
+            &message,
             self.observer.key().source.clone(),
             wire.generation(),
         )?;
@@ -434,7 +437,7 @@ impl CapturedSessionPipeline {
         };
         let receipt = ApplyReceipt {
             observation_sha256: observation.sha256(),
-            normalized,
+            normalized: message.into_route_evidence_v1(),
             session_status,
             rib_status,
             protocol_reset,
@@ -801,8 +804,12 @@ fn retained_record_bytes(
     })
 }
 
+/// The session event for one decoded message. Identity and generation come
+/// from the validated observation; the message kind and its detail come from
+/// the typed message, never from its rendered JSON.
 fn session_event(
     observation: &Observation,
+    message: &Message,
     source: SourcePartition,
     decoder_generation: u64,
 ) -> Result<Event> {
@@ -825,55 +832,54 @@ fn session_event(
             "captured generation is required",
         )
     })?;
-    let normalized = observation.normalized();
-    let kind = match observation.kind() {
-        ObservationKind::Open => EventKind::Open(open_advertisement(normalized)?),
-        ObservationKind::Keepalive => EventKind::Keepalive,
-        ObservationKind::Notification => EventKind::ProtocolReset {
-            next_generation: decoder_generation,
-            kind: ProtocolResetKind::Notification,
-        },
-        ObservationKind::RouteRefresh => {
-            let detail = crate::util::member(normalized, "message_detail")?;
-            EventKind::RouteRefresh {
-                family: Family {
-                    afi: u16::try_from(crate::util::number(crate::util::member(detail, "afi")?)?)
-                        .map_err(|_| bad("bgp_pipeline_family", 0, "AFI out of range"))?,
-                    safi: u8::try_from(crate::util::number(crate::util::member(detail, "safi")?)?)
-                        .map_err(|_| bad("bgp_pipeline_family", 0, "SAFI out of range"))?,
-                },
-                subtype: Some(
-                    u8::try_from(crate::util::number(crate::util::member(
-                        detail, "reserved",
-                    )?)?)
-                    .map_err(|_| bad("bgp_pipeline_refresh", 0, "subtype out of range"))?,
-                ),
+    let kind = match (observation.kind(), message.detail()) {
+        (ObservationKind::Open, MessageDetail::Open(open)) => {
+            EventKind::Open(open_advertisement(open))
+        }
+        (ObservationKind::Keepalive, MessageDetail::Keepalive) => EventKind::Keepalive,
+        (ObservationKind::Notification, MessageDetail::Notification { .. }) => {
+            EventKind::ProtocolReset {
+                next_generation: decoder_generation,
+                kind: ProtocolResetKind::Notification,
             }
         }
-        ObservationKind::Routes => {
-            let detail = crate::util::member(normalized, "message_detail")?;
-            if crate::util::text(crate::util::member(detail, "update_disposition")?)?
-                == "session_reset"
-            {
+        (ObservationKind::RouteRefresh, MessageDetail::RouteRefresh { afi, subtype, safi }) => {
+            EventKind::RouteRefresh {
+                family: Family {
+                    afi: *afi,
+                    safi: *safi,
+                },
+                subtype: Some(*subtype),
+            }
+        }
+        (ObservationKind::Routes, MessageDetail::Update(update)) => {
+            if update.disposition() == UpdateDisposition::SessionReset {
                 EventKind::ProtocolReset {
                     next_generation: decoder_generation,
                     kind: ProtocolResetKind::UpdateError,
                 }
-            } else if !crate::util::array(crate::util::member(detail, "opaque_nlri")?)?.is_empty() {
+            } else if !update.opaque_nlri().is_empty() {
                 EventKind::Gap {
                     reason: "decoded_update_opaque_route_evidence".into(),
                 }
-            } else if let Some(family) = end_of_rib(observation)? {
+            } else if let Some(family) = end_of_rib(update)? {
                 EventKind::EndOfRib(family)
             } else {
                 EventKind::Update
             }
         }
-        ObservationKind::Reset => {
+        (ObservationKind::Reset, _) => {
             return Err(bad(
                 "bgp_pipeline_observation",
                 0,
                 "captured decoder cannot emit caller reset observations",
+            ))
+        }
+        _ => {
+            return Err(bad(
+                "bgp_pipeline_observation",
+                0,
+                "observation and decoded message types disagree",
             ))
         }
     };
@@ -901,40 +907,41 @@ fn session_event(
     })
 }
 
-fn open_advertisement(normalized: &Json) -> Result<OpenAdvertisement> {
-    let detail = crate::util::member(normalized, "message_detail")?;
-    let ambiguous = match crate::util::member(detail, "ambiguous")? {
-        Json::Bool(value) => *value,
-        _ => return Err(bad("bgp_pipeline_open", 0, "ambiguous must be boolean")),
-    };
-    let capabilities = crate::util::array(crate::util::member(detail, "capability_occurrences")?)?
-        .iter()
-        .map(|occurrence| {
-            Ok(Capability {
-                code: u8::try_from(crate::util::number(crate::util::member(
-                    occurrence, "code",
-                )?)?)
-                .map_err(|_| bad("bgp_pipeline_capability", 0, "code out of range"))?,
-                value_sha256: crate::util::text(crate::util::member(occurrence, "sha256")?)?
-                    .to_owned(),
+fn open_advertisement(open: &OpenDetail) -> OpenAdvertisement {
+    OpenAdvertisement {
+        capabilities: open
+            .capabilities()
+            .iter()
+            .map(|occurrence| Capability {
+                code: occurrence.code(),
+                value_sha256: occurrence.sha256().to_owned(),
             })
-        })
-        .collect::<Result<Vec<_>>>()?;
-    Ok(OpenAdvertisement {
-        capabilities,
-        ambiguous,
-    })
+            .collect(),
+        ambiguous: open.ambiguous(),
+    }
 }
 
-fn end_of_rib(observation: &Observation) -> Result<Option<Family>> {
-    let families = observation.end_of_rib_families()?.ok_or_else(|| {
-        bad(
-            "bgp_pipeline_eor",
+/// The End-of-RIB family of a captured UPDATE, with the same checks
+/// `Observation::end_of_rib_families` applies to a journalled one.
+fn end_of_rib(update: &DecodedUpdate) -> Result<Option<Family>> {
+    let families = update.end_of_rib();
+    if families.len() > 1 {
+        return Err(bad(
+            "bgp_state_eor",
             0,
-            "captured UPDATE EOR metadata missing",
-        )
-    })?;
-    Ok(families.first().copied())
+            "one captured UPDATE cannot establish multiple EOR markers",
+        ));
+    }
+    families
+        .first()
+        .map(|&(afi, safi)| {
+            if afi == 0 || safi == 0 {
+                Err(bad("bgp_state_eor", 0, "nonzero AFI and SAFI required"))
+            } else {
+                Ok(Family { afi, safi })
+            }
+        })
+        .transpose()
 }
 
 fn rib_event(
@@ -955,10 +962,7 @@ fn rib_event(
         EventKind::Update => {
             let mut actions = Vec::with_capacity(observation.routes().len());
             for route in observation.routes() {
-                let path_id = match route.path_id() {
-                    RoutePathId::Absent => PathId::Absent,
-                    RoutePathId::Present(value) => PathId::Present(value),
-                };
+                let path_id = PathId::from(route.path_id());
                 let action = match route.action() {
                     RouteAction::Withdraw => RibAction::Withdraw {
                         prefix: route.prefix().clone(),

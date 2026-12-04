@@ -347,28 +347,6 @@ fn event_boundary_reason(event: &Event) -> String {
     format!("{}:{detail}", event.kind.as_str())
 }
 
-fn session_apply_status(status: super::bgp_session::ApplyStatus) -> &'static str {
-    use super::bgp_session::ApplyStatus;
-    match status {
-        ApplyStatus::Applied => "applied",
-        ApplyStatus::IdenticalReplay => "identical_replay",
-        ApplyStatus::Historical => "historical",
-        ApplyStatus::Closed => "closed",
-        ApplyStatus::IdentityConflict => "identity_conflict",
-    }
-}
-
-fn rib_apply_status(status: super::bgp_rib::ApplyStatus) -> &'static str {
-    use super::bgp_rib::ApplyStatus;
-    match status {
-        ApplyStatus::Applied => "applied",
-        ApplyStatus::IdenticalReplay => "identical_replay",
-        ApplyStatus::Historical => "historical",
-        ApplyStatus::MissingScope => "missing_scope",
-        ApplyStatus::IdentityConflict => "identity_conflict",
-    }
-}
-
 fn bgp_summary_json(summary: &super::bgp_manager::SessionSummary) -> Json {
     summary.json()
 }
@@ -385,15 +363,12 @@ fn bgp_apply_json(
             "observation_sha256",
             sha256::hex(&receipt.observation_sha256).into(),
         ),
-        (
-            "session_status",
-            session_apply_status(receipt.session_status).into(),
-        ),
+        ("session_status", receipt.session_status.as_str().into()),
         (
             "rib_status",
             receipt
                 .rib_status
-                .map_or(Json::Null, |status| rib_apply_status(status).into()),
+                .map_or(Json::Null, |status| status.as_str().into()),
         ),
         ("protocol_reset", receipt.protocol_reset.into()),
         ("replayed", receipt.replayed.into()),
@@ -410,15 +385,12 @@ fn bgp_boundary_json(
         Ok(receipt) => Json::object([
             ("schema", "pcap-evidence.bgp.pipeline-boundary.v1".into()),
             ("record_id", record_id.into()),
-            (
-                "session_status",
-                session_apply_status(receipt.session_status).into(),
-            ),
+            ("session_status", receipt.session_status.as_str().into()),
             (
                 "rib_status",
                 receipt
                     .rib_status
-                    .map_or(Json::Null, |status| rib_apply_status(status).into()),
+                    .map_or(Json::Null, |status| status.as_str().into()),
             ),
             ("previous_generation", receipt.previous_generation.into()),
             ("generation", receipt.generation.into()),

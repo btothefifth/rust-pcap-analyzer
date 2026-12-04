@@ -39,6 +39,8 @@ pub use pcap_evidence_bgp::store::mrt_stream as bgp_mrt_stream_store;
 pub use pcap_evidence_bgp::store::mrt_stream_visit as bgp_mrt_stream;
 pub mod bgp {
     pub use pcap_evidence_bgp::import::context::normalize_imported;
+    pub use pcap_evidence_bgp::session::decode::decode_pcap;
+    pub use pcap_evidence_bgp::session::layout::SessionState;
     pub use pcap_evidence_bgp::wire::*;
 }
 pub mod bgp_import {

@@ -1,12 +1,12 @@
 //! Transactional captured producer. All source identities are caller labels;
 //! advertisements and bounded layout interpretations are never negotiated truth.
 use super::{
-    attribute_range_json, attributes_json, envelope, notification_detail, parse_as_path,
-    parse_update, payload_sha256, pcap_evidence, route_refresh_detail, AsPathSegment,
-    AttributeRange, EnvelopeDetails, LayoutContext, OpenState, PathAttributes, PcapMetadata,
-    Prefix, SessionState, Source, SourceKind,
+    parse_as_path, payload_sha256, pcap_evidence, AsPathSegment, AttributeRange, OpenState,
+    PathAttributes, PcapMetadata, Prefix,
 };
-use crate::util::{canonical_json, value_at};
+use crate::model::message::CapabilityOccurrence;
+use crate::model::status::Repetition;
+use crate::render::route_evidence_v1 as render;
 use pcap_evidence_core::depth::{bad, be16, be32, need, Limits};
 use pcap_evidence_core::json::Json;
 use pcap_evidence_core::provenance::EvidenceBytes;
@@ -14,20 +14,13 @@ use pcap_evidence_core::{sha256, Error, ErrorCode, Result};
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::Ipv4Addr;
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) struct SessionScope {
-    source_id: String,
-    session: u64,
-    capture: [u8; 32],
-}
-
 /// No OPEN payload is retained: unknown parameters/capabilities are hash-only.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct OpenWitness {
     pub(crate) value: Json,
-    encoded_bytes: usize,
-    nodes: usize,
-    references: usize,
+    pub(crate) encoded_bytes: usize,
+    pub(crate) nodes: usize,
+    pub(crate) references: usize,
 }
 
 /// Parsed advertisements from one OPEN, never a negotiated endpoint state.
@@ -45,7 +38,7 @@ pub(crate) struct CapabilitySet {
 }
 
 #[derive(Debug, Default)]
-struct Size {
+pub(crate) struct Size {
     nodes: usize,
     references: usize,
     encoded_bound: usize,
@@ -59,6 +52,9 @@ pub(crate) struct Budget<'a> {
 impl<'a> Budget<'a> {
     pub(crate) fn new(limits: &'a Limits) -> Self {
         Self { limits, work: 0 }
+    }
+    pub(crate) fn limits(&self) -> &'a Limits {
+        self.limits
     }
     pub(crate) fn charge(&mut self, amount: usize) -> Result<()> {
         self.work = add(self.work, amount)?;
@@ -118,43 +114,11 @@ impl<'a> Budget<'a> {
         walk(value, 1, &mut size, self)?;
         Ok(size)
     }
-    fn encode(&mut self, value: &Json, max: usize) -> Result<(String, Size)> {
+    pub(crate) fn encode(&mut self, value: &Json, max: usize) -> Result<(String, Size)> {
         let size = self.tree(value)?;
         // Reserve escaping, traversal and serialization work before encoding.
         self.charge(size.encoded_bound)?;
         Ok((value.encode_bounded(max)?, size))
-    }
-    fn state(&mut self, state: &SessionState) -> Result<usize> {
-        cap(state.opens.len(), self.limits.active, "bgp_producer_active")?;
-        let mut bytes = 64usize;
-        let mut nodes = 0usize;
-        let mut refs = 0usize;
-        let mut occurrences = 0usize;
-        if let Some(scope) = &state.scope {
-            identity(&scope.source_id, self.limits)?;
-            bytes = add(bytes, scope.source_id.len())?;
-        }
-        for open in state.opens.values().flatten() {
-            occurrences = add(occurrences, 1)?;
-            nodes = add(nodes, open.witness.nodes)?;
-            refs = add(refs, open.witness.references)?;
-            // Include typed lookup structures as well as the immutable JSON witness.
-            let lookups = add(
-                mul(open.capabilities.mp.len(), 48)?,
-                mul(open.capabilities.add_path.len(), 64)?,
-            )?;
-            bytes = add(bytes, add(add(open.witness.encoded_bytes, 256)?, lookups)?)?;
-        }
-        cap(
-            occurrences,
-            self.limits.elements,
-            "bgp_producer_open_records",
-        )?;
-        cap(nodes, self.limits.fields, "bgp_producer_fields")?;
-        cap(refs, self.limits.spans, "bgp_producer_spans")?;
-        cap(bytes, self.limits.retained_bytes, "bgp_producer_retained")?;
-        self.charge(mul(bytes, 4)?)?;
-        Ok(bytes)
     }
     pub(crate) fn routes(
         &mut self,
@@ -163,7 +127,7 @@ impl<'a> Budget<'a> {
         ranges: &[AttributeRange],
     ) -> Result<()> {
         cap(count, self.limits.elements, "bgp_producer_routes")?;
-        let fields = attributes_json(attrs);
+        let fields = render::attributes(attrs);
         let (encoded, stats) = self.encode(&fields, self.limits.input_bytes)?;
         let mut nodes = add(stats.nodes, 12)?;
         let mut bytes = add(encoded.len(), 256)?;
@@ -209,21 +173,21 @@ impl<'a> Budget<'a> {
     }
 }
 
-fn add(a: usize, b: usize) -> Result<usize> {
+pub(crate) fn add(a: usize, b: usize) -> Result<usize> {
     crate::util::checked_add(a, b, "bgp_producer_arithmetic")
 }
-fn mul(a: usize, b: usize) -> Result<usize> {
+pub(crate) fn mul(a: usize, b: usize) -> Result<usize> {
     a.checked_mul(b)
         .ok_or_else(|| Error::limit("bgp_producer_arithmetic"))
 }
-fn cap(value: usize, limit: usize, field: &'static str) -> Result<()> {
+pub(crate) fn cap(value: usize, limit: usize, field: &'static str) -> Result<()> {
     if value > limit {
         Err(Error::limit(field))
     } else {
         Ok(())
     }
 }
-fn identity(value: &str, limits: &Limits) -> Result<()> {
+pub(crate) fn identity(value: &str, limits: &Limits) -> Result<()> {
     cap(
         value.len(),
         limits.input_bytes.min(1024),
@@ -255,15 +219,6 @@ fn metadata_json(m: &PcapMetadata) -> Json {
                 .map_or(Json::Null, |n| n.to_string().into()),
         ),
     ])
-}
-fn set(value: &mut Json, key: &'static str, replacement: Json) {
-    if let Json::Object(fields) = value {
-        if let Some((_, old)) = fields.iter_mut().find(|(name, _)| *name == key) {
-            *old = replacement;
-        } else {
-            fields.push((key, replacement));
-        }
-    }
 }
 
 fn tuple_range(start: usize, end: usize) -> Json {
@@ -395,532 +350,7 @@ fn capability_value(code: u8, value: &[u8], start: usize) -> (Json, Json, &'stat
     }
 }
 
-/// An offline grammar hypothesis requires one complete, unambiguous OPEN on
-/// each side of the same source/session. It establishes no endpoint state.
-pub(crate) fn layout_evidence(state: &SessionState, scoped: bool) -> (LayoutContext, &'static str) {
-    let mut context = LayoutContext {
-        peer_relationship: state.peer_relationship,
-        peer_relationship_configured: state.peer_relationship_configured,
-        ..LayoutContext::default()
-    };
-    let families = [(1u16, 1u8), (1, 2), (2, 1), (2, 2)];
-    let unresolved = |context: &mut LayoutContext| {
-        let mut observed = BTreeSet::new();
-        for open in state.opens.values().flatten() {
-            observed.extend(open.capabilities.add_path.keys().copied());
-            if open.capabilities.add_path_malformed {
-                observed.extend(families);
-            }
-        }
-        for sender in [0, 1] {
-            for (afi, safi) in &observed {
-                context.unresolved_add_path.insert((sender, *afi, *safi));
-            }
-        }
-    };
-    if !scoped {
-        return (context, "missing_scope");
-    }
-    if state.opens.keys().any(|direction| {
-        state
-            .unambiguous_open(*direction)
-            .is_none_or(|open| !open.capabilities.valid)
-    }) {
-        unresolved(&mut context);
-        return (context, "ambiguous_open_evidence");
-    }
-    let (Some(a), Some(b)) = (state.unambiguous_open(0), state.unambiguous_open(1)) else {
-        unresolved(&mut context);
-        return (context, "missing_open_evidence");
-    };
-    let (a, b) = (&a.capabilities, &b.capabilities);
-    context.asn_width = if a.four_octet_asn.is_some() && b.four_octet_asn.is_some() {
-        4
-    } else {
-        2
-    };
-    context.mp = a.mp.intersection(&b.mp).copied().collect();
-    context.unsupported_ipv6_next_hop_layout =
-        a.unsupported_ipv6_next_hop_layout || b.unsupported_ipv6_next_hop_layout;
-    context.extended_messages = a.extended_messages && b.extended_messages;
-    if b.extended_messages {
-        context.extended_message_senders.insert(0);
-    }
-    if a.extended_messages {
-        context.extended_message_senders.insert(1);
-    }
-    context.enhanced_refresh = a.enhanced_refresh && b.enhanced_refresh;
-    if b.enhanced_refresh {
-        context.enhanced_refresh_senders.insert(0);
-    }
-    if a.enhanced_refresh {
-        context.enhanced_refresh_senders.insert(1);
-    }
-    let advertised: BTreeSet<_> = a
-        .add_path
-        .keys()
-        .chain(b.add_path.keys())
-        .copied()
-        .collect();
-    for (afi, safi) in advertised {
-        let a_mode = a.add_path.get(&(afi, safi)).copied();
-        let b_mode = b.add_path.get(&(afi, safi)).copied();
-        match (a_mode, b_mode) {
-            (Some(a), Some(b)) => {
-                if a & 2 != 0 && b & 1 != 0 {
-                    context.add_path.insert((0, afi, safi));
-                }
-                if b & 2 != 0 && a & 1 != 0 {
-                    context.add_path.insert((1, afi, safi));
-                }
-            }
-            // With two complete valid OPENs, absence is definite: the
-            // sender/receiver pair cannot support ADD-PATH for this family.
-            _ => {}
-        }
-    }
-    let basis = if context.asn_width == 4 {
-        "both_four_octet_advertisements"
-    } else {
-        "two_octet_bilateral_advertisements"
-    };
-    (context, basis)
-}
-fn session_json(state: &SessionState, scoped: bool) -> Json {
-    let (context, basis) = layout_evidence(state, scoped);
-    let width = context.asn_width;
-    Json::object([
-        ("schema", "pcap-evidence.bgp.producer-context.v1".into()),
-        ("scope_bound", scoped.into()),
-        (
-            "asn_width",
-            if width == 0 { Json::Null } else { width.into() },
-        ),
-        ("asn_width_basis", basis.into()),
-        (
-            "capability_layout",
-            Json::object([
-                (
-                    "multiprotocol",
-                    Json::array(context.mp.iter().map(|(afi, safi)| {
-                        Json::object([("afi", (*afi).into()), ("safi", (*safi).into())])
-                    })),
-                ),
-                (
-                    "add_path",
-                    Json::array(context.add_path.iter().map(|(direction, afi, safi)| {
-                        Json::object([
-                            ("direction", (*direction).into()),
-                            ("afi", (*afi).into()),
-                            ("safi", (*safi).into()),
-                        ])
-                    })),
-                ),
-                (
-                    "unresolved_add_path",
-                    Json::array(context.unresolved_add_path.iter().map(
-                        |(direction, afi, safi)| {
-                            Json::object([
-                                ("direction", (*direction).into()),
-                                ("afi", (*afi).into()),
-                                ("safi", (*safi).into()),
-                            ])
-                        },
-                    )),
-                ),
-                ("extended_messages", context.extended_messages.into()),
-                (
-                    "extended_message_senders",
-                    Json::array(
-                        context
-                            .extended_message_senders
-                            .iter()
-                            .map(|direction| (*direction).into()),
-                    ),
-                ),
-                ("enhanced_refresh", context.enhanced_refresh.into()),
-                (
-                    "enhanced_refresh_senders",
-                    Json::array(
-                        context
-                            .enhanced_refresh_senders
-                            .iter()
-                            .map(|direction| (*direction).into()),
-                    ),
-                ),
-                ("basis", basis.into()),
-            ]),
-        ),
-        (
-            "open_sides",
-            if scoped {
-                Json::array(state.opens.iter().map(|(direction, opens)| {
-                    Json::object([
-                        ("direction", (*direction).into()),
-                        (
-                            "advertised_asn_width",
-                            if state.unambiguous_open(*direction).is_some() {
-                                state.asn_width(*direction).into()
-                            } else {
-                                Json::Null
-                            },
-                        ),
-                        (
-                            "observations",
-                            Json::array(opens.iter().map(|o| o.witness.value.clone())),
-                        ),
-                    ])
-                }))
-            } else {
-                Json::Array(Vec::new())
-            },
-        ),
-        ("negotiation_established", false.into()),
-        ("endpoint_state_established", false.into()),
-        ("source_authority_established", false.into()),
-        ("causality_established", false.into()),
-    ])
-}
-
-pub(crate) fn decode(
-    bytes: &EvidenceBytes,
-    metadata: PcapMetadata,
-    state: &mut SessionState,
-    limits: &Limits,
-) -> Result<Json> {
-    limits.validate()?;
-    let mut budget = Budget::new(limits);
-    cap(bytes.len(), limits.input_bytes, "bgp_producer_input")?;
-    cap(bytes.spans().len(), limits.spans, "bgp_producer_spans")?;
-    let mut metadata_bytes = 0usize;
-    for value in [&metadata.source_id, &metadata.record_id]
-        .into_iter()
-        .chain(metadata.peer.iter())
-        .chain(metadata.local.iter())
-    {
-        identity(value, limits)?;
-        metadata_bytes = add(metadata_bytes, value.len())?;
-    }
-    cap(metadata_bytes, limits.input_bytes, "bgp_producer_metadata")?;
-    if metadata.direction.is_some_and(|d| d > 1) {
-        return Err(bad(
-            "bgp_producer_direction",
-            0,
-            "captured direction must be zero or one",
-        ));
-    }
-    // Reserve validation and bounded scanner passes before accessing wire data.
-    budget.charge(add(
-        mul(bytes.len(), 32)?,
-        add(metadata_bytes, mul(bytes.spans().len(), 256)?)?,
-    )?)?;
-    if !bytes.validate() || bytes.spans().iter().any(|s| s.packet.frame == 0) {
-        return Err(bad("bgp_provenance", 0, "invalid source evidence"));
-    }
-    let b = bytes.data();
-    let scoped = metadata.session.is_some() && metadata.direction.is_some();
-    let (prior_layout, _) = layout_evidence(state, scoped);
-    let extended_message = metadata
-        .direction
-        .is_some_and(|direction| prior_layout.extended_message_senders.contains(&direction));
-    validate_message_frame(b, extended_message)?;
-    let capture = bytes
-        .spans()
-        .first()
-        .ok_or_else(|| bad("bgp_provenance", 0, "missing packet witness"))?
-        .packet
-        .capture;
-    if bytes.spans().iter().any(|s| s.packet.capture != capture) {
-        return Err(bad("bgp_producer_capture", 0, "mixed capture namespaces"));
-    }
-    cap(
-        add(bytes.spans().len(), bytes.packets().len())?,
-        limits.spans,
-        "bgp_producer_spans",
-    )?;
-    let scope = metadata.session.map(|session| SessionScope {
-        source_id: metadata.source_id.clone(),
-        session,
-        capture,
-    });
-    if let (Some(old), Some(current)) = (&state.scope, &scope) {
-        if old != current {
-            return Err(bad(
-                "bgp_producer_session",
-                0,
-                "state belongs to another source/session/capture",
-            ));
-        }
-    }
-    budget.state(state)?; // Recheck retained state under the caller's current limits.
-    let mut next = state.clone();
-    if (scoped || b[18] == 3 && metadata.session.is_some()) && next.scope.is_none() {
-        next.scope = scope;
-    }
-    let mut issues = Vec::new();
-    if metadata.direction.is_none() {
-        issues.push(if b[18] == 3 && metadata.session.is_some() {
-            "direction_missing_notification_closes_scoped_generation"
-        } else {
-            "direction_missing_state_not_updated"
-        });
-    }
-    if metadata.session.is_none() {
-        issues.push("session_missing_state_not_updated");
-    }
-    let mut records = Vec::new();
-    let mut message_detail = None;
-    let mut reset_after = false;
-    match b[18] {
-        1 => {
-            let open = parse_open(bytes, &metadata, limits, &mut budget)?;
-            issues.extend(open.capability_issues.iter().copied());
-            message_detail = value_at(&open.witness.value, "open").cloned();
-            if scoped {
-                let direction = metadata
-                    .direction
-                    .ok_or_else(|| bad("bgp_producer_direction", 0, "direction missing"))?;
-                let old = next.opens.get(&direction);
-                let identical = old.is_some_and(|items| {
-                    items.iter().any(|o| o.witness.value == open.witness.value)
-                });
-                if !identical {
-                    if old.is_some_and(|items| {
-                        items
-                            .iter()
-                            .any(|o| o.message_sha256 != open.message_sha256)
-                    }) {
-                        issues.push("repeated_open_requires_explicit_generation_boundary");
-                    }
-                    cap(
-                        next.opens
-                            .values()
-                            .map(Vec::len)
-                            .sum::<usize>()
-                            .saturating_add(1),
-                        limits.elements,
-                        "bgp_producer_open_records",
-                    )?;
-                    if old.is_none() {
-                        cap(next.opens.len() + 1, limits.active, "bgp_producer_active")?;
-                    }
-                    next.opens.entry(direction).or_default().push(open);
-                }
-            }
-        }
-        2 => {
-            let (layout, basis) = layout_evidence(&next, scoped);
-            let mut parsed = parse_update(b, &layout, metadata.direction, limits, &mut budget)?;
-            if scoped
-                && next.opens.values().flatten().any(|o| {
-                    o.capability_issues.iter().any(|issue| {
-                        matches!(
-                            *issue,
-                            "unsupported_capability_retained_by_hash"
-                                | "unsupported_open_parameter_retained_by_hash"
-                        )
-                    })
-                })
-            {
-                parsed
-                    .issues
-                    .push("unsupported_session_capabilities_not_interpreted");
-            }
-            if basis == "ambiguous_open_evidence" {
-                parsed.issues.push("capability_context_unresolved");
-                for range in &mut parsed.attribute_ranges {
-                    if matches!(range.code, 2 | 7) {
-                        range.interpretation = "unresolved_capability_context";
-                    }
-                }
-                for record in &mut parsed.records {
-                    record.attributes.as_path.clear();
-                    record.attributes.aggregator = None;
-                    for range in &mut record.attribute_ranges {
-                        if matches!(range.code, 2 | 7) {
-                            range.interpretation = "unresolved_capability_context";
-                        }
-                    }
-                }
-            }
-            records = parsed.records;
-            issues.extend(parsed.issues);
-            let path_replacement_performed = matches!(
-                value_at(&parsed.as4_reconstruction, "status"),
-                Some(Json::String(status)) if status.starts_with("old_new_reconstructed")
-            );
-            message_detail = Some(Json::object([
-                (
-                    "attribute_ranges",
-                    Json::array(parsed.attribute_ranges.iter().map(attribute_range_json)),
-                ),
-                ("update_disposition", parsed.disposition.into()),
-                ("known_update_disposition", parsed.known_disposition.into()),
-                (
-                    "internal_local_pref_missing",
-                    parsed.internal_local_pref_missing.into(),
-                ),
-                (
-                    "malformed_attribute_envelope",
-                    parsed
-                        .malformed_attribute_envelope
-                        .clone()
-                        .unwrap_or(Json::Null),
-                ),
-                (
-                    "peer_relationship",
-                    parsed.peer_relationship.as_str().into(),
-                ),
-                (
-                    "peer_relationship_basis",
-                    parsed.peer_relationship_basis.into(),
-                ),
-                (
-                    "peer_relationship_unresolved",
-                    parsed.peer_relationship_unresolved.into(),
-                ),
-                (
-                    "end_of_rib",
-                    Json::array(parsed.end_of_rib.iter().map(|(afi, safi)| {
-                        Json::object([("afi", (*afi).into()), ("safi", (*safi).into())])
-                    })),
-                ),
-                ("as4_reconstruction", parsed.as4_reconstruction.clone()),
-                ("opaque_nlri", Json::Array(parsed.opaque_nlri.clone())),
-                (
-                    "missing_mandatory",
-                    Json::array(parsed.missing_mandatory.iter().map(|code| (*code).into())),
-                ),
-                (
-                    "path_replacement_performed",
-                    path_replacement_performed.into(),
-                ),
-            ]));
-            if parsed.known_disposition == "session_reset" && metadata.session.is_some() {
-                reset_after = true;
-            }
-        }
-        3 => {
-            need(b, 21, "bgp_notification")?;
-            let mut detail = notification_detail(b);
-            set(
-                &mut detail,
-                "field_ranges",
-                Json::array([
-                    field("code", 19, 20),
-                    field("subcode", 20, 21),
-                    field("data_sha256", 21, b.len()),
-                ]),
-            );
-            message_detail = Some(detail);
-            reset_after = metadata.session.is_some();
-        }
-        4 => {
-            if b.len() != 19 {
-                return Err(bad("bgp_keepalive", 16, "KEEPALIVE must be 19 bytes"));
-            }
-        }
-        5 => {
-            if b.len() != 23 {
-                return Err(bad("bgp_route_refresh", 16, "invalid ROUTE-REFRESH length"));
-            }
-            let mut detail = route_refresh_detail(b)?;
-            set(
-                &mut detail,
-                "field_ranges",
-                Json::array([
-                    field("afi", 19, 21),
-                    field("reserved", 21, 22),
-                    field("safi", 22, 23),
-                ]),
-            );
-            let enhanced_layout = metadata.direction.is_some_and(|sender| {
-                layout_evidence(&next, scoped)
-                    .0
-                    .enhanced_refresh_senders
-                    .contains(&sender)
-            });
-            set(
-                &mut detail,
-                "enhanced_layout_context",
-                enhanced_layout.into(),
-            );
-            if matches!(b[21], 1 | 2) && !enhanced_layout {
-                issues.push("enhanced_route_refresh_unresolved_context");
-            }
-            if b[21] > 2 {
-                issues.push("unknown_route_refresh_subtype_retained");
-            }
-            message_detail = Some(detail);
-        }
-        _ => return Err(bad("bgp_type", 18, "unsupported BGP message type")),
-    }
-    cap(records.len(), limits.elements, "bgp_producer_routes")?;
-    cap(
-        add(issues.len(), 2)?,
-        limits.elements,
-        "bgp_producer_issues",
-    )?;
-    budget.state(&next)?;
-    let producer_context = session_json(&next, scoped);
-    let generation = next.generation;
-    let source = Source {
-        kind: SourceKind::Captured,
-        source_id: metadata.source_id,
-        record_id: metadata.record_id,
-        observed_at_ns: metadata.observed_at_ns,
-        session: metadata.session.map(|n| n.to_string()),
-        direction: metadata.direction,
-        peer: metadata.peer,
-        local: metadata.local,
-    };
-    let generation_known = source.session.is_some();
-    let mut output = envelope(
-        source,
-        generation,
-        b[18],
-        records,
-        issues,
-        EnvelopeDetails {
-            message_detail,
-            evidence: Some(pcap_evidence(bytes)),
-            import_context: None,
-        },
-        limits,
-    )?;
-    if !generation_known {
-        set(&mut output, "generation", Json::Null);
-    }
-    set(&mut output, "producer_context", producer_context);
-    for name in [
-        "rib_established",
-        "best_path_selected",
-        "reachability_established",
-        "attack_established",
-        "source_authority_established",
-        "normative_conformance_certified",
-        "negotiation_established",
-    ] {
-        set(&mut output, name, false.into());
-    }
-    // State transitions are staged until exact complete output sizing succeeds.
-    if reset_after {
-        next.reset()?;
-    }
-    let retained = budget.state(&next)?;
-    let (encoded, _) = budget.encode(&output, limits.input_bytes.min(limits.output_bytes))?;
-    cap(
-        add(retained, encoded.len())?,
-        limits.retained_bytes,
-        "bgp_producer_retained",
-    )?;
-    budget.charge(mul(encoded.len(), 2)?)?;
-    let output = canonical_json(&output);
-    *state = next;
-    Ok(output)
-}
-
-fn field(name: &'static str, start: usize, end: usize) -> Json {
+pub(crate) fn field(name: &'static str, start: usize, end: usize) -> Json {
     Json::object([
         ("name", name.into()),
         ("start", start.into()),
@@ -960,7 +390,7 @@ pub(crate) fn validate_message_frame(b: &[u8], extended_message: bool) -> Result
     Ok(message_type)
 }
 
-fn parse_open(
+pub(crate) fn parse_open(
     bytes: &EvidenceBytes,
     metadata: &PcapMetadata,
     limits: &Limits,
@@ -1013,6 +443,7 @@ fn parse_open_body(
     let mut capabilities = Vec::new();
     let mut parameters = Vec::new();
     let mut occurrences = Vec::new();
+    let mut capability_occurrences = Vec::new();
     let mut seen: BTreeMap<u8, BTreeSet<String>> = BTreeMap::new();
     let mut four = None;
     let mut ambiguous = false;
@@ -1089,16 +520,16 @@ fn parse_open_body(
                 let hash = payload_sha256(&b[value_start..value_end]);
                 let prior = seen.get(&code);
                 let repetition = match prior {
-                    None => "first",
+                    None => Repetition::First,
                     Some(previous) if previous.len() == 1 && previous.contains(&hash) => {
-                        "duplicate_identical"
+                        Repetition::DuplicateIdentical
                     }
-                    Some(_) => "conflicting",
+                    Some(_) => Repetition::Conflicting,
                 };
                 if prior.is_some() {
                     issues.push("duplicate_capability_code");
                 }
-                if repetition == "conflicting" {
+                if repetition == Repetition::Conflicting {
                     issues.push("conflicting_capability_values");
                     if matches!(code, 6 | 9 | 65 | 69) {
                         ambiguous = true;
@@ -1156,6 +587,10 @@ fn parse_open_body(
                     }
                 }
                 capabilities.push(code);
+                capability_occurrences.push(CapabilityOccurrence {
+                    code,
+                    sha256: hash.clone(),
+                });
                 occurrences.push(Json::object([
                     ("code", code.into()),
                     ("length", length.into()),
@@ -1176,7 +611,7 @@ fn parse_open_body(
                             reason.into()
                         },
                     ),
-                    ("repetition", repetition.into()),
+                    ("repetition", repetition.as_str().into()),
                     (
                         "interpretation",
                         if reason == "unknown_capability" {
@@ -1279,6 +714,7 @@ fn parse_open_body(
         capabilities: capability_set,
         ambiguous,
         capability_issues: issues,
+        capability_occurrences,
         witness: OpenWitness {
             value,
             encoded_bytes: encoded.len(),
@@ -1293,27 +729,19 @@ pub(crate) fn repetition(
     code: u8,
     flags: u8,
     digest: &str,
-) -> &'static str {
+) -> Repetition {
     let mut found = false;
     for previous in ranges.iter().filter(|a| a.code == code) {
         found = true;
         if previous.flags != flags || previous.sha256 != digest {
-            return "conflicting";
+            return Repetition::Conflicting;
         }
     }
     if found {
-        "duplicate_identical"
+        Repetition::DuplicateIdentical
     } else {
-        "first"
+        Repetition::First
     }
-}
-fn path_json(path: &[AsPathSegment]) -> Json {
-    Json::array(path.iter().map(|s| {
-        Json::object([
-            ("kind", s.kind.into()),
-            ("values", Json::array(s.values.iter().map(|n| (*n).into()))),
-        ])
-    }))
 }
 pub(crate) fn path_alternatives(
     b: &[u8],
@@ -1327,7 +755,7 @@ pub(crate) fn path_alternatives(
             Ok(path) => {
                 alternatives.push(Json::object([
                     ("asn_width", width.into()),
-                    ("as_path", path_json(&path)),
+                    ("as_path", render::as_path(&path)),
                 ]));
                 paths.push(path);
             }
@@ -1359,7 +787,7 @@ pub(crate) fn path_alternatives(
 pub(crate) fn attribute_value(code: u8, a: &PathAttributes) -> Json {
     match code {
         1 => a.origin.map_or(Json::Null, Json::from),
-        2 | 17 => path_json(&a.as_path),
+        2 | 17 => render::as_path(&a.as_path),
         3 => a.next_hop.clone().map_or(Json::Null, Json::from),
         4 => a.med.map_or(Json::Null, Json::from),
         5 => a.local_preference.map_or(Json::Null, Json::from),
@@ -1422,6 +850,7 @@ pub(crate) fn merge_attribute(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::util::value_at;
     use pcap_evidence_core::provenance::PacketId;
 
     #[test]
@@ -1460,43 +889,6 @@ mod tests {
     }
 
     #[test]
-    fn bilateral_layout_requires_both_open_witnesses_and_directional_modes() {
-        let make = |asn: u32, mode| OpenState {
-            message_sha256: sha256::digest(&asn.to_be_bytes()),
-            autonomous_system: 23_456, // AS_TRANS for the four-octet test values.
-            four_octet_asn: Some(asn),
-            capabilities: CapabilitySet {
-                four_octet_asn: Some(asn),
-                add_path: BTreeMap::from([((1, 1), mode)]),
-                valid: true,
-                ..CapabilitySet::default()
-            },
-            capability_issues: Vec::new(),
-            ambiguous: false,
-            witness: OpenWitness {
-                value: Json::Null,
-                encoded_bytes: 0,
-                nodes: 0,
-                references: 0,
-            },
-        };
-        let mut state = SessionState::default();
-        state.opens.insert(0, vec![make(70000, 2)]);
-        let (one, basis) = layout_evidence(&state, true);
-        assert_eq!(basis, "missing_open_evidence");
-        assert_eq!(one.asn_width, 0);
-        assert!(one.unresolved_add_path.contains(&(0, 1, 1)));
-        assert!(!one.unresolved_add_path.contains(&(0, 2, 1)));
-        state.opens.insert(1, vec![make(80000, 1)]);
-        let (both, basis) = layout_evidence(&state, true);
-        assert_eq!(basis, "both_four_octet_advertisements");
-        assert_eq!(both.asn_width, 4);
-        assert!(both.add_path.contains(&(0, 1, 1)));
-        assert!(!both.add_path.contains(&(1, 1, 1)));
-        assert!(both.unresolved_add_path.is_empty());
-    }
-
-    #[test]
     fn extended_open_parameter_lengths_are_decoded_by_the_wire_marker() {
         let mut raw = vec![255; 16];
         raw.extend_from_slice(&[
@@ -1532,44 +924,6 @@ mod tests {
             value_at(detail, "capabilities"),
             Some(&Json::array([Json::from(2u8)]))
         );
-    }
-
-    #[test]
-    fn generation_overflow_cannot_clear_evidence_or_publish_notification() {
-        let mut state = SessionState {
-            generation: u64::MAX,
-            ..SessionState::default()
-        };
-        let mut data = vec![255; 16];
-        data.extend_from_slice(&[0, 21, 3, 6, 0]);
-        let bytes = EvidenceBytes::from_packet(
-            &data,
-            PacketId {
-                capture: [7; 32],
-                frame: 1,
-                record_offset: 0,
-            },
-            0,
-        );
-        let meta = PcapMetadata {
-            source_id: "source".into(),
-            record_id: "r".into(),
-            session: Some(1),
-            direction: Some(0),
-            observed_at_ns: None,
-            peer: None,
-            local: None,
-        };
-        let before = state.clone();
-        assert_eq!(
-            decode(&bytes, meta, &mut state, &Limits::default())
-                .unwrap_err()
-                .code,
-            ErrorCode::LimitExceeded
-        );
-        assert_eq!(state, before);
-        assert_eq!(state.reset().unwrap_err().code, ErrorCode::LimitExceeded);
-        assert_eq!(state, before);
     }
 
     #[test]

@@ -5,7 +5,7 @@ use crate::model::source::{ImportContext, ImportPartition};
 use crate::rib::adj_rib_in::{
     AdjRibIn, PathId, RibAction, RibEvent, RibEventKind, RibScope, VersionDisposition,
 };
-use crate::rib::legacy::candidate_state::{Observation, PrefixIdentity, RoutePathId};
+use crate::rib::legacy::candidate_state::Observation;
 use crate::session::observer::SourcePartition;
 use crate::util::{number_at, text_at, value_at};
 use crate::wire::RouteAction;
@@ -50,10 +50,7 @@ pub(crate) fn observation_event(
             .try_reserve_exact(observation.routes().len())
             .map_err(|_| Error::limit("bgp_mrt_rib_actions"))?;
         for route in observation.routes() {
-            let path_id = match route.path_id() {
-                RoutePathId::Absent => PathId::Absent,
-                RoutePathId::Present(value) => PathId::Present(value),
-            };
+            let path_id = PathId::from(route.path_id());
             actions.push(match route.action() {
                 RouteAction::Withdraw => RibAction::Withdraw {
                     prefix: route.prefix().clone(),
@@ -471,15 +468,8 @@ pub(crate) fn rib_json(rib: &AdjRibIn, session: Option<&str>) -> Json {
                                 "peer",
                                 entry.key.scope.peer.clone().map_or(Json::Null, Json::from),
                             ),
-                            ("prefix", prefix_json(&entry.key.prefix)),
-                            (
-                                "path_id",
-                                match entry.key.path_id {
-                                    PathId::Absent => Json::Null,
-                                    PathId::Present(value) => value.into(),
-                                    PathId::Unknown => "unknown".into(),
-                                },
-                            ),
+                            ("prefix", entry.key.prefix.json()),
+                            ("path_id", entry.key.path_id.key_json()),
                             ("status", entry.status.coarse_name().into()),
                             ("last_witness", entry.last_witness.clone().into()),
                             (
@@ -535,7 +525,7 @@ pub(crate) fn rib_json(rib: &AdjRibIn, session: Option<&str>) -> Json {
                             ),
                             ("session", item.key.scope.session.clone().into()),
                             ("generation", item.key.scope.generation.to_string().into()),
-                            ("prefix", prefix_json(&item.key.prefix)),
+                            ("prefix", item.key.prefix.json()),
                             ("record_id", item.record_id.clone().into()),
                             ("reason", item.reason.clone().into()),
                         ])
@@ -603,13 +593,4 @@ pub(crate) fn bgp4mp_reset_generation(
             }),
         _ => Ok(None),
     }
-}
-
-pub(crate) fn prefix_json(prefix: &PrefixIdentity) -> Json {
-    Json::object([
-        ("afi", prefix.afi.into()),
-        ("safi", prefix.safi.into()),
-        ("length", prefix.length.into()),
-        ("address", prefix.address.clone().into()),
-    ])
 }

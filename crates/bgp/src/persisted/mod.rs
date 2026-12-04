@@ -411,14 +411,7 @@ impl RouteRow {
                 "prefix",
                 format!("{}/{}", self.key.prefix.address, self.key.prefix.length).into(),
             ),
-            (
-                "path_id",
-                match self.key.path_id {
-                    PathId::Absent => Json::Null,
-                    PathId::Present(v) => v.into(),
-                    PathId::Unknown => "unknown".into(),
-                },
-            ),
+            ("path_id", self.key.path_id.key_json()),
             ("status", self.status_name().into()),
             (
                 "alternatives",
@@ -506,17 +499,7 @@ fn bind_rejection_occurrence<'a>(
                     && route.prefix() == &rejection.key.prefix
                     && route.prefix().afi == rejection.key.family.afi
                     && route.prefix().safi == rejection.key.family.safi
-                    && match (route.path_id(), rejection.key.path_id) {
-                        (
-                            crate::rib::legacy::candidate_state::RoutePathId::Absent,
-                            PathId::Absent,
-                        ) => true,
-                        (
-                            crate::rib::legacy::candidate_state::RoutePathId::Present(a),
-                            PathId::Present(b),
-                        ) => a == b,
-                        _ => false,
-                    }
+                    && PathId::from(route.path_id()) == rejection.key.path_id
             })
         {
             return Err(bad(
@@ -991,16 +974,7 @@ impl VerifiedStore {
                 && r.key.scope.direction == o.source().direction
                 && r.key.scope.peer == o.source().peer
                 && &r.key.prefix == route.prefix()
-                && match (r.key.path_id, route.path_id()) {
-                    (PathId::Absent, crate::rib::legacy::candidate_state::RoutePathId::Absent) => {
-                        true
-                    }
-                    (
-                        PathId::Present(a),
-                        crate::rib::legacy::candidate_state::RoutePathId::Present(b),
-                    ) => a == b,
-                    _ => false,
-                }
+                && r.key.path_id == PathId::from(route.path_id())
                 && r.witnesses.contains(&sha256::hex(&o.sha256()))
                 && r.lifecycle.is_none_or(|life| {
                     self.observations
@@ -2102,13 +2076,7 @@ fn route_matches_key(
     route.prefix() == &key.prefix
         && route.prefix().afi == key.family.afi
         && route.prefix().safi == key.family.safi
-        && match (route.path_id(), key.path_id) {
-            (crate::rib::legacy::candidate_state::RoutePathId::Absent, PathId::Absent) => true,
-            (crate::rib::legacy::candidate_state::RoutePathId::Present(a), PathId::Present(b)) => {
-                a == b
-            }
-            _ => false,
-        }
+        && PathId::from(route.path_id()) == key.path_id
 }
 fn observation_route_key(
     o: &Observation,
@@ -2149,10 +2117,7 @@ fn observation_route_key(
             safi: route.prefix().safi,
         },
         prefix: route.prefix().clone(),
-        path_id: match route.path_id() {
-            crate::rib::legacy::candidate_state::RoutePathId::Absent => PathId::Absent,
-            crate::rib::legacy::candidate_state::RoutePathId::Present(v) => PathId::Present(v),
-        },
+        path_id: PathId::from(route.path_id()),
     })
 }
 fn occurrence_matches(
@@ -2260,14 +2225,7 @@ fn occurrence_reference(
                     "prefix",
                     format!("{}/{}", key.prefix.address, key.prefix.length).into(),
                 ),
-                (
-                    "path_id",
-                    match key.path_id {
-                        PathId::Absent => Json::Null,
-                        PathId::Present(n) => n.into(),
-                        PathId::Unknown => "unknown".into(),
-                    },
-                ),
+                ("path_id", key.path_id.key_json()),
             ]),
         ),
         ("original_namespace", namespace.into()),

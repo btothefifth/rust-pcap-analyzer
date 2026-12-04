@@ -17,6 +17,9 @@ use pcap_evidence_core::{json::Json, sha256, Error, Result};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::net::{Ipv4Addr, Ipv6Addr};
 
+pub use crate::model::path_id::RoutePathId;
+pub use crate::model::prefix::PrefixIdentity;
+
 pub const SCHEMA: &str = "pcap-evidence.bgp.candidate-state.v1";
 const BOUNDARY_SCHEMA: &str = "pcap-evidence.bgp.candidate-boundary.v1";
 
@@ -60,37 +63,6 @@ impl ObservationKind {
             Self::RouteRefresh => "route_refresh",
             Self::Reset => "caller_reset",
         }
-    }
-}
-
-/// The exact normalized prefix key. Noncanonical IP addresses are rejected, not
-/// silently masked. Other AFI/SAFI values survive as unsupported observations.
-#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
-pub struct PrefixIdentity {
-    pub afi: u16,
-    pub safi: u8,
-    pub length: u8,
-    pub address: String,
-}
-
-/// The path identifier is part of an ADD-PATH route key. `Absent` is the
-/// ordinary non-ADD-PATH layout; an unresolved layout never reaches this type.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
-pub enum RoutePathId {
-    Absent,
-    Present(u32),
-}
-impl PrefixIdentity {
-    fn supported(&self) -> bool {
-        matches!(self.afi, 1 | 2) && matches!(self.safi, 1 | 2)
-    }
-    fn json(&self) -> Json {
-        Json::object([
-            ("afi", self.afi.into()),
-            ("safi", self.safi.into()),
-            ("length", self.length.into()),
-            ("address", self.address.clone().into()),
-        ])
     }
 }
 
@@ -393,6 +365,14 @@ impl Observation {
         Ok(observation)
     }
 
+    /// The observation of a message decoded in this process. It is built from
+    /// the message's pinned v1 projection with the same validation as a
+    /// journalled record, so a decoded message and its stored copy reduce to
+    /// the same observation and the same `observation_sha256`.
+    pub fn from_message(message: &crate::wire::Message, limits: &Limits) -> Result<Self> {
+        Self::from_normalized(message.route_evidence_v1(), None, limits)
+    }
+
     /// Establish a new caller-assigned generation, with an explicit reason and
     /// source record. This is not a synthetic wire NOTIFICATION. The generation
     /// must advance to affect existing state; counters never wrap or saturate.
@@ -590,7 +570,7 @@ impl Observation {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum ApplyStatus {
+pub enum CandidateApplyStatus {
     Applied,
     IdenticalReplay,
     MissingScope,
@@ -602,8 +582,8 @@ pub enum ApplyStatus {
     Notification,
     MetadataOnly,
 }
-impl ApplyStatus {
-    fn name(self) -> &'static str {
+impl CandidateApplyStatus {
+    pub fn as_str(self) -> &'static str {
         match self {
             Self::Applied => "applied",
             Self::IdenticalReplay => "identical_replay",
@@ -652,7 +632,7 @@ pub struct RouteEffect {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ApplyOutcome {
     pub observation: usize,
-    pub status: ApplyStatus,
+    pub status: CandidateApplyStatus,
     pub effects: Vec<RouteEffect>,
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -830,7 +810,7 @@ impl CandidateState {
             // committed classification, including conflicts introduced later
             // in this mixed batch. Identical replay stays a replay receipt.
             for outcome in &mut outcomes {
-                if outcome.status != ApplyStatus::IdenticalReplay {
+                if outcome.status != CandidateApplyStatus::IdenticalReplay {
                     *outcome = staged
                         .outcomes
                         .get(outcome.observation)
@@ -931,7 +911,7 @@ impl CandidateState {
             {
                 input_outcomes[input_index] = Some(ApplyOutcome {
                     observation: index,
-                    status: ApplyStatus::IdenticalReplay,
+                    status: CandidateApplyStatus::IdenticalReplay,
                     effects: Vec::new(),
                 });
                 continue;
@@ -1109,7 +1089,7 @@ impl CandidateState {
                 self.last_work = work.used;
                 return Ok(ApplyOutcome {
                     observation: index,
-                    status: ApplyStatus::IdenticalReplay,
+                    status: CandidateApplyStatus::IdenticalReplay,
                     effects: Vec::new(),
                 });
             }
@@ -1218,19 +1198,19 @@ fn reduce(observations: &[Observation], limits: &Limits, work: &mut Work) -> Res
         work.charge(1)?;
         let mut outcome = ApplyOutcome {
             observation: index,
-            status: ApplyStatus::MissingScope,
+            status: CandidateApplyStatus::MissingScope,
             effects: Vec::new(),
         };
         let Some(key) = o.session_key() else {
             if conflicting_rows.contains(&index) {
-                outcome.status = ApplyStatus::IdentityConflict;
+                outcome.status = CandidateApplyStatus::IdentityConflict;
             }
             outcomes.push(outcome);
             continue;
         };
         let Some(generation) = o.source.generation else {
             if conflicting_rows.contains(&index) {
-                outcome.status = ApplyStatus::IdentityConflict;
+                outcome.status = CandidateApplyStatus::IdentityConflict;
             }
             outcomes.push(outcome);
             continue;
@@ -1245,7 +1225,7 @@ fn reduce(observations: &[Observation], limits: &Limits, work: &mut Work) -> Res
                 .entry(key.clone())
                 .or_insert_with(|| session_view(o, generation, index));
             session.identity_conflict = true;
-            outcome.status = ApplyStatus::IdentityConflict;
+            outcome.status = CandidateApplyStatus::IdentityConflict;
             outcomes.push(outcome);
             continue;
         }
@@ -1256,12 +1236,12 @@ fn reduce(observations: &[Observation], limits: &Limits, work: &mut Work) -> Res
         }
         let previous = sessions.get(&key).map(|s| (s.generation, s.closed));
         if previous.is_some_and(|(old, _)| generation < old) {
-            outcome.status = ApplyStatus::LateGeneration;
+            outcome.status = CandidateApplyStatus::LateGeneration;
             outcomes.push(outcome);
             continue;
         }
         if o.kind == ObservationKind::Reset && previous.is_some_and(|(old, _)| generation <= old) {
-            outcome.status = ApplyStatus::NonAdvancingReset;
+            outcome.status = CandidateApplyStatus::NonAdvancingReset;
             outcomes.push(outcome);
             continue;
         }
@@ -1274,18 +1254,18 @@ fn reduce(observations: &[Observation], limits: &Limits, work: &mut Work) -> Res
             .get_mut(&key)
             .ok_or_else(|| bad("bgp_state", 0, "missing session"))?;
         if session.closed {
-            outcome.status = ApplyStatus::ClosedGeneration;
+            outcome.status = CandidateApplyStatus::ClosedGeneration;
         } else if o.kind == ObservationKind::Notification {
             session.closed = true;
             work.charge(routes.len())?;
             routes.retain(|(k, _, _, _), _| k != &key);
-            outcome.status = ApplyStatus::Notification;
+            outcome.status = CandidateApplyStatus::Notification;
         } else if o.kind == ObservationKind::Reset {
-            outcome.status = ApplyStatus::Reset;
+            outcome.status = CandidateApplyStatus::Reset;
         } else if o.kind != ObservationKind::Routes {
-            outcome.status = ApplyStatus::MetadataOnly;
+            outcome.status = CandidateApplyStatus::MetadataOnly;
         } else {
-            outcome.status = ApplyStatus::Applied;
+            outcome.status = CandidateApplyStatus::Applied;
             let direction = o
                 .source
                 .direction
@@ -1433,7 +1413,7 @@ fn snapshot_json(
             Json::array(outcomes.iter().map(|o| {
                 Json::object([
                     ("observation", o.observation.to_string().into()),
-                    ("status", o.status.name().into()),
+                    ("status", o.status.as_str().into()),
                     ("effects", Json::array(o.effects.iter().map(effect_json))),
                 ])
             })),
@@ -1442,7 +1422,7 @@ fn snapshot_json(
             "sessions",
             Json::array(sessions.iter().map(|s| {
                 Json::object([
-                    ("source_kind", source_name(s.source_kind).into()),
+                    ("source_kind", s.source_kind.as_str().into()),
                     ("source_id", s.source_id.clone().into()),
                     ("session", s.session.clone().into()),
                     ("generation", s.generation.to_string().into()),
@@ -1480,7 +1460,7 @@ fn effect_json(effect: &RouteEffect) -> Json {
 }
 fn candidate_json(route: &CandidateRoute) -> Json {
     let mut fields = vec![
-        ("source_kind", source_name(route.source_kind).into()),
+        ("source_kind", route.source_kind.as_str().into()),
         ("source_id", route.source_id.clone().into()),
         ("session", route.session.clone().into()),
         ("generation", route.generation.to_string().into()),
@@ -1506,7 +1486,7 @@ fn candidate_json(route: &CandidateRoute) -> Json {
             "alternatives",
             Json::array(route.alternatives.iter().map(|alternative| {
                 Json::object([
-                    ("action", action_name(alternative.action).into()),
+                    ("action", alternative.action.as_str().into()),
                     ("attributes", alternative.attributes.clone()),
                     ("attribute_identity", alternative.attribute_identity.clone()),
                     (
@@ -1533,7 +1513,7 @@ fn candidate_json(route: &CandidateRoute) -> Json {
 }
 fn source_json(s: &Source) -> Json {
     Json::object([
-        ("source_kind", source_name(s.kind).into()),
+        ("source_kind", s.kind.as_str().into()),
         ("source_id", s.source_id.clone().into()),
         ("record_id", s.record_id.clone().into()),
         ("session", optional_string(&s.session)),
@@ -1558,18 +1538,6 @@ fn source_code(k: SourceKind) -> u8 {
     match k {
         SourceKind::Captured => 0,
         SourceKind::Imported => 1,
-    }
-}
-fn source_name(k: SourceKind) -> &'static str {
-    match k {
-        SourceKind::Captured => "captured",
-        SourceKind::Imported => "imported",
-    }
-}
-fn action_name(k: RouteAction) -> &'static str {
-    match k {
-        RouteAction::Announce => "announce",
-        RouteAction::Withdraw => "withdraw",
     }
 }
 
@@ -2468,8 +2436,10 @@ fn validate_imported_occurrence_values(
                     {
                         return Err(identity_attribute_mismatch("AS_PATH raw value domain"));
                     }
-                    if canonical_as_path(&source_path_json(&actual), limits)?
-                        != canonical_as_path(raw_path, limits)?
+                    if canonical_as_path(
+                        &crate::render::route_evidence_v1::as_path(&actual),
+                        limits,
+                    )? != canonical_as_path(raw_path, limits)?
                     {
                         return Err(identity_attribute_mismatch("AS_PATH raw value projection"));
                     }
@@ -2478,8 +2448,10 @@ fn validate_imported_occurrence_values(
                             .into_iter()
                             .filter(|segment| !matches!(segment.kind, 3 | 4))
                             .collect();
-                        if canonical_as_path(&source_path_json(&usable), limits)?
-                            != canonical_as_path(member(decoded, "usable_segments")?, limits)?
+                        if canonical_as_path(
+                            &crate::render::route_evidence_v1::as_path(&usable),
+                            limits,
+                        )? != canonical_as_path(member(decoded, "usable_segments")?, limits)?
                         {
                             return Err(identity_attribute_mismatch("AS4_PATH usable projection"));
                         }
@@ -2588,18 +2560,6 @@ fn decoded_source_path(value: &Json, limits: &Limits) -> Result<Vec<crate::wire:
         .collect()
 }
 
-fn source_path_json(path: &[crate::wire::AsPathSegment]) -> Json {
-    Json::array(path.iter().map(|segment| {
-        Json::object([
-            ("kind", segment.kind.into()),
-            (
-                "values",
-                Json::array(segment.values.iter().copied().map(Json::from)),
-            ),
-        ])
-    }))
-}
-
 /// Recompute the effective RFC 6793 values from the retained first source
 /// occurrences. Neither a supplied fingerprint nor its effective summary is
 /// used as the expected value.
@@ -2676,9 +2636,9 @@ fn effective_source_as4(ranges: &[Json], limits: &Limits) -> Result<(Json, Json)
             let discard = width == 4
                 || non_as_trans_pair
                 || (code == 17
-                    && path_reconstruction
-                        .as_ref()
-                        .is_some_and(|(_, status)| *status == "longer_as4_path_ignored"));
+                    && path_reconstruction.as_ref().is_some_and(|(_, status)| {
+                        *status == crate::wire::As4Status::LongerAs4PathIgnored
+                    }));
             let supplied_discard = text(member(range, "disposition")?)? == "attribute_discard";
             // Empty base paths with no AGGREGATOR do not expose an ASN width
             // in their value bytes. Preserve the existing fail-closed context
@@ -2706,7 +2666,10 @@ fn effective_source_as4(ranges: &[Json], limits: &Limits) -> Result<(Json, Json)
         effective = reconstructed;
     }
     Ok((
-        canonical_as_path(&source_path_json(&effective), limits)?,
+        canonical_as_path(
+            &crate::render::route_evidence_v1::as_path(&effective),
+            limits,
+        )?,
         aggregator,
     ))
 }

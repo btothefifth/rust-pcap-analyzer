@@ -1,5 +1,5 @@
 //! Bounded, byte-compatible projections without an archive-sized JSON tree.
-use super::{peer_relationship_name, record_json, MrtReplayArchive, REPLAY_SCHEMA};
+use super::{record_json, MrtReplayArchive, REPLAY_SCHEMA};
 use crate::rib::adj_rib_in::AdjRibIn;
 use crate::rib::legacy::candidate_state::PrefixIdentity;
 use crate::store::rib_support;
@@ -161,7 +161,6 @@ pub(crate) fn project_rib(
     session: Option<&str>,
     out: &mut Projection<'_>,
 ) -> Result<()> {
-    use crate::rib::adj_rib_in::PathId;
     macro_rules! text {
         ($key:literal, $value:expr, $first:expr) => {{
             out.field($key, $first)?;
@@ -238,15 +237,7 @@ pub(crate) fn project_rib(
         }
         out.field("prefix", false)?;
         project_prefix(&entry.key.prefix, out)?;
-        value!(
-            "path_id",
-            match entry.key.path_id {
-                PathId::Absent => Json::Null,
-                PathId::Present(value) => value.into(),
-                PathId::Unknown => "unknown".into(),
-            },
-            false
-        );
+        value!("path_id", entry.key.path_id.key_json(), false);
         text!("status", entry.status.coarse_name(), false);
         text!("last_witness", &entry.last_witness, false);
         out.field("versions", false)?;
@@ -379,7 +370,7 @@ impl MrtReplayArchive {
         out.field("bgp4mp_peer_relationship", false)?;
         out.value(
             self.peer_relationship
-                .map_or("unknown", peer_relationship_name)
+                .map_or("unknown", crate::wire::PeerRelationship::as_str)
                 .into(),
         )?;
         out.field("bgp4mp_peer_relationship_basis", false)?;

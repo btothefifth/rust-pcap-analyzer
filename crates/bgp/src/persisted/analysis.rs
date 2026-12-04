@@ -751,11 +751,7 @@ fn expectation_route(e: &Expectation, r: &RouteObservation) -> bool {
         && e.query.safi == Some(r.prefix().safi)
         && e.query.prefix.as_deref()
             == Some(format!("{}/{}", r.prefix().address, r.prefix().length).as_str())
-        && e.query.path_id
-            == Some(match r.path_id() {
-                RoutePathId::Absent => PathId::Absent,
-                RoutePathId::Present(n) => PathId::Present(n),
-            })
+        && e.query.path_id == Some(PathId::from(r.path_id()))
 }
 fn observation_reference(store: &VerifiedStore, index: usize) -> Json {
     let o = &store.observations[index];
@@ -1390,12 +1386,9 @@ fn query_route(
             .prefix
             .as_ref()
             .is_some_and(|v| v != &format!("{}/{}", route.prefix().address, route.prefix().length))
-        || query.path_id.is_some_and(|v| {
-            v != match route.path_id() {
-                RoutePathId::Absent => PathId::Absent,
-                RoutePathId::Present(n) => PathId::Present(n),
-            }
-        })
+        || query
+            .path_id
+            .is_some_and(|v| v != PathId::from(route.path_id()))
     {
         return "not_matched";
     }

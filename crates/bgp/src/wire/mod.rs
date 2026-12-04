@@ -4,330 +4,50 @@
 //! caller-supplied imported observations. It deliberately distinguishes source
 //! provenance from route interpretation and never claims that a route was
 //! installed, selected, or caused an internal flow.
-use crate::util::canonical_json;
 use pcap_evidence_core::depth::{bad, be16, be32, need, Limits};
 use pcap_evidence_core::{json::Json, provenance::EvidenceBytes, sha256, Error, Result};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::net::{Ipv4Addr, Ipv6Addr};
 
 pub(crate) mod producer;
 
-pub const SCHEMA: &str = "pcap-evidence.bgp.route-evidence.v1";
+pub use crate::model::attrs::{
+    As4Reconstruction, AsPathSegment, AttributeRange, AttributeValidation,
+    MalformedAttributeEnvelope, PathAttributes,
+};
+pub(crate) use crate::model::message::MessageSource as Source;
+pub use crate::model::message::{
+    CapabilityOccurrence, DecodedUpdate, Message, MessageDetail, OpaqueNlri, OpenDetail,
+    RouteRecord, SuppressedRoute,
+};
+pub(crate) use crate::model::prefix::canonical;
+pub use crate::model::prefix::Prefix;
+pub use crate::model::status::{
+    As4Status, AttributeDisposition, EnvelopeDefect, Interpretation, OpaqueNlriKind,
+    PeerRelationship, PeerRelationshipBasis, Repetition, RouteAction, SourceKind, UpdateAction,
+    UpdateDisposition,
+};
+use crate::render::route_evidence_v1 as render;
+
+pub use crate::render::route_evidence_v1::SCHEMA;
+pub(crate) use crate::render::route_evidence_v1::{envelope, EnvelopeDetails};
+pub use crate::render::semantic_identity::SEMANTIC_IDENTITY_SCHEMA;
+pub(crate) use crate::render::semantic_identity::{
+    capture_semantic_identity, semantic_route_identity, SemanticIdentityEvidence,
+};
 pub const LEGACY_SEMANTIC_IDENTITY_SCHEMA: &str = "pcap-evidence.bgp.semantic-route-identity.v1";
-pub const SEMANTIC_IDENTITY_SCHEMA: &str = "pcap-evidence.bgp.semantic-route-identity.v2";
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum SourceKind {
-    Captured,
-    Imported,
-}
-impl SourceKind {
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::Captured => "captured",
-            Self::Imported => "imported",
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum RouteAction {
-    Announce,
-    Withdraw,
-}
-impl RouteAction {
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::Announce => "announce",
-            Self::Withdraw => "withdraw",
-        }
-    }
-}
-
-/// Explicit relationship between this parser's local speaker and its BGP peer.
-/// `Unknown` is the compatibility default and is never inferred from packet
-/// addresses, transport ports, or the order in which peers appear.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub enum PeerRelationship {
-    #[default]
-    Unknown,
-    Internal,
-    External,
-}
-
-impl PeerRelationship {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Unknown => "unknown",
-            Self::Internal => "internal",
-            Self::External => "external",
-        }
-    }
-}
-
-fn peer_relationship_basis(configured: bool) -> &'static str {
-    if configured {
-        "explicit_configuration"
-    } else {
-        "default_unknown"
-    }
-}
 
 fn effective_update_disposition(
-    known_disposition: &'static str,
+    known: UpdateAction,
     peer_relationship_unresolved: bool,
-) -> &'static str {
-    if known_disposition == "session_reset" {
-        known_disposition
+) -> UpdateDisposition {
+    if known == UpdateAction::SessionReset {
+        known.into()
     } else if peer_relationship_unresolved {
-        "peer_relationship_unresolved"
+        UpdateDisposition::PeerRelationshipUnresolved
     } else {
-        known_disposition
+        known.into()
     }
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct Prefix {
-    pub afi: u16,
-    pub safi: u8,
-    pub length: u8,
-    pub address: Vec<u8>,
-}
-impl Prefix {
-    pub fn ipv4(address: [u8; 4], length: u8) -> Result<Self> {
-        if length > 32 {
-            return Err(bad("bgp_prefix", 0, "IPv4 prefix longer than 32"));
-        }
-        Ok(Self {
-            afi: 1,
-            safi: 1,
-            length,
-            address: canonical(address.to_vec(), length),
-        })
-    }
-    pub fn ipv6(address: [u8; 16], length: u8) -> Result<Self> {
-        if length > 128 {
-            return Err(bad("bgp_prefix", 0, "IPv6 prefix longer than 128"));
-        }
-        Ok(Self {
-            afi: 2,
-            safi: 1,
-            length,
-            address: canonical(address.to_vec(), length),
-        })
-    }
-    fn json(&self) -> Json {
-        let address = if self.afi == 1 && self.address.len() == 4 {
-            Ipv4Addr::new(
-                self.address[0],
-                self.address[1],
-                self.address[2],
-                self.address[3],
-            )
-            .to_string()
-        } else if self.afi == 2 && self.address.len() == 16 {
-            let mut octets = [0u8; 16];
-            octets.copy_from_slice(&self.address);
-            Ipv6Addr::from(octets).to_string()
-        } else {
-            sha256::hex(&self.address)
-        };
-        Json::object([
-            ("afi", self.afi.into()),
-            ("safi", self.safi.into()),
-            ("length", self.length.into()),
-            ("address", address.into()),
-        ])
-    }
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct AsPathSegment {
-    pub kind: u8,
-    pub values: Vec<u32>,
-}
-
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub struct PathAttributes {
-    pub origin: Option<u8>,
-    pub as_path: Vec<AsPathSegment>,
-    pub next_hop: Option<String>,
-    pub med: Option<u32>,
-    pub local_preference: Option<u32>,
-    pub aggregator: Option<String>,
-    pub communities: Vec<u32>,
-    pub originator_id: Option<String>,
-    pub cluster_list: Vec<String>,
-    pub mp_reach: Vec<Prefix>,
-    pub mp_unreach: Vec<Prefix>,
-}
-
-/// Produce a source-neutral, versioned identity for one route candidate.
-/// Completeness is derived from the validated effective-attribute inventory
-/// and explicit unresolved causes; it is never caller-supplied as a boolean.
-/// This fingerprint is never route authority.
-pub(crate) struct SemanticIdentityEvidence<'a> {
-    pub attributes_present: &'a BTreeSet<u8>,
-    pub atomic_aggregate: bool,
-    pub large_communities: &'a [[u32; 3]],
-    pub incompleteness_reasons: &'a BTreeSet<&'static str>,
-    pub opaque_occurrences: &'a [Json],
-}
-
-pub(crate) fn semantic_route_identity(
-    action: RouteAction,
-    prefix: &Prefix,
-    attributes: &PathAttributes,
-    evidence: SemanticIdentityEvidence<'_>,
-    limits: &Limits,
-) -> Result<Json> {
-    let mut reasons = evidence.incompleteness_reasons.clone();
-    if action != RouteAction::Announce {
-        reasons.insert("route_action_not_announcement");
-    }
-    if !matches!((prefix.afi, prefix.safi), (1, 1) | (2, 1)) {
-        reasons.insert("unsupported_route_family");
-    }
-    if !evidence.attributes_present.contains(&1) || !evidence.attributes_present.contains(&2) {
-        reasons.insert("mandatory_attribute_missing");
-    }
-    let has_next_hop =
-        evidence.attributes_present.contains(&3) ^ evidence.attributes_present.contains(&14);
-    if !has_next_hop || attributes.next_hop.is_none() {
-        reasons.insert("next_hop_attribute_missing_or_ambiguous");
-    }
-    let complete = reasons.is_empty();
-    let mut opaque = Vec::new();
-    opaque
-        .try_reserve_exact(evidence.opaque_occurrences.len())
-        .map_err(|_| Error::limit("bgp_semantic_identity"))?;
-    opaque.extend(evidence.opaque_occurrences.iter().cloned());
-
-    let mut identity_fields = vec![
-        ("schema", SEMANTIC_IDENTITY_SCHEMA.into()),
-        (
-            "completeness",
-            if complete {
-                "complete"
-            } else if reasons.iter().any(|reason| {
-                matches!(
-                    *reason,
-                    "peer_relationship_unresolved"
-                        | "asn_width_unresolved"
-                        | "add_path_context_unresolved"
-                        | "unsupported_route_family"
-                        | "next_hop_context_unresolved"
-                )
-            }) {
-                "unresolved"
-            } else {
-                "incomplete"
-            }
-            .into(),
-        ),
-    ];
-
-    if complete {
-        let mut communities = attributes.communities.clone();
-        communities.sort_unstable();
-        communities.dedup();
-        let mut large = evidence.large_communities.to_vec();
-        large.sort_unstable();
-        large.dedup();
-        let payload = canonical_json(&Json::object([
-            ("route_key", Json::object([("prefix", prefix.json())])),
-            (
-                "attributes",
-                Json::object([
-                    ("origin", attributes.origin.map_or(Json::Null, Json::from)),
-                    ("atomic_aggregate", evidence.atomic_aggregate.into()),
-                    (
-                        "as_path",
-                        Json::array(attributes.as_path.iter().map(|segment| {
-                            let mut values = segment.values.clone();
-                            if matches!(segment.kind, 1 | 4) {
-                                values.sort_unstable();
-                            }
-                            Json::object([
-                                ("kind", segment.kind.into()),
-                                ("values", Json::array(values.into_iter().map(Json::from))),
-                            ])
-                        })),
-                    ),
-                    (
-                        "next_hop",
-                        attributes.next_hop.clone().map_or(Json::Null, Json::String),
-                    ),
-                    ("med", attributes.med.map_or(Json::Null, Json::from)),
-                    (
-                        "local_preference",
-                        attributes.local_preference.map_or(Json::Null, Json::from),
-                    ),
-                    (
-                        "aggregator",
-                        attributes
-                            .aggregator
-                            .clone()
-                            .map_or(Json::Null, Json::String),
-                    ),
-                    (
-                        "communities",
-                        Json::array(communities.into_iter().map(Json::from)),
-                    ),
-                    (
-                        "large_communities",
-                        Json::array(
-                            large
-                                .into_iter()
-                                .map(|tuple| Json::array(tuple.into_iter().map(Json::from))),
-                        ),
-                    ),
-                    (
-                        "originator_id",
-                        attributes
-                            .originator_id
-                            .clone()
-                            .map_or(Json::Null, Json::String),
-                    ),
-                    (
-                        "cluster_list",
-                        Json::array(attributes.cluster_list.iter().cloned().map(Json::String)),
-                    ),
-                ]),
-            ),
-        ]));
-        let encoded = payload.encode_bounded(limits.output_bytes)?;
-        let payload_len =
-            u64::try_from(encoded.len()).map_err(|_| Error::limit("bgp_semantic_identity"))?;
-        let domain = b"pcap-evidence.bgp.semantic-route-identity.v2\0";
-        let total = domain
-            .len()
-            .checked_add(8)
-            .and_then(|size| size.checked_add(encoded.len()))
-            .ok_or_else(|| Error::limit("bgp_semantic_identity"))?;
-        let mut preimage = Vec::new();
-        preimage
-            .try_reserve_exact(total)
-            .map_err(|_| Error::limit("bgp_semantic_identity"))?;
-        preimage.extend_from_slice(domain);
-        preimage.extend_from_slice(&payload_len.to_be_bytes());
-        preimage.extend_from_slice(encoded.as_bytes());
-        identity_fields.push((
-            "fingerprint_sha256",
-            sha256::hex(&sha256::digest(&preimage)).into(),
-        ));
-        identity_fields.push(("canonical_payload", payload));
-    } else {
-        identity_fields.push(("fingerprint_sha256", Json::Null));
-        identity_fields.push(("canonical_payload", Json::Null));
-    }
-
-    identity_fields.push(("opaque_occurrence_fingerprints", Json::Array(opaque)));
-    identity_fields.push((
-        "incompleteness_reasons",
-        Json::array(reasons.into_iter().map(Json::from)),
-    ));
-    Ok(Json::Object(identity_fields))
 }
 
 #[derive(Clone, Debug)]
@@ -354,14 +74,6 @@ pub struct PcapMetadata {
     pub local: Option<String>,
 }
 
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub struct SessionState {
-    generation: u64,
-    pub(crate) opens: BTreeMap<u8, Vec<OpenState>>,
-    scope: Option<producer::SessionScope>,
-    peer_relationship: PeerRelationship,
-    peer_relationship_configured: bool,
-}
 /// A grammar hypothesis supported by one unambiguous OPEN content per direction.
 /// It is not a claim that an endpoint accepted or used the capabilities.
 #[derive(Clone, Debug, Default)]
@@ -391,53 +103,9 @@ pub(crate) struct OpenState {
     pub(crate) capabilities: producer::CapabilitySet,
     pub(crate) capability_issues: Vec<&'static str>,
     pub(crate) ambiguous: bool,
+    /// Code and value digest of every capability occurrence, in wire order.
+    pub(crate) capability_occurrences: Vec<CapabilityOccurrence>,
     pub(crate) witness: producer::OpenWitness,
-}
-
-impl SessionState {
-    /// Configure RFC 7606 handling for attributes whose disposition depends on
-    /// whether this is an internal or external peer. The default is `Unknown`.
-    pub fn set_peer_relationship(&mut self, relationship: PeerRelationship) {
-        self.peer_relationship = relationship;
-        self.peer_relationship_configured = true;
-    }
-
-    /// Returns the explicitly configured peer relationship, or `Unknown`.
-    pub fn peer_relationship(&self) -> PeerRelationship {
-        self.peer_relationship
-    }
-
-    pub fn reset(&mut self) -> Result<()> {
-        self.generation = self
-            .generation
-            .checked_add(1)
-            .ok_or_else(|| Error::limit("bgp_generation"))?;
-        self.opens.clear();
-        Ok(())
-    }
-    /// Caller-visible generation counter, not an inferred endpoint epoch.
-    pub fn generation(&self) -> u64 {
-        self.generation
-    }
-
-    /// Compatibility helper for the advertised width, NOT negotiated width.
-    /// Production parsing uses producer::width_evidence instead.
-    fn asn_width(&self, direction: u8) -> usize {
-        self.unambiguous_open(direction)
-            .and_then(|open| open.four_octet_asn)
-            .map_or(2, |_| 4)
-    }
-
-    /// Distinct source witnesses may repeat identical accepted wire content.
-    /// Different complete OPEN bytes remain alternatives within this generation.
-    pub(crate) fn unambiguous_open(&self, direction: u8) -> Option<&OpenState> {
-        let opens = self.opens.get(&direction)?;
-        let first = opens.first()?;
-        opens
-            .iter()
-            .all(|open| !open.ambiguous && open.message_sha256 == first.message_sha256)
-            .then_some(first)
-    }
 }
 
 #[derive(Clone, Debug)]
@@ -447,44 +115,6 @@ struct PrefixSpan {
     end: usize,
     noncanonical: bool,
     path_id: Option<u32>,
-}
-#[derive(Clone, Debug)]
-pub(crate) struct AttributeRange {
-    pub(crate) code: u8,
-    pub(crate) flags: u8,
-    pub(crate) start: usize,
-    pub(crate) end: usize,
-    pub(crate) sha256: String,
-    pub(crate) value_start: usize,
-    pub(crate) value_hex: Option<String>,
-    pub(crate) value: Json,
-    pub(crate) interpretation: &'static str,
-    pub(crate) repetition: &'static str,
-    pub(crate) validation: Json,
-    pub(crate) disposition: &'static str,
-    pub(crate) action: Option<UpdateAction>,
-    pub(crate) peer_relationship: Option<PeerRelationship>,
-    pub(crate) peer_relationship_basis: Option<&'static str>,
-    pub(crate) peer_relationship_unresolved: bool,
-}
-#[derive(Clone, Debug)]
-pub(crate) struct RouteRecord {
-    pub(crate) action: RouteAction,
-    pub(crate) prefix: Prefix,
-    pub(crate) start: usize,
-    pub(crate) end: usize,
-    pub(crate) path_id: Option<u32>,
-    pub(crate) attributes: PathAttributes,
-    pub(crate) attribute_ranges: Vec<AttributeRange>,
-}
-
-pub fn decode_pcap(
-    bytes: &EvidenceBytes,
-    metadata: PcapMetadata,
-    state: &mut SessionState,
-    limits: &Limits,
-) -> Result<Json> {
-    producer::decode(bytes, metadata, state, limits)
 }
 
 // Used only after the bounded imported-context preflight; not a public bypass.
@@ -522,7 +152,7 @@ pub(crate) fn normalize_imported_raw(
         },
         0,
         0,
-        vec![record],
+        &[record],
         vec!["imported_observation_not_wire_verified"],
         EnvelopeDetails {
             message_detail: None,
@@ -533,353 +163,11 @@ pub(crate) fn normalize_imported_raw(
     )
 }
 
-#[derive(Clone, Debug)]
-pub(crate) struct Source {
-    pub(crate) kind: SourceKind,
-    pub(crate) source_id: String,
-    pub(crate) record_id: String,
-    pub(crate) observed_at_ns: Option<i64>,
-    pub(crate) session: Option<String>,
-    pub(crate) direction: Option<u8>,
-    pub(crate) peer: Option<String>,
-    pub(crate) local: Option<String>,
-}
-
-pub(crate) struct EnvelopeDetails {
-    pub(crate) message_detail: Option<Json>,
-    pub(crate) evidence: Option<Json>,
-    pub(crate) import_context: Option<Json>,
-}
-
-pub(crate) fn envelope(
-    source: Source,
-    generation: u64,
-    message_type: u8,
-    records: Vec<RouteRecord>,
-    mut issues: Vec<&'static str>,
-    details: EnvelopeDetails,
-    limits: &Limits,
-) -> Result<Json> {
-    if records.len() > limits.elements || issues.len() > limits.elements {
-        return Err(Error::limit("bgp_route_output"));
-    }
-    let non_authoritative = [
-        "route_candidates_are_not_endpoint_state",
-        "cross_source_correlation_requires_explicit_join",
-    ];
-    issues.extend(non_authoritative);
-    let routes = records
-        .iter()
-        .map(|record| route_json(record, source.kind, limits))
-        .collect::<Result<Vec<_>>>()?;
-    Ok(Json::object([
-        ("schema", SCHEMA.into()),
-        ("source_kind", source.kind.as_str().into()),
-        ("source_id", source.source_id.into()),
-        ("record_id", source.record_id.into()),
-        (
-            "observed_at_ns",
-            source
-                .observed_at_ns
-                .map_or(Json::Null, |n| n.to_string().into()),
-        ),
-        ("session", source.session.map_or(Json::Null, Json::String)),
-        ("direction", source.direction.map_or(Json::Null, Json::from)),
-        ("peer", source.peer.map_or(Json::Null, Json::String)),
-        ("local", source.local.map_or(Json::Null, Json::String)),
-        ("generation", generation.into()),
-        (
-            "import_context",
-            details.import_context.unwrap_or(Json::Null),
-        ),
-        ("import_boundary", Json::Null),
-        ("message_type", message_type.into()),
-        ("routes", Json::Array(routes)),
-        (
-            "message_detail",
-            details.message_detail.unwrap_or(Json::Null),
-        ),
-        ("issues", Json::array(issues.into_iter().map(Json::from))),
-        ("evidence", details.evidence.unwrap_or(Json::Null)),
-        ("endpoint_state_established", false.into()),
-        ("causality_established", false.into()),
-    ]))
-}
-
-fn route_json(record: &RouteRecord, source_kind: SourceKind, limits: &Limits) -> Result<Json> {
-    let mut value = Json::object([
-        ("action", record.action.as_str().into()),
-        ("prefix", record.prefix.json()),
-        ("field_start", record.start.into()),
-        ("field_end", record.end.into()),
-        ("attributes", attributes_json(&record.attributes)),
-        (
-            "attribute_ranges",
-            Json::array(record.attribute_ranges.iter().map(attribute_range_json)),
-        ),
-    ]);
-    if source_kind == SourceKind::Captured {
-        let Json::Object(fields) = &mut value else {
-            return Err(bad(
-                "bgp_semantic_identity",
-                record.start,
-                "normalized route envelope is not an object",
-            ));
-        };
-        fields.push((
-            "semantic_identity",
-            capture_semantic_identity(record, limits)?,
-        ));
-    }
-    if let (Some(path_id), Json::Object(fields)) = (record.path_id, &mut value) {
-        fields.push(("path_id", path_id.into()));
-    }
-    Ok(value)
-}
-
-pub(crate) fn capture_semantic_identity(record: &RouteRecord, limits: &Limits) -> Result<Json> {
-    let mut reasons = BTreeSet::new();
-    let mut seen = BTreeSet::new();
-    let mut large_communities = Vec::new();
-    let mut opaque = Vec::new();
-    let supported = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 14, 15, 17, 18, 32];
-
-    for range in &record.attribute_ranges {
-        let is_supported = supported.contains(&range.code);
-        let is_later_occurrence = !seen.insert(range.code);
-        let discarded_by_duplicate_rule = is_later_occurrence
-            && range.disposition == "discard_later_occurrence"
-            && !matches!(range.code, 14 | 15);
-        let disposition_valid = if is_later_occurrence {
-            discarded_by_duplicate_rule
-        } else {
-            range.disposition == "accept_evidence_only"
-                || (range.disposition == "attribute_discard"
-                    && (matches!(range.code, 17 | 18)
-                        || (matches!(range.code, 5 | 9 | 10)
-                            && range.interpretation == "decoded_but_discarded_for_external_peer")))
-        };
-        let multiplicity_valid = if is_later_occurrence {
-            validation_bool(&range.validation, "multiplicity_valid") == Some(false)
-        } else {
-            validation_bool(&range.validation, "multiplicity_valid") == Some(true)
-        };
-        let valid = discarded_by_duplicate_rule
-            || (disposition_valid
-                && multiplicity_valid
-                && (if is_later_occurrence {
-                    range.repetition != "first"
-                } else {
-                    range.repetition == "first"
-                })
-                && !range.peer_relationship_unresolved
-                && validation_bool(&range.validation, "flags_valid") == Some(true)
-                && validation_bool(&range.validation, "length_valid") == Some(true)
-                && validation_bool(&range.validation, "partial_bit_unexpected") == Some(false)
-                && range.flags & 0x20 == 0
-                && !matches!(
-                    range.interpretation,
-                    "unresolved_asn_width"
-                        | "wire_shape_only_not_negotiated"
-                        | "unresolved_capability_context"
-                        | "unresolved_next_hop_context"
-                        | "opaque_family_capability_or_add_path_layout"
-                ));
-
-        if !is_supported {
-            reasons.insert("unsupported_path_attribute");
-        }
-        if is_later_occurrence && !discarded_by_duplicate_rule {
-            reasons.insert("duplicate_attribute_unresolved");
-        }
-        if !valid {
-            reasons.insert(if range.peer_relationship_unresolved {
-                "peer_relationship_unresolved"
-            } else if range.flags & 0x20 != 0 {
-                "partial_attribute_value"
-            } else if matches!(
-                range.interpretation,
-                "unresolved_asn_width"
-                    | "wire_shape_only_not_negotiated"
-                    | "unresolved_capability_context"
-            ) {
-                "asn_width_unresolved"
-            } else if range.interpretation == "unresolved_next_hop_context" {
-                "next_hop_context_unresolved"
-            } else {
-                "attribute_not_validated_for_semantics"
-            });
-        }
-        if !is_supported || !valid {
-            opaque
-                .try_reserve(1)
-                .map_err(|_| Error::limit("bgp_semantic_identity"))?;
-            opaque.push(Json::object([
-                ("type", range.code.into()),
-                ("flags", range.flags.into()),
-                ("value_sha256", range.sha256.clone().into()),
-            ]));
-        }
-        if range.code == 32 && !is_later_occurrence {
-            if let Json::Array(values) = &range.value {
-                large_communities
-                    .try_reserve(values.len())
-                    .map_err(|_| Error::limit("bgp_semantic_large_communities"))?;
-                for value in values {
-                    let Json::Array(tuple) = value else {
-                        reasons.insert("large_community_projection_invalid");
-                        continue;
-                    };
-                    if tuple.len() != 3 {
-                        reasons.insert("large_community_projection_invalid");
-                        continue;
-                    }
-                    let Some((global, local1, local2)) = tuple
-                        .iter()
-                        .map(|item| match item {
-                            Json::Number(value) => u32::try_from(*value).ok(),
-                            _ => None,
-                        })
-                        .collect::<Option<Vec<_>>>()
-                        .and_then(|items| Some((*items.first()?, *items.get(1)?, *items.get(2)?)))
-                    else {
-                        reasons.insert("large_community_projection_invalid");
-                        continue;
-                    };
-                    large_communities.push([global, local1, local2]);
-                }
-            } else {
-                reasons.insert("large_community_projection_invalid");
-            }
-        }
-    }
-
-    if !seen.contains(&1) || !seen.contains(&2) {
-        reasons.insert("mandatory_attribute_missing");
-    }
-    if seen.contains(&3) == seen.contains(&14) {
-        reasons.insert("next_hop_attribute_missing_or_ambiguous");
-    }
-    semantic_route_identity(
-        record.action,
-        &record.prefix,
-        &record.attributes,
-        SemanticIdentityEvidence {
-            attributes_present: &seen,
-            atomic_aggregate: seen.contains(&6),
-            large_communities: &large_communities,
-            incompleteness_reasons: &reasons,
-            opaque_occurrences: &opaque,
-        },
-        limits,
-    )
-}
-
-fn validation_bool(value: &Json, name: &str) -> Option<bool> {
-    let Json::Object(fields) = value else {
-        return None;
-    };
-    fields.iter().find_map(|(key, value)| {
-        if *key != name {
-            return None;
-        }
-        match value {
-            Json::Bool(value) => Some(*value),
-            _ => None,
-        }
-    })
-}
-
-pub(crate) fn attribute_range_json(a: &AttributeRange) -> Json {
-    let Json::Object(mut fields) = Json::object([
-        ("type", a.code.into()),
-        ("flags", a.flags.into()),
-        ("start", a.start.into()),
-        ("end", a.end.into()),
-        ("sha256", a.sha256.clone().into()),
-        ("value_start", a.value_start.into()),
-        ("value_end", a.end.into()),
-        ("decoded", a.value.clone()),
-        ("interpretation", a.interpretation.into()),
-        ("repetition", a.repetition.into()),
-        ("validation", a.validation.clone()),
-        ("disposition", a.disposition.into()),
-        (
-            "peer_relationship",
-            a.peer_relationship
-                .map_or(Json::Null, |relationship| relationship.as_str().into()),
-        ),
-        (
-            "peer_relationship_unresolved",
-            a.peer_relationship_unresolved.into(),
-        ),
-        (
-            "peer_relationship_basis",
-            a.peer_relationship_basis
-                .map_or(Json::Null, |basis| basis.into()),
-        ),
-    ]) else {
-        unreachable!()
-    };
-    if let Some(value) = &a.value_hex {
-        fields.push(("value_hex", value.clone().into()));
-    }
-    Json::Object(fields)
-}
-
-fn attributes_json(a: &PathAttributes) -> Json {
-    Json::object([
-        (
-            "origin",
-            a.origin.map_or(Json::Null, |n| u64::from(n).into()),
-        ),
-        (
-            "as_path",
-            Json::array(a.as_path.iter().map(|s| {
-                Json::object([
-                    ("kind", s.kind.into()),
-                    ("values", Json::array(s.values.iter().map(|n| (*n).into()))),
-                ])
-            })),
-        ),
-        (
-            "next_hop",
-            a.next_hop.clone().map_or(Json::Null, Json::String),
-        ),
-        ("med", a.med.map_or(Json::Null, |n| n.into())),
-        (
-            "local_preference",
-            a.local_preference.map_or(Json::Null, |n| n.into()),
-        ),
-        (
-            "aggregator",
-            a.aggregator.clone().map_or(Json::Null, Json::String),
-        ),
-        (
-            "communities",
-            Json::array(a.communities.iter().map(|n| (*n).into())),
-        ),
-        (
-            "originator_id",
-            a.originator_id.clone().map_or(Json::Null, Json::String),
-        ),
-        (
-            "cluster_list",
-            Json::array(a.cluster_list.iter().cloned().map(Json::String)),
-        ),
-        ("mp_reach", Json::array(a.mp_reach.iter().map(Prefix::json))),
-        (
-            "mp_unreach",
-            Json::array(a.mp_unreach.iter().map(Prefix::json)),
-        ),
-    ])
-}
-
-fn pcap_evidence(bytes: &EvidenceBytes) -> Json {
+pub(crate) fn pcap_evidence(bytes: &EvidenceBytes) -> Json {
     pcap_evidence_core::provenance::Evidence::bytes(bytes).json()
 }
 
-fn notification_detail(b: &[u8]) -> Json {
+pub(crate) fn notification_detail(b: &[u8]) -> Json {
     let data_len = u64::try_from(b.len().saturating_sub(21)).map_or(u64::MAX, |n| n);
     Json::object([
         ("code", u64::from(b[19]).into()),
@@ -889,7 +177,7 @@ fn notification_detail(b: &[u8]) -> Json {
     ])
 }
 
-fn route_refresh_detail(b: &[u8]) -> Result<Json> {
+pub(crate) fn route_refresh_detail(b: &[u8]) -> Result<Json> {
     Ok(Json::object([
         ("afi", u64::from(be16(b, 19)?).into()),
         ("reserved", u64::from(b[21]).into()),
@@ -905,20 +193,6 @@ fn route_refresh_detail(b: &[u8]) -> Result<Json> {
         ),
         ("safi", u64::from(b[22]).into()),
     ]))
-}
-
-fn canonical(mut address: Vec<u8>, length: u8) -> Vec<u8> {
-    let full = usize::from(length / 8);
-    let remainder = length % 8;
-    if full < address.len() {
-        if remainder != 0 {
-            address[full] &= 0xff << (8 - remainder);
-        }
-        for byte in address.iter_mut().skip(full + usize::from(remainder != 0)) {
-            *byte = 0;
-        }
-    }
-    address
 }
 
 fn prefix_list(
@@ -985,68 +259,13 @@ fn prefix_list(
     Ok(out)
 }
 
-pub(crate) struct ParsedUpdate {
-    pub(crate) records: Vec<RouteRecord>,
-    pub(crate) issues: Vec<&'static str>,
-    pub(crate) attribute_ranges: Vec<AttributeRange>,
-    pub(crate) disposition: &'static str,
-    pub(crate) known_disposition: &'static str,
-    pub(crate) peer_relationship: PeerRelationship,
-    pub(crate) peer_relationship_basis: &'static str,
-    pub(crate) peer_relationship_unresolved: bool,
-    pub(crate) end_of_rib: Vec<(u16, u8)>,
-    pub(crate) as4_reconstruction: Json,
-    pub(crate) opaque_nlri: Vec<Json>,
-    pub(crate) missing_mandatory: Vec<u8>,
-    pub(crate) malformed_attribute_envelope: Option<Json>,
-    pub(crate) internal_local_pref_missing: bool,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum UpdateAction {
-    AcceptEvidenceOnly,
-    AttributeDiscard,
-    TreatAsWithdraw,
-    SessionReset,
-}
-
-impl UpdateAction {
-    fn from_disposition(disposition: &'static str) -> Option<Self> {
-        match disposition {
-            "accept_evidence_only" => Some(Self::AcceptEvidenceOnly),
-            "attribute_discard" => Some(Self::AttributeDiscard),
-            "treat_as_withdraw" => Some(Self::TreatAsWithdraw),
-            "session_reset" => Some(Self::SessionReset),
-            _ => None,
-        }
-    }
-
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::AcceptEvidenceOnly => "accept_evidence_only",
-            Self::AttributeDiscard => "attribute_discard",
-            Self::TreatAsWithdraw => "treat_as_withdraw",
-            Self::SessionReset => "session_reset",
-        }
-    }
-
-    fn rank(self) -> u8 {
-        match self {
-            Self::AcceptEvidenceOnly => 0,
-            Self::AttributeDiscard => 1,
-            Self::TreatAsWithdraw => 2,
-            Self::SessionReset => 3,
-        }
-    }
-}
-
 type AttributeParse = (
     PathAttributes,
     Vec<AttributeRange>,
     Vec<PrefixSpan>,
     Vec<PrefixSpan>,
     Vec<&'static str>,
-    Option<Json>,
+    Option<MalformedAttributeEnvelope>,
 );
 
 pub(crate) fn attribute_flags(code: u8) -> Option<u8> {
@@ -1063,22 +282,14 @@ pub(crate) fn accepted_attribute(ranges: &[AttributeRange], code: u8) -> bool {
     ranges
         .iter()
         .find(|range| range.code == code)
-        .is_some_and(|range| range.disposition == "accept_evidence_only")
+        .is_some_and(|range| range.disposition == AttributeDisposition::AcceptEvidenceOnly)
 }
 
-fn attribute_error_disposition(code: u8) -> &'static str {
+fn attribute_error_disposition(code: u8) -> AttributeDisposition {
     match code {
-        6 | 7 | 9 | 10 | 17 | 18 | 26 => "attribute_discard",
-        14 | 15 => "session_reset",
-        _ => "treat_as_withdraw",
-    }
-}
-
-fn strongest(a: UpdateAction, b: UpdateAction) -> UpdateAction {
-    if b.rank() > a.rank() {
-        b
-    } else {
-        a
+        6 | 7 | 9 | 10 | 17 | 18 | 26 => AttributeDisposition::AttributeDiscard,
+        14 | 15 => AttributeDisposition::SessionReset,
+        _ => AttributeDisposition::TreatAsWithdraw,
     }
 }
 
@@ -1093,18 +304,6 @@ fn path_count(path: &[AsPathSegment]) -> usize {
             }
         })
         .sum()
-}
-
-fn as_path_segments_json(path: &[AsPathSegment]) -> Json {
-    Json::array(path.iter().map(|segment| {
-        Json::object([
-            ("kind", segment.kind.into()),
-            (
-                "values",
-                Json::array(segment.values.iter().map(|number| (*number).into())),
-            ),
-        ])
-    }))
 }
 
 fn leading_path(path: &[AsPathSegment], mut count: usize) -> Vec<AsPathSegment> {
@@ -1142,7 +341,7 @@ fn leading_path(path: &[AsPathSegment], mut count: usize) -> Vec<AsPathSegment> 
 pub(crate) fn reconstruct_as4_suffix(
     base: &[AsPathSegment],
     as4: &[AsPathSegment],
-) -> (Vec<AsPathSegment>, &'static str) {
+) -> (Vec<AsPathSegment>, As4Status) {
     let discarded_confederation = as4.iter().any(|segment| matches!(segment.kind, 3 | 4));
     let suffix: Vec<_> = as4
         .iter()
@@ -1150,15 +349,15 @@ pub(crate) fn reconstruct_as4_suffix(
         .cloned()
         .collect();
     if path_count(&suffix) > path_count(base) {
-        (base.to_vec(), "longer_as4_path_ignored")
+        (base.to_vec(), As4Status::LongerAs4PathIgnored)
     } else {
         let prefix = leading_path(base, path_count(base) - path_count(&suffix));
         (
             prefix.into_iter().chain(suffix).collect(),
             if discarded_confederation {
-                "old_new_reconstructed_confederation_discarded"
+                As4Status::OldNewReconstructedConfederationDiscarded
             } else {
-                "old_new_reconstructed"
+                As4Status::OldNewReconstructed
             },
         )
     }
@@ -1170,22 +369,22 @@ fn as4_reconstruction(
     attrs: &mut PathAttributes,
     width: usize,
     limits: &Limits,
-) -> Result<Json> {
+) -> Result<As4Reconstruction> {
     let first = |code| {
         ranges
             .iter()
-            .find(|r| r.code == code && r.disposition == "accept_evidence_only")
+            .find(|r| r.code == code && r.disposition == AttributeDisposition::AcceptEvidenceOnly)
     };
     let (base, as4, agg, as4_agg) = (first(2), first(17), first(7), first(18));
     let any_as4 = ranges.iter().any(|r| matches!(r.code, 17 | 18));
-    let mut status = "no_as4_path";
+    let mut status = As4Status::NoAs4Path;
     let mut effective = attrs.as_path.clone();
     let mut effective_aggregator = attrs.aggregator.clone();
     if width == 0 {
-        status = "unresolved_layout";
+        status = As4Status::UnresolvedLayout;
     } else if width == 4 {
         if any_as4 {
-            status = "new_new_discard_as4_attributes";
+            status = As4Status::NewNewDiscardAs4Attributes;
         }
     } else {
         let base_agg_asn = agg
@@ -1194,13 +393,13 @@ fn as4_reconstruction(
             .map(u32::from);
         if let (Some(number), Some(_)) = (base_agg_asn, as4_agg) {
             if number != 23456 {
-                status = "non_as_trans_aggregator_discard_as4";
+                status = As4Status::NonAsTransAggregatorDiscardAs4;
             }
         }
-        if status != "non_as_trans_aggregator_discard_as4" {
+        if status != As4Status::NonAsTransAggregatorDiscardAs4 {
             if let (Some(number), Some(r)) = (base_agg_asn, as4_agg) {
                 if number == 23456 {
-                    status = "old_new_aggregator_reconstructed";
+                    status = As4Status::OldNewAggregatorReconstructed;
                     effective_aggregator = Some(format!(
                         "{}:{}",
                         be32(b, r.value_start)?,
@@ -1219,34 +418,22 @@ fn as4_reconstruction(
             }
         }
         if base.is_none() && as4.is_some() {
-            status = "as4_without_base_path";
+            status = As4Status::As4WithoutBasePath;
         }
     }
     if width != 0 {
         attrs.as_path = effective.clone();
         attrs.aggregator = effective_aggregator.clone();
     }
-    Ok(Json::object([
-        ("status", status.into()),
-        ("effective_as_path", as_path_segments_json(&effective)),
-        (
-            "effective_aggregator",
-            effective_aggregator.map_or(Json::Null, Json::from),
-        ),
-        (
-            "base_as_path_start",
-            base.map_or(Json::Null, |r| r.start.into()),
-        ),
-        ("as4_path_start", as4.map_or(Json::Null, |r| r.start.into())),
-        (
-            "base_aggregator_start",
-            agg.map_or(Json::Null, |r| r.start.into()),
-        ),
-        (
-            "as4_aggregator_start",
-            as4_agg.map_or(Json::Null, |r| r.start.into()),
-        ),
-    ]))
+    Ok(As4Reconstruction {
+        status,
+        effective_as_path: effective,
+        effective_aggregator,
+        base_as_path_start: base.map(|r| r.start),
+        as4_path_start: as4.map(|r| r.start),
+        base_aggregator_start: agg.map(|r| r.start),
+        as4_aggregator_start: as4_agg.map(|r| r.start),
+    })
 }
 
 pub(crate) fn parse_update(
@@ -1255,7 +442,7 @@ pub(crate) fn parse_update(
     direction: Option<u8>,
     limits: &Limits,
     budget: &mut producer::Budget<'_>,
-) -> Result<ParsedUpdate> {
+) -> Result<DecodedUpdate> {
     let asn_width = context.asn_width;
     let sender = direction.unwrap_or(2);
     let base_add = context.add_path.contains(&(sender, 1, 1));
@@ -1294,18 +481,14 @@ pub(crate) fn parse_update(
         budget,
     )?;
     let as4_reconstruction = as4_reconstruction(b, &ranges, &mut attributes, asn_width, limits)?;
-    if let Json::Object(fields) = &as4_reconstruction {
-        if let Some((_, Json::String(status))) = fields.iter().find(|(key, _)| *key == "status") {
-            for range in &mut ranges {
-                if range.disposition == "accept_evidence_only"
-                    && ((status == "longer_as4_path_ignored" && range.code == 17)
-                        || (status == "non_as_trans_aggregator_discard_as4"
-                            && matches!(range.code, 17 | 18)))
-                {
-                    range.disposition = "attribute_discard";
-                    range.action = Some(UpdateAction::AttributeDiscard);
-                }
-            }
+    let status = as4_reconstruction.status;
+    for range in &mut ranges {
+        if range.disposition == AttributeDisposition::AcceptEvidenceOnly
+            && ((status == As4Status::LongerAs4PathIgnored && range.code == 17)
+                || (status == As4Status::NonAsTransAggregatorDiscardAs4
+                    && matches!(range.code, 17 | 18)))
+        {
+            range.disposition = AttributeDisposition::AttributeDiscard;
         }
     }
     let peer_relationship_unresolved = ranges
@@ -1313,10 +496,7 @@ pub(crate) fn parse_update(
         .any(|range| range.peer_relationship_unresolved);
     let incomplete_mp = malformed_attribute_envelope
         .as_ref()
-        .is_some_and(|fragment| {
-            matches!(fragment, Json::Object(fields) if fields.iter().any(|(key, value)|
-            *key == "type" && (value == &Json::from(14u8) || value == &Json::from(15u8))))
-        });
+        .is_some_and(MalformedAttributeEnvelope::multiprotocol);
     let mut known_action = if incomplete_mp {
         // A conventional NLRI boundary cannot certify an unparsed MP payload.
         UpdateAction::SessionReset
@@ -1326,13 +506,11 @@ pub(crate) fn parse_update(
         UpdateAction::AcceptEvidenceOnly
     };
     for range in &ranges {
-        if let Some(action) = range.action {
-            known_action = strongest(known_action, action);
+        if let Some(action) = range.action() {
+            known_action = known_action.strongest(action);
         }
     }
-    let mut known_disposition = known_action.as_str();
-    let mut disposition =
-        effective_update_disposition(known_disposition, peer_relationship_unresolved);
+    let mut disposition = effective_update_disposition(known_action, peer_relationship_unresolved);
     let announced = if base_unknown {
         Vec::new()
     } else {
@@ -1344,7 +522,7 @@ pub(crate) fn parse_update(
     } else if withdrawn_len == 0 && attributes_end == b.len() && ranges.len() == 1 {
         let range = &ranges[0];
         if range.code == 15
-            && range.disposition == "accept_evidence_only"
+            && range.disposition == AttributeDisposition::AcceptEvidenceOnly
             && range.end.saturating_sub(range.value_start) == 3
         {
             end_of_rib.push((be16(b, range.value_start)?, b[range.value_start + 2]));
@@ -1355,7 +533,7 @@ pub(crate) fn parse_update(
     if !announced.is_empty() || !mp_announced.is_empty() {
         let present: BTreeSet<_> = ranges
             .iter()
-            .filter(|r| r.action == Some(UpdateAction::AcceptEvidenceOnly))
+            .filter(|r| r.action() == Some(UpdateAction::AcceptEvidenceOnly))
             .map(|r| r.code)
             .collect();
         // RFC 4271 requires LOCAL_PREF on internal announcements, but it is
@@ -1376,39 +554,39 @@ pub(crate) fn parse_update(
             .filter(|c| !present.contains(c))
             .collect();
         if !missing_mandatory.is_empty() {
-            known_action = strongest(known_action, UpdateAction::TreatAsWithdraw);
-            known_disposition = known_action.as_str();
-            disposition =
-                effective_update_disposition(known_disposition, peer_relationship_unresolved);
+            known_action = known_action.strongest(UpdateAction::TreatAsWithdraw);
+            disposition = effective_update_disposition(known_action, peer_relationship_unresolved);
             issues.push("missing_mandatory_attribute");
         }
     }
     let mut opaque_nlri = Vec::new();
     for range in &ranges {
         if matches!(range.code, 14 | 15)
-            && range.interpretation == "opaque_family_capability_or_add_path_layout"
+            && range.interpretation == Interpretation::OpaqueFamilyCapabilityOrAddPathLayout
         {
-            opaque_nlri.push(Json::object([
-                ("kind", "multiprotocol_layout_unresolved".into()),
-                ("start", range.value_start.into()),
-                ("end", range.end.into()),
-                ("sha256", range.sha256.clone().into()),
-            ]));
+            opaque_nlri.push(OpaqueNlri {
+                kind: OpaqueNlriKind::MultiprotocolLayoutUnresolved,
+                start: range.value_start,
+                end: range.end,
+                sha256: range.sha256.clone(),
+                route: None,
+            });
         }
     }
     if base_unknown {
         issues.push("add_path_layout_unresolved_opaque_nlri");
         for (start, end, kind) in [
-            (21, withdrawn_end, "withdrawn"),
-            (attributes_end, b.len(), "announced"),
+            (21, withdrawn_end, OpaqueNlriKind::Withdrawn),
+            (attributes_end, b.len(), OpaqueNlriKind::Announced),
         ] {
             if start < end {
-                opaque_nlri.push(Json::object([
-                    ("kind", kind.into()),
-                    ("start", start.into()),
-                    ("end", end.into()),
-                    ("sha256", payload_sha256(&b[start..end]).into()),
-                ]));
+                opaque_nlri.push(OpaqueNlri {
+                    kind,
+                    start,
+                    end,
+                    sha256: payload_sha256(&b[start..end]),
+                    route: None,
+                });
             }
         }
     }
@@ -1468,8 +646,7 @@ pub(crate) fn parse_update(
     }
     if known_action == UpdateAction::TreatAsWithdraw && announcement_count == 0 {
         known_action = UpdateAction::SessionReset;
-        known_disposition = known_action.as_str();
-        disposition = effective_update_disposition(known_disposition, peer_relationship_unresolved);
+        disposition = effective_update_disposition(known_action, peer_relationship_unresolved);
         issues.push("route_free_malformed_update_requires_session_reset");
     }
     match known_action {
@@ -1483,21 +660,7 @@ pub(crate) fn parse_update(
         }
         UpdateAction::SessionReset => {
             for record in &records {
-                let mut fields = vec![
-                    ("kind", "session_reset_route".into()),
-                    ("action", record.action.as_str().into()),
-                    ("start", record.start.into()),
-                    ("end", record.end.into()),
-                    (
-                        "sha256",
-                        payload_sha256(&b[record.start..record.end]).into(),
-                    ),
-                    ("prefix", record.prefix.json()),
-                ];
-                if let Some(path_id) = record.path_id {
-                    fields.push(("path_id", path_id.into()));
-                }
-                opaque_nlri.push(Json::Object(fields));
+                opaque_nlri.push(suppressed(b, record, OpaqueNlriKind::SessionResetRoute));
             }
             records.clear();
             issues.push("session_reset_suppressed_route_actions");
@@ -1507,30 +670,13 @@ pub(crate) fn parse_update(
     let quarantine_local_pref =
         internal_local_pref_missing && known_action.rank() < UpdateAction::TreatAsWithdraw.rank();
     if peer_relationship_unresolved || quarantine_local_pref {
+        let kind = if internal_local_pref_missing {
+            OpaqueNlriKind::InternalLocalPrefMissingRoute
+        } else {
+            OpaqueNlriKind::PeerRelationshipUnresolvedRoute
+        };
         for record in &records {
-            let mut fields = vec![
-                (
-                    "kind",
-                    if internal_local_pref_missing {
-                        "internal_local_pref_missing_route"
-                    } else {
-                        "peer_relationship_unresolved_route"
-                    }
-                    .into(),
-                ),
-                ("action", record.action.as_str().into()),
-                ("start", record.start.into()),
-                ("end", record.end.into()),
-                (
-                    "sha256",
-                    payload_sha256(&b[record.start..record.end]).into(),
-                ),
-                ("prefix", record.prefix.json()),
-            ];
-            if let Some(path_id) = record.path_id {
-                fields.push(("path_id", path_id.into()));
-            }
-            opaque_nlri.push(Json::Object(fields));
+            opaque_nlri.push(suppressed(b, record, kind));
         }
         records.clear();
         if peer_relationship_unresolved {
@@ -1538,19 +684,21 @@ pub(crate) fn parse_update(
         }
     }
     if quarantine_local_pref {
-        disposition = "internal_local_pref_missing";
+        disposition = UpdateDisposition::InternalLocalPrefMissing;
     }
     if asn_width == 2 {
         issues.push("asn_width_derived_from_two_octet_default_or_open");
     }
-    Ok(ParsedUpdate {
+    Ok(DecodedUpdate {
         records,
         issues,
         attribute_ranges: ranges,
         disposition,
-        known_disposition,
+        known_disposition: known_action,
         peer_relationship: context.peer_relationship,
-        peer_relationship_basis: peer_relationship_basis(context.peer_relationship_configured),
+        peer_relationship_basis: PeerRelationshipBasis::from_configured(
+            context.peer_relationship_configured,
+        ),
         peer_relationship_unresolved,
         end_of_rib,
         as4_reconstruction,
@@ -1559,6 +707,20 @@ pub(crate) fn parse_update(
         malformed_attribute_envelope,
         internal_local_pref_missing,
     })
+}
+
+fn suppressed(b: &[u8], record: &RouteRecord, kind: OpaqueNlriKind) -> OpaqueNlri {
+    OpaqueNlri {
+        kind,
+        start: record.start,
+        end: record.end,
+        sha256: payload_sha256(&b[record.start..record.end]),
+        route: Some(SuppressedRoute {
+            action: record.action,
+            prefix: record.prefix.clone(),
+            path_id: record.path_id,
+        }),
+    }
 }
 
 fn parse_attributes(
@@ -1611,12 +773,12 @@ fn parse_attributes(
         }
         let digest = payload_sha256(&b[value_start..value_end]);
         let repetition = producer::repetition(&ranges, code, flags, &digest);
-        if repetition == "conflicting" {
+        if repetition == Repetition::Conflicting {
             issues.push("conflicting_path_attribute_values");
         }
         let decoded =
             decode_attribute_value(b, &envelope, &digest, context, sender, limits, &mut issues);
-        let (item, special, mut interpretation, value_valid) = match decoded {
+        let (item, special, large_communities, mut interpretation, value_valid) = match decoded {
             Ok(decoded) => {
                 match decoded.multiprotocol {
                     MultiprotocolValue::None => {}
@@ -1626,6 +788,7 @@ fn parse_attributes(
                 (
                     decoded.attributes,
                     decoded.special,
+                    decoded.large_communities,
                     decoded.interpretation,
                     true,
                 )
@@ -1638,7 +801,8 @@ fn parse_attributes(
                 (
                     PathAttributes::default(),
                     None,
-                    "invalid_retained_by_hash",
+                    None,
+                    Interpretation::InvalidRetainedByHash,
                     false,
                 )
             }
@@ -1646,11 +810,11 @@ fn parse_attributes(
         if matches!(code, 3 | 14)
             && seen_codes.contains(&3)
             && seen_codes.contains(&14)
-            && interpretation != "opaque_family_capability_or_add_path_layout"
+            && interpretation != Interpretation::OpaqueFamilyCapabilityOrAddPathLayout
         {
             // Mixed next-hop diagnostics must not erase the unresolved MP
             // route layout consumed by UPDATE continuity admission.
-            interpretation = "unresolved_next_hop_context";
+            interpretation = Interpretation::UnresolvedNextHopContext;
         }
         let expected_flags = attribute_flags(code);
         let flags_valid = expected_flags.is_none_or(|expected| flags & 0xc0 == expected);
@@ -1664,66 +828,62 @@ fn parse_attributes(
         }
         let peer_dependent = matches!(code, 5 | 9 | 10);
         let peer_relationship = peer_dependent.then_some(context.peer_relationship);
-        let relationship_basis = peer_dependent.then_some(peer_relationship_basis(
+        let relationship_basis = peer_dependent.then_some(PeerRelationshipBasis::from_configured(
             context.peer_relationship_configured,
         ));
         let peer_relationship_unresolved =
             peer_dependent && context.peer_relationship == PeerRelationship::Unknown;
         let disposition = if duplicate {
             if matches!(code, 14 | 15) {
-                "session_reset"
+                AttributeDisposition::SessionReset
             } else {
-                "discard_later_occurrence"
+                AttributeDisposition::DiscardLaterOccurrence
             }
         } else if asn_width == 4 && matches!(code, 17 | 18) {
-            "attribute_discard"
+            AttributeDisposition::AttributeDiscard
         } else if matches!(code, 14 | 15) && !flags_valid {
-            "session_reset"
+            AttributeDisposition::SessionReset
         } else if peer_dependent && !flags_valid {
-            "treat_as_withdraw"
+            AttributeDisposition::TreatAsWithdraw
         } else if peer_dependent {
             match context.peer_relationship {
-                PeerRelationship::Unknown => "peer_relationship_unresolved",
-                PeerRelationship::External => "attribute_discard",
-                PeerRelationship::Internal if !value_valid => "treat_as_withdraw",
-                PeerRelationship::Internal => "accept_evidence_only",
+                PeerRelationship::Unknown => AttributeDisposition::PeerRelationshipUnresolved,
+                PeerRelationship::External => AttributeDisposition::AttributeDiscard,
+                PeerRelationship::Internal if !value_valid => AttributeDisposition::TreatAsWithdraw,
+                PeerRelationship::Internal => AttributeDisposition::AcceptEvidenceOnly,
             }
         } else if !value_valid {
             attribute_error_disposition(code)
         } else if !flags_valid {
-            "treat_as_withdraw"
+            AttributeDisposition::TreatAsWithdraw
         } else if expected_flags.is_none() && flags & 0x80 == 0 {
-            "session_reset"
+            AttributeDisposition::SessionReset
         } else if expected_flags.is_none() && flags & 0x40 == 0 {
-            "attribute_discard"
+            AttributeDisposition::AttributeDiscard
         } else {
-            "accept_evidence_only"
+            AttributeDisposition::AcceptEvidenceOnly
         };
         if peer_dependent
             && context.peer_relationship == PeerRelationship::External
             && value_valid
             && flags_valid
         {
-            interpretation = "decoded_but_discarded_for_external_peer";
+            interpretation = Interpretation::DecodedButDiscardedForExternalPeer;
         } else if peer_dependent
             && context.peer_relationship == PeerRelationship::Unknown
             && value_valid
             && flags_valid
         {
-            interpretation = "decoded_but_unresolved_peer_relationship";
+            interpretation = Interpretation::DecodedButUnresolvedPeerRelationship;
         }
-        let validation = Json::object([
-            ("known", expected_flags.is_some().into()),
-            (
-                "expected_flags",
-                expected_flags.map_or(Json::Null, Json::from),
-            ),
-            ("flags_valid", flags_valid.into()),
-            ("reserved_bits_nonzero", reserved_bits_nonzero.into()),
-            ("partial_bit_unexpected", partial_bit_unexpected.into()),
-            ("length_valid", value_valid.into()),
-            ("multiplicity_valid", (!duplicate).into()),
-        ]);
+        let validation = AttributeValidation {
+            expected_flags,
+            flags_valid,
+            reserved_bits_nonzero,
+            partial_bit_unexpected,
+            length_valid: value_valid,
+            multiplicity_valid: !duplicate,
+        };
         let value = if value_valid {
             special.unwrap_or_else(|| producer::attribute_value(code, &item))
         } else {
@@ -1756,11 +916,11 @@ fn parse_attributes(
             value_start,
             value_hex,
             value,
+            large_communities: if value_valid { large_communities } else { None },
             interpretation,
             repetition,
             validation,
             disposition,
-            action: UpdateAction::from_disposition(disposition),
             peer_relationship,
             peer_relationship_basis: relationship_basis,
             peer_relationship_unresolved,
@@ -1798,12 +958,14 @@ struct AttributeEnvelope {
 }
 enum AttributeEnvelopeRead {
     Complete(AttributeEnvelope),
-    Malformed(&'static str),
+    Malformed(EnvelopeDefect),
 }
 impl AttributeEnvelope {
     fn read(b: &[u8], p: usize, end: usize) -> Result<AttributeEnvelopeRead> {
         if p.checked_add(3).is_none_or(|n| n > end) {
-            return Ok(AttributeEnvelopeRead::Malformed("short_header"));
+            return Ok(AttributeEnvelopeRead::Malformed(
+                EnvelopeDefect::ShortHeader,
+            ));
         }
         need(b, p + 3, "bgp_attribute_header")?;
         let flags = b[p];
@@ -1811,7 +973,9 @@ impl AttributeEnvelope {
         let extended = flags & 0x10 != 0;
         let header = if extended { 4 } else { 3 };
         if p.checked_add(header).is_none_or(|n| n > end) {
-            return Ok(AttributeEnvelopeRead::Malformed("short_extended_header"));
+            return Ok(AttributeEnvelopeRead::Malformed(
+                EnvelopeDefect::ShortExtendedHeader,
+            ));
         }
         need(b, p + header, "bgp_attribute_header")?;
         let length = if extended {
@@ -1824,7 +988,9 @@ impl AttributeEnvelope {
             .checked_add(length)
             .ok_or_else(|| Error::limit("bgp_attribute"))?;
         if value_end > end {
-            return Ok(AttributeEnvelopeRead::Malformed("value_overrun"));
+            return Ok(AttributeEnvelopeRead::Malformed(
+                EnvelopeDefect::ValueOverrun,
+            ));
         }
         Ok(AttributeEnvelopeRead::Complete(Self {
             start: p,
@@ -1842,7 +1008,8 @@ impl AttributeEnvelope {
 struct DecodedAttributeValue {
     attributes: PathAttributes,
     special: Option<Json>,
-    interpretation: &'static str,
+    large_communities: Option<Vec<[u32; 3]>>,
+    interpretation: Interpretation,
     multiprotocol: MultiprotocolValue,
 }
 enum MultiprotocolValue {
@@ -1867,10 +1034,11 @@ fn decode_attribute_value(
     let mut item = PathAttributes::default();
     let mut special = None;
     let mut multiprotocol = MultiprotocolValue::None;
+    let mut large_communities = None;
     let mut interpretation = if matches!(code, 1..=10 | 14 | 15 | 16 | 17 | 18 | 26 | 32 | 35) {
-        "decoded_subset"
+        Interpretation::DecodedSubset
     } else {
-        "unsupported"
+        Interpretation::Unsupported
     };
     match code {
         1 => {
@@ -1886,9 +1054,9 @@ fn decode_attribute_value(
                 item.as_path = path;
                 special = Some(alternatives);
                 interpretation = if ambiguous {
-                    "unresolved_asn_width"
+                    Interpretation::UnresolvedAsnWidth
                 } else {
-                    "wire_shape_only_not_negotiated"
+                    Interpretation::WireShapeOnlyNotNegotiated
                 };
                 if ambiguous {
                     issues.push("asn_width_unresolved_no_negotiated_authority");
@@ -1940,7 +1108,7 @@ fn decode_attribute_value(
         }
         7 => {
             let width = if asn_width == 0 {
-                interpretation = "wire_shape_only_not_negotiated";
+                interpretation = Interpretation::WireShapeOnlyNotNegotiated;
                 match length {
                     6 => 2,
                     8 => 4,
@@ -2035,7 +1203,7 @@ fn decode_attribute_value(
                     .unresolved_add_path
                     .contains(&(sender, family.0, family.1))
             {
-                interpretation = "opaque_family_capability_or_add_path_layout";
+                interpretation = Interpretation::OpaqueFamilyCapabilityOrAddPathLayout;
                 special = Some(Json::object([
                     ("afi", family.0.into()),
                     ("safi", family.1.into()),
@@ -2104,8 +1272,8 @@ fn decode_attribute_value(
                 issues.push("as4_confederation_segments_discarded");
             }
             special = Some(Json::object([
-                ("raw_segments", as_path_segments_json(&raw_segments)),
-                ("usable_segments", as_path_segments_json(&item.as_path)),
+                ("raw_segments", render::as_path(&raw_segments)),
+                ("usable_segments", render::as_path(&item.as_path)),
             ]));
         }
         18 => {
@@ -2203,13 +1371,22 @@ fn decode_attribute_value(
                     "value length must be a nonzero multiple of twelve",
                 ));
             }
-            special = Some(Json::array((value_start..value_end).step_by(12).map(|q| {
-                Json::array([
-                    be32(b, q).unwrap_or(0).into(),
-                    be32(b, q + 4).unwrap_or(0).into(),
-                    be32(b, q + 8).unwrap_or(0).into(),
-                ])
-            })));
+            let tuples: Vec<[u32; 3]> = (value_start..value_end)
+                .step_by(12)
+                .map(|q| {
+                    [
+                        be32(b, q).unwrap_or(0),
+                        be32(b, q + 4).unwrap_or(0),
+                        be32(b, q + 8).unwrap_or(0),
+                    ]
+                })
+                .collect();
+            special = Some(Json::array(
+                tuples
+                    .iter()
+                    .map(|tuple| Json::array(tuple.iter().map(|n| (*n).into()))),
+            ));
+            large_communities = Some(tuples);
         }
         35 => {
             if length != 4 {
@@ -2222,6 +1399,7 @@ fn decode_attribute_value(
     Ok(DecodedAttributeValue {
         attributes: item,
         special,
+        large_communities,
         interpretation,
         multiprotocol,
     })
@@ -2307,28 +1485,21 @@ fn attribute_envelope_fragment(
     b: &[u8],
     start: usize,
     end: usize,
-    reason: &'static str,
+    reason: EnvelopeDefect,
     budget: &mut producer::Budget<'_>,
-) -> Result<Json> {
+) -> Result<MalformedAttributeEnvelope> {
     budget.charge(
         end.saturating_sub(start)
             .saturating_mul(16)
             .saturating_add(256),
     )?;
-    Ok(Json::object([
-        ("reason", reason.into()),
-        (
-            "type",
-            if end - start >= 2 {
-                b[start + 1].into()
-            } else {
-                Json::Null
-            },
-        ),
-        ("start", start.into()),
-        ("end", end.into()),
-        ("sha256", payload_sha256(&b[start..end]).into()),
-    ]))
+    Ok(MalformedAttributeEnvelope {
+        reason,
+        code: (end - start >= 2).then(|| b[start + 1]),
+        start,
+        end,
+        sha256: payload_sha256(&b[start..end]),
+    })
 }
 
 pub(crate) fn parse_as_path(b: &[u8], width: usize, limits: &Limits) -> Result<Vec<AsPathSegment>> {
@@ -2562,6 +1733,8 @@ fn payload_sha256(data: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::session::decode::decode_pcap;
+    use crate::session::layout::SessionState;
     use pcap_evidence_core::{
         provenance::{EvidenceBytes, PacketId},
         sha256,
@@ -2612,17 +1785,18 @@ mod tests {
             value_start: 2,
             value_hex: None,
             value: Json::Null,
-            interpretation: "decoded",
-            repetition: "first",
-            validation: Json::object([
-                ("flags_valid", true.into()),
-                ("length_valid", true.into()),
-                ("multiplicity_valid", true.into()),
-                ("reserved_bits_nonzero", false.into()),
-                ("partial_bit_unexpected", false.into()),
-            ]),
-            disposition: "accept_evidence_only",
-            action: None,
+            large_communities: None,
+            interpretation: Interpretation::DecodedSubset,
+            repetition: Repetition::First,
+            validation: AttributeValidation {
+                expected_flags: attribute_flags(code),
+                flags_valid: true,
+                length_valid: true,
+                multiplicity_valid: true,
+                reserved_bits_nonzero: false,
+                partial_bit_unexpected: false,
+            },
+            disposition: AttributeDisposition::AcceptEvidenceOnly,
             peer_relationship: None,
             peer_relationship_basis: None,
             peer_relationship_unresolved: false,
@@ -2654,9 +1828,9 @@ mod tests {
                 complete_range(3, 0x40),
             ],
         };
-        let first = route_json(&record, SourceKind::Captured, &Limits::default()).unwrap();
+        let first = render::route_json(&record, SourceKind::Captured, &Limits::default()).unwrap();
         record.path_id = Some(99);
-        let second = route_json(&record, SourceKind::Captured, &Limits::default()).unwrap();
+        let second = render::route_json(&record, SourceKind::Captured, &Limits::default()).unwrap();
         fn field<'a>(value: &'a Json, name: &str) -> &'a Json {
             let Json::Object(fields) = value else {
                 panic!("expected route object")
@@ -2725,7 +1899,7 @@ mod tests {
         assert_eq!(open.message_sha256, sha256::digest(&b));
         assert!(open.ambiguous);
         assert!(state.unambiguous_open(0).is_none());
-        let (layout, basis) = producer::layout_evidence(&state, true);
+        let (layout, basis) = crate::session::layout::layout_evidence(&state, true);
         assert_eq!(layout.asn_width, 0);
         assert_eq!(basis, "ambiguous_open_evidence");
         assert_eq!(state.generation, 0);

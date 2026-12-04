@@ -4,9 +4,10 @@
 //! This manager prevents cross-session state sharing and makes lifecycle removal
 //! explicit; it does not infer endpoint identity or physical connection truth.
 use crate::pipeline::captured::{ApplyReceipt, BoundaryReceipt, CapturedSessionPipeline};
-use crate::rib::adj_rib_in::{PathId, RouteStatus, VersionDisposition};
+use crate::rib::adj_rib_in::{RouteStatus, VersionDisposition};
+use crate::session::layout::SessionState;
 use crate::session::observer::{CapabilityContext, PartitionKind};
-use crate::wire::{PcapMetadata, SessionState};
+use crate::wire::PcapMetadata;
 use pcap_evidence_core::depth::Limits;
 use pcap_evidence_core::{json::Json, provenance::EvidenceBytes, Error, Result};
 use std::collections::BTreeMap;
@@ -267,11 +268,7 @@ fn snapshot(session: u64, pipeline: &CapturedSessionPipeline) -> SessionSnapshot
         PartitionKind::Imported => "imported",
     };
     let routes = Json::array(pipeline.rib().entries().values().map(|entry| {
-        let path_id = match entry.key.path_id {
-            PathId::Absent => Json::Null,
-            PathId::Present(value) => value.into(),
-            PathId::Unknown => "unknown".into(),
-        };
+        let path_id = entry.key.path_id.key_json();
         let status = entry.status.name();
         Json::object([
             (
@@ -302,15 +299,7 @@ fn snapshot(session: u64, pipeline: &CapturedSessionPipeline) -> SessionSnapshot
                     ("safi", entry.key.family.safi.into()),
                 ]),
             ),
-            (
-                "prefix",
-                Json::object([
-                    ("afi", entry.key.prefix.afi.into()),
-                    ("safi", entry.key.prefix.safi.into()),
-                    ("length", entry.key.prefix.length.into()),
-                    ("address", entry.key.prefix.address.clone().into()),
-                ]),
-            ),
+            ("prefix", entry.key.prefix.json()),
             ("path_id", path_id),
             ("status", status.into()),
             ("last_witness", entry.last_witness.clone().into()),

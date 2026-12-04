@@ -3,8 +3,7 @@ use pcap_evidence::{
     sha256, ErrorCode,
 };
 use pcap_evidence_product::deep::{
-    bgp::PcapMetadata, bgp_manager::CapturedSessionManager,
-    bgp_session::ApplyStatus as SessionApplyStatus, Limits,
+    bgp::PcapMetadata, bgp_manager::CapturedSessionManager, bgp_session::SessionApplyStatus, Limits,
 };
 
 fn capture() -> [u8; 32] {
