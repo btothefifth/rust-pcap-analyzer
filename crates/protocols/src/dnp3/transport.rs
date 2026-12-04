@@ -24,6 +24,18 @@ pub(super) struct Reassembled {
     pub frames: Vec<usize>,
 }
 
+/// One link frame's nonempty user data, as offered to the transport function.
+pub(super) struct Segment<'a> {
+    pub key: Key,
+    pub direction: bool,
+    /// Index of the link frame that carried the segment.
+    pub frame_id: usize,
+    /// The transport header octet followed by the fragment bytes.
+    pub data: &'a EvidenceBytes,
+    /// Time reported with any issue this segment raises.
+    pub at: i64,
+}
+
 #[derive(Default)]
 pub(super) struct Transport {
     assemblies: BTreeMap<Key, Assembly>,
@@ -69,21 +81,23 @@ impl Transport {
     }
 
     /// Add one link frame's nonempty user data. `interrupt` runs wherever the
-    /// segment breaks continuity for `key`, after its issue is recorded, so the
-    /// caller can drop dependent application state. Returns the fragment when
-    /// this segment carries FIN.
-    #[allow(clippy::too_many_arguments)]
+    /// segment breaks continuity for its key, after its issue is recorded, so
+    /// the caller can drop dependent application state. Returns the fragment
+    /// when this segment carries FIN.
     pub fn push(
         &mut self,
-        key: Key,
-        direction: bool,
-        frame_id: usize,
-        data: &EvidenceBytes,
-        at: i64,
+        segment: Segment<'_>,
         out: &mut Dnp3Result,
         limits: &Limits,
         interrupt: &mut dyn FnMut(&mut Dnp3Result) -> Result<()>,
     ) -> Result<Option<Reassembled>> {
+        let Segment {
+            key,
+            direction,
+            frame_id,
+            data,
+            at,
+        } = segment;
         let header = data.data()[0];
         let seq = header & 63;
         let first = header & 0x40 != 0;
