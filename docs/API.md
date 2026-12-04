@@ -243,6 +243,21 @@ input/record/packet limits still apply; streaming does not disable budgets. It i
 synchronous `std::io::Read`. There is no Tokio/mmap adapter advertised in this version.
 The common incremental `Decoder` is the extension seam, not a duplicate parser.
 
+## Streaming events
+
+An `EventSink` receives `pcap_evidence_stream::Event` values. `event.data` is a
+typed `events::Payload` (`Packet(PacketObserved)`, `FlowStart`, `Message`,
+`Transaction`, `Dnp3Confirmation` and so on) and `event.kind()` is derived from
+it. Construct an event with `Event::new(status, payload)`; `Event::open(kind,
+status, json)` carries data a caller builds as JSON. `Output::message` takes
+`impl Into<Message>`, so a plugin may still pass its own `Json`, which is emitted
+as given. Sinks add fields with `Event::extend(name, value)`, which refuses names
+outside `depth_`/`product_`, a name already present and non-object data, and read
+them back with `extension`/`extensions`. `event.data_json()` renders the payload
+followed by its extensions, and `event.json(run_id, sequence)` the whole event;
+the bytes, and so the event hashes, are those of `pcap-evidence.event.v1`
+unchanged. See [streaming/CONTRACT.md](streaming/CONTRACT.md).
+
 ## Full offline analysis and labels
 
 ```rust

@@ -85,7 +85,15 @@ clock metadata remains available in the packet event.
 Each NDJSON line contains `event`, `previous_sha256`, and `event_sha256`. Event
 fields are defined structurally by `event.schema.json`. `schema` is
 `pcap-evidence.event.v1`. The callback API receives the typed `Event` before JSON
-serialization; callback consumers need not parse text at all.
+serialization; callback consumers need not parse text at all. `Event::data` is a
+typed `Payload`, one variant per shape the stream emits, and `Event::kind()`
+follows from it. Data a plugin supplies itself stays JSON: `Payload::Open`,
+`Message::Plugin` (through `Output::message`) and the fields of `issue_with`. A
+sink adds fields through `Event::extend`, only under the `depth_` and `product_`
+namespaces, never over a field of the data, and only on object data; extensions
+render after the data's own fields. `Event::data_json()` is the rendered `data`
+member, and the typed rendering is byte-identical to the JSON the stream built
+before payloads were typed, so event hashes did not change.
 
 The first previous hash is 32 zero bytes. For every line:
 
