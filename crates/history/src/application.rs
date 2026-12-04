@@ -5,6 +5,10 @@ use crate::query::{History, PieceStatus};
 use pcap_evidence_core::{json::Json, sha256, Error, ErrorCode, Result};
 use pcap_evidence_protocols::depth::{continuation::Parser, Context, Limits, Report};
 use std::io::Write;
+/// The claims of the `analysis.complete` event's data, in output order: what
+/// a completed analysis does not establish. Every value is `false`.
+const COMPLETE_CLAIMS: &[(&str, bool)] = &[("complete_endpoint_history_claimed", false)];
+
 #[derive(Clone, Debug)]
 pub struct Request {
     pub generation: GenerationId,
@@ -244,10 +248,13 @@ pub fn analyze<W: Write>(
     let terminal = match result {
         Ok(()) => emit(
             "analysis.complete",
-            Json::object([
-                ("selected_range_consumed", true.into()),
-                ("complete_endpoint_history_claimed", false.into()),
-            ]),
+            Json::object(
+                std::iter::once(("selected_range_consumed", true.into())).chain(
+                    COMPLETE_CLAIMS
+                        .iter()
+                        .map(|&(key, value)| (key, Json::Bool(value))),
+                ),
+            ),
         ),
         Err(e) => {
             let _ = emit(
@@ -263,4 +270,58 @@ pub fn analyze<W: Write>(
     };
     output.flush()?;
     write_error.map_or(terminal, Err)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::COMPLETE_CLAIMS;
+    use pcap_evidence_testkit::json::{self, Value};
+    use std::path::Path;
+
+    /// Every `analysis.complete` event in the history-app goldens carries
+    /// exactly the claims of [`COMPLETE_CLAIMS`], in order.
+    #[test]
+    fn completed_analyses_carry_exactly_the_claims_table() {
+        fn files(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    files(&path, out);
+                } else {
+                    out.push(path);
+                }
+            }
+        }
+        let mut cases = Vec::new();
+        files(
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../golden/history-app"),
+            &mut cases,
+        );
+        let mut completed = 0;
+        for case in cases {
+            let case = json::document(std::fs::read(&case).unwrap());
+            let Some(output) = case.member("output").and_then(Value::as_str) else {
+                continue;
+            };
+            for line in json::lines(output) {
+                if line.str_at("event.kind") != "analysis.complete" {
+                    continue;
+                }
+                completed += 1;
+                let data = line.at("event.data").as_object().unwrap();
+                let claims: Vec<(&str, Option<bool>)> = data
+                    .iter()
+                    .filter(|(key, _)| key != "selected_range_consumed")
+                    .map(|(key, value)| (key.as_str(), value.as_bool()))
+                    .collect();
+                let expected: Vec<(&str, Option<bool>)> = COMPLETE_CLAIMS
+                    .iter()
+                    .map(|&(key, value)| (key, Some(value)))
+                    .collect();
+                assert_eq!(claims, expected);
+            }
+        }
+        assert!(completed > 0, "no completed analysis in the goldens");
+        assert!(COMPLETE_CLAIMS.iter().all(|(_, value)| !value));
+    }
 }
