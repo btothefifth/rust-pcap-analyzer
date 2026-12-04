@@ -150,6 +150,45 @@ pub fn declared_length(bytes: &[u8]) -> Option<usize> {
         .then(|| frame_length(bytes[2]))
 }
 
+/// The first rule a link header breaks.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum LinkDefect {
+    /// The frame does not start with 0x05 0x64.
+    Start,
+    /// LENGTH is below 5.
+    Length,
+    /// The header CRC does not check.
+    HeaderCrc,
+}
+
+/// Frames one link frame from its checked header. Data-block CRCs are checked
+/// by [`parse_link`], not here: a framer only finds the boundary.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct LinkFramer;
+
+impl crate::Framer for LinkFramer {
+    type Defect = LinkDefect;
+    fn frame(&self, bytes: &[u8]) -> crate::Framing<LinkDefect> {
+        use crate::Framing;
+        if bytes.len() < 10 {
+            return Framing::NeedMore { minimum_total: 10 };
+        }
+        if bytes[..2] != [0x05, 0x64] {
+            return Framing::Invalid(LinkDefect::Start);
+        }
+        if bytes[2] < 5 {
+            return Framing::Invalid(LinkDefect::Length);
+        }
+        match declared_length(bytes) {
+            None => Framing::Invalid(LinkDefect::HeaderCrc),
+            Some(total) if bytes.len() < total => Framing::NeedMore {
+                minimum_total: total,
+            },
+            Some(total) => Framing::Unit { length: total },
+        }
+    }
+}
+
 pub fn parse_link(
     bytes: &EvidenceBytes,
     offset: usize,

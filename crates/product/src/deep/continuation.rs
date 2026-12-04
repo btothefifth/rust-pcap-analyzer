@@ -3,7 +3,7 @@
 //! history adjudication so a late TCP conflict cannot invalidate earlier output.
 use super::{model::*, reassembly::StreamBuffer, Context};
 use pcap_evidence_core::{json::Json, provenance::EvidenceBytes, Error, Result};
-use pcap_evidence_protocols::{dnp3::link, modbus::mbap, Framing};
+use pcap_evidence_protocols::{dnp3::link::LinkFramer, modbus::mbap, Framer, Framing};
 use std::collections::BTreeMap;
 
 struct DnpTransport {
@@ -72,15 +72,13 @@ impl Parser {
                 }
                 Framing::NeedMore { minimum_total: n } | Framing::Unit { length: n } => n,
             },
-            "dnp3" => {
-                if b.len() < 10 {
-                    return Ok(None);
+            "dnp3" => match LinkFramer.frame(b) {
+                Framing::NeedMore { .. } if b.len() < 10 => return Ok(None),
+                Framing::Invalid(_) => {
+                    return Err(bad("dnp3_link", 0, "invalid link boundary/CRC"))
                 }
-                match link::declared_length(b) {
-                    Some(n) if b[..2] == [5, 100] => n,
-                    _ => return Err(bad("dnp3_link", 0, "invalid link boundary/CRC")),
-                }
-            }
+                Framing::NeedMore { minimum_total: n } | Framing::Unit { length: n } => n,
+            },
             "s7" | "iso_cotp" => {
                 if b.len() < 4 {
                     return Ok(None);

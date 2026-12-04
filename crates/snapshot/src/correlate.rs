@@ -24,7 +24,10 @@ pub fn dnp3_confirmation_candidates(
             },
         })
         .collect();
-    dnp3_confirmations::confirmation_candidates(&inputs, limits)
+    pcap_evidence_protocols::Correlator::correlate(
+        &dnp3_confirmations::Confirmations { limits },
+        &inputs,
+    )
 }
 
 use crate::dnp3::MessageClass;

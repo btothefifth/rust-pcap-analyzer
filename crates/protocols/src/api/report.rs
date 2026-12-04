@@ -563,3 +563,9 @@ pub fn as_json(result: Result<Report<'_>>) -> Json {
         ]),
     }
 }
+
+impl crate::Projection for Report<'_> {
+    fn json(&self) -> Result<Json> {
+        Report::json(self)
+    }
+}

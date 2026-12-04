@@ -1,7 +1,21 @@
 //! Fragment-level candidate identifiers, deliberately separate from transactions.
 use super::workflow::{fragment_witness, FragmentWitness};
-use crate::{Error, ErrorCode, Limits, Result};
+use crate::{Correlator, Error, ErrorCode, Limits, Result};
 use std::collections::BTreeMap;
+
+/// [`confirmation_candidates`] under the given limits.
+#[derive(Clone, Copy, Debug)]
+pub struct Confirmations<'l> {
+    pub limits: &'l Limits,
+}
+
+impl Correlator for Confirmations<'_> {
+    type Input<'a> = ConfirmationInput<'a>;
+    type Output = Vec<Dnp3ConfirmationCandidate>;
+    fn correlate(&self, inputs: &[ConfirmationInput<'_>]) -> Result<Self::Output> {
+        confirmation_candidates(inputs, self.limits)
+    }
+}
 
 /// One application observation offered to confirmation correlation. `dnp3` is
 /// `None` for an application that is not a decoded DNP3 stream; it still counts
