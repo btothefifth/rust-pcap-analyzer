@@ -867,12 +867,9 @@ pub fn inspect_scheduled_tcp_path(
 }
 
 #[cfg(test)]
-#[path = "../../snapshot/tests/support/tiny_capture.rs"]
-mod tiny_capture;
-
-#[cfg(test)]
 mod tests {
     use super::*;
+    use pcap_evidence_testkit::tiny_capture;
     use crate::{
         fragment::{FragmentOutcome, FragmentReassembler},
         provenance::PacketId,

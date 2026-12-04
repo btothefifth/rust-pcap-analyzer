@@ -11,5 +11,8 @@ publish.workspace = true
 name = "pcap_evidence_core"
 path = "src/lib.rs"
 
+[dev-dependencies]
+pcap-evidence-testkit = { path = "../testkit" }
+
 [lints]
 workspace = true
