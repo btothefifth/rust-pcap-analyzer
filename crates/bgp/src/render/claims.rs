@@ -21,10 +21,10 @@ pub(crate) struct Claims {
     /// has one, otherwise the schema of the document it is rendered in. One
     /// renderer may serve several schema versions. Read by the tests that
     /// hold the goldens to the table.
-    #[allow(dead_code)]
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) schemas: &'static [&'static str],
     /// The object within those documents.
-    #[allow(dead_code)]
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) object: &'static str,
     /// Claim keys and their fixed values, in output order.
     pub(crate) fields: &'static [(&'static str, bool)],
@@ -542,3 +542,63 @@ claims!(
     "time.clock",
     ["accuracy_verified"]
 );
+
+/// Every table, for the conformance tests.
+#[cfg(test)]
+pub(crate) static ALL: &[&Claims] = &[
+    &ROUTE_EVIDENCE,
+    &CAPTURED_ROUTE_EVIDENCE,
+    &OPEN_DETAIL,
+    &OPEN_WITNESS,
+    &AS_PATH_INTERPRETATIONS,
+    &PRODUCER_CONTEXT,
+    &CANDIDATE_STATE,
+    &IMPORT_CONTEXT,
+    &IMPORT_CLOCK,
+    &SESSION_SUMMARY,
+    &SESSION_SNAPSHOT,
+    &SESSION_STATE,
+    &SOURCE_JOURNAL,
+    &CAPTURED_SOURCE_EVENT,
+    &JOURNAL_REPLAY,
+    &SESSION_QUERY,
+    &ADJ_RIB_IN,
+    &MRT_SOURCE_STORE,
+    &MRT_REPLAY,
+    &COLLECTOR_CANDIDATE,
+    &BGP4MP_CANDIDATE,
+    &IMPORTED_SESSION_QUERY,
+    &MRT_SESSION_EVENT,
+    &MRT_OPEN_DETAIL,
+    &MRT_ROUTE_REFRESH_DETAIL,
+    &MRT_MESSAGE_EVIDENCE,
+    &MRT_STREAM_RECEIPT,
+    &MRT_STREAM_EVENT,
+    &MRT_IMPORT_RECEIPT,
+    &BMP_SOURCE_STORE,
+    &BMP_REPLAY,
+    &BMP_CANDIDATE_QUERY,
+    &BMP_EVENT,
+    &BMP_PEER_UP_DETAIL,
+    &BMP_PEER_DOWN_DETAIL,
+    &BMP_UPDATE_DETAIL,
+    &BMP_IMPORT_RECEIPT,
+    &STORE_REFERENCE,
+    &ROUTE_ROW,
+    &PERSISTED_QUERY,
+    &OBSERVATION_MATCH,
+    &PERSISTED_POLICY_RESULT,
+    &PERSISTED_ASSOCIATION,
+    &EVIDENCE_MANIFEST,
+    &EVIDENCE_ROW,
+    &EVIDENCE_WINDOW,
+    &EXPECTATIONS,
+    &CHANGES,
+    &REPLAY_RECEIPT,
+    &REPLAY_ASSOCIATION,
+    &ASSOCIATION_REPORT,
+    &ASSOCIATION_CLOCK,
+];
+
+#[cfg(test)]
+mod tests;

@@ -1023,7 +1023,7 @@ fn matched_json(
         ("occurrence", occurrence.cloned().unwrap_or(Json::Null)),
     ])
 }
-fn observation_match_json(reference: Option<&Json>, semantics_unknown: bool) -> Json {
+pub(crate) fn observation_match_json(reference: Option<&Json>, semantics_unknown: bool) -> Json {
     claims::object!([
         ("occurrence", reference.cloned().unwrap_or(Json::Null)),
         ("semantics_unknown", semantics_unknown.into()),
