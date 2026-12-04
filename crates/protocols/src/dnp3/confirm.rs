@@ -303,13 +303,15 @@ pub fn confirmation_candidates(
             ("ambiguous", "unverified_fragment_identifier_in_same_flow")
         } else if group.confirms.len() > 1 {
             ("ambiguous", "duplicate_or_reused_confirmation_identifier")
+        } else if !group.confirms.iter().all(|f| f.boundary_verified) {
+            // A confirmation without a verified boundary is neither matched
+            // nor unmatched.
+            ("ambiguous", "unverified_stream_boundary")
         } else if targets.is_empty() {
             (
                 "unmatched_confirmation",
                 "no_verified_response_fragment_matches_all_confirmation_fields",
             )
-        } else if !group.confirms.iter().all(|f| f.boundary_verified) {
-            ("ambiguous", "unverified_stream_boundary")
         } else if targets.len() > 1 || !excluded_targets.is_empty() {
             ("ambiguous", "duplicate_or_reused_response_identifier")
         } else {

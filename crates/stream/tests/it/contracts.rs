@@ -574,16 +574,17 @@ impl EventSink for PacketTap {
     }
     fn emit_packet(&mut self, e: &Event, p: &CapturedPacket<'_>) -> Result<u64> {
         assert_eq!(e.kind, EventKind::Packet);
+        p.check(e).unwrap();
         self.events.push(e.clone());
         let event = self.events.len() as u64;
         self.packets.push(Tapped {
             event,
-            id: p.id,
-            link_type: p.link_type,
-            data_offset: p.data_offset,
-            time: p.time,
-            data: p.data.to_vec(),
-            sha256: p.sha256,
+            id: p.id(),
+            link_type: p.link_type(),
+            data_offset: p.data_offset(),
+            time: p.time(),
+            data: p.data().to_vec(),
+            sha256: *p.sha256(),
         });
         Ok(event)
     }
@@ -633,5 +634,21 @@ fn packet_events_carry_the_bytes_the_stream_read() {
         assert_eq!(p.id.capture, namespace);
         assert_eq!(p.id.frame, index as u64 + 1);
         assert_eq!(event.evidence.packets, vec![p.id]);
+        // Other bytes of the same length, or another packet's identity, do
+        // not pass as this event's packet.
+        let mut other = p.data.clone();
+        other[0] ^= 1;
+        let forged = CapturedPacket::new(p.id, p.link_type, p.data_offset, p.time, &other);
+        let refused = forged.check(event).unwrap_err();
+        assert_eq!(refused.code, pcap_evidence_core::ErrorCode::SourceMismatch);
+        let elsewhere = pcap_evidence_core::provenance::PacketId {
+            frame: p.id.frame + 1,
+            ..p.id
+        };
+        let moved = CapturedPacket::new(elsewhere, p.link_type, p.data_offset, p.time, &p.data);
+        assert!(moved.check(event).is_err());
+        CapturedPacket::new(p.id, p.link_type, p.data_offset, p.time, &p.data)
+            .check(event)
+            .unwrap();
     }
 }

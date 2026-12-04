@@ -4,7 +4,7 @@
 use crate::{
     config::StreamConfig,
     events::{CapturedPacket, Event, EventKind, EventSink, Evidence, EvidenceStatus},
-    plugin::{Context, MessageRecord, Registry, RegistryOutput, Retained},
+    plugin::{Context, MessageRecord, Registry, RegistryOutput, Retained, Spent},
     Error, Result,
 };
 use pcap_evidence_core::{
@@ -563,9 +563,12 @@ impl<'a> Emitter<'a> {
             e.session = Some(id);
             self.sink.emit(&e)?;
         }
+        // One transaction budget for the window, across every correlator.
+        let mut spent = Spent::default();
         self.registry
-            .correlate(&a.messages, self.sink, &self.c.base.limits)?;
-        self.registry.close_window(&a.retained, self.sink, self.c)?;
+            .correlate(&a.messages, self.sink, &self.c.base.limits, &mut spent)?;
+        self.registry
+            .close_window(&a.retained, self.sink, self.c, &mut spent)?;
         let status = if reason == "eof" {
             EvidenceStatus::Observed
         } else {
@@ -606,7 +609,7 @@ impl PacketObserver for Emitter<'_> {
         let data_offset = record_offset
             .checked_add(meta.data_offset as u64)
             .ok_or_else(|| Error::limit("packet_offset"))?;
-        let digest = sha256::digest(start.packet.data);
+        let packet = CapturedPacket::new(id, meta.link_type, data_offset, exact, start.packet.data);
         let mut p = Event::new(
             EventKind::Packet,
             EvidenceStatus::Observed,
@@ -624,7 +627,7 @@ impl PacketObserver for Emitter<'_> {
                     exact.map_or(Json::Null, |n| n.to_string().into()),
                 ),
                 ("raw_timestamp", raw_time),
-                ("packet_sha256", sha256::hex(&digest).into()),
+                ("packet_sha256", sha256::hex(packet.sha256()).into()),
                 (
                     "warnings",
                     Json::array(
@@ -639,17 +642,7 @@ impl PacketObserver for Emitter<'_> {
             ]),
         );
         p.evidence = Evidence::packets(vec![id]);
-        self.sink.emit_packet(
-            &p,
-            &CapturedPacket {
-                id,
-                link_type: meta.link_type,
-                data_offset,
-                time: exact,
-                data: start.packet.data,
-                sha256: digest,
-            },
-        )?;
+        self.sink.emit_packet(&p, &packet)?;
         if let Some(kind) = start.timestamp_diagnostic() {
             self.report(kind, vec![id])?;
         }

@@ -520,6 +520,7 @@ fn transactions(facts: &mut Facts, analysis: &Analysis, flows: &[FlowId]) {
         };
         let requests = side(&transaction.requests);
         let responses = side(&transaction.responses);
+        let unclassified = side(&transaction.unclassified);
         let facet = match transaction.protocol {
             "modbus" => Facet::ModbusPair,
             "dnp3" => Facet::Dnp3Pair,
@@ -533,6 +534,7 @@ fn transactions(facts: &mut Facts, analysis: &Analysis, flows: &[FlowId]) {
                 key: key.expect("a transaction names at least one message"),
                 requests,
                 responses,
+                unclassified,
             },
             Value::Verdict(Verdict {
                 status: transaction.status.to_owned(),

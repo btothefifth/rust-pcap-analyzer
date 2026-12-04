@@ -2688,3 +2688,131 @@ fn modbus_issue_names_match_the_snapshot_and_record_the_cut() {
         ["modbus_start_boundary_unverified", "truncated_modbus_adu"]
     );
 }
+
+/// An exhausted DNP3 verification budget ends the run: as a protocol issue it
+/// let the correlator judge the surviving request alone as unanswered.
+#[test]
+fn an_exhausted_dnp3_correlation_budget_aborts_instead_of_judging_one_side() {
+    let source = capture("dnp3_split_valid.pcap");
+    let mut paired = None;
+    for checks in 1..=400 {
+        let mut c = StreamConfig::default();
+        c.base.limits.max_correlation_checks = checks;
+        let registry = Registry::builtins(&c).unwrap();
+        let mut out = Collect::default();
+        match analyze_reader(&source[..], c, &registry, &mut out) {
+            Err(error) => {
+                assert_eq!(error.code, pcap_evidence_core::ErrorCode::LimitExceeded);
+                assert_eq!(out.events.last().unwrap().kind, EventKind::CaptureAborted);
+            }
+            Ok(_) => {
+                // Whenever the run completes, no transaction is an absence verdict.
+                let transactions: Vec<_> = out
+                    .events
+                    .iter()
+                    .filter(|e| e.kind == EventKind::Transaction)
+                    .collect();
+                assert!(!transactions.is_empty(), "checks {checks}");
+                for e in &transactions {
+                    let data = e.data.encode();
+                    assert!(
+                        !data.contains("unanswered") && !data.contains("orphan"),
+                        "checks {checks}: {data}\n{:?}",
+                        out.events
+                            .iter()
+                            .filter(|e| e.kind == EventKind::ProtocolIssue)
+                            .map(|e| e.data.encode())
+                            .collect::<Vec<_>>()
+                    );
+                }
+                paired.get_or_insert(checks);
+            }
+        }
+    }
+    assert!(paired.is_some(), "the default-size budget must complete");
+}
+
+/// One SYN-anchored TCP flow (41000 to 502) carrying a DNP3 request from the
+/// client and a Modbus response from the server.
+const DNP3_AND_MODBUS_ON_ONE_FLOW: &[&str] = &[
+    "d4c3b2a1020004000000000000000000ffff00000100000000f15365000000003600000036000000",
+    "020000000002020000000001080045000028000100004006f6cbc0000201c0000202a02801f60000",
+    "03e8000000005002800005d8000000f15365e8030000360000003600000002000000000202000000",
+    "0001080045000028000100004006f6cbc0000202c000020101f6a02800001388000003e950128000",
+    "f23e000000f15365d007000036000000360000000200000000020200000000010800450000280001",
+    "00004006f6cbc0000201c0000202a02801f6000003e90000138950108000f23f000000f15365b80b",
+    "00004a0000004a00000002000000000202000000000108004500003c000100004006f6b7c0000201",
+    "c0000202a02801f6000003e900001389501880009e09000005640dc4020001005a4fc0c001010100",
+    "000920d800f15365a00f000041000000410000000200000000020200000000010800450000330001",
+    "00004006f6c0c0000202c000020101f6a02800001389000003f550188000badc0000002a00000005",
+    "0103021234",
+];
+
+/// One window has one transaction budget: the DNP3, Modbus and record
+/// correlators draw on it together instead of each starting afresh.
+#[test]
+fn the_correlators_of_one_window_share_one_transaction_budget() {
+    let source: Vec<u8> = DNP3_AND_MODBUS_ON_ONE_FLOW
+        .concat()
+        .as_bytes()
+        .chunks(2)
+        .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
+        .collect();
+    let run = |messages: usize| {
+        let mut c = StreamConfig {
+            allow_port_hints: true,
+            ..Default::default()
+        };
+        c.base.limits.max_protocol_messages = messages;
+        let registry = Registry::builtins(&c).unwrap();
+        let mut out = Collect::default();
+        let result = analyze_reader(&source[..], c, &registry, &mut out);
+        let transactions = out
+            .events
+            .iter()
+            .filter(|e| e.kind == EventKind::Transaction)
+            .count();
+        (result, transactions)
+    };
+    // Each protocol alone fits one message; together they do not.
+    let (result, _) = run(1);
+    let error = result.unwrap_err();
+    assert_eq!(error.code, pcap_evidence_core::ErrorCode::LimitExceeded);
+    assert_eq!(error.field, "correlation_messages");
+    let (result, transactions) = run(2);
+    result.unwrap();
+    assert_eq!(transactions, 2);
+}
+
+/// A deferred unit's reservation covers its first event; the issues it adds
+/// draw on what the window has left instead of failing the capture.
+#[test]
+fn a_deferred_unit_draws_its_issues_from_the_window_allowance() {
+    let source = capture("modbus_mei_exception_reuse.pcap");
+    let run = |messages: usize| {
+        let mut c = StreamConfig {
+            max_plugin_events: 128,
+            ..Default::default()
+        };
+        c.base.limits.max_protocol_messages = messages;
+        let registry = Registry::builtins(&c).unwrap();
+        let mut out = Collect::default();
+        analyze_reader(&source[..], c, &registry, &mut out).map(|_| out.events.len())
+    };
+    // Deferral is active only when the message allowance is below the event
+    // allowance; it must not cost the capture.
+    assert!(run(10).is_ok());
+    assert!(run(20_000).is_ok());
+}
+
+/// Each tunnel context gets an equal share of the fragment sets; a share
+/// below one would let the contexts together exceed the configured cap.
+#[test]
+fn fewer_fragment_sets_than_tunnel_contexts_is_refused() {
+    let mut c = StreamConfig::default();
+    c.base.limits.max_fragment_sets = c.max_tunnel_contexts - 1;
+    assert!(c.validate().is_err());
+    c.base.limits.max_fragment_sets = c.max_tunnel_contexts;
+    c.validate().unwrap();
+    assert_eq!(c.fragment_limits().max_fragment_sets, 1);
+}

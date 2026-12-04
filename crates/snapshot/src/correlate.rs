@@ -8,9 +8,20 @@ use pcap_evidence_protocols::dnp3::confirm as dnp3_confirmations;
 
 /// Bounded, non-secure DNP3 confirmation candidates within caller-established
 /// flows; see [`dnp3_confirmations::confirmation_candidates`] for the rules.
+/// Without flows, stream boundaries are not checked.
 pub fn dnp3_confirmation_candidates(
     applications: &[ApplicationAnalysis],
     limits: &Limits,
+) -> Result<Vec<Dnp3ConfirmationCandidate>> {
+    dnp3_confirmation_candidates_with_flows(applications, limits, &[])
+}
+
+/// As [`dnp3_confirmation_candidates`], with each application's start
+/// boundary checked against its reconstructed flow.
+pub(crate) fn dnp3_confirmation_candidates_with_flows(
+    applications: &[ApplicationAnalysis],
+    limits: &Limits,
+    flows: &[pcap_evidence_core::tcp::FlowResult],
 ) -> Result<Vec<Dnp3ConfirmationCandidate>> {
     let inputs: Vec<_> = applications
         .iter()
@@ -26,7 +37,7 @@ pub fn dnp3_confirmation_candidates(
             // engine's blocking rules for gaps and unverified fragments are the
             // scope rules of the correlator itself.
             ambiguous: false,
-            boundary_verified: true,
+            boundary_verified: boundary_verified(application, flows),
         })
         .collect();
     pcap_evidence_protocols::Correlator::correlate(
@@ -59,6 +70,8 @@ pub struct Transaction {
     pub flow: usize,
     pub requests: Vec<MessageRef>,
     pub responses: Vec<MessageRef>,
+    /// A single message whose role is unknown.
+    pub unclassified: Vec<MessageRef>,
     pub status: &'static str,
     pub reason: &'static str,
     pub(crate) competing: Vec<(usize, &'static str, usize)>,
@@ -158,6 +171,25 @@ fn v1_vocabulary(protocol: &'static str, verdict: Verdict) -> (&'static str, &'s
     }
 }
 
+/// The stream engine's rule for a verified start boundary: a SYN anchor and no
+/// gap, conflict or reconstruction error in the application's direction.
+/// Without flows (the public entry points) transport is not checked.
+fn boundary_verified(
+    application: &ApplicationAnalysis,
+    flows: &[pcap_evidence_core::tcp::FlowResult],
+) -> bool {
+    flows.get(application.flow).is_none_or(|flow| {
+        flow.reconstruction_errors.is_empty()
+            && flow
+                .streams
+                .get(application.direction)
+                .and_then(Option::as_ref)
+                .is_some_and(|stream| {
+                    stream.anchored_by_syn && stream.gaps.is_empty() && stream.conflicts.is_empty()
+                })
+    })
+}
+
 /// The transactions of a capture: the one correlator
 /// ([`pcap_evidence_protocols::transaction`]) over the DNP3 and the Modbus
 /// messages of its TCP applications, sharing one budget. Single-message
@@ -173,19 +205,7 @@ pub(crate) fn transactions_with_flows(
     let mut competitors = Vec::new();
     for (ai, application) in applications.iter().enumerate() {
         let flow = flows.get(application.flow);
-        // Without flows (the public `transactions`) transport is not checked.
-        let boundary_verified = flow.is_none_or(|flow| {
-            flow.reconstruction_errors.is_empty()
-                && flow
-                    .streams
-                    .get(application.direction)
-                    .and_then(Option::as_ref)
-                    .is_some_and(|stream| {
-                        stream.anchored_by_syn
-                            && stream.gaps.is_empty()
-                            && stream.conflicts.is_empty()
-                    })
-        });
+        let boundary_verified = boundary_verified(application, flows);
         let loss = flow.is_some_and(pcap_evidence_core::tcp::FlowResult::has_transport_loss);
         let context = |protocol: ProtocolId, transport_loss: bool| Context {
             flow: application.flow,
@@ -258,6 +278,7 @@ pub(crate) fn transactions_with_flows(
             flow: transaction.flow,
             requests: transaction.requests,
             responses: transaction.responses,
+            unclassified: transaction.unclassified,
             status,
             reason,
             competing: transaction.competing,
@@ -290,6 +311,7 @@ pub(crate) fn transactions_with_flows(
             flow: transaction.flow,
             requests: transaction.requests,
             responses: transaction.responses,
+            unclassified: transaction.unclassified,
             status,
             reason,
             competing: transaction.competing,
@@ -303,7 +325,13 @@ pub(crate) fn transactions_with_flows(
     }
     // Each protocol's singles are in input order; merged, they are in
     // application and message order.
-    singles.sort_by_key(|t| t.requests.first().or(t.responses.first()).copied());
+    singles.sort_by_key(|t| {
+        t.requests
+            .first()
+            .or(t.responses.first())
+            .or(t.unclassified.first())
+            .copied()
+    });
     singles.extend(groups);
     Ok(singles)
 }

@@ -124,6 +124,15 @@ fn modbus_message(transaction: u16, pdu: &[u8], role: Role, frame: u64) -> Modbu
 }
 
 fn run_modbus(messages: &[(&ModbusMessage, Context)]) -> Vec<Verdict> {
+    modbus_transactions(messages)
+        .iter()
+        .map(|t| t.verdict)
+        .collect()
+}
+
+fn modbus_transactions(
+    messages: &[(&ModbusMessage, Context)],
+) -> Vec<Transaction<pcap_evidence_protocols::modbus::pairing::Key, usize, usize>> {
     let inputs: Vec<Input<'_, ModbusPairing, usize>> = messages
         .iter()
         .enumerate()
@@ -142,9 +151,6 @@ fn run_modbus(messages: &[(&ModbusMessage, Context)]) -> Vec<Verdict> {
         &mut Budget::new(&limits),
     )
     .unwrap()
-    .iter()
-    .map(|t| t.verdict)
-    .collect()
 }
 
 const READ: [u8; 5] = [3, 0, 8, 0, 1];
@@ -166,6 +172,33 @@ fn modbus_pairs_agree_on_their_summaries() {
     assert!(ModbusPairing.reuse_is_ambiguous());
 }
 
+/// Groups come out in numeric key order (unit, transaction, function), not in
+/// the order of their rendered `transaction:unit:function` keys.
+#[test]
+fn modbus_groups_are_ordered_by_numeric_key() {
+    let ten = modbus_message(10, &READ, Role::Request, 1);
+    let ten_data = modbus_message(10, &DATA, Role::Response, 2);
+    let two = modbus_message(2, &READ, Role::Request, 3);
+    let two_data = modbus_message(2, &DATA, Role::Response, 4);
+    let transactions = modbus_transactions(&[
+        (&ten, context(0)),
+        (&ten_data, context(1)),
+        (&two, context(0)),
+        (&two_data, context(1)),
+    ]);
+    let order: Vec<_> = transactions
+        .iter()
+        .map(|t| (t.key.to_string(), t.verdict, t.requests.clone()))
+        .collect();
+    assert_eq!(
+        order,
+        [
+            ("2:1:3".to_owned(), Verdict::Pair, vec![2]),
+            ("10:1:3".to_owned(), Verdict::Pair, vec![0]),
+        ]
+    );
+}
+
 fn lossy(direction: usize) -> Context {
     Context {
         transport_loss: true,
@@ -181,13 +214,21 @@ fn lossy(direction: usize) -> Context {
 fn r1_a_modbus_message_without_a_role_is_an_unpairable_single() {
     let request = modbus_message(5, &READ, Role::Unknown, 1);
     let response = modbus_message(5, &DATA, Role::Unknown, 2);
-    assert_eq!(
-        run_modbus(&[(&request, context(0)), (&response, context(1))]),
-        [
-            Verdict::Single(Single::UnpairableShapeOrRole),
-            Verdict::Single(Single::UnpairableShapeOrRole)
-        ]
-    );
+    let transactions = modbus_transactions(&[(&request, context(0)), (&response, context(1))]);
+    // Neither message is given a side it was not observed to have.
+    let shapes: Vec<_> = transactions
+        .iter()
+        .map(|t| {
+            (
+                t.verdict,
+                t.requests.len(),
+                t.responses.len(),
+                t.unclassified.clone(),
+            )
+        })
+        .collect();
+    let single = Verdict::Single(Single::UnpairableShapeOrRole);
+    assert_eq!(shapes, [(single, 0, 0, vec![0]), (single, 0, 0, vec![1])]);
 }
 
 /// R2: every message that cannot enter pairing is a one-message transaction
@@ -234,6 +275,16 @@ fn r4_dnp3_on_a_lossy_flow_pairs_and_does_not_claim_absence() {
     let response = dnp3_decode(0x81, 3, false, 2);
     assert_eq!(
         dnp3_verdicts(&[(&request, lossy(0)), (&response, lossy(1))]),
+        [Verdict::PairUnverifiedBoundary]
+    );
+    // Loss elsewhere in the flow (uncertain payload ownership) qualifies the
+    // pair even when both start boundaries were verified.
+    let uncertain = |direction| Context {
+        transport_loss: true,
+        ..context(direction)
+    };
+    assert_eq!(
+        dnp3_verdicts(&[(&request, uncertain(0)), (&response, uncertain(1))]),
         [Verdict::PairUnverifiedBoundary]
     );
     assert_eq!(

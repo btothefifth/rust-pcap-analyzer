@@ -508,6 +508,15 @@ pub fn reduce(input: &[u8], config: &StreamConfig) -> Facts {
                         key: text(data, "correlation_key").to_owned(),
                         requests: side("requests"),
                         responses: side("responses"),
+                        // Present only when not empty.
+                        unclassified: match data {
+                            Json::Object(fields)
+                                if fields.iter().any(|(k, _)| *k == "unclassified_messages") =>
+                            {
+                                side("unclassified_messages")
+                            }
+                            _ => Vec::new(),
+                        },
                     },
                     Value::Verdict(verdict(event)),
                 );

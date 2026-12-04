@@ -3,7 +3,7 @@
 //! its typed verdicts to the stream status and reason; [`RecordPairing`] holds
 //! the rules for the [`MessageRecord`]s of plugins without typed rules in
 //! `protocols`.
-use super::{MessageRecord, Role, TransactionCorrelator};
+use super::{MessageRecord, Role, Spent, TransactionCorrelator};
 use crate::{
     events::{Event, EventKind, EventSink, EvidenceStatus},
     Error, Result,
@@ -90,6 +90,17 @@ pub(super) fn transaction_event(
         ),
         ("scope", "bounded_analysis_window".into()),
     ];
+    if !transaction.unclassified.is_empty() {
+        data.push((
+            "unclassified_messages",
+            Json::array(
+                transaction
+                    .unclassified
+                    .iter()
+                    .map(|r| r.to_string().into()),
+            ),
+        ));
+    }
     data.extend(fields);
     let mut e = Event::new(EventKind::Transaction, status, Json::object(data));
     e.session = Some(session);
@@ -98,6 +109,7 @@ pub(super) fn transaction_event(
         .requests
         .iter()
         .chain(&transaction.responses)
+        .chain(&transaction.unclassified)
         .chain(&transaction.competing)
         .copied()
         .collect();
@@ -134,10 +146,10 @@ impl Pairing for RecordPairing {
         };
         Ok(Admission {
             key: (record.protocol, record.hint.key.clone()),
-            side: if record.hint.role == Role::Request {
-                Side::Request
-            } else {
-                Side::Response
+            side: match record.hint.role {
+                Role::Request => Some(Side::Request),
+                Role::Response => Some(Side::Response),
+                Role::Unknown => None,
             },
             admitted,
         })
@@ -159,6 +171,7 @@ impl TransactionCorrelator for IdentifierCorrelator {
         records: &[MessageRecord],
         sink: &mut dyn EventSink,
         limits: &Limits,
+        spent: &mut Spent,
     ) -> Result<()> {
         let mut inputs = Vec::with_capacity(records.len());
         for record in records {
@@ -175,13 +188,10 @@ impl TransactionCorrelator for IdentifierCorrelator {
                 reference: record.event,
             });
         }
-        let transactions = transaction::correlate(
-            &RecordPairing,
-            &inputs,
-            &[],
-            |event| *event,
-            &mut Budget::new(limits),
-        )?;
+        let mut budget = Budget::new(limits).with_spent(*spent);
+        let transactions =
+            transaction::correlate(&RecordPairing, &inputs, &[], |event| *event, &mut budget)?;
+        *spent = budget.spent();
         for t in &transactions {
             let (protocol, key) = t.key.clone();
             sink.emit(&transaction_event(

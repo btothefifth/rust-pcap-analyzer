@@ -71,11 +71,11 @@ impl Pairing for Dnp3Pairing {
             outstation,
             sequence: message.first_sequence(),
         };
-        let side = if class == MessageClass::Request {
+        let side = Some(if class == MessageClass::Request {
             Side::Request
         } else {
             Side::Response
-        };
+        });
         let verified = if message.complete() && context.direction <= 1 {
             let limits = budget.limits();
             super::workflow::message_direction(at.result, at.index, limits, budget.work())

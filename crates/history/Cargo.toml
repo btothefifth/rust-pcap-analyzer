@@ -6,6 +6,8 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 autotests = false
+# `cargo run -p pcap-evidence-history` keeps running `pcap-history`.
+default-run = "pcap-history"
 
 [[bin]]
 name = "pcap-history"

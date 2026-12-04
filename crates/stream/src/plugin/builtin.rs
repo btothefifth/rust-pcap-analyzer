@@ -2,7 +2,7 @@
 use super::{
     correlate::transaction_event, dnp_workflow, AnalyzerLimits, AnalyzerPlugin, Context,
     CorrelationHint, DatagramAnalyzer, DatagramInput, Deferred, IssueEvidence, Output,
-    ProtocolDetector, Retained, Role, StreamAnalyzer, StreamInput,
+    ProtocolDetector, Retained, Role, Spent, StreamAnalyzer, StreamInput,
 };
 use crate::{
     config::StreamConfig,
@@ -234,10 +234,11 @@ impl AnalyzerPlugin for Builtin {
         retained: &[&Retained],
         sink: &mut dyn EventSink,
         config: &StreamConfig,
+        spent: &mut Spent,
     ) -> Result<()> {
         match self.0 {
-            Kind::Dnp3 => dnp_workflow::close_window(retained, sink, config),
-            Kind::Modbus => modbus_close_window(retained, sink, config),
+            Kind::Dnp3 => dnp_workflow::close_window(retained, sink, config, spent),
+            Kind::Modbus => modbus_close_window(retained, sink, config, spent),
             _ => Ok(()),
         }
     }
@@ -291,6 +292,7 @@ fn modbus_close_window(
     retained: &[&Retained],
     sink: &mut dyn EventSink,
     config: &StreamConfig,
+    spent: &mut Spent,
 ) -> Result<()> {
     type FlowKey = (u64, u64, Option<usize>);
     let flow_key = |c: &Context| (c.session, c.window, c.generation);
@@ -344,13 +346,15 @@ fn modbus_close_window(
             })
         })
         .collect();
+    let mut budget = Budget::competitors_as_work(&config.base.limits).with_spent(*spent);
     let transactions = transaction::correlate(
         &ModbusPairing,
         &inputs,
         &competitors,
         |event| *event,
-        &mut Budget::competitors_as_work(&config.base.limits),
+        &mut budget,
     )?;
+    *spent = budget.spent();
     let messages: BTreeMap<u64, &ModbusMessage> = units
         .iter()
         .map(|(unit, event)| (*event, &unit.message))

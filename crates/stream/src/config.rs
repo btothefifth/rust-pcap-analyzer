@@ -97,6 +97,9 @@ impl StreamConfig {
             || self.max_detectors > 64
             || self.max_probe_bytes > self.max_plugin_bytes
             || self.fragment_payload / self.max_tunnel_contexts < 65_535
+            // Each context gets an equal share of the fragment sets; fewer sets
+            // than contexts would round every share up and exceed the cap.
+            || self.base.limits.max_fragment_sets < self.max_tunnel_contexts
         {
             return Err(malformed(
                 "stream_limits",
@@ -121,8 +124,8 @@ impl StreamConfig {
     pub fn fragment_limits(&self) -> Limits {
         let mut l = self.base.limits.clone();
         l.max_retained_payload = self.fragment_payload / self.max_tunnel_contexts;
-        l.max_fragment_sets =
-            (self.base.limits.max_fragment_sets / self.max_tunnel_contexts).max(1);
+        // `validate` keeps this share at least one.
+        l.max_fragment_sets = self.base.limits.max_fragment_sets / self.max_tunnel_contexts;
         l
     }
     /// Exact policy snapshot for deterministic replay, not a confidence claim.

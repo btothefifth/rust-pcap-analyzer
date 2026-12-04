@@ -622,6 +622,12 @@ fn snapshot_fields(
                     ("status", t.status.into()),
                     ("reason", t.reason.into()),
                 ];
+                if !t.unclassified.is_empty() {
+                    fields.push((
+                        "unclassified_messages",
+                        P::array(t.unclassified.iter().map(reference)),
+                    ));
+                }
                 if !t.competing.is_empty() {
                     fields.push((
                         "competing_observations",

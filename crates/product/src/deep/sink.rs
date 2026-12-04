@@ -53,7 +53,7 @@ impl PacketMap {
     /// digest the stream computed for them; the source is not read. A later
     /// `span` re-reads the source and holds it against this digest.
     pub fn record(&mut self, packet: &CapturedPacket<'_>) -> Result<EvidenceBytes> {
-        let frame = packet.id.frame;
+        let frame = packet.id().frame;
         if frame
             != self
                 .rows
@@ -62,8 +62,8 @@ impl PacketMap {
         {
             return Err(bad("packet_map", 0, "packet ordinals must be contiguous"));
         }
-        let record = packet.id.record_offset;
-        let raw = packet.data;
+        let record = packet.id().record_offset;
+        let raw = packet.data();
         if raw.len() > 1024 * 1024 {
             return Err(Error::limit("packet_map_input"));
         }
@@ -73,11 +73,11 @@ impl PacketMap {
             .ok_or_else(|| Error::limit("depth_packet_map_disk"))?;
         let mut row = [0u8; ROW];
         row[..8].copy_from_slice(&record.to_le_bytes());
-        row[8..16].copy_from_slice(&packet.data_offset.to_le_bytes());
+        row[8..16].copy_from_slice(&packet.data_offset().to_le_bytes());
         row[16..24].copy_from_slice(&(raw.len() as u64).to_le_bytes());
-        row[24..56].copy_from_slice(&packet.sha256);
+        row[24..56].copy_from_slice(packet.sha256());
         // Times outside i64 nanoseconds are recorded as unavailable.
-        if let Some(time) = packet.time.and_then(|t| i64::try_from(t).ok()) {
+        if let Some(time) = packet.time().and_then(|t| i64::try_from(t).ok()) {
             row[56..64].copy_from_slice(&time.to_le_bytes());
             row[64] = 1;
         }
@@ -580,8 +580,9 @@ impl<'a> DeepSink<'a> {
                     "packet event without its captured bytes",
                 )
             })?;
+            packet.check(e)?;
             let raw = self.map.record(packet)?;
-            let link = packet.link_type;
+            let link = packet.link_type();
             if link == 195 || link == 230 {
                 set(
                     &mut own.data,
@@ -1109,14 +1110,7 @@ mod tests {
     }
 
     fn map_message(sink: &mut DeepSink<'_>, bytes: &[u8]) -> Event {
-        let (packet, captured) = captured_packet(1, 0, bytes, None);
-        let captured = CapturedPacket {
-            id: PacketId {
-                record_offset: 0,
-                ..captured.id
-            },
-            ..captured
-        };
+        let (packet, captured) = captured_packet_at(1, 0, 0, 228, bytes, None);
         sink.augment_packet(&packet, &captured).unwrap();
         let mut event = message(1);
         event.evidence = Evidence::bytes(&EvidenceBytes::from_packet(
@@ -1139,34 +1133,41 @@ mod tests {
         bytes: &[u8],
         time: Option<i128>,
     ) -> (Event, CapturedPacket<'_>) {
-        let event = Event::new(
+        captured_packet_at(frame, frame * 100, offset, 228, bytes, time)
+    }
+
+    /// [`captured_packet`] at `record_offset`, on `link`.
+    fn captured_packet_at(
+        frame: u64,
+        record_offset: u64,
+        offset: usize,
+        link: u32,
+        bytes: &[u8],
+        time: Option<i128>,
+    ) -> (Event, CapturedPacket<'_>) {
+        let id = PacketId {
+            capture: [3; 32],
+            frame,
+            record_offset,
+        };
+        let mut event = Event::new(
             EventKind::Packet,
             EvidenceStatus::Observed,
             Json::object([
                 ("frame", frame.to_string().into()),
-                ("record_offset", (frame * 100).to_string().into()),
+                ("record_offset", record_offset.to_string().into()),
                 ("data_offset", offset.to_string().into()),
                 ("captured_length", bytes.len().to_string().into()),
                 ("packet_sha256", sha256::hex(&sha256::digest(bytes)).into()),
-                ("link_type", 228usize.into()),
+                ("link_type", link.into()),
                 (
                     "timestamp_ns",
                     time.map_or(Json::Null, |t| t.to_string().into()),
                 ),
             ]),
         );
-        let packet = CapturedPacket {
-            id: PacketId {
-                capture: [3; 32],
-                frame,
-                record_offset: frame * 100,
-            },
-            link_type: 228,
-            data_offset: offset as u64,
-            time,
-            data: bytes,
-            sha256: sha256::digest(bytes),
-        };
+        event.evidence = Evidence::packets(vec![id]);
+        let packet = CapturedPacket::new(id, link, offset as u64, time, bytes);
         (event, packet)
     }
     fn record_packet(
@@ -1779,11 +1780,8 @@ mod tests {
             for (index, bytes) in frames.into_iter().enumerate() {
                 for link in [195u32, 230, 228] {
                     let frame = sink.map.rows + 1;
-                    let (event, packet) = captured_packet(frame, index, bytes, None);
-                    let packet = CapturedPacket {
-                        link_type: link,
-                        ..packet
-                    };
+                    let (event, packet) =
+                        captured_packet_at(frame, frame * 100, index, link, bytes, None);
                     let output = sink.augment_packet(&event, &packet).unwrap();
                     let observed = get(&output.data, "depth_observation");
                     if link == 228 {

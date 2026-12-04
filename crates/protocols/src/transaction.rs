@@ -107,7 +107,8 @@ pub struct Context {
 pub struct Admission<K, S> {
     /// The message's identity key, also for a message that does not pair.
     pub key: K,
-    pub side: Side,
+    /// `None` when the message's role is unknown; such a message never pairs.
+    pub side: Option<Side>,
     pub admitted: std::result::Result<Admitted<S>, Single>,
 }
 
@@ -120,6 +121,14 @@ pub struct Admitted<S> {
     pub summary: S,
     /// Whether a pair with this message has a verified start boundary.
     pub boundary_verified: bool,
+}
+
+/// What a [`Budget`] has spent, to carry one allowance across budgets that
+/// differ only in their protocol limits or competitor accounting.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct Spent {
+    messages: usize,
+    work: usize,
 }
 
 /// Correlation budgets: messages against `max_protocol_messages`, work and
@@ -164,6 +173,19 @@ impl<'l> Budget<'l> {
     }
     pub fn limits(&self) -> &'l Limits {
         self.limits
+    }
+    /// This budget, having already spent `spent`.
+    pub fn with_spent(mut self, spent: Spent) -> Self {
+        self.messages = spent.messages;
+        self.work = spent.work;
+        self
+    }
+    /// What this budget has spent.
+    pub fn spent(&self) -> Spent {
+        Spent {
+            messages: self.messages,
+            work: self.work,
+        }
     }
     /// Counts one observation (a message or a competing observation).
     pub fn message(&mut self) -> Result<()> {
@@ -278,6 +300,9 @@ pub struct Transaction<K, R, W> {
     pub key: K,
     pub requests: Vec<R>,
     pub responses: Vec<R>,
+    /// A single message whose role is unknown: neither a request nor a
+    /// response.
+    pub unclassified: Vec<R>,
     /// Competing observations that made the group ambiguous.
     pub competing: Vec<W>,
     pub verdict: Verdict,
@@ -334,38 +359,45 @@ pub fn correlate<P: Pairing, R: Clone, W: Copy>(
         } else {
             admission.admitted
         };
-        match single {
-            Err(reason) => {
-                if let Some((capture, prefix)) = pairing.competing_prefix(&input.message) {
-                    evidence
-                        .entry((capture, context.flow))
-                        .or_default()
-                        .record(prefix, witness(&input.reference));
-                }
-                let (requests, responses) = match admission.side {
-                    Side::Request => (vec![input.reference.clone()], Vec::new()),
-                    Side::Response => (Vec::new(), vec![input.reference.clone()]),
-                };
-                output.push(Transaction {
-                    flow: context.flow,
-                    key: admission.key,
-                    requests,
-                    responses,
-                    competing: Vec::new(),
-                    verdict: Verdict::Single(reason),
-                });
-            }
-            Ok(admitted) => groups
+        match (single, admission.side) {
+            (Ok(admitted), Some(side)) => groups
                 .entry((admitted.capture, context.flow, admission.key))
                 .or_default()
                 .push(Member {
-                    side: admission.side,
+                    side,
                     direction: context.direction,
                     summary: admitted.summary,
                     boundary_verified: admitted.boundary_verified,
                     transport_loss: context.transport_loss,
                     reference: &input.reference,
                 }),
+            // A message whose role is unknown never pairs.
+            (single, side) => {
+                let reason = single.err().unwrap_or(Single::UnpairableShapeOrRole);
+                if let Some((capture, prefix)) = pairing.competing_prefix(&input.message) {
+                    evidence
+                        .entry((capture, context.flow))
+                        .or_default()
+                        .record(prefix, witness(&input.reference));
+                }
+                let mut lists = [Vec::new(), Vec::new(), Vec::new()];
+                lists[match side {
+                    Some(Side::Request) => 0,
+                    Some(Side::Response) => 1,
+                    None => 2,
+                }]
+                .push(input.reference.clone());
+                let [requests, responses, unclassified] = lists;
+                output.push(Transaction {
+                    flow: context.flow,
+                    key: admission.key,
+                    requests,
+                    responses,
+                    unclassified,
+                    competing: Vec::new(),
+                    verdict: Verdict::Single(reason),
+                });
+            }
         }
     }
     let mut remaining = budget
@@ -394,6 +426,7 @@ pub fn correlate<P: Pairing, R: Clone, W: Copy>(
             key,
             requests: requests.iter().map(|m| m.reference.clone()).collect(),
             responses: responses.iter().map(|m| m.reference.clone()).collect(),
+            unclassified: Vec::new(),
             competing,
             verdict,
         });
@@ -422,7 +455,8 @@ fn verdict<P: Pairing, R>(
             Verdict::Ambiguous(Ambiguity::DirectionsNotOpposite)
         } else if !pairing.compatible(&request.summary, &response.summary) {
             Verdict::Inconsistent
-        } else if !request.boundary_verified || !response.boundary_verified {
+        } else if !request.boundary_verified || !response.boundary_verified || loss {
+            // A pair across transport loss has no verified boundary either.
             Verdict::PairUnverifiedBoundary
         } else {
             Verdict::Pair
@@ -456,7 +490,7 @@ mod tests {
     #[derive(Clone)]
     struct Message {
         key: u8,
-        side: Side,
+        side: Option<Side>,
         admitted: std::result::Result<u8, Single>,
         boundary: bool,
         competes: bool,
@@ -516,7 +550,7 @@ mod tests {
     fn message(key: u8, side: Side) -> Message {
         Message {
             key,
-            side,
+            side: Some(side),
             admitted: Ok(0),
             boundary: true,
             competes: true,
@@ -684,6 +718,17 @@ mod tests {
             verdicts(&TOY, &[request.clone(), (answered, lossy_response)]),
             [Verdict::PairUnverifiedBoundary]
         );
+        // Loss alone qualifies a pair whose messages report verified boundaries.
+        assert_eq!(
+            verdicts(
+                &TOY,
+                &[
+                    request.clone(),
+                    (message(1, Side::Response), lossy_response)
+                ]
+            ),
+            [Verdict::PairUnverifiedBoundary]
+        );
         let blocks = Toy {
             reuse: false,
             loss_blocks: true,
@@ -738,5 +783,34 @@ mod tests {
         };
         let error = run_with(&TOY, &messages, &[], &limits).unwrap_err();
         assert_eq!(error.field, "toy_references");
+    }
+
+    #[test]
+    fn a_message_without_a_role_is_unclassified_and_never_pairs() {
+        let mut unknown = message(1, Side::Response);
+        unknown.side = None;
+        let transactions = run_with(
+            &TOY,
+            &[
+                (message(1, Side::Request), context(0)),
+                (unknown, context(1)),
+            ],
+            &[],
+            &Limits::default(),
+        )
+        .unwrap();
+        let single = &transactions[0];
+        assert_eq!(
+            single.verdict,
+            Verdict::Single(Single::UnpairableShapeOrRole)
+        );
+        assert!(single.requests.is_empty() && single.responses.is_empty());
+        assert_eq!(single.unclassified, [1]);
+        // It still competes with the request's key, so no absence is claimed.
+        assert_eq!(
+            transactions[1].verdict,
+            Verdict::Ambiguous(Ambiguity::CompetingObservation)
+        );
+        assert_eq!(transactions[1].requests, [0]);
     }
 }

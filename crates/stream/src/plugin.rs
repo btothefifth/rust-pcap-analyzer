@@ -29,6 +29,7 @@ mod dnp_workflow;
 pub use correlate::IdentifierCorrelator;
 /// A stream plugin's detector is the protocol registry's entry trait.
 pub use pcap_evidence_protocols::registry::Detector as ProtocolDetector;
+pub use pcap_evidence_protocols::transaction::Spent;
 
 #[derive(Clone, Debug)]
 pub struct AnalyzerLimits {
@@ -151,7 +152,7 @@ pub struct Output<'a> {
     deferred: Option<&'a mut Vec<(usize, Deferred)>>,
     plugin: usize,
     rules: &'a dyn AnalyzerPlugin,
-    sink_failed: bool,
+    fatal: bool,
 }
 
 /// Mutable sinks shared by one registry invocation. Keeping these together
@@ -213,10 +214,19 @@ impl Output<'_> {
         match self.sink.emit(event) {
             Ok(id) => Ok(id),
             Err(error) => {
-                self.sink_failed = true;
+                self.fatal = true;
                 Err(error)
             }
         }
+    }
+
+    /// Ends the analysis with `error` instead of reporting it as a protocol
+    /// issue. For a failure after which this window's evidence must not be
+    /// judged at all, such as an exhausted correlation budget (policy 10):
+    /// as an issue, the correlator would still judge the surviving messages.
+    pub fn abort(&mut self, error: Error) -> Error {
+        self.fatal = true;
+        error
     }
 
     /// Keeps protocol state for this plugin's window-close projection.
@@ -388,23 +398,28 @@ pub trait AnalyzerPlugin: ProtocolDetector {
     }
     /// Projects the state this plugin [`Retained`] in a window that is closing, in
     /// the order it was retained, under the run's configuration.
+    /// `spent` is the window's transaction budget, shared by every
+    /// transaction correlator of the window.
     fn close_window(
         &self,
         _retained: &[&Retained],
         _sink: &mut dyn EventSink,
         _config: &StreamConfig,
+        _spent: &mut Spent,
     ) -> Result<()> {
         Ok(())
     }
 }
 /// Correlates the [`MessageRecord`]s of one closing window under the configured
-/// `max_correlation_checks` and `max_protocol_messages`.
+/// `max_correlation_checks` and `max_protocol_messages`; `spent` is the
+/// window's transaction budget, shared with the plugins' own correlators.
 pub trait TransactionCorrelator: Send + Sync {
     fn correlate(
         &self,
         records: &[MessageRecord],
         sink: &mut dyn EventSink,
         limits: &Limits,
+        spent: &mut Spent,
     ) -> Result<()>;
 }
 
@@ -454,8 +469,9 @@ impl Registry {
         records: &[MessageRecord],
         sink: &mut dyn EventSink,
         limits: &Limits,
+        spent: &mut Spent,
     ) -> Result<()> {
-        self.correlator.correlate(records, sink, limits)
+        self.correlator.correlate(records, sink, limits, spent)
     }
     /// Gives each plugin the state it retained in a closing window, in
     /// registration order.
@@ -464,11 +480,12 @@ impl Registry {
         retained: &[Retained],
         sink: &mut dyn EventSink,
         config: &StreamConfig,
+        spent: &mut Spent,
     ) -> Result<()> {
         for (index, plugin) in self.plugins.entries().iter().enumerate() {
             let own: Vec<&Retained> = retained.iter().filter(|r| r.plugin == index).collect();
             if !own.is_empty() {
-                plugin.close_window(&own, sink, config)?;
+                plugin.close_window(&own, sink, config, spent)?;
             }
         }
         Ok(())
@@ -676,7 +693,7 @@ impl Registry {
                         deferred: defer.then_some(&mut units),
                         plugin: index,
                         rules: factory,
-                        sink_failed: false,
+                        fatal: false,
                     };
                     let result = analyzer
                         .push(
@@ -690,7 +707,7 @@ impl Registry {
                         )
                         .and_then(|_| analyzer.finish(&mut out));
                     if let Err(error) = result {
-                        if out.sink_failed {
+                        if out.fatal {
                             return Err(error);
                         }
                         out.issue(factory.protocol(), error.to_string(), &chunk.bytes)?;
@@ -739,13 +756,18 @@ impl Registry {
             let analysis = &mut analyses[index];
             let previous = analysis.sink.retained_bytes;
             analysis.sink.byte_limit = previous + (c.max_event_bytes - buffered_bytes);
-            // The analyzer reserved this event when it deferred the unit.
-            let mut reserved = 1;
+            // The analyzer reserved this unit's first event when it deferred
+            // the unit; further events (its issues) draw on what the window
+            // has left, and an unused reservation returns to it.
+            let mut credit = output
+                .remaining
+                .checked_add(1)
+                .ok_or_else(|| Error::limit("plugin_events"))?;
             let mut out = Output {
                 context: &analysis.context,
                 sink: &mut analysis.sink,
                 records: &mut analysis.records,
-                remaining: &mut reserved,
+                remaining: &mut credit,
                 max_message_bytes: c.max_plugin_bytes,
                 ports: self.ports(plugin, c),
                 native: &c.base.limits,
@@ -753,9 +775,10 @@ impl Registry {
                 deferred: None,
                 plugin,
                 rules: factory,
-                sink_failed: false,
+                fatal: false,
             };
             factory.emit_deferred(&unit, ordinal < native_limit, &limits, &mut out)?;
+            *output.remaining = credit;
             buffered_bytes += analysis.sink.retained_bytes - previous;
         }
 
@@ -856,10 +879,10 @@ impl Registry {
                 deferred: None,
                 plugin: index,
                 rules: factory,
-                sink_failed: false,
+                fatal: false,
             };
             if let Err(e) = analyzer.analyze(&DatagramInput { bytes }, &mut out) {
-                if out.sink_failed {
+                if out.fatal {
                     return Err(e);
                 }
                 out.issue(factory.protocol(), e.to_string(), bytes)?;

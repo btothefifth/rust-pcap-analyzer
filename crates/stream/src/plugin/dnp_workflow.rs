@@ -7,7 +7,7 @@
 use super::{
     builtin::{native_limits, one_stream},
     correlate::transaction_event,
-    AnalyzerLimits, Output, Retained,
+    AnalyzerLimits, Output, Retained, Spent,
 };
 use crate::{
     config::StreamConfig,
@@ -110,6 +110,7 @@ pub(super) fn close_window(
     retained: &[&Retained],
     sink: &mut dyn EventSink,
     config: &StreamConfig,
+    spent: &mut Spent,
 ) -> Result<()> {
     let mut decoded = Vec::with_capacity(retained.len());
     for item in retained {
@@ -146,7 +147,7 @@ pub(super) fn close_window(
         max_application_bytes: config.max_plugin_bytes,
         ..config.base.limits.clone()
     };
-    let mut events = transactions(&decoded, &flows, &sessions, &limits)?;
+    let mut events = transactions(&decoded, &flows, &sessions, &limits, spent)?;
     let candidates = Confirmations { limits: &limits }.correlate(&inputs)?;
     for candidate in &candidates {
         if !candidate.confirms.is_empty() {
@@ -165,6 +166,7 @@ fn transactions(
     flows: &BTreeMap<(u64, u64, Option<usize>), usize>,
     sessions: &[u64],
     limits: &Limits,
+    spent: &mut Spent,
 ) -> Result<Vec<Event>> {
     let mut inputs = Vec::new();
     for (d, ids) in decoded {
@@ -191,13 +193,10 @@ fn transactions(
             });
         }
     }
-    let transactions = transaction::correlate(
-        &Dnp3Pairing,
-        &inputs,
-        &[],
-        |event| *event,
-        &mut Budget::new(limits),
-    )?;
+    let mut budget = Budget::new(limits).with_spent(*spent);
+    let transactions =
+        transaction::correlate(&Dnp3Pairing, &inputs, &[], |event| *event, &mut budget)?;
+    *spent = budget.spent();
     Ok(transactions
         .iter()
         .map(|t| transaction_event(sessions[t.flow], "dnp3", t.key.to_string(), t, Vec::new()))
@@ -375,7 +374,7 @@ pub(super) fn decode(
                 .ok_or_else(|| Error::limit("stream_offset"))?,
         ));
         if let Err(error) = out.sink.emit(&event) {
-            out.sink_failed = true;
+            out.fatal = true;
             return Err(error);
         }
     }
@@ -432,7 +431,7 @@ pub(super) fn decode(
                 .ok_or_else(|| Error::limit("stream_offset"))?,
         ));
         if let Err(error) = out.sink.emit(&event) {
-            out.sink_failed = true;
+            out.fatal = true;
             return Err(error);
         }
     }
@@ -458,7 +457,7 @@ pub(super) fn decode(
                     fragment_events[index] = Some(ids.len() - 1);
                 }
                 Err(error) if error.code == pcap_evidence_core::ErrorCode::LimitExceeded => {
-                    return Err(error);
+                    return Err(out.abort(error));
                 }
                 Err(error) => {
                     out.issue(
@@ -488,7 +487,7 @@ pub(super) fn decode(
             .as_ref()
             .is_err_and(|e| e.code == pcap_evidence_core::ErrorCode::LimitExceeded)
         {
-            return Err(Error::limit("dnp3_correlation_work"));
+            return Err(out.abort(Error::limit("dnp3_correlation_work")));
         }
         let pairing = if !message.complete() {
             "incomplete"
@@ -730,7 +729,7 @@ mod tests {
             deferred: None,
             plugin: 0,
             rules: &super::super::builtin::Builtin(super::super::builtin::Kind::Dnp3),
-            sink_failed: false,
+            fatal: false,
         };
         let limits = AnalyzerLimits {
             max_buffer_bytes: 65536,
@@ -753,7 +752,7 @@ mod tests {
         };
         config.base.limits.max_correlation_checks = max_checks;
         let own: Vec<&Retained> = retained.iter().collect();
-        close_window(&own, sink, &config)
+        close_window(&own, sink, &config, &mut Spent::default())
     }
 
     /// A copy of a retained decode, edited by `change`, whose events are renumbered.
@@ -813,8 +812,37 @@ mod tests {
         assert!(text.contains("application_object_evidence"));
         assert!(text.contains("application_fragment_evidence"));
         assert!(text.contains("\"objects\":{\"byte_length\""));
-        // DNP3 messages pair through the transaction correlator, not records.
+        // DNP3 messages pair through the transaction correlator, not records:
+        // the assembled message enters it as one response at window close.
         assert!(records.is_empty());
+        let mut sink = Sink::default();
+        let mut retained = Vec::new();
+        observe_with_projection(
+            &["application_first", "application_final"],
+            1,
+            &mut sink,
+            &mut records,
+            &mut retained,
+        );
+        let assembled: Vec<u64> = (1..)
+            .zip(&sink.0)
+            .filter(|(_, e)| {
+                e.kind == EventKind::Message && e.data.encode().contains("application_message")
+            })
+            .map(|(id, _)| id)
+            .collect();
+        assert_eq!(assembled.len(), 1);
+        let before = sink.0.len();
+        project(&retained, &mut sink, 100_000).unwrap();
+        let transactions: Vec<_> = sink.0[before..]
+            .iter()
+            .filter(|e| e.kind == EventKind::Transaction)
+            .collect();
+        assert_eq!(transactions.len(), 1);
+        assert_eq!(transactions[0].related_events, assembled);
+        let data = transactions[0].data.encode();
+        assert!(data.contains("\"requests\":[]"));
+        assert!(data.contains(&format!("\"responses\":[\"{}\"]", assembled[0])));
     }
 
     /// The transaction events of `requests` (direction 0) and `responses`

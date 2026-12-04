@@ -59,10 +59,10 @@ impl Pairing for ModbusPairing {
             transaction: message.transaction,
             function: message.function & 0x7f,
         };
-        let side = if message.role == Role::Request {
-            Side::Request
-        } else {
-            Side::Response
+        let side = match message.role {
+            Role::Request => Some(Side::Request),
+            Role::Response => Some(Side::Response),
+            Role::Unknown => None,
         };
         let capture = message.raw.capture_scope();
         let admitted = if let Some(capture) = capture {

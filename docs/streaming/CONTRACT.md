@@ -125,7 +125,9 @@ A flow here is one session, window and TCP generation. A fragment in the flow th
 cannot be verified blocks every group of the flow (`ambiguous`; the event's
 `unverified_fragments` counts such fragments). A target from an ambiguous context
 or without a verified start boundary is excluded, and a confirmation without a
-verified boundary makes its group `ambiguous`. Work and fragment budgets are the
+verified boundary makes its group `ambiguous`, also when no target matches. Both
+engines verify a start boundary the same way: a SYN anchor and no gap, conflict or
+reconstruction error in that direction. Work and fragment budgets are the
 configured `max_correlation_checks` and `max_protocol_messages`; the DNP3 decoder
 also starts from the configured limits. The verdict uses the streaming status
 vocabulary: the snapshot's `candidate_confirmation` is `candidate` with reason
@@ -140,21 +142,29 @@ correlator (`pcap_evidence_protocols::transaction`). Each protocol states its ru
 `Dnp3Pairing` and `ModbusPairing` in `protocols`, and `RecordPairing` in this crate for
 the message records of other plugins. The stream engine runs the correlator when an
 analysis window closes; a flow is one session, window and TCP generation. The budgets are
-the configured `max_correlation_checks` and `max_protocol_messages`. The stream engine
-counts each competing protocol issue as one correlation check, not a message, because its
-decoder caps messages per window and reports the units past that cap as issues.
+the configured `max_correlation_checks` and `max_protocol_messages`, one allowance per
+snapshot analysis and per stream window, shared by the record, DNP3 and Modbus
+correlators in that order. Exhausting it aborts the capture; transaction events already
+emitted for the window come from a correlator that finished within the budget. The stream
+engine counts each competing protocol issue as one correlation check, not a message,
+because its decoder caps messages per window and reports the units past that cap as issues.
+Single-message transactions come first in input order, then the groups in key order; a
+Modbus key orders numerically by unit, transaction identifier and function, not by its
+rendered `transaction:unit:function` text.
 
 - A Modbus role comes only from the configured Modbus port. Without one the role is
-  unknown and the message does not pair.
+  unknown and the message does not pair; its one-message transaction lists it under
+  `unclassified_messages`, not as a request or a response.
 - A message that cannot enter pairing is a one-message transaction with a typed reason.
 - Modbus on a flow with transport loss (a gap, a rejected overlap, uncertain payload or a
   reconstruction error) never pairs; each message is `modbus_transport_discontinuity`.
-- DNP3 pairs across transport loss. Such a pair has no verified boundary
-  (`candidate_unverified_boundary`). An unmatched request or response on such a flow is
-  `incomplete` with `response_may_lie_in_transport_loss` or
-  `request_may_lie_in_transport_loss`, never unanswered or orphaned. Other ambiguity keeps
-  a DNP3 message out of pairing as `ambiguous_stream_context`: a flow anomaly (such as a
-  capture clock reversal) or more than one selected analyzer. The snapshot has neither.
+- DNP3 pairs across transport loss, including uncertain payload ownership elsewhere in
+  the flow. Such a pair has no verified boundary (`candidate_unverified_boundary`). An
+  unmatched request or response on such a flow is `incomplete` with
+  `response_may_lie_in_transport_loss` or `request_may_lie_in_transport_loss`, never
+  unanswered or orphaned. Other ambiguity keeps a DNP3 message out of pairing as
+  `ambiguous_stream_context`: a flow anomaly (such as a capture clock reversal) or more
+  than one selected analyzer. The snapshot has neither.
 - Modbus issues carry the snapshot decoder's names: `modbus_start_boundary_unverified`,
   `unsupported_modbus_function_or_role`, `invalid_modbus_pdu_shape`,
   `truncated_modbus_mbap` (fewer than seven bytes) and `truncated_modbus_adu`. A stream

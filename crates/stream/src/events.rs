@@ -157,19 +157,89 @@ pub trait EventSink {
 }
 
 /// The captured bytes behind one `Packet` event. Borrowed for the call only.
+/// Read-only: the digest is computed from the bytes when the packet is made,
+/// and [`CapturedPacket::check`] binds both to the event they travel with.
 #[derive(Clone, Copy, Debug)]
 pub struct CapturedPacket<'a> {
+    id: PacketId,
+    link_type: u32,
+    data_offset: u64,
+    time: Option<i128>,
+    data: &'a [u8],
+    sha256: [u8; 32],
+}
+impl<'a> CapturedPacket<'a> {
+    /// The packet `id` with its captured `data`, read at `data_offset`.
+    pub fn new(
+        id: PacketId,
+        link_type: u32,
+        data_offset: u64,
+        time: Option<i128>,
+        data: &'a [u8],
+    ) -> Self {
+        Self {
+            id,
+            link_type,
+            data_offset,
+            time,
+            data,
+            sha256: sha256::digest(data),
+        }
+    }
     /// The packet's identity, as its event's evidence names it.
-    pub id: PacketId,
-    pub link_type: u32,
-    /// Absolute source offset of `data`.
-    pub data_offset: u64,
+    pub fn id(&self) -> PacketId {
+        self.id
+    }
+    pub fn link_type(&self) -> u32 {
+        self.link_type
+    }
+    /// Absolute source offset of the data.
+    pub fn data_offset(&self) -> u64 {
+        self.data_offset
+    }
     /// Exact Unix nanoseconds, when the timestamp has them.
-    pub time: Option<i128>,
+    pub fn time(&self) -> Option<i128> {
+        self.time
+    }
     /// The captured bytes, `captured_length` of them.
-    pub data: &'a [u8],
-    /// SHA-256 of `data`; the event carries it as `packet_sha256`.
-    pub sha256: [u8; 32],
+    pub fn data(&self) -> &'a [u8] {
+        self.data
+    }
+    /// SHA-256 of the data; the event carries it as `packet_sha256`.
+    pub fn sha256(&self) -> &[u8; 32] {
+        &self.sha256
+    }
+    /// Refuses with `SourceMismatch` unless `event` is this packet's `Packet`
+    /// event: its evidence names exactly this packet and its `packet_sha256`
+    /// and `captured_length` are this packet's. A sink that decodes the bytes
+    /// checks this first, so no wrapping sink can pair an event with other
+    /// bytes.
+    pub fn check(&self, event: &Event) -> Result<()> {
+        let field = |name: &str| match &event.data {
+            Json::Object(fields) => fields.iter().find(|(k, _)| *k == name).map(|(_, v)| v),
+            _ => None,
+        };
+        let digest = sha256::hex(&self.sha256);
+        let length = self.data.len().to_string();
+        let bound = event.kind == EventKind::Packet
+            && event.evidence.packets == [self.id]
+            && matches!(field("packet_sha256"), Some(Json::String(s)) if *s == digest)
+            && match field("captured_length") {
+                Some(Json::Number(n)) => n.to_string() == length,
+                Some(Json::String(s)) => *s == length,
+                _ => false,
+            };
+        if bound {
+            Ok(())
+        } else {
+            Err(Error::new(
+                ErrorCode::SourceMismatch,
+                self.data_offset,
+                "captured_packet",
+                "the packet event does not describe these captured bytes",
+            ))
+        }
+    }
 }
 /// Exact-byte hash chaining detects corruption, not authorship or authenticity.
 /// A source-bound replay is required to trust an index derived from this log.

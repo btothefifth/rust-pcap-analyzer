@@ -24,8 +24,9 @@ impl EventSink for Tap {
     }
     fn emit_packet(&mut self, e: &Event, p: &CapturedPacket<'_>) -> Result<u64> {
         let id = self.emit(e)?;
-        assert_eq!(p.sha256, sha256::digest(p.data));
-        self.bytes.insert(id, p.data.to_vec());
+        assert_eq!(*p.sha256(), sha256::digest(p.data()));
+        p.check(e).unwrap();
+        self.bytes.insert(id, p.data().to_vec());
         Ok(id)
     }
 }

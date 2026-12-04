@@ -587,3 +587,41 @@ fn a_rejected_udp_tunnel_candidate_stays_on_the_delivered_packet() {
     assert!(packet.warnings[0].starts_with("tunnel_candidate_rejected:"));
     assert!(packet.warnings[0].contains("vxlan"), "{packet:?}");
 }
+
+#[test]
+fn a_clean_supported_metadata_packet_is_not_a_diagnostic() {
+    use pcap_evidence::engine::{analyze, Disposition};
+    use pcap_evidence_testkit::packet::{internet_checksum, Ethernet, Ipv4};
+    let (source, destination) = ([10, 0, 0, 1], [10, 0, 0, 2]);
+    // An ICMP echo request with a valid checksum.
+    let mut icmp = vec![8, 0, 0, 0, 0, 1, 0, 1, b'p', b'i', b'n', b'g'];
+    let checksum = internet_checksum(&icmp);
+    icmp[2..4].copy_from_slice(&checksum.to_be_bytes());
+    let frame = Ethernet::new(0x0800).frame(&Ipv4::new(source, destination, 1).packet(&icmp));
+    let analysis = analyze(&capture_packets(1, &[frame]), tunnel_config()).unwrap();
+    let packet = &analysis.packets[0];
+    assert!(
+        matches!(
+            packet.disposition,
+            Disposition::Metadata {
+                supported: true,
+                ..
+            }
+        ),
+        "{packet:?}"
+    );
+    assert!(packet.warnings.is_empty(), "{packet:?}");
+    assert!(!analysis.has_diagnostics());
+}
+
+/// Each tunnel context gets an equal share of the fragment sets; a share
+/// below one would let the contexts together exceed the configured cap.
+#[test]
+fn fewer_fragment_sets_than_tunnel_contexts_is_refused() {
+    let mut config = tunnel_config();
+    config.limits.max_fragment_sets = config.tunnels.as_ref().unwrap().max_contexts - 1;
+    let error = config.validate().unwrap_err();
+    assert_eq!(error.code, pcap_evidence_core::ErrorCode::Usage);
+    config.limits.max_fragment_sets += 1;
+    config.validate().unwrap();
+}

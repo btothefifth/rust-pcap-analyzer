@@ -17,7 +17,7 @@ pub use events::{CapturedPacket, Event, EventKind, EventSink, EvidenceStatus, Nd
 pub use pcap_evidence_core::layers as network;
 pub use pcap_evidence_core::{Error, ErrorCode, Result};
 pub use plugin::{
-    DatagramAnalyzer, ProtocolDetector, Registry, StreamAnalyzer, TransactionCorrelator,
+    DatagramAnalyzer, ProtocolDetector, Registry, Spent, StreamAnalyzer, TransactionCorrelator,
 };
 pub use runner::{analyze_reader, Summary};
 

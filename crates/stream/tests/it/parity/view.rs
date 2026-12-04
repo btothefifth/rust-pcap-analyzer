@@ -145,6 +145,8 @@ pub enum Subject {
         key: String,
         requests: Vec<MessageRef>,
         responses: Vec<MessageRef>,
+        /// A message whose role is unknown.
+        unclassified: Vec<MessageRef>,
     },
     /// Addresses are the confirming side's source and destination.
     Confirmation {

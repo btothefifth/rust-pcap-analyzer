@@ -109,6 +109,16 @@ impl Config {
                     "tunnel depth must be 1-16 and contexts 1-256",
                 ));
             }
+            // Each context gets an equal share of the fragment sets; fewer sets
+            // than contexts would round every share up and exceed the cap.
+            if self.limits.max_fragment_sets < tunnels.max_contexts {
+                return Err(Error::new(
+                    ErrorCode::Usage,
+                    0,
+                    "tunnels",
+                    "fragment sets must be at least the tunnel contexts",
+                ));
+            }
         }
         Ok(())
     }
@@ -279,7 +289,15 @@ impl Analysis {
             }
         }) || self.packets.iter().any(|p| {
             !p.warnings.is_empty()
-                || !matches!(p.disposition, Disposition::Tcp { .. } | Disposition::Udp)
+                || !matches!(
+                    p.disposition,
+                    Disposition::Tcp { .. }
+                        | Disposition::Udp
+                        | Disposition::Metadata {
+                            supported: true,
+                            ..
+                        }
+                )
         }) || !self.fragment_notices.is_empty()
             || self.correlation_error.is_some()
             || self.dnp3_confirmation_error.is_some()
@@ -346,7 +364,8 @@ fn walk_config(config: &Config, capture: [u8; 32]) -> WalkConfig {
         Some(tunnels) => {
             let mut limits = config.limits.clone();
             limits.max_retained_payload /= tunnels.max_contexts;
-            limits.max_fragment_sets = (limits.max_fragment_sets / tunnels.max_contexts).max(1);
+            // `Config::validate` keeps this share at least one.
+            limits.max_fragment_sets /= tunnels.max_contexts;
             (
                 Decoder::Layered(Layered {
                     max_tunnel_depth: tunnels.max_depth,
@@ -481,7 +500,11 @@ pub fn analyze(input: &[u8], config: Config) -> Result<Analysis> {
             Err(e) => (Vec::new(), Some(e)),
         };
     let (dnp3_confirmation_candidates, dnp3_confirmation_error) =
-        match crate::correlate::dnp3_confirmation_candidates(&applications, &config.limits) {
+        match crate::correlate::dnp3_confirmation_candidates_with_flows(
+            &applications,
+            &config.limits,
+            &flows,
+        ) {
             Ok(candidates) => (candidates, None),
             Err(error) => (Vec::new(), Some(error)),
         };

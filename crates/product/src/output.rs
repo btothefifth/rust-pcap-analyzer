@@ -95,13 +95,13 @@ impl ProductSink<'_> {
     }
     /// Runs the product link decoders over the packet whose event is `id`.
     fn link(&mut self, id: u64, packet: &CapturedPacket<'_>) -> Result<()> {
-        let bytes = packet.data;
+        let bytes = packet.data();
         if bytes.len() > 1024 * 1024 {
             return Err(Error::limit("supplemental_packet_bytes"));
         }
-        match layer::decode(packet.link_type, bytes) {
+        match layer::decode(packet.link_type(), bytes) {
             Ok(Some((at, d))) => {
-                let raw = EvidenceBytes::from_packet(&bytes[at..at + d.consumed], packet.id, at);
+                let raw = EvidenceBytes::from_packet(&bytes[at..at + d.consumed], packet.id(), at);
                 let mut ev = Event::new(EventKind::Network, EvidenceStatus::Candidate, d.json());
                 ev.protocol = Some(d.protocol.name().into());
                 ev.related_events.push(id);
@@ -122,7 +122,7 @@ impl ProductSink<'_> {
                         ("layer", "product_link_subset".into()),
                     ]),
                 );
-                ev.evidence = Evidence::packets(vec![packet.id]);
+                ev.evidence = Evidence::packets(vec![packet.id()]);
                 ev.related_events.push(id);
                 self.send(&ev)?;
             }
@@ -148,6 +148,7 @@ impl EventSink for ProductSink<'_> {
         self.send(&own)
     }
     fn emit_packet(&mut self, e: &Event, packet: &CapturedPacket<'_>) -> Result<u64> {
+        packet.check(e)?;
         let own = self.admit(e)?;
         let id = self.inner.emit_packet(&own, packet)?;
         self.count()?;
