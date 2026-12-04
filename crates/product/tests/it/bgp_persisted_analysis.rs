@@ -4,14 +4,14 @@ use pcap_evidence::{
     provenance::{EvidenceBytes, PacketId},
     sha256,
 };
-use pcap_evidence_product::deep::{
-    bgp::PcapMetadata,
-    bgp_mrt::MrtLimits,
-    bgp_mrt_store::MrtReplayOptions,
-    bgp_persisted::{analysis::ExpectationProfile, Query, VerifiedStore},
-    bgp_store::JournalWriter,
-    Limits,
+use pcap_evidence_bgp::{
+    import::mrt::container::MrtLimits,
+    persisted::{analysis::ExpectationProfile, Query, VerifiedStore},
+    store::captured::JournalWriter,
+    store::mrt_blob::MrtReplayOptions,
+    wire::PcapMetadata,
 };
+use pcap_evidence_core::depth::Limits;
 use std::{
     fs,
     path::PathBuf,
@@ -554,12 +554,12 @@ fn imported_source(format: &str, gap: bool, sibling: bool) -> Vec<u8> {
     }
 }
 fn native_import_fixture(format: &str, gap: bool, sibling: bool) -> (Scratch, VerifiedStore) {
-    use pcap_evidence_product::deep::{
-        bgp::PeerRelationship,
-        bgp_bmp::{BmpLimits, BmpSource},
-        bgp_bmp_store,
-        bgp_mrt::MrtSource,
-        bgp_mrt_store,
+    use pcap_evidence_bgp::{
+        import::bmp::container::{BmpLimits, BmpSource},
+        import::mrt::container::MrtSource,
+        store::bmp_blob as bgp_bmp_store,
+        store::mrt_blob as bgp_mrt_store,
+        wire::PeerRelationship,
     };
     let scratch = Scratch::new();
     let path = scratch.0.join("source.store");
@@ -626,7 +626,7 @@ fn native_mrt_and_bmp_route_free_gaps_break_exact_predecessors() {
             .find(|e| {
                 matches!(
                     e.kind,
-                    pcap_evidence_product::deep::bgp_import::ImportedSourceEventKind::ContinuityGap
+                    pcap_evidence_bgp::model::source::ImportedSourceEventKind::ContinuityGap
                 ) && e.observation_index.is_some()
             })
             .expect("owning route-free native gap reaches typed archive");
@@ -651,13 +651,12 @@ fn filtered_native_gap_cannot_bridge_selected_events_and_sibling_remains_valid()
             .iter()
             .filter(|observation| !observation.routes().is_empty())
             .filter_map(|observation| observation.import_context())
-            .map(|context| pcap_evidence_product::deep::bgp_rib::RibScope {
-                source:
-                    pcap_evidence_product::deep::bgp_session::SourcePartition::from_import_context(
-                        context,
-                        &Limits::default(),
-                    )
-                    .unwrap(),
+            .map(|context| pcap_evidence_bgp::rib::adj_rib_in::RibScope {
+                source: pcap_evidence_bgp::session::observer::SourcePartition::from_import_context(
+                    context,
+                    &Limits::default(),
+                )
+                .unwrap(),
                 session: context.session.clone(),
                 generation: context.generation,
                 direction: context.direction,
@@ -786,7 +785,7 @@ fn unknown_generation_boundary_remains_uncertain_after_first_observed_generation
 }
 #[test]
 fn changes_preserves_unknown_field_availability_despite_another_known_no() {
-    use pcap_evidence_product::deep::bgp_evidence::{AsnRole, AsnSelector};
+    use pcap_evidence_bgp::persisted::evidence::{AsnRole, AsnSelector};
     let scratch = Scratch::new();
     let path = scratch.0.join("as-set.store");
     let mut writer = JournalWriter::create(
@@ -917,7 +916,7 @@ fn both_outputs_admit_aggregate_span_references_at_exact_and_one_below() {
         .find(|o| !o.routes().is_empty())
         .unwrap();
     let context = o.import_context().unwrap();
-    let partition = pcap_evidence_product::deep::bgp_session::SourcePartition::from_import_context(
+    let partition = pcap_evidence_bgp::session::observer::SourcePartition::from_import_context(
         context,
         &Limits::default(),
     )
@@ -948,7 +947,7 @@ fn both_outputs_admit_aggregate_span_references_at_exact_and_one_below() {
 
 #[test]
 fn selected_a_unselected_b_selected_a_uses_b_as_exact_predecessor() {
-    use pcap_evidence_product::deep::bgp_evidence::{AsnRole, AsnSelector};
+    use pcap_evidence_bgp::persisted::evidence::{AsnRole, AsnSelector};
     let scratch = Scratch::new();
     let path = scratch.0.join("filtered-predecessor.store");
     let mut writer = JournalWriter::create(
@@ -1016,9 +1015,9 @@ fn selected_a_unselected_b_selected_a_uses_b_as_exact_predecessor() {
 }
 #[test]
 fn missing_reported_time_and_attribute_no_preserve_availability_without_fabricating_mismatches() {
-    use pcap_evidence_product::deep::{
-        bgp_import::ClockPolicy,
-        bgp_persisted::query::{PrefixRelation, PrefixSelector, ReportedTimeWindow},
+    use pcap_evidence_bgp::{
+        model::source::ClockPolicy,
+        persisted::query::{PrefixRelation, PrefixSelector, ReportedTimeWindow},
     };
     let scratch = Scratch::new();
     let path = scratch.0.join("no-time.store");
@@ -1155,8 +1154,8 @@ struct NativeGapProof {
 fn sealed_captured_effect_fixture(
     records: Vec<CapturedEffectRecord>,
 ) -> (Scratch, VerifiedStore, Vec<NativeGapProof>, usize) {
-    use pcap_evidence_product::deep::{
-        bgp_pipeline::CapturedSessionPipeline, bgp_rib::RibEventKind,
+    use pcap_evidence_bgp::{
+        pipeline::captured::CapturedSessionPipeline, rib::adj_rib_in::RibEventKind,
     };
     let scratch = Scratch::new();
     let path = scratch.0.join("native-effects.store");

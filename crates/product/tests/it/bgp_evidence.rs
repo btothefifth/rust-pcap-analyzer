@@ -1,14 +1,15 @@
 use pcap_evidence::sha256;
-use pcap_evidence_product::deep::{
-    bgp::PeerRelationship,
-    bgp_evidence::{
-        self, AsnRole, AsnSelector, ClockScope, EvidenceLimits, TimeBasis, WindowQuery,
+use pcap_evidence_bgp::wire::PeerRelationship;
+use pcap_evidence_bgp::{
+    import::mrt::container::MrtSource,
+    persisted::evidence::{
+        self as bgp_evidence, AsnRole, AsnSelector, ClockScope, EvidenceLimits, TimeBasis,
+        WindowQuery,
     },
-    bgp_mrt::MrtSource,
-    bgp_mrt_store::MrtReplayOptions,
-    bgp_mrt_stream_store::{write_stream, MrtStreamLimits},
-    Limits,
+    store::mrt_blob::MrtReplayOptions,
+    store::mrt_stream::{write_stream, MrtStreamLimits},
 };
+use pcap_evidence_core::depth::Limits;
 use std::{
     fs::{self, OpenOptions},
     io::{self, Cursor, Read},

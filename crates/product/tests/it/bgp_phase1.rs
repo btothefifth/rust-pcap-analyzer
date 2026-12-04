@@ -6,13 +6,12 @@ use pcap_evidence::{
     provenance::{EvidenceBytes, PacketId},
     sha256, ErrorCode,
 };
-use pcap_evidence_product::deep::{
-    bgp::{self, PcapMetadata, SessionState},
-    bgp_pipeline::CapturedSessionPipeline,
-    bgp_rib::RouteStatus,
-    bgp_state::Observation,
-    Limits,
+use pcap_evidence_bgp::{
+    pipeline::captured::CapturedSessionPipeline, rib::adj_rib_in::RouteStatus,
+    rib::legacy::candidate_state::Observation,
 };
+use pcap_evidence_bgp::{session::layout::SessionState, wire::PcapMetadata};
+use pcap_evidence_core::depth::Limits;
 #[cfg(all(feature = "standard", feature = "binary"))]
 use pcap_evidence_product::protocols::Protocol;
 #[cfg(all(feature = "standard", feature = "binary"))]
@@ -84,7 +83,7 @@ fn update(attrs: &[u8], nlri: &[u8]) -> Vec<u8> {
     message(2, &body)
 }
 fn decode(bytes: &[u8], direction: Option<u8>, frame: u64, state: &mut SessionState) -> Json {
-    bgp::decode_pcap(
+    pcap_evidence_bgp::session::decode::decode_pcap(
         &evidence(bytes, frame),
         metadata(direction, frame),
         state,
@@ -233,7 +232,7 @@ fn malformed_capability_extent_and_every_open_truncation_are_atomic() {
     let mut state = SessionState::default();
     for len in 0..raw.len() {
         let before = state.clone();
-        assert!(bgp::decode_pcap(
+        assert!(pcap_evidence_bgp::session::decode::decode_pcap(
             &evidence(&raw[..len], 1),
             metadata(Some(0), 1),
             &mut state,
@@ -245,7 +244,7 @@ fn malformed_capability_extent_and_every_open_truncation_are_atomic() {
     let mut malformed = raw;
     malformed[32] = 5;
     let before = state.clone();
-    assert!(bgp::decode_pcap(
+    assert!(pcap_evidence_bgp::session::decode::decode_pcap(
         &evidence(&malformed, 1),
         metadata(Some(0), 1),
         &mut state,
@@ -261,7 +260,7 @@ fn zero_bgp_identifier_is_rejected_before_open_state_mutation() {
     raw[24..28].fill(0);
     let mut state = SessionState::default();
     let before = state.clone();
-    let error = bgp::decode_pcap(
+    let error = pcap_evidence_bgp::session::decode::decode_pcap(
         &evidence(&raw, 1),
         metadata(Some(0), 1),
         &mut state,
@@ -366,8 +365,13 @@ fn split_asn_value_retains_packet_provenance_and_exact_output_budget() {
         .append(&EvidenceBytes::from_packet(&raw[34..], packet(4), 70), 4096)
         .unwrap();
     let mut state = open_state.clone();
-    let value =
-        bgp::decode_pcap(&split, metadata(Some(0), 3), &mut state, &Limits::default()).unwrap();
+    let value = pcap_evidence_bgp::session::decode::decode_pcap(
+        &split,
+        metadata(Some(0), 3),
+        &mut state,
+        &Limits::default(),
+    )
+    .unwrap();
     assert_eq!(get(&ranges(&value)[1], "value_start"), &Json::from(30usize));
     assert_eq!(
         get(&ranges(&value)[1], "sha256"),
@@ -378,7 +382,7 @@ fn split_asn_value_retains_packet_provenance_and_exact_output_budget() {
         output_bytes: value.encode().len(),
         ..Limits::default()
     };
-    let same = bgp::decode_pcap(
+    let same = pcap_evidence_bgp::session::decode::decode_pcap(
         &split,
         metadata(Some(0), 3),
         &mut open_state.clone(),
@@ -388,7 +392,13 @@ fn split_asn_value_retains_packet_provenance_and_exact_output_budget() {
     assert_eq!(same, value);
     limits.output_bytes -= 1;
     let before = open_state.clone();
-    let err = bgp::decode_pcap(&split, metadata(Some(0), 3), &mut open_state, &limits).unwrap_err();
+    let err = pcap_evidence_bgp::session::decode::decode_pcap(
+        &split,
+        metadata(Some(0), 3),
+        &mut open_state,
+        &limits,
+    )
+    .unwrap_err();
     assert_eq!(err.code, ErrorCode::LimitExceeded);
     assert_eq!(open_state, before);
 }
@@ -1044,7 +1054,7 @@ fn stateless_framer_preserves_coalesced_add_path_and_extended_message_boundaries
     assert_eq!(Protocol::Bgp.decode(&large).unwrap().consumed, large.len());
     let mut state = SessionState::default();
     let before = state.clone();
-    assert!(bgp::decode_pcap(
+    assert!(pcap_evidence_bgp::session::decode::decode_pcap(
         &evidence(&large, 1),
         metadata(Some(0), 1),
         &mut state,
@@ -1099,7 +1109,7 @@ fn extended_message_authority_is_the_receivers_advertisement() {
     );
     decode(&opened(65001, &[]), Some(1), 2, &mut sender_only);
     let before = sender_only.clone();
-    assert!(bgp::decode_pcap(
+    assert!(pcap_evidence_bgp::session::decode::decode_pcap(
         &evidence(&large, 3),
         metadata(Some(0), 3),
         &mut sender_only,

@@ -5,13 +5,15 @@ use pcap_evidence::{
     provenance::{EvidenceBytes, PacketId},
     sha256,
 };
-use pcap_evidence_product::deep::{
-    bgp::{self, PcapMetadata, PeerRelationship, SessionState},
-    bgp_mrt::{MrtLimits, MrtSource},
-    bgp_mrt_store,
-    bgp_state::Observation,
-    Limits,
+use pcap_evidence_bgp::{
+    import::mrt::container::{MrtLimits, MrtSource},
+    rib::legacy::candidate_state::Observation,
+    store::mrt_blob as bgp_mrt_store,
 };
+use pcap_evidence_bgp::{
+    session::layout::SessionState, wire::PcapMetadata, wire::PeerRelationship,
+};
+use pcap_evidence_core::depth::Limits;
 use std::{
     fs, io,
     path::PathBuf,
@@ -62,7 +64,7 @@ fn decode(message: &[u8], state: &mut SessionState, frame: u64) -> Json {
         frame,
         record_offset: frame * 128,
     };
-    bgp::decode_pcap(
+    pcap_evidence_bgp::session::decode::decode_pcap(
         &EvidenceBytes::from_packet(message, packet, 54),
         PcapMetadata {
             source_id: "attribute-context-test".into(),
@@ -116,7 +118,7 @@ fn semantic_state() -> SessionState {
             frame,
             record_offset: frame * 128,
         };
-        bgp::decode_pcap(
+        pcap_evidence_bgp::session::decode::decode_pcap(
             &EvidenceBytes::from_packet(&bytes, packet, 54),
             PcapMetadata {
                 source_id: "attribute-context-test".into(),

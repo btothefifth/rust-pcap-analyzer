@@ -307,7 +307,7 @@ fn outcome_json(result: Result<Json>) -> Json {
     match result {
         Ok(value) => value,
         Err(e) => Json::object([
-            ("schema", super::bgp::SCHEMA.into()),
+            ("schema", pcap_evidence_bgp::wire::SCHEMA.into()),
             (
                 "status",
                 if e.code == ErrorCode::LimitExceeded {
@@ -347,14 +347,14 @@ fn event_boundary_reason(event: &Event) -> String {
     format!("{}:{detail}", event.kind.as_str())
 }
 
-fn bgp_summary_json(summary: &super::bgp_manager::SessionSummary) -> Json {
+fn bgp_summary_json(summary: &pcap_evidence_bgp::pipeline::manager::SessionSummary) -> Json {
     summary.json()
 }
 
 fn bgp_apply_json(
     record_id: &str,
-    receipt: &super::bgp_pipeline::ApplyReceipt,
-    summary: &super::bgp_manager::SessionSummary,
+    receipt: &pcap_evidence_bgp::pipeline::captured::ApplyReceipt,
+    summary: &pcap_evidence_bgp::pipeline::manager::SessionSummary,
 ) -> Json {
     Json::object([
         ("schema", "pcap-evidence.bgp.pipeline-receipt.v1".into()),
@@ -379,7 +379,7 @@ fn bgp_apply_json(
 
 fn bgp_boundary_json(
     record_id: &str,
-    result: Result<super::bgp_pipeline::BoundaryReceipt>,
+    result: Result<pcap_evidence_bgp::pipeline::captured::BoundaryReceipt>,
 ) -> Json {
     match result {
         Ok(receipt) => Json::object([
@@ -417,13 +417,13 @@ pub struct DeepSink<'a> {
     iec: BTreeMap<u64, super::iec104::Session>,
     bacnet: super::bacnet::Session,
     dnp_file: super::dnp_file::FileReconciler,
-    bgp: super::bgp_manager::CapturedSessionManager,
+    bgp: pcap_evidence_bgp::pipeline::manager::CapturedSessionManager,
     bgp_seen: BTreeSet<u64>,
     flow_endpoints: BTreeMap<u64, (std::net::IpAddr, std::net::IpAddr)>,
     bgp_pending_boundaries: BTreeMap<u64, Vec<(String, String)>>,
     bgp_pending_count: usize,
     bgp_pending_overflow: bool,
-    bgp_journal: Option<super::bgp_store::JournalWriter>,
+    bgp_journal: Option<pcap_evidence_bgp::store::captured::JournalWriter>,
 }
 impl<'a> DeepSink<'a> {
     pub fn new(
@@ -437,7 +437,7 @@ impl<'a> DeepSink<'a> {
         limits.validate()?;
         let map = PacketMap::create(source, map_path, disk_budget, inner.run_id())?;
         let bacnet = super::bacnet::Session::new(limits.clone())?;
-        let bgp = super::bgp_manager::CapturedSessionManager::new(
+        let bgp = pcap_evidence_bgp::pipeline::manager::CapturedSessionManager::new(
             map.namespace(),
             inner.run_id().to_owned(),
             limits.clone(),
@@ -468,7 +468,7 @@ impl<'a> DeepSink<'a> {
                 "BGP journal is already enabled",
             ));
         }
-        self.bgp_journal = Some(super::bgp_store::JournalWriter::create(
+        self.bgp_journal = Some(pcap_evidence_bgp::store::captured::JournalWriter::create(
             path,
             self.inner.run_id().to_owned(),
             self.map.namespace(),
@@ -478,11 +478,11 @@ impl<'a> DeepSink<'a> {
         Ok(())
     }
 
-    pub fn finish(mut self) -> Result<Option<super::bgp_store::JournalReceipt>> {
+    pub fn finish(mut self) -> Result<Option<pcap_evidence_bgp::store::captured::JournalReceipt>> {
         self.map.verify_source()?;
         self.bgp_journal
             .take()
-            .map(super::bgp_store::JournalWriter::seal)
+            .map(pcap_evidence_bgp::store::captured::JournalWriter::seal)
             .transpose()
     }
     fn retain_or_apply_bgp_boundary(
@@ -490,7 +490,7 @@ impl<'a> DeepSink<'a> {
         session: u64,
         record_id: String,
         reason: String,
-    ) -> Option<Result<super::bgp_pipeline::BoundaryReceipt>> {
+    ) -> Option<Result<pcap_evidence_bgp::pipeline::captured::BoundaryReceipt>> {
         if self.bgp_seen.contains(&session) {
             return Some(self.bgp.observe_gap(session, record_id, reason));
         }
@@ -753,7 +753,7 @@ impl<'a> DeepSink<'a> {
                         ),
                     ]),
                 )?;
-                let metadata = super::bgp::PcapMetadata {
+                let metadata = pcap_evidence_bgp::wire::PcapMetadata {
                     source_id: self.inner.run_id().to_owned(),
                     record_id: record_id.clone(),
                     observed_at_ns,
@@ -822,8 +822,13 @@ impl<'a> DeepSink<'a> {
                         }
                     }
                 } else {
-                    let mut state = super::bgp::SessionState::default();
-                    let result = super::bgp::decode_pcap(&raw, metadata, &mut state, &self.limits);
+                    let mut state = pcap_evidence_bgp::session::layout::SessionState::default();
+                    let result = pcap_evidence_bgp::session::decode::decode_pcap(
+                        &raw,
+                        metadata,
+                        &mut state,
+                        &self.limits,
+                    );
                     set(&mut own.data, "depth_bgp", outcome_json(result))?;
                     set(
                         &mut own.data,
@@ -1227,8 +1232,12 @@ mod tests {
                     );
                     sink.map.verify_source().unwrap();
                     sink.bgp_journal.take().unwrap().seal().unwrap();
-                    let archive =
-                        super::super::bgp_store::replay(&journal, 8192, Limits::default()).unwrap();
+                    let archive = pcap_evidence_bgp::store::captured::replay(
+                        &journal,
+                        8192,
+                        Limits::default(),
+                    )
+                    .unwrap();
                     assert_eq!(archive.observations.len(), 1);
                     assert_eq!(archive.observations[0].source().observed_at_ns, expected);
                     assert_eq!(
@@ -1520,8 +1529,12 @@ mod tests {
                     }
                     assert_eq!(offset, raw.len());
                     assert_eq!(scopes, [9, 10]);
-                    let error = super::super::bgp_store::replay(&partial, 4096, Limits::default())
-                        .unwrap_err();
+                    let error = pcap_evidence_bgp::store::captured::replay(
+                        &partial,
+                        4096,
+                        Limits::default(),
+                    )
+                    .unwrap_err();
                     assert_eq!(error.code, ErrorCode::Truncated);
                     assert_eq!(error.field, "bgp_journal_record");
                     // Identical replay is still accepted. The returned inner
@@ -1536,8 +1549,12 @@ mod tests {
                     assert_eq!(sink.bgp.summary(10).unwrap().gaps, 0);
                     sink.map.verify_source().unwrap();
                     sink.bgp_journal.take().unwrap().seal().unwrap();
-                    let archive =
-                        super::super::bgp_store::replay(&partial, 4096, Limits::default()).unwrap();
+                    let archive = pcap_evidence_bgp::store::captured::replay(
+                        &partial,
+                        4096,
+                        Limits::default(),
+                    )
+                    .unwrap();
                     assert_eq!(archive.sessions.len(), 2);
                     assert_eq!(archive.messages, 2);
                     assert_eq!(archive.boundaries, 0);

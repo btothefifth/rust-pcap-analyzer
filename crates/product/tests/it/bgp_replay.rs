@@ -4,20 +4,28 @@ use pcap_evidence::{
     provenance::{EvidenceBytes, PacketId},
     sha256, ErrorCode,
 };
-use pcap_evidence_product::deep::{
-    bgp::{self, ImportedRouteObservation, PathAttributes, PcapMetadata, Prefix, RouteAction},
-    bgp_association::{self as association, AssociationStatus, Coverage, Reason, RouteContext},
-    bgp_import::{
-        self, ClockPolicy, GenerationBoundary, ImportContext, ObservationClock, SourceBatch,
-        SourceRange,
+use pcap_evidence_bgp::{
+    analysis::association::{
+        self as association, AssociationStatus, Coverage, Reason, RouteContext,
     },
-    bgp_replay::{
+    analysis::replay::{
         Completion, Cursor, FeedEnvelope, FeedRecord, FeedReplay, ReplayStatus, FEED_SCHEMA,
         RECEIPT_SCHEMA,
     },
-    bgp_state::Observation,
-    Limits,
+    model::source::ClockPolicy,
+    model::source::GenerationBoundary,
+    model::source::ImportContext,
+    model::source::ObservationClock,
+    model::source::SourceBatch,
+    model::source::SourceRange,
+    rib::legacy::candidate_state::Observation,
+    wire::ImportedRouteObservation,
+    wire::PathAttributes,
+    wire::PcapMetadata,
+    wire::Prefix,
+    wire::RouteAction,
 };
+use pcap_evidence_core::depth::Limits;
 
 fn digest(b: &[u8]) -> String {
     sha256::hex(&sha256::digest(b))
@@ -67,7 +75,7 @@ fn normalized(
         end: 20,
         sha256: Some(digest(b"record")),
     }];
-    bgp_import::normalize_with_context(
+    pcap_evidence_bgp::import::context::normalize_with_context(
         ImportedRouteObservation {
             source_id: c.source_id.clone(),
             record_id: id.into(),
@@ -100,7 +108,7 @@ fn boundary(c: &ImportContext, ordinal: u64, id: &str, previous: u64, next: u64)
     let mut c = c.clone();
     c.generation = next;
     c.direction = None;
-    let value = bgp_import::normalize_boundary(
+    let value = pcap_evidence_bgp::import::context::normalize_boundary(
         c,
         GenerationBoundary {
             previous_generation: previous,
@@ -517,7 +525,7 @@ fn malformed_boundary_and_generation_overflow_are_rejected_before_feed_creation(
     for (previous, next) in [(7, 9), (7, 7), (7, 6), (u64::MAX, 0)] {
         let mut c = declaration();
         c.generation = next;
-        assert!(bgp_import::normalize_boundary(
+        assert!(pcap_evidence_bgp::import::context::normalize_boundary(
             c,
             GenerationBoundary {
                 previous_generation: previous,
@@ -896,7 +904,7 @@ fn source_kind_parity_does_not_turn_captured_or_legacy_records_into_imported_fee
         },
         54,
     );
-    let captured = bgp::decode_pcap(
+    let captured = pcap_evidence_bgp::session::decode::decode_pcap(
         &evidence,
         PcapMetadata {
             source_id: "capture".into(),
@@ -907,7 +915,7 @@ fn source_kind_parity_does_not_turn_captured_or_legacy_records_into_imported_fee
             peer: None,
             local: None,
         },
-        &mut bgp::SessionState::default(),
+        &mut pcap_evidence_bgp::session::layout::SessionState::default(),
         &Limits::default(),
     )
     .unwrap();
@@ -1398,7 +1406,7 @@ fn unsupported_prefix_semantics_are_retained_not_promoted_into_active_routes() {
     assert!(r.candidate_state().unwrap().routes().is_empty());
     assert_eq!(
         r.candidate_state().unwrap().outcomes()[0].effects[0].kind,
-        pcap_evidence_product::deep::bgp_state::EffectKind::UnsupportedPrefix
+        pcap_evidence_bgp::rib::legacy::candidate_state::EffectKind::UnsupportedPrefix
     );
     assert!(r.receipt().encode().contains("opaque-address"));
 }
@@ -1417,7 +1425,7 @@ fn missing_direction_is_retained_without_inventing_a_session_boundary() {
         .unwrap();
     assert_eq!(
         r.candidate_state().unwrap().outcomes()[0].status,
-        pcap_evidence_product::deep::bgp_state::CandidateApplyStatus::MissingScope
+        pcap_evidence_bgp::rib::legacy::candidate_state::CandidateApplyStatus::MissingScope
     );
     assert!(r.candidate_state().unwrap().routes().is_empty());
     let b = page(

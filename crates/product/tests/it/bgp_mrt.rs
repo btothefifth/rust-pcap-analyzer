@@ -3,14 +3,15 @@ use pcap_evidence::{
     provenance::{EvidenceBytes, PacketId},
     sha256,
 };
-use pcap_evidence_product::deep::bgp_mrt::{
+use pcap_evidence_bgp::import::mrt::container::{
     AsnWidthSource, Bgp4mpPayload, MrtBatch, MrtBody, MrtLimits, MrtSource,
 };
-use pcap_evidence_product::deep::{
-    bgp::{self, PcapMetadata, SessionState},
-    bgp_state::{CandidateState, Observation},
-    Limits,
+use pcap_evidence_bgp::{
+    rib::legacy::candidate_state::{CandidateState, Observation},
+    session::layout::SessionState,
+    wire::PcapMetadata,
 };
+use pcap_evidence_core::depth::Limits;
 
 fn record(seconds: u32, kind: u16, subtype: u16, body: &[u8]) -> Vec<u8> {
     let mut v = Vec::new();
@@ -377,7 +378,7 @@ fn capture_update(attributes: &[u8]) -> Json {
         open.extend(u16::try_from(19 + open_body.len()).unwrap().to_be_bytes());
         open.push(1);
         open.extend(open_body);
-        bgp::decode_pcap(
+        pcap_evidence_bgp::session::decode::decode_pcap(
             &EvidenceBytes::from_packet(
                 &open,
                 PacketId {
@@ -414,7 +415,7 @@ fn capture_update(attributes: &[u8]) -> Json {
         frame: 37,
         record_offset: 128,
     };
-    bgp::decode_pcap(
+    pcap_evidence_bgp::session::decode::decode_pcap(
         &EvidenceBytes::from_packet(&message, packet_id, 54),
         PcapMetadata {
             source_id: "packet-capture-fixture".into(),

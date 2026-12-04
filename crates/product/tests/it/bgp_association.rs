@@ -5,16 +5,17 @@ use pcap_evidence::{
     provenance::{EvidenceBytes, PacketId},
     sha256, ErrorCode,
 };
-use pcap_evidence_product::deep::{
-    bgp::{self, ImportedRouteObservation, PathAttributes, Prefix, RouteAction},
-    bgp_association::*,
-    bgp_import::{
-        self, ClockPolicy, GenerationBoundary, ImportContext, ObservationClock, SourceBatch,
-        SourceRange,
-    },
-    bgp_state::{CandidateState, Observation, PrefixIdentity},
-    Limits,
+use pcap_evidence_bgp::{
+    analysis::association::*,
+    rib::legacy::candidate_state::{CandidateState, Observation, PrefixIdentity},
 };
+use pcap_evidence_bgp::{
+    model::source::ClockPolicy, model::source::GenerationBoundary, model::source::ImportContext,
+    model::source::ObservationClock, model::source::SourceBatch, model::source::SourceRange,
+    wire as bgp, wire::ImportedRouteObservation, wire::PathAttributes, wire::Prefix,
+    wire::RouteAction,
+};
+use pcap_evidence_core::depth::Limits;
 
 fn digest(b: &[u8]) -> String {
     sha256::hex(&sha256::digest(b))
@@ -65,7 +66,7 @@ fn normalized(
     action: RouteAction,
     time: Option<i64>,
 ) -> Json {
-    bgp_import::normalize_with_context(
+    pcap_evidence_bgp::import::context::normalize_with_context(
         ImportedRouteObservation {
             source_id: c.source_id.clone(),
             record_id: id.into(),
@@ -738,7 +739,7 @@ fn malformed_prefix_endpoint_and_noncanonical_host_bits_are_typed_errors() {
 #[test]
 fn ipv6_equivalent_spellings_compare_equal_but_original_labels_are_retained() {
     let c = import_context();
-    let value = bgp_import::normalize_with_context(
+    let value = pcap_evidence_bgp::import::context::normalize_with_context(
         ImportedRouteObservation {
             source_id: c.source_id.clone(),
             record_id: "v6".into(),
@@ -879,7 +880,7 @@ fn state_reset_quarantine_and_inactive_witnesses_remain_visible_without_resurrec
     let mut next = c.clone();
     next.generation = 8;
     next.direction = None;
-    let boundary = bgp_import::normalize_boundary(
+    let boundary = pcap_evidence_bgp::import::context::normalize_boundary(
         next,
         GenerationBoundary {
             previous_generation: 7,
@@ -944,7 +945,7 @@ fn retired_attributes_do_not_contaminate_a_current_state_candidate() {
 #[test]
 fn legacy_import_does_not_invent_an_immutable_batch_or_checkpoint() {
     let c = import_context();
-    let v = bgp::normalize_imported(
+    let v = pcap_evidence_bgp::import::context::normalize_imported(
         ImportedRouteObservation {
             source_id: c.source_id,
             record_id: "legacy".into(),
@@ -995,7 +996,7 @@ fn captured_normalized_case_preserves_packet_spans_and_remains_distinct_from_imp
         record_offset: 420,
     };
     let evidence = EvidenceBytes::from_packet(&raw, packet, 54);
-    let v = bgp::decode_pcap(
+    let v = pcap_evidence_bgp::session::decode::decode_pcap(
         &evidence,
         bgp::PcapMetadata {
             source_id: "captured-source".into(),
@@ -1006,7 +1007,7 @@ fn captured_normalized_case_preserves_packet_spans_and_remains_distinct_from_imp
             peer: None,
             local: None,
         },
-        &mut bgp::SessionState::default(),
+        &mut pcap_evidence_bgp::session::layout::SessionState::default(),
         &Limits::default(),
     )
     .unwrap();

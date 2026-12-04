@@ -1,13 +1,13 @@
 //! Source-built contracts for conservative, source-order BGP4MP replay.
 //! Fixtures are synthetic and prove parser behavior only, not collector truth.
 use pcap_evidence::{json::Json, sha256};
-use pcap_evidence_product::deep::{
-    bgp::RouteAction,
-    bgp_mrt::{MrtBatch, MrtLimits, MrtSource},
-    bgp_mrt_store,
-    bgp_state::{CandidateApplyStatus, CandidateState, ObservationKind},
-    Limits,
+use pcap_evidence_bgp::{
+    import::mrt::container::{MrtBatch, MrtLimits, MrtSource},
+    rib::legacy::candidate_state::{CandidateApplyStatus, CandidateState, ObservationKind},
+    store::mrt_blob as bgp_mrt_store,
+    wire::RouteAction,
 };
+use pcap_evidence_core::depth::Limits;
 use std::{
     fs, io,
     path::PathBuf,
@@ -500,7 +500,7 @@ fn feedback_three_peers() -> Vec<u8> {
 }
 
 fn feedback_current_count(archive: &bgp_mrt_store::MrtReplayArchive, expected: usize) {
-    use pcap_evidence_product::deep::bgp_rib::RouteStatus;
+    use pcap_evidence_bgp::rib::adj_rib_in::RouteStatus;
     assert_eq!(
         archive
             .bgp4mp_rib
@@ -523,7 +523,7 @@ fn feedback_fresh_selection(
     archive: &bgp_mrt_store::MrtReplayArchive,
     expected: usize,
 ) {
-    use pcap_evidence_product::deep::bgp_persisted::{Query, VerifiedStore};
+    use pcap_evidence_bgp::persisted::{Query, VerifiedStore};
     let replay = bgp_mrt_store::replay(
         path,
         4 * 1024 * 1024,
@@ -664,7 +664,7 @@ fn assert_exact_negative_partition_cuts(
 
 #[test]
 fn feedback_identifiable_empty_and_one_byte_payloads_invalidate_only_their_peer() {
-    use pcap_evidence_product::deep::bgp_rib::RouteStatus;
+    use pcap_evidence_bgp::rib::adj_rib_in::RouteStatus;
     let scratch = Scratch::new();
     for subtype in [1, 4, 6, 7, 8, 9, 10, 11] {
         let width = if matches!(subtype, 1 | 6 | 8 | 10) {
@@ -783,7 +783,7 @@ fn feedback_identifiable_empty_and_one_byte_payloads_invalidate_only_their_peer(
 
 #[test]
 fn feedback_unknown_interface_ambiguity_invalidates_all_compatible_real_scopes() {
-    use pcap_evidence_product::deep::bgp_rib::RouteStatus;
+    use pcap_evidence_bgp::rib::adj_rib_in::RouteStatus;
     let scratch = Scratch::new();
     for state_change in [false, true] {
         let unknown = Bgp4mpMetadata::new(4, 65_551, 65_552, 0);
@@ -836,7 +836,7 @@ fn feedback_unknown_interface_ambiguity_invalidates_all_compatible_real_scopes()
             (11, 8, "65551@198.51.100.1", true),
             (17, 9, "65551@198.51.100.3", false),
         ] {
-            let pcap_evidence_product::deep::bgp_mrt::MrtBody::Bgp4mp(outer) =
+            let pcap_evidence_bgp::import::mrt::container::MrtBody::Bgp4mp(outer) =
                 &archive.batch().records[record_index].body
             else {
                 panic!("encoded final UPDATE");
@@ -888,7 +888,7 @@ fn feedback_unknown_interface_ambiguity_invalidates_all_compatible_real_scopes()
 
 #[test]
 fn feedback_repeated_ambiguity_precise_recovery_preserves_generation_predecessor() {
-    use pcap_evidence_product::deep::bgp_rib::{RouteStatus, VersionDisposition};
+    use pcap_evidence_bgp::rib::adj_rib_in::{RouteStatus, VersionDisposition};
     let scratch = Scratch::new();
     let unknown = Bgp4mpMetadata::new(4, 65_551, 65_552, 0);
     let ambiguity = message_record(
@@ -1514,7 +1514,7 @@ fn terminal_reset_without_notification_closes_only_its_peer_partition() {
     assert_eq!(first_context.checkpoint_id, second_context.checkpoint_id);
     assert_eq!(first_context.local, second_context.local);
     assert_ne!(first_context.peer, second_context.peer);
-    use pcap_evidence_product::deep::bgp_rib::RouteStatus;
+    use pcap_evidence_bgp::rib::adj_rib_in::RouteStatus;
     assert_eq!(archive.bgp4mp_rib.entries().len(), 2);
     assert_eq!(
         archive
@@ -1975,7 +1975,7 @@ fn cli_import_fresh_replay_query_and_export_retain_bgp4mp_events_and_routes() {
     let workspace = scratch.file("workspace");
     let bytes = continuity_internal_cli_fixture();
     let relationship_options = bgp_mrt_store::MrtReplayOptions {
-        peer_relationship: Some(pcap_evidence_product::deep::bgp::PeerRelationship::Internal),
+        peer_relationship: Some(pcap_evidence_bgp::wire::PeerRelationship::Internal),
     };
     let reference = bgp_mrt_store::create_with_options(
         &scratch.file("reference.mrt-store"),
@@ -2234,7 +2234,7 @@ fn withdrawal(path_id: Option<u32>) -> Vec<u8> {
 
 #[test]
 fn imported_rib_replaces_withdraws_and_reannounces_in_file_order() {
-    use pcap_evidence_product::deep::bgp_rib::{RouteStatus, VersionDisposition};
+    use pcap_evidence_bgp::rib::adj_rib_in::{RouteStatus, VersionDisposition};
     let scratch = Scratch::new();
     let metadata = Bgp4mpMetadata::new(4, 65_551, 65_552, 7);
     let mut bytes = established_flow(4, false, 654_321);
@@ -2289,7 +2289,7 @@ fn imported_rib_replaces_withdraws_and_reannounces_in_file_order() {
 
 #[test]
 fn malformed_complete_bgp4mp_messages_remain_sealed_and_quarantine_only_their_session() {
-    use pcap_evidence_product::deep::bgp_rib::RouteStatus;
+    use pcap_evidence_bgp::rib::adj_rib_in::RouteStatus;
     let scratch = Scratch::new();
     let metadata = Bgp4mpMetadata::new(4, 65_551, 65_552, 7);
     let mut first = established_flow(4, false, 654_321);
@@ -2380,7 +2380,7 @@ fn malformed_complete_bgp4mp_messages_remain_sealed_and_quarantine_only_their_se
 
 #[test]
 fn malformed_bgp4mp_preamble_and_empty_message_retain_exact_opaque_record() {
-    use pcap_evidence_product::deep::bgp_mrt::MrtBody;
+    use pcap_evidence_bgp::import::mrt::container::MrtBody;
     let scratch = Scratch::new();
     let metadata = Bgp4mpMetadata::new(4, 65_551, 65_552, 7);
     for (case, bytes) in [
@@ -2426,7 +2426,7 @@ fn malformed_bgp4mp_preamble_and_empty_message_retain_exact_opaque_record() {
         .unwrap();
         assert_eq!(archive.batch(), replay.batch());
         // The outer MRT framing still refuses partial declared records.
-        assert!(pcap_evidence_product::deep::bgp_mrt::MrtBatch::parse(
+        assert!(pcap_evidence_bgp::import::mrt::container::MrtBatch::parse(
             &bytes[..bytes.len() - 1],
             source(case),
             &MrtLimits::default()
@@ -2437,7 +2437,7 @@ fn malformed_bgp4mp_preamble_and_empty_message_retain_exact_opaque_record() {
 
 #[test]
 fn imported_eor_retains_own_family_and_generation_without_routes_or_sibling_effects() {
-    use pcap_evidence_product::deep::bgp_rib::RouteStatus;
+    use pcap_evidence_bgp::rib::adj_rib_in::RouteStatus;
     let scratch = Scratch::new();
     let metadata = Bgp4mpMetadata::new(4, 65_551, 65_552, 7);
     let mut bytes = established_flow(4, false, 654_321);
@@ -2775,10 +2775,10 @@ fn continuity_internal_flow(interface: u16, prior: bool) -> Vec<u8> {
 
 #[test]
 fn opaque_internal_update_preserves_mrt_gap_evidence_and_fresh_policy_currency() {
-    use pcap_evidence_product::deep::{
-        bgp::PeerRelationship,
-        bgp_persisted::{PolicyProfile, Query, VerifiedStore},
-        bgp_rib::RouteStatus,
+    use pcap_evidence_bgp::{
+        persisted::{PolicyProfile, Query, VerifiedStore},
+        rib::adj_rib_in::RouteStatus,
+        wire::PeerRelationship,
     };
     let options = bgp_mrt_store::MrtReplayOptions {
         peer_relationship: Some(PeerRelationship::Internal),
@@ -2903,7 +2903,7 @@ fn opaque_internal_update_preserves_mrt_gap_evidence_and_fresh_policy_currency()
 
 #[test]
 fn opaque_mrt_multiprotocol_payload_and_stronger_dispositions_keep_distinct_semantics() {
-    use pcap_evidence_product::deep::{bgp::PeerRelationship, bgp_rib::RouteStatus};
+    use pcap_evidence_bgp::{rib::adj_rib_in::RouteStatus, wire::PeerRelationship};
     let options = bgp_mrt_store::MrtReplayOptions {
         peer_relationship: Some(PeerRelationship::Internal),
     };
@@ -3009,7 +3009,7 @@ fn continuity_internal_cli_fixture() -> Vec<u8> {
 
 #[test]
 fn rejected_bgp4mp_body_retains_gap_before_first_route_and_native_only_reset() {
-    use pcap_evidence_product::deep::{bgp::PeerRelationship, bgp_rib::RouteStatus};
+    use pcap_evidence_bgp::{rib::adj_rib_in::RouteStatus, wire::PeerRelationship};
     let options = bgp_mrt_store::MrtReplayOptions {
         peer_relationship: Some(PeerRelationship::Internal),
     };
@@ -3167,7 +3167,7 @@ fn rejected_bgp4mp_body_retains_gap_before_first_route_and_native_only_reset() {
 
 #[test]
 fn valid_route_free_bgp4mp_controls_and_unrelated_opaque_record_preserve_currency() {
-    use pcap_evidence_product::deep::{bgp::PeerRelationship, bgp_rib::RouteStatus};
+    use pcap_evidence_bgp::{rib::adj_rib_in::RouteStatus, wire::PeerRelationship};
     let options = bgp_mrt_store::MrtReplayOptions {
         peer_relationship: Some(PeerRelationship::Internal),
     };
@@ -3208,10 +3208,10 @@ fn valid_route_free_bgp4mp_controls_and_unrelated_opaque_record_preserve_currenc
 
 #[test]
 fn incremental_bgp4mp_semantic_rejection_carries_exact_pre_route_cut() {
-    use pcap_evidence_product::deep::{
-        bgp::PeerRelationship,
-        bgp_mrt_stream::visit_verified,
-        bgp_mrt_stream_store::{write_stream, MrtStreamLimits},
+    use pcap_evidence_bgp::{
+        store::mrt_stream::{write_stream, MrtStreamLimits},
+        store::mrt_stream_visit::visit_verified,
+        wire::PeerRelationship,
     };
     use std::io::Cursor;
     let wire = bgp_message(4, &[0]);
@@ -3262,7 +3262,7 @@ fn incremental_bgp4mp_semantic_rejection_carries_exact_pre_route_cut() {
                 if event.record_offset > offset as u64 {
                     if let Some(normalized) = event.observation {
                         let observation =
-                            pcap_evidence_product::deep::bgp_state::Observation::from_normalized(
+                            pcap_evidence_bgp::rib::legacy::candidate_state::Observation::from_normalized(
                                 normalized,
                                 None,
                                 &Limits::default(),
@@ -3295,7 +3295,7 @@ fn incremental_bgp4mp_semantic_rejection_carries_exact_pre_route_cut() {
 
 #[test]
 fn rejected_unknown_asn_header_transfers_original_gap_to_enriched_partition() {
-    use pcap_evidence_product::deep::{bgp::PeerRelationship, bgp_rib::RouteStatus};
+    use pcap_evidence_bgp::{rib::adj_rib_in::RouteStatus, wire::PeerRelationship};
     let options = bgp_mrt_store::MrtReplayOptions {
         peer_relationship: Some(PeerRelationship::Internal),
     };
@@ -3400,7 +3400,7 @@ fn rejected_unknown_asn_header_transfers_original_gap_to_enriched_partition() {
 
 #[test]
 fn opaque_update_gap_transfers_exact_direction_and_witness_to_future_partition() {
-    use pcap_evidence_product::deep::{bgp::PeerRelationship, bgp_rib::RouteStatus};
+    use pcap_evidence_bgp::{rib::adj_rib_in::RouteStatus, wire::PeerRelationship};
     let options = bgp_mrt_store::MrtReplayOptions {
         peer_relationship: Some(PeerRelationship::Internal),
     };
@@ -3601,8 +3601,8 @@ fn identical_repeated_receiver_open_qualifies_enhanced_refresh_sender_layout() {
 
 #[test]
 fn imported_source_events_retain_route_free_negative_boundary_and_observation_bindings() {
-    use pcap_evidence_product::deep::{
-        bgp::PeerRelationship, bgp_import::ImportedSourceEventKind as Kind,
+    use pcap_evidence_bgp::{
+        model::source::ImportedSourceEventKind as Kind, wire::PeerRelationship,
     };
     let scratch = Scratch::new();
     let options = bgp_mrt_store::MrtReplayOptions {
@@ -3733,7 +3733,7 @@ fn imported_source_events_retain_route_free_negative_boundary_and_observation_bi
 
 #[test]
 fn pending_continuity_direction_session_generation_twins_use_exact_scopes() {
-    use pcap_evidence_product::deep::{bgp::PeerRelationship, bgp_rib::RouteStatus};
+    use pcap_evidence_bgp::{rib::adj_rib_in::RouteStatus, wire::PeerRelationship};
     let options = bgp_mrt_store::MrtReplayOptions {
         peer_relationship: Some(PeerRelationship::Internal),
     };
@@ -3909,7 +3909,7 @@ fn pending_continuity_direction_session_generation_twins_use_exact_scopes() {
 
 #[test]
 fn native_mrt_versions_bind_exact_observation_occurrence_and_route_ordinal() {
-    use pcap_evidence_product::deep::{bgp::PeerRelationship, bgp_rib::VersionDisposition};
+    use pcap_evidence_bgp::{rib::adj_rib_in::VersionDisposition, wire::PeerRelationship};
     let scratch = Scratch::new();
     let options = bgp_mrt_store::MrtReplayOptions {
         peer_relationship: Some(PeerRelationship::Internal),

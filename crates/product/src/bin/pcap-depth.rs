@@ -237,9 +237,10 @@ fn analyze(v: &[String]) -> Result<()> {
         ),
         (
             "bgp_journal",
-            bgp_receipt
-                .as_ref()
-                .map_or(Json::Null, deep::bgp_store::JournalReceipt::json),
+            bgp_receipt.as_ref().map_or(
+                Json::Null,
+                pcap_evidence_bgp::store::captured::JournalReceipt::json,
+            ),
         ),
     ]);
     let receipt_partial = workspace.join("receipt.json.partial");

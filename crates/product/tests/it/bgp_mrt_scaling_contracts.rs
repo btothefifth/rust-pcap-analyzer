@@ -1,13 +1,16 @@
 //! Independent wire fixtures for the MRT admission/projection changes.
 //! Synthetic local contracts, not corpus, endpoint, or throughput qualification.
 use pcap_evidence::{json::Json, sha256};
-use pcap_evidence_product::deep::{
-    bgp_import::{ImportContext, ImportedSourceEvent, ImportedSourceEventKind},
-    bgp_mrt::{Bgp4mpPayload, MrtBatch, MrtBody, MrtLimits, MrtSource},
-    bgp_mrt_store,
-    bgp_state::{CandidateApplyStatus, CandidateState, Observation},
-    Limits,
+use pcap_evidence_bgp::{
+    import::context::ImportedSourceEvent, model::source::ImportContext,
+    model::source::ImportedSourceEventKind,
 };
+use pcap_evidence_bgp::{
+    import::mrt::container::{Bgp4mpPayload, MrtBatch, MrtBody, MrtLimits, MrtSource},
+    rib::legacy::candidate_state::{CandidateApplyStatus, CandidateState, Observation},
+    store::mrt_blob as bgp_mrt_store,
+};
+use pcap_evidence_core::depth::Limits;
 use std::{
     fs,
     io::{self, Write},

@@ -17,37 +17,6 @@ pub mod reassembly;
 pub mod sink;
 pub mod zigbee;
 
-// The BGP modules moved to `pcap-evidence-bgp`. These aliases keep the old
-// `deep::bgp_*` paths working for `pcap-depth` and the integration tests until
-// P6.9 removes them.
-pub use pcap_evidence_bgp::analysis::association as bgp_association;
-pub use pcap_evidence_bgp::analysis::policy as bgp_policy;
-pub use pcap_evidence_bgp::analysis::replay as bgp_replay;
-pub use pcap_evidence_bgp::import::bmp::container as bgp_bmp;
-pub use pcap_evidence_bgp::import::mrt::container as bgp_mrt;
-pub use pcap_evidence_bgp::persisted as bgp_persisted;
-pub use pcap_evidence_bgp::persisted::evidence as bgp_evidence;
-pub use pcap_evidence_bgp::pipeline::captured as bgp_pipeline;
-pub use pcap_evidence_bgp::pipeline::manager as bgp_manager;
-pub use pcap_evidence_bgp::rib::adj_rib_in as bgp_rib;
-pub use pcap_evidence_bgp::rib::legacy::candidate_state as bgp_state;
-pub use pcap_evidence_bgp::session::observer as bgp_session;
-pub use pcap_evidence_bgp::store::bmp_blob as bgp_bmp_store;
-pub use pcap_evidence_bgp::store::captured as bgp_store;
-pub use pcap_evidence_bgp::store::mrt_blob as bgp_mrt_store;
-pub use pcap_evidence_bgp::store::mrt_stream as bgp_mrt_stream_store;
-pub use pcap_evidence_bgp::store::mrt_stream_visit as bgp_mrt_stream;
-pub mod bgp {
-    pub use pcap_evidence_bgp::import::context::normalize_imported;
-    pub use pcap_evidence_bgp::session::decode::decode_pcap;
-    pub use pcap_evidence_bgp::session::layout::SessionState;
-    pub use pcap_evidence_bgp::wire::*;
-}
-pub mod bgp_import {
-    pub use pcap_evidence_bgp::import::context::*;
-    pub use pcap_evidence_bgp::model::source::*;
-}
-
 pub use model::{Context, Field, Limits, Report, Status};
 use pcap_evidence_core::{provenance::EvidenceBytes, Result};
 

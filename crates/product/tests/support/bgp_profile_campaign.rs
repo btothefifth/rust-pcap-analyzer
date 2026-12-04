@@ -5,18 +5,20 @@ use pcap_evidence::{
     provenance::{EvidenceBytes, PacketId},
     sha256,
 };
-use pcap_evidence_product::deep::{
-    bgp::PcapMetadata,
-    bgp_pipeline::CapturedSessionPipeline,
-    bgp_policy::{self, BestPathInputs, PolicyCandidate, PolicyConfig, StepResult},
-    bgp_rib::{
+use pcap_evidence_bgp::{
+    analysis::policy::{
+        self as bgp_policy, BestPathInputs, PolicyCandidate, PolicyConfig, StepResult,
+    },
+    pipeline::captured::CapturedSessionPipeline,
+    rib::adj_rib_in::{
         AdjRibIn, PathId, RibAction, RibApplyStatus, RibEvent, RibEventKind, RibScope, RouteStatus,
     },
-    bgp_session::{Family, PartitionKind, SourcePartition},
-    bgp_state::PrefixIdentity,
-    bgp_store::{self, JournalWriter},
-    Limits,
+    rib::legacy::candidate_state::PrefixIdentity,
+    session::observer::{Family, PartitionKind, SourcePartition},
+    store::captured::{self as bgp_store, JournalWriter},
+    wire::PcapMetadata,
 };
+use pcap_evidence_product::deep::Limits;
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -256,7 +258,7 @@ pub fn rib_property(value: u64, input: usize, retained: usize) {
     assert_eq!(rib.entries(), baseline.entries());
 }
 pub fn policy_property(value: u64, input: usize, retained: usize) -> bgp_policy::PolicyResult {
-    let key = pcap_evidence_product::deep::bgp_rib::RouteKey {
+    let key = pcap_evidence_bgp::rib::adj_rib_in::RouteKey {
         scope: scope("a", 0),
         family: Family { afi: 1, safi: 1 },
         path_id: PathId::Absent,

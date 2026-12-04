@@ -1,14 +1,16 @@
 //! Tiny independent RFC 7313 wire fixtures through sealed imported replay.
 //! These establish offline parsing/layout evidence, never endpoint processing.
 use pcap_evidence::{json::Json, sha256};
-use pcap_evidence_product::deep::{
-    bgp_bmp::{BmpLimits, BmpSource},
-    bgp_bmp_store,
-    bgp_mrt::{MrtLimits, MrtSource},
-    bgp_mrt_store,
-    bgp_rib::{AdjRibIn, NativeVersionOccurrence, RibEventKind, RouteStatus, VersionDisposition},
-    Limits,
+use pcap_evidence_bgp::{
+    import::bmp::container::{BmpLimits, BmpSource},
+    import::mrt::container::{MrtLimits, MrtSource},
+    rib::adj_rib_in::{
+        AdjRibIn, NativeVersionOccurrence, RibEventKind, RouteStatus, VersionDisposition,
+    },
+    store::bmp_blob as bgp_bmp_store,
+    store::mrt_blob as bgp_mrt_store,
 };
+use pcap_evidence_core::depth::Limits;
 use std::{
     fs,
     path::PathBuf,

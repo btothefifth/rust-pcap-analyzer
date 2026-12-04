@@ -3,12 +3,9 @@ use pcap_evidence::{
     json::Json,
     provenance::{EvidenceBytes, PacketId},
 };
-use pcap_evidence_product::deep::{
-    bgp::{self, PcapMetadata, SessionState},
-    bgp_session::Family,
-    bgp_state::Observation,
-    Limits,
-};
+use pcap_evidence_bgp::{rib::legacy::candidate_state::Observation, session::observer::Family};
+use pcap_evidence_bgp::{session::layout::SessionState, wire::PcapMetadata};
+use pcap_evidence_core::depth::Limits;
 
 fn normalized_update() -> Json {
     let mut raw = vec![255; 16];
@@ -22,7 +19,7 @@ fn normalized_update() -> Json {
         },
         54,
     );
-    bgp::decode_pcap(
+    pcap_evidence_bgp::session::decode::decode_pcap(
         &bytes,
         PcapMetadata {
             source_id: "eor-capture".into(),

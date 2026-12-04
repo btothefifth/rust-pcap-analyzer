@@ -4,17 +4,14 @@ use pcap_evidence::{
     provenance::{EvidenceBytes, PacketId},
     sha256, ErrorCode,
 };
-use pcap_evidence_product::deep::{
-    bgp::{
-        self, ImportedRouteObservation, PathAttributes, PcapMetadata, Prefix, RouteAction,
-        SessionState, SourceKind,
-    },
-    bgp_state::{
-        CandidateApplyStatus, CandidateState, EffectKind, ImportScope, Observation, RoutePathId,
-        Source,
-    },
-    Limits,
+use pcap_evidence_bgp::rib::legacy::candidate_state::{
+    CandidateApplyStatus, CandidateState, EffectKind, ImportScope, Observation, RoutePathId, Source,
 };
+use pcap_evidence_bgp::{
+    session::layout::SessionState, wire::ImportedRouteObservation, wire::PathAttributes,
+    wire::PcapMetadata, wire::Prefix, wire::RouteAction, wire::SourceKind,
+};
+use pcap_evidence_core::depth::Limits;
 
 fn get<'a>(value: &'a Json, key: &str) -> &'a Json {
     let Json::Object(fields) = value else {
@@ -78,7 +75,7 @@ fn captured(
     direction: Option<u8>,
     state: &mut SessionState,
 ) -> Json {
-    bgp::decode_pcap(
+    pcap_evidence_bgp::session::decode::decode_pcap(
         &raw(name, frame),
         metadata(id, direction),
         state,
@@ -104,7 +101,7 @@ fn resolved_two_octet_decoder() -> SessionState {
             },
             54,
         );
-        bgp::decode_pcap(
+        pcap_evidence_bgp::session::decode::decode_pcap(
             &evidence,
             metadata(&format!("context-open-{direction}"), Some(direction)),
             &mut decoder,
@@ -115,7 +112,7 @@ fn resolved_two_octet_decoder() -> SessionState {
     decoder
 }
 fn input(id: &str, action: RouteAction, med: u32) -> Json {
-    bgp::normalize_imported(
+    pcap_evidence_bgp::import::context::normalize_imported(
         ImportedRouteObservation {
             source_id: "source-a".into(),
             record_id: id.into(),
@@ -147,7 +144,7 @@ fn scoped(id: &str, generation: u64, direction: u8, action: RouteAction, med: u3
     )
 }
 fn scoped_unique(id: &str, address: [u8; 4]) -> Observation {
-    let normalized = bgp::normalize_imported(
+    let normalized = pcap_evidence_bgp::import::context::normalize_imported(
         ImportedRouteObservation {
             source_id: "source-a".into(),
             record_id: id.into(),
@@ -1160,7 +1157,7 @@ fn packet_split_preserves_prefix_and_attribute_span_references() {
             4096,
         )
         .unwrap();
-    let v = bgp::decode_pcap(
+    let v = pcap_evidence_bgp::session::decode::decode_pcap(
         &joined,
         metadata("split", Some(0)),
         &mut SessionState::default(),

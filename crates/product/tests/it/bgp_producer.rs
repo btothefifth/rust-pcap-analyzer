@@ -4,22 +4,29 @@ use pcap_evidence::{
     provenance::{EvidenceBytes, PacketId},
     sha256, ErrorCode,
 };
-use pcap_evidence_product::deep::{
-    bgp::{
-        self, ImportedRouteObservation, PathAttributes, PcapMetadata, PeerRelationship, Prefix,
-        RouteAction, SessionState,
-    },
-    bgp_association::{
+use pcap_evidence_bgp::{
+    analysis::association::{
         self as association, AssociationStatus, Coverage, DimensionRule, Dimensions, DirectionRule,
         EndpointIdentity, InternalEvidence, InternalInput, InternalKind, Policy, Provenance,
         RouteBatch, RouteContext, RouteEvidence, Scope, SourceIdentity, SpatialRule, TimeLabel,
         TimePolicy,
     },
-    bgp_import::{self, ClockPolicy, ImportContext, ObservationClock, SourceBatch, SourceRange},
-    bgp_replay::{Completion, FeedEnvelope, FeedRecord, FeedReplay, ReplayStatus},
-    bgp_state::{CandidateApplyStatus, CandidateState, EffectKind, Observation},
-    Limits,
+    analysis::replay::{Completion, FeedEnvelope, FeedRecord, FeedReplay, ReplayStatus},
+    model::source::ClockPolicy,
+    model::source::ImportContext,
+    model::source::ObservationClock,
+    model::source::SourceBatch,
+    model::source::SourceRange,
+    rib::legacy::candidate_state::{CandidateApplyStatus, CandidateState, EffectKind, Observation},
+    session::layout::SessionState,
+    wire::ImportedRouteObservation,
+    wire::PathAttributes,
+    wire::PcapMetadata,
+    wire::PeerRelationship,
+    wire::Prefix,
+    wire::RouteAction,
 };
+use pcap_evidence_core::depth::Limits;
 
 const VECTORS: &str = include_str!("../fixtures/bgp_producer.hex");
 fn wire(name: &str) -> Vec<u8> {
@@ -81,7 +88,7 @@ fn set(value: &mut Json, key: &'static str, data: Json) {
     }
 }
 fn decode(name: &str, state: &mut SessionState, direction: Option<u8>, frame: u64) -> Json {
-    bgp::decode_pcap(
+    pcap_evidence_bgp::session::decode::decode_pcap(
         &evidence(&wire(name), frame),
         metadata(direction, frame),
         state,
@@ -116,7 +123,7 @@ fn paired_two() -> SessionState {
     let mut peer_open = wire("open_two");
     peer_open[20..22].copy_from_slice(&65001u16.to_be_bytes());
     peer_open[27] = 2;
-    let value = bgp::decode_pcap(
+    let value = pcap_evidence_bgp::session::decode::decode_pcap(
         &evidence(&peer_open, 901),
         metadata(Some(1), 901),
         &mut state,
@@ -164,7 +171,7 @@ fn atomic_error(
     limits: &Limits,
 ) -> pcap_evidence::Error {
     let before = state.clone();
-    let error = bgp::decode_pcap(
+    let error = pcap_evidence_bgp::session::decode::decode_pcap(
         &evidence(
             raw,
             meta.record_id
@@ -317,7 +324,7 @@ fn exact_output_budget_has_a_passing_neighbor() {
         output_bytes: expected.encode().len(),
         ..Limits::default()
     };
-    let actual = bgp::decode_pcap(
+    let actual = pcap_evidence_bgp::session::decode::decode_pcap(
         &evidence(&wire("keepalive"), 1),
         metadata(Some(0), 1),
         &mut SessionState::default(),
@@ -380,7 +387,7 @@ fn missing_session_does_not_borrow_an_existing_generation_or_open() {
     let before = state.clone();
     let mut m = metadata(Some(0), 3);
     m.session = None;
-    let value = bgp::decode_pcap(
+    let value = pcap_evidence_bgp::session::decode::decode_pcap(
         &evidence(&wire("open_four_a"), 3),
         m,
         &mut state,
@@ -410,7 +417,7 @@ fn session_source_and_capture_identity_cannot_be_rebound_by_order_or_reset() {
             2 => id.capture = sha256::digest(b"other-capture"),
             _ => m.session = Some(9),
         }
-        assert!(bgp::decode_pcap(
+        assert!(pcap_evidence_bgp::session::decode::decode_pcap(
             &EvidenceBytes::from_packet(&raw, id, 54),
             m,
             &mut state,
@@ -456,7 +463,7 @@ fn missing_four_byte_advertisement_on_one_of_two_sides_preserves_two_byte_contex
     decode("open_two", &mut state, Some(1), 2);
     let value = decode("announce_two", &mut state, Some(0), 3);
     assert_eq!(get(context(&value), "asn_width"), &Json::from(2usize));
-    let malformed = bgp::decode_pcap(
+    let malformed = pcap_evidence_bgp::session::decode::decode_pcap(
         &evidence(&wire("announce_four"), 4),
         metadata(Some(0), 4),
         &mut state,
@@ -517,7 +524,7 @@ fn duplicate_and_conflicting_capabilities_remain_all_visible_and_unselected() {
 fn malformed_capability_and_partial_looking_open_leave_the_prior_state_intact() {
     let mut state = paired();
     let before = state.clone();
-    let malformed = bgp::decode_pcap(
+    let malformed = pcap_evidence_bgp::session::decode::decode_pcap(
         &evidence(&wire("open_bad_cap_length"), 3),
         metadata(Some(0), 3),
         &mut state,
@@ -601,7 +608,7 @@ fn repeated_open_is_an_alternative_not_an_implicit_generation_boundary() {
     changed[22..24].copy_from_slice(&91u16.to_be_bytes());
     assert_ne!(sha256::digest(&original), sha256::digest(&changed));
     let mut state = paired();
-    let value = bgp::decode_pcap(
+    let value = pcap_evidence_bgp::session::decode::decode_pcap(
         &evidence(&changed, 3),
         metadata(Some(0), 3),
         &mut state,
@@ -659,7 +666,7 @@ fn repeated_open_is_an_alternative_not_an_implicit_generation_boundary() {
     );
 
     // The real consumer rejects the ambiguous announcement, preserving generation0.
-    let mut pipeline = pcap_evidence_product::deep::bgp_pipeline::CapturedSessionPipeline::new(
+    let mut pipeline = pcap_evidence_bgp::pipeline::captured::CapturedSessionPipeline::new(
         packet(1).capture,
         "capture-source".into(),
         7,
@@ -794,7 +801,7 @@ fn ordinary_scalar_duplicates_keep_the_first_effective_value_and_every_source_ra
                 let raw = changed_update(values, &[24, 203, 0, 113]);
                 let mut state = paired_two();
                 state.set_peer_relationship(PeerRelationship::Internal);
-                bgp::decode_pcap(
+                pcap_evidence_bgp::session::decode::decode_pcap(
                     &evidence(&raw, frame),
                     metadata(Some(0), frame),
                     &mut state,
@@ -870,7 +877,7 @@ fn duplicate_path_and_collection_attributes_keep_the_first_value_without_concate
             let raw = changed_update(values, &[24, 203, 0, 113]);
             let mut state = paired_two();
             state.set_peer_relationship(PeerRelationship::Internal);
-            bgp::decode_pcap(
+            pcap_evidence_bgp::session::decode::decode_pcap(
                 &evidence(&raw, frame),
                 metadata(Some(0), frame),
                 &mut state,
@@ -946,7 +953,7 @@ fn unknown_open_parameters_and_capabilities_are_hash_only_and_source_bound() {
     raw[16..18].copy_from_slice(&33u16.to_be_bytes());
     raw[28] = 4;
     raw.extend_from_slice(&[99, 2, 0xde, 0xad]);
-    let unknown = bgp::decode_pcap(
+    let unknown = pcap_evidence_bgp::session::decode::decode_pcap(
         &evidence(&raw, 2),
         metadata(Some(0), 2),
         &mut SessionState::default(),
@@ -966,8 +973,13 @@ fn source_ranges_and_payload_hashes_survive_a_split_inside_the_asn() {
     let mut ev = evidence(&raw[..34], 3);
     ev.append(&EvidenceBytes::from_packet(&raw[34..], packet(4), 70), 4096)
         .unwrap();
-    let value =
-        bgp::decode_pcap(&ev, metadata(Some(0), 3), &mut paired(), &Limits::default()).unwrap();
+    let value = pcap_evidence_bgp::session::decode::decode_pcap(
+        &ev,
+        metadata(Some(0), 3),
+        &mut paired(),
+        &Limits::default(),
+    )
+    .unwrap();
     let a = &ranges(&value)[1];
     assert_eq!(get(a, "start"), &Json::from(27usize));
     assert_eq!(get(a, "value_start"), &Json::from(30usize));
@@ -991,7 +1003,7 @@ fn source_movement_does_not_turn_the_same_path_into_a_conflicting_candidate() {
     b[16..18].copy_from_slice(&47u16.to_be_bytes());
     b[19..21].copy_from_slice(&2u16.to_be_bytes());
     b.splice(21..21, [8, 10]);
-    let b = bgp::decode_pcap(
+    let b = pcap_evidence_bgp::session::decode::decode_pcap(
         &evidence(&b, 2),
         metadata(Some(0), 2),
         &mut decoder,
@@ -1049,7 +1061,7 @@ fn all_truncation_prefixes_and_attribute_boundary_failures_are_atomic() {
         );
     }
     let malformed = changed_update(&[0x50, 1, 0], &[0, 0, 0]);
-    let recovered = bgp::decode_pcap(
+    let recovered = pcap_evidence_bgp::session::decode::decode_pcap(
         &evidence(&malformed, 3),
         metadata(Some(0), 3),
         &mut paired(),
@@ -1083,9 +1095,15 @@ fn invalid_provenance_cannot_merge_capture_namespaces_or_accept_zero_packet_ids(
         .unwrap();
     let mut state = SessionState::default();
     let before = state.clone();
-    assert!(bgp::decode_pcap(&ev, metadata(Some(0), 1), &mut state, &Limits::default()).is_err());
+    assert!(pcap_evidence_bgp::session::decode::decode_pcap(
+        &ev,
+        metadata(Some(0), 1),
+        &mut state,
+        &Limits::default()
+    )
+    .is_err());
     assert_eq!(state, before);
-    assert!(bgp::decode_pcap(
+    assert!(pcap_evidence_bgp::session::decode::decode_pcap(
         &evidence(&raw, 0),
         metadata(Some(0), 0),
         &mut state,
@@ -1099,7 +1117,7 @@ fn false_authority_flags_and_signed_unknown_time_labels_remain_explicit() {
     for time in [None, Some(i64::MIN), Some(-7), Some(i64::MAX)] {
         let mut m = metadata(Some(0), 1);
         m.observed_at_ns = time;
-        let value = bgp::decode_pcap(
+        let value = pcap_evidence_bgp::session::decode::decode_pcap(
             &evidence(&wire("announce_two"), 1),
             m,
             &mut SessionState::default(),
@@ -1151,7 +1169,7 @@ fn captured_imported_and_replayed_records_share_schema_not_wire_or_source_author
             sha256: None,
         }],
     };
-    let imported = bgp_import::normalize_with_context(
+    let imported = pcap_evidence_bgp::import::context::normalize_with_context(
         ImportedRouteObservation {
             source_id: c.source_id.clone(),
             record_id: "r".into(),
@@ -1322,7 +1340,7 @@ fn repeated_decoding_from_equal_states_is_canonical_and_deterministic() {
 #[test]
 fn extended_attribute_and_zero_length_value_ranges_have_exact_boundaries() {
     let raw = changed_update(&[0x50, 5, 0, 4, 0, 0, 0, 9, 0x40, 6, 0], &[0]);
-    let value = bgp::decode_pcap(
+    let value = pcap_evidence_bgp::session::decode::decode_pcap(
         &evidence(&raw, 1),
         metadata(Some(0), 1),
         &mut SessionState::default(),
@@ -1356,21 +1374,21 @@ fn mixed_base_and_multiprotocol_next_hops_cannot_overwrite_each_other() {
         raw
     };
     let mut state = SessionState::default();
-    bgp::decode_pcap(
+    pcap_evidence_bgp::session::decode::decode_pcap(
         &evidence(&mp_open(65000, [192, 0, 2, 1]), 1),
         metadata(Some(0), 1),
         &mut state,
         &Limits::default(),
     )
     .unwrap();
-    bgp::decode_pcap(
+    pcap_evidence_bgp::session::decode::decode_pcap(
         &evidence(&mp_open(65001, [192, 0, 2, 2]), 2),
         metadata(Some(1), 2),
         &mut state,
         &Limits::default(),
     )
     .unwrap();
-    let value = bgp::decode_pcap(
+    let value = pcap_evidence_bgp::session::decode::decode_pcap(
         &evidence(&raw, 3),
         metadata(Some(0), 3),
         &mut state,

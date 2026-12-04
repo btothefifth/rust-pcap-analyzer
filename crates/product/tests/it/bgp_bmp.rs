@@ -4,17 +4,18 @@ use pcap_evidence::{
     provenance::{EvidenceBytes, PacketId},
     sha256, ErrorCode,
 };
-use pcap_evidence_product::deep::{
-    bgp::{self, PcapMetadata, SessionState},
-    bgp_bmp::{BmpBatch, BmpBody, BmpLimits, BmpSource},
-    bgp_bmp_store,
-    bgp_mrt::MrtLimits,
-    bgp_mrt_store::MrtReplayOptions,
-    bgp_persisted::{Query, VerifiedStore},
-    bgp_rib::RouteStatus,
-    bgp_state::Observation,
-    Limits,
+use pcap_evidence_bgp::{
+    import::bmp::container::{BmpBatch, BmpBody, BmpLimits, BmpSource},
+    import::mrt::container::MrtLimits,
+    persisted::{Query, VerifiedStore},
+    rib::adj_rib_in::RouteStatus,
+    rib::legacy::candidate_state::Observation,
+    session::layout::SessionState,
+    store::bmp_blob as bgp_bmp_store,
+    store::mrt_blob::MrtReplayOptions,
+    wire::PcapMetadata,
 };
+use pcap_evidence_core::depth::Limits;
 use std::{
     fs, io,
     path::PathBuf,
@@ -118,7 +119,7 @@ fn update(width: u8, announce: bool) -> Vec<u8> {
 fn captured_update(message: &[u8]) -> Json {
     let mut session = SessionState::default();
     let decode = |bytes: &[u8], frame: u64, direction: u8, session: &mut SessionState| {
-        bgp::decode_pcap(
+        pcap_evidence_bgp::session::decode::decode_pcap(
             &EvidenceBytes::from_packet(
                 bytes,
                 PacketId {
@@ -287,7 +288,7 @@ fn route_free_boundaries_preserve_supported_eor_gap_and_later_native_admission()
                 .iter()
                 .filter(|event| matches!(
                     event.kind,
-                    pcap_evidence_product::deep::bgp_rib::RibEventKind::Reset { .. }
+                    pcap_evidence_bgp::rib::adj_rib_in::RibEventKind::Reset { .. }
                 ))
                 .count(),
             2
@@ -330,7 +331,7 @@ fn route_free_boundaries_preserve_supported_eor_gap_and_later_native_admission()
     assert_eq!(native[1].scope.source, native[2].scope.source);
     assert!(matches!(
         native[2].kind,
-        pcap_evidence_product::deep::bgp_rib::RibEventKind::Reset { .. }
+        pcap_evidence_bgp::rib::adj_rib_in::RibEventKind::Reset { .. }
     ));
     assert!(reference
         .state
@@ -884,7 +885,8 @@ fn policy_stream_peer_distinguisher_and_source_partitions_never_collapse() {
     )
     .unwrap();
     let mut joined =
-        pcap_evidence_product::deep::bgp_state::CandidateState::new(Limits::default()).unwrap();
+        pcap_evidence_bgp::rib::legacy::candidate_state::CandidateState::new(Limits::default())
+            .unwrap();
     joined
         .apply_batch(
             archive
@@ -1005,7 +1007,7 @@ fn missing_peer_identity_marks_monitor_uncertainty_without_fabricated_reset() {
     );
     assert!(archive.bmp_rib.events().iter().all(|event| !matches!(
         event.kind,
-        pcap_evidence_product::deep::bgp_rib::RibEventKind::Reset { .. }
+        pcap_evidence_bgp::rib::adj_rib_in::RibEventKind::Reset { .. }
     )));
 }
 #[test]
@@ -1445,9 +1447,7 @@ fn malformed_termination_requires_reason_gaps_context_and_valid_up_recovers() {
 
 // Independent inventory of the typed source carrier's documented logical
 // units. Do not call archive.retained_charge or the producer's private helpers.
-fn imported_context_logical_units(
-    c: &pcap_evidence_product::deep::bgp_import::ImportContext,
-) -> usize {
+fn imported_context_logical_units(c: &pcap_evidence_bgp::model::source::ImportContext) -> usize {
     1024 + [
         Some(c.source_id.as_str()),
         Some(c.source_schema.as_str()),
@@ -1659,7 +1659,7 @@ fn unknown_peer_down_gaps_matching_streams_until_fresh_peer_up() {
         assert_eq!(archive.bmp_rib.gaps().len(), 2);
         assert!(archive.bmp_rib.events().iter().all(|event| !matches!(
             event.kind,
-            pcap_evidence_product::deep::bgp_rib::RibEventKind::Reset { .. }
+            pcap_evidence_bgp::rib::adj_rib_in::RibEventKind::Reset { .. }
         )));
         assert_fresh_bmp_replay(&scratch, &archive);
         let verified = VerifiedStore::load(
@@ -2061,7 +2061,7 @@ fn continuity_rm(peer_id: u8, flags: u8, local_pref: bool) -> Vec<u8> {
 
 #[test]
 fn opaque_internal_update_gaps_only_its_stream_before_and_after_first_route() {
-    use pcap_evidence_product::deep::{bgp::PeerRelationship, bgp_persisted::PolicyProfile};
+    use pcap_evidence_bgp::{persisted::PolicyProfile, wire::PeerRelationship};
     let options = bgp_bmp_store::BmpReplayOptions {
         peer_relationship: Some(PeerRelationship::Internal),
     };
@@ -2180,7 +2180,7 @@ fn opaque_internal_update_gaps_only_its_stream_before_and_after_first_route() {
 
 #[test]
 fn opaque_multiprotocol_payload_gaps_but_empty_eor_and_treat_as_withdraw_preserve_progress() {
-    use pcap_evidence_product::deep::bgp::PeerRelationship;
+    use pcap_evidence_bgp::wire::PeerRelationship;
     let options = bgp_bmp_store::BmpReplayOptions {
         peer_relationship: Some(PeerRelationship::Internal),
     };
@@ -2287,7 +2287,7 @@ fn continuity_opaque_mp_reach(conventional: bool) -> Vec<u8> {
 
 #[test]
 fn reported_open_nonzero_integer_ids_survive_shared_parser_and_sealed_replay() {
-    use pcap_evidence_product::deep::bgp::PeerRelationship;
+    use pcap_evidence_bgp::wire::PeerRelationship;
     let options = bgp_bmp_store::BmpReplayOptions {
         peer_relationship: Some(PeerRelationship::External),
     };

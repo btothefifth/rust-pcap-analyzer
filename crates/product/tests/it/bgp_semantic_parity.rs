@@ -5,14 +5,17 @@ use pcap_evidence::{
     provenance::{EvidenceBytes, PacketId},
     sha256,
 };
-use pcap_evidence_product::deep::{
-    bgp::{self, PcapMetadata, PeerRelationship, SessionState},
-    bgp_mrt::{MrtLimits, MrtSource},
-    bgp_mrt_store,
-    bgp_pipeline::CapturedSessionPipeline,
-    bgp_state::Observation,
-    bgp_store, Limits,
+use pcap_evidence_bgp::{
+    import::mrt::container::{MrtLimits, MrtSource},
+    pipeline::captured::CapturedSessionPipeline,
+    rib::legacy::candidate_state::Observation,
+    store::captured as bgp_store,
+    store::mrt_blob as bgp_mrt_store,
 };
+use pcap_evidence_bgp::{
+    session::layout::SessionState, wire as bgp, wire::PcapMetadata, wire::PeerRelationship,
+};
+use pcap_evidence_core::depth::Limits;
 use std::{
     fs,
     path::PathBuf,
@@ -212,7 +215,7 @@ fn decode_with(attributes: &[u8], four: bool, relationship: PeerRelationship) ->
     state.set_peer_relationship(relationship);
     for (frame, direction) in [(1, 0), (2, 1)] {
         let bytes = open(65000 + direction as u16, four, [192, 0, 2, 1 + direction]);
-        bgp::decode_pcap(
+        pcap_evidence_bgp::session::decode::decode_pcap(
             &evidence(&bytes, frame),
             metadata(frame, direction),
             &mut state,
@@ -226,7 +229,7 @@ fn decode_with(attributes: &[u8], four: bool, relationship: PeerRelationship) ->
         attributes.to_vec()
     };
     let bytes = update(&attributes);
-    bgp::decode_pcap(
+    pcap_evidence_bgp::session::decode::decode_pcap(
         &evidence(&bytes, 3),
         metadata(3, 0),
         &mut state,
@@ -670,7 +673,7 @@ fn partial_unresolved_and_malformed_transition_neighbors_never_acquire_fingerpri
     }
     let bytes = update(&ordinary_attributes());
     let mut state = SessionState::default();
-    let value = bgp::decode_pcap(
+    let value = pcap_evidence_bgp::session::decode::decode_pcap(
         &evidence(&bytes, 3),
         metadata(3, 0),
         &mut state,

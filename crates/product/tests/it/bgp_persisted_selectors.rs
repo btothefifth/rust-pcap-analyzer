@@ -1,17 +1,17 @@
 //! Tiny independently constructed journals exercise selector behavior at sealed replay.
 use pcap_evidence::provenance::{EvidenceBytes, PacketId};
-use pcap_evidence_product::deep::{
-    bgp::PcapMetadata,
-    bgp_import::ClockPolicy,
-    bgp_mrt::MrtLimits,
-    bgp_mrt_store::MrtReplayOptions,
-    bgp_persisted::{
+use pcap_evidence_bgp::{
+    import::mrt::container::MrtLimits,
+    model::source::ClockPolicy,
+    persisted::{
         AsnRole, AsnSelector, AttributeScope, PrefixRelation, PrefixSelector, Query,
         ReportedTimeWindow, VerifiedStore,
     },
-    bgp_store::JournalWriter,
-    Limits,
+    store::captured::JournalWriter,
+    store::mrt_blob::MrtReplayOptions,
+    wire::PcapMetadata,
 };
+use pcap_evidence_core::depth::Limits;
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -390,7 +390,7 @@ fn cli_rejects_duplicate_partial_and_noncanonical_selectors_before_store_io() {
 
 #[test]
 fn reported_clock_windows_use_exact_occurrences_and_half_open_boundaries() {
-    use pcap_evidence_product::deep::{bgp_mrt::MrtSource, bgp_mrt_store};
+    use pcap_evidence_bgp::{import::mrt::container::MrtSource, store::mrt_blob as bgp_mrt_store};
     fn record(seconds: u32, subtype: u16, body: &[u8]) -> Vec<u8> {
         let mut out = seconds.to_be_bytes().to_vec();
         out.extend_from_slice(&13u16.to_be_bytes());
@@ -516,7 +516,7 @@ fn cli_full_output_is_create_new_and_counts_the_newline_exactly() {
 
 #[test]
 fn observation_events_match_raw_unknown_communities_without_admitting_native_versions() {
-    use pcap_evidence_product::deep::bgp_persisted::PolicyProfile;
+    use pcap_evidence_bgp::persisted::PolicyProfile;
     let scratch = Scratch::new();
     let path = scratch.path("journal");
     let mut writer = JournalWriter::create(
@@ -700,9 +700,9 @@ fn captured_raw_values_preserve_malformed_neighbors_and_literal_nonmatches() {
 #[test]
 fn captured_raw_values_validate_digest_ranges_and_keep_attribute_identity() {
     use pcap_evidence::json::Json;
-    use pcap_evidence_product::deep::{
-        bgp::{decode_pcap, SessionState},
-        bgp_state::Observation,
+    use pcap_evidence_bgp::{
+        rib::legacy::candidate_state::Observation, session::decode::decode_pcap,
+        session::layout::SessionState,
     };
     let limits = Limits::default();
     let mut state = SessionState::default();
@@ -806,7 +806,7 @@ fn captured_raw_values_validate_digest_ranges_and_keep_attribute_identity() {
 
 #[test]
 fn imported_raw_extended_community_event_uses_same_literal_selector() {
-    use pcap_evidence_product::deep::{bgp_mrt::MrtSource, bgp_mrt_store};
+    use pcap_evidence_bgp::{import::mrt::container::MrtSource, store::mrt_blob as bgp_mrt_store};
     fn record(subtype: u16, payload: &[u8]) -> Vec<u8> {
         let mut body = 65001u16.to_be_bytes().to_vec();
         body.extend(65002u16.to_be_bytes());

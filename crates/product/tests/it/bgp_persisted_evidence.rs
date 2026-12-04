@@ -5,20 +5,20 @@ use pcap_evidence::{
     provenance::{EvidenceBytes, PacketId},
     sha256, ErrorCode,
 };
-use pcap_evidence_product::deep::{
-    bgp::PcapMetadata,
-    bgp_association::*,
-    bgp_bmp::{BmpLimits, BmpSource},
-    bgp_bmp_store,
-    bgp_import::ImportedSourceEventKind,
-    bgp_mrt::{MrtLimits, MrtSource},
-    bgp_mrt_store::{self, MrtReplayOptions},
-    bgp_persisted::{AttributeScope, PolicyProfile, Query, VerifiedStore},
-    bgp_pipeline::CapturedSessionPipeline,
-    bgp_rib::VersionDisposition,
-    bgp_store::{self, JournalWriter},
-    Limits,
+use pcap_evidence_bgp::{
+    analysis::association::*,
+    import::bmp::container::{BmpLimits, BmpSource},
+    import::mrt::container::{MrtLimits, MrtSource},
+    model::source::ImportedSourceEventKind,
+    persisted::{AttributeScope, PolicyProfile, Query, VerifiedStore},
+    pipeline::captured::CapturedSessionPipeline,
+    rib::adj_rib_in::VersionDisposition,
+    store::bmp_blob as bgp_bmp_store,
+    store::captured::{self as bgp_store, JournalWriter},
+    store::mrt_blob::{self as bgp_mrt_store, MrtReplayOptions},
+    wire::PcapMetadata,
 };
+use pcap_evidence_core::depth::Limits;
 use std::{
     fs,
     io::Write,
@@ -696,7 +696,7 @@ fn repeated_source_occurrences_keep_one_native_version_and_exact_replay_origins(
             .unwrap();
         assert_eq!(
             entry.status,
-            pcap_evidence_product::deep::bgp_rib::RouteStatus::Active
+            pcap_evidence_bgp::rib::adj_rib_in::RouteStatus::Active
         );
         assert_eq!(entry.versions.len(), 1);
         assert_eq!(entry.versions[0].occurrences.len(), expected_origins);
@@ -980,7 +980,7 @@ fn decoded_continuity_family_preserves_actual_gap_reset_and_conflict_outcomes() 
         if case == "identity-conflict" {
             assert_eq!(
                 c.decision.native_status,
-                Some(pcap_evidence_product::deep::bgp_rib::RibApplyStatus::IdentityConflict)
+                Some(pcap_evidence_bgp::rib::adj_rib_in::RibApplyStatus::IdentityConflict)
             );
         }
     }

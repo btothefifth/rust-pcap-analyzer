@@ -3,18 +3,18 @@ use pcap_evidence::{
     provenance::{EvidenceBytes, PacketId},
     sha256, ErrorCode,
 };
-use pcap_evidence_product::deep::{
-    bgp::PcapMetadata,
-    bgp_manager::CapturedSessionManager,
-    bgp_mrt::MrtLimits,
-    bgp_mrt_store::MrtReplayOptions,
-    bgp_persisted::{PolicyProfile, Query, VerifiedStore},
-    bgp_pipeline::CapturedSessionPipeline,
-    bgp_rib::{RibApplyStatus, RouteStatus},
-    bgp_session::{CapabilityContext, SessionApplyStatus},
-    bgp_store::{self, JournalWriter},
-    Limits,
+use pcap_evidence_bgp::{
+    import::mrt::container::MrtLimits,
+    persisted::{PolicyProfile, Query, VerifiedStore},
+    pipeline::captured::CapturedSessionPipeline,
+    pipeline::manager::CapturedSessionManager,
+    rib::adj_rib_in::{RibApplyStatus, RouteStatus},
+    session::observer::{CapabilityContext, SessionApplyStatus},
+    store::captured::{self as bgp_store, JournalWriter},
+    store::mrt_blob::MrtReplayOptions,
+    wire::PcapMetadata,
 };
+use pcap_evidence_core::depth::Limits;
 
 const SESSION: u64 = 17;
 
@@ -678,7 +678,7 @@ fn exact_notification_replay_is_inert_across_the_generation_boundary() {
 #[test]
 fn mixed_next_hop_diagnostic_cannot_erase_unresolved_mp_reach_continuity() {
     use pcap_evidence::json::Json;
-    use pcap_evidence_product::deep::bgp;
+
     for reverse in [false, true] {
         for conventional in [false, true] {
             let mut pipeline = pipeline();
@@ -706,7 +706,7 @@ fn mixed_next_hop_diagnostic_cannot_erase_unresolved_mp_reach_continuity() {
                 },
             );
             let mut wire_state = pipeline.wire_state().clone();
-            let decoded = bgp::decode_pcap(
+            let decoded = pcap_evidence_bgp::session::decode::decode_pcap(
                 &evidence(&wire, 4),
                 metadata(Some(0), 4),
                 &mut wire_state,
@@ -806,7 +806,7 @@ fn mixed_next_hop_diagnostic_cannot_erase_unresolved_mp_reach_continuity() {
     ));
     let wire = update(&attrs, &[24, 203, 0, 113]);
     let mut state = known.wire_state().clone();
-    let decoded = bgp::decode_pcap(
+    let decoded = pcap_evidence_bgp::session::decode::decode_pcap(
         &evidence(&wire, 4),
         metadata(Some(0), 4),
         &mut state,
@@ -869,7 +869,7 @@ fn contradictory_open_immediately_gaps_existing_bilateral_routes_and_keeps_histo
         assert_eq!(gap.scope.peer, None);
         assert!(matches!(
             gap.kind,
-            pcap_evidence_product::deep::bgp_rib::RibEventKind::Gap { .. }
+            pcap_evidence_bgp::rib::adj_rib_in::RibEventKind::Gap { .. }
         ));
         for (key, entry) in pipeline.rib().entries() {
             assert_eq!(entry.status, RouteStatus::Unresolved);
@@ -1309,7 +1309,7 @@ fn hundred_and_two_hundred_ordinary_messages_do_not_copy_prior_receipts_or_sessi
             }
             assert_eq!(
                 pipe.observer().events().last().unwrap().kind,
-                pcap_evidence_product::deep::bgp_session::EventKind::Update
+                pcap_evidence_bgp::session::observer::EventKind::Update
             );
         }
         assert_eq!(

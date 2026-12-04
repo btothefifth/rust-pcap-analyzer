@@ -2,9 +2,11 @@ use pcap_evidence::{
     provenance::{EvidenceBytes, PacketId},
     sha256, ErrorCode,
 };
-use pcap_evidence_product::deep::{
-    bgp::PcapMetadata, bgp_manager::CapturedSessionManager, bgp_session::SessionApplyStatus, Limits,
+use pcap_evidence_bgp::wire::PcapMetadata;
+use pcap_evidence_bgp::{
+    pipeline::manager::CapturedSessionManager, session::observer::SessionApplyStatus,
 };
+use pcap_evidence_core::depth::Limits;
 
 fn capture() -> [u8; 32] {
     sha256::digest(b"bgp-manager-capture-namespace")

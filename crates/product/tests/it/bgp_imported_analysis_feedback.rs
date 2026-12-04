@@ -1,14 +1,14 @@
 //! Source-built imported analysis regressions with independent wire witnesses.
-use pcap_evidence_product::deep::{
-    bgp::PeerRelationship,
-    bgp_bmp::{BmpLimits, BmpSource},
-    bgp_bmp_store,
-    bgp_mrt::{MrtLimits, MrtSource},
-    bgp_mrt_store::{self, MrtReplayOptions},
-    bgp_persisted::{analysis::ExpectationProfile, Query, VerifiedStore},
-    bgp_session::SourcePartition,
-    Limits,
+use pcap_evidence_bgp::{
+    import::bmp::container::{BmpLimits, BmpSource},
+    import::mrt::container::{MrtLimits, MrtSource},
+    persisted::{analysis::ExpectationProfile, Query, VerifiedStore},
+    session::observer::SourcePartition,
+    store::bmp_blob as bgp_bmp_store,
+    store::mrt_blob::{self as bgp_mrt_store, MrtReplayOptions},
+    wire::PeerRelationship,
 };
+use pcap_evidence_core::depth::Limits;
 use std::{
     fs,
     path::PathBuf,
@@ -605,7 +605,7 @@ fn opaque_mrt_route_content_retains_coverage_uncertainty_without_native_mutation
         .find(|e| {
             matches!(
                 e.kind,
-                pcap_evidence_product::deep::bgp_import::ImportedSourceEventKind::Opaque
+                pcap_evidence_bgp::model::source::ImportedSourceEventKind::Opaque
             )
         })
         .unwrap();
@@ -643,7 +643,7 @@ fn captured_v2_exact_optional_absence_remains_distinct_from_literal_labels() {
         provenance::{EvidenceBytes, PacketId},
         sha256,
     };
-    use pcap_evidence_product::deep::{bgp::PcapMetadata, bgp_store::JournalWriter};
+    use pcap_evidence_bgp::{store::captured::JournalWriter, wire::PcapMetadata};
     let root = std::env::temp_dir().join(format!(
         "bgp-imported-analysis-capture-{}-{}",
         std::process::id(),
@@ -748,7 +748,7 @@ fn captured_v2_exact_optional_absence_remains_distinct_from_literal_labels() {
     assert!(version.native_version_index.is_some());
     assert_eq!(
         version.disposition,
-        pcap_evidence_product::deep::bgp_rib::VersionDisposition::Current
+        pcap_evidence_bgp::rib::adj_rib_in::VersionDisposition::Current
     );
     let native = f
         .store
@@ -882,9 +882,9 @@ fn v2_source_and_derived_mrt_session_preserve_native_labels_api_and_cli() {
             ]
         )
         .contains("\"rows\":[]"));
-        let window = pcap_evidence_product::deep::bgp_persisted::query::ReportedTimeWindow {
+        let window = pcap_evidence_bgp::persisted::query::ReportedTimeWindow {
             source: label.into(),
-            clock_policy: pcap_evidence_product::deep::bgp_import::ClockPolicy::SourceLabel,
+            clock_policy: pcap_evidence_bgp::model::source::ClockPolicy::SourceLabel,
             clock_id: "mrt-bgp4mp-record-timestamp".into(),
             start_ns: 0,
             end_ns: 200_000_000_000,
@@ -923,12 +923,10 @@ fn v2_source_and_derived_mrt_session_preserve_native_labels_api_and_cli() {
         )
         .contains("\"rows\":[]"));
         let wrong = Query {
-            time_window: Some(
-                pcap_evidence_product::deep::bgp_persisted::query::ReportedTimeWindow {
-                    source: "other-source".into(),
-                    ..window
-                },
-            ),
+            time_window: Some(pcap_evidence_bgp::persisted::query::ReportedTimeWindow {
+                source: "other-source".into(),
+                ..window
+            }),
             ..q
         };
         assert!(wrong.validate().is_err());

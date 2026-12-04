@@ -1,23 +1,27 @@
 //! Hand-built event traces; these tests do not use the reducer as an oracle.
 use pcap_evidence::json::Json;
-use pcap_evidence_product::deep::{
-    bgp::{self, ImportedRouteObservation, PathAttributes, Prefix, RouteAction},
-    bgp_import::{ImportContext, ObservationClock, SourceBatch, SourceRange},
-    bgp_policy::{
-        self, AgeRule, BestPathInputs, MedEvidence, MedRule, PolicyCandidate, PolicyConfig,
-        StepResult,
+use pcap_evidence_bgp::{
+    analysis::policy::{
+        self as bgp_policy, AgeRule, BestPathInputs, MedEvidence, MedRule, PolicyCandidate,
+        PolicyConfig, StepResult,
     },
-    bgp_rib::{
-        self, AdjRibIn, PathId, RibAction, RibEvent, RibEventKind, RibScope, RouteStatus,
-        VersionDisposition,
+    rib::adj_rib_in::{
+        self as bgp_rib, AdjRibIn, PathId, RibAction, RibEvent, RibEventKind, RibScope,
+        RouteStatus, VersionDisposition,
     },
-    bgp_session::{
-        self, Capability, CapabilityContext, Event, EventKind, Family, OpenAdvertisement,
-        PartitionKind, ProtocolResetKind, SessionKey, SessionObserver, SourcePartition, StaleKind,
+    rib::legacy::candidate_state::{CandidateState, ImportScope, Observation, PrefixIdentity},
+    session::observer::{
+        self as bgp_session, Capability, CapabilityContext, Event, EventKind, Family,
+        OpenAdvertisement, PartitionKind, ProtocolResetKind, SessionKey, SessionObserver,
+        SourcePartition, StaleKind,
     },
-    bgp_state::{CandidateState, ImportScope, Observation, PrefixIdentity},
-    Limits,
 };
+use pcap_evidence_bgp::{
+    model::source::ImportContext, model::source::ObservationClock, model::source::SourceBatch,
+    model::source::SourceRange, wire::ImportedRouteObservation, wire::PathAttributes, wire::Prefix,
+    wire::RouteAction,
+};
+use pcap_evidence_core::depth::Limits;
 use std::net::{IpAddr, Ipv4Addr};
 
 fn partition() -> SourcePartition {
@@ -1310,7 +1314,7 @@ fn policy_excludes_stale_and_rejected_candidates() {
 fn legacy_adapter_preserves_exact_candidate_snapshot() {
     let mut legacy = CandidateState::new(Limits::default()).unwrap();
     for (id, med) in [("a", 10), ("b", 20)] {
-        let normalized = bgp::normalize_imported(
+        let normalized = pcap_evidence_bgp::import::context::normalize_imported(
             ImportedRouteObservation {
                 source_id: "legacy-source".into(),
                 record_id: id.into(),

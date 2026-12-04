@@ -4,14 +4,14 @@ use pcap_evidence::{
     provenance::{EvidenceBytes, PacketId},
     sha256,
 };
-use pcap_evidence_product::deep::{
-    bgp::PcapMetadata,
-    bgp_mrt::MrtLimits,
-    bgp_mrt_store::MrtReplayOptions,
-    bgp_persisted::{PolicyProfile, Query, VerifiedStore},
-    bgp_store::JournalWriter,
-    Limits,
+use pcap_evidence_bgp::{
+    import::mrt::container::MrtLimits,
+    persisted::{PolicyProfile, Query, VerifiedStore},
+    store::captured::JournalWriter,
+    store::mrt_blob::MrtReplayOptions,
+    wire::PcapMetadata,
 };
+use pcap_evidence_core::depth::Limits;
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -303,7 +303,7 @@ fn captured_update(
         .unwrap();
 }
 fn captured_rejection_occurrences(
-    archive: &pcap_evidence_product::deep::bgp_store::ReplayArchive,
+    archive: &pcap_evidence_bgp::store::captured::ReplayArchive,
 ) -> Vec<String> {
     archive
         .observations
@@ -330,7 +330,7 @@ fn captured_rejection_occurrences(
 
 #[test]
 fn captured_native_rejections_reach_fresh_query_policy_and_preserve_accepted_routes() {
-    use pcap_evidence_product::deep::{bgp_rib::RouteStatus, bgp_store};
+    use pcap_evidence_bgp::{rib::adj_rib_in::RouteStatus, store::captured as bgp_store};
     let scratch = Scratch::new();
     let path = scratch.path("native-rejections.journal");
     let ns = [61; 32];
@@ -594,7 +594,7 @@ fn captured_native_rejections_reach_fresh_query_policy_and_preserve_accepted_rou
 
 #[test]
 fn captured_native_rejections_keep_end_clear_and_reused_session_occurrences_historical() {
-    use pcap_evidence_product::deep::bgp_store;
+    use pcap_evidence_bgp::store::captured as bgp_store;
     let scratch = Scratch::new();
     let path = scratch.path("rejection-history.journal");
     let ns = [62; 32];
@@ -724,7 +724,10 @@ fn captured_native_rejections_keep_end_clear_and_reused_session_occurrences_hist
 
 #[test]
 fn imported_rejections_reach_rich_query_and_policy_without_replacing_active_routes() {
-    use pcap_evidence_product::deep::{bgp_bmp_store, bgp_mrt_store, bgp_rib::RouteStatus};
+    use pcap_evidence_bgp::{
+        rib::adj_rib_in::RouteStatus, store::bmp_blob as bgp_bmp_store,
+        store::mrt_blob as bgp_mrt_store,
+    };
     for format in ["mrt", "bmp"] {
         let scratch = Scratch::new();
         let raw = relationship_source_with_rejections(format, 2);
@@ -752,7 +755,7 @@ fn imported_rejections_reach_rich_query_and_policy_without_replacing_active_rout
         );
         let path = workspace.join(format!("bgp.{format}"));
         let options = MrtReplayOptions {
-            peer_relationship: Some(pcap_evidence_product::deep::bgp::PeerRelationship::Internal),
+            peer_relationship: Some(pcap_evidence_bgp::wire::PeerRelationship::Internal),
         };
         let (entries, rejected, observations) = if format == "mrt" {
             let replay = bgp_mrt_store::replay_with_options(
@@ -1810,7 +1813,7 @@ fn multi_store_association_same_capture_clock_keeps_unknown_uncertainty() {
 
 #[test]
 fn captured_rejected_record_gaps_only_its_session_and_budget_failure_is_not_rejection() {
-    use pcap_evidence_product::deep::{bgp_rib::RouteStatus, bgp_store};
+    use pcap_evidence_bgp::{rib::adj_rib_in::RouteStatus, store::captured as bgp_store};
     let scratch = Scratch::new();
     let path = scratch.path("gap.journal");
     let namespace = [21; 32];
@@ -1956,7 +1959,7 @@ fn captured_rejected_record_gaps_only_its_session_and_budget_failure_is_not_reje
 
 #[test]
 fn imported_collector_equivalence_keeps_checkpoints_and_never_invents_active_winner() {
-    use pcap_evidence_product::deep::{bgp_mrt::MrtSource, bgp_mrt_store};
+    use pcap_evidence_bgp::{import::mrt::container::MrtSource, store::mrt_blob as bgp_mrt_store};
     // Independent finite TABLE_DUMP_V2 construction: one four-octet-AS IPv4
     // peer and two entries for the same prefix with distinct originated times.
     fn record(seconds: u32, subtype: u16, body: &[u8]) -> Vec<u8> {
@@ -2066,7 +2069,7 @@ fn imported_collector_equivalence_keeps_checkpoints_and_never_invents_active_win
 
 #[test]
 fn captured_end_clear_reuse_keeps_terminal_history_and_exact_occurrence_selection() {
-    use pcap_evidence_product::deep::bgp_store;
+    use pcap_evidence_bgp::store::captured as bgp_store;
     fn send(w: &mut JournalWriter, ns: [u8; 32], frame: u64, bytes: Vec<u8>) {
         let evidence = EvidenceBytes::from_packet(
             &bytes,
@@ -2140,7 +2143,7 @@ fn captured_end_clear_reuse_keeps_terminal_history_and_exact_occurrence_selectio
     assert_eq!(archive.route_entries.len(), 3);
     assert_eq!(
         archive.route_entries[1].status,
-        pcap_evidence_product::deep::bgp_rib::RouteStatus::Withdrawn
+        pcap_evidence_bgp::rib::adj_rib_in::RouteStatus::Withdrawn
     );
     assert_eq!(archive.rejected_records, 0);
     assert_eq!(
@@ -2183,7 +2186,7 @@ fn captured_end_clear_reuse_keeps_terminal_history_and_exact_occurrence_selectio
     assert!(!out.contains("\"selected\":\"rib:0\""));
     assert!(!out.contains("\"selected\":\"rib:1\""));
     assert!(out.contains("original_partition_id"));
-    use pcap_evidence_product::deep::bgp_association::{
+    use pcap_evidence_bgp::analysis::association::{
         DimensionRule, DirectionRule, Policy, SpatialRule, TimePolicy,
     };
     let policy = Policy {

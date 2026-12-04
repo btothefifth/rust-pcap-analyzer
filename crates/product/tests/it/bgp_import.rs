@@ -4,18 +4,16 @@ use pcap_evidence::{
     provenance::{EvidenceBytes, PacketId},
     sha256, ErrorCode,
 };
-use pcap_evidence_product::deep::{
-    bgp::{
-        self, ImportedRouteObservation, PathAttributes, PcapMetadata, Prefix, RouteAction,
-        SessionState,
-    },
-    bgp_import::{
-        self, ClockPolicy, GenerationBoundary, ImportContext, ObservationClock, SourceBatch,
-        SourceRange,
-    },
-    bgp_state::{CandidateApplyStatus, CandidateState, EffectKind, ImportScope, Observation},
-    Limits,
+use pcap_evidence_bgp::rib::legacy::candidate_state::{
+    CandidateApplyStatus, CandidateState, EffectKind, ImportScope, Observation,
 };
+use pcap_evidence_bgp::{
+    model::source::ClockPolicy, model::source::GenerationBoundary, model::source::ImportContext,
+    model::source::ObservationClock, model::source::SourceBatch, model::source::SourceRange,
+    session::layout::SessionState, wire::ImportedRouteObservation, wire::PathAttributes,
+    wire::PcapMetadata, wire::Prefix, wire::RouteAction,
+};
+use pcap_evidence_core::depth::Limits;
 
 const HASH_A: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
 const HASH_B: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
@@ -76,7 +74,12 @@ fn input(c: &ImportContext, id: &str, action: RouteAction) -> ImportedRouteObser
     }
 }
 fn normalized(c: &ImportContext, id: &str, action: RouteAction) -> Json {
-    bgp_import::normalize_with_context(input(c, id, action), c.clone(), &Limits::default()).unwrap()
+    pcap_evidence_bgp::import::context::normalize_with_context(
+        input(c, id, action),
+        c.clone(),
+        &Limits::default(),
+    )
+    .unwrap()
 }
 fn observation(c: &ImportContext, id: &str, action: RouteAction) -> Observation {
     Observation::from_normalized(&normalized(c, id, action), None, &Limits::default()).unwrap()
@@ -85,7 +88,7 @@ fn boundary(c: &ImportContext, id: &str) -> Observation {
     let mut next = c.clone();
     next.generation += 1;
     next.direction = None;
-    let v = bgp_import::normalize_boundary(
+    let v = pcap_evidence_bgp::import::context::normalize_boundary(
         next,
         GenerationBoundary {
             previous_generation: c.generation,
@@ -120,7 +123,7 @@ fn typed_context_round_trip_preserves_exact_metadata_and_ranges() {
 #[test]
 fn legacy_api_has_explicit_unknowns_and_accepts_old_zero_placeholder() {
     let c = context();
-    let mut j = bgp::normalize_imported(
+    let mut j = pcap_evidence_bgp::import::context::normalize_imported(
         input(&c, "legacy", RouteAction::Announce),
         &Limits::default(),
     )
@@ -161,7 +164,7 @@ fn legacy_api_has_explicit_unknowns_and_accepts_old_zero_placeholder() {
 #[test]
 fn new_and_old_legacy_envelopes_can_omit_context_without_guessing_a_batch() {
     let c = context();
-    let mut j = bgp::normalize_imported(
+    let mut j = pcap_evidence_bgp::import::context::normalize_imported(
         input(&c, "legacy", RouteAction::Announce),
         &Limits::default(),
     )
@@ -372,7 +375,7 @@ fn malformed_boundary_successor_direction_reason_and_overflow_are_rejected() {
         let mut c = context();
         c.generation = generation;
         c.direction = direction;
-        assert!(bgp_import::normalize_boundary(
+        assert!(pcap_evidence_bgp::import::context::normalize_boundary(
             c,
             GenerationBoundary {
                 previous_generation: previous,
@@ -397,7 +400,12 @@ fn changed_record_payload_is_a_conflict_not_a_vote_and_does_not_escape_partition
         .unwrap();
     let mut changed = input(&c, "r", RouteAction::Announce);
     changed.attributes.med = Some(6);
-    let j = bgp_import::normalize_with_context(changed, c.clone(), &Limits::default()).unwrap();
+    let j = pcap_evidence_bgp::import::context::normalize_with_context(
+        changed,
+        c.clone(),
+        &Limits::default(),
+    )
+    .unwrap();
     let o = Observation::from_normalized(&j, None, &Limits::default()).unwrap();
     assert_eq!(
         s.apply(o.clone()).unwrap().status,
@@ -420,7 +428,9 @@ fn clock_uncertainty_and_unknown_timestamp_are_not_zero_or_ordering() {
     };
     let mut value = input(&c, "r", RouteAction::Announce);
     value.observed_at_ns = None;
-    let j = bgp_import::normalize_with_context(value, c, &Limits::default()).unwrap();
+    let j =
+        pcap_evidence_bgp::import::context::normalize_with_context(value, c, &Limits::default())
+            .unwrap();
     assert_eq!(get(&j, "observed_at_ns"), &Json::Null);
     let clock = get(get(&j, "import_context"), "clock");
     assert_eq!(get(clock, "reported_uncertainty_ns"), &Json::Null);
@@ -440,7 +450,12 @@ fn reversed_clock_labels_do_not_reorder_announcements_and_withdrawals() {
     w.observed_at_ns = Some(i64::MIN);
     let mut s = state();
     for v in [a, w] {
-        let j = bgp_import::normalize_with_context(v, c.clone(), &Limits::default()).unwrap();
+        let j = pcap_evidence_bgp::import::context::normalize_with_context(
+            v,
+            c.clone(),
+            &Limits::default(),
+        )
+        .unwrap();
         s.apply(Observation::from_normalized(&j, None, &Limits::default()).unwrap())
             .unwrap();
     }
@@ -579,7 +594,12 @@ fn mismatched_outer_source_session_peer_generation_and_direction_are_rejected() 
     }
     let mut v = input(&c, "r", RouteAction::Announce);
     v.session = None;
-    assert!(bgp_import::normalize_with_context(v, c.clone(), &Limits::default()).is_err());
+    assert!(pcap_evidence_bgp::import::context::normalize_with_context(
+        v,
+        c.clone(),
+        &Limits::default()
+    )
+    .is_err());
     assert!(Observation::from_normalized(
         &normalized(&c, "r", RouteAction::Announce),
         Some(ImportScope {
@@ -682,7 +702,7 @@ fn legacy_normalizer_enforces_bounds_before_path_allocation() {
     let mut v = input(&c, "r", RouteAction::Announce);
     v.attributes.communities = vec![1; 1025];
     assert_eq!(
-        bgp::normalize_imported(v, &Limits::default())
+        pcap_evidence_bgp::import::context::normalize_imported(v, &Limits::default())
             .unwrap_err()
             .code,
         ErrorCode::LimitExceeded
@@ -690,14 +710,14 @@ fn legacy_normalizer_enforces_bounds_before_path_allocation() {
     let mut v = input(&c, "r", RouteAction::Announce);
     v.source_id = "x".repeat(1025);
     assert_eq!(
-        bgp::normalize_imported(v, &Limits::default())
+        pcap_evidence_bgp::import::context::normalize_imported(v, &Limits::default())
             .unwrap_err()
             .code,
         ErrorCode::LimitExceeded
     );
     let mut v = input(&c, "r", RouteAction::Announce);
     v.prefix.address[3] = 1;
-    assert!(bgp::normalize_imported(v, &Limits::default()).is_err());
+    assert!(pcap_evidence_bgp::import::context::normalize_imported(v, &Limits::default()).is_err());
 }
 #[test]
 fn aggregate_span_route_and_partition_exhaustion_leave_snapshot_unchanged() {
@@ -828,7 +848,7 @@ fn captured_and_imported_envelopes_share_schema_but_not_context_or_candidates() 
         },
         54,
     );
-    let captured = bgp::decode_pcap(
+    let captured = pcap_evidence_bgp::session::decode::decode_pcap(
         &raw,
         PcapMetadata {
             source_id: "synthetic-source".into(),
@@ -859,8 +879,11 @@ fn captured_and_imported_envelopes_share_schema_but_not_context_or_candidates() 
 #[test]
 fn same_source_record_legacy_and_contextual_imports_cannot_merge() {
     let c = context();
-    let legacy =
-        bgp::normalize_imported(input(&c, "r", RouteAction::Announce), &Limits::default()).unwrap();
+    let legacy = pcap_evidence_bgp::import::context::normalize_imported(
+        input(&c, "r", RouteAction::Announce),
+        &Limits::default(),
+    )
+    .unwrap();
     let mut s = state();
     s.apply(
         Observation::from_normalized(
