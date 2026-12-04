@@ -2637,3 +2637,54 @@ mod provisional_transport {
         }
     }
 }
+
+/// R5: the stream raises the snapshot decoder's Modbus issue names; a cut at
+/// the end of a run also says where the run ended.
+#[test]
+fn modbus_issue_names_match_the_snapshot_and_record_the_cut() {
+    use tiny_capture::{capture, tcp};
+    let req = [0, 1, 0, 0, 0, 6, 1, 3, 0, 9, 0, 1];
+    let issues = |raw: &[u8]| -> Vec<(String, String)> {
+        let mut config = StreamConfig::default();
+        config.base.modbus_ports = vec![2000];
+        run(raw, config)
+            .events
+            .iter()
+            .filter(|e| e.kind == EventKind::ProtocolIssue)
+            .map(|e| {
+                let data = json::document(e.data.encode());
+                (
+                    data.str_at("reason").to_owned(),
+                    data.get("cut_at")
+                        .map(|cut| cut.as_str().unwrap_or_default().to_owned())
+                        .unwrap_or_default(),
+                )
+            })
+            .collect()
+    };
+    let mut tail = req.to_vec();
+    tail.extend_from_slice(&req[..6]);
+    let anchored = capture(&[
+        tcp(false, 100, 0, 2, &[]),
+        tcp(true, 500, 101, 0x12, &[]),
+        tcp(false, 101, 501, 0x18, &tail),
+    ]);
+    assert_eq!(
+        issues(&anchored),
+        [(
+            "truncated_modbus_mbap".to_owned(),
+            "gap_or_window_end".to_owned()
+        )]
+    );
+    let mut adu_cut = req.to_vec();
+    adu_cut.extend_from_slice(&req[..11]);
+    let midstream = capture(&[tcp(false, 101, 501, 0x18, &adu_cut)]);
+    let names: Vec<_> = issues(&midstream)
+        .into_iter()
+        .map(|(name, _)| name)
+        .collect();
+    assert_eq!(
+        names,
+        ["modbus_start_boundary_unverified", "truncated_modbus_adu"]
+    );
+}

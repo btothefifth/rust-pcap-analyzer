@@ -403,36 +403,6 @@ pub fn rows() -> Vec<Row> {
             KnownDivergence(P5),
             "verdict name: a DNP3 CONFIRM",
         ),
-        row(
-            &[Facet::ProtocolIssues],
-            names(&["modbus:modbus_start_boundary_unverified"]),
-            Absent,
-            KnownDivergence(P5),
-            "Modbus stream not anchored at a SYN: snapshot raises an issue, stream only \
-             marks each message boundary_verified=false",
-        ),
-        row(
-            &[Facet::ProtocolIssues],
-            names(&["modbus:unsupported_modbus_function_or_role"]),
-            Absent,
-            KnownDivergence(P5),
-            "unsupported Modbus function or role: snapshot raises an issue, stream only \
-             lowers the message status",
-        ),
-        row(
-            &[Facet::ProtocolIssues],
-            names(&["modbus:truncated_modbus_mbap"]),
-            names(&["modbus:incomplete_application_at_gap_or_window_end"]),
-            KnownDivergence(P5),
-            "issue name: trailing bytes shorter than an MBAP header",
-        ),
-        row(
-            &[Facet::ProtocolIssues],
-            names(&["modbus:truncated_modbus_adu"]),
-            names(&["modbus:incomplete_application_at_gap_or_window_end"]),
-            KnownDivergence(P5),
-            "issue name: trailing bytes shorter than the declared ADU",
-        ),
     ];
     for (index, row) in rows.iter().enumerate() {
         let present = |expect: &Expect| matches!(expect, Expect::Present);

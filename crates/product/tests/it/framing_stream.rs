@@ -71,6 +71,7 @@ impl StreamAnalyzer for SplitAnalyzer {
                     offset: input.offset + start as i64,
                     bytes: &bytes,
                     boundary_verified: input.boundary_verified,
+                    start_anchored: input.start_anchored && start == 0,
                 },
                 output,
             )?;

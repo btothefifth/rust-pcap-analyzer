@@ -187,6 +187,7 @@ impl AnalyzerPlugin for Builtin {
                     buffer: EvidenceBytes::default(),
                     offset: 0,
                     boundary: false,
+                    next: None,
                     limits,
                     work: 0,
                     http_done: false,
@@ -246,13 +247,16 @@ impl AnalyzerPlugin for Builtin {
 /// window: an incomplete or refused unit by its captured transaction prefix,
 /// any other issue (a framing failure) with every transaction of the flow.
 fn modbus_issue_key(code: &str, bytes: &EvidenceBytes, out: &Output<'_>) -> Option<String> {
-    if !matches!(
-        code,
-        "incomplete_application_at_gap_or_window_end"
-            | "modbus_application_bytes"
-            | "modbus_protocol_messages"
-    ) {
-        return Some(String::new());
+    match code {
+        "truncated_modbus_mbap"
+        | "truncated_modbus_adu"
+        | "modbus_application_bytes"
+        | "modbus_protocol_messages" => {}
+        // Informational: the unit is still a message of the window.
+        "modbus_start_boundary_unverified"
+        | "unsupported_modbus_function_or_role"
+        | "invalid_modbus_pdu_shape" => return None,
+        _ => return Some(String::new()),
     }
     let role = if out.ports.contains(&out.context.source.port)
         && !out.ports.contains(&out.context.destination.port)
@@ -466,6 +470,8 @@ struct Framer {
     buffer: EvidenceBytes,
     offset: i64,
     boundary: bool,
+    /// The offset that continues the current run of input, if any.
+    next: Option<i64>,
     limits: AnalyzerLimits,
     work: usize,
     http_done: bool,
@@ -680,6 +686,13 @@ impl StreamAnalyzer for Framer {
         if self.http_done {
             return Ok(());
         }
+        let new_run = self.next != Some(input.offset);
+        self.next = input.offset.checked_add(extent);
+        if new_run && matches!(self.kind, Kind::Modbus) && !input.start_anchored {
+            // The snapshot decoder's rule: a run that does not start at the
+            // SYN-anchored first byte may start inside an ADU.
+            out.issue("modbus", "modbus_start_boundary_unverified", input.bytes)?;
+        }
         if self.buffer.is_empty() {
             self.offset = input.offset;
             self.boundary = input.boundary_verified;
@@ -697,11 +710,29 @@ impl StreamAnalyzer for Framer {
         self.finish(out)?;
         self.http_done = false;
         self.boundary = false;
+        self.next = None;
         out.issue(Builtin(self.kind).name(), reason, &EvidenceBytes::default())
     }
     fn finish(&mut self, out: &mut Output<'_>) -> Result<()> {
         if matches!(self.kind, Kind::Dnp3) && !self.buffer.is_empty() {
             decode_dnp(&self.buffer, self.offset, self.boundary, out, &self.limits)?;
+            self.buffer = EvidenceBytes::default();
+        } else if matches!(self.kind, Kind::Modbus) && !self.buffer.is_empty() {
+            // The snapshot decoder's names; the stream also records that the
+            // run ended at a gap or at the end of its analysis window.
+            // Seven bytes: the MBAP header with its unit identifier, the
+            // snapshot decoder's bound.
+            let code = if self.buffer.len() < 7 {
+                "truncated_modbus_mbap"
+            } else {
+                "truncated_modbus_adu"
+            };
+            out.issue_with(
+                "modbus",
+                code,
+                &self.buffer,
+                vec![("cut_at", "gap_or_window_end".into())],
+            )?;
             self.buffer = EvidenceBytes::default();
         } else if !self.buffer.is_empty() {
             out.issue(
@@ -824,6 +855,13 @@ fn emit_modbus(
         status,
     )?;
     let message = ModbusMessage::from_adu(raw.clone(), decoded_role, at, boundary)?;
+    // The snapshot decoder's issues for the same message.
+    if !message.semantics_supported {
+        out.issue("modbus", "unsupported_modbus_function_or_role", raw)?;
+    }
+    if !message.shape_valid {
+        out.issue("modbus", "invalid_modbus_pdu_shape", raw)?;
+    }
     let unit = ModbusUnit {
         context: out.context.clone(),
         message,

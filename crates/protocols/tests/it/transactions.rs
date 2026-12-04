@@ -1,4 +1,5 @@
-//! The DNP3 and Modbus rules of the one transaction correlator.
+//! The DNP3 and Modbus rules of the one transaction correlator, and the Modbus
+//! issue names both engines raise.
 use pcap_evidence_core::provenance::{EvidenceBytes, PacketId};
 use pcap_evidence_core::tcp::{StreamChunk, StreamResult};
 use pcap_evidence_core::Limits;
@@ -249,4 +250,47 @@ fn r4_dnp3_on_a_lossy_flow_pairs_and_does_not_claim_absence() {
         [Verdict::Unanswered]
     );
     assert_eq!(dnp3_verdicts(&[(&response, context(1))]), [Verdict::Orphan]);
+}
+
+fn modbus_issues(data: &[u8], anchored: bool) -> Vec<&'static str> {
+    let stream = StreamResult {
+        base_sequence: None,
+        anchored_by_syn: anchored,
+        chunks: vec![StreamChunk {
+            offset: 0,
+            bytes: bytes(data, 1),
+        }],
+        gaps: vec![],
+        conflicts: vec![],
+        duplicate_observed_bytes: 0,
+    };
+    pcap_evidence_protocols::modbus::decode(&stream, Role::Request, &Limits::default())
+        .expect("Modbus decode")
+        .issues
+        .iter()
+        .map(|issue| issue.code)
+        .collect()
+}
+
+/// R5: the issue names both engines raise: an unanchored start, a function
+/// outside the supported subset, and a truncated header or ADU.
+#[test]
+fn r5_modbus_issue_names_distinguish_boundary_support_and_truncation() {
+    let read = modbus::adu(5, 1, &READ);
+    assert!(modbus_issues(&read, true).is_empty());
+    assert_eq!(
+        modbus_issues(&read, false),
+        ["modbus_start_boundary_unverified"]
+    );
+    let custom = modbus::adu(6, 1, &[0x41, 1, 2]);
+    assert_eq!(
+        modbus_issues(&custom, true),
+        ["unsupported_modbus_function_or_role"]
+    );
+    let mut header_cut = read.clone();
+    header_cut.extend_from_slice(&read[..6]);
+    assert_eq!(modbus_issues(&header_cut, true), ["truncated_modbus_mbap"]);
+    let mut adu_cut = read.clone();
+    adu_cut.extend_from_slice(&read[..read.len() - 1]);
+    assert_eq!(modbus_issues(&adu_cut, true), ["truncated_modbus_adu"]);
 }

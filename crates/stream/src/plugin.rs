@@ -95,6 +95,8 @@ pub struct StreamInput<'a> {
     pub offset: i64,
     pub bytes: &'a EvidenceBytes,
     pub boundary_verified: bool,
+    /// The input starts its direction's stream at the SYN-anchored first byte.
+    pub start_anchored: bool,
 }
 pub struct DatagramInput<'a> {
     pub bytes: &'a EvidenceBytes,
@@ -314,16 +316,28 @@ impl Output<'_> {
         code: impl Into<String>,
         bytes: &EvidenceBytes,
     ) -> Result<()> {
+        self.issue_with(protocol, code, bytes, Vec::new())
+    }
+    /// [`Output::issue`] with `fields` added to the issue's data.
+    pub fn issue_with(
+        &mut self,
+        protocol: &'static str,
+        code: impl Into<String>,
+        bytes: &EvidenceBytes,
+        fields: Vec<(&'static str, Json)>,
+    ) -> Result<()> {
         if *self.remaining == 0 {
             return Err(Error::limit("plugin_events"));
         }
         *self.remaining -= 1;
         let code: String = code.into();
         let key = self.rules.issue_key(&code, bytes, self);
+        let mut data = vec![("reason", code.into())];
+        data.extend(fields);
         let mut e = Event::new(
             EventKind::ProtocolIssue,
             EvidenceStatus::Incomplete,
-            Json::object([("reason", code.into())]),
+            Json::object(data),
         );
         e.session = Some(self.context.session);
         e.direction = Some(self.context.direction);
@@ -670,6 +684,7 @@ impl Registry {
                                 offset: chunk.offset,
                                 bytes: &chunk.bytes,
                                 boundary_verified: ctx.boundary_verified,
+                                start_anchored: stream.anchored_by_syn && chunk.offset == 0,
                             },
                             &mut out,
                         )
