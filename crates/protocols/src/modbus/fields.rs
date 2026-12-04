@@ -472,20 +472,23 @@ fn render<'a>(
             crate::report::as_json(report)
         })
         .collect();
-    let result = Json::object([
-        ("schema", "pcap-evidence.modbus-alternatives.v2".into()),
-        (
-            "selection",
-            if role == Role::Unknown {
-                "unresolved_role"
-            } else {
-                "caller_supplied_role"
-            }
-            .into(),
-        ),
-        ("interpretations", Json::Array(interpretations)),
-        ("device_effect_established", false.into()),
-    ]);
+    let result = Json::object(
+        [
+            ("schema", "pcap-evidence.modbus-alternatives.v2".into()),
+            (
+                "selection",
+                if role == Role::Unknown {
+                    "unresolved_role"
+                } else {
+                    "caller_supplied_role"
+                }
+                .into(),
+            ),
+            ("interpretations", Json::Array(interpretations)),
+        ]
+        .into_iter()
+        .chain(crate::claims::members(crate::claims::DEVICE_EFFECT)),
+    );
     match result.encoded_len_bounded(limits.max_json_bytes) {
         Ok(_) => result,
         Err(e) => Json::object([

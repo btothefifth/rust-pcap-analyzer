@@ -493,7 +493,8 @@ pub struct FlowStart {
 }
 /// The fixed claims of `flow.start`, after its identity basis: a window's flow
 /// is not claimed to be a new physical connection. Every value is `false`.
-pub const FLOW_START_CLAIMS: &[(&str, bool)] = &[("new_physical_connection_claimed", false)];
+pub const FLOW_START_CLAIMS: pcap_evidence_core::claims::Claims =
+    &[("new_physical_connection_claimed", false)];
 impl FlowStart {
     pub fn json(&self) -> Json {
         let mut fields = vec![
@@ -501,11 +502,7 @@ impl FlowStart {
             ("window_id", Json::int(self.window_id)),
             ("identity_basis", self.identity_basis.into()),
         ];
-        fields.extend(
-            FLOW_START_CLAIMS
-                .iter()
-                .map(|&(key, value)| (key, Json::Bool(value))),
-        );
+        fields.extend(pcap_evidence_core::claims::members(FLOW_START_CLAIMS));
         // An operational fact, not a claim: windows keep no earlier history.
         fields.push(("cross_window_history_retained", false.into()));
         Json::object(fields)

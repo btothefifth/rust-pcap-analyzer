@@ -146,7 +146,7 @@ fn cip(b: &[u8], d: &mut Frame) -> Result<()> {
                 "service_data_sha256",
                 sha256::hex(&sha256::digest(&c[body..])).into(),
             ));
-            fields.push(("device_effect_established", false.into()));
+            fields.extend(crate::claims::members(crate::claims::DEVICE_EFFECT));
             messages.push(Json::Object(fields));
         }
         at = end;

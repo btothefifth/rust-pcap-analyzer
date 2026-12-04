@@ -1,9 +1,17 @@
-//! The claims of the stream, product and depth outputs are fixed: across every
-//! golden case, each claim key renders only as `false`.
+//! The claims of the snapshot, stream, product, depth and history outputs are
+//! fixed: across every golden case, each claim key renders only as `false`, and
+//! each key renders somewhere. The keys are those of the claims tables
+//! (`pcap_evidence_core::claims`): the protocol renderings, the snapshot's DNP3
+//! confirmation candidate, the history pipeline summary, the depth sink and
+//! `flow.start`.
 use std::path::Path;
 
-const KEYS: [&str; 5] = [
+const KEYS: [&str; 9] = [
     "device_effect_established",
+    "normative_conformance_certified",
+    "acceptance_established",
+    "complete_application_history",
+    "endpoint_truth_established",
     "endpoint_state_established",
     "causality_established",
     "endpoint_state_claimed",
@@ -25,7 +33,14 @@ fn walk(dir: &Path, found: &mut Vec<std::path::PathBuf>) {
 fn every_rendered_claim_in_the_goldens_is_false() {
     let golden = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../golden");
     let mut files = Vec::new();
-    for engine in ["stream", "product", "depth"] {
+    for engine in [
+        "snapshot",
+        "stream",
+        "product",
+        "depth",
+        "history",
+        "history-app",
+    ] {
         walk(&golden.join(engine), &mut files);
     }
     assert!(!files.is_empty());

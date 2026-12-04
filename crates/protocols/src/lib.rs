@@ -16,6 +16,7 @@ pub mod api;
 pub mod bacnet;
 pub mod ber;
 pub mod cip;
+pub mod claims;
 pub mod depth;
 pub mod dnp3;
 pub mod fieldbus;

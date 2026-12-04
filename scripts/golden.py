@@ -178,6 +178,24 @@ def collect() -> dict[str, dict]:
                 "pcap-evidence", ["inspect", rel(capture)], scrub
             )
 
+        # The DNP3 confirmation capture the snapshot tests keep as hex: the
+        # only corpus input with a confirmation candidate, whose claims the
+        # rendered-claims test reads from this case.
+        hex_fixture = ROOT / "crates/snapshot/tests/fixtures/dnp3_confirmations_capture.hex"
+        confirmations = scratch / "dnp3_confirmations.pcap"
+        confirmations.write_bytes(
+            bytes.fromhex(
+                next(
+                    line
+                    for line in hex_fixture.read_text().splitlines()
+                    if line and not line.startswith("#")
+                )
+            )
+        )
+        cases["snapshot/analyze/dnp3_confirmations"] = run(
+            "pcap-evidence", ["analyze", str(confirmations)], scrub
+        )
+
         # The snapshot's optional tunnel decoding, over the tunnel fixtures.
         for capture in core + history:
             if "gre" in capture.name:

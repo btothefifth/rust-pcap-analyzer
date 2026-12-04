@@ -10,6 +10,7 @@ use crate::{
     workspace::{self, Quota, Workspace, JOURNAL, PACKETS, PLACEMENTS, SEALED, STATE},
     Error, ErrorCode, Result,
 };
+use pcap_evidence_core::claims::{members, Claims};
 use pcap_evidence_core::{
     capture::{CaptureReader, ParseMode},
     pipeline::{
@@ -47,6 +48,12 @@ impl Cancellation {
         }
     }
 }
+/// The fixed claims of a pipeline summary (`pcap-evidence.history-summary.v1`,
+/// [`pcap_evidence_core::claims`]).
+pub const SUMMARY_CLAIMS: Claims = &[
+    ("complete_application_history", false),
+    ("endpoint_truth_established", false),
+];
 #[derive(Clone, Debug)]
 pub struct Summary {
     pub source: SourceIdentity,
@@ -60,26 +67,28 @@ pub struct Summary {
 impl Summary {
     pub fn json(&self) -> pcap_evidence_core::json::Json {
         use pcap_evidence_core::json::Json;
-        Json::object([
-            ("schema", "pcap-evidence.history-summary.v1".into()),
-            ("source_sha256", sha256::hex(&self.source.sha256).into()),
-            ("source_bytes", self.source.bytes.to_string().into()),
-            ("packets", self.packets.to_string().into()),
-            ("tcp_records", self.tcp_records.to_string().into()),
-            ("notices", self.notices.to_string().into()),
-            ("intervals", self.intervals.to_string().into()),
-            (
-                "logical_disk_high_water",
-                self.disk_high_water.to_string().into(),
-            ),
-            ("journal_sealed", self.sealed.into()),
-            (
-                "history_scope",
-                "retained_tcp_observations_and_generation_hypotheses".into(),
-            ),
-            ("complete_application_history", false.into()),
-            ("endpoint_truth_established", false.into()),
-        ])
+        Json::object(
+            [
+                ("schema", "pcap-evidence.history-summary.v1".into()),
+                ("source_sha256", sha256::hex(&self.source.sha256).into()),
+                ("source_bytes", self.source.bytes.to_string().into()),
+                ("packets", self.packets.to_string().into()),
+                ("tcp_records", self.tcp_records.to_string().into()),
+                ("notices", self.notices.to_string().into()),
+                ("intervals", self.intervals.to_string().into()),
+                (
+                    "logical_disk_high_water",
+                    self.disk_high_water.to_string().into(),
+                ),
+                ("journal_sealed", self.sealed.into()),
+                (
+                    "history_scope",
+                    "retained_tcp_observations_and_generation_hypotheses".into(),
+                ),
+            ]
+            .into_iter()
+            .chain(members(SUMMARY_CLAIMS)),
+        )
     }
 }
 #[derive(Clone, Debug)]
@@ -656,4 +665,14 @@ pub fn recover_file(
         ));
     }
     Ok(result)
+}
+
+#[cfg(test)]
+mod claims_tests {
+    #[test]
+    fn every_claim_is_false_and_made_once_per_object() {
+        assert!(pcap_evidence_core::claims::all_false_and_unique(&[
+            super::SUMMARY_CLAIMS
+        ]));
+    }
 }

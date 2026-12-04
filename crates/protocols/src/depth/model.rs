@@ -151,13 +151,13 @@ impl Report {
         Ok(())
     }
     pub fn json(&self) -> Json {
-        Json::object([
+        let head = [
             ("schema", VERSION.into()),
             ("protocol", self.protocol.into()),
             ("support", self.support.into()),
             ("interpretation", "independent_bounded_subset".into()),
-            ("device_effect_established", false.into()),
-            ("normative_conformance_certified", false.into()),
+        ];
+        let tail = [
             (
                 "evidence",
                 pcap_evidence_core::provenance::Evidence::bytes(&self.evidence).json(),
@@ -185,7 +185,12 @@ impl Report {
                     ])
                 })),
             ),
-        ])
+        ];
+        Json::object(
+            head.into_iter()
+                .chain(crate::claims::members(crate::claims::REPORT))
+                .chain(tail),
+        )
     }
     pub fn encode(&self) -> Result<String> {
         self.json().encode_bounded(self.limits.output_bytes)

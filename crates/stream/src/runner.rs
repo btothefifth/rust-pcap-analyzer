@@ -514,7 +514,6 @@ impl PacketObserver for Emitter<'_> {
         let meta = start.packet.meta;
         let record_offset = start.packet.record_offset;
         let id = start.id;
-        let exact = start.time;
         let data_offset = record_offset
             .checked_add(meta.data_offset as u64)
             .ok_or_else(|| Error::limit("packet_offset"))?;

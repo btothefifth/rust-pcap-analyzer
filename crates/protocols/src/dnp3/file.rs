@@ -311,20 +311,26 @@ impl FileReconciler {
             Parsed::None => return Ok(None),
             Parsed::Objects(objects) => objects,
             Parsed::Unsupported(reason) => {
-                return Ok(Some(Json::object([
-                    ("schema", "pcap-evidence.dnp3-file-reconciliation.v1".into()),
-                    ("status", "unsupported".into()),
-                    ("reason", reason.into()),
-                    ("device_effect_established", false.into()),
-                ])))
+                return Ok(Some(Json::object(
+                    [
+                        ("schema", "pcap-evidence.dnp3-file-reconciliation.v1".into()),
+                        ("status", "unsupported".into()),
+                        ("reason", reason.into()),
+                    ]
+                    .into_iter()
+                    .chain(crate::claims::members(crate::claims::DEVICE_EFFECT)),
+                )))
             }
             Parsed::Incomplete(reason) => {
-                return Ok(Some(Json::object([
-                    ("schema", "pcap-evidence.dnp3-file-reconciliation.v1".into()),
-                    ("status", "incomplete".into()),
-                    ("reason", reason.into()),
-                    ("device_effect_established", false.into()),
-                ])))
+                return Ok(Some(Json::object(
+                    [
+                        ("schema", "pcap-evidence.dnp3-file-reconciliation.v1".into()),
+                        ("status", "incomplete".into()),
+                        ("reason", reason.into()),
+                    ]
+                    .into_iter()
+                    .chain(crate::claims::members(crate::claims::DEVICE_EFFECT)),
+                )))
             }
         };
         if file_objects.is_empty() {
@@ -339,15 +345,18 @@ impl FileReconciler {
         for object in file_objects {
             match object {
                 FileObject::Authentication => {
-                    return Ok(Some(Json::object([
-                        ("schema", "pcap-evidence.dnp3-file-reconciliation.v1".into()),
-                        ("status", "unsupported".into()),
-                        (
-                            "reason",
-                            "file_authentication_credentials_not_reconciled".into(),
-                        ),
-                        ("device_effect_established", false.into()),
-                    ])))
+                    return Ok(Some(Json::object(
+                        [
+                            ("schema", "pcap-evidence.dnp3-file-reconciliation.v1".into()),
+                            ("status", "unsupported".into()),
+                            (
+                                "reason",
+                                "file_authentication_credentials_not_reconciled".into(),
+                            ),
+                        ]
+                        .into_iter()
+                        .chain(crate::claims::members(crate::claims::DEVICE_EFFECT)),
+                    )))
                 }
                 FileObject::Specification { variation } => {
                     let _ = variation;
@@ -467,15 +476,18 @@ impl FileReconciler {
             state.last_function = observation.function;
         }
         if touched.len() > 1 {
-            return Ok(Some(Json::object([
-                ("schema", "pcap-evidence.dnp3-file-reconciliation.v1".into()),
-                ("status", "ambiguous".into()),
-                (
-                    "reason",
-                    "one_application_message_contains_multiple_file_handles".into(),
-                ),
-                ("device_effect_established", false.into()),
-            ])));
+            return Ok(Some(Json::object(
+                [
+                    ("schema", "pcap-evidence.dnp3-file-reconciliation.v1".into()),
+                    ("status", "ambiguous".into()),
+                    (
+                        "reason",
+                        "one_application_message_contains_multiple_file_handles".into(),
+                    ),
+                ]
+                .into_iter()
+                .chain(crate::claims::members(crate::claims::DEVICE_EFFECT)),
+            )));
         }
         let key = touched.into_iter().next();
         let Some(key) = key else { return Ok(None) };
@@ -557,7 +569,7 @@ impl FileReconciler {
         } else {
             "incomplete"
         };
-        Ok(Json::object([
+        let fields = [
             ("schema", "pcap-evidence.dnp3-file-reconciliation.v1".into()),
             ("status", status.into()),
             ("session", state.scope.session.to_string().into()),
@@ -626,12 +638,17 @@ impl FileReconciler {
             ("metadata_conflict", state.metadata_conflict.into()),
             ("missing_blocks", Json::array(missing)),
             ("witnesses", Json::array(state.witnesses.clone())),
-            ("device_effect_established", false.into()),
-            (
-                "source_binding",
-                "current_event_and_retained_capture_witnesses".into(),
-            ),
-        ]))
+        ];
+        let tail = [(
+            "source_binding",
+            "current_event_and_retained_capture_witnesses".into(),
+        )];
+        Ok(Json::object(
+            fields
+                .into_iter()
+                .chain(crate::claims::members(crate::claims::DEVICE_EFFECT))
+                .chain(tail),
+        ))
     }
 }
 

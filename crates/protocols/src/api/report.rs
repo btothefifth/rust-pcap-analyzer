@@ -381,7 +381,7 @@ impl<'a> Report<'a> {
 
     pub fn json(&self) -> Result<Json> {
         let tail_limited = self.tail_spans() > self.limits.max_source_spans - self.spans;
-        let value = Json::object([
+        let head = [
             ("schema", SCHEMA.into()),
             ("protocol", self.protocol.into()),
             ("decoder", "independent-tier-a-subset/1".into()),
@@ -398,8 +398,8 @@ impl<'a> Report<'a> {
                 "all_input_consumed",
                 (self.status == Status::DecodedSubset && self.consumed == self.source.len()).into(),
             ),
-            ("device_effect_established", false.into()),
-            ("normative_conformance_certified", false.into()),
+        ];
+        let tail = [
             (
                 "source_binding",
                 "inherited_from_parent_capture_or_run".into(),
@@ -460,7 +460,12 @@ impl<'a> Report<'a> {
                     Json::Null
                 },
             ),
-        ]);
+        ];
+        let value = Json::object(
+            head.into_iter()
+                .chain(crate::claims::members(crate::claims::REPORT))
+                .chain(tail),
+        );
         // Exact-size guard; the temporary serialization is bounded and discarded.
         value.encode_bounded(self.limits.max_json_bytes)?;
         Ok(value)
@@ -538,20 +543,23 @@ pub fn error_json(error: &Error) -> Json {
 pub fn as_json(result: Result<Report<'_>>) -> Json {
     match result.and_then(|r| r.json()) {
         Ok(value) => value,
-        Err(e) => Json::object([
-            ("schema", SCHEMA.into()),
-            (
-                "status",
-                if e.code == ErrorCode::LimitExceeded {
-                    "limit_exceeded"
-                } else {
-                    "rejected"
-                }
-                .into(),
-            ),
-            ("error", error_json(&e)),
-            ("device_effect_established", false.into()),
-        ]),
+        Err(e) => Json::object(
+            [
+                ("schema", SCHEMA.into()),
+                (
+                    "status",
+                    if e.code == ErrorCode::LimitExceeded {
+                        "limit_exceeded"
+                    } else {
+                        "rejected"
+                    }
+                    .into(),
+                ),
+                ("error", error_json(&e)),
+            ]
+            .into_iter()
+            .chain(crate::claims::members(crate::claims::DEVICE_EFFECT)),
+        ),
     }
 }
 

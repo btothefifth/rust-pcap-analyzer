@@ -11,6 +11,7 @@
 use crate::correlate::MessageRef;
 use crate::engine::{Analysis, ApplicationData, Disposition};
 use pcap_evidence_core::capture::{CaptureIter, PacketMeta, ParseMode, RecordKind};
+use pcap_evidence_core::claims::{members, Claims};
 use pcap_evidence_core::json::Json as J;
 use pcap_evidence_core::provenance::{EvidenceBytes, PacketId};
 use pcap_evidence_core::sha256;
@@ -213,41 +214,51 @@ fn confirmation_fragment(value: &crate::correlate::Dnp3ConfirmationFragment) -> 
     ])
 }
 fn confirmation_candidate(value: &crate::correlate::Dnp3ConfirmationCandidate) -> P<'_> {
-    P::object([
-        ("flow", J::int(value.flow).into()),
-        ("status", value.verdict.status().as_str().into()),
-        ("reason", value.verdict.reason().into()),
-        (
-            "interpretation",
-            "fragment_identifiers_not_receipt_or_causality".into(),
-        ),
-        ("device_effect_established", false.into()),
-        ("acceptance_established", false.into()),
-        ("normative_conformance_certified", false.into()),
-        (
-            "confirms",
-            P::array(value.confirms.iter().map(confirmation_fragment)),
-        ),
-        (
-            "targets",
-            P::array(value.targets.iter().map(confirmation_fragment)),
-        ),
-        (
-            "excluded_targets",
-            P::array(value.excluded_targets.iter().map(move |excluded| {
-                P::object([
-                    ("reason", excluded.reason.into()),
-                    ("fragment", confirmation_fragment(&excluded.fragment)),
-                ])
-            })),
-        ),
-        (
-            "unclassified_fragments",
-            P::array(value.unclassified_fragments.iter().map(fragment_reference)),
-        ),
-        ("error", value.error.as_ref().map_or(J::Null, error).into()),
-    ])
+    P::object(
+        [
+            ("flow", J::int(value.flow).into()),
+            ("status", value.verdict.status().as_str().into()),
+            ("reason", value.verdict.reason().into()),
+            (
+                "interpretation",
+                "fragment_identifiers_not_receipt_or_causality".into(),
+            ),
+        ]
+        .into_iter()
+        .chain(members(CONFIRMATION_CANDIDATE).map(|(key, value)| (key, value.into())))
+        .chain([
+            (
+                "confirms",
+                P::array(value.confirms.iter().map(confirmation_fragment)),
+            ),
+            (
+                "targets",
+                P::array(value.targets.iter().map(confirmation_fragment)),
+            ),
+            (
+                "excluded_targets",
+                P::array(value.excluded_targets.iter().map(move |excluded| {
+                    P::object([
+                        ("reason", excluded.reason.into()),
+                        ("fragment", confirmation_fragment(&excluded.fragment)),
+                    ])
+                })),
+            ),
+            (
+                "unclassified_fragments",
+                P::array(value.unclassified_fragments.iter().map(fragment_reference)),
+            ),
+            ("error", value.error.as_ref().map_or(J::Null, error).into()),
+        ]),
+    )
 }
+/// The fixed claims of a DNP3 confirmation candidate
+/// ([`pcap_evidence_core::claims`]).
+pub const CONFIRMATION_CANDIDATE: Claims = &[
+    ("device_effect_established", false),
+    ("acceptance_established", false),
+    ("normative_conformance_certified", false),
+];
 fn bound_modbus_pair<'a>(
     value: &Analysis,
     t: &'a crate::correlate::Transaction,
@@ -1022,4 +1033,14 @@ fn dnp3_data<'a>(
             })),
         ),
     ])
+}
+
+#[cfg(test)]
+mod claims_tests {
+    #[test]
+    fn every_claim_is_false_and_made_once_per_object() {
+        assert!(pcap_evidence_core::claims::all_false_and_unique(&[
+            super::CONFIRMATION_CANDIDATE
+        ]));
+    }
 }

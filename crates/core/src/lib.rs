@@ -8,6 +8,7 @@
 
 pub mod capture;
 pub mod checksum;
+pub mod claims;
 pub mod cli;
 pub mod codec;
 pub mod depth;
