@@ -38,18 +38,41 @@ remaining difference between the snapshot and streaming engines
 (`crates/stream/tests/it/parity/`). Its plan, with a progress table that lists
 each deviation, is archived at
 [`archive/2026/implementation/ARCHITECTURE_PLAN.md`](archive/2026/implementation/ARCHITECTURE_PLAN.md).
-Left open there:
+Two deviations are recorded in its P6 row. BGP keeps its separate path-id,
+prefix and apply-status types. Only the route-evidence writers live in
+`render/`; the other output documents stay with their owners.
 
-- BGP: the module split is mostly done; some files keep several concerns (see
-  the P6 row). BGP and history store outputs keep their v1 encodings: 64-bit
-  values are numbers, and BGP keeps its own span and packet shapes.
-- Schemas: the BGP import, replay and query outputs, the history store outputs
-  and `depth-run.v1` have no schema file; open protocol data is checked only
+Left open:
+
+- `bgp.evidence-row.v1` renders MRT `seconds` and `microseconds` (u32) as
+  decimal strings, against the integer rule. Bumping the id would collide with
+  the `evidence-row.v2` that `tools/research/bgp_compare.py` already names, and
+  that tool reads these fields as strings. Every other BGP and history output
+  follows the rule.
+- BGP keeps its own span and packet shapes.
+- `PolicyResult.{endpoint_rib_established, propagated_route_established}` are
+  claims kept as data, outside the `render::claims` tables (a test sets one true
+  to reach the terminal oracle). The schema pins both to `false`.
+- Every schema id in the golden outputs has a schema file. The 42 BGP,
+  association-input and DNP3 file reconciliation files were derived from
+  outputs (see [schemas/README](schemas/README.md)), so the variants of one id
+  share one object with optional members. Open protocol data is checked only
   for the integer rule.
 
 ## Backlog
 
-Found while refactoring and not yet fixed: none open. Fixed since the refactor:
+Found while refactoring and not yet fixed:
+
+- `snapshot::correlate::bound_flow` collects a stream's carried and cited
+  packet sets before the correlator charges any work for them. This is linear
+  in data the caller already holds, but it is not counted against
+  `max_correlation_checks`.
+- A stream DNP3 issue cited as a transaction witness covers the whole chunk.
+  When a chunk carries unrelated frames before an unfinished response, the
+  witness cites those frames too. The snapshot engine reports the decoder's
+  issue packets (`crates/stream/src/plugin/dnp_workflow.rs`).
+
+Fixed since the refactor:
 
 - The streaming HTTP/1 detector requires an `HTTP/1.0` or `HTTP/1.1` version on
   the request or status line, so SIP (`crates/product/tests/fixtures/sip.pcap`)
