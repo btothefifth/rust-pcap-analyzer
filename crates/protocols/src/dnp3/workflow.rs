@@ -5,7 +5,7 @@
 //! Object parsing is delegated to the reviewed root decoder, including its
 //! stop-at-unknown-layout rule. Incomplete application fragments are not decoded
 //! as standalone object regions by this API.
-use crate::dnp3::{link_control, parse_link};
+use crate::dnp3::{link_control, parse_link, FunctionCode};
 use crate::provenance::EvidenceBytes;
 use crate::report::{fail, need, uint, Field, Limits, Record, Report, Status, Value};
 use crate::{ErrorCode, Result};
@@ -217,29 +217,31 @@ pub fn header(raw: &EvidenceBytes) -> Result<Header> {
     }
     let b = raw.data();
     need(b, 0, 2, "dnp3_workflow_header_truncated")?;
+    let code = FunctionCode::from_wire(b[1]);
     let h = Header {
         control: b[0],
         function: b[1],
-        length: if matches!(b[1], 0x81..=0x83) { 4 } else { 2 },
+        length: if code.is_response() { 4 } else { 2 },
     };
     need(b, 0, h.length, "dnp3_workflow_iin_truncated")?;
-    if matches!(h.function, 0x20 | 0x21 | 0x83 | 0x1d) {
+    if code.is_authentication() {
         return Err(fail(
             ErrorCode::UnsupportedTransport,
             1,
             "dnp3_authentication_workflow_opaque",
         ));
     }
-    if !matches!(h.function, 0..=0x1f | 0x81 | 0x82) {
+    if matches!(code, FunctionCode::Unknown(_)) {
         return Err(fail(
             ErrorCode::UnsupportedTransport,
             1,
             "dnp3_reserved_application_function",
         ));
     }
-    if (h.function == 0x82 && !h.unsolicited())
-        || (h.function != 0 && h.function != 0x82 && h.unsolicited())
-        || (h.function < 0x80 && h.confirm_requested())
+    let unsolicited_response = code == FunctionCode::UnsolicitedResponse;
+    if (unsolicited_response && !h.unsolicited())
+        || (code != FunctionCode::Confirm && !unsolicited_response && h.unsolicited())
+        || (!code.is_response() && h.confirm_requested())
     {
         return Err(fail(
             ErrorCode::ProtocolFraming,
@@ -247,7 +249,7 @@ pub fn header(raw: &EvidenceBytes) -> Result<Header> {
             "dnp3_application_control_function_conflict",
         ));
     }
-    if matches!(h.function, 0 | 23 | 24) && (b.len() != 2 || !h.first() || !h.final_fragment()) {
+    if code.is_header_only() && (b.len() != 2 || !h.first() || !h.final_fragment()) {
         return Err(fail(
             ErrorCode::ProtocolFraming,
             0,
@@ -255,6 +257,30 @@ pub fn header(raw: &EvidenceBytes) -> Result<Header> {
         ));
     }
     Ok(h)
+}
+
+/// The workflow record kind of each function in the reviewed subset. Every other
+/// function, including ACTIVATE_CONFIG (31), is outside the subset.
+fn workflow_kind(code: FunctionCode) -> Option<&'static str> {
+    use FunctionCode as F;
+    Some(match code {
+        F::Confirm => "confirm",
+        F::Read => "read_scan",
+        F::Write => "non_secure_time_write",
+        F::Select | F::Operate | F::DirectOperate | F::DirectOperateNoResponse => {
+            "control_request_observed"
+        }
+        F::OpenFile | F::CloseFile | F::DeleteFile | F::GetFileInfo | F::AbortFile => {
+            "file_control"
+        }
+        F::EnableUnsolicited => "enable_unsolicited_classes",
+        F::DisableUnsolicited => "disable_unsolicited_classes",
+        F::DelayMeasure => "delay_measure_request",
+        F::RecordCurrentTime => "record_current_time_request",
+        F::Response => "solicited_response",
+        F::UnsolicitedResponse => "unsolicited_response",
+        _ => return None,
+    })
 }
 
 fn append_objects(out: &mut Report<'_>, objects: &Report<'_>, offset: usize) -> Result<()> {
@@ -379,44 +405,15 @@ pub fn application(raw: &EvidenceBytes, limits: Limits) -> Result<Report<'_>> {
             );
             return Ok(());
         }
-        let (kind, context) = match h.function {
-            0 => ("confirm", None),
-            1 => ("read_scan", Some(super::objects::Context::ReadHeaders)),
-            2 => (
-                "non_secure_time_write",
-                Some(super::objects::Context::TimeWriteValues),
-            ),
-            3..=6 => (
-                "control_request_observed",
-                Some(super::objects::Context::ControlValues),
-            ),
-            25..=28 | 30 => ("file_control", Some(super::objects::Context::FileValues)),
-            20 | 21 => (
-                if h.function == 20 {
-                    "enable_unsolicited_classes"
-                } else {
-                    "disable_unsolicited_classes"
-                },
-                Some(super::objects::Context::ClassHeaders),
-            ),
-            23 => ("delay_measure_request", None),
-            24 => ("record_current_time_request", None),
-            0x81 => (
-                "solicited_response",
-                Some(super::objects::Context::ResponseValues),
-            ),
-            0x82 => (
-                "unsolicited_response",
-                Some(super::objects::Context::ResponseValues),
-            ),
-            _ => {
-                return Err(fail(
-                    ErrorCode::UnsupportedTransport,
-                    h.length,
-                    "dnp3_workflow_outside_subset",
-                ))
-            }
+        let Some(kind) = workflow_kind(FunctionCode::from_wire(h.function)) else {
+            return Err(fail(
+                ErrorCode::UnsupportedTransport,
+                h.length,
+                "dnp3_workflow_outside_subset",
+            ));
         };
+        let context = (!FunctionCode::from_wire(h.function).is_header_only())
+            .then(|| super::objects::Context::from_function(h.function));
         out.add(Record::new(
             kind,
             0..h.length,
@@ -602,18 +599,19 @@ pub fn verified_fragment_witness(
         return Err(crate::Error::limit("dnp3_fragment_witness_bytes"));
     }
     let h = header(&fragment.raw)?;
-    let class = match h.function {
-        0 => MessageClass::Confirm,
-        1..=30 => MessageClass::Request,
-        31 => {
+    let code = FunctionCode::from_wire(h.function);
+    let class = match code {
+        FunctionCode::ActivateConfiguration => {
             return Err(fail(
                 ErrorCode::UnsupportedTransport,
                 1,
                 "dnp3_workflow_outside_subset",
             ))
         }
-        0x81 => MessageClass::Response,
-        0x82 => MessageClass::Unsolicited,
+        FunctionCode::Confirm => MessageClass::Confirm,
+        code if code.is_request() => MessageClass::Request,
+        FunctionCode::Response => MessageClass::Response,
+        FunctionCode::UnsolicitedResponse => MessageClass::Unsolicited,
         _ => return Err(mismatch()),
     };
     if fragment.control != h.control

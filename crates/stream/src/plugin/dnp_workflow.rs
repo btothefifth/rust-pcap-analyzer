@@ -164,7 +164,8 @@ pub(super) fn decode(
             dnp3::MessageClass::Response => Role::Response,
             _ => Role::Unknown,
         };
-        let no_response = role == Role::Request && matches!(message.function, 6 | 8 | 10 | 12);
+        let no_response = role == Role::Request
+            && dnp3::FunctionCode::from_wire(message.function).suppresses_response();
         let verified =
             workflow::verified_message_direction(&d, message, &native, &mut verification_work);
         if verified

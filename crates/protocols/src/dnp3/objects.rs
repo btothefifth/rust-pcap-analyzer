@@ -25,13 +25,18 @@ pub enum Context {
 }
 impl Context {
     pub fn from_function(function: u8) -> Self {
-        match function {
-            1 => Self::ReadHeaders,
-            2 => Self::TimeWriteValues,
-            25..=28 | 30 => Self::FileValues,
-            20 | 21 => Self::ClassHeaders,
-            0x81 | 0x82 => Self::ResponseValues,
-            3..=6 => Self::ControlValues,
+        use super::FunctionCode as F;
+        match F::from_wire(function) {
+            F::Read => Self::ReadHeaders,
+            F::Write => Self::TimeWriteValues,
+            F::OpenFile | F::CloseFile | F::DeleteFile | F::GetFileInfo | F::AbortFile => {
+                Self::FileValues
+            }
+            F::EnableUnsolicited | F::DisableUnsolicited => Self::ClassHeaders,
+            F::Response | F::UnsolicitedResponse => Self::ResponseValues,
+            F::Select | F::Operate | F::DirectOperate | F::DirectOperateNoResponse => {
+                Self::ControlValues
+            }
             _ => Self::UnsupportedFunction,
         }
     }

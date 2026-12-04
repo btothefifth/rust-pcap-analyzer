@@ -129,7 +129,8 @@ pub(crate) fn transactions_with_flows(
                         return Err(Error::limit("dnp3_correlation_work"));
                     }
                     let no_response = message.class == MessageClass::Request
-                        && matches!(message.function, 6 | 8 | 10 | 12);
+                        && crate::dnp3::FunctionCode::from_wire(message.function)
+                            .suppresses_response();
                     if !message.complete
                         || verified.is_err()
                         || no_response

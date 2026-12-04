@@ -14,6 +14,11 @@ pub enum MessageClass {
     Confirm,
     Unknown,
 }
+/// Application function codes: the one table for this crate. IEEE 1815-2012
+/// Table 4-1 defines 0x00--0x21 and 0x81--0x83; every other value is reserved and
+/// decodes as [`FunctionCode::Unknown`]. Function 31 (0x1F) is ACTIVATE_CONFIG,
+/// a request (cross-checked against the Step Function I/O `FunctionCode` listing
+/// cited in `docs/SOURCES.md`); the workflow subset leaves it unsupported.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum FunctionCode {
     Confirm,
@@ -55,89 +60,151 @@ pub enum FunctionCode {
     AuthResponse,
     Unknown(u8),
 }
+
+/// Wire value, function and output name of every defined function code.
+const FUNCTIONS: [(u8, FunctionCode, &str); 37] = [
+    (0x00, FunctionCode::Confirm, "confirm"),
+    (0x01, FunctionCode::Read, "read"),
+    (0x02, FunctionCode::Write, "write"),
+    (0x03, FunctionCode::Select, "select"),
+    (0x04, FunctionCode::Operate, "operate"),
+    (0x05, FunctionCode::DirectOperate, "direct_operate"),
+    (
+        0x06,
+        FunctionCode::DirectOperateNoResponse,
+        "direct_operate_no_response",
+    ),
+    (0x07, FunctionCode::ImmediateFreeze, "immediate_freeze"),
+    (
+        0x08,
+        FunctionCode::ImmediateFreezeNoResponse,
+        "immediate_freeze_no_response",
+    ),
+    (0x09, FunctionCode::FreezeClear, "freeze_clear"),
+    (
+        0x0a,
+        FunctionCode::FreezeClearNoResponse,
+        "freeze_clear_no_response",
+    ),
+    (0x0b, FunctionCode::FreezeAtTime, "freeze_at_time"),
+    (
+        0x0c,
+        FunctionCode::FreezeAtTimeNoResponse,
+        "freeze_at_time_no_response",
+    ),
+    (0x0d, FunctionCode::ColdRestart, "cold_restart"),
+    (0x0e, FunctionCode::WarmRestart, "warm_restart"),
+    (0x0f, FunctionCode::InitializeData, "initialize_data"),
+    (
+        0x10,
+        FunctionCode::InitializeApplication,
+        "initialize_application",
+    ),
+    (0x11, FunctionCode::StartApplication, "start_application"),
+    (0x12, FunctionCode::StopApplication, "stop_application"),
+    (0x13, FunctionCode::SaveConfiguration, "save_configuration"),
+    (0x14, FunctionCode::EnableUnsolicited, "enable_unsolicited"),
+    (
+        0x15,
+        FunctionCode::DisableUnsolicited,
+        "disable_unsolicited",
+    ),
+    (0x16, FunctionCode::AssignClass, "assign_class"),
+    (0x17, FunctionCode::DelayMeasure, "delay_measure"),
+    (0x18, FunctionCode::RecordCurrentTime, "record_current_time"),
+    (0x19, FunctionCode::OpenFile, "open_file"),
+    (0x1a, FunctionCode::CloseFile, "close_file"),
+    (0x1b, FunctionCode::DeleteFile, "delete_file"),
+    (0x1c, FunctionCode::GetFileInfo, "get_file_info"),
+    (0x1d, FunctionCode::AuthenticateFile, "authenticate_file"),
+    (0x1e, FunctionCode::AbortFile, "abort_file"),
+    (
+        0x1f,
+        FunctionCode::ActivateConfiguration,
+        "activate_configuration",
+    ),
+    (0x20, FunctionCode::AuthRequest, "auth_request"),
+    (0x21, FunctionCode::AuthRequestNoAck, "auth_request_no_ack"),
+    (0x81, FunctionCode::Response, "response"),
+    (
+        0x82,
+        FunctionCode::UnsolicitedResponse,
+        "unsolicited_response",
+    ),
+    (0x83, FunctionCode::AuthResponse, "auth_response"),
+];
+
 impl FunctionCode {
     pub fn from_wire(function: u8) -> Self {
-        match function {
-            0x00 => Self::Confirm,
-            0x01 => Self::Read,
-            0x02 => Self::Write,
-            0x03 => Self::Select,
-            0x04 => Self::Operate,
-            0x05 => Self::DirectOperate,
-            0x06 => Self::DirectOperateNoResponse,
-            0x07 => Self::ImmediateFreeze,
-            0x08 => Self::ImmediateFreezeNoResponse,
-            0x09 => Self::FreezeClear,
-            0x0a => Self::FreezeClearNoResponse,
-            0x0b => Self::FreezeAtTime,
-            0x0c => Self::FreezeAtTimeNoResponse,
-            0x0d => Self::ColdRestart,
-            0x0e => Self::WarmRestart,
-            0x0f => Self::InitializeData,
-            0x10 => Self::InitializeApplication,
-            0x11 => Self::StartApplication,
-            0x12 => Self::StopApplication,
-            0x13 => Self::SaveConfiguration,
-            0x14 => Self::EnableUnsolicited,
-            0x15 => Self::DisableUnsolicited,
-            0x16 => Self::AssignClass,
-            0x17 => Self::DelayMeasure,
-            0x18 => Self::RecordCurrentTime,
-            0x19 => Self::OpenFile,
-            0x1a => Self::CloseFile,
-            0x1b => Self::DeleteFile,
-            0x1c => Self::GetFileInfo,
-            0x1d => Self::AuthenticateFile,
-            0x1e => Self::AbortFile,
-            0x1f => Self::ActivateConfiguration,
-            0x20 => Self::AuthRequest,
-            0x21 => Self::AuthRequestNoAck,
-            0x81 => Self::Response,
-            0x82 => Self::UnsolicitedResponse,
-            0x83 => Self::AuthResponse,
-            other => Self::Unknown(other),
+        FUNCTIONS
+            .iter()
+            .find(|(wire, ..)| *wire == function)
+            .map_or(Self::Unknown(function), |(_, code, _)| *code)
+    }
+    pub fn to_wire(self) -> u8 {
+        match self {
+            Self::Unknown(wire) => wire,
+            known => FUNCTIONS
+                .iter()
+                .find(|(_, code, _)| *code == known)
+                .map_or(0, |(wire, ..)| *wire),
         }
     }
     pub fn as_str(self) -> &'static str {
+        FUNCTIONS
+            .iter()
+            .find(|(_, code, _)| *code == self)
+            .map_or("unknown", |(.., name)| name)
+    }
+    /// Master-to-outstation request functions 0x01--0x1F, including
+    /// ACTIVATE_CONFIG (31). The authentication requests 0x20/0x21 are not.
+    pub fn is_request(self) -> bool {
+        matches!(self.to_wire(), 0x01..=0x1f)
+    }
+    /// The response functions 0x81--0x83, whose header carries IIN.
+    pub fn is_response(self) -> bool {
+        matches!(
+            self,
+            Self::Response | Self::UnsolicitedResponse | Self::AuthResponse
+        )
+    }
+    /// Secure-authentication functions; their bodies stay opaque.
+    pub fn is_authentication(self) -> bool {
+        matches!(
+            self,
+            Self::AuthenticateFile
+                | Self::AuthRequest
+                | Self::AuthRequestNoAck
+                | Self::AuthResponse
+        )
+    }
+    /// Requests whose function code itself says no response follows.
+    pub fn suppresses_response(self) -> bool {
+        matches!(
+            self,
+            Self::DirectOperateNoResponse
+                | Self::ImmediateFreezeNoResponse
+                | Self::FreezeClearNoResponse
+                | Self::FreezeAtTimeNoResponse
+        )
+    }
+    /// Functions whose complete APDU is the two-octet header alone.
+    pub fn is_header_only(self) -> bool {
+        matches!(
+            self,
+            Self::Confirm | Self::DelayMeasure | Self::RecordCurrentTime
+        )
+    }
+    /// The reassembly class of a fragment with this function and UNS bit. A
+    /// solicited/unsolicited mismatch, an authentication function and a
+    /// reserved code are [`MessageClass::Unknown`].
+    pub fn class(self, unsolicited: bool) -> MessageClass {
         match self {
-            Self::Confirm => "confirm",
-            Self::Read => "read",
-            Self::Write => "write",
-            Self::Select => "select",
-            Self::Operate => "operate",
-            Self::DirectOperate => "direct_operate",
-            Self::DirectOperateNoResponse => "direct_operate_no_response",
-            Self::ImmediateFreeze => "immediate_freeze",
-            Self::ImmediateFreezeNoResponse => "immediate_freeze_no_response",
-            Self::FreezeClear => "freeze_clear",
-            Self::FreezeClearNoResponse => "freeze_clear_no_response",
-            Self::FreezeAtTime => "freeze_at_time",
-            Self::FreezeAtTimeNoResponse => "freeze_at_time_no_response",
-            Self::ColdRestart => "cold_restart",
-            Self::WarmRestart => "warm_restart",
-            Self::InitializeData => "initialize_data",
-            Self::InitializeApplication => "initialize_application",
-            Self::StartApplication => "start_application",
-            Self::StopApplication => "stop_application",
-            Self::SaveConfiguration => "save_configuration",
-            Self::EnableUnsolicited => "enable_unsolicited",
-            Self::DisableUnsolicited => "disable_unsolicited",
-            Self::AssignClass => "assign_class",
-            Self::DelayMeasure => "delay_measure",
-            Self::RecordCurrentTime => "record_current_time",
-            Self::OpenFile => "open_file",
-            Self::CloseFile => "close_file",
-            Self::DeleteFile => "delete_file",
-            Self::GetFileInfo => "get_file_info",
-            Self::AuthenticateFile => "authenticate_file",
-            Self::AbortFile => "abort_file",
-            Self::ActivateConfiguration => "activate_configuration",
-            Self::AuthRequest => "auth_request",
-            Self::AuthRequestNoAck => "auth_request_no_ack",
-            Self::Response => "response",
-            Self::UnsolicitedResponse => "unsolicited_response",
-            Self::AuthResponse => "auth_response",
-            Self::Unknown(_) => "unknown",
+            Self::Confirm => MessageClass::Confirm,
+            code if code.is_request() && !unsolicited => MessageClass::Request,
+            Self::Response if !unsolicited => MessageClass::Response,
+            Self::UnsolicitedResponse if unsolicited => MessageClass::Unsolicited,
+            _ => MessageClass::Unknown,
         }
     }
 }
@@ -201,15 +268,14 @@ pub(super) fn app_fragment(
     }
     let control = raw[0];
     let function = raw[1];
-    let unsolicited = control & 0x10 != 0;
-    let class = match function {
-        0 => MessageClass::Confirm,
-        1..=31 if !unsolicited => MessageClass::Request,
-        0x81 if !unsolicited => MessageClass::Response,
-        0x82 if unsolicited => MessageClass::Unsolicited,
-        _ => MessageClass::Unknown,
-    };
-    let response = [0x81, 0x82].contains(&function);
+    let code = FunctionCode::from_wire(function);
+    let class = code.class(control & 0x10 != 0);
+    // Reassembly separates IIN only for solicited and unsolicited responses. An
+    // authentication response is class Unknown; its body stays one opaque region.
+    let response = matches!(
+        code,
+        FunctionCode::Response | FunctionCode::UnsolicitedResponse
+    );
     let header = if response { 4 } else { 2 };
     if raw.len() < header {
         return Err(Error::new(
