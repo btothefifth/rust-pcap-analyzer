@@ -14,8 +14,15 @@ struct Shape {
     packed: usize,
     status_last: bool,
 }
+/// This decoder's value layout for an object, projected from the root object
+/// table ([`super::objects`]), the one DNP3 group/variation table. Binary
+/// objects keep their value in the flags octet; Group 52 delays are values,
+/// not times. Groups 0 (device attributes) and 34 (analog deadbands) are
+/// outside this decoder's subset and Group 12 CROBs are decoded before the
+/// table is consulted, so all three stay unknown here.
 fn shape(g: u8, v: u8) -> Option<Shape> {
-    let mut s = Shape {
+    use super::objects::Shape as Root;
+    let s = Shape {
         width: 0,
         flags: false,
         signed: false,
@@ -24,94 +31,45 @@ fn shape(g: u8, v: u8) -> Option<Shape> {
         packed: 0,
         status_last: false,
     };
-    match (g, v) {
-        (1 | 10 | 80, 1) => s.packed = 1,
-        (3, 1) => s.packed = 2,
-        (1 | 3 | 10, 2) | (2 | 4 | 11 | 13, 1) => s.flags = true,
-        (2 | 4 | 11 | 13, 2) => {
-            s.flags = true;
-            s.time = 6
-        }
-        (2 | 4, 3) => {
-            s.flags = true;
-            s.time = 2
-        }
-        (20, 1 | 2) => {
-            s.flags = true;
-            s.width = if v == 1 { 4 } else { 2 }
-        }
-        (20, 5 | 6) => s.width = if v == 5 { 4 } else { 2 },
-        (21, 1 | 2 | 5 | 6 | 9 | 10) => {
-            s.flags = v < 9;
-            s.width = if v % 2 == 1 { 4 } else { 2 };
-            s.time = if v == 5 || v == 6 { 6 } else { 0 }
-        }
-        (22 | 23, 1 | 2 | 5 | 6) => {
-            s.flags = true;
-            s.width = if v % 2 == 1 { 4 } else { 2 };
-            s.time = if v >= 5 { 6 } else { 0 }
-        }
-        (30, 1..=6) => {
-            s.flags = ![3, 4].contains(&v);
-            s.width = match v {
-                1 | 3 | 5 => 4,
-                2 | 4 => 2,
-                _ => 8,
-            };
-            s.signed = v < 5;
-            s.float = v >= 5
-        }
-        (31, 1..=8) => {
-            s.flags = ![5, 6].contains(&v);
-            s.width = if v == 8 {
-                8
-            } else if [2, 4, 6].contains(&v) {
-                2
-            } else {
-                4
-            };
-            s.signed = v < 7;
-            s.float = v >= 7;
-            s.time = if v == 3 || v == 4 { 6 } else { 0 }
-        }
-        (32 | 33 | 42 | 43, 1..=8) => {
-            s.flags = true;
-            s.width = match v {
-                2 | 4 => 2,
-                6 | 8 => 8,
-                _ => 4,
-            };
-            s.signed = v <= 4;
-            s.float = v >= 5;
-            s.time = if [3, 4, 7, 8].contains(&v) { 6 } else { 0 }
-        }
-        (40, 1..=4) => {
-            s.flags = true;
-            s.width = match v {
-                1 | 3 => 4,
-                2 => 2,
-                _ => 8,
-            };
-            s.signed = v <= 2;
-            s.float = v >= 3
-        }
-        (41, 1..=4) => {
-            s.width = match v {
-                1 | 3 => 4,
-                2 => 2,
-                _ => 8,
-            };
-            s.signed = v <= 2;
-            s.float = v >= 3;
-            s.status_last = true
-        }
-        (50, 1 | 3) | (51, 1 | 2) => s.time = 6,
-        (52, 1 | 2) => s.width = 2,
-        (102, 1) => s.width = 1,
-        (110 | 111, 1..=255) => s.width = usize::from(v),
-        _ => return None,
+    if matches!(g, 0 | 34) {
+        return None;
     }
-    Some(s)
+    Some(match super::objects::shape(g, v)? {
+        Root::Packed { bits } => Shape {
+            packed: usize::from(bits),
+            ..s
+        },
+        Root::Binary { time, .. } => Shape {
+            flags: true,
+            time,
+            ..s
+        },
+        Root::Counter { width, flags, time } => Shape {
+            width,
+            flags,
+            time,
+            ..s
+        },
+        Root::Analog {
+            width,
+            flags,
+            float,
+            signed,
+            time,
+            status_last,
+        } => Shape {
+            width,
+            flags,
+            signed,
+            float,
+            time,
+            status_last,
+            ..s
+        },
+        Root::Time { width: 6 } => Shape { time: 6, ..s },
+        Root::Time { width } | Root::Octets { width } => Shape { width, ..s },
+        Root::Attribute | Root::ControlRelayOutput => return None,
+    })
 }
 
 pub fn objects(bytes: &EvidenceBytes, function: u8, l: &Limits) -> Result<Report> {
