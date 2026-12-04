@@ -126,6 +126,18 @@ pub struct Observation {
     import_boundary: Option<GenerationBoundary>,
 }
 
+/// A validated observation's parts before its canonical encoding.
+struct ObservationParts {
+    source: Source,
+    kind: ObservationKind,
+    routes: Vec<RouteObservation>,
+    /// The identity locator (see [`Identity`]).
+    locator: String,
+    /// JSON nodes and boundary-context spans the observation retains.
+    nodes: usize,
+    spans: usize,
+}
+
 // Sources of different kinds are never merged, even if all other labels agree.
 type SessionKey = (u8, String, String, Option<ImportPartition>);
 // Captured locators distinguish repeated wire messages from replay of one record.
@@ -350,16 +362,15 @@ impl Observation {
                 limits,
             )?);
         }
-        let mut observation = Self::finish(
+        let parts = ObservationParts {
             source,
-            observation_kind,
+            kind: observation_kind,
             routes,
-            value,
             locator,
-            stats.nodes,
-            span_count,
-            limits,
-        )?;
+            nodes: stats.nodes,
+            spans: span_count,
+        };
+        let mut observation = Self::finish(parts, value, limits)?;
         observation.import_context = import_context;
         observation.import_boundary = import_boundary;
         Ok(observation)
@@ -435,29 +446,26 @@ impl Observation {
         if reason.is_empty() {
             return Err(bad("bgp_state_reset", 0, "reason required"));
         }
-        Self::finish(
+        let parts = ObservationParts {
             source,
-            ObservationKind::Reset,
-            Vec::new(),
-            &raw,
-            String::new(),
-            stats.nodes,
-            context_references,
-            limits,
-        )
+            kind: ObservationKind::Reset,
+            routes: Vec::new(),
+            locator: String::new(),
+            nodes: stats.nodes,
+            spans: context_references,
+        };
+        Self::finish(parts, &raw, limits)
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn finish(
-        source: Source,
-        kind: ObservationKind,
-        routes: Vec<RouteObservation>,
-        value: &Json,
-        locator: String,
-        nodes: usize,
-        spans: usize,
-        limits: &Limits,
-    ) -> Result<Self> {
+    fn finish(parts: ObservationParts, value: &Json, limits: &Limits) -> Result<Self> {
+        let ObservationParts {
+            source,
+            kind,
+            routes,
+            locator,
+            nodes,
+            spans,
+        } = parts;
         let normalized = canonical(value);
         let identity = (
             source_code(source.kind),

@@ -203,6 +203,16 @@ pub struct ImportedSourceEvent {
     pub reference: Json,
 }
 
+/// Where an imported source event sits: the enclosing raw source's labels, the
+/// source record, and the observation that record produced, if any.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SourceEventIdentity {
+    pub source_id: String,
+    pub checkpoint_id: String,
+    pub source_record_index: usize,
+    pub observation_index: Option<usize>,
+}
+
 impl ImportedSourceEvent {
     /// Construct one source occurrence from explicit producer-owned parts.
     ///
@@ -213,18 +223,20 @@ impl ImportedSourceEvent {
     /// Contexts and native effects remain the checked producer's responsibility;
     /// archive owners must admit any required copies before calling this method.
     /// Public fields remain available for existing callers.
-    #[allow(clippy::too_many_arguments)]
     pub fn new(
-        source_id: String,
-        checkpoint_id: String,
-        source_record_index: usize,
-        observation_index: Option<usize>,
+        identity: SourceEventIdentity,
         kind: ImportedSourceEventKind,
         context: Option<ImportContext>,
         continuity_cuts: Vec<ImportContinuityCut>,
         native_continuity: Vec<ImportedNativeContinuity>,
         reference: Json,
     ) -> Result<Self> {
+        let SourceEventIdentity {
+            source_id,
+            checkpoint_id,
+            source_record_index,
+            observation_index,
+        } = identity;
         // Raw-source labels use a fixed cap independent of the wire-input cap.
         // A short opaque record can legitimately have a longer caller label.
         identity_limit(&source_id, 1024)?;
@@ -691,10 +703,12 @@ mod source_event_construction_tests {
         let context = context();
         let reference = Json::object([("record", "raw-source-witness".into())]);
         let event = ImportedSourceEvent::new(
-            "collector-source".into(),
-            "checkpoint-a".into(),
-            5,
-            Some(9),
+            SourceEventIdentity {
+                source_id: "collector-source".into(),
+                checkpoint_id: "checkpoint-a".into(),
+                source_record_index: 5,
+                observation_index: Some(9),
+            },
             ImportedSourceEventKind::Update,
             Some(context.clone()),
             Vec::new(),
@@ -718,10 +732,12 @@ mod source_event_construction_tests {
         // Raw-source identity is independent of the wire-input budget.
         let exact = "s".repeat(1024);
         assert!(ImportedSourceEvent::new(
-            exact.clone(),
-            exact,
-            0,
-            None,
+            SourceEventIdentity {
+                source_id: exact.clone(),
+                checkpoint_id: exact,
+                source_record_index: 0,
+                observation_index: None,
+            },
             ImportedSourceEventKind::Opaque,
             None,
             Vec::new(),
@@ -742,10 +758,12 @@ mod source_event_construction_tests {
                     ("collector-source".into(), label.clone())
                 };
                 assert!(ImportedSourceEvent::new(
-                    source_id,
-                    checkpoint_id,
-                    0,
-                    None,
+                    SourceEventIdentity {
+                        source_id,
+                        checkpoint_id,
+                        source_record_index: 0,
+                        observation_index: None,
+                    },
                     ImportedSourceEventKind::Opaque,
                     None,
                     Vec::new(),
@@ -775,10 +793,12 @@ mod source_event_construction_tests {
                 (Some(foreign.clone()), Vec::new())
             };
             let error = ImportedSourceEvent::new(
-                "collector-source".into(),
-                "checkpoint-a".into(),
-                5,
-                None,
+                SourceEventIdentity {
+                    source_id: "collector-source".into(),
+                    checkpoint_id: "checkpoint-a".into(),
+                    source_record_index: 5,
+                    observation_index: None,
+                },
                 ImportedSourceEventKind::ContinuityGap,
                 attached,
                 cuts,
@@ -822,10 +842,12 @@ mod source_event_construction_tests {
         assert_eq!(effects.len(), 1);
         let original = effects[0].clone();
         let event = ImportedSourceEvent::new(
-            "collector-source".into(),
-            "checkpoint-a".into(),
-            5,
-            None,
+            SourceEventIdentity {
+                source_id: "collector-source".into(),
+                checkpoint_id: "checkpoint-a".into(),
+                source_record_index: 5,
+                observation_index: None,
+            },
             ImportedSourceEventKind::ContinuityGap,
             Some(context),
             Vec::new(),
@@ -837,10 +859,12 @@ mod source_event_construction_tests {
         let mut foreign = event.native_continuity;
         foreign[0].scope.source.source_id = "another-source".into();
         let error = ImportedSourceEvent::new(
-            "collector-source".into(),
-            "checkpoint-a".into(),
-            5,
-            None,
+            SourceEventIdentity {
+                source_id: "collector-source".into(),
+                checkpoint_id: "checkpoint-a".into(),
+                source_record_index: 5,
+                observation_index: None,
+            },
             ImportedSourceEventKind::ContinuityGap,
             None,
             Vec::new(),
