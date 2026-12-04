@@ -13,13 +13,16 @@ use std::collections::BTreeMap;
 #[derive(Clone, Copy, Debug)]
 pub struct Confirmations<'l> {
     pub limits: &'l Limits,
+    /// Correlation work the caller already spent on these inputs (binding each
+    /// application to its flow); it counts against `max_correlation_checks`.
+    pub spent: usize,
 }
 
 impl Correlator for Confirmations<'_> {
     type Input<'a> = ConfirmationInput<'a>;
     type Output = Vec<Dnp3ConfirmationCandidate>;
     fn correlate(&self, inputs: &[ConfirmationInput<'_>]) -> Result<Self::Output> {
-        confirmation_candidates(inputs, self.limits)
+        confirmation_candidates_after(inputs, self.limits, self.spent)
     }
 }
 
@@ -224,10 +227,20 @@ pub fn confirmation_candidates(
     applications: &[ConfirmationInput<'_>],
     limits: &Limits,
 ) -> Result<Vec<Dnp3ConfirmationCandidate>> {
+    confirmation_candidates_after(applications, limits, 0)
+}
+
+/// [`confirmation_candidates`] after `spent` units of correlation work.
+fn confirmation_candidates_after(
+    applications: &[ConfirmationInput<'_>],
+    limits: &Limits,
+    spent: usize,
+) -> Result<Vec<Dnp3ConfirmationCandidate>> {
     let mut groups: BTreeMap<Key, Group> = BTreeMap::new();
     let mut invalid: BTreeMap<InvalidScope, Vec<FragmentRef>> = BTreeMap::new();
     let mut output = Vec::new();
     let mut work = 0usize;
+    charge(&mut work, spent, limits)?;
     let mut fragments = 0usize;
     for (ai, application) in applications.iter().enumerate() {
         charge(&mut work, 1, limits)?;

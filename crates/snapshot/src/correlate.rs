@@ -53,12 +53,22 @@ pub fn dnp3_confirmation_candidates(
         })
         .map(|a| a.flow)
         .collect();
-    let inputs: Vec<_> = applications
+    // Binding each application to its flow is correlation work too; the
+    // correlator continues from what it cost.
+    let mut spent = 0usize;
+    let mut charge = |amount: usize| -> Result<()> {
+        spent = spent
+            .checked_add(amount)
+            .filter(|n| *n <= limits.max_correlation_checks)
+            .ok_or_else(|| Error::limit("dnp3_confirmation_correlation_work"))?;
+        Ok(())
+    };
+    let inputs = applications
         .iter()
         .map(|application| {
             let (ambiguous, boundary_verified) = match boundaries {
                 BoundaryEvidence::Flows(flows) => {
-                    let flow = bound_flow(application, flows);
+                    let flow = bound_flow(application, flows, &mut charge)?;
                     (
                         flow.is_none_or(FlowResult::has_transport_loss),
                         boundary_verified(application, flow),
@@ -66,7 +76,7 @@ pub fn dnp3_confirmation_candidates(
                 }
                 BoundaryEvidence::AttestedByCaller => (false, true),
             };
-            ConfirmationInput {
+            Ok(ConfirmationInput {
                 flow: application.flow,
                 direction: application.direction,
                 protocol: application.protocol,
@@ -76,11 +86,11 @@ pub fn dnp3_confirmation_candidates(
                 },
                 ambiguous: ambiguous || failed.contains(&application.flow),
                 boundary_verified,
-            }
+            })
         })
-        .collect();
+        .collect::<Result<Vec<_>>>()?;
     pcap_evidence_protocols::Correlator::correlate(
-        &dnp3_confirmations::Confirmations { limits },
+        &dnp3_confirmations::Confirmations { limits, spent },
         &inputs,
     )
 }
@@ -148,12 +158,44 @@ type Witness = (usize, &'static str, usize);
 /// that flow's stream in the application's direction. A flow supplied without
 /// that binding (another capture's, another direction's) is no evidence about
 /// the application, as a missing one is.
+///
+/// The check costs one unit of work per carried span and per span or packet
+/// the application cites; `charge` receives that count before the packet sets
+/// are built.
 fn bound_flow<'f>(
     application: &ApplicationAnalysis,
     flows: &'f [FlowResult],
-) -> Option<&'f FlowResult> {
-    let flow = flows.get(application.flow)?;
-    let stream = flow.streams.get(application.direction)?.as_ref()?;
+    charge: &mut dyn FnMut(usize) -> Result<()>,
+) -> Result<Option<&'f FlowResult>> {
+    let Some(flow) = flows.get(application.flow) else {
+        return Ok(None);
+    };
+    let Some(stream) = flow
+        .streams
+        .get(application.direction)
+        .and_then(Option::as_ref)
+    else {
+        return Ok(None);
+    };
+    let carried_count = stream.chunks.iter().fold(0usize, |n, chunk| {
+        n.saturating_add(chunk.bytes.spans().len())
+    });
+    let cited_count = match &application.data {
+        ApplicationData::Dnp3(result) => result
+            .messages()
+            .iter()
+            .fold(0usize, |n, message| {
+                n.saturating_add(message.packets().len())
+            })
+            .saturating_add(result.fragments().iter().fold(0usize, |n, fragment| {
+                n.saturating_add(fragment.raw().spans().len())
+            })),
+        ApplicationData::Modbus(result) => result.messages.iter().fold(0usize, |n, message| {
+            n.saturating_add(message.raw().spans().len())
+        }),
+        ApplicationData::Failed(_) | ApplicationData::DecodeFailed { .. } => 0,
+    };
+    charge(carried_count.saturating_add(cited_count))?;
     let carried: BTreeSet<PacketId> = stream
         .chunks
         .iter()
@@ -178,10 +220,10 @@ fn bound_flow<'f>(
             .collect(),
         ApplicationData::Failed(_) | ApplicationData::DecodeFailed { .. } => Vec::new(),
     };
-    cited
+    Ok(cited
         .iter()
         .all(|packet| carried.contains(packet))
-        .then_some(flow)
+        .then_some(flow))
 }
 
 /// The stream engine's rule for a verified start boundary: a SYN anchor and no
@@ -215,12 +257,18 @@ pub(crate) fn transactions_with_flows(
     let mut modbus = Vec::new();
     let mut competitors = Vec::new();
     let mut dnp3_competitors = Vec::new();
-    // Each application's own flow, bound once.
+    // One budget for binding and correlation. Each application's own flow,
+    // bound once.
+    let mut budget = Budget::new(limits);
     let bound: Vec<Option<&FlowResult>> = match boundaries {
         BoundaryEvidence::Flows(flows) => applications
             .iter()
-            .map(|application| bound_flow(application, flows))
-            .collect(),
+            .map(|application| {
+                bound_flow(application, flows, &mut |amount| {
+                    budget.charge(amount, "correlation_checks")
+                })
+            })
+            .collect::<Result<_>>()?,
         BoundaryEvidence::AttestedByCaller => vec![None; applications.len()],
     };
     for (ai, application) in applications.iter().enumerate() {
@@ -315,7 +363,6 @@ pub(crate) fn transactions_with_flows(
             ApplicationData::Failed(_) => {}
         }
     }
-    let mut budget = Budget::new(limits);
     let witness = |r: &MessageRef| -> Witness { (r.application, "message", r.message) };
     let dnp3 =
         transaction::correlate(&Dnp3Pairing, &dnp3, &dnp3_competitors, witness, &mut budget)?;

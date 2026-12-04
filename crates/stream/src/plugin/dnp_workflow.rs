@@ -18,7 +18,10 @@ use crate::{
     },
     Error, ErrorCode, Result,
 };
-use pcap_evidence_core::{provenance::EvidenceBytes, Limits};
+use pcap_evidence_core::{
+    provenance::{EvidenceBytes, PacketId},
+    Limits,
+};
 use pcap_evidence_protocols::dnp3::{
     self,
     confirm::{self, ConfirmationInput, Confirmations, Dnp3ConfirmationCandidate},
@@ -163,7 +166,11 @@ pub(super) fn close_window(
         ..config.base.limits.clone()
     };
     let mut events = transactions(&decoded, &flows, &failed, &sessions, &limits, spent)?;
-    let candidates = Confirmations { limits: &limits }.correlate(&inputs)?;
+    let candidates = Confirmations {
+        limits: &limits,
+        spent: 0,
+    }
+    .correlate(&inputs)?;
     for candidate in &candidates {
         if !candidate.confirms.is_empty() {
             events.push(confirmation_event(candidate, &decoded)?);
@@ -389,6 +396,37 @@ fn fragment_semantics(
     }
 }
 
+/// The evidence of a DNP3 issue: the packets the decoder named for it, as in
+/// the snapshot report, not every packet of the chunk. When the chunk bytes of
+/// those packets are one contiguous range, the evidence is that range's bytes;
+/// otherwise it is the packets alone.
+fn issue_evidence(raw: &EvidenceBytes, packets: &[PacketId]) -> Result<Evidence> {
+    let named: BTreeSet<&PacketId> = packets.iter().collect();
+    let mut range: Option<std::ops::Range<usize>> = None;
+    let mut contiguous = true;
+    for span in raw
+        .spans()
+        .iter()
+        .filter(|span| named.contains(&span.packet))
+    {
+        match &mut range {
+            None => range = Some(span.start..span.end),
+            Some(range) if range.end == span.start => range.end = span.end,
+            Some(_) => contiguous = false,
+        }
+    }
+    match range {
+        Some(range) if contiguous => {
+            let slice = raw.slice(range)?;
+            if slice.packets() == Evidence::packets(packets.to_vec()).packets {
+                return Ok(Evidence::bytes(&slice));
+            }
+            Ok(Evidence::packets(packets.to_vec()))
+        }
+        _ => Ok(Evidence::packets(packets.to_vec())),
+    }
+}
+
 pub(super) fn decode(
     raw: &EvidenceBytes,
     at: i64,
@@ -401,7 +439,13 @@ pub(super) fn decode(
     let d = dnp3::decode(&one_stream(raw, at, boundary), &native)?;
     let mut issue_events = Vec::with_capacity(d.issues().len());
     for issue in d.issues() {
-        issue_events.push(out.issue_event("dnp3", issue.code, raw, Vec::new())?);
+        issue_events.push(out.issue_event_citing(
+            "dnp3",
+            issue.code,
+            raw,
+            issue_evidence(raw, &issue.packets)?,
+            Vec::new(),
+        )?);
     }
     for rejected in d.rejected_link_ranges() {
         if *out.remaining == 0 {
@@ -1118,6 +1162,45 @@ mod tests {
             "{}",
             verdicts[0]
         );
+    }
+
+    #[test]
+    fn an_unfinished_fragment_issue_cites_only_its_own_packets() {
+        // One chunk: an unrelated complete frame (packet 8), then the start of a
+        // response that never finishes (packet 9). The issue for the unfinished
+        // fragment cites packet 9 and its bytes, not packet 8.
+        let mut sink = Sink::default();
+        let mut records = Vec::new();
+        let mut retained = Vec::new();
+        let packet = |frame| PacketId {
+            capture: [3; 32],
+            frame,
+            record_offset: frame * 100,
+        };
+        let mut chunk = EvidenceBytes::from_packet(
+            &raw(&["class_scan_15"]).data().to_vec(),
+            packet(8),
+            54,
+        );
+        let wire = pcap_evidence_testkit::dnp3::link_frame(0x44, 1, 10, &[0x40, 0xcf, 0x81, 0, 0]);
+        chunk
+            .append(&EvidenceBytes::from_packet(&wire, packet(9), 54), 65536)
+            .unwrap();
+        with_output(1, &mut sink, &mut records, &mut retained, |out, limits| {
+            decode(&chunk, 0, true, out, limits).unwrap();
+        });
+        let issues: Vec<_> = sink
+            .0
+            .iter()
+            .filter(|e| e.kind() == EventKind::ProtocolIssue)
+            .collect();
+        assert!(!issues.is_empty());
+        let unfinished = issues
+            .iter()
+            .find(|e| e.evidence.packets == vec![packet(9)])
+            .expect("the unfinished fragment's issue cites its own packet");
+        assert_eq!(unfinished.evidence.byte_length, wire.len());
+        assert!(issues.iter().all(|e| !e.evidence.packets.contains(&packet(8))));
     }
 
     #[test]

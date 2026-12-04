@@ -1042,3 +1042,51 @@ fn a_supplied_flow_counts_only_for_the_application_whose_bytes_it_carried() {
     .unwrap();
     no_candidate(&rows);
 }
+
+#[test]
+fn binding_applications_to_their_flows_counts_against_the_correlation_checks() {
+    // Binding reads every carried span and cited packet of each application;
+    // that work is charged before the packet sets are built, so the smallest
+    // budget that succeeds with flows is larger than with attested boundaries.
+    let analysis = engine::analyze(&capture(), Config::default()).unwrap();
+    let least = |boundaries: correlate::BoundaryEvidence<'_>, transactions: bool| {
+        (0..4096)
+            .find(|&n| {
+                let limits = Limits {
+                    max_correlation_checks: n,
+                    ..Limits::default()
+                };
+                let result = if transactions {
+                    correlate::transactions(analysis.applications(), &limits, boundaries).map(drop)
+                } else {
+                    correlate::dnp3_confirmation_candidates(
+                        analysis.applications(),
+                        &limits,
+                        boundaries,
+                    )
+                    .map(drop)
+                };
+                match result {
+                    Ok(()) => true,
+                    Err(error) => {
+                        assert_eq!(error.code, ErrorCode::LimitExceeded);
+                        false
+                    }
+                }
+            })
+            .expect("a small fixture fits a small budget")
+    };
+    let flows = correlate::BoundaryEvidence::Flows(analysis.flows());
+    assert!(least(flows, false) > least(ATTESTED, false));
+    assert!(least(flows, true) > least(ATTESTED, true));
+    // One check below the binding cost alone fails with the binding's error.
+    let limits = Limits {
+        max_correlation_checks: 0,
+        ..Limits::default()
+    };
+    let error = correlate::dnp3_confirmation_candidates(analysis.applications(), &limits, flows)
+        .unwrap_err();
+    assert_eq!(error.field, "dnp3_confirmation_correlation_work");
+    let error = correlate::transactions(analysis.applications(), &limits, flows).unwrap_err();
+    assert_eq!(error.field, "correlation_checks");
+}

@@ -68,16 +68,7 @@ Left open:
 
 ## Backlog
 
-Found while refactoring and not yet fixed:
-
-- `snapshot::correlate::bound_flow` collects a stream's carried and cited
-  packet sets before the correlator charges any work for them. This is linear
-  in data the caller already holds, but it is not counted against
-  `max_correlation_checks`.
-- A stream DNP3 issue cited as a transaction witness covers the whole chunk.
-  When a chunk carries unrelated frames before an unfinished response, the
-  witness cites those frames too. The snapshot engine reports the decoder's
-  issue packets (`crates/stream/src/plugin/dnp_workflow.rs`).
+Nothing found while refactoring is left unfixed.
 
 Fixed since the refactor:
 
@@ -96,6 +87,13 @@ Fixed since the refactor:
   snapshot engine.
 - A DNP3 transport fragment dropped before its final segment competes with a
   transaction of its key that it could complete, in both engines.
+- Binding an application to its reconstructed flow is correlation work: the
+  snapshot correlator charges one unit per carried and cited span against
+  `max_correlation_checks` before it builds the packet sets
+  (`snapshot::correlate::bound_flow`).
+- A stream DNP3 issue cites the packets the decoder named for it (and their
+  bytes when they are one contiguous range), as the snapshot report does, not
+  every packet of its chunk.
 
 ## Not done
 
