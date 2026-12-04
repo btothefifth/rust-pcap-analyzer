@@ -10,6 +10,11 @@ use pcap_evidence_bgp::{
 };
 use pcap_evidence_core::depth::Limits;
 use pcap_evidence_core::sha256;
+use pcap_evidence_testkit::bgp::{
+    self, as_path_segment, attribute, mrt, prefix, Open, AS_PATH, AS_SEQUENCE, FLAG_TRANSITIVE,
+    NEXT_HOP, ORIGIN,
+};
+use pcap_evidence_testkit::json::{self, Value};
 use pcap_evidence_testkit::scratch;
 use std::{
     fs::OpenOptions,
@@ -61,67 +66,112 @@ fn record(time: u32, kind: u16, subtype: u16, body: &[u8]) -> Vec<u8> {
     pcap_evidence_testkit::bgp::mrt::record(time, kind, subtype, body)
 }
 fn table(time: u32) -> Vec<u8> {
-    let mut body = vec![
-        192, 0, 2, 1, 0, 1, b'v', 0, 1, 2, 192, 0, 2, 2, 203, 0, 113, 9,
-    ];
-    body.extend(65551u32.to_be_bytes());
-    record(time, 13, 1, &body)
+    let peer = mrt::peer_entry(mrt::PEER_AS4, [192, 0, 2, 2], &[203, 0, 113, 9], 65551);
+    record(
+        time,
+        mrt::TABLE_DUMP_V2,
+        mrt::PEER_INDEX_TABLE,
+        &mrt::peer_index_table([192, 0, 2, 1], b"v", &[peer]),
+    )
 }
 fn rib(time: u32, originated: u32, segment_kind: u8, asn: u32) -> Vec<u8> {
-    // Independently encoded RFC 6396 IPv4 RIB and RFC 4271 attributes.
-    let mut attributes = vec![0x40, 1, 1, 0, 0x40, 2, 6, segment_kind, 1];
-    attributes.extend(asn.to_be_bytes());
-    attributes.extend([0x40, 3, 4, 192, 0, 2, 9]);
-    let mut body = vec![0, 0, 0, 7, 24, 203, 0, 113, 0, 1, 0, 0];
-    body.extend(originated.to_be_bytes());
-    body.extend((attributes.len() as u16).to_be_bytes());
-    body.extend(attributes);
-    record(time, 13, 2, &body)
+    // RFC 6396 IPv4 RIB and RFC 4271 attributes.
+    let attributes = [
+        attribute(FLAG_TRANSITIVE, ORIGIN, &[0]),
+        attribute(
+            FLAG_TRANSITIVE,
+            AS_PATH,
+            &as_path_segment(segment_kind, true, &[asn]),
+        ),
+        attribute(FLAG_TRANSITIVE, NEXT_HOP, &[192, 0, 2, 9]),
+    ]
+    .concat();
+    let body = mrt::rib(
+        7,
+        &prefix(24, &[203, 0, 113]),
+        &[mrt::rib_entry(0, originated, &attributes)],
+    );
+    record(time, mrt::TABLE_DUMP_V2, mrt::RIB_IPV4_UNICAST, &body)
 }
-fn bgp_message(kind: u8, payload: &[u8]) -> Vec<u8> {
-    pcap_evidence_testkit::bgp::message(kind, payload)
+/// AS 64512 at 198.51.100.1 and AS 64513 at 198.51.100.2 on interface 7.
+fn bgp4mp_peers() -> mrt::Bgp4mp {
+    mrt::Bgp4mp::ipv4(64512, 64513, [198, 51, 100, 1], [198, 51, 100, 2]).interface(7)
 }
 fn bgp4mp_body(payload: &[u8]) -> Vec<u8> {
-    let mut body = 64512u16.to_be_bytes().to_vec();
-    body.extend(64513u16.to_be_bytes());
-    body.extend(7u16.to_be_bytes());
-    body.extend(1u16.to_be_bytes());
-    body.extend([198, 51, 100, 1, 198, 51, 100, 2]);
-    body.extend(payload);
-    body
+    bgp4mp_peers().message(payload)
 }
 fn established_et_update(microseconds: u32) -> Vec<u8> {
-    let open = |asn: u16, identifier: [u8; 4]| {
-        let mut payload = vec![4];
-        payload.extend(asn.to_be_bytes());
-        payload.extend(90u16.to_be_bytes());
-        payload.extend(identifier);
-        payload.push(0);
-        bgp_message(1, &payload)
-    };
+    let open = |asn: u16, identifier: [u8; 4]| Open::new(asn, identifier).message();
     let state = |seconds: u32, old: u16, new: u16| {
-        let mut payload = old.to_be_bytes().to_vec();
-        payload.extend(new.to_be_bytes());
-        record(seconds, 16, 0, &bgp4mp_body(&payload))
+        record(
+            seconds,
+            mrt::BGP4MP,
+            mrt::STATE_CHANGE,
+            &bgp4mp_peers().state_change(old, new),
+        )
     };
-    let mut attributes = vec![0x40, 1, 1, 0, 0x40, 2, 4, 2, 1];
-    attributes.extend(64512u16.to_be_bytes());
-    attributes.extend([0x40, 3, 4, 192, 0, 2, 9]);
-    let mut update = vec![0, 0];
-    update.extend((attributes.len() as u16).to_be_bytes());
-    update.extend(attributes);
-    update.extend([24, 198, 51, 100]);
-    let mut et = microseconds.to_be_bytes().to_vec();
-    et.extend(bgp4mp_body(&bgp_message(2, &update)));
+    let attributes = [
+        attribute(FLAG_TRANSITIVE, ORIGIN, &[0]),
+        attribute(
+            FLAG_TRANSITIVE,
+            AS_PATH,
+            &as_path_segment(AS_SEQUENCE, false, &[64512]),
+        ),
+        attribute(FLAG_TRANSITIVE, NEXT_HOP, &[192, 0, 2, 9]),
+    ]
+    .concat();
+    let update = bgp::update(&[], &attributes, &prefix(24, &[198, 51, 100]));
     [
         state(10, 3, 4),
-        record(11, 16, 1, &bgp4mp_body(&open(64512, [198, 51, 100, 1]))),
-        record(12, 16, 6, &bgp4mp_body(&open(64513, [198, 51, 100, 2]))),
+        record(
+            11,
+            mrt::BGP4MP,
+            mrt::MESSAGE,
+            &bgp4mp_body(&open(64512, [198, 51, 100, 1])),
+        ),
+        record(
+            12,
+            mrt::BGP4MP,
+            mrt::MESSAGE_LOCAL,
+            &bgp4mp_body(&open(64513, [198, 51, 100, 2])),
+        ),
         state(13, 4, 5),
         state(14, 5, 6),
-        record(32, 17, 1, &et),
+        mrt::record_et(
+            32,
+            microseconds,
+            mrt::BGP4MP_ET,
+            mrt::MESSAGE,
+            &bgp4mp_body(&update),
+        ),
     ]
     .concat()
+}
+/// RFC 6396 BGP4MP_ET MESSAGE_AS4: the four-byte microsecond field, AS 65551 at
+/// 203.0.113.9 and AS 65552 at 192.0.2.1, then a KEEPALIVE.
+fn keepalive_et() -> Vec<u8> {
+    let peers = mrt::Bgp4mp::ipv4(65551, 65552, [203, 0, 113, 9], [192, 0, 2, 1]).as4();
+    mrt::record_et(
+        5,
+        123_456,
+        mrt::BGP4MP_ET,
+        mrt::MESSAGE_AS4,
+        &peers.message(&bgp::keepalive()),
+    )
+}
+/// Whether some object has `clock_scope` "all-source-clocks" immediately followed by
+/// `clock_scope_kind` == `kind`.
+fn adjacent_clock_scope(document: &Value, kind: &str) -> bool {
+    document.descendants().iter().any(|value| {
+        value.as_object().is_some_and(|members| {
+            members.windows(2).any(|pair| {
+                pair[0].0 == "clock_scope"
+                    && pair[0].1 == "all-source-clocks"
+                    && pair[1].0 == "clock_scope_kind"
+                    && pair[1].1 == *kind
+            })
+        })
+    })
 }
 fn export(
     paths: &[PathBuf],
@@ -182,13 +232,14 @@ fn caller_order_and_all_records_survive_clock_regressions() {
     assert_eq!(manifest.sequence.entries[1].source_id, "other");
     let text = String::from_utf8(bytes).unwrap();
     let lines: Vec<_> = text.lines().collect();
+    let line_docs = json::lines(&text);
     assert_eq!(lines.len(), 6);
-    assert!(lines[0].contains("\"seconds\":\"30\""));
-    assert!(lines[1].contains("\"seconds\":\"20\""));
+    assert!(line_docs[0].any_member("seconds", "30"));
+    assert!(line_docs[1].any_member("seconds", "20"));
     assert!(lines[2].contains("opaque_record"));
-    assert!(lines[3].contains("\"sequence_ordinal\":\"1\""));
-    assert!(lines[3].contains("\"seconds\":\"2\""));
-    assert!(lines.last().unwrap().contains("\"complete\":true"));
+    assert!(line_docs[3].any_member("sequence_ordinal", "1"));
+    assert!(line_docs[3].any_member("seconds", "2"));
+    assert!(line_docs.last().unwrap().any_member("complete", &true));
 }
 
 #[test]
@@ -197,9 +248,12 @@ fn plain_quarantine_has_distinct_counts_and_bounded_witnesses_with_valid_neighbo
     // Independently encoded BGP4MP FSM reports: Idle -> Established is illegal;
     // the separate source's Idle -> Connect is the nearest legal transition.
     let state_record = |time, old: u16, new: u16| {
-        let mut payload = old.to_be_bytes().to_vec();
-        payload.extend(new.to_be_bytes());
-        record(time, 16, 0, &bgp4mp_body(&payload))
+        record(
+            time,
+            mrt::BGP4MP,
+            mrt::STATE_CHANGE,
+            &bgp4mp_peers().state_change(old, new),
+        )
     };
     let quarantined = scratch.store("quarantined", "collector", &state_record(10, 1, 6), 1);
     let neighbor = scratch.store("neighbor", "other", &state_record(20, 1, 2), 3);
@@ -225,11 +279,10 @@ fn plain_quarantine_has_distinct_counts_and_bounded_witnesses_with_valid_neighbo
             );
             assert_eq!(manifest.coverage.records, 2);
             assert_eq!(manifest.coverage.rows, 2);
-            assert!(manifest
-                .coverage
-                .json()
-                .encode()
-                .contains("\"quarantined\":\"1\""));
+            assert_eq!(
+                json::document(manifest.coverage.json().encode()).str_at("quarantined"),
+                "1"
+            );
             assert_eq!(manifest.coverage.rejected, 0);
             assert_eq!(manifest.coverage.opaque, 0);
             assert_eq!(manifest.coverage.unsupported, 0);
@@ -240,21 +293,22 @@ fn plain_quarantine_has_distinct_counts_and_bounded_witnesses_with_valid_neighbo
             assert_eq!(manifest.coverage.witnesses.len(), cap);
             assert_eq!(manifest.coverage.witnesses_truncated, (1 - cap) as u64);
             if cap == 1 {
-                let witness = manifest.coverage.witnesses[0].encode();
-                assert!(witness.contains("\"reason\":\"quarantined\""));
-                assert!(witness.contains("\"sequence_ordinal\":\"0\""));
-                assert!(witness.contains("\"record_ordinal\":\"0\""));
-                assert!(witness.contains("\"record_offset\":\"0\""));
+                let witness = json::document(manifest.coverage.witnesses[0].encode());
+                assert_eq!(witness.str_at("reason"), "quarantined");
+                assert_eq!(witness.str_at("sequence_ordinal"), "0");
+                assert_eq!(witness.str_at("record_ordinal"), "0");
+                assert_eq!(witness.str_at("record_offset"), "0");
             }
             let text = String::from_utf8(bytes).unwrap();
             let rows = text.lines().collect::<Vec<_>>();
-            assert!(rows[0].contains("\"parse_status\":\"quarantined\""));
+            let row_docs = json::lines(&text);
+            assert!(row_docs[0].any_member("parse_status", "quarantined"));
             assert!(rows[0].contains("illegal_reported_fsm_transition"));
-            assert!(rows[1].contains("\"parse_status\":\"reported_transition\""));
+            assert!(row_docs[1].any_member("parse_status", "reported_transition"));
             if selected_window.is_some() {
                 assert!(rows[0].contains("outside_clock_scope"));
-                assert!(rows[0].contains("\"selected\":false"));
-                assert!(rows[1].contains("\"selected\":true"));
+                assert!(row_docs[0].any_member("selected", &false));
+                assert!(row_docs[1].any_member("selected", &true));
             }
         }
     }
@@ -322,7 +376,8 @@ fn exact_half_open_labels_and_missing_selected_clock_are_preserved() {
     assert_eq!(manifest.rows, 4);
     let text = String::from_utf8(bytes).unwrap();
     let rows: Vec<_> = text.lines().collect();
-    assert!(rows[0].contains("\"rib_originated_time_ns\":null"));
+    let row_docs = json::lines(&text);
+    assert!(row_docs[0].any_member("rib_originated_time_ns", &Value::Null));
     assert!(rows[0].contains("unknown_time"));
     assert!(rows[1].contains("inside_label_window"));
     assert!(rows[2].contains("outside_label_window"));
@@ -341,17 +396,7 @@ fn exact_half_open_labels_and_missing_selected_clock_are_preserved() {
 #[test]
 fn exact_microseconds_and_clock_scope_never_sort_or_merge_sources() {
     let scratch = Scratch::new();
-    // RFC 6396 BGP4MP_ET four-byte microsecond field followed by KEEPALIVE.
-    let mut body = 123456u32.to_be_bytes().to_vec();
-    body.extend(65551u32.to_be_bytes());
-    body.extend(65552u32.to_be_bytes());
-    body.extend(0u16.to_be_bytes());
-    body.extend(1u16.to_be_bytes());
-    body.extend([203, 0, 113, 9, 192, 0, 2, 1]);
-    body.extend([0xff; 16]);
-    body.extend(19u16.to_be_bytes());
-    body.push(4);
-    let first = scratch.store("et", "collector", &record(5, 17, 4, &body), 1);
+    let first = scratch.store("et", "collector", &keepalive_et(), 1);
     let other = scratch.store("other", "other", &record(5, 99, 0, &[]), 1);
     let query = window(TimeBasis::MrtRecordTime, 5_123_456_000, 5_123_456_001, None);
     let (manifest, bytes) = export(
@@ -362,11 +407,7 @@ fn exact_microseconds_and_clock_scope_never_sort_or_merge_sources() {
     );
     assert_eq!(manifest.coverage.selected, 1);
     let text = String::from_utf8(bytes).unwrap();
-    assert!(text
-        .lines()
-        .next()
-        .unwrap()
-        .contains("\"microseconds\":\"123456\""));
+    assert!(json::lines(&text)[0].any_member("microseconds", "123456"));
     assert!(text.lines().nth(1).unwrap().contains("outside_clock_scope"));
 }
 
@@ -402,17 +443,17 @@ fn literal_all_source_clocks_selects_exact_source_and_explicit_all_selects_both(
         assert_eq!(exact.rows, 4);
         assert_eq!(exact.coverage.selected, 1);
         let text = String::from_utf8(bytes).unwrap();
-        let rows = text.lines().collect::<Vec<_>>();
-        assert!(rows[1].contains("\"selected\":true"));
-        for row in &rows[2..4] {
-            assert!(row.contains("\"source_id\":\"other\""));
-            assert!(row.contains("\"window_disposition\":\"outside_clock_scope\""));
-            assert!(row.contains("\"selected\":false"));
+        let row_docs = json::lines(&text);
+        assert!(row_docs[1].any_member("selected", &true));
+        for row_doc in &row_docs[2..4] {
+            assert!(row_doc.any_member("source_id", "other"));
+            assert!(row_doc.any_member("window_disposition", "outside_clock_scope"));
+            assert!(row_doc.any_member("selected", &false));
         }
-        assert!(exact
-            .json()
-            .encode()
-            .contains("\"clock_scope\":\"all-source-clocks\",\"clock_scope_kind\":\"source\""));
+        assert!(adjacent_clock_scope(
+            &json::document(exact.json().encode()),
+            "source"
+        ));
 
         query.clock_scope = ClockScope::AllSourceClocks;
         let (all, bytes) = export(
@@ -425,9 +466,13 @@ fn literal_all_source_clocks_selects_exact_source_and_explicit_all_selects_both(
         assert_eq!(all.coverage.selected, 2);
         let text = String::from_utf8(bytes).unwrap();
         assert!(!text.contains("outside_clock_scope"));
-        assert_eq!(text.matches("\"selected\":true").count(), 2);
-        assert!(all.json().encode().contains(
-            "\"clock_scope\":\"all-source-clocks\",\"clock_scope_kind\":\"all_source_clocks\""
+        assert_eq!(
+            json::count_members(&json::lines(&text), "selected", &true),
+            2
+        );
+        assert!(adjacent_clock_scope(
+            &json::document(all.json().encode()),
+            "all_source_clocks"
         ));
     }
     // An absent literal sentinel is an error, not permission to broaden scope.
@@ -454,9 +499,9 @@ fn missing_and_invalid_et_microseconds_remain_unknown_without_zero_fallback() {
     let raw = [
         record(30, 16, 99, &[]),
         record(31, 17, 1, &[0, 0]),
-        record(32, 17, 99, &1_000_000u32.to_be_bytes()),
+        mrt::record_et(32, 1_000_000, mrt::BGP4MP_ET, 99, &[]),
         record(20, 16, 99, &[]),
-        record(33, 17, 99, &999_999u32.to_be_bytes()),
+        mrt::record_et(33, 999_999, mrt::BGP4MP_ET, 99, &[]),
     ]
     .concat();
     let path = scratch.store("et-unknown", "collector", &raw, 1);
@@ -480,22 +525,22 @@ fn missing_and_invalid_et_microseconds_remain_unknown_without_zero_fallback() {
     assert_eq!(manifest.coverage.unknown_mrt_record_time, 2);
     assert_eq!(manifest.coverage.timestamp_regressions, 0);
     let text = String::from_utf8(bytes).unwrap();
-    let rows: Vec<_> = text.lines().collect();
-    assert!(rows[0].contains("\"validity\":\"seconds\""));
-    assert!(rows[0].contains("\"time_ns\":\"30000000000\""));
-    assert!(rows[1].contains("\"seconds\":\"31\""));
-    assert!(rows[1].contains("\"microseconds\":null"));
-    assert!(rows[1].contains("\"validity\":\"missing_microseconds\""));
-    assert!(rows[1].contains("\"precision\":\"unknown\""));
-    assert!(rows[1].contains("\"time_ns\":null"));
-    assert!(rows[1].contains("\"window_disposition\":\"unknown_time\""));
-    assert!(rows[2].contains("\"microseconds\":\"1000000\""));
-    assert!(rows[2].contains("\"validity\":\"invalid_microseconds\""));
-    assert!(rows[2].contains("\"time_ns\":null"));
-    assert!(rows[2].contains("\"selected\":false"));
-    assert!(rows[4].contains("\"microseconds\":\"999999\""));
-    assert!(rows[4].contains("\"validity\":\"microseconds\""));
-    assert!(rows[4].contains("\"time_ns\":\"33999999000\""));
+    let row_docs = json::lines(&text);
+    assert!(row_docs[0].any_member("validity", "seconds"));
+    assert!(row_docs[0].any_member("time_ns", "30000000000"));
+    assert!(row_docs[1].any_member("seconds", "31"));
+    assert!(row_docs[1].any_member("microseconds", &Value::Null));
+    assert!(row_docs[1].any_member("validity", "missing_microseconds"));
+    assert!(row_docs[1].any_member("precision", "unknown"));
+    assert!(row_docs[1].any_member("time_ns", &Value::Null));
+    assert!(row_docs[1].any_member("window_disposition", "unknown_time"));
+    assert!(row_docs[2].any_member("microseconds", "1000000"));
+    assert!(row_docs[2].any_member("validity", "invalid_microseconds"));
+    assert!(row_docs[2].any_member("time_ns", &Value::Null));
+    assert!(row_docs[2].any_member("selected", &false));
+    assert!(row_docs[4].any_member("microseconds", "999999"));
+    assert!(row_docs[4].any_member("validity", "microseconds"));
+    assert!(row_docs[4].any_member("time_ns", "33999999000"));
     assert!(manifest
         .coverage
         .witnesses
@@ -554,14 +599,23 @@ fn invalid_et_cannot_acquire_numeric_precision_through_observation_clock() {
     assert_eq!(manifest.coverage.unknown_mrt_record_time, 1);
     assert_eq!(manifest.coverage.selected, 0);
     let text = String::from_utf8(bytes).unwrap();
-    let update = text.lines().nth(5).unwrap();
-    assert!(update.contains("\"microseconds\":\"1000000\""));
-    assert!(update.contains("\"observation_time_ns\":null"));
-    assert!(update.contains("\"observed_at_ns\":null"));
-    assert!(update.contains("\"window_disposition\":\"unknown_time\""));
-    assert!(update.contains("\"observation\":{\"schema\":\"pcap-evidence.bgp.route-evidence.v1\""));
-    assert!(update.contains("\"address\":\"198.51.100.0\""));
-    assert!(!update.contains("\"observed_at_ns\":\"33000000000\""));
+    let update_doc = json::document(text.lines().nth(5).unwrap());
+    assert!(update_doc.any_member("microseconds", "1000000"));
+    assert!(update_doc.any_member("observation_time_ns", &Value::Null));
+    assert!(update_doc.any_member("observed_at_ns", &Value::Null));
+    assert!(update_doc.any_member("window_disposition", "unknown_time"));
+    // The observation object opens with its schema member.
+    assert!(update_doc
+        .find_all("observation")
+        .iter()
+        .any(|observation| observation
+            .as_object()
+            .and_then(<[(String, Value)]>::first)
+            .is_some_and(
+                |(name, value)| name == "schema" && value == "pcap-evidence.bgp.route-evidence.v1"
+            )));
+    assert!(update_doc.any_member("address", "198.51.100.0"));
+    assert!(!update_doc.any_member("observed_at_ns", "33000000000"));
     // Adjacent valid ET evidence still reaches the same normalizer and selector.
     let valid_query = window(
         TimeBasis::ObservationTime,
@@ -579,10 +633,10 @@ fn invalid_et_cannot_acquire_numeric_precision_through_observation_clock() {
     assert_eq!(manifest.coverage.unknown_mrt_record_time, 0);
     assert_eq!(manifest.coverage.selected, 1);
     let text = String::from_utf8(bytes).unwrap();
-    let update = text.lines().nth(5).unwrap();
-    assert!(update.contains("\"observation_time_ns\":\"32999999000\""));
-    assert!(update.contains("\"observed_at_ns\":\"32999999000\""));
-    assert!(update.contains("\"window_disposition\":\"inside_label_window\""));
+    let update_doc = json::document(text.lines().nth(5).unwrap());
+    assert!(update_doc.any_member("observation_time_ns", "32999999000"));
+    assert!(update_doc.any_member("observed_at_ns", "32999999000"));
+    assert!(update_doc.any_member("window_disposition", "inside_label_window"));
 }
 
 #[test]
