@@ -136,18 +136,21 @@ pub(crate) fn le16(b: &[u8]) -> u16 {
     u16::from_le_bytes([b[0], b[1]])
 }
 
-/// Octets a frame occupies on the wire for a LENGTH octet of `length` (at least
-/// 5): the 10-octet header plus user data with one CRC per 16-octet block.
-pub fn frame_length(length: u8) -> usize {
-    let data = usize::from(length) - 5;
-    10 + data + 2 * data.div_ceil(16)
+/// Octets a frame occupies on the wire for a LENGTH octet of `length`: the
+/// 10-octet header plus user data with one CRC per 16-octet block. None when
+/// LENGTH is below 5, the header's own share.
+pub fn frame_length(length: u8) -> Option<usize> {
+    let data = usize::from(length).checked_sub(5)?;
+    Some(10 + data + 2 * data.div_ceil(16))
 }
 
 /// The declared frame length when `bytes` starts with a header whose LENGTH is at
 /// least 5 and whose header CRC checks; the magic octets are not examined.
 pub fn declared_length(bytes: &[u8]) -> Option<usize> {
-    (bytes.len() >= 10 && bytes[2] >= 5 && crc16_dnp(&bytes[..8]) == le16(&bytes[8..10]))
-        .then(|| frame_length(bytes[2]))
+    if bytes.len() < 10 || crc16_dnp(&bytes[..8]) != le16(&bytes[8..10]) {
+        return None;
+    }
+    frame_length(bytes[2])
 }
 
 /// The first rule a link header breaks.
@@ -235,7 +238,7 @@ pub fn parse_link(
         ));
     }
     let data_len = usize::from(input[2]) - 5;
-    let total = frame_length(input[2]);
+    let total = 10 + data_len + 2 * data_len.div_ceil(16);
     if input.len() < total {
         return Err(Error::new(
             ErrorCode::Truncated,

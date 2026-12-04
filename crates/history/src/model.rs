@@ -166,6 +166,8 @@ pub struct WalkLimits {
     /// more is needed.
     pub fragment_contexts: usize,
     pub fragment_sets: usize,
+    /// At most [`crate::notice::MAX_NOTICE_FRAMES`], so a fragment notice can
+    /// always name every frame of a set.
     pub fragments_per_set: usize,
     pub fragment_bytes: usize,
     /// Frames after which an incomplete fragment set expires.
@@ -215,7 +217,7 @@ impl ReplayProfile {
             || !(1..=MAX_TUNNELS).contains(&w.max_scope_hops)
             || !(1..=4096).contains(&w.fragment_contexts)
             || !(1..=65536).contains(&w.fragment_sets)
-            || !(1..=65536).contains(&w.fragments_per_set)
+            || !(1..=crate::notice::MAX_NOTICE_FRAMES).contains(&w.fragments_per_set)
             || !(1..=GIB as usize).contains(&w.fragment_bytes)
             || w.fragment_lifetime == 0
         {

@@ -353,3 +353,14 @@ fn rehashed_malformed_record_bodies_are_refused() {
         }
     }
 }
+
+/// A fragment set's notice names every frame of the set, so the profile
+/// cannot admit more fragments per set than a notice can name.
+#[test]
+fn fragments_per_set_is_bounded_by_the_notice_frame_cap() {
+    let mut profile = ReplayProfile::default();
+    profile.walk.fragments_per_set = notice::MAX_NOTICE_FRAMES;
+    profile.validate().unwrap();
+    profile.walk.fragments_per_set += 1;
+    assert_eq!(profile.validate().unwrap_err().field, "history_profile");
+}

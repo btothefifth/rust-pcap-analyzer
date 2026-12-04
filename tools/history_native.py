@@ -137,7 +137,7 @@ def header(file):
         or not 1 <= hops <= MAX_TUNNELS
         or not 1 <= contexts <= 4096
         or not 1 <= sets <= 65536
-        or not 1 <= per_set <= 65536
+        or not 1 <= per_set <= MAX_NOTICE_FRAMES
         or not 1 <= fragment_bytes <= GIB
         or not lifetime
     ):

@@ -9,7 +9,8 @@ fn link_framer_finds_the_boundary_from_the_checked_header() {
         1,
         2,
     );
-    let total = frame_length(frame[2]);
+    let total = frame_length(frame[2]).unwrap();
+    assert_eq!(frame_length(4), None);
     assert_eq!(frame.len(), total);
     for n in 0..10 {
         assert_eq!(
