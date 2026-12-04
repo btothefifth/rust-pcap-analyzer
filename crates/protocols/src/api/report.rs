@@ -3,10 +3,6 @@
 //! These APIs do not identify protocols, reconstruct streams, pair transactions,
 //! infer device behavior, or authenticate a source. The caller supplies an already
 //! framed input and its interpretation context. Output retains exact witnesses.
-pub mod dnp3;
-pub mod dnp3_workflow;
-pub mod modbus;
-
 use crate::json::Json;
 use crate::provenance::EvidenceBytes;
 use crate::{sha256, Error, ErrorCode, Result};
@@ -141,9 +137,9 @@ impl Value {
 pub struct Field {
     name: &'static str,
     value: Value,
-    range: Range<usize>,
-    bit: Option<u8>,
-    basis: &'static str,
+    pub(crate) range: Range<usize>,
+    pub(crate) bit: Option<u8>,
+    pub(crate) basis: &'static str,
 }
 impl Field {
     pub fn name(&self) -> &'static str {
@@ -196,9 +192,9 @@ impl Field {
 }
 #[derive(Clone, Debug)]
 pub struct Record {
-    kind: &'static str,
-    range: Range<usize>,
-    fields: Vec<Field>,
+    pub(crate) kind: &'static str,
+    pub(crate) range: Range<usize>,
+    pub(crate) fields: Vec<Field>,
 }
 impl Record {
     pub fn kind(&self) -> &'static str {
@@ -230,14 +226,14 @@ pub struct Report<'a> {
     source: &'a EvidenceBytes,
     protocol: &'static str,
     context: &'static str,
-    limits: Limits,
+    pub(crate) limits: Limits,
     status: Status,
     consumed: usize,
-    records: Vec<Record>,
+    pub(crate) records: Vec<Record>,
     issues: Vec<Issue>,
-    fields: usize,
-    spans: usize,
-    work: usize,
+    pub(crate) fields: usize,
+    pub(crate) spans: usize,
+    pub(crate) work: usize,
 }
 impl<'a> Report<'a> {
     pub fn status(&self) -> Status {

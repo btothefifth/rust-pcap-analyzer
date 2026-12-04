@@ -9,7 +9,7 @@
 //! free-format file objects 3--8 are decoded as bounded metadata/content-hash
 //! evidence; authentication variation 2 remains opaque.
 //! Other writes and unknown variable-width objects remain an undecoded tail.
-use super::{fail, need, uint, Field, Limits, Record, Report, Value};
+use crate::report::{fail, need, uint, Field, Limits, Record, Report, Value};
 use crate::{provenance::EvidenceBytes, ErrorCode, Result};
 use std::ops::Range;
 
@@ -1365,14 +1365,14 @@ pub fn fragment_json(
             limits,
         )
     })();
-    super::as_json(result)
+    crate::report::as_json(result)
 }
 
 /// Decode a complete application message assembled from verified fragments.
 /// The message bytes remain source-bound, while the semantic report can span
 /// an object split across application-fragment boundaries.
 pub fn message_json(objects: &EvidenceBytes, function: u8, limits: Limits) -> crate::json::Json {
-    super::as_json(decode(objects, Context::from_function(function), limits))
+    crate::report::as_json(decode(objects, Context::from_function(function), limits))
 }
 
 /// Projection adapter for a message whose completeness was decided by the root
@@ -1387,7 +1387,7 @@ pub fn assembled_message_json(
     if complete {
         return message_json(objects, function, limits);
     }
-    super::as_json((|| {
+    crate::report::as_json((|| {
         let mut out = Report::new(objects, "dnp3", "incomplete_application_message", limits)?;
         out.stop(
             fail(

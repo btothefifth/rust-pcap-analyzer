@@ -13,6 +13,12 @@
 #![forbid(unsafe_code)]
 
 pub mod api;
+pub mod dnp3;
+pub mod modbus;
+
+pub use api::report;
+// Moved modules name these through `crate::`.
+use pcap_evidence_core::{json, provenance, sha256, tcp, Error, ErrorCode, Limits, Result};
 
 pub use api::probe::{
     Probe, ProbeInput, ProbeObservation, ProbeResult, ProbeStrength, ProbeTransport,

@@ -7,13 +7,14 @@
 
 pub mod correlate;
 pub mod datagram;
-pub mod dnp3;
 pub mod engine;
 pub mod index;
-pub mod modbus;
 pub mod protocol;
 pub mod report;
 pub mod semantics;
+
+// DNP3 and Modbus live in `pcap-evidence-protocols`; they stay reachable here.
+pub use pcap_evidence_protocols::{dnp3, modbus};
 
 // The kernel modules live in `pcap-evidence-core`; they stay reachable under their
 // original paths here.

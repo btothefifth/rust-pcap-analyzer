@@ -5,9 +5,9 @@
 //! Object parsing is delegated to the reviewed root decoder, including its
 //! stop-at-unknown-layout rule. Incomplete application fragments are not decoded
 //! as standalone object regions by this API.
-use super::{fail, need, uint, Field, Limits, Record, Report, Status, Value};
 use crate::dnp3::{link_control, parse_link};
 use crate::provenance::EvidenceBytes;
+use crate::report::{fail, need, uint, Field, Limits, Record, Report, Status, Value};
 use crate::{ErrorCode, Result};
 
 /// Address encoding only. Multiple addresses do not establish physical topology.
@@ -381,33 +381,33 @@ pub fn application(raw: &EvidenceBytes, limits: Limits) -> Result<Report<'_>> {
         }
         let (kind, context) = match h.function {
             0 => ("confirm", None),
-            1 => ("read_scan", Some(super::dnp3::Context::ReadHeaders)),
+            1 => ("read_scan", Some(super::objects::Context::ReadHeaders)),
             2 => (
                 "non_secure_time_write",
-                Some(super::dnp3::Context::TimeWriteValues),
+                Some(super::objects::Context::TimeWriteValues),
             ),
             3..=6 => (
                 "control_request_observed",
-                Some(super::dnp3::Context::ControlValues),
+                Some(super::objects::Context::ControlValues),
             ),
-            25..=28 | 30 => ("file_control", Some(super::dnp3::Context::FileValues)),
+            25..=28 | 30 => ("file_control", Some(super::objects::Context::FileValues)),
             20 | 21 => (
                 if h.function == 20 {
                     "enable_unsolicited_classes"
                 } else {
                     "disable_unsolicited_classes"
                 },
-                Some(super::dnp3::Context::ClassHeaders),
+                Some(super::objects::Context::ClassHeaders),
             ),
             23 => ("delay_measure_request", None),
             24 => ("record_current_time_request", None),
             0x81 => (
                 "solicited_response",
-                Some(super::dnp3::Context::ResponseValues),
+                Some(super::objects::Context::ResponseValues),
             ),
             0x82 => (
                 "unsolicited_response",
-                Some(super::dnp3::Context::ResponseValues),
+                Some(super::objects::Context::ResponseValues),
             ),
             _ => {
                 return Err(fail(
@@ -428,7 +428,7 @@ pub fn application(raw: &EvidenceBytes, limits: Limits) -> Result<Report<'_>> {
         ))?;
         if let Some(context) = context {
             let objects = raw.slice(h.length..raw.len())?;
-            let decoded = super::dnp3::decode(&objects, context, limits)?;
+            let decoded = super::objects::decode(&objects, context, limits)?;
             append_objects(&mut out, &decoded, h.length)?;
         } else {
             out.advance(h.length);

@@ -2,6 +2,7 @@
 //! protocol module implements.
 pub mod probe;
 pub mod reader;
+pub mod report;
 pub mod traits;
 
 /// The protocols this crate implements. `as_str()` is the spelling used in every

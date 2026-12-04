@@ -7,7 +7,7 @@ use super::{
 use crate::{json::Json, sha256};
 
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) enum Summary {
+pub enum Summary {
     Read {
         function: u8,
         start: u16,
@@ -95,7 +95,7 @@ impl Summary {
         })
     }
 
-    pub(crate) fn agrees(&self, response: &Self) -> bool {
+    pub fn agrees(&self, response: &Self) -> bool {
         match (self, response) {
             (_, Self::Exception) => true,
             (
@@ -130,7 +130,7 @@ impl Summary {
         }
     }
 
-    pub(crate) fn token(self) -> String {
+    pub fn token(self) -> String {
         let value = match self {
             Self::Read {
                 function,

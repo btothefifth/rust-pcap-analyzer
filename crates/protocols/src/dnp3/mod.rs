@@ -1,6 +1,10 @@
 //! Passive DNP3 framing and transport/application fragment reconstruction.
 //! Raw object bytes remain authoritative; bounded semantic interpretation lives
 //! in `semantics::dnp3` and never implies endpoint/device effects.
+pub mod confirm;
+pub mod objects;
+pub mod workflow;
+
 use crate::provenance::{EvidenceBytes, PacketId};
 use crate::tcp::StreamResult;
 use crate::{Error, ErrorCode, Limits, Result};
@@ -363,7 +367,7 @@ pub fn parse_link(
             link_control: link_control(input[3]),
             source: le16(&input[6..8]),
             destination: le16(&input[4..6]),
-            broadcast: crate::semantics::dnp3_workflow::is_broadcast(le16(&input[4..6])),
+            broadcast: workflow::is_broadcast(le16(&input[4..6])),
             user_data,
             raw: bytes.slice(offset..offset + total)?,
         },
@@ -681,12 +685,8 @@ pub fn decode(stream: &StreamResult, limits: &Limits) -> Result<Dnp3Result> {
                     limits,
                 )?;
             }
-            let link_issue = crate::semantics::dnp3_workflow::link_issue(
-                frame.control,
-                frame.source,
-                frame.destination,
-                data.len(),
-            );
+            let link_issue =
+                workflow::link_issue(frame.control, frame.source, frame.destination, data.len());
             let link_packets = frame.raw.packets();
             out.frames.push(frame);
             if let Some((_, code)) = link_issue {

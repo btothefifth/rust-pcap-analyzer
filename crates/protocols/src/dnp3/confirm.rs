@@ -1,5 +1,5 @@
 //! Fragment-level candidate identifiers, deliberately separate from transactions.
-use crate::semantics::dnp3_workflow::{verified_fragment_witness, FragmentWitness};
+use super::workflow::{verified_fragment_witness, FragmentWitness};
 use crate::{Error, ErrorCode, Limits, Result};
 use std::collections::BTreeMap;
 

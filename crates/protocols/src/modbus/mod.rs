@@ -1,7 +1,8 @@
 //! Modbus/TCP MBAP framing with bounded common-function validation.
 //! Roles are explicit configuration, not guesses based on TCP initiator.
+pub mod fields;
 pub(crate) mod pdu;
-pub(crate) mod transaction;
+pub mod transaction;
 use crate::dnp3::ProtocolIssue;
 use crate::provenance::EvidenceBytes;
 use crate::tcp::StreamResult;
@@ -54,8 +55,8 @@ impl ModbusMessage {
     /// the observed alignment. A malformed PDU retains its raw frame.
     ///
     /// ```
-    /// use pcap_evidence::modbus::{ModbusMessage, ModbusResult, Role};
-    /// use pcap_evidence::provenance::{EvidenceBytes, PacketId};
+    /// use pcap_evidence_core::provenance::{EvidenceBytes, PacketId};
+    /// use pcap_evidence_protocols::modbus::{ModbusMessage, ModbusResult, Role};
     ///
     /// let source = PacketId { capture: [7; 32], frame: 1, record_offset: 24 };
     /// let raw = EvidenceBytes::from_packet(&[0, 1, 0, 0, 0, 6, 1, 3, 0, 8, 0, 1], source, 54);
@@ -63,7 +64,7 @@ impl ModbusMessage {
     /// assert_eq!((message.transaction, message.function), (1, 3));
     /// let mut result = ModbusResult::default();
     /// result.messages.push(message);
-    /// # Ok::<(), pcap_evidence::Error>(())
+    /// # Ok::<(), pcap_evidence_core::Error>(())
     /// ```
     pub fn from_adu(
         raw: EvidenceBytes,
@@ -80,7 +81,7 @@ impl ModbusMessage {
                 "invalid Modbus source spans",
             ));
         }
-        crate::semantics::modbus::envelope(bytes)?;
+        fields::envelope(bytes)?;
         stream_offset
             .checked_add(bytes.len() as i64)
             .ok_or_else(|| Error::limit("stream_offset"))?;
@@ -115,9 +116,9 @@ impl ModbusMessage {
             raw,
         })
     }
-    pub(crate) fn mbap_matches_fields(&self) -> bool {
+    pub fn mbap_matches_fields(&self) -> bool {
         let raw = self.raw.data();
-        crate::semantics::modbus::envelope(raw).is_ok()
+        fields::envelope(raw).is_ok()
             && self.transaction == be16(&raw[..2])
             && self.unit == raw[6]
             && self.function == raw[7]
@@ -142,7 +143,7 @@ impl ModbusMessage {
             .unwrap_or_else(|| pdu::parse(self.raw.data().get(7..).unwrap_or_default(), role))
     }
 
-    pub(crate) fn pairable_pdu(&self) -> bool {
+    pub fn pairable_pdu(&self) -> bool {
         let bytes = self.raw.data().get(7..).unwrap_or_default();
         if self.role == Role::Unknown || !pdu::supported(bytes) {
             return false;
@@ -155,7 +156,7 @@ impl ModbusMessage {
         }
     }
 
-    pub(crate) fn binding(&self) -> MessageBinding {
+    pub fn binding(&self) -> MessageBinding {
         MessageBinding {
             parsed: self.parsed.clone(),
             spans: self.raw.spans().into(),
@@ -165,14 +166,14 @@ impl ModbusMessage {
     }
 }
 #[derive(Clone, Debug)]
-pub(crate) struct MessageBinding {
+pub struct MessageBinding {
     parsed: std::sync::Arc<Interpretation>,
     spans: Box<[crate::provenance::SourceSpan]>,
     boundary: bool,
     stream_offset: i64,
 }
 impl MessageBinding {
-    pub(crate) fn matches(&self, message: &ModbusMessage) -> bool {
+    pub fn matches(&self, message: &ModbusMessage) -> bool {
         let raw = message.raw.data();
         std::sync::Arc::ptr_eq(&self.parsed, &message.parsed)
             && self.parsed.bytes.as_ref() == raw
@@ -191,7 +192,7 @@ impl MessageBinding {
 pub struct ModbusResult {
     pub messages: Vec<ModbusMessage>,
     pub issues: Vec<ProtocolIssue>,
-    pub(crate) unfinished: Vec<([u8; 32], String, usize)>,
+    pub unfinished: Vec<([u8; 32], String, usize)>,
     stats: DecodeStats,
 }
 /// Work done by one [`decode`] call.
@@ -442,7 +443,7 @@ pub fn response_matches(request: &ModbusMessage, response: &ModbusMessage) -> bo
     pair_summaries(request, response).is_some_and(|(a, b)| a.agrees(&b))
 }
 
-pub(crate) fn pair_summaries(
+pub fn pair_summaries(
     request: &ModbusMessage,
     response: &ModbusMessage,
 ) -> Option<(transaction::Summary, transaction::Summary)> {

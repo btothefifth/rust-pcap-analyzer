@@ -1,10 +1,10 @@
 //! Conservative protocol candidate pairing and externally supplied attempt labels.
 //! A candidate edge is NOT proof that an attack occurred or succeeded.
-mod dnp3_confirmations;
 pub use dnp3_confirmations::{
     ConfirmationInput, Dnp3ConfirmationCandidate, Dnp3ConfirmationFragment,
     Dnp3ExcludedConfirmationTarget, FragmentRef,
 };
+use pcap_evidence_protocols::dnp3::confirm as dnp3_confirmations;
 
 /// Bounded, non-secure DNP3 confirmation candidates within caller-established
 /// flows; see [`dnp3_confirmations::confirmation_candidates`] for the rules.

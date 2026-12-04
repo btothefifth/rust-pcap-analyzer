@@ -1,7 +1,7 @@
 //! Device-agnostic Modbus/TCP fields. Addresses are zero-based wire addresses;
 //! no register map, scaling, host endian convention, physical effect, or device
 //! identity is inferred. A read-bit response alone cannot reveal the bit count.
-use super::{fail, need, uint, Field, Limits, Record, Report, Status, Value};
+use crate::report::{fail, need, uint, Field, Limits, Record, Report, Status, Value};
 use crate::{json::Json, modbus::Role, provenance::EvidenceBytes, ErrorCode, Result};
 
 fn num(name: &'static str, value: u64, start: usize, end: usize) -> Field {
@@ -384,7 +384,7 @@ pub fn alternatives_json(source: &EvidenceBytes, role: Role, limits: Limits) -> 
     render(role, limits, |r, l| decode(source, r, l))
 }
 
-pub(crate) fn message_fields(message: &crate::modbus::ModbusMessage, limits: Limits) -> Json {
+pub fn message_fields(message: &crate::modbus::ModbusMessage, limits: Limits) -> Json {
     render(message.role, limits, |r, l| {
         decode_with(&message.raw, r, l, || message.interpretation(r))
     })
@@ -455,7 +455,9 @@ fn render<'a>(
                 || remaining.max_source_spans == 0
                 || remaining.max_work == 0
             {
-                return super::as_json(Err(crate::Error::limit("modbus_alternatives_budget")));
+                return crate::report::as_json(Err(crate::Error::limit(
+                    "modbus_alternatives_budget",
+                )));
             }
             let report = decode(r, remaining.clone());
             if let Ok(report) = &report {
@@ -468,7 +470,7 @@ fn render<'a>(
                 }
                 remaining.max_work -= report.work;
             }
-            super::as_json(report)
+            crate::report::as_json(report)
         })
         .collect();
     let result = Json::object([
@@ -490,7 +492,7 @@ fn render<'a>(
         Err(e) => Json::object([
             ("schema", "pcap-evidence.modbus-alternatives.v1".into()),
             ("status", "limit_exceeded".into()),
-            ("error", super::error_json(&e)),
+            ("error", crate::report::error_json(&e)),
         ]),
     }
 }
