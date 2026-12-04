@@ -27,6 +27,8 @@ use pcap_evidence_core::{
     provenance::{EvidenceBytes, PacketId},
     sha256, ErrorCode,
 };
+use pcap_evidence_testkit::bgp::{self, Open};
+use pcap_evidence_testkit::hex;
 
 const VECTORS: &str = include_str!("../fixtures/bgp_producer.hex");
 fn wire(name: &str) -> Vec<u8> {
@@ -34,11 +36,7 @@ fn wire(name: &str) -> Vec<u8> {
         .lines()
         .find(|row| row.split_whitespace().next() == Some(name))
         .unwrap();
-    let hex = row.split_whitespace().nth(1).unwrap();
-    (0..hex.len())
-        .step_by(2)
-        .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
-        .collect()
+    hex::decode(row.split_whitespace().nth(1).unwrap())
 }
 fn packet(frame: u64) -> PacketId {
     PacketId {
@@ -120,9 +118,8 @@ fn paired() -> SessionState {
 fn paired_two() -> SessionState {
     let mut state = SessionState::default();
     decode("open_two", &mut state, Some(0), 900);
-    let mut peer_open = wire("open_two");
-    peer_open[20..22].copy_from_slice(&65001u16.to_be_bytes());
-    peer_open[27] = 2;
+    // open_two from the other side: AS 65001, identifier 192.0.2.2.
+    let peer_open = Open::new(65001, [192, 0, 2, 2]).message();
     let value = pcap_evidence_bgp::session::decode::decode_pcap(
         &evidence(&peer_open, 901),
         metadata(Some(1), 901),
@@ -136,19 +133,10 @@ fn paired_two() -> SessionState {
     state
 }
 fn changed_update(attributes: &[u8], prefixes: &[u8]) -> Vec<u8> {
-    let length = 23 + attributes.len() + prefixes.len();
-    let mut raw = vec![255; 16];
-    raw.extend_from_slice(&(length as u16).to_be_bytes());
-    raw.extend_from_slice(&[2, 0, 0]);
-    raw.extend_from_slice(&(attributes.len() as u16).to_be_bytes());
-    raw.extend_from_slice(attributes);
-    raw.extend_from_slice(prefixes);
-    raw
+    bgp::update(&[], attributes, prefixes)
 }
 fn wire_attribute(flags: u8, code: u8, payload: &[u8]) -> Vec<u8> {
-    let mut value = vec![flags, code, payload.len() as u8];
-    value.extend_from_slice(payload);
-    value
+    bgp::attribute(flags, code, payload)
 }
 fn required_attributes_except(code: u8) -> Vec<u8> {
     let mut values = Vec::new();
@@ -603,9 +591,11 @@ fn identical_open_bytes_retain_distinct_source_occurrences_and_bilateral_grammar
 #[test]
 fn repeated_open_is_an_alternative_not_an_implicit_generation_boundary() {
     let original = wire("open_four_a");
-    let mut changed = original.clone();
     // Hold time differs; ASN, identifier and capability occurrences are identical.
-    changed[22..24].copy_from_slice(&91u16.to_be_bytes());
+    let mut changed =
+        Open::new(65000, [192, 0, 2, 1]).capabilities(&bgp::four_octet_as_capability(65000));
+    changed.hold_time = 91;
+    let changed = changed.message();
     assert_ne!(sha256::digest(&original), sha256::digest(&changed));
     let mut state = paired();
     let value = pcap_evidence_bgp::session::decode::decode_pcap(
@@ -949,10 +939,10 @@ fn unknown_open_parameters_and_capabilities_are_hash_only_and_source_bound() {
         .contains("unsupported_capability_retained_by_hash"));
     let open = &array(get(&opens(&value)[0], "observations"))[0];
     assert!(get(open, "evidence").encode().contains("packet_start"));
-    let mut raw = wire("open_two");
-    raw[16..18].copy_from_slice(&33u16.to_be_bytes());
-    raw[28] = 4;
-    raw.extend_from_slice(&[99, 2, 0xde, 0xad]);
+    // open_two with one unknown optional parameter (type 99).
+    let raw = Open::new(65000, [192, 0, 2, 1])
+        .parameter(99, &[0xde, 0xad])
+        .message();
     let unknown = pcap_evidence_bgp::session::decode::decode_pcap(
         &evidence(&raw, 2),
         metadata(Some(0), 2),
