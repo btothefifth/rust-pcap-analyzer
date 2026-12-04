@@ -381,10 +381,12 @@ impl IoSession {
         let mut sequence = None;
         let mut data = None;
         for _ in 0..count {
-            let ty = le16(b, at)?;
-            let n = usize::from(le16(b, at + 2)?);
-            at += 4;
-            need(b, at + n, "io_cpf")?;
+            let item = cpf_item(b, at).map_err(|defect| match defect {
+                CpfDefect::ShortHeader => truncated(b, "u16"),
+                CpfDefect::ShortData { .. } => truncated(b, "io_cpf"),
+            })?;
+            let (ty, n) = (item.type_id, item.data.len());
+            at = item.data.start;
             match ty {
                 0xa1 if n == 4 => {
                     if id.replace(le32(b, at)?).is_some() {

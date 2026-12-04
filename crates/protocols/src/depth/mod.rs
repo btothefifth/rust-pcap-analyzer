@@ -19,6 +19,7 @@ pub fn decode(
     match protocol {
         "dnp3.objects" => crate::dnp3::depth::objects(bytes, context.function, limits),
         "modbus.registers" => crate::modbus::registers::raw_registers(bytes, limits),
+        "modbus.modelled" => crate::modbus::registers::modelled(bytes, context, limits),
         "bacnet_ip" => crate::bacnet::depth::decode(bytes, limits),
         "enip_cip" => crate::cip::depth::decode(bytes, limits),
         "iec104" => crate::iec104::depth::decode(bytes, limits),

@@ -1,0 +1,134 @@
+//! Operator register maps reach `depth::decode` through `Context`
+//! (DEPTH_CONTRACT: "caller-supplied register/device maps with explicit
+//! word/byte order and rational scaling").
+use pcap_evidence_core::json::Json;
+use pcap_evidence_core::provenance::{EvidenceBytes, PacketId};
+use pcap_evidence_core::ErrorCode;
+use pcap_evidence_protocols::depth::{self, Context, Limits, Status};
+use pcap_evidence_protocols::modbus::registers::{
+    DeviceMap, RegisterField, RegisterMapping, Scalar,
+};
+
+fn evidence(bytes: &[u8]) -> EvidenceBytes {
+    EvidenceBytes::from_packet(
+        bytes,
+        PacketId {
+            capture: [2; 32],
+            frame: 4,
+            record_offset: 24,
+        },
+        60,
+    )
+}
+fn field(name: &str, address: u16, scalar: Scalar, word_order: Vec<usize>) -> RegisterField {
+    RegisterField {
+        name: name.into(),
+        address,
+        scalar,
+        word_order,
+        swap_bytes_in_word: false,
+        scale_numerator: 1,
+        scale_denominator: 10,
+        offset_numerator: -5,
+        offset_denominator: 1,
+        unit: "degC".into(),
+    }
+}
+fn context(fields: Vec<RegisterField>, start_address: u16, unit_id: u8) -> Context {
+    Context {
+        register_map: Some(RegisterMapping {
+            map: DeviceMap {
+                identifier: "boiler-7".into(),
+                unit_id: 1,
+                fields,
+            },
+            start_address,
+            unit_id,
+        }),
+        ..Context::default()
+    }
+}
+fn value<'a>(report: &'a depth::Report, name: &str) -> &'a Json {
+    &report
+        .fields
+        .iter()
+        .find(|f| f.name == name)
+        .unwrap_or_else(|| panic!("missing field {name}"))
+        .value
+}
+fn member<'a>(json: &'a Json, key: &str) -> &'a Json {
+    let Json::Object(members) = json else {
+        panic!("not an object: {json:?}");
+    };
+    &members.iter().find(|(k, _)| *k == key).unwrap().1
+}
+
+#[test]
+fn modelled_registers_apply_word_order_and_exact_scaling() {
+    // Registers 100..=102: 0x00fa, then a u32 stored low word first.
+    let bytes = evidence(&[0x00, 0xfa, 0x00, 0x02, 0x00, 0x01]);
+    let ctx = context(
+        vec![
+            field("temperature", 100, Scalar::U16, vec![0]),
+            field("counter", 101, Scalar::U32, vec![1, 0]),
+        ],
+        100,
+        1,
+    );
+    let report = depth::decode("modbus.modelled", &bytes, &ctx, &Limits::default()).unwrap();
+    assert_eq!(report.protocol, "modbus.modelled");
+    // 250 / 10 - 5 = 20 exactly.
+    let temperature = member(value(&report, "temperature"), "interpretation");
+    assert_eq!(member(temperature, "numerator"), &Json::from("20"));
+    assert_eq!(member(temperature, "denominator"), &Json::from("1"));
+    // Word order [1, 0] reads 0x0001_0002 = 65538; 65538 / 10 - 5 = 32744 / 5.
+    let counter = value(&report, "counter");
+    assert_eq!(
+        member(counter, "ordered_bits"),
+        &Json::from("0000000000010002")
+    );
+    let counter = member(counter, "interpretation");
+    assert_eq!(member(counter, "raw"), &Json::from("65538"));
+    assert_eq!(member(counter, "numerator"), &Json::from("32744"));
+    assert_eq!(member(counter, "denominator"), &Json::from("5"));
+    let temperature_field = report
+        .fields
+        .iter()
+        .find(|f| f.name == "temperature")
+        .unwrap();
+    assert_eq!(temperature_field.range, 0..2);
+}
+
+#[test]
+fn partially_observed_fields_are_incomplete_not_guessed() {
+    let bytes = evidence(&[0x00, 0x01, 0x00, 0x02]);
+    let ctx = context(vec![field("wide", 101, Scalar::U32, vec![0, 1])], 100, 1);
+    let report = depth::decode("modbus.modelled", &bytes, &ctx, &Limits::default()).unwrap();
+    assert!(report.fields.iter().all(|f| f.name != "wide"));
+    assert!(report
+        .notes
+        .iter()
+        .any(|n| n.status == Status::Incomplete && n.code == "model_field_not_fully_observed"));
+}
+
+#[test]
+fn modelled_registers_need_an_operator_map_for_the_same_unit() {
+    let bytes = evidence(&[0, 1]);
+    let missing = depth::decode(
+        "modbus.modelled",
+        &bytes,
+        &Context::default(),
+        &Limits::default(),
+    )
+    .unwrap_err();
+    assert_eq!(
+        (missing.code, missing.field),
+        (ErrorCode::ProtocolFraming, "device_map")
+    );
+    let ctx = context(vec![field("t", 0, Scalar::U16, vec![0])], 0, 2);
+    let mismatch = depth::decode("modbus.modelled", &bytes, &ctx, &Limits::default()).unwrap_err();
+    assert_eq!(mismatch.detail, "unit identity mismatch");
+    let ctx = context(vec![field("t", 0, Scalar::U16, vec![0, 0])], 0, 1);
+    let invalid = depth::decode("modbus.modelled", &bytes, &ctx, &Limits::default()).unwrap_err();
+    assert_eq!(invalid.field, "register_model");
+}

@@ -10,6 +10,8 @@ pub struct Context {
     /// Explicitly established security mode, never inferred from plausible plaintext.
     pub ua_security_none: bool,
     pub fcs_present: bool,
+    /// Operator-supplied Modbus register model for `modbus.modelled`.
+    pub register_map: Option<crate::modbus::registers::RegisterMapping>,
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Status {
