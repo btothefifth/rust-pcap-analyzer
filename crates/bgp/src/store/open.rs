@@ -130,6 +130,15 @@ pub fn open_kind(
     options: ReplayOptions,
 ) -> Result<Replayed> {
     Ok(match kind {
+        StoreKind::Captured | StoreKind::Bmp
+            if options.session_context != crate::wire::SessionContext::Observed =>
+        {
+            return Err(bad(
+                "bgp_persisted_options",
+                0,
+                "session context applies only to MRT BGP4MP replay",
+            ));
+        }
         StoreKind::Captured => {
             if options.peer_relationship.is_some() {
                 return Err(bad(
@@ -425,5 +434,32 @@ mod tests {
                 "nothing past the budget reaches the writer"
             );
         }
+    }
+
+    /// Only MRT BGP4MP replay has an MRT subtype to decode by; a captured
+    /// journal refuses the opt-in session context rather than ignore it.
+    #[test]
+    fn session_context_is_refused_outside_mrt_replay() {
+        let scratch = Scratch::new("bgp-open-session-context");
+        let path = scratch.path().join("captured.journal");
+        captured::JournalWriter::create(
+            &path,
+            "capture-a".into(),
+            [7; 32],
+            1 << 20,
+            Limits::default(),
+        )
+        .unwrap()
+        .seal()
+        .unwrap();
+        let limits = ReplayLimits::of(&Profile::default()).unwrap();
+        let options = ReplayOptions {
+            session_context: crate::wire::SessionContext::MrtSubtype,
+            ..ReplayOptions::default()
+        };
+        let error = open(&path, 1 << 20, &limits, options)
+            .err()
+            .expect("captured replay refuses the MRT session context");
+        assert_eq!(error.field, "bgp_persisted_options");
     }
 }

@@ -25,8 +25,8 @@ pub(crate) use crate::model::prefix::canonical;
 pub use crate::model::prefix::Prefix;
 pub use crate::model::status::{
     As4Status, AttributeDisposition, EnvelopeDefect, Interpretation, OpaqueNlriKind,
-    PeerRelationship, PeerRelationshipBasis, Repetition, RouteAction, SourceKind, UpdateAction,
-    UpdateDisposition,
+    PeerRelationship, PeerRelationshipBasis, Repetition, RouteAction, SessionContext, SourceKind,
+    UpdateAction, UpdateDisposition,
 };
 use crate::render::route_evidence_v2 as render;
 

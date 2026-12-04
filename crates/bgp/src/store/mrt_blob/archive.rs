@@ -138,10 +138,10 @@ impl<'source> MrtArchiveBuilder<'source> {
             source_event_bytes: 0,
             source_event_work: 0,
             source_observation_bytes: 0,
-            imported_sessions:
-                crate::import::mrt::bgp4mp_replay::ReplayState::with_peer_relationship(
-                    options.peer_relationship,
-                ),
+            imported_sessions: crate::import::mrt::bgp4mp_replay::ReplayState::with_options(
+                options.peer_relationship,
+                options.session_context,
+            ),
             observations: Vec::new(),
             observations_work: 0,
             bgp4mp_contexts: BTreeMap::new(),

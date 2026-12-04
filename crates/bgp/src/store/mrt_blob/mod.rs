@@ -53,16 +53,21 @@ pub struct MrtStoreReceipt {
     pub records: u64,
 }
 
-/// Optional RFC 7606 relationship context for imported BGP4MP replay.
+/// Caller analysis policy for imported BGP4MP replay.
 ///
-/// A configured relationship applies uniformly to every BGP4MP peer session
-/// in the replay. Use `None` for mixed or unverified source relationships;
-/// the replay never infers one from addresses or ASNs. Supply the same options
-/// again when replaying a source store because its sealed bytes remain the
-/// original evidence and do not embed analysis policy.
+/// A configured RFC 7606 relationship applies uniformly to every BGP4MP peer
+/// session in the replay. Use `None` for mixed or unverified source
+/// relationships; the replay never infers one from addresses or ASNs.
+/// `session_context` selects whether an UPDATE of a session with no state or
+/// OPEN evidence stays quarantined (`Observed`, the default) or is decoded
+/// with its MRT subtype's declared grammar and labelled as such
+/// (`MrtSubtype`). Supply the same options again when replaying a source store
+/// because its sealed bytes remain the original evidence and do not embed
+/// analysis policy.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct MrtReplayOptions {
     pub peer_relationship: Option<bgp::PeerRelationship>,
+    pub session_context: bgp::SessionContext,
 }
 
 #[derive(Clone, Debug)]
@@ -1790,8 +1795,9 @@ mod source_event_budget_tests {
             &MrtLimits::default(),
         )
         .unwrap();
-        let mut sessions = crate::import::mrt::bgp4mp_replay::ReplayState::with_peer_relationship(
+        let mut sessions = crate::import::mrt::bgp4mp_replay::ReplayState::with_options(
             Some(bgp::PeerRelationship::Internal),
+            bgp::SessionContext::Observed,
         );
         let mut final_replay = None;
         for (i, r) in batch.records.iter().enumerate() {

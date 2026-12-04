@@ -34,6 +34,10 @@ pub(super) fn run(args: &StoreArgs) -> Result<()> {
     if kind == StoreKind::Captured && args.peer_relationship.is_some() {
         return Err(usage());
     }
+    // Only MRT BGP4MP replay has a session context to choose.
+    if kind != StoreKind::Mrt && args.session_context != crate::wire::SessionContext::Observed {
+        return Err(usage());
+    }
     let limits = ReplayLimits::of(&Profile::default())?;
     let replayed = open::open_kind(
         kind,
@@ -42,6 +46,7 @@ pub(super) fn run(args: &StoreArgs) -> Result<()> {
         &limits,
         MrtReplayOptions {
             peer_relationship: args.peer_relationship,
+            session_context: args.session_context,
         },
     )?;
     let source = replayed.source();

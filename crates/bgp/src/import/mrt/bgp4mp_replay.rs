@@ -21,18 +21,27 @@ use crate::rib::legacy::candidate_state::{
 use crate::session::layout::SessionState;
 use crate::wire::{
     envelope, parse_replayed_update, producer, AttributeRange, DecodedUpdate, EnvelopeDetails,
-    Interpretation, OpaqueNlriKind, OpenState, PeerRelationship, RouteRecord, Source, SourceKind,
-    UpdateAction,
+    Interpretation, OpaqueNlriKind, OpenState, PeerRelationship, RouteRecord, SessionContext,
+    Source, SourceKind, UpdateAction,
 };
 use pcap_evidence_core::depth::{bad, be16, Limits};
 use pcap_evidence_core::json::Integer;
 use pcap_evidence_core::{json::Json, sha256, Error, ErrorCode, Result};
 use std::collections::BTreeMap;
 
+/// Capability basis of an UPDATE decoded under `SessionContext::MrtSubtype`
+/// with no session evidence: the MRT subtype alone declared its grammar.
+pub(crate) const MRT_SUBTYPE_DECLARED: &str = "mrt_subtype_declared";
+/// Issue on every event and observation decoded with that basis.
+pub(crate) const SESSION_STATE_NOT_OBSERVED: &str = "session_state_not_observed";
+/// The unicast families the shared UPDATE parser decodes.
+const SUBTYPE_DECLARED_FAMILIES: [(u16, u8); 4] = [(1, 1), (1, 2), (2, 1), (2, 2)];
+
 #[derive(Default)]
 pub(crate) struct ReplayState {
     sessions: Vec<ImportedSession>,
     peer_relationship: Option<PeerRelationship>,
+    session_context: SessionContext,
     // Exact source scopes observed by the decoder, independent of route admission.
     continuity_contexts: BTreeMap<(String, ImportPartition), (ImportContext, usize)>,
     pending_cuts: BTreeMap<(String, Option<u8>), PendingContinuityCut>,
@@ -82,10 +91,14 @@ impl ReplayState {
         Ok(bytes)
     }
 
-    pub(crate) fn with_peer_relationship(peer_relationship: Option<PeerRelationship>) -> Self {
+    pub(crate) fn with_options(
+        peer_relationship: Option<PeerRelationship>,
+        session_context: SessionContext,
+    ) -> Self {
         Self {
             sessions: Vec::new(),
             peer_relationship,
+            session_context,
             continuity_contexts: BTreeMap::new(),
             pending_cuts: BTreeMap::new(),
             continuity_retained: 0,
@@ -590,10 +603,24 @@ struct ImportedSession {
     decoder: SessionState,
     fsm: Option<u16>,
     state_conflict: bool,
+    /// Any state-change, OPEN or NOTIFICATION record, or a session reset this
+    /// replay decided, has been seen for this session. Sticky across
+    /// generations: once state evidence exists, its absence is never bridged.
+    state_evidence_seen: bool,
     continuity_generation: Option<u64>,
 }
 
 impl ImportedSession {
+    /// The source holds no state or OPEN evidence for this session at all, so
+    /// `SessionContext::MrtSubtype` may decode its UPDATEs with the grammar
+    /// the MRT subtype declares. Present evidence is never overridden.
+    fn state_evidence_absent(&self) -> bool {
+        self.fsm.is_none()
+            && !self.state_conflict
+            && !self.state_evidence_seen
+            && self.decoder.opens.is_empty()
+    }
+
     fn clear_grammar(&mut self) {
         self.decoder.opens.clear();
         self.fsm = None;
@@ -805,6 +832,7 @@ pub(crate) fn replay_state_record(
     };
     let key = state.sessions[session_index].id.clone();
     let session = &mut state.sessions[session_index];
+    session.state_evidence_seen = true;
     let mut issues = Vec::new();
     let mut parse_status = ParseStatus::ReportedTransition;
 
@@ -901,6 +929,7 @@ pub(crate) fn replay_message_record(
         }
     };
     let key = state.sessions[session_index].id.clone();
+    let session_context = state.session_context;
     let session = &mut state.sessions[session_index];
     let (negotiated, capability_basis) = crate::session::layout::layout_evidence(
         &session.decoder,
@@ -928,6 +957,13 @@ pub(crate) fn replay_message_record(
     };
     let generation = session.decoder.generation();
     let mut issues = Vec::new();
+    // Bridging is decided before this record counts as evidence: an OPEN or
+    // NOTIFICATION is itself session-state evidence for every later record.
+    let subtype_declared =
+        session_context == SessionContext::MrtSubtype && session.state_evidence_absent();
+    if matches!(message_type, 1 | 3) {
+        session.state_evidence_seen = true;
+    }
 
     match message_type {
         1 => {
@@ -1011,7 +1047,16 @@ pub(crate) fn replay_message_record(
             })
         }
         2 => {
-            if session.fsm != Some(6) || session.state_conflict {
+            // RFC 8050 Section 2: MRT subtypes signal how capability-dependent
+            // structures are parsed. Only the absence of any session evidence
+            // is bridged, and the output says so on every event/observation.
+            let capability_basis = if subtype_declared {
+                issues.push(SESSION_STATE_NOT_OBSERVED);
+                MRT_SUBTYPE_DECLARED
+            } else {
+                capability_basis
+            };
+            if !subtype_declared && (session.fsm != Some(6) || session.state_conflict) {
                 issues.push("update_without_known_established_state");
                 return Ok(ReplayRecord {
                     event: event_json(
@@ -1029,10 +1074,12 @@ pub(crate) fn replay_message_record(
                     continuity_gap: None,
                 });
             }
-            if !matches!(
-                capability_basis,
-                "both_four_octet_advertisements" | "two_octet_bilateral_advertisements"
-            ) {
+            if !subtype_declared
+                && !matches!(
+                    capability_basis,
+                    "both_four_octet_advertisements" | "two_octet_bilateral_advertisements"
+                )
+            {
                 issues.push("capability_context_unresolved");
                 return Ok(ReplayRecord {
                     event: event_json(
@@ -1074,7 +1121,14 @@ pub(crate) fn replay_message_record(
             }
 
             let mut wire_layout = negotiated.clone();
-            let asn_width_conflict = usize::from(outer.asn_width) != negotiated.asn_width;
+            if subtype_declared {
+                // Without OPEN evidence no family is excluded: each MP_REACH/
+                // MP_UNREACH attribute names its own AFI/SAFI, as a stateless
+                // MRT parser reads it.
+                wire_layout.mp = SUBTYPE_DECLARED_FAMILIES.into_iter().collect();
+            }
+            let asn_width_conflict =
+                !subtype_declared && usize::from(outer.asn_width) != negotiated.asn_width;
             // RFC 6396's AS4 subtype defines the embedded AS_PATH width;
             // RFC 8050's ADD-PATH subtype defines this record's NLRI layout.
             // OPEN capabilities remain the independent negotiation evidence.
@@ -1099,12 +1153,16 @@ pub(crate) fn replay_message_record(
                 Ok(parsed) => parsed,
                 Err(error) if error.code == ErrorCode::LimitExceeded => return Err(error),
                 Err(error) => {
+                    let mut rejected_issues = vec!["bgp4mp_update_rejected"];
+                    if subtype_declared {
+                        rejected_issues.push(SESSION_STATE_NOT_OBSERVED);
+                    }
                     return Ok(ReplayRecord {
-                        event: rejected_message_event(
+                        event: rejected_message_event_with(
                             source.event(&key, Some(direction), generation),
                             &message_range,
                             ParseStatus::Rejected,
-                            "bgp4mp_update_rejected",
+                            rejected_issues,
                             &error,
                         ),
                         observation: None,
@@ -1127,11 +1185,12 @@ pub(crate) fn replay_message_record(
                     .push("unsupported_session_capabilities_not_interpreted");
             }
 
-            let add_path_conflict = parsed.records.iter().any(|route| {
-                let family = (direction, route.prefix.afi, route.prefix.safi);
-                negotiated.unresolved_add_path.contains(&family)
-                    || negotiated.add_path.contains(&family) != route.path_id.is_some()
-            });
+            let add_path_conflict = !subtype_declared
+                && parsed.records.iter().any(|route| {
+                    let family = (direction, route.prefix.afi, route.prefix.safi);
+                    negotiated.unresolved_add_path.contains(&family)
+                        || negotiated.add_path.contains(&family) != route.path_id.is_some()
+                });
             if asn_width_conflict || add_path_conflict {
                 issues.push(if asn_width_conflict {
                     "container_asn_width_conflicts_with_bilateral_open"
@@ -1160,6 +1219,7 @@ pub(crate) fn replay_message_record(
                 issues.push("malformed_update_requires_session_reset");
                 session.decoder.reset()?;
                 session.fsm = None;
+                session.state_evidence_seen = true;
                 return Ok(ReplayRecord {
                     event: event_json(
                         source.event(&key, Some(direction), generation),
@@ -2022,11 +2082,21 @@ fn rejected_message_event(
     issue: &'static str,
     error: &Error,
 ) -> Bgp4mpEvent {
+    rejected_message_event_with(context, range, status, vec![issue], error)
+}
+
+fn rejected_message_event_with(
+    context: EventContext<'_>,
+    range: &SourceRange,
+    status: ParseStatus,
+    issues: Vec<&'static str>,
+    error: &Error,
+) -> Bgp4mpEvent {
     event_json(
         context,
         Bgp4mpEventKind::Message,
         status,
-        vec![issue],
+        issues,
         Some(Json::object([
             ("code", format!("{:?}", error.code).into()),
             ("offset", error.offset.json()),

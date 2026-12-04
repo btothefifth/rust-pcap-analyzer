@@ -579,6 +579,7 @@ fn invalid_et_cannot_acquire_numeric_precision_through_observation_clock() {
     );
     let options = MrtReplayOptions {
         peer_relationship: Some(PeerRelationship::External),
+        ..Default::default()
     };
     // The old canonical calculation turned 32 seconds + invalid 1,000,000
     // microseconds into the apparently exact observation label 33 seconds.
@@ -727,6 +728,7 @@ fn source_policy_and_rows_bind_identity_but_read_splits_and_paths_do_not() {
     assert_eq!(bytes_one, bytes_seven);
     let external = MrtReplayOptions {
         peer_relationship: Some(PeerRelationship::External),
+        ..Default::default()
     };
     let (different_policy, _) = export(&[first], &EvidenceLimits::default(), None, &external);
     assert_ne!(one.semantic_identity, different_policy.semantic_identity);

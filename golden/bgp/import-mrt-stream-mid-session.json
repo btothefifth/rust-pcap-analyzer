@@ -1,0 +1,17 @@
+{
+ "exit": 0,
+ "files": {
+  "bgp.mrt-stream": {
+   "bytes": 489,
+   "sha256": "4ae2faa8f4fa2330134cbc783653d00e3149aea217c03c50510ea2a29fc13808"
+  },
+  "bgp.mrt-stream.partial": {
+   "bytes": 489,
+   "sha256": "4ae2faa8f4fa2330134cbc783653d00e3149aea217c03c50510ea2a29fc13808"
+  },
+  "receipt.json": "{\"schema\":\"pcap-evidence.bgp.mrt-stream-receipt.v3\",\"source_id\":\"golden-mid-session\",\"checkpoint_id\":\"golden\",\"source_sha256\":\"32b847808999b594032ddf73aafe45a0999cdf816d71e7b22bf4c2edeb6ce6b0\",\"source_bytes\":\"162\",\"record_count\":\"2\",\"final_chain\":\"04d0c5544f02102583a6ef5bec0335ee7ddf499dbda82ab1cf644ac61f3328db\",\"seal\":\"4646d556192f4de52c13df495db3807a10d3731ac1544a99ac88c6ef76fb3dd9\",\"high_water_bytes\":\"394\",\"work_used\":\"1294\",\"output_bytes\":\"0\",\"source_authenticated\":false,\"endpoint_state_claimed\":false}\n",
+  "receipt.json.partial": "{\"schema\":\"pcap-evidence.bgp.mrt-stream-receipt.v3\",\"source_id\":\"golden-mid-session\",\"checkpoint_id\":\"golden\",\"source_sha256\":\"32b847808999b594032ddf73aafe45a0999cdf816d71e7b22bf4c2edeb6ce6b0\",\"source_bytes\":\"162\",\"record_count\":\"2\",\"final_chain\":\"04d0c5544f02102583a6ef5bec0335ee7ddf499dbda82ab1cf644ac61f3328db\",\"seal\":\"4646d556192f4de52c13df495db3807a10d3731ac1544a99ac88c6ef76fb3dd9\",\"high_water_bytes\":\"394\",\"work_used\":\"1294\",\"output_bytes\":\"0\",\"source_authenticated\":false,\"endpoint_state_claimed\":false}\n"
+ },
+ "stderr": "",
+ "stdout": ""
+}

@@ -700,6 +700,7 @@ fn imported_rejections_reach_rich_query_and_policy_without_replacing_active_rout
         let path = workspace.join(format!("bgp.{format}"));
         let options = MrtReplayOptions {
             peer_relationship: Some(pcap_evidence_bgp::wire::PeerRelationship::Internal),
+            ..Default::default()
         };
         let (entries, rejected, observations) = if format == "mrt" {
             let replay = bgp_mrt_store::replay_with_options(

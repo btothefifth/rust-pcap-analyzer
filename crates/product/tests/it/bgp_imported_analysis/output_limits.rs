@@ -99,6 +99,7 @@ fn multi_effect_bmp_mrt_producer_limits_reject_without_publishing_destination() 
         };
         let options = MrtReplayOptions {
             peer_relationship: Some(PeerRelationship::Internal),
+            ..Default::default()
         };
         let (effects, native_bytes) = if format == "bmp" {
             let archive = bgp_bmp_store::replay_with_options(

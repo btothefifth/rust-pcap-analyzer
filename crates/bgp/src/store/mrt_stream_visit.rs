@@ -166,8 +166,9 @@ pub fn visit_verified<R: Read + Seek, F: FnMut(StreamEvent<'_>) -> Result<()>>(
             .checked_mul(2)
             .ok_or_else(|| Error::limit("mrt_stream_work"))?,
     )?;
-    let mut state = crate::import::mrt::bgp4mp_replay::ReplayState::with_peer_relationship(
+    let mut state = crate::import::mrt::bgp4mp_replay::ReplayState::with_options(
         options.peer_relationship,
+        options.session_context,
     );
     let mut pit: Option<MrtRecord> = None;
     reader.seek(SeekFrom::Start(0)).map_err(Error::io)?;

@@ -2167,6 +2167,7 @@ fn opaque_internal_update_gaps_only_its_stream_before_and_after_first_route() {
                 Limits::default(),
                 MrtReplayOptions {
                     peer_relationship: options.peer_relationship,
+                    ..Default::default()
                 },
             )
             .unwrap();

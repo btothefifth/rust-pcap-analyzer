@@ -1,7 +1,8 @@
 //! `bgp import-mrt MRT --workspace NEW_DIR --source-id ID --checkpoint ID
-//! [--peer-relationship R] [--max-mrt-bytes N] [--max-journal-bytes N]`:
+//! [--peer-relationship R] [--session-context C] [--max-mrt-bytes N]
+//! [--max-journal-bytes N]`:
 //! seal an MRT source into `NEW_DIR/bgp.mrt` with `NEW_DIR/receipt.json`.
-use super::{parse_peer_relationship, Flags};
+use super::{parse_peer_relationship, parse_session_context, Flags};
 use crate::budget::{Profile, MAX_SOURCE_BYTES};
 use crate::import::mrt::container::MrtSource;
 use crate::store::mrt_blob::{self, MrtReplayOptions};
@@ -19,6 +20,7 @@ pub(super) fn run(v: &[String], usage: fn() -> Error) -> Result<()> {
     let mut source_id = None;
     let mut checkpoint_id = None;
     let mut peer_relationship = None;
+    let mut session_context = Default::default();
     let mut max_mrt = MAX_SOURCE_BYTES as u64;
     let mut max_store = 128u64 * 1024 * 1024;
     let mut flags = Flags::after(v, 3, usage);
@@ -30,6 +32,7 @@ pub(super) fn run(v: &[String], usage: fn() -> Error) -> Result<()> {
             "--peer-relationship" => {
                 peer_relationship = Some(parse_peer_relationship(&value, usage)?)
             }
+            "--session-context" => session_context = parse_session_context(&value, usage)?,
             "--max-mrt-bytes" => max_mrt = value.parse().map_err(|_| usage())?,
             "--max-journal-bytes" => max_store = value.parse().map_err(|_| usage())?,
             _ => return Err(usage()),
@@ -53,7 +56,10 @@ pub(super) fn run(v: &[String], usage: fn() -> Error) -> Result<()> {
         max_store,
         mrt_limits,
         limits,
-        MrtReplayOptions { peer_relationship },
+        MrtReplayOptions {
+            peer_relationship,
+            session_context,
+        },
     )?;
     fs::create_dir(&workspace)?;
     let partial = workspace.join("bgp.mrt.partial");

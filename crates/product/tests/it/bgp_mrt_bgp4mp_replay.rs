@@ -2009,6 +2009,7 @@ fn cli_import_fresh_replay_query_and_export_retain_bgp4mp_events_and_routes() {
     let bytes = continuity_internal_cli_fixture();
     let relationship_options = bgp_mrt_store::MrtReplayOptions {
         peer_relationship: Some(pcap_evidence_bgp::wire::PeerRelationship::Internal),
+        ..Default::default()
     };
     let reference = bgp_mrt_store::create_with_options(
         &scratch.file("reference.mrt-store"),
@@ -2868,6 +2869,7 @@ fn opaque_internal_update_preserves_mrt_gap_evidence_and_fresh_policy_currency()
     };
     let options = bgp_mrt_store::MrtReplayOptions {
         peer_relationship: Some(PeerRelationship::Internal),
+        ..Default::default()
     };
     for prior in [false, true] {
         for recover in [false, true] {
@@ -2994,6 +2996,7 @@ fn opaque_mrt_multiprotocol_payload_and_stronger_dispositions_keep_distinct_sema
     use pcap_evidence_bgp::{rib::adj_rib_in::RouteStatus, wire::PeerRelationship};
     let options = bgp_mrt_store::MrtReplayOptions {
         peer_relationship: Some(PeerRelationship::Internal),
+        ..Default::default()
     };
     let mut malformed = continuity_internal_update(false);
     malformed[26] = 3; // Invalid ORIGIN plus known announcement: treat-as-withdraw.
@@ -3074,6 +3077,7 @@ fn rejected_bgp4mp_body_retains_gap_before_first_route_and_native_only_reset() {
     use pcap_evidence_bgp::{rib::adj_rib_in::RouteStatus, wire::PeerRelationship};
     let options = bgp_mrt_store::MrtReplayOptions {
         peer_relationship: Some(PeerRelationship::Internal),
+        ..Default::default()
     };
     // Every message has a valid common BGP header and exact enclosing extent.
     // These errors share semantic rejection without a decoder-generation reset.
@@ -3234,6 +3238,7 @@ fn valid_route_free_bgp4mp_controls_and_unrelated_opaque_record_preserve_currenc
     use pcap_evidence_bgp::{rib::adj_rib_in::RouteStatus, wire::PeerRelationship};
     let options = bgp_mrt_store::MrtReplayOptions {
         peer_relationship: Some(PeerRelationship::Internal),
+        ..Default::default()
     };
     for wire in [bgp_message(4, &[]), bgp_message(2, &[0, 0, 0, 0])] {
         let scratch = Scratch::new();
@@ -3313,6 +3318,7 @@ fn incremental_bgp4mp_semantic_rejection_carries_exact_pre_route_cut() {
         &Limits::default(),
         &bgp_mrt_store::MrtReplayOptions {
             peer_relationship: Some(PeerRelationship::Internal),
+            ..Default::default()
         },
         |event| {
             if event.event.encode().contains("bgp4mp_keepalive_rejected") {
@@ -3362,6 +3368,7 @@ fn rejected_unknown_asn_header_transfers_original_gap_to_enriched_partition() {
     use pcap_evidence_bgp::{rib::adj_rib_in::RouteStatus, wire::PeerRelationship};
     let options = bgp_mrt_store::MrtReplayOptions {
         peer_relationship: Some(PeerRelationship::Internal),
+        ..Default::default()
     };
     for recover in [false, true] {
         let scratch = Scratch::new();
@@ -3467,6 +3474,7 @@ fn opaque_update_gap_transfers_exact_direction_and_witness_to_future_partition()
     use pcap_evidence_bgp::{rib::adj_rib_in::RouteStatus, wire::PeerRelationship};
     let options = bgp_mrt_store::MrtReplayOptions {
         peer_relationship: Some(PeerRelationship::Internal),
+        ..Default::default()
     };
     for already_known in [false, true] {
         for recover in [false, true] {
@@ -3673,6 +3681,7 @@ fn imported_source_events_retain_route_free_negative_boundary_and_observation_bi
     let scratch = Scratch::new();
     let options = bgp_mrt_store::MrtReplayOptions {
         peer_relationship: Some(PeerRelationship::Internal),
+        ..Default::default()
     };
     let mut bytes = continuity_internal_flow(7, false);
     let metadata = Bgp4mpMetadata::new(4, 65_551, 65_552, 7);
@@ -3802,6 +3811,7 @@ fn pending_continuity_direction_session_generation_twins_use_exact_scopes() {
     use pcap_evidence_bgp::{rib::adj_rib_in::RouteStatus, wire::PeerRelationship};
     let options = bgp_mrt_store::MrtReplayOptions {
         peer_relationship: Some(PeerRelationship::Internal),
+        ..Default::default()
     };
     for semantic in [false, true] {
         for recover in [false, true] {
@@ -3979,6 +3989,7 @@ fn native_mrt_versions_bind_exact_observation_occurrence_and_route_ordinal() {
     let scratch = Scratch::new();
     let options = bgp_mrt_store::MrtReplayOptions {
         peer_relationship: Some(PeerRelationship::Internal),
+        ..Default::default()
     };
     let wire = bgp::update(
         &[],
