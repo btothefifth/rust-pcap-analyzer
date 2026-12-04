@@ -92,8 +92,13 @@ Fixed since the refactor:
 
 ## Not done
 
-- No sustained fuzz campaign has been run; `fuzz-build` only type-checks the
-  targets.
+- No sustained fuzz campaign has been run. A bounded one has, with libFuzzer,
+  ASan, debug assertions and overflow checks, seeded from
+  `scripts/build_hardening_corpus.py`. It ran all 18 targets for 300 s each, then
+  the four BGP targets for another 300 s each after the BGP integer-rule
+  change; the four BGP targets ran 0.9 to 10 million
+  inputs each. Both runs left no crash, timeout or leak artifacts. Corpora
+  were not kept. `fuzz-build` in the gate only type-checks the targets.
 - No benchmark on a large real capture, and no memory or throughput figures.
 - No comparison against another analyzer on a real corpus. Fixtures are
   synthetic.
