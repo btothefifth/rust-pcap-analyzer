@@ -5,6 +5,7 @@ use crate::budget::Meter;
 use crate::import::mrt::container::{self as bgp_mrt, MrtLimits, MrtSource};
 use pcap_evidence_core::{
     json::Json,
+    sealed,
     sha256::{self, Sha256},
     Error, ErrorCode, Result,
 };
@@ -17,6 +18,8 @@ use std::{
 pub const MAGIC: &[u8; 8] = b"PCBMRT02";
 const FRAME_META: u64 = 85;
 const TERMINAL_BYTES: u64 = 113;
+const RECORD_DOMAIN: &[u8] = b"pcap-evidence.mrt-stream.record.v2\0";
+const TERMINAL_DOMAIN: &[u8] = b"pcap-evidence.mrt-stream.terminal.v2\0";
 
 #[derive(Clone, Debug)]
 pub struct MrtStreamLimits {
@@ -219,14 +222,14 @@ fn chain(
     raw: &[u8],
     digest: &[u8; 32],
 ) -> [u8; 32] {
-    let mut h = Sha256::new();
-    h.update(b"pcap-evidence.mrt-stream.record.v2\0");
-    h.update(previous);
-    h.update(&ordinal.to_be_bytes());
-    h.update(&offset.to_be_bytes());
-    h.update(&(raw.len() as u32).to_be_bytes());
-    h.update(digest);
-    h.finalize()
+    sealed::digest(&[
+        RECORD_DOMAIN,
+        previous,
+        &ordinal.to_be_bytes(),
+        &offset.to_be_bytes(),
+        &(raw.len() as u32).to_be_bytes(),
+        digest,
+    ])
 }
 fn terminal(
     header_digest: &[u8; 32],
@@ -241,11 +244,8 @@ fn terminal(
     b.extend_from_slice(&count.to_be_bytes());
     b.extend_from_slice(digest);
     b.extend_from_slice(last);
-    let mut h = Sha256::new();
-    h.update(b"pcap-evidence.mrt-stream.terminal.v2\0");
-    h.update(header_digest);
-    h.update(&b);
-    b.extend_from_slice(&h.finalize());
+    let seal = sealed::digest(&[TERMINAL_DOMAIN, header_digest, &b]);
+    b.extend_from_slice(&seal);
     b
 }
 fn raw_record<R: Read>(r: &mut R, remaining: u64, l: &MrtStreamLimits) -> Result<Vec<u8>> {
@@ -284,7 +284,7 @@ pub fn write_stream<R: Read, W: Write>(
 ) -> Result<StreamReceipt> {
     let h = header(&source, source_length)?;
     admit(source_length, h.len() as u64, limits)?;
-    let head = sha256::digest(&h);
+    let head = sealed::digest(&[&h]);
     let mut previous = head;
     let mut hash = Sha256::new();
     let mut offset = 0;
@@ -360,7 +360,7 @@ pub(crate) fn scan<R: Read, F: FnMut(u64, u64, &[u8], bgp_mrt::MrtRecord) -> Res
 ) -> Result<StreamReceipt> {
     let (source, length, h) = read_header(r)?;
     admit(length, h.len() as u64, l)?;
-    let head = sha256::digest(&h);
+    let head = sealed::digest(&[&h]);
     let mut previous = head;
     let mut hash = Sha256::new();
     let mut offset = 0;

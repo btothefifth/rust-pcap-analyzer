@@ -7,9 +7,10 @@ use crate::pipeline::manager::{CapturedSessionManager, SessionSnapshot};
 use crate::wire::PcapMetadata;
 use pcap_evidence_core::depth::{bad, Limits};
 use pcap_evidence_core::{
+    codec,
     json::Json,
     provenance::{EvidenceBytes, PacketId, SourceSpan},
-    sha256, Error, ErrorCode, Result,
+    sealed, sha256, Error, ErrorCode, Result,
 };
 use std::{
     collections::BTreeMap,
@@ -90,15 +91,12 @@ impl JournalWriter {
             return Err(Error::limit("bgp_journal_disk"));
         }
         let file = OpenOptions::new().write(true).create_new(true).open(path)?;
-        let mut chain = sha256::Sha256::new();
-        chain.update(HEADER_DOMAIN);
-        chain.update(&header);
         let mut this = Self {
             file,
             limits,
             source_id,
             capture_namespace,
-            chain: chain.finalize(),
+            chain: sealed::digest(&[HEADER_DOMAIN, &header]),
             records: 0,
             written: 0,
             maximum,
@@ -537,10 +535,7 @@ pub fn replay(path: &Path, maximum: u64, limits: Limits) -> Result<ReplayArchive
     let source_bytes = source_id.as_bytes();
     header.extend_from_slice(&as_u32(source_bytes.len(), "bgp_journal_source")?.to_le_bytes());
     header.extend_from_slice(source_bytes);
-    let mut initial = sha256::Sha256::new();
-    initial.update(HEADER_DOMAIN);
-    initial.update(&header);
-    let mut chain = initial.finalize();
+    let mut chain = sealed::digest(&[HEADER_DOMAIN, &header]);
     let mut manager =
         CapturedSessionManager::new(capture_namespace, source_id.clone(), limits.clone())?;
     let mut sessions = Vec::new();
@@ -1290,13 +1285,13 @@ fn retain_snapshot(
 }
 
 fn record_digest(kind: u8, length: u64, previous: &[u8; 32], body: &[u8]) -> [u8; 32] {
-    let mut digest = sha256::Sha256::new();
-    digest.update(RECORD_DOMAIN);
-    digest.update(&[kind]);
-    digest.update(&length.to_le_bytes());
-    digest.update(previous);
-    digest.update(body);
-    digest.finalize()
+    sealed::digest(&[
+        RECORD_DOMAIN,
+        &[kind],
+        &length.to_le_bytes(),
+        previous,
+        body,
+    ])
 }
 
 fn read_exact_at(
@@ -1377,47 +1372,53 @@ fn checked_increment(value: u64, field: &'static str) -> Result<u64> {
     value.checked_add(1).ok_or_else(|| Error::limit(field))
 }
 
+/// The journal's error vocabulary on `core::codec`. Record bodies use the
+/// codec's integers and length-prefixed blobs; an absent direction is 0xFF
+/// and optional text has its own 0/1 marker.
+struct Journal;
+
+impl codec::Dialect for Journal {
+    const BLOB: &'static str = "bgp_journal_blob";
+    const OFFSET: &'static str = "bgp_journal_record";
+    const RECORD: &'static str = "bgp_journal_record";
+    const BOOLEAN: &'static str = "bgp_journal_option";
+    const TEXT: &'static str = "bgp_journal_text";
+    fn malformed(field: &'static str, offset: usize, detail: &'static str) -> Error {
+        bad(field, offset, detail)
+    }
+}
+
 #[derive(Default)]
-struct Encoder(Vec<u8>);
+struct Encoder(codec::Encoder<Journal>);
 
 impl Encoder {
     fn u8(&mut self, value: u8) {
-        self.0.push(value);
+        self.0.u8(value);
     }
     fn u16(&mut self, value: u16) {
-        self.0.extend_from_slice(&value.to_le_bytes());
+        self.0.u16(value);
     }
     fn u32(&mut self, value: u32) {
-        self.0.extend_from_slice(&value.to_le_bytes());
+        self.0.u32(value);
     }
     fn u64(&mut self, value: u64) {
-        self.0.extend_from_slice(&value.to_le_bytes());
+        self.0.u64(value);
     }
-    fn i64(&mut self, value: i64) {
-        self.0.extend_from_slice(&value.to_le_bytes());
-    }
+    /// Raw bytes with no length prefix.
     fn bytes(&mut self, value: &[u8]) {
-        self.0.extend_from_slice(value);
+        self.0 .0.extend_from_slice(value);
     }
     fn blob(&mut self, value: &[u8]) -> Result<()> {
-        self.u32(as_u32(value.len(), "bgp_journal_blob")?);
-        self.bytes(value);
-        Ok(())
+        self.0.bytes(value)
     }
     fn text(&mut self, value: &str) -> Result<()> {
-        self.blob(value.as_bytes())
+        self.0.text(value)
     }
     fn option_u8(&mut self, value: Option<u8>) {
         self.u8(value.unwrap_or(u8::MAX));
     }
     fn option_i64(&mut self, value: Option<i64>) {
-        match value {
-            Some(value) => {
-                self.u8(1);
-                self.i64(value);
-            }
-            None => self.u8(0),
-        }
+        self.0.option_i64(value);
     }
     fn option_text(&mut self, value: Option<&str>) -> Result<()> {
         match value {
@@ -1430,33 +1431,33 @@ impl Encoder {
         Ok(())
     }
     fn finish(self) -> Vec<u8> {
-        self.0
+        self.0 .0
     }
 }
 
 struct Decoder<'a> {
-    bytes: &'a [u8],
-    at: usize,
+    inner: codec::Decoder<'a, Journal>,
+    end: usize,
     limits: &'a Limits,
 }
 
 impl<'a> Decoder<'a> {
     fn new(bytes: &'a [u8], limits: &'a Limits) -> Self {
         Self {
-            bytes,
-            at: 0,
+            inner: codec::Decoder::new(bytes),
+            end: bytes.len(),
             limits,
         }
     }
+    fn position(&self) -> usize {
+        self.inner.position()
+    }
+    /// Truncation names the item being read, not the record.
     fn take(&mut self, count: usize, field: &'static str) -> Result<&'a [u8]> {
-        let end = self
-            .at
-            .checked_add(count)
-            .filter(|end| *end <= self.bytes.len())
-            .ok_or_else(|| bad(field, self.at, "record body is truncated"))?;
-        let out = &self.bytes[self.at..end];
-        self.at = end;
-        Ok(out)
+        let at = self.position();
+        self.inner
+            .take(count)
+            .map_err(|_| bad(field, at, "record body is truncated"))
     }
     fn u8(&mut self) -> Result<u8> {
         Ok(self.take(1, "bgp_journal_integer")?[0])
@@ -1491,7 +1492,7 @@ impl<'a> Decoder<'a> {
     }
     fn text(&mut self, field: &'static str) -> Result<String> {
         let value = std::str::from_utf8(self.blob(field)?)
-            .map_err(|_| bad(field, self.at, "journal text is not UTF-8"))?
+            .map_err(|_| bad(field, self.position(), "journal text is not UTF-8"))?
             .to_owned();
         check_text(&value, self.limits, field)?;
         Ok(value)
@@ -1508,7 +1509,7 @@ impl<'a> Decoder<'a> {
             1 => Ok(Some(self.i64()?)),
             _ => Err(bad(
                 "bgp_journal_option",
-                self.at,
+                self.position(),
                 "invalid optional integer marker",
             )),
         }
@@ -1519,7 +1520,7 @@ impl<'a> Decoder<'a> {
             1 => Ok(Some(self.text("bgp_journal_optional_text")?)),
             _ => Err(bad(
                 "bgp_journal_option",
-                self.at,
+                self.position(),
                 "invalid optional text marker",
             )),
         }
@@ -1534,7 +1535,7 @@ impl<'a> Decoder<'a> {
         if direction.is_some_and(|value| value > 1) {
             return Err(bad(
                 "bgp_journal_direction",
-                self.at,
+                self.position(),
                 "direction must be zero, one, or absent",
             ));
         }
@@ -1546,7 +1547,7 @@ impl<'a> Decoder<'a> {
         if data.is_empty() {
             return Err(bad(
                 "bgp_journal_message",
-                self.at,
+                self.position(),
                 "empty BGP message evidence",
             ));
         }
@@ -1592,8 +1593,12 @@ impl<'a> Decoder<'a> {
         ))
     }
     fn finish(&self) -> Result<()> {
-        if self.at != self.bytes.len() {
-            return Err(bad("bgp_journal_record", self.at, "trailing record bytes"));
+        if self.position() != self.end {
+            return Err(bad(
+                "bgp_journal_record",
+                self.position(),
+                "trailing record bytes",
+            ));
         }
         Ok(())
     }
