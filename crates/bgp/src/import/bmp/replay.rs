@@ -6,10 +6,11 @@ use crate::import::mrt::bgp4mp_replay as mrt;
 use crate::model::source::{
     ClockPolicy, GenerationBoundary, ImportContext, ObservationClock, SourceBatch, SourceRange,
 };
+use crate::render::route_evidence_v1 as render;
 use crate::session::layout::SessionState;
 use crate::wire::{
-    attribute_range_json, envelope, parse_update, producer, EnvelopeDetails, ParsedUpdate,
-    PeerRelationship, Source, SourceKind,
+    envelope, parse_update, producer, DecodedUpdate, EnvelopeDetails, PeerRelationship, Source,
+    SourceKind, UpdateAction,
 };
 use pcap_evidence_core::depth::{bad, Limits};
 use pcap_evidence_core::{json::Json, Error, ErrorCode, Result};
@@ -320,7 +321,7 @@ pub(crate) fn replay_record(
                                     let projection_incomplete =
                                         mrt::route_projection_incomplete(&parsed);
                                     details = update_details(&parsed, peer, basis, message);
-                                    if parsed.known_disposition == "session_reset" {
+                                    if parsed.known_disposition == UpdateAction::SessionReset {
                                         affected = Some(affected_scopes(
                                             std::iter::once(&*session),
                                             limits,
@@ -647,54 +648,15 @@ fn reset(
     session.context_unresolved = false;
     Ok(observations)
 }
-fn update_details(parsed: &ParsedUpdate, peer: &BmpPeer, basis: &str, range: &SourceRange) -> Json {
-    Json::object([
-        (
-            "attribute_ranges",
-            Json::array(parsed.attribute_ranges.iter().map(attribute_range_json)),
-        ),
-        ("disposition", parsed.disposition.into()),
-        ("known_disposition", parsed.known_disposition.into()),
-        (
-            "route_projection_incomplete",
-            mrt::route_projection_incomplete(parsed).into(),
-        ),
-        (
-            "internal_local_pref_missing",
-            parsed.internal_local_pref_missing.into(),
-        ),
-        (
-            "malformed_attribute_envelope",
-            parsed
-                .malformed_attribute_envelope
-                .clone()
-                .unwrap_or(Json::Null),
-        ),
-        (
-            "peer_relationship",
-            parsed.peer_relationship.as_str().into(),
-        ),
-        (
-            "peer_relationship_basis",
-            parsed.peer_relationship_basis.into(),
-        ),
-        (
-            "peer_relationship_unresolved",
-            parsed.peer_relationship_unresolved.into(),
-        ),
-        (
-            "end_of_rib",
-            Json::array(parsed.end_of_rib.iter().map(|(afi, safi)| {
-                Json::object([("afi", (*afi).into()), ("safi", (*safi).into())])
-            })),
-        ),
-        ("as4_reconstruction", parsed.as4_reconstruction.clone()),
-        ("opaque_nlri", Json::Array(parsed.opaque_nlri.clone())),
-        (
-            "missing_mandatory_attributes",
-            Json::array(parsed.missing_mandatory.iter().map(|code| (*code).into())),
-        ),
-        ("capability_context_basis", basis.into()),
+fn update_details(
+    parsed: &DecodedUpdate,
+    peer: &BmpPeer,
+    basis: &str,
+    range: &SourceRange,
+) -> Json {
+    let mut fields =
+        render::imported_update_fields(parsed, mrt::route_projection_incomplete(parsed), basis);
+    fields.extend([
         ("negotiation_established", false.into()),
         (
             "container_layout",
@@ -713,7 +675,8 @@ fn update_details(parsed: &ParsedUpdate, peer: &BmpPeer, basis: &str, range: &So
             .into(),
         ),
         ("message_range", bgp_bmp::range_json(range)),
-    ])
+    ]);
+    Json::Object(fields)
 }
 
 #[cfg(test)]

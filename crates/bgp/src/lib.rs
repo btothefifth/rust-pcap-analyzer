@@ -14,6 +14,7 @@ pub mod import;
 pub mod model;
 pub mod persisted;
 pub mod pipeline;
+mod render;
 pub mod rib;
 pub mod session;
 pub mod store;

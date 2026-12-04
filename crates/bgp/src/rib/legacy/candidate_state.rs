@@ -2440,8 +2440,10 @@ fn validate_imported_occurrence_values(
                     {
                         return Err(identity_attribute_mismatch("AS_PATH raw value domain"));
                     }
-                    if canonical_as_path(&source_path_json(&actual), limits)?
-                        != canonical_as_path(raw_path, limits)?
+                    if canonical_as_path(
+                        &crate::render::route_evidence_v1::as_path(&actual),
+                        limits,
+                    )? != canonical_as_path(raw_path, limits)?
                     {
                         return Err(identity_attribute_mismatch("AS_PATH raw value projection"));
                     }
@@ -2450,8 +2452,10 @@ fn validate_imported_occurrence_values(
                             .into_iter()
                             .filter(|segment| !matches!(segment.kind, 3 | 4))
                             .collect();
-                        if canonical_as_path(&source_path_json(&usable), limits)?
-                            != canonical_as_path(member(decoded, "usable_segments")?, limits)?
+                        if canonical_as_path(
+                            &crate::render::route_evidence_v1::as_path(&usable),
+                            limits,
+                        )? != canonical_as_path(member(decoded, "usable_segments")?, limits)?
                         {
                             return Err(identity_attribute_mismatch("AS4_PATH usable projection"));
                         }
@@ -2560,18 +2564,6 @@ fn decoded_source_path(value: &Json, limits: &Limits) -> Result<Vec<crate::wire:
         .collect()
 }
 
-fn source_path_json(path: &[crate::wire::AsPathSegment]) -> Json {
-    Json::array(path.iter().map(|segment| {
-        Json::object([
-            ("kind", segment.kind.into()),
-            (
-                "values",
-                Json::array(segment.values.iter().copied().map(Json::from)),
-            ),
-        ])
-    }))
-}
-
 /// Recompute the effective RFC 6793 values from the retained first source
 /// occurrences. Neither a supplied fingerprint nor its effective summary is
 /// used as the expected value.
@@ -2648,9 +2640,9 @@ fn effective_source_as4(ranges: &[Json], limits: &Limits) -> Result<(Json, Json)
             let discard = width == 4
                 || non_as_trans_pair
                 || (code == 17
-                    && path_reconstruction
-                        .as_ref()
-                        .is_some_and(|(_, status)| *status == "longer_as4_path_ignored"));
+                    && path_reconstruction.as_ref().is_some_and(|(_, status)| {
+                        *status == crate::wire::As4Status::LongerAs4PathIgnored
+                    }));
             let supplied_discard = text(member(range, "disposition")?)? == "attribute_discard";
             // Empty base paths with no AGGREGATOR do not expose an ASN width
             // in their value bytes. Preserve the existing fail-closed context
@@ -2678,7 +2670,10 @@ fn effective_source_as4(ranges: &[Json], limits: &Limits) -> Result<(Json, Json)
         effective = reconstructed;
     }
     Ok((
-        canonical_as_path(&source_path_json(&effective), limits)?,
+        canonical_as_path(
+            &crate::render::route_evidence_v1::as_path(&effective),
+            limits,
+        )?,
         aggregator,
     ))
 }

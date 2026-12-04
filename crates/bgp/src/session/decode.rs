@@ -2,6 +2,8 @@
 //! advertisements and bounded layout interpretations are never negotiated truth.
 //! The session layout state supplies the `LayoutContext`; the wire layer only
 //! parses against it.
+use crate::model::status::{Interpretation, UpdateAction};
+use crate::render::route_evidence_v1 as render;
 use crate::session::layout::{
     layout_evidence, retained_charge, session_json, SessionScope, SessionState,
 };
@@ -10,8 +12,8 @@ use crate::wire::producer::{
     add, cap, field, identity, mul, parse_open, validate_message_frame, Budget,
 };
 use crate::wire::{
-    attribute_range_json, envelope, notification_detail, parse_update, pcap_evidence,
-    route_refresh_detail, EnvelopeDetails, PcapMetadata, Source, SourceKind,
+    envelope, notification_detail, parse_update, pcap_evidence, route_refresh_detail,
+    EnvelopeDetails, PcapMetadata, Source, SourceKind,
 };
 use pcap_evidence_core::depth::{bad, need, Limits};
 use pcap_evidence_core::json::Json;
@@ -175,7 +177,7 @@ fn decode(
                 parsed.issues.push("capability_context_unresolved");
                 for range in &mut parsed.attribute_ranges {
                     if matches!(range.code, 2 | 7) {
-                        range.interpretation = "unresolved_capability_context";
+                        range.interpretation = Interpretation::UnresolvedCapabilityContext;
                     }
                 }
                 for record in &mut parsed.records {
@@ -183,65 +185,16 @@ fn decode(
                     record.attributes.aggregator = None;
                     for range in &mut record.attribute_ranges {
                         if matches!(range.code, 2 | 7) {
-                            range.interpretation = "unresolved_capability_context";
+                            range.interpretation = Interpretation::UnresolvedCapabilityContext;
                         }
                     }
                 }
             }
-            records = parsed.records;
-            issues.extend(parsed.issues);
-            let path_replacement_performed = matches!(
-                value_at(&parsed.as4_reconstruction, "status"),
-                Some(Json::String(status)) if status.starts_with("old_new_reconstructed")
-            );
-            message_detail = Some(Json::object([
-                (
-                    "attribute_ranges",
-                    Json::array(parsed.attribute_ranges.iter().map(attribute_range_json)),
-                ),
-                ("update_disposition", parsed.disposition.into()),
-                ("known_update_disposition", parsed.known_disposition.into()),
-                (
-                    "internal_local_pref_missing",
-                    parsed.internal_local_pref_missing.into(),
-                ),
-                (
-                    "malformed_attribute_envelope",
-                    parsed
-                        .malformed_attribute_envelope
-                        .clone()
-                        .unwrap_or(Json::Null),
-                ),
-                (
-                    "peer_relationship",
-                    parsed.peer_relationship.as_str().into(),
-                ),
-                (
-                    "peer_relationship_basis",
-                    parsed.peer_relationship_basis.into(),
-                ),
-                (
-                    "peer_relationship_unresolved",
-                    parsed.peer_relationship_unresolved.into(),
-                ),
-                (
-                    "end_of_rib",
-                    Json::array(parsed.end_of_rib.iter().map(|(afi, safi)| {
-                        Json::object([("afi", (*afi).into()), ("safi", (*safi).into())])
-                    })),
-                ),
-                ("as4_reconstruction", parsed.as4_reconstruction.clone()),
-                ("opaque_nlri", Json::Array(parsed.opaque_nlri.clone())),
-                (
-                    "missing_mandatory",
-                    Json::array(parsed.missing_mandatory.iter().map(|code| (*code).into())),
-                ),
-                (
-                    "path_replacement_performed",
-                    path_replacement_performed.into(),
-                ),
-            ]));
-            if parsed.known_disposition == "session_reset" && metadata.session.is_some() {
+            records = std::mem::take(&mut parsed.records);
+            issues.extend(std::mem::take(&mut parsed.issues));
+            message_detail = Some(render::captured_update_detail(&parsed));
+            if parsed.known_disposition == UpdateAction::SessionReset && metadata.session.is_some()
+            {
                 reset_after = true;
             }
         }

@@ -8,11 +8,13 @@ use crate::model::source::{
     ClockPolicy, ImportContext, ImportContinuityCut, ImportPartition, ImportedSourceEventKind,
     ObservationClock, SourceBatch, SourceRange,
 };
+use crate::render::route_evidence_v1 as render;
 use crate::session::layout::SessionState;
 use crate::util::{number_at, text_at, value_at};
 use crate::wire::{
-    attribute_range_json, capture_semantic_identity, envelope, parse_update, producer,
-    AttributeRange, EnvelopeDetails, OpenState, PeerRelationship, RouteRecord, Source, SourceKind,
+    capture_semantic_identity, envelope, parse_update, producer, AttributeRange, DecodedUpdate,
+    EnvelopeDetails, Interpretation, OpaqueNlriKind, OpenState, PeerRelationship, RouteRecord,
+    Source, SourceKind, UpdateAction,
 };
 use pcap_evidence_core::depth::{bad, be16, Limits};
 use pcap_evidence_core::{json::Json, sha256, Error, ErrorCode, Result};
@@ -1171,7 +1173,7 @@ pub(crate) fn replay_message_record(
                     continuity_gap: None,
                 });
             }
-            if parsed.known_disposition == "session_reset" {
+            if parsed.known_disposition == UpdateAction::SessionReset {
                 issues.push("malformed_update_requires_session_reset");
                 session.decoder.reset()?;
                 session.fsm = None;
@@ -1906,7 +1908,7 @@ pub(crate) fn imported_attribute_inventory(
             )
         })?;
         let value_hex = imported_hex(value)?;
-        let mut occurrence = attribute_range_json(range);
+        let mut occurrence = render::attribute_range(range);
         let Json::Object(fields) = &mut occurrence else {
             unreachable!()
         };
@@ -2174,78 +2176,37 @@ fn rejected_message_event(
 /// unsupported; retain that journal boundary without poisoning native routes.
 /// The shared parser emits exactly one multiprotocol opaque item per unresolved
 /// attribute, so the range census also distinguishes mixed/partial updates.
-pub(crate) fn route_projection_incomplete(parsed: &crate::wire::ParsedUpdate) -> bool {
+pub(crate) fn route_projection_incomplete(parsed: &DecodedUpdate) -> bool {
     if parsed.opaque_nlri.is_empty() {
         return false;
     }
-    let only_multiprotocol = parsed.opaque_nlri.iter().all(|item| {
-        matches!(item, Json::Object(fields) if fields.iter().any(|(name, value)|
-            *name == "kind" && matches!(value, Json::String(kind) if kind == "multiprotocol_layout_unresolved")))
-    });
+    let only_multiprotocol = parsed
+        .opaque_nlri
+        .iter()
+        .all(|item| item.kind == OpaqueNlriKind::MultiprotocolLayoutUnresolved);
     let only_empty_unreach = parsed
         .attribute_ranges
         .iter()
         .filter(|range| {
             matches!(range.code, 14 | 15)
-                && range.interpretation == "opaque_family_capability_or_add_path_layout"
+                && range.interpretation == Interpretation::OpaqueFamilyCapabilityOrAddPathLayout
         })
         .all(|range| range.code == 15 && range.end - range.value_start == 3);
     !(only_multiprotocol && only_empty_unreach)
 }
 
 fn update_detail(
-    parsed: &crate::wire::ParsedUpdate,
+    parsed: &DecodedUpdate,
     outer: &Bgp4mp,
     capability_basis: &str,
     message_range: &SourceRange,
 ) -> Json {
-    Json::object([
-        (
-            "attribute_ranges",
-            Json::array(parsed.attribute_ranges.iter().map(attribute_range_json)),
-        ),
-        ("disposition", parsed.disposition.into()),
-        ("known_disposition", parsed.known_disposition.into()),
-        (
-            "route_projection_incomplete",
-            route_projection_incomplete(parsed).into(),
-        ),
-        (
-            "internal_local_pref_missing",
-            parsed.internal_local_pref_missing.into(),
-        ),
-        (
-            "malformed_attribute_envelope",
-            parsed
-                .malformed_attribute_envelope
-                .clone()
-                .unwrap_or(Json::Null),
-        ),
-        (
-            "peer_relationship",
-            parsed.peer_relationship.as_str().into(),
-        ),
-        (
-            "peer_relationship_basis",
-            parsed.peer_relationship_basis.into(),
-        ),
-        (
-            "peer_relationship_unresolved",
-            parsed.peer_relationship_unresolved.into(),
-        ),
-        (
-            "end_of_rib",
-            Json::array(parsed.end_of_rib.iter().map(|(afi, safi)| {
-                Json::object([("afi", (*afi).into()), ("safi", (*safi).into())])
-            })),
-        ),
-        ("as4_reconstruction", parsed.as4_reconstruction.clone()),
-        ("opaque_nlri", Json::Array(parsed.opaque_nlri.clone())),
-        (
-            "missing_mandatory_attributes",
-            Json::array(parsed.missing_mandatory.iter().map(|code| (*code).into())),
-        ),
-        ("capability_context_basis", capability_basis.into()),
+    let mut fields = render::imported_update_fields(
+        parsed,
+        route_projection_incomplete(parsed),
+        capability_basis,
+    );
+    fields.extend([
         (
             "container_layout",
             Json::object([
@@ -2262,7 +2223,8 @@ fn update_detail(
                 .clone()
                 .map_or(Json::Null, Json::String),
         ),
-    ])
+    ]);
+    Json::Object(fields)
 }
 
 #[cfg(test)]

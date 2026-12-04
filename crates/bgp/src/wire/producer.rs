@@ -1,9 +1,11 @@
 //! Transactional captured producer. All source identities are caller labels;
 //! advertisements and bounded layout interpretations are never negotiated truth.
 use super::{
-    attributes_json, parse_as_path, payload_sha256, pcap_evidence, AsPathSegment, AttributeRange,
-    OpenState, PathAttributes, PcapMetadata, Prefix,
+    parse_as_path, payload_sha256, pcap_evidence, AsPathSegment, AttributeRange, OpenState,
+    PathAttributes, PcapMetadata, Prefix,
 };
+use crate::model::status::Repetition;
+use crate::render::route_evidence_v1 as render;
 use pcap_evidence_core::depth::{bad, be16, be32, need, Limits};
 use pcap_evidence_core::json::Json;
 use pcap_evidence_core::provenance::EvidenceBytes;
@@ -124,7 +126,7 @@ impl<'a> Budget<'a> {
         ranges: &[AttributeRange],
     ) -> Result<()> {
         cap(count, self.limits.elements, "bgp_producer_routes")?;
-        let fields = attributes_json(attrs);
+        let fields = render::attributes(attrs);
         let (encoded, stats) = self.encode(&fields, self.limits.input_bytes)?;
         let mut nodes = add(stats.nodes, 12)?;
         let mut bytes = add(encoded.len(), 256)?;
@@ -516,16 +518,16 @@ fn parse_open_body(
                 let hash = payload_sha256(&b[value_start..value_end]);
                 let prior = seen.get(&code);
                 let repetition = match prior {
-                    None => "first",
+                    None => Repetition::First,
                     Some(previous) if previous.len() == 1 && previous.contains(&hash) => {
-                        "duplicate_identical"
+                        Repetition::DuplicateIdentical
                     }
-                    Some(_) => "conflicting",
+                    Some(_) => Repetition::Conflicting,
                 };
                 if prior.is_some() {
                     issues.push("duplicate_capability_code");
                 }
-                if repetition == "conflicting" {
+                if repetition == Repetition::Conflicting {
                     issues.push("conflicting_capability_values");
                     if matches!(code, 6 | 9 | 65 | 69) {
                         ambiguous = true;
@@ -603,7 +605,7 @@ fn parse_open_body(
                             reason.into()
                         },
                     ),
-                    ("repetition", repetition.into()),
+                    ("repetition", repetition.as_str().into()),
                     (
                         "interpretation",
                         if reason == "unknown_capability" {
@@ -720,27 +722,19 @@ pub(crate) fn repetition(
     code: u8,
     flags: u8,
     digest: &str,
-) -> &'static str {
+) -> Repetition {
     let mut found = false;
     for previous in ranges.iter().filter(|a| a.code == code) {
         found = true;
         if previous.flags != flags || previous.sha256 != digest {
-            return "conflicting";
+            return Repetition::Conflicting;
         }
     }
     if found {
-        "duplicate_identical"
+        Repetition::DuplicateIdentical
     } else {
-        "first"
+        Repetition::First
     }
-}
-fn path_json(path: &[AsPathSegment]) -> Json {
-    Json::array(path.iter().map(|s| {
-        Json::object([
-            ("kind", s.kind.into()),
-            ("values", Json::array(s.values.iter().map(|n| (*n).into()))),
-        ])
-    }))
 }
 pub(crate) fn path_alternatives(
     b: &[u8],
@@ -754,7 +748,7 @@ pub(crate) fn path_alternatives(
             Ok(path) => {
                 alternatives.push(Json::object([
                     ("asn_width", width.into()),
-                    ("as_path", path_json(&path)),
+                    ("as_path", render::as_path(&path)),
                 ]));
                 paths.push(path);
             }
@@ -786,7 +780,7 @@ pub(crate) fn path_alternatives(
 pub(crate) fn attribute_value(code: u8, a: &PathAttributes) -> Json {
     match code {
         1 => a.origin.map_or(Json::Null, Json::from),
-        2 | 17 => path_json(&a.as_path),
+        2 | 17 => render::as_path(&a.as_path),
         3 => a.next_hop.clone().map_or(Json::Null, Json::from),
         4 => a.med.map_or(Json::Null, Json::from),
         5 => a.local_preference.map_or(Json::Null, Json::from),
