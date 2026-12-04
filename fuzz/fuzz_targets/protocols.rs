@@ -1,8 +1,9 @@
 #![no_main]
 mod support;
 use libfuzzer_sys::fuzz_target;
+use pcap_evidence::datagram;
 use pcap_evidence::protocol::{ProbeInput, ProbeRegistry, ProbeTransport};
-use pcap_evidence::{datagram, dnp3, modbus};
+use pcap_evidence_protocols::{dnp3, modbus};
 fuzz_target!(|data: &[u8]| {
     if data.len() > 65536 {
         return;

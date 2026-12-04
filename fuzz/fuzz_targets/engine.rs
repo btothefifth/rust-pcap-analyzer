@@ -2,20 +2,20 @@
 mod support;
 use libfuzzer_sys::fuzz_target;
 use pcap_evidence::capture::CaptureIter;
-use pcap_evidence::dnp3::Dnp3Result;
 use pcap_evidence::engine::{analyze, ApplicationData, Config, Disposition};
 use pcap_evidence::provenance::EvidenceBytes;
+use pcap_evidence_protocols::dnp3::Dnp3Result;
 fn dnp_bytes(value: &Dnp3Result, check: &impl Fn(&EvidenceBytes)) {
     for frame in value.frames() {
-        check(&frame.raw());
-        check(&frame.user_data());
+        check(frame.raw());
+        check(frame.user_data());
     }
     for fragment in value.fragments() {
-        check(&fragment.raw());
-        check(&fragment.objects());
+        check(fragment.raw());
+        check(fragment.objects());
     }
     for message in value.messages() {
-        check(&message.objects());
+        check(message.objects());
     }
 }
 fuzz_target!(|data: &[u8]| {

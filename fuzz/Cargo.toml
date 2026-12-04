@@ -13,6 +13,7 @@ pcap-evidence = { path = "../crates/snapshot" }
 pcap-evidence-stream = { path = "../crates/stream" }
 pcap-evidence-history = { path = "../crates/history" }
 pcap-evidence-product = { path = "../crates/product" }
+pcap-evidence-protocols = { path = "../crates/protocols" }
 
 [[bin]]
 name = "capture"
