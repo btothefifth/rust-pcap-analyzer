@@ -600,7 +600,7 @@ fn partial_final_and_nested_source_values_survive_association_without_clock_upgr
 #[test]
 fn independently_fixed_cursor_commitments_remain_unchanged() {
     fn expected(name: &str) -> &str {
-        include_str!("../../../tests/fixtures/bgp_replay_hashes.tsv")
+        include_str!("../../../../product/tests/fixtures/bgp_replay_hashes.tsv")
             .lines()
             .find_map(|line| {
                 let (key, value) = line.split_once('\t')?;
