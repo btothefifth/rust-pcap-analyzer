@@ -8,6 +8,13 @@
 //! - `walk`, the one traversal of a JSON tree for size accounting. An owner
 //!   supplies a `JsonCharges` table that says what each node and member costs
 //!   and which limit it raises; the walk only fixes the order of the calls.
+//!   Every JSON charge in this crate (here and in the owners' tables in
+//!   `wire::producer`, `rib::adj_rib_in`, `analysis`, `persisted` and
+//!   `import::mrt`) is defined over a rendered document: the projection that
+//!   is printed, journalled, sealed or retained as evidence, or a document
+//!   read back from a journal or store. That is why these walkers take
+//!   `&Json`: the pinned formulas count that document's nodes, keys, string
+//!   bytes and allocation capacity, not a typed value's fields.
 //! - [`Profile`], which derives every BGP limit struct from one source ceiling,
 //!   and [`MAX_SOURCE_BYTES`], that ceiling.
 use crate::import::bmp::container::BmpLimits;
@@ -212,6 +219,8 @@ impl JsonCharges for StateTree<'_> {
 pub(crate) struct Stats {
     pub(crate) nodes: usize,
 }
+/// The candidate-state charge for a rendered or read-back route-evidence or
+/// import-context document.
 pub(crate) fn tree_budget(value: &Json, limits: &Limits) -> Result<Stats> {
     let mut charges = StateTree {
         limits,
@@ -224,8 +233,9 @@ pub(crate) fn tree_budget(value: &Json, limits: &Limits) -> Result<Stats> {
     })
 }
 
-/// Retained JSON representation, including vector capacity and owned strings.
-/// This logical accounting is not a process RSS or allocator guarantee.
+/// Retained JSON representation, including vector capacity and owned strings,
+/// of a rendered document held as evidence. This logical accounting is not a
+/// process RSS or allocator guarantee.
 pub(crate) fn json_memory(value: &Json) -> usize {
     struct Retained(usize);
     impl JsonCharges for Retained {
