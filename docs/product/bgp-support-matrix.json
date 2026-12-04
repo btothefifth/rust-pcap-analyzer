@@ -29,8 +29,8 @@
       "feature": "bounded core message framing and OPEN UPDATE NOTIFICATION KEEPALIVE ROUTE-REFRESH occurrences, including RFC 6286 nonzero BGP Identifier value handling",
       "state": "partial",
       "code": [
-        "crates/product/src/deep/bgp/producer.rs",
-        "crates/product/src/deep/bgp.rs",
+        "crates/bgp/src/wire/producer.rs",
+        "crates/bgp/src/wire/mod.rs",
         "crates/product/src/protocols/it.rs"
       ],
       "tests": [
@@ -46,7 +46,7 @@
       "feature": "source-bound typed declared OPEN capability occurrences, bilateral MP and ADD-PATH grammar, and receiver-directional extended-message authority",
       "state": "partial",
       "code": [
-        "crates/product/src/deep/bgp/producer.rs"
+        "crates/bgp/src/wire/producer.rs"
       ],
       "tests": [
         "crates/product/tests/it/bgp_producer.rs",
@@ -61,7 +61,7 @@
       "feature": "IPv4 and selected MP prefix evidence with bilateral family capability, directional ADD-PATH layout, and path-ID-preserving candidate keys",
       "state": "partial",
       "code": [
-        "crates/product/src/deep/bgp.rs"
+        "crates/bgp/src/wire/mod.rs"
       ],
       "tests": [
         "crates/product/tests/it/bgp_producer.rs",
@@ -76,7 +76,7 @@
       "feature": "typed core attribute occurrences with flag, length, multiplicity, mandatory and enforced RFC 7606 offline route dispositions",
       "state": "partial",
       "code": [
-        "crates/product/src/deep/bgp.rs"
+        "crates/bgp/src/wire/mod.rs"
       ],
       "tests": [
         "crates/product/tests/it/bgp_producer.rs",
@@ -90,7 +90,7 @@
       "feature": "route-reflector multiprotocol AS4 extended-community AIGP large-community and OTC occurrence decoding",
       "state": "partial",
       "code": [
-        "crates/product/src/deep/bgp.rs"
+        "crates/bgp/src/wire/mod.rs"
       ],
       "tests": [
         "crates/product/tests/it/bgp_producer.rs",
@@ -104,8 +104,8 @@
       "feature": "two and four-octet AS_PATH with confederation syntax and source-bound AS4 transition reconstruction",
       "state": "partial",
       "code": [
-        "crates/product/src/deep/bgp.rs",
-        "crates/product/src/deep/bgp/producer.rs"
+        "crates/bgp/src/wire/mod.rs",
+        "crates/bgp/src/wire/producer.rs"
       ],
       "tests": [
         "crates/product/tests/it/bgp_producer.rs",
@@ -120,10 +120,10 @@
       "feature": "ROUTE-REFRESH occurrences, typed refresh and restart advertisements, and opt-in session EOR graceful and LLGR markers",
       "state": "partial",
       "code": [
-        "crates/product/src/deep/bgp/producer.rs",
-        "crates/product/src/deep/bgp_state.rs",
-        "crates/product/src/deep/bgp_session.rs",
-        "crates/product/src/deep/bgp_pipeline.rs"
+        "crates/bgp/src/wire/producer.rs",
+        "crates/bgp/src/rib/legacy/candidate_state.rs",
+        "crates/bgp/src/session/observer.rs",
+        "crates/bgp/src/pipeline/captured.rs"
       ],
       "tests": [
         "crates/product/tests/it/bgp_producer.rs",
@@ -140,15 +140,15 @@
       "feature": "path-ID-aware capture reduction, source-ordered imported BGP4MP Adj-RIB-In, and peer/policy-stream-scoped BMP reported RIB candidates, with atomic records, EOR, generation boundaries, quarantine, and immutable source partitions",
       "state": "partial",
       "code": [
-        "crates/product/src/deep/bgp_state.rs",
-        "crates/product/src/deep/bgp_replay.rs",
-        "crates/product/src/deep/bgp_session.rs",
-        "crates/product/src/deep/bgp_rib.rs",
-        "crates/product/src/deep/bgp_pipeline.rs",
-        "crates/product/src/deep/bgp_manager.rs",
-        "crates/product/src/deep/bgp_mrt_rib.rs",
-        "crates/product/src/deep/bgp_bmp_store.rs",
-        "crates/product/src/deep/bgp_persisted.rs",
+        "crates/bgp/src/rib/legacy/candidate_state.rs",
+        "crates/bgp/src/analysis/replay.rs",
+        "crates/bgp/src/session/observer.rs",
+        "crates/bgp/src/rib/adj_rib_in.rs",
+        "crates/bgp/src/pipeline/captured.rs",
+        "crates/bgp/src/pipeline/manager.rs",
+        "crates/bgp/src/store/rib_support.rs",
+        "crates/bgp/src/store/bmp_blob/mod.rs",
+        "crates/bgp/src/persisted/mod.rs",
         "crates/product/src/deep/sink.rs"
       ],
       "tests": [
@@ -172,10 +172,10 @@
       "feature": "deterministic explainable best-path candidate policy, strict persisted profile and exact filters, source-scoped decisions, and explicit absent-versus-unknown inputs",
       "state": "partial",
       "code": [
-        "crates/product/src/deep/bgp_policy.rs",
-        "crates/product/src/deep/bgp_persisted.rs",
-        "crates/product/src/deep/bgp_persisted/query.rs",
-        "crates/product/src/deep/bgp_persisted/analysis.rs",
+        "crates/bgp/src/analysis/policy.rs",
+        "crates/bgp/src/persisted/mod.rs",
+        "crates/bgp/src/persisted/query.rs",
+        "crates/bgp/src/persisted/analysis.rs",
         "crates/product/src/bin/pcap_depth_support/bgp_query_selectors.rs"
       ],
       "tests": [
@@ -193,13 +193,14 @@
       "feature": "source-partitioned normalized import with bounded MRT TABLE_DUMP_V2/BGP4MP and BMP v1 adapters, sealed source stores, and fresh replay",
       "state": "partial",
       "code": [
-        "crates/product/src/deep/bgp_import.rs",
-        "crates/product/src/deep/bgp_replay.rs",
-        "crates/product/src/deep/bgp_mrt.rs",
-        "crates/product/src/deep/bgp_mrt_store.rs",
-        "crates/product/src/deep/bgp_bmp.rs",
-        "crates/product/src/deep/bgp/bmp.rs",
-        "crates/product/src/deep/bgp_bmp_store.rs"
+        "crates/bgp/src/model/source.rs",
+        "crates/bgp/src/import/context.rs",
+        "crates/bgp/src/analysis/replay.rs",
+        "crates/bgp/src/import/mrt/container.rs",
+        "crates/bgp/src/store/mrt_blob/mod.rs",
+        "crates/bgp/src/import/bmp/container.rs",
+        "crates/bgp/src/import/bmp/replay.rs",
+        "crates/bgp/src/store/bmp_blob/mod.rs"
       ],
       "tests": [
         "crates/product/tests/it/bgp_import.rs",
@@ -221,15 +222,15 @@
       "code": [
         "crates/product/src/bin/pcap-depth.rs",
         "crates/product/src/deep/sink.rs",
-        "crates/product/src/deep/bgp_pipeline.rs",
-        "crates/product/src/deep/bgp_manager.rs",
-        "crates/product/src/deep/bgp_store.rs",
-        "crates/product/src/deep/bgp_mrt_store.rs",
-        "crates/product/src/deep/bgp_bmp_store.rs",
-        "crates/product/src/deep/bgp_persisted.rs",
-        "crates/product/src/deep/bgp_persisted/query.rs",
-        "crates/product/src/deep/bgp_persisted/analysis.rs",
-        "crates/product/src/deep/bgp_association.rs",
+        "crates/bgp/src/pipeline/captured.rs",
+        "crates/bgp/src/pipeline/manager.rs",
+        "crates/bgp/src/store/captured.rs",
+        "crates/bgp/src/store/mrt_blob/mod.rs",
+        "crates/bgp/src/store/bmp_blob/mod.rs",
+        "crates/bgp/src/persisted/mod.rs",
+        "crates/bgp/src/persisted/query.rs",
+        "crates/bgp/src/persisted/analysis.rs",
+        "crates/bgp/src/analysis/association.rs",
         "crates/product/src/bin/pcap_depth_support/bgp_query_selectors.rs"
       ],
       "tests": [
@@ -269,9 +270,9 @@
       "code": [
         "crates/product/src/bin/pcap-depth.rs",
         "crates/product/src/bin/pcap_depth_support/bgp_stream_commands.rs",
-        "crates/product/src/deep/bgp_mrt_stream.rs",
-        "crates/product/src/deep/bgp_mrt_stream_store.rs",
-        "crates/product/src/deep/bgp_evidence.rs",
+        "crates/bgp/src/store/mrt_stream_visit.rs",
+        "crates/bgp/src/store/mrt_stream.rs",
+        "crates/bgp/src/persisted/evidence.rs",
         "tools/research/bgp_compare.py"
       ],
       "tests": [
