@@ -3,7 +3,7 @@
 //! schema keeps its claims in one table, next to its renderer, and renders
 //! them from that table only; nothing else writes those keys. Every value is
 //! `false`: changing one is a change of evidence semantics
-//! (`docs/ENGINEERING.md`, policy decisions 1–10).
+//! (`docs/adr/0001-evidence-policy.md`).
 use crate::json::Json;
 
 /// One schema's claims, in the order they render.
