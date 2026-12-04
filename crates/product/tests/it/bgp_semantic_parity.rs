@@ -16,6 +16,9 @@ use pcap_evidence_core::{
     provenance::{EvidenceBytes, PacketId},
     sha256,
 };
+use pcap_evidence_testkit::bgp::{
+    self as bgp_bytes, attribute, four_octet_as_capability, mrt, Open,
+};
 use pcap_evidence_testkit::scratch;
 use std::path::PathBuf;
 struct Scratch(pcap_evidence_testkit::scratch::Scratch);
@@ -63,45 +66,23 @@ fn array(value: &Json) -> &[Json] {
     };
     values
 }
-fn message(kind: u8, body: &[u8]) -> Vec<u8> {
-    pcap_evidence_testkit::bgp::message(kind, body)
-}
-fn attribute(flags: u8, code: u8, value: &[u8]) -> Vec<u8> {
-    let mut bytes = vec![flags, code];
-    if flags & 0x10 == 0 {
-        bytes.push(u8::try_from(value.len()).unwrap());
-    } else {
-        bytes.extend(u16::try_from(value.len()).unwrap().to_be_bytes());
-    }
-    bytes.extend(value);
-    bytes
-}
+/// An OPEN from `asn`; with `as4`, one Capabilities parameter announcing the four-octet
+/// AS (70000 behind AS_TRANS, otherwise `asn`).
 fn open(asn: u16, as4: bool, identifier: [u8; 4]) -> Vec<u8> {
-    let mut body = vec![4];
-    body.extend(asn.to_be_bytes());
-    body.extend(90u16.to_be_bytes());
-    body.extend(identifier);
-    if as4 {
-        body.extend([8, 2, 6, 65, 4]);
-        body.extend(
-            if asn == 23456 {
-                70000u32
-            } else {
-                u32::from(asn)
-            }
-            .to_be_bytes(),
-        );
-    } else {
-        body.push(0);
+    let open = Open::new(asn, identifier);
+    if !as4 {
+        return open.message();
     }
-    message(1, &body)
+    let actual = if asn == bgp_bytes::AS_TRANS {
+        70000
+    } else {
+        u32::from(asn)
+    };
+    open.capabilities(&four_octet_as_capability(actual))
+        .message()
 }
 fn update(attributes: &[u8]) -> Vec<u8> {
-    let mut body = vec![0, 0];
-    body.extend(u16::try_from(attributes.len()).unwrap().to_be_bytes());
-    body.extend(attributes);
-    body.extend([24, 203, 0, 113]);
-    message(2, &body)
+    bgp_bytes::update(&[], attributes, &bgp_bytes::prefix(24, &[203, 0, 113]))
 }
 fn ordinary_attributes() -> Vec<u8> {
     [
@@ -235,40 +216,34 @@ fn fingerprint(value: &Json) -> &Json {
     field(identity(value), "fingerprint_sha256")
 }
 fn mrt_record(subtype: u16, seconds: u32, body: &[u8]) -> Vec<u8> {
-    use pcap_evidence_testkit::bgp::mrt;
     mrt::record(seconds, mrt::BGP4MP, subtype, body)
 }
-fn mrt_body(four: bool) -> Vec<u8> {
-    let mut body = Vec::new();
+/// Peer AS 65000 at 198.51.100.1, local AS 65001 at 198.51.100.2, interface 7; the AS
+/// numbers in four octets when `four`.
+fn mrt_header(four: bool) -> mrt::Bgp4mp {
+    let header = mrt::Bgp4mp::ipv4(65000, 65001, [198, 51, 100, 1], [198, 51, 100, 2]).interface(7);
     if four {
-        body.extend(65000u32.to_be_bytes());
-        body.extend(65001u32.to_be_bytes());
+        header.as4()
     } else {
-        body.extend(65000u16.to_be_bytes());
-        body.extend(65001u16.to_be_bytes());
+        header
     }
-    body.extend([0, 7, 0, 1, 198, 51, 100, 1, 198, 51, 100, 2]);
-    body
 }
 fn mrt_state(old: u16, new: u16, seconds: u32, four: bool) -> Vec<u8> {
-    let mut body = mrt_body(four);
-    body.extend(old.to_be_bytes());
-    body.extend(new.to_be_bytes());
-    mrt_record(if four { 5 } else { 0 }, seconds, &body)
+    let subtype = if four {
+        mrt::STATE_CHANGE_AS4
+    } else {
+        mrt::STATE_CHANGE
+    };
+    mrt_record(subtype, seconds, &mrt_header(four).state_change(old, new))
 }
 fn mrt_message(bytes: &[u8], local: bool, seconds: u32, four: bool) -> Vec<u8> {
-    let mut body = mrt_body(four);
-    body.extend(bytes);
-    mrt_record(
-        match (four, local) {
-            (true, true) => 7,
-            (true, false) => 4,
-            (false, true) => 6,
-            (false, false) => 1,
-        },
-        seconds,
-        &body,
-    )
+    let subtype = match (four, local) {
+        (true, true) => mrt::MESSAGE_AS4_LOCAL,
+        (true, false) => mrt::MESSAGE_AS4,
+        (false, true) => mrt::MESSAGE_LOCAL,
+        (false, false) => mrt::MESSAGE,
+    };
+    mrt_record(subtype, seconds, &mrt_header(four).message(bytes))
 }
 fn mrt_flow(update: &[u8], four: bool) -> Vec<u8> {
     [
