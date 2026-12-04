@@ -13,6 +13,8 @@ pcap-evidence = { path = "../crates/snapshot" }
 pcap-evidence-stream = { path = "../crates/stream" }
 pcap-evidence-history = { path = "../crates/history" }
 pcap-evidence-product = { path = "../crates/product" }
+pcap-evidence-bgp = { path = "../crates/bgp" }
+pcap-evidence-core = { path = "../crates/core" }
 pcap-evidence-protocols = { path = "../crates/protocols" }
 
 [[bin]]
@@ -109,6 +111,34 @@ bench = false
 [[bin]]
 name = "research"
 path = "fuzz_targets/research.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "bgp_wire"
+path = "fuzz_targets/bgp_wire.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "bgp_mrt"
+path = "fuzz_targets/bgp_mrt.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "bgp_bmp"
+path = "fuzz_targets/bgp_bmp.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "bgp_store"
+path = "fuzz_targets/bgp_store.rs"
 test = false
 doc = false
 bench = false

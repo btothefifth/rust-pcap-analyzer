@@ -94,6 +94,8 @@ version = "0.0.0"
 dependencies = [
  "libfuzzer-sys",
  "pcap-evidence",
+ "pcap-evidence-bgp",
+ "pcap-evidence-core",
  "pcap-evidence-history",
  "pcap-evidence-product",
  "pcap-evidence-protocols",

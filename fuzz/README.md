@@ -1,6 +1,6 @@
 # Coverage-guided fuzzing
 
-One crate holds every cargo-fuzz/libFuzzer target. It is excluded from the
+One crate holds every cargo-fuzz/libFuzzer target (18). It is excluded from the
 workspace because `libfuzzer-sys` (pinned to 0.4.10, graph pinned by
 `fuzz/Cargo.lock`) is the only external dependency in the repository.
 
@@ -12,6 +12,8 @@ workspace because `libfuzzer-sys` (pinned to 0.4.10, graph pinned by
 | `streaming`, `stream_protocols`, `network` | streaming runner, its protocol plugins and layer walk |
 | `state_transitions` | history tuple state machine |
 | `research` | product protocol decoders |
+| `bgp_wire`, `bgp_mrt`, `bgp_bmp` | BGP message decoding, MRT and BMP containers (determinism checked) |
+| `bgp_store` | sealed BGP store readers (captured journal, MRT and BMP blobs) |
 
 `python3 scripts/check.py fuzz-build` type-checks every target with
 `--cfg fuzzing`; it needs the dependency in the local Cargo cache

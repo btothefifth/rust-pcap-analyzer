@@ -65,6 +65,10 @@ TARGETS = (
     "network",
     "state_transitions",
     "research",
+    "bgp_wire",
+    "bgp_mrt",
+    "bgp_bmp",
+    "bgp_store",
 )
 
 
