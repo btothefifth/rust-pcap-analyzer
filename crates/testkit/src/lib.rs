@@ -13,6 +13,7 @@
 //! | [`dnp3`], [`modbus`] | link-frame and ADU builders with an independent CRC |
 //! | [`json`] | strict JSON parser, path accessor and assertion helpers |
 //! | [`mod@scratch`] | unique temporary directories removed on drop |
+//! | [`mod@sha256`] | SHA-256 written independently of the production one |
 //! | [`cli`] | run a binary and capture exit code, stdout and stderr |
 //! | [`hex`] | hexadecimal text to bytes and back |
 
@@ -25,4 +26,5 @@ pub mod json;
 pub mod modbus;
 pub mod packet;
 pub mod scratch;
+pub mod sha256;
 pub mod tiny_capture;

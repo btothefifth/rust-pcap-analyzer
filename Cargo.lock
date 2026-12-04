@@ -62,6 +62,7 @@ dependencies = [
  "pcap-evidence-core",
  "pcap-evidence-protocols",
  "pcap-evidence-stream",
+ "pcap-evidence-testkit",
 ]
 
 [[package]]

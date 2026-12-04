@@ -26,6 +26,9 @@ pcap-evidence-core = { path = "../core" }
 pcap-evidence-protocols = { path = "../protocols" }
 pcap-evidence-stream = { path = "../stream" }
 
+[dev-dependencies]
+pcap-evidence-testkit = { path = "../testkit" }
+
 [[test]]
 name = "it"
 path = "tests/it/main.rs"
