@@ -1,14 +1,11 @@
 //! Source-ordered evidence visitor over verified PCBMRT02 records. This path
 //! retains one record, its actual active PIT, and capped BGP4MP session grammar.
 //! It never accumulates observations or derived RIB history.
-use super::{
-    bgp,
-    bgp_import::ImportContinuityCut,
-    bgp_mrt::{Bgp4mpPayload, MrtBatch, MrtBody, MrtRecord, MrtTime, SCHEMA},
-    bgp_mrt_store::MrtReplayOptions,
-    bgp_mrt_stream_store::{self as store, MrtStreamLimits, StreamReceipt},
-    model::Limits,
-};
+use crate::import::mrt::container::{Bgp4mpPayload, MrtBatch, MrtBody, MrtRecord, MrtTime, SCHEMA};
+use crate::model::source::ImportContinuityCut;
+use crate::store::mrt_blob::MrtReplayOptions;
+use crate::store::mrt_stream::{self as store, MrtStreamLimits, StreamReceipt};
+use pcap_evidence_core::depth::Limits;
 use pcap_evidence_core::{json::Json, sha256, Error, ErrorCode, Result};
 use std::{
     fs::File,
@@ -74,7 +71,7 @@ impl VisitorBudget {
         continuity_cuts: &[ImportContinuityCut],
         l: &MrtStreamLimits,
         visitor: &mut F,
-        state: &bgp::mrt::ReplayState,
+        state: &crate::import::mrt::bgp4mp_replay::ReplayState,
         deep: &Limits,
     ) -> Result<()> {
         let mut cut_bytes = 0usize;
@@ -178,7 +175,9 @@ pub fn visit_verified<R: Read + Seek, F: FnMut(StreamEvent<'_>) -> Result<()>>(
         limits.work,
         "mrt_stream_work",
     )?;
-    let mut state = bgp::mrt::ReplayState::with_peer_relationship(options.peer_relationship);
+    let mut state = crate::import::mrt::bgp4mp_replay::ReplayState::with_peer_relationship(
+        options.peer_relationship,
+    );
     let mut pit: Option<MrtRecord> = None;
     reader.seek(SeekFrom::Start(0)).map_err(Error::io)?;
     let second = store::scan(reader, limits, |ordinal, _offset, raw, record| {
@@ -292,7 +291,7 @@ pub fn visit_verified<R: Read + Seek, F: FnMut(StreamEvent<'_>) -> Result<()>>(
                             "message differs from original source",
                         ));
                     }
-                    let replay = bgp::mrt::replay_message_record(
+                    let replay = crate::import::mrt::bgp4mp_replay::replay_message_record(
                         &batch, index, record, range, &effective, &mut state,
                     )?;
                     let (mut cuts, cut_work) = state.continuity_cuts(
@@ -343,7 +342,7 @@ pub fn visit_verified<R: Read + Seek, F: FnMut(StreamEvent<'_>) -> Result<()>>(
                     )?;
                 }
                 Bgp4mpPayload::State { .. } => {
-                    let event = bgp::mrt::replay_state_record(
+                    let event = crate::import::mrt::bgp4mp_replay::replay_state_record(
                         &batch, index, record, &effective, &mut state,
                     )?;
                     let (cuts, cut_work) =
@@ -373,7 +372,7 @@ pub fn visit_verified<R: Read + Seek, F: FnMut(StreamEvent<'_>) -> Result<()>>(
                 reason: "malformed_bgp4mp_record",
                 ..
             } => {
-                let event = bgp::mrt::replay_malformed_record(
+                let event = crate::import::mrt::bgp4mp_replay::replay_malformed_record(
                     &batch, index, record, &effective, &mut state,
                 )?;
                 let (cuts, cut_work) =

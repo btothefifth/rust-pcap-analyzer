@@ -3,11 +3,11 @@
 //! Reuses import context, normalized observations, candidate reduction and
 //! association coverage. Feed order is supplied evidence order, not clock order.
 //! A cursor is an integrity reference, never authorization to omit a predecessor.
-use super::bgp::SourceKind;
-use super::bgp_association::{Coverage, RouteBatch, RouteContext};
-use super::bgp_import::ImportContext;
-use super::bgp_state::{CandidateState, Observation, ObservationKind};
-use super::model::{bad, Limits};
+use crate::analysis::association::{Coverage, RouteBatch, RouteContext};
+use crate::model::source::ImportContext;
+use crate::rib::legacy::candidate_state::{CandidateState, Observation, ObservationKind};
+use crate::wire::SourceKind;
+use pcap_evidence_core::depth::{bad, Limits};
 use pcap_evidence_core::{json::Json, sha256, Error, Result};
 use std::collections::BTreeSet;
 

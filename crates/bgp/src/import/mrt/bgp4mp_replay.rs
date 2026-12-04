@@ -3,13 +3,18 @@
 //! MRT records remain the source of truth. This adapter reuses the same BGP
 //! OPEN and UPDATE parsers as packet-derived evidence and never manufactures
 //! packet IDs or captured-evidence carriers.
-use super::super::bgp_import::{
+use crate::import::mrt::container::{Bgp4mp, Bgp4mpPayload, MrtBatch, MrtBody, MrtRecord};
+use crate::model::source::{
     ClockPolicy, ImportContext, ImportContinuityCut, ImportPartition, ImportedSourceEventKind,
     ObservationClock, SourceBatch, SourceRange,
 };
-use super::super::bgp_mrt::{Bgp4mp, Bgp4mpPayload, MrtBatch, MrtBody, MrtRecord};
-use super::*;
-use pcap_evidence_core::{json::Json, Error, ErrorCode, Result};
+use crate::wire::{
+    attribute_range_json, capture_semantic_identity, envelope, parse_update, producer,
+    AttributeRange, EnvelopeDetails, OpenState, PeerRelationship, RouteRecord, SessionState,
+    Source, SourceKind,
+};
+use pcap_evidence_core::depth::{bad, be16, Limits};
+use pcap_evidence_core::{json::Json, sha256, Error, ErrorCode, Result};
 use std::collections::BTreeMap;
 
 #[derive(Default)]
@@ -49,7 +54,7 @@ impl ReplayState {
                     .checked_add(opens.capacity() * std::mem::size_of::<OpenState>())
                     .ok_or_else(|| Error::limit("bgp_mrt_sessions_retained"))?;
                 for open in opens {
-                    let add = super::super::bgp_mrt_stream_store::json_memory(&open.witness.value)
+                    let add = crate::store::mrt_stream::json_memory(&open.witness.value)
                         + open.capabilities.mp.len() * 48
                         + open.capabilities.add_path.len() * 64
                         + open.capability_issues.capacity() * std::mem::size_of::<&str>();
@@ -105,7 +110,7 @@ impl ReplayState {
                     reason: "malformed_bgp4mp_record",
                     ..
                 } => {
-                    recovered = super::super::bgp_mrt::malformed_bgp4mp_scope(record)?;
+                    recovered = crate::import::mrt::container::malformed_bgp4mp_scope(record)?;
                     recovered.as_ref()
                 }
                 _ => None,
@@ -131,8 +136,8 @@ impl ReplayState {
                 if old_bytes == 0 && self.continuity_contexts.len() >= limits.elements {
                     return Err(Error::limit("bgp_mrt_continuity_contexts"));
                 }
-                let bytes = super::super::bgp_mrt_stream_store::json_memory(&context.json())
-                    .checked_add(super::super::bgp_mrt_stream_store::json_memory(
+                let bytes = crate::store::mrt_stream::json_memory(&context.json())
+                    .checked_add(crate::store::mrt_stream::json_memory(
                         &context.partition().json(),
                     ))
                     .and_then(|n| n.checked_add(context.session.len()))
@@ -434,7 +439,7 @@ impl ReplayState {
                 reason: "malformed_bgp4mp_record",
                 ..
             } => {
-                recovered = super::super::bgp_mrt::malformed_bgp4mp_scope(record)?;
+                recovered = crate::import::mrt::container::malformed_bgp4mp_scope(record)?;
                 recovered.as_ref()
             }
             _ => None,
@@ -1266,7 +1271,7 @@ pub(crate) fn replay_message_record(
                 },
                 limits,
             )?;
-            let atomic_aggregate = super::accepted_attribute(&parsed.attribute_ranges, 6);
+            let atomic_aggregate = crate::wire::accepted_attribute(&parsed.attribute_ranges, 6);
             finish_imported_update(
                 &mut normalized,
                 identities,
@@ -1559,7 +1564,7 @@ pub(crate) fn replay_malformed_record(
     limits: &Limits,
     state: &mut ReplayState,
 ) -> Result<Json> {
-    if let Some(outer) = super::super::bgp_mrt::malformed_bgp4mp_scope(record)? {
+    if let Some(outer) = crate::import::mrt::container::malformed_bgp4mp_scope(record)? {
         let source = RecordContext::new(batch, record_index, record, &outer);
         let index = match resolve_session(batch, &outer, limits, state)? {
             SessionResolution::Selected(index) => index,
@@ -1713,7 +1718,7 @@ fn observation_time_ns(record: &MrtRecord) -> Option<i64> {
 /// carrier. The sealed store independently binds this inventory to source.
 /// Shared imported semantic donor. A sizing pass holds one identity at a time;
 /// aggregate admission precedes the retained vector and span clearing.
-pub(super) fn imported_route_identities(
+pub(crate) fn imported_route_identities(
     records: &mut [RouteRecord],
     limits: &Limits,
 ) -> Result<Vec<Json>> {
@@ -1751,7 +1756,7 @@ pub(super) fn imported_route_identities(
 
 /// Attach the preflighted source proof to an imported envelope. BMP and MRT
 /// share this join rather than maintaining separate semantic carrier rules.
-pub(super) fn finish_imported_update(
+pub(crate) fn finish_imported_update(
     normalized: &mut Json,
     identities: Vec<Json>,
     inventory: Json,
@@ -1836,7 +1841,7 @@ pub(super) fn finish_imported_update(
     Ok(())
 }
 
-pub(super) fn imported_attribute_inventory(
+pub(crate) fn imported_attribute_inventory(
     ranges: &[AttributeRange],
     message: &[u8],
     message_range: &SourceRange,
@@ -2003,7 +2008,7 @@ fn import_context(
     })?;
     let context = ImportContext {
         source_id: event.source.batch.source.source_id.clone(),
-        source_schema: super::super::bgp_mrt::SCHEMA.into(),
+        source_schema: crate::import::mrt::container::SCHEMA.into(),
         source_version: Some("1".into()),
         clock: ObservationClock {
             policy: ClockPolicy::SourceLabel,
@@ -2196,7 +2201,7 @@ fn rejected_message_event(
 /// unsupported; retain that journal boundary without poisoning native routes.
 /// The shared parser emits exactly one multiprotocol opaque item per unresolved
 /// attribute, so the range census also distinguishes mixed/partial updates.
-pub(super) fn route_projection_incomplete(parsed: &super::ParsedUpdate) -> bool {
+pub(crate) fn route_projection_incomplete(parsed: &crate::wire::ParsedUpdate) -> bool {
     if parsed.opaque_nlri.is_empty() {
         return false;
     }
@@ -2216,7 +2221,7 @@ pub(super) fn route_projection_incomplete(parsed: &super::ParsedUpdate) -> bool 
 }
 
 fn update_detail(
-    parsed: &super::ParsedUpdate,
+    parsed: &crate::wire::ParsedUpdate,
     outer: &Bgp4mp,
     capability_basis: &str,
     message_range: &SourceRange,
@@ -2389,7 +2394,7 @@ mod imported_occurrence_tests {
 
 #[cfg(test)]
 mod transition_tests {
-    use super::valid_fsm_transition;
+    use crate::import::mrt::bgp4mp_replay::valid_fsm_transition;
 
     #[test]
     fn reported_state_edges_follow_the_base_fsm() {
@@ -2430,8 +2435,8 @@ mod transition_tests {
 
 #[cfg(test)]
 mod observation_time_tests {
-    use super::super::super::bgp_mrt::MrtTime;
     use super::*;
+    use crate::import::mrt::container::MrtTime;
 
     #[test]
     fn ordinary_and_extended_raw_time_have_distinct_numeric_admission() {
@@ -2473,8 +2478,8 @@ mod observation_time_tests {
 
 #[cfg(test)]
 mod continuity_budget_tests {
-    use super::super::super::bgp_mrt::{MrtLimits, MrtSource};
     use super::*;
+    use crate::import::mrt::container::{MrtLimits, MrtSource};
 
     fn fixture() -> (MrtBatch, ReplayState, Json) {
         let mut body = vec![0; 8];

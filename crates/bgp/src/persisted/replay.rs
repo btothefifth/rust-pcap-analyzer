@@ -7,13 +7,13 @@ pub(super) struct ReplayInputs {
     pub receipt: Json,
     pub digest: String,
     pub namespace: String,
-    pub entries: Vec<super::super::bgp_rib::RouteEntry>,
-    pub rejections: Vec<super::super::bgp_rib::RejectedRecord>,
+    pub entries: Vec<crate::rib::adj_rib_in::RouteEntry>,
+    pub rejections: Vec<crate::rib::adj_rib_in::RejectedRecord>,
     pub observations: Vec<Observation>,
     pub collector: Vec<RouteRow>,
     pub source_events: Vec<Json>,
     pub captured_source_events: Vec<bgp_store::CapturedSourceEvent>,
-    pub imported_source_events: Vec<super::super::bgp_import::ImportedSourceEvent>,
+    pub imported_source_events: Vec<crate::model::source::ImportedSourceEvent>,
     pub captured_rejections: Vec<bgp_store::CapturedRejection>,
     pub captured_entry_evidence: Vec<bgp_store::CapturedEntryEvidence>,
     pub captured_observation_evidence: Vec<bgp_store::CapturedObservationEvidence>,
@@ -243,9 +243,9 @@ fn collector_rows(
         let context = o
             .import_context()
             .ok_or_else(|| bad("bgp_persisted_import", 0, "context missing"))?;
-        let p = super::super::bgp_session::SourcePartition::from_import_context(context, limits)?;
+        let p = crate::session::observer::SourcePartition::from_import_context(context, limits)?;
         let key = RouteKey {
-            scope: super::super::bgp_rib::RibScope {
+            scope: crate::rib::adj_rib_in::RibScope {
                 source: p,
                 session: c.session.clone(),
                 generation: o.source().generation.unwrap_or(0),
@@ -257,8 +257,8 @@ fn collector_rows(
                 safi: c.prefix.safi,
             },
             path_id: match c.path_id {
-                super::super::bgp_state::RoutePathId::Absent => PathId::Absent,
-                super::super::bgp_state::RoutePathId::Present(v) => PathId::Present(v),
+                crate::rib::legacy::candidate_state::RoutePathId::Absent => PathId::Absent,
+                crate::rib::legacy::candidate_state::RoutePathId::Present(v) => PathId::Present(v),
             },
             prefix: c.prefix.clone(),
         };

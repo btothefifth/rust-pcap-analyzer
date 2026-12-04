@@ -1,6 +1,6 @@
 //! Exact output preflight and borrowed streaming; convenience JSON trees are separate.
 use super::*;
-use crate::deep::bgp_mrt_store::output::{project_rib, Projection};
+use crate::store::mrt_blob::output::{project_rib, Projection};
 #[derive(Clone, Copy)]
 enum OutputKind<'a> {
     Archive,

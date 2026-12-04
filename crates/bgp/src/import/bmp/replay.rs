@@ -1,10 +1,18 @@
 //! BMP-specific reported context; all embedded syntax and route semantics are shared.
-use super::super::bgp_bmp::{self, BmpBatch, BmpBody, BmpPeer, BmpPeerIdentity, BmpRecord};
-use super::super::bgp_import::{
+use crate::import::bmp::container::{
+    self as bgp_bmp, BmpBatch, BmpBody, BmpPeer, BmpPeerIdentity, BmpRecord,
+};
+use crate::import::mrt::bgp4mp_replay as mrt;
+use crate::model::source::{
     ClockPolicy, GenerationBoundary, ImportContext, ObservationClock, SourceBatch, SourceRange,
 };
-use super::*;
-use pcap_evidence_core::ErrorCode;
+use crate::wire::{
+    attribute_range_json, envelope, parse_update, producer, EnvelopeDetails, ParsedUpdate,
+    PeerRelationship, SessionState, Source, SourceKind,
+};
+use pcap_evidence_core::depth::{bad, Limits};
+use pcap_evidence_core::{json::Json, Error, ErrorCode, Result};
+use std::collections::BTreeMap;
 
 pub(crate) struct ReplayState {
     sessions: BTreeMap<BmpPeerIdentity, PeerState>,
@@ -339,8 +347,10 @@ pub(crate) fn replay_record(
                                         )?;
                                         let identities =
                                             mrt::imported_route_identities(&mut routes, limits)?;
-                                        let atomic_aggregate =
-                                            super::accepted_attribute(&parsed.attribute_ranges, 6);
+                                        let atomic_aggregate = crate::wire::accepted_attribute(
+                                            &parsed.attribute_ranges,
+                                            6,
+                                        );
                                         let context = context(
                                             batch,
                                             record,
@@ -619,7 +629,7 @@ fn reset(
                 batch.record_range(record),
                 limits,
             )?;
-            observations.push(super::super::bgp_import::normalize_boundary(
+            observations.push(crate::model::source::normalize_boundary(
                 context,
                 GenerationBoundary {
                     previous_generation: previous,

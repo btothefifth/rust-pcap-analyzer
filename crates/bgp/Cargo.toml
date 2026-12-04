@@ -1,0 +1,21 @@
+[package]
+name = "pcap-evidence-bgp"
+version = "0.1.0"
+description = "Bounded BGP route evidence: wire decoding, session and Adj-RIB-In reduction, MRT/BMP import, sealed stores and offline analysis"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "pcap_evidence_bgp"
+path = "src/lib.rs"
+
+[dependencies]
+pcap-evidence-core = { path = "../core" }
+
+[dev-dependencies]
+pcap-evidence-testkit = { path = "../testkit" }
+
+[lints]
+workspace = true

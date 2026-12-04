@@ -3,10 +3,10 @@
 //! This opt-in API does not change the existing BGP decoder or event contracts.
 //! Apply order is caller order. Provenance is retained and checked structurally,
 //! not authenticated or re-derived from packet bytes by this consumer.
-use super::bgp::{RouteAction, SourceKind, SCHEMA as ROUTE_SCHEMA};
-use super::bgp_import::{GenerationBoundary, ImportContext, ImportPartition};
-use super::bgp_session::Family;
-use super::model::{bad, Limits};
+use crate::model::source::{GenerationBoundary, ImportContext, ImportPartition};
+use crate::session::observer::Family;
+use crate::wire::{RouteAction, SourceKind, SCHEMA as ROUTE_SCHEMA};
+use pcap_evidence_core::depth::{bad, Limits};
 use pcap_evidence_core::{json::Json, sha256, Error, Result};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::net::{Ipv4Addr, Ipv6Addr};
@@ -560,7 +560,7 @@ impl Observation {
     pub fn sha256(&self) -> [u8; 32] {
         sha256::digest(self.encoded.as_bytes())
     }
-    pub(super) fn batch_work(&self) -> Result<usize> {
+    pub(crate) fn batch_work(&self) -> Result<usize> {
         observation_work(self, self.nodes)
     }
     fn session_key(&self) -> Option<SessionKey> {
@@ -1837,8 +1837,8 @@ fn validate_semantic_identity(
 ) -> Result<Json> {
     let completeness = text(member(identity, "completeness")?)?;
     let schema = text(member(identity, "schema")?)?;
-    let legacy = schema == super::bgp::LEGACY_SEMANTIC_IDENTITY_SCHEMA;
-    if schema != super::bgp::SEMANTIC_IDENTITY_SCHEMA && !legacy {
+    let legacy = schema == crate::wire::LEGACY_SEMANTIC_IDENTITY_SCHEMA;
+    if schema != crate::wire::SEMANTIC_IDENTITY_SCHEMA && !legacy {
         return Err(bad(
             "bgp_state_semantic_identity",
             0,
@@ -2456,7 +2456,7 @@ fn validate_imported_occurrence_values(
                     } else {
                         4
                     };
-                    let actual = super::bgp::parse_as_path(&value, width, limits)?;
+                    let actual = crate::wire::parse_as_path(&value, width, limits)?;
                     if (code == 17 && value.len() < 6)
                         || actual.iter().any(|segment| segment.values.contains(&0))
                     {
@@ -2490,7 +2490,7 @@ fn validate_imported_occurrence_values(
                 if known {
                     let mut matched = false;
                     for add_path in [false, true] {
-                        match super::bgp::source_mp_value(&value, code, add_path, limits) {
+                        match crate::wire::source_mp_value(&value, code, add_path, limits) {
                             Ok(source) => matched |= canonical(&source) == canonical(decoded),
                             Err(error)
                                 if error.code == pcap_evidence_core::ErrorCode::LimitExceeded =>
@@ -2540,7 +2540,7 @@ fn validate_complete_occurrences(ranges: &[Json]) -> Result<()> {
                     && interpretation == "decoded_but_discarded_for_external_peer"));
         if !supported.contains(&code)
             || (disposition != "accept_evidence_only" && !known_discard)
-            || super::bgp::attribute_flags(code).is_some_and(|expected| flags & 0xc0 != expected)
+            || crate::wire::attribute_flags(code).is_some_and(|expected| flags & 0xc0 != expected)
             || flags & 0x20 != 0
             || !boolean(member(validation, "flags_valid")?)?
             || !boolean(member(validation, "length_valid")?)?
@@ -2563,12 +2563,12 @@ fn validate_complete_occurrences(ranges: &[Json]) -> Result<()> {
     Ok(())
 }
 
-fn decoded_source_path(value: &Json, limits: &Limits) -> Result<Vec<super::bgp::AsPathSegment>> {
+fn decoded_source_path(value: &Json, limits: &Limits) -> Result<Vec<crate::wire::AsPathSegment>> {
     let value = canonical_as_path(value, limits)?;
     array(&value)?
         .iter()
         .map(|segment| {
-            Ok(super::bgp::AsPathSegment {
+            Ok(crate::wire::AsPathSegment {
                 kind: byte(member(segment, "kind")?)?,
                 values: array(member(segment, "values")?)?
                     .iter()
@@ -2582,7 +2582,7 @@ fn decoded_source_path(value: &Json, limits: &Limits) -> Result<Vec<super::bgp::
         .collect()
 }
 
-fn source_path_json(path: &[super::bgp::AsPathSegment]) -> Json {
+fn source_path_json(path: &[crate::wire::AsPathSegment]) -> Json {
     Json::array(path.iter().map(|segment| {
         Json::object([
             ("kind", segment.kind.into()),
@@ -2662,7 +2662,7 @@ fn effective_source_as4(ranges: &[Json], limits: &Limits) -> Result<(Json, Json)
         .map(|range| -> Result<_> {
             let path =
                 decoded_source_path(member(member(range, "decoded")?, "raw_segments")?, limits)?;
-            Ok(super::bgp::reconstruct_as4_suffix(&base_path, &path))
+            Ok(crate::wire::reconstruct_as4_suffix(&base_path, &path))
         })
         .transpose()?;
     for (code, range) in [(17, as4_path), (18, as4_aggregator)] {
@@ -2842,7 +2842,7 @@ fn canonical_source_as_path(range: &Json, limits: &Limits) -> Result<Option<Json
     }
 }
 
-fn identity_attribute_mismatch(detail: &'static str) -> crate::Error {
+fn identity_attribute_mismatch(detail: &'static str) -> Error {
     bad("bgp_state_semantic_identity", 0, detail)
 }
 

@@ -1,7 +1,7 @@
 //! Offline observations of a caller-scoped BGP exchange. This is not a speaker FSM.
 //! Absence of a message, elapsed time, and peer labels never establish a transition.
-use super::bgp_import::ImportContext;
-use super::model::{bad, Limits};
+use crate::model::source::ImportContext;
+use pcap_evidence_core::depth::{bad, Limits};
 use pcap_evidence_core::{sha256, Error, Result};
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;

@@ -2,12 +2,12 @@
 //!
 //! Both adapters and every association policy are explicit caller inputs. This
 //! module does no I/O, source authentication, route selection or state mutation.
-use super::bgp::{RouteAction, SourceKind};
-use super::bgp_import::{ClockPolicy, ObservationClock, SourceBatch, SourceRange};
-use super::bgp_state::{
-    self, ApplyStatus, CandidateState, Observation, PrefixIdentity, RoutePathId,
+use crate::model::source::{ClockPolicy, ObservationClock, SourceBatch, SourceRange};
+use crate::rib::legacy::candidate_state::{
+    self as bgp_state, ApplyStatus, CandidateState, Observation, PrefixIdentity, RoutePathId,
 };
-use super::model::{bad, Limits};
+use crate::wire::{RouteAction, SourceKind};
+use pcap_evidence_core::depth::{bad, Limits};
 use pcap_evidence_core::{json::Json, sha256, Error, Result};
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};

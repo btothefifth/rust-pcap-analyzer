@@ -1,16 +1,15 @@
 //! Sealed raw BMP file evidence. Fresh replay always verifies and reparses bytes.
-use super::bgp::{self, PeerRelationship};
-use super::bgp_bmp::{self, BmpBatch, BmpLimits, BmpSource};
-use super::bgp_import::ImportContext;
-use super::bgp_rib::{AdjRibIn, RibEvent, RibEventKind, RibScope};
-use super::bgp_session::SourcePartition;
-use super::bgp_state::{CandidateState, Observation};
-use super::model::{bad, Limits};
+use crate::import::bmp::container::{self as bgp_bmp, BmpBatch, BmpLimits, BmpSource};
+use crate::model::source::ImportContext;
+use crate::rib::adj_rib_in::{AdjRibIn, RibEvent, RibEventKind, RibScope};
+use crate::rib::legacy::candidate_state::{CandidateState, Observation};
+use crate::session::observer::SourcePartition;
+use crate::wire::PeerRelationship;
+use pcap_evidence_core::depth::{bad, Limits};
 use pcap_evidence_core::{json::Json, sha256, Error, ErrorCode, Result};
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
 use std::path::Path;
-#[path = "bgp_bmp_store_output.rs"]
 mod output;
 
 pub const SCHEMA: &str = "pcap-evidence.bgp.bmp-source-store.v1";
@@ -50,7 +49,7 @@ pub struct BmpReplayArchive {
     pub state: CandidateState,
     pub bmp_rib: AdjRibIn,
     pub bmp_events: Vec<Json>,
-    pub source_events: Vec<super::bgp_import::ImportedSourceEvent>,
+    pub source_events: Vec<crate::model::source::ImportedSourceEvent>,
     pub peer_relationship: Option<PeerRelationship>,
     batch: BmpBatch,
 }
@@ -79,7 +78,7 @@ impl BmpReplayArchive {
     }
     /// Convenience tree construction, outside the bounded output method contract.
     pub fn bmp_rib_json(&self, session: Option<&str>) -> Json {
-        super::bgp_mrt_store::rib_support::rib_json(&self.bmp_rib, session)
+        crate::store::rib_support::rib_json(&self.bmp_rib, session)
     }
     /// Convenience tree construction; use borrowed bounded writers for publication.
     pub fn json(&self) -> Json {
@@ -364,7 +363,7 @@ fn build_archive(
 ) -> Result<BmpReplayArchive> {
     let mut state = CandidateState::new(limits.clone())?;
     let mut rib = AdjRibIn::for_embedded_projection(limits.clone())?;
-    let mut decoder = bgp::bmp::ReplayState::new(options.peer_relationship);
+    let mut decoder = crate::import::bmp::replay::ReplayState::new(options.peer_relationship);
     let mut events = Vec::new();
     let mut source_events = Vec::new();
     let mut source_event_spans = 0usize;
@@ -374,8 +373,13 @@ fn build_archive(
     for index in 0..batch.records.len() {
         let rib_work_before = rib.accounted_work();
         let mut native_continuity = Vec::new();
-        let replay =
-            bgp::bmp::replay_record(&batch, index, &limits, bmp_limits.peers, &mut decoder)?;
+        let replay = crate::import::bmp::replay::replay_record(
+            &batch,
+            index,
+            &limits,
+            bmp_limits.peers,
+            &mut decoder,
+        )?;
         let event_bytes = replay.event.encoded_len_bounded(limits.output_bytes)?;
         retained = retained
             .checked_add(event_bytes)
@@ -391,7 +395,7 @@ fn build_archive(
         events
             .try_reserve(1)
             .map_err(|_| Error::limit("bmp_replay_events"))?;
-        use super::bgp_import::{
+        use crate::model::source::{
             ImportContinuityCut, ImportedSourceEvent, ImportedSourceEventKind as K,
         };
         // Preserve typed source scope before any JSON projection can reinterpret it.
@@ -449,9 +453,11 @@ fn build_archive(
             K::ContinuityGap
         } else {
             match &batch.records[index].body {
-                super::bgp_bmp::BmpBody::RouteMonitoring { .. } => K::SessionMetadata,
-                super::bgp_bmp::BmpBody::Termination { .. } => K::GenerationBoundary,
-                super::bgp_bmp::BmpBody::Opaque { .. } => K::Opaque,
+                crate::import::bmp::container::BmpBody::RouteMonitoring { .. } => {
+                    K::SessionMetadata
+                }
+                crate::import::bmp::container::BmpBody::Termination { .. } => K::GenerationBoundary,
+                crate::import::bmp::container::BmpBody::Opaque { .. } => K::Opaque,
                 _ => K::SessionMetadata,
             }
         };
@@ -491,14 +497,19 @@ fn build_archive(
                 .import_context()
                 .ok_or_else(|| bad("bmp_source_event_context", index, "exact context required"))?;
             let source_kind = match observation.kind() {
-                super::bgp_state::ObservationKind::Open => K::Open,
-                super::bgp_state::ObservationKind::Notification => K::Notification,
-                super::bgp_state::ObservationKind::Keepalive => K::Keepalive,
-                super::bgp_state::ObservationKind::RouteRefresh => K::RouteRefresh,
-                super::bgp_state::ObservationKind::Reset => K::GenerationBoundary,
-                super::bgp_state::ObservationKind::Routes => {
-                    if super::bgp_mrt_store::rib_support::route_projection_incomplete(&observation)
-                    {
+                crate::rib::legacy::candidate_state::ObservationKind::Open => K::Open,
+                crate::rib::legacy::candidate_state::ObservationKind::Notification => {
+                    K::Notification
+                }
+                crate::rib::legacy::candidate_state::ObservationKind::Keepalive => K::Keepalive,
+                crate::rib::legacy::candidate_state::ObservationKind::RouteRefresh => {
+                    K::RouteRefresh
+                }
+                crate::rib::legacy::candidate_state::ObservationKind::Reset => {
+                    K::GenerationBoundary
+                }
+                crate::rib::legacy::candidate_state::ObservationKind::Routes => {
+                    if crate::store::rib_support::route_projection_incomplete(&observation) {
                         K::ContinuityGap
                     } else {
                         K::Update
@@ -549,7 +560,7 @@ fn build_archive(
                 &limits,
             )?;
             if let Some(event) =
-                super::bgp_mrt_store::rib_support::observation_event(&observation, &limits)?
+                crate::store::rib_support::observation_event(&observation, &limits)?
             {
                 // Journal publication includes route-free, unsupported-family
                 // observations. Their boundaries must remain in CandidateState,
@@ -566,7 +577,7 @@ fn build_archive(
                                 .ok_or_else(|| Error::limit("bmp_replay_work"))?,
                         )
                         .ok_or_else(|| Error::limit("bmp_replay_work"))?;
-                    super::bgp_import::apply_native_event(
+                    crate::model::source::apply_native_event(
                         &mut rib,
                         event,
                         Some(observation.sha256()),
@@ -592,7 +603,7 @@ fn build_archive(
                         .ok_or_else(|| Error::limit("bmp_replay_work"))?,
                 )
                 .ok_or_else(|| Error::limit("bmp_replay_work"))?;
-            super::bgp_import::apply_native_event(
+            crate::model::source::apply_native_event(
                 &mut rib,
                 RibEvent {
                     scope: scope(&context, &limits)?,
@@ -607,7 +618,7 @@ fn build_archive(
                 &limits,
             )?;
         }
-        let native_bytes = super::bgp_import::native_continuity_charge(
+        let native_bytes = crate::model::source::native_continuity_charge(
             &native_continuity,
             "bmp_source_event_retained",
         )?
@@ -682,11 +693,11 @@ fn imported_precopy_footprint(
     retained: usize,
     work: usize,
     rib: &AdjRibIn,
-    effects: &[super::bgp_import::ImportedNativeContinuity],
+    effects: &[crate::model::source::ImportedNativeContinuity],
     native_work_before: usize,
 ) -> Result<(usize, usize)> {
     let carrier =
-        super::bgp_import::native_continuity_charge(effects, "bmp_source_event_retained")?
+        crate::model::source::native_continuity_charge(effects, "bmp_source_event_retained")?
             .checked_mul(6)
             .ok_or_else(|| Error::limit("bmp_source_event_retained"))?;
     let retained = retained
@@ -713,7 +724,7 @@ fn imported_event_parts_charge(
         .and_then(|n| n.checked_mul(6))
         .ok_or_else(|| Error::limit("bmp_source_event_retained"))
 }
-fn imported_event_charge(event: &super::bgp_import::ImportedSourceEvent) -> Result<usize> {
+fn imported_event_charge(event: &crate::model::source::ImportedSourceEvent) -> Result<usize> {
     let context_bytes = event
         .context
         .as_ref()
@@ -734,7 +745,7 @@ fn imported_event_charge(event: &super::bgp_import::ImportedSourceEvent) -> Resu
         context_bytes
             .saturating_add(event.source_id.len())
             .saturating_add(event.checkpoint_id.len())
-            .saturating_add(super::bgp_import::native_continuity_charge(
+            .saturating_add(crate::model::source::native_continuity_charge(
                 &event.native_continuity,
                 "bmp_source_event_retained",
             )?),
@@ -769,8 +780,8 @@ fn admit_imported_event(
     Ok((next_retained, next_work, next_spans))
 }
 fn retain_imported_event(
-    event: super::bgp_import::ImportedSourceEvent,
-    events: &mut Vec<super::bgp_import::ImportedSourceEvent>,
+    event: crate::model::source::ImportedSourceEvent,
+    events: &mut Vec<crate::model::source::ImportedSourceEvent>,
     spans: &mut usize,
     retained: &mut usize,
     work: &mut usize,
@@ -920,11 +931,11 @@ pub fn read_source(path: &Path, maximum: u64) -> Result<Vec<u8>> {
 
 #[cfg(test)]
 mod typed_source_charge_tests {
-    use super::super::bgp_import::{
+    use super::*;
+    use crate::model::source::{
         ClockPolicy, ImportContext, ImportContinuityCut, ImportedSourceEvent,
         ImportedSourceEventKind, ObservationClock, SourceBatch, SourceRange,
     };
-    use super::*;
     #[test]
     fn borrowed_carrier_preflight_matches_independent_context_cut_floor() {
         let context = ImportContext {

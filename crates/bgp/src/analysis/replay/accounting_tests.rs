@@ -1,8 +1,10 @@
 //! Publication-boundary tests. Expected JSON literals and scalar work counts
 //! are independently specified; these tests do not imply source or RIB truth.
 use super::*;
-use crate::deep::bgp::{ImportedRouteObservation, PathAttributes, Prefix, RouteAction};
-use crate::deep::bgp_import::{self, ClockPolicy, ObservationClock, SourceBatch, SourceRange};
+use crate::model::source::{
+    self as bgp_import, ClockPolicy, ObservationClock, SourceBatch, SourceRange,
+};
+use crate::wire::{ImportedRouteObservation, PathAttributes, Prefix, RouteAction};
 use pcap_evidence_core::ErrorCode;
 
 fn declaration() -> ImportContext {

@@ -1,21 +1,20 @@
 //! Bounded offline consumers of sealed raw stores. Projections are never inputs.
 //! Store seals establish integrity only; source authenticity and endpoint truth
 //! remain unavailable. All original occurrences and alternatives are retained.
-use super::{
-    bgp, bgp_association as association, bgp_bmp, bgp_bmp_store,
-    bgp_import::ObservationClock,
-    bgp_mrt::MrtLimits,
-    bgp_mrt_store,
-    bgp_policy::{
-        self, AgeEvidence, AgeRule, BestPathInputs, MedEvidence, MedRule, PolicyCandidate,
-        PolicyConfig,
-    },
-    bgp_rib::{PathId, RouteKey, RouteStatus, VersionDisposition},
-    bgp_session::{Family, PartitionKind},
-    bgp_state::{Observation, PrefixIdentity},
-    bgp_store,
-    model::{bad, Limits},
+use crate::analysis::association;
+use crate::analysis::policy::{
+    self as bgp_policy, AgeEvidence, AgeRule, BestPathInputs, MedEvidence, MedRule,
+    PolicyCandidate, PolicyConfig,
 };
+use crate::import::bmp::container as bgp_bmp;
+use crate::import::mrt::container::MrtLimits;
+use crate::model::source::ObservationClock;
+use crate::rib::adj_rib_in::{PathId, RouteKey, RouteStatus, VersionDisposition};
+use crate::rib::legacy::candidate_state::{Observation, PrefixIdentity};
+use crate::session::observer::{Family, PartitionKind};
+use crate::store::{bmp_blob as bgp_bmp_store, captured as bgp_store, mrt_blob as bgp_mrt_store};
+use crate::wire as bgp;
+use pcap_evidence_core::depth::{bad, Limits};
 use pcap_evidence_core::{json::Json, sha256, Error, ErrorCode, Result};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -263,6 +262,7 @@ fn bounded_read(path: &Path, maximum: u64) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
+pub mod evidence;
 pub mod query;
 mod replay;
 pub use query::*;
@@ -455,7 +455,7 @@ pub struct VerifiedStore {
     peer_relationship: Option<bgp::PeerRelationship>,
     source_events: Vec<Json>,
     captured_source_events: Vec<bgp_store::CapturedSourceEvent>,
-    imported_source_events: Vec<super::bgp_import::ImportedSourceEvent>,
+    imported_source_events: Vec<crate::model::source::ImportedSourceEvent>,
     source_route_occurrences: Vec<SourceRouteOccurrence>,
 }
 type NativePolicyScope = (
@@ -471,7 +471,10 @@ struct RejectionOccurrence<'a> {
     observation: &'a Observation,
     capture_evidence: Option<&'a bgp_store::CapturedObservationEvidence>,
 }
-fn rejection_scope_matches(o: &Observation, rejection: &super::bgp_rib::RejectedRecord) -> bool {
+fn rejection_scope_matches(
+    o: &Observation,
+    rejection: &crate::rib::adj_rib_in::RejectedRecord,
+) -> bool {
     o.source().source_id == rejection.key.scope.source.source_id
         && o.source().session.as_deref() == Some(&rejection.key.scope.session)
         && o.source().generation == Some(rejection.key.scope.generation)
@@ -480,7 +483,7 @@ fn rejection_scope_matches(o: &Observation, rejection: &super::bgp_rib::Rejected
         && o.source().record_id == rejection.record_id
 }
 fn bind_rejection_occurrence<'a>(
-    rejection: &super::bgp_rib::RejectedRecord,
+    rejection: &crate::rib::adj_rib_in::RejectedRecord,
     captured: Option<&bgp_store::CapturedRejection>,
     observations: &'a [Observation],
     captured_observation_evidence: &'a [bgp_store::CapturedObservationEvidence],
@@ -503,8 +506,14 @@ fn bind_rejection_occurrence<'a>(
                     && route.prefix().afi == rejection.key.family.afi
                     && route.prefix().safi == rejection.key.family.safi
                     && match (route.path_id(), rejection.key.path_id) {
-                        (super::bgp_state::RoutePathId::Absent, PathId::Absent) => true,
-                        (super::bgp_state::RoutePathId::Present(a), PathId::Present(b)) => a == b,
+                        (
+                            crate::rib::legacy::candidate_state::RoutePathId::Absent,
+                            PathId::Absent,
+                        ) => true,
+                        (
+                            crate::rib::legacy::candidate_state::RoutePathId::Present(a),
+                            PathId::Present(b),
+                        ) => a == b,
                         _ => false,
                     }
             })
@@ -527,7 +536,7 @@ fn bind_rejection_occurrence<'a>(
         let context = observation
             .import_context()
             .ok_or_else(|| bad("bgp_persisted_rejection", 0, "import context missing"))?;
-        if super::bgp_session::SourcePartition::from_import_context(context, limits)?
+        if crate::session::observer::SourcePartition::from_import_context(context, limits)?
             != rejection.key.scope.source
         {
             return Err(bad(
@@ -982,8 +991,13 @@ impl VerifiedStore {
                 && r.key.scope.peer == o.source().peer
                 && &r.key.prefix == route.prefix()
                 && match (r.key.path_id, route.path_id()) {
-                    (PathId::Absent, super::bgp_state::RoutePathId::Absent) => true,
-                    (PathId::Present(a), super::bgp_state::RoutePathId::Present(b)) => a == b,
+                    (PathId::Absent, crate::rib::legacy::candidate_state::RoutePathId::Absent) => {
+                        true
+                    }
+                    (
+                        PathId::Present(a),
+                        crate::rib::legacy::candidate_state::RoutePathId::Present(b),
+                    ) => a == b,
                     _ => false,
                 }
                 && r.witnesses.contains(&sha256::hex(&o.sha256()))
@@ -1107,13 +1121,13 @@ impl VerifiedStore {
         &self,
         index: usize,
         limits: &Limits,
-    ) -> Result<super::bgp_session::SourcePartition> {
+    ) -> Result<crate::session::observer::SourcePartition> {
         let o = self
             .observations
             .get(index)
             .ok_or_else(|| bad("bgp_persisted_observation", 0, "observation index missing"))?;
         if let Some(c) = o.import_context() {
-            return super::bgp_session::SourcePartition::from_import_context(c, limits);
+            return crate::session::observer::SourcePartition::from_import_context(c, limits);
         }
         let lifecycle = self
             .captured_observation_evidence
@@ -1126,7 +1140,7 @@ impl VerifiedStore {
                 )
             })?
             .lifecycle;
-        Ok(super::bgp_session::SourcePartition {
+        Ok(crate::session::observer::SourcePartition {
             kind: PartitionKind::Captured,
             source_id: o.source().source_id.clone(),
             partition_id: format!("{}:captured-lifecycle:{}", self.namespace, lifecycle),
@@ -1189,8 +1203,8 @@ impl VerifiedStore {
         if copy_charge > limits.retained_bytes || copy_charge > limits.work {
             return Err(Error::limit("bgp_persisted_continuity"));
         }
-        let scope = super::bgp_rib::RibScope {
-            source: super::bgp_session::SourcePartition {
+        let scope = crate::rib::adj_rib_in::RibScope {
+            source: crate::session::observer::SourcePartition {
                 kind: PartitionKind::Captured,
                 source_id: source.source_id.clone(),
                 partition_id: self.namespace.clone(),
@@ -1208,7 +1222,7 @@ impl VerifiedStore {
     pub fn captured_source_events(&self) -> &[bgp_store::CapturedSourceEvent] {
         &self.captured_source_events
     }
-    pub fn imported_source_events(&self) -> &[super::bgp_import::ImportedSourceEvent] {
+    pub fn imported_source_events(&self) -> &[crate::model::source::ImportedSourceEvent] {
         &self.imported_source_events
     }
     pub fn captured_observation_evidence(&self) -> &[bgp_store::CapturedObservationEvidence] {
@@ -1510,21 +1524,25 @@ impl VerifiedStore {
                 return Err(Error::limit("bgp_persisted_source_notes"));
             }
             let kind = match o.kind() {
-                super::bgp_state::ObservationKind::Open => association::SourceEventKind::Open,
-                super::bgp_state::ObservationKind::Notification => {
+                crate::rib::legacy::candidate_state::ObservationKind::Open => {
+                    association::SourceEventKind::Open
+                }
+                crate::rib::legacy::candidate_state::ObservationKind::Notification => {
                     association::SourceEventKind::Notification
                 }
-                super::bgp_state::ObservationKind::Keepalive => {
+                crate::rib::legacy::candidate_state::ObservationKind::Keepalive => {
                     association::SourceEventKind::Keepalive
                 }
-                super::bgp_state::ObservationKind::RouteRefresh => {
+                crate::rib::legacy::candidate_state::ObservationKind::RouteRefresh => {
                     association::SourceEventKind::RouteRefresh
                 }
-                super::bgp_state::ObservationKind::Reset => association::SourceEventKind::Reset,
-                super::bgp_state::ObservationKind::Routes => {
-                    if super::bgp_mrt_store::rib_support::end_of_rib_family(o)?.is_some() {
+                crate::rib::legacy::candidate_state::ObservationKind::Reset => {
+                    association::SourceEventKind::Reset
+                }
+                crate::rib::legacy::candidate_state::ObservationKind::Routes => {
+                    if crate::store::rib_support::end_of_rib_family(o)?.is_some() {
                         association::SourceEventKind::EndOfRib
-                    } else if super::bgp_mrt_store::rib_support::route_projection_incomplete(o) {
+                    } else if crate::store::rib_support::route_projection_incomplete(o) {
                         association::SourceEventKind::Gap
                     } else {
                         association::SourceEventKind::SourceEvent
@@ -1603,7 +1621,7 @@ impl VerifiedStore {
             )?);
         }
         for (index, event) in self.imported_source_events.iter().enumerate() {
-            use super::bgp_import::ImportedSourceEventKind as K;
+            use crate::model::source::ImportedSourceEventKind as K;
             let kind = match event.kind {
                 K::Open => association::SourceEventKind::Open,
                 K::Keepalive => association::SourceEventKind::Keepalive,
@@ -1852,7 +1870,7 @@ fn reference_spans(v: &Json) -> usize {
     }
 }
 fn imported_source_event_charge(
-    event: &super::bgp_import::ImportedSourceEvent,
+    event: &crate::model::source::ImportedSourceEvent,
     limits: &Limits,
 ) -> Result<usize> {
     let mut charge = event
@@ -1892,7 +1910,7 @@ fn imported_source_event_charge(
 // one object plus three scalar members per ordered source range. No JSON or
 // provenance strings are allocated to measure this typed evidence.
 fn inspect_context_projection(
-    c: &super::bgp_import::ImportContext,
+    c: &crate::model::source::ImportContext,
     depth: usize,
     nodes: &mut usize,
     spans: &mut usize,
@@ -1941,7 +1959,7 @@ fn inspect_source_note_projection(
     receipt: &Json,
     reference: &Json,
     normalized: bool,
-    imported: Option<&super::bgp_import::ImportedSourceEvent>,
+    imported: Option<&crate::model::source::ImportedSourceEvent>,
     nodes: &mut usize,
     spans: &mut usize,
     limits: &Limits,
@@ -2076,13 +2094,18 @@ fn preflight_source_notes(
     Ok(())
 }
 
-fn route_matches_key(route: &super::bgp_state::RouteObservation, key: &RouteKey) -> bool {
+fn route_matches_key(
+    route: &crate::rib::legacy::candidate_state::RouteObservation,
+    key: &RouteKey,
+) -> bool {
     route.prefix() == &key.prefix
         && route.prefix().afi == key.family.afi
         && route.prefix().safi == key.family.safi
         && match (route.path_id(), key.path_id) {
-            (super::bgp_state::RoutePathId::Absent, PathId::Absent) => true,
-            (super::bgp_state::RoutePathId::Present(a), PathId::Present(b)) => a == b,
+            (crate::rib::legacy::candidate_state::RoutePathId::Absent, PathId::Absent) => true,
+            (crate::rib::legacy::candidate_state::RoutePathId::Present(a), PathId::Present(b)) => {
+                a == b
+            }
             _ => false,
         }
 }
@@ -2097,16 +2120,16 @@ fn observation_route_key(
         .get(index)
         .ok_or_else(|| bad("bgp_persisted_source_route", 0, "route index missing"))?;
     let source = if let Some(c) = o.import_context() {
-        super::bgp_session::SourcePartition::from_import_context(c, limits)?
+        crate::session::observer::SourcePartition::from_import_context(c, limits)?
     } else {
-        super::bgp_session::SourcePartition {
+        crate::session::observer::SourcePartition {
             kind: PartitionKind::Captured,
             source_id: o.source().source_id.clone(),
             partition_id: namespace.into(),
         }
     };
     Ok(RouteKey {
-        scope: super::bgp_rib::RibScope {
+        scope: crate::rib::adj_rib_in::RibScope {
             source,
             session: o
                 .source()
@@ -2126,13 +2149,13 @@ fn observation_route_key(
         },
         prefix: route.prefix().clone(),
         path_id: match route.path_id() {
-            super::bgp_state::RoutePathId::Absent => PathId::Absent,
-            super::bgp_state::RoutePathId::Present(v) => PathId::Present(v),
+            crate::rib::legacy::candidate_state::RoutePathId::Absent => PathId::Absent,
+            crate::rib::legacy::candidate_state::RoutePathId::Present(v) => PathId::Present(v),
         },
     })
 }
 fn occurrence_matches(
-    entry: &super::bgp_rib::RouteEntry,
+    entry: &crate::rib::adj_rib_in::RouteEntry,
     oi: usize,
     o: &Observation,
     captured: Option<&bgp_store::CapturedEntryEvidence>,
@@ -2161,7 +2184,7 @@ fn occurrence_matches(
             return Ok(false);
         };
         Ok(
-            super::bgp_session::SourcePartition::from_import_context(context, limits)?
+            crate::session::observer::SourcePartition::from_import_context(context, limits)?
                 == k.scope.source,
         )
     }
@@ -2172,7 +2195,7 @@ fn observation_clock(o: &Observation, namespace: &str) -> ObservationClock {
     }
     if o.source().kind == bgp::SourceKind::Captured && o.source().observed_at_ns.is_some() {
         ObservationClock {
-            policy: super::bgp_import::ClockPolicy::SourceLabel,
+            policy: crate::model::source::ClockPolicy::SourceLabel,
             clock_id: namespace
                 .strip_prefix("capture-namespace-sha256:")
                 .map(|v| format!("capture:{v}")),
@@ -2384,8 +2407,8 @@ fn status_name(status: RouteStatus) -> &'static str {
         RouteStatus::Unresolved => "unresolved",
         RouteStatus::Rejected => "rejected",
         RouteStatus::StaleAtEor => "stale_at_eor",
-        RouteStatus::Stale(super::bgp_session::StaleKind::Graceful) => "stale_graceful",
-        RouteStatus::Stale(super::bgp_session::StaleKind::LongLivedGraceful) => {
+        RouteStatus::Stale(crate::session::observer::StaleKind::Graceful) => "stale_graceful",
+        RouteStatus::Stale(crate::session::observer::StaleKind::LongLivedGraceful) => {
             "stale_long_lived_graceful"
         }
     }
@@ -2396,9 +2419,9 @@ fn clock_json(clock: &ObservationClock) -> Json {
         (
             "policy",
             match clock.policy {
-                super::bgp_import::ClockPolicy::Unknown => "unknown",
-                super::bgp_import::ClockPolicy::SourceLabel => "source_label",
-                super::bgp_import::ClockPolicy::IngestionLabel => "ingestion_label",
+                crate::model::source::ClockPolicy::Unknown => "unknown",
+                crate::model::source::ClockPolicy::SourceLabel => "source_label",
+                crate::model::source::ClockPolicy::IngestionLabel => "ingestion_label",
             }
             .into(),
         ),
@@ -2644,7 +2667,7 @@ fn preflight_association(
     Ok(())
 }
 
-fn entry_charge(entry: &super::bgp_rib::RouteEntry, limits: &Limits) -> Result<usize> {
+fn entry_charge(entry: &crate::rib::adj_rib_in::RouteEntry, limits: &Limits) -> Result<usize> {
     let mut size = entry
         .key
         .scope
@@ -2695,7 +2718,7 @@ fn observation_occurrence_id(
 }
 
 fn preflight_native_clone(
-    rib: &super::bgp_rib::AdjRibIn,
+    rib: &crate::rib::adj_rib_in::AdjRibIn,
     observations: &[Observation],
     limits: &Limits,
 ) -> Result<()> {
@@ -2728,7 +2751,7 @@ fn preflight_native_clone(
     Ok(())
 }
 
-fn rejection_charge(rejection: &super::bgp_rib::RejectedRecord) -> usize {
+fn rejection_charge(rejection: &crate::rib::adj_rib_in::RejectedRecord) -> usize {
     rejection
         .key
         .scope
@@ -2759,7 +2782,7 @@ mod persisted_status_tests {
     use super::*;
     #[test]
     fn policy_preserves_all_native_exclusion_statuses_across_lifecycle_suppression() {
-        use super::super::bgp_session::StaleKind;
+        use crate::session::observer::StaleKind;
         for status in [
             RouteStatus::Withdrawn,
             RouteStatus::Superseded,
@@ -2785,14 +2808,14 @@ mod persisted_status_tests {
 
 #[cfg(test)]
 mod prospective_note_tests {
-    use super::super::bgp_import::{
+    use super::*;
+    use crate::model::source::{
         ImportContext, ImportContinuityCut, ImportedSourceEvent, ImportedSourceEventKind,
         SourceBatch, SourceRange,
     };
-    use super::*;
     fn source(events: Vec<ImportedSourceEvent>) -> VerifiedStore {
         VerifiedStore {
-            receipt: super::super::bgp_bmp_store::BmpStoreReceipt {
+            receipt: crate::store::bmp_blob::BmpStoreReceipt {
                 source_id: "typed-budget-source".into(),
                 checkpoint_id: "checkpoint".into(),
                 source_sha256: [1; 32],

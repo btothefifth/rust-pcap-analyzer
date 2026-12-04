@@ -1,8 +1,10 @@
 //! Versioned, source-partitioned Adj-RIB-In *candidates*. No endpoint RIB is read.
 //! Input order is an explicit replay assertion; clocks and labels never order it.
-use super::bgp_session::{Family, PartitionKind, SessionKey, SourcePartition, StaleKind};
-use super::bgp_state::{tree_budget, CandidateState, PrefixIdentity, RoutePathId};
-use super::model::{bad, Limits};
+use crate::rib::legacy::candidate_state::{
+    tree_budget, CandidateState, PrefixIdentity, RoutePathId,
+};
+use crate::session::observer::{Family, PartitionKind, SessionKey, SourcePartition, StaleKind};
+use pcap_evidence_core::depth::{bad, Limits};
 use pcap_evidence_core::{json::Json, sha256, Error, Result};
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::{Ipv4Addr, Ipv6Addr};
@@ -1395,8 +1397,12 @@ impl AdjRibIn {
         for old in state.routes() {
             let source = SourcePartition {
                 kind: match old.source_kind {
-                    super::bgp::SourceKind::Captured => super::bgp_session::PartitionKind::Captured,
-                    super::bgp::SourceKind::Imported => super::bgp_session::PartitionKind::Imported,
+                    crate::wire::SourceKind::Captured => {
+                        crate::session::observer::PartitionKind::Captured
+                    }
+                    crate::wire::SourceKind::Imported => {
+                        crate::session::observer::PartitionKind::Imported
+                    }
                 },
                 source_id: old.source_id.clone(),
                 partition_id: old

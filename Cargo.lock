@@ -11,6 +11,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "pcap-evidence-bgp"
+version = "0.1.0"
+dependencies = [
+ "pcap-evidence-core",
+ "pcap-evidence-testkit",
+]
+
+[[package]]
 name = "pcap-evidence-core"
 version = "0.1.0"
 dependencies = [
@@ -49,6 +57,7 @@ name = "pcap-evidence-product"
 version = "0.2.0"
 dependencies = [
  "pcap-evidence",
+ "pcap-evidence-bgp",
  "pcap-evidence-core",
  "pcap-evidence-stream",
 ]

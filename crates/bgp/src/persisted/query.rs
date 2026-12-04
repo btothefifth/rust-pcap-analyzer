@@ -1,7 +1,8 @@
 //! Selectors consume validated native observations. Legacy projections are output only.
 use super::*;
-pub use crate::deep::bgp_evidence::{AsnRole, AsnSelector};
-use crate::deep::{bgp_import::ClockPolicy, bgp_state::RouteObservation};
+use crate::model::source::ClockPolicy;
+pub use crate::persisted::evidence::{AsnRole, AsnSelector};
+use crate::rib::legacy::candidate_state::RouteObservation;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PrefixRelation {
@@ -714,7 +715,7 @@ impl Query {
         if let Some(selector) = self.asn {
             out.push((
                 Uncertainty::UnresolvedAsn,
-                match crate::deep::bgp_evidence::asn_route_match(route, selector) {
+                match crate::persisted::evidence::asn_route_match(route, selector) {
                     "matched" => Verdict::Yes,
                     "not_matched" => Verdict::No,
                     _ => Verdict::Unknown,

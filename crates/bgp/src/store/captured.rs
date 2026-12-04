@@ -3,9 +3,9 @@
 //! The journal stores exact reconstructed message bytes and packet provenance,
 //! not a trusted serialized projection. A fresh process verifies the hash chain
 //! and replays every source record through the wire/session/RIB pipeline.
-use super::bgp::PcapMetadata;
-use super::bgp_manager::{CapturedSessionManager, SessionSnapshot};
-use super::model::{bad, Limits};
+use crate::pipeline::manager::{CapturedSessionManager, SessionSnapshot};
+use crate::wire::PcapMetadata;
+use pcap_evidence_core::depth::{bad, Limits};
 use pcap_evidence_core::{
     json::Json,
     provenance::{EvidenceBytes, PacketId, SourceSpan},
@@ -316,7 +316,7 @@ pub struct CapturedSourceEvent {
 pub struct CapturedDecodedContinuity {
     pub observation_index: usize,
     pub observation_sha256: [u8; 32],
-    pub decision: super::bgp_pipeline::DecodedContinuity,
+    pub decision: crate::pipeline::captured::DecodedContinuity,
 }
 #[derive(Clone, Debug)]
 pub struct CapturedSourceScope {
@@ -456,7 +456,7 @@ impl CapturedSourceEvent {
 /// record labels alone cannot identify reused occurrences.
 #[derive(Clone, Debug)]
 pub struct CapturedRejection {
-    pub rejection: super::bgp_rib::RejectedRecord,
+    pub rejection: crate::rib::adj_rib_in::RejectedRecord,
     pub observation_index: usize,
 }
 
@@ -469,10 +469,10 @@ pub struct ReplayArchive {
     pub rejected_records: u64,
     /// Typed terminal entries sampled from the canonical reducer before each
     /// session leaves the manager. Reused session labels remain occurrences.
-    pub route_entries: Vec<super::bgp_rib::RouteEntry>,
+    pub route_entries: Vec<crate::rib::adj_rib_in::RouteEntry>,
     pub route_rejections: Vec<CapturedRejection>,
     /// Successful normalized observations rebuilt from verified source bytes.
-    pub observations: Vec<super::bgp_state::Observation>,
+    pub observations: Vec<crate::rib::legacy::candidate_state::Observation>,
     pub route_entry_evidence: Vec<CapturedEntryEvidence>,
     pub observation_evidence: Vec<CapturedObservationEvidence>,
     pub source_events: Vec<CapturedSourceEvent>,
@@ -616,11 +616,12 @@ pub fn replay(path: &Path, maximum: u64, limits: Limits) -> Result<ReplayArchive
                 let event_metadata = metadata.clone();
                 match manager.apply_message(session, &bytes, metadata) {
                     Ok(receipt) => {
-                        let observation = super::bgp_state::Observation::from_normalized(
-                            &receipt.normalized,
-                            None,
-                            &limits,
-                        )?;
+                        let observation =
+                            crate::rib::legacy::candidate_state::Observation::from_normalized(
+                                &receipt.normalized,
+                                None,
+                                &limits,
+                            )?;
                         adapter_bytes = adapter_bytes
                             .checked_add(
                                 receipt
@@ -1102,7 +1103,7 @@ struct CapturedSelection {
 fn retain_entries(
     manager: &CapturedSessionManager,
     session: u64,
-    entries: &mut Vec<super::bgp_rib::RouteEntry>,
+    entries: &mut Vec<crate::rib::adj_rib_in::RouteEntry>,
     evidence: &mut Vec<CapturedEntryEvidence>,
     selection: CapturedSelection,
     bytes: &mut usize,
@@ -1164,7 +1165,7 @@ fn retain_entries(
             let witness_count: usize = entry
                 .versions
                 .iter()
-                .filter(|v| v.disposition == super::bgp_rib::VersionDisposition::Current)
+                .filter(|v| v.disposition == crate::rib::adj_rib_in::VersionDisposition::Current)
                 .try_fold(0usize, |n, v| {
                     n.checked_add(v.occurrences.len())
                         .ok_or_else(|| Error::limit("bgp_journal_adapter"))
@@ -1197,7 +1198,7 @@ fn retain_entries(
             let observation_sha256 = entry
                 .versions
                 .iter()
-                .filter(|v| v.disposition == super::bgp_rib::VersionDisposition::Current)
+                .filter(|v| v.disposition == crate::rib::adj_rib_in::VersionDisposition::Current)
                 .flat_map(|v| v.occurrences.iter())
                 .map(|origin| origin.observation_sha256)
                 .collect();
@@ -1789,8 +1790,8 @@ mod decoded_continuity_budget_tests {
     use super::*;
     #[test]
     fn decoded_source_projection_matches_actual_nodes_and_depth() {
-        let source = super::super::bgp_session::SourcePartition {
-            kind: super::super::bgp_session::PartitionKind::Captured,
+        let source = crate::session::observer::SourcePartition {
+            kind: crate::session::observer::PartitionKind::Captured,
             source_id: "capture".into(),
             partition_id: "capture-namespace-sha256:test".into(),
         };
@@ -1829,8 +1830,8 @@ mod decoded_continuity_budget_tests {
             continuity: Some(CapturedDecodedContinuity {
                 observation_index: 0,
                 observation_sha256: [2; 32],
-                decision: super::super::bgp_pipeline::DecodedContinuity {
-                    scope: super::super::bgp_rib::RibScope {
+                decision: crate::pipeline::captured::DecodedContinuity {
+                    scope: crate::rib::adj_rib_in::RibScope {
                         source,
                         session: "1".into(),
                         generation: 0,
@@ -1838,11 +1839,11 @@ mod decoded_continuity_budget_tests {
                         peer: None,
                     },
                     reason: "opaque".into(),
-                    native_status: Some(super::super::bgp_rib::ApplyStatus::Applied),
-                    session_status: super::super::bgp_session::ApplyStatus::Applied,
+                    native_status: Some(crate::rib::adj_rib_in::ApplyStatus::Applied),
+                    session_status: crate::session::observer::ApplyStatus::Applied,
                     newly_applied: true,
-                    kind: super::super::bgp_rib::NativeContinuityKind::Gap,
-                    effect: super::super::bgp_rib::NativeContinuityEffect::SessionGeneration,
+                    kind: crate::rib::adj_rib_in::NativeContinuityKind::Gap,
+                    effect: crate::rib::adj_rib_in::NativeContinuityEffect::SessionGeneration,
                 },
             }),
         };
@@ -1867,7 +1868,7 @@ mod decoded_continuity_budget_tests {
             depth,
             ..Limits::default()
         };
-        super::super::bgp_state::tree_budget(&event.json(), &limits).unwrap();
+        crate::rib::legacy::candidate_state::tree_budget(&event.json(), &limits).unwrap();
         for l in [
             Limits {
                 fields: nodes - 1,
@@ -1879,7 +1880,7 @@ mod decoded_continuity_budget_tests {
             },
         ] {
             assert_eq!(
-                super::super::bgp_state::tree_budget(&event.json(), &l)
+                crate::rib::legacy::candidate_state::tree_budget(&event.json(), &l)
                     .err()
                     .expect("one-below projection must reject")
                     .code,
@@ -1941,9 +1942,11 @@ mod decoded_continuity_budget_tests {
                 assert!(event.projection_depth() > limits.depth - 1);
                 let reference = event.json();
                 assert_eq!(actual_depth(&reference), expected);
-                assert!(super::super::bgp_state::tree_budget(&reference, &limits).is_ok());
+                assert!(
+                    crate::rib::legacy::candidate_state::tree_budget(&reference, &limits).is_ok()
+                );
                 assert_eq!(
-                    super::super::bgp_state::tree_budget(
+                    crate::rib::legacy::candidate_state::tree_budget(
                         &reference,
                         &Limits {
                             depth: expected - 1,

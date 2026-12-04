@@ -1,16 +1,18 @@
 //! Atomic join from captured BGP messages to the offline session observer and
 //! Adj-RIB-In candidate model. This is evidence reduction, not an active speaker.
-use super::bgp::{self, PcapMetadata, RouteAction, SessionState, SourceKind};
-use super::bgp_rib::{
+use crate::rib::adj_rib_in::{
     AdjRibIn, ApplyStatus as RibApplyStatus, PathId, RibAction, RibEvent, RibEventKind, RibScope,
 };
-use super::bgp_session::{
+use crate::rib::legacy::candidate_state::{
+    self as bgp_state, Observation, ObservationKind, RoutePathId,
+};
+use crate::session::observer::{
     ApplyStatus as SessionApplyStatus, Capability, Event, EventKind, Family, OpenAdvertisement,
     OpenContinuityVerdict, PartitionKind, ProtocolResetKind, SessionKey, SessionObserver,
     SourcePartition,
 };
-use super::bgp_state::{self, Observation, ObservationKind, RoutePathId};
-use super::model::{bad, Limits};
+use crate::wire::{self as bgp, PcapMetadata, RouteAction, SessionState, SourceKind};
+use pcap_evidence_core::depth::{bad, Limits};
 use pcap_evidence_core::{json::Json, provenance::EvidenceBytes, sha256, Error, Result};
 use std::collections::{BTreeMap, HashMap};
 
@@ -34,22 +36,22 @@ pub struct DecodedContinuity {
     pub native_status: Option<RibApplyStatus>,
     pub session_status: SessionApplyStatus,
     pub newly_applied: bool,
-    pub(crate) kind: super::bgp_rib::NativeContinuityKind,
-    pub(crate) effect: super::bgp_rib::NativeContinuityEffect,
+    pub(crate) kind: crate::rib::adj_rib_in::NativeContinuityKind,
+    pub(crate) effect: crate::rib::adj_rib_in::NativeContinuityEffect,
 }
 impl DecodedContinuity {
     pub fn is_reset(&self) -> bool {
         matches!(
             self.kind,
-            super::bgp_rib::NativeContinuityKind::Reset { .. }
+            crate::rib::adj_rib_in::NativeContinuityKind::Reset { .. }
         )
     }
     pub fn generations(&self) -> (u64, u64) {
         match self.kind {
-            super::bgp_rib::NativeContinuityKind::Gap => {
+            crate::rib::adj_rib_in::NativeContinuityKind::Gap => {
                 (self.scope.generation, self.scope.generation)
             }
-            super::bgp_rib::NativeContinuityKind::Reset {
+            crate::rib::adj_rib_in::NativeContinuityKind::Reset {
                 previous_generation,
                 next_generation,
             } => (previous_generation, next_generation),
@@ -57,7 +59,12 @@ impl DecodedContinuity {
     }
     pub fn affects_scope(&self, scope: &RibScope) -> bool {
         self.newly_applied
-            && super::bgp_rib::continuity_affects_scope(self.kind, self.effect, &self.scope, scope)
+            && crate::rib::adj_rib_in::continuity_affects_scope(
+                self.kind,
+                self.effect,
+                &self.scope,
+                scope,
+            )
     }
     pub fn retained_charge(&self) -> usize {
         continuity_charge(
@@ -70,11 +77,13 @@ impl DecodedContinuity {
     pub fn json(&self) -> Json {
         let (previous, next) = self.generations();
         let effect = match self.effect {
-            super::bgp_rib::NativeContinuityEffect::SessionGeneration => "session_generation",
-            super::bgp_rib::NativeContinuityEffect::SessionAllGenerations => {
+            crate::rib::adj_rib_in::NativeContinuityEffect::SessionGeneration => {
+                "session_generation"
+            }
+            crate::rib::adj_rib_in::NativeContinuityEffect::SessionAllGenerations => {
                 "session_all_generations"
             }
-            super::bgp_rib::NativeContinuityEffect::BaseDirectionalGeneration => {
+            crate::rib::adj_rib_in::NativeContinuityEffect::BaseDirectionalGeneration => {
                 "base_directional_generation"
             }
         };
@@ -411,11 +420,11 @@ impl CapturedSessionPipeline {
                     native_status: None,
                     session_status,
                     newly_applied: true,
-                    kind: super::bgp_rib::NativeContinuityKind::Reset {
+                    kind: crate::rib::adj_rib_in::NativeContinuityKind::Reset {
                         previous_generation: event.generation,
                         next_generation,
                     },
-                    effect: super::bgp_rib::NativeContinuityEffect::SessionGeneration,
+                    effect: crate::rib::adj_rib_in::NativeContinuityEffect::SessionGeneration,
                 })
             } else {
                 None

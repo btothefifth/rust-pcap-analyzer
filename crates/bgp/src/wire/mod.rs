@@ -4,14 +4,12 @@
 //! caller-supplied imported observations. It deliberately distinguishes source
 //! provenance from route interpretation and never claims that a route was
 //! installed, selected, or caused an internal flow.
-use super::model::{bad, be16, be32, need, Limits};
+use pcap_evidence_core::depth::{bad, be16, be32, need, Limits};
 use pcap_evidence_core::{json::Json, provenance::EvidenceBytes, sha256, Error, Result};
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::{Ipv4Addr, Ipv6Addr};
 
-pub(crate) mod bmp;
-pub(crate) mod mrt;
-mod producer;
+pub(crate) mod producer;
 
 pub const SCHEMA: &str = "pcap-evidence.bgp.route-evidence.v1";
 pub const LEGACY_SEMANTIC_IDENTITY_SCHEMA: &str = "pcap-evidence.bgp.semantic-route-identity.v1";
@@ -358,7 +356,7 @@ pub struct PcapMetadata {
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct SessionState {
     generation: u64,
-    opens: BTreeMap<u8, Vec<OpenState>>,
+    pub(crate) opens: BTreeMap<u8, Vec<OpenState>>,
     scope: Option<producer::SessionScope>,
     peer_relationship: PeerRelationship,
     peer_relationship_configured: bool,
@@ -366,7 +364,7 @@ pub struct SessionState {
 /// A grammar hypothesis supported by one unambiguous OPEN content per direction.
 /// It is not a claim that an endpoint accepted or used the capabilities.
 #[derive(Clone, Debug, Default)]
-pub(super) struct LayoutContext {
+pub(crate) struct LayoutContext {
     pub asn_width: usize,
     pub peer_relationship: PeerRelationship,
     pub peer_relationship_configured: bool,
@@ -384,15 +382,15 @@ pub(super) struct LayoutContext {
     pub enhanced_refresh_senders: BTreeSet<u8>,
 }
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(super) struct OpenState {
+pub(crate) struct OpenState {
     /// Identity of the complete bounded OPEN bytes, independent of source evidence.
-    message_sha256: [u8; 32],
-    pub(super) autonomous_system: u16,
-    four_octet_asn: Option<u32>,
-    capabilities: producer::CapabilitySet,
-    capability_issues: Vec<&'static str>,
-    ambiguous: bool,
-    witness: producer::OpenWitness,
+    pub(crate) message_sha256: [u8; 32],
+    pub(crate) autonomous_system: u16,
+    pub(crate) four_octet_asn: Option<u32>,
+    pub(crate) capabilities: producer::CapabilitySet,
+    pub(crate) capability_issues: Vec<&'static str>,
+    pub(crate) ambiguous: bool,
+    pub(crate) witness: producer::OpenWitness,
 }
 
 impl SessionState {
@@ -431,7 +429,7 @@ impl SessionState {
 
     /// Distinct source witnesses may repeat identical accepted wire content.
     /// Different complete OPEN bytes remain alternatives within this generation.
-    fn unambiguous_open(&self, direction: u8) -> Option<&OpenState> {
+    pub(crate) fn unambiguous_open(&self, direction: u8) -> Option<&OpenState> {
         let opens = self.opens.get(&direction)?;
         let first = opens.first()?;
         opens
@@ -450,33 +448,33 @@ struct PrefixSpan {
     path_id: Option<u32>,
 }
 #[derive(Clone, Debug)]
-struct AttributeRange {
-    code: u8,
-    flags: u8,
-    start: usize,
-    end: usize,
-    sha256: String,
-    value_start: usize,
-    value_hex: Option<String>,
-    value: Json,
-    interpretation: &'static str,
-    repetition: &'static str,
-    validation: Json,
-    disposition: &'static str,
-    action: Option<UpdateAction>,
-    peer_relationship: Option<PeerRelationship>,
-    peer_relationship_basis: Option<&'static str>,
-    peer_relationship_unresolved: bool,
+pub(crate) struct AttributeRange {
+    pub(crate) code: u8,
+    pub(crate) flags: u8,
+    pub(crate) start: usize,
+    pub(crate) end: usize,
+    pub(crate) sha256: String,
+    pub(crate) value_start: usize,
+    pub(crate) value_hex: Option<String>,
+    pub(crate) value: Json,
+    pub(crate) interpretation: &'static str,
+    pub(crate) repetition: &'static str,
+    pub(crate) validation: Json,
+    pub(crate) disposition: &'static str,
+    pub(crate) action: Option<UpdateAction>,
+    pub(crate) peer_relationship: Option<PeerRelationship>,
+    pub(crate) peer_relationship_basis: Option<&'static str>,
+    pub(crate) peer_relationship_unresolved: bool,
 }
 #[derive(Clone, Debug)]
-struct RouteRecord {
-    action: RouteAction,
-    prefix: Prefix,
-    start: usize,
-    end: usize,
-    path_id: Option<u32>,
-    attributes: PathAttributes,
-    attribute_ranges: Vec<AttributeRange>,
+pub(crate) struct RouteRecord {
+    pub(crate) action: RouteAction,
+    pub(crate) prefix: Prefix,
+    pub(crate) start: usize,
+    pub(crate) end: usize,
+    pub(crate) path_id: Option<u32>,
+    pub(crate) attributes: PathAttributes,
+    pub(crate) attribute_ranges: Vec<AttributeRange>,
 }
 
 pub fn decode_pcap(
@@ -490,7 +488,7 @@ pub fn decode_pcap(
 
 /// Compatibility entry point: absent import context stays explicitly unknown.
 pub fn normalize_imported(input: ImportedRouteObservation, limits: &Limits) -> Result<Json> {
-    super::bgp_import::normalize_legacy(input, limits)
+    crate::model::source::normalize_legacy(input, limits)
 }
 
 // Used only after the bounded imported-context preflight; not a public bypass.
@@ -540,24 +538,24 @@ pub(crate) fn normalize_imported_raw(
 }
 
 #[derive(Clone, Debug)]
-struct Source {
-    kind: SourceKind,
-    source_id: String,
-    record_id: String,
-    observed_at_ns: Option<i64>,
-    session: Option<String>,
-    direction: Option<u8>,
-    peer: Option<String>,
-    local: Option<String>,
+pub(crate) struct Source {
+    pub(crate) kind: SourceKind,
+    pub(crate) source_id: String,
+    pub(crate) record_id: String,
+    pub(crate) observed_at_ns: Option<i64>,
+    pub(crate) session: Option<String>,
+    pub(crate) direction: Option<u8>,
+    pub(crate) peer: Option<String>,
+    pub(crate) local: Option<String>,
 }
 
-struct EnvelopeDetails {
-    message_detail: Option<Json>,
-    evidence: Option<Json>,
-    import_context: Option<Json>,
+pub(crate) struct EnvelopeDetails {
+    pub(crate) message_detail: Option<Json>,
+    pub(crate) evidence: Option<Json>,
+    pub(crate) import_context: Option<Json>,
 }
 
-fn envelope(
+pub(crate) fn envelope(
     source: Source,
     generation: u64,
     message_type: u8,
@@ -643,7 +641,7 @@ fn route_json(record: &RouteRecord, source_kind: SourceKind, limits: &Limits) ->
     Ok(value)
 }
 
-fn capture_semantic_identity(record: &RouteRecord, limits: &Limits) -> Result<Json> {
+pub(crate) fn capture_semantic_identity(record: &RouteRecord, limits: &Limits) -> Result<Json> {
     let mut reasons = BTreeSet::new();
     let mut seen = BTreeSet::new();
     let mut large_communities = Vec::new();
@@ -811,7 +809,7 @@ fn canonical_semantic_json(value: &Json) -> Json {
     }
 }
 
-fn attribute_range_json(a: &AttributeRange) -> Json {
+pub(crate) fn attribute_range_json(a: &AttributeRange) -> Json {
     let Json::Object(mut fields) = Json::object([
         ("type", a.code.into()),
         ("flags", a.flags.into()),
@@ -1006,25 +1004,25 @@ fn prefix_list(
     Ok(out)
 }
 
-struct ParsedUpdate {
-    records: Vec<RouteRecord>,
-    issues: Vec<&'static str>,
-    attribute_ranges: Vec<AttributeRange>,
-    disposition: &'static str,
-    known_disposition: &'static str,
-    peer_relationship: PeerRelationship,
-    peer_relationship_basis: &'static str,
-    peer_relationship_unresolved: bool,
-    end_of_rib: Vec<(u16, u8)>,
-    as4_reconstruction: Json,
-    opaque_nlri: Vec<Json>,
-    missing_mandatory: Vec<u8>,
-    malformed_attribute_envelope: Option<Json>,
-    internal_local_pref_missing: bool,
+pub(crate) struct ParsedUpdate {
+    pub(crate) records: Vec<RouteRecord>,
+    pub(crate) issues: Vec<&'static str>,
+    pub(crate) attribute_ranges: Vec<AttributeRange>,
+    pub(crate) disposition: &'static str,
+    pub(crate) known_disposition: &'static str,
+    pub(crate) peer_relationship: PeerRelationship,
+    pub(crate) peer_relationship_basis: &'static str,
+    pub(crate) peer_relationship_unresolved: bool,
+    pub(crate) end_of_rib: Vec<(u16, u8)>,
+    pub(crate) as4_reconstruction: Json,
+    pub(crate) opaque_nlri: Vec<Json>,
+    pub(crate) missing_mandatory: Vec<u8>,
+    pub(crate) malformed_attribute_envelope: Option<Json>,
+    pub(crate) internal_local_pref_missing: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum UpdateAction {
+pub(crate) enum UpdateAction {
     AcceptEvidenceOnly,
     AttributeDiscard,
     TreatAsWithdraw,
@@ -1080,7 +1078,7 @@ pub(crate) fn attribute_flags(code: u8) -> Option<u8> {
 }
 
 // Later duplicates are retained as evidence but never replace the first occurrence.
-fn accepted_attribute(ranges: &[AttributeRange], code: u8) -> bool {
+pub(crate) fn accepted_attribute(ranges: &[AttributeRange], code: u8) -> bool {
     ranges
         .iter()
         .find(|range| range.code == code)
@@ -1270,7 +1268,7 @@ fn as4_reconstruction(
     ]))
 }
 
-fn parse_update(
+pub(crate) fn parse_update(
     b: &[u8],
     context: &LayoutContext,
     direction: Option<u8>,
@@ -2411,7 +2409,7 @@ pub(crate) fn parse_as_path(b: &[u8], width: usize, limits: &Limits) -> Result<V
     Ok(out)
 }
 
-pub(super) fn validate_as_path_values(path: &[AsPathSegment], offset: usize) -> Result<()> {
+pub(crate) fn validate_as_path_values(path: &[AsPathSegment], offset: usize) -> Result<()> {
     if path.iter().any(|segment| segment.values.contains(&0)) {
         return Err(bad("bgp_as_zero", offset, "AS_PATH contains AS 0"));
     }
@@ -2422,7 +2420,7 @@ pub(super) fn validate_as_path_values(path: &[AsPathSegment], offset: usize) -> 
 // without knowing the receiver's interfaces or subnet; those local semantic
 // checks cannot be inferred from offline evidence. RFC 7606 retains TAW for
 // ordinary NEXT_HOP syntax errors through the owning attribute disposition.
-pub(super) fn validate_ipv4_next_hop(address: Ipv4Addr, offset: usize) -> Result<()> {
+pub(crate) fn validate_ipv4_next_hop(address: Ipv4Addr, offset: usize) -> Result<()> {
     if address.is_unspecified() || address.is_multicast() || address.is_broadcast() {
         return Err(bad(
             "bgp_next_hop",

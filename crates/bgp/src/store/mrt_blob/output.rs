@@ -167,7 +167,7 @@ pub(crate) fn project_rib(
     session: Option<&str>,
     out: &mut Projection<'_>,
 ) -> Result<()> {
-    use crate::deep::bgp_rib::PathId;
+    use crate::rib::adj_rib_in::PathId;
     macro_rules! text {
         ($key:literal, $value:expr, $first:expr) => {{
             out.field($key, $first)?;
@@ -180,11 +180,11 @@ pub(crate) fn project_rib(
             out.value($value)?;
         }};
     }
-    let own = |scope: &crate::deep::bgp_rib::RibScope| {
+    let own = |scope: &crate::rib::adj_rib_in::RibScope| {
         session.is_none_or(|session| scope.session == session)
     };
     out.raw("{")?;
-    text!("schema", crate::deep::bgp_rib::SCHEMA, true);
+    text!("schema", crate::rib::adj_rib_in::SCHEMA, true);
     value!("source_authenticated", false.into(), false);
     value!("endpoint_state_claimed", false.into(), false);
     value!("installed_routes_established", false.into(), false);
@@ -705,10 +705,8 @@ impl MrtReplayArchive {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::deep::{
-        bgp_rib::{PathId, RibAction, RibEvent, RibEventKind, RibScope},
-        bgp_session::{PartitionKind, SourcePartition},
-    };
+    use crate::rib::adj_rib_in::{PathId, RibAction, RibEvent, RibEventKind, RibScope};
+    use crate::session::observer::{PartitionKind, SourcePartition};
 
     #[test]
     fn large_native_rib_payload_rejects_small_remaining_budget_during_preflight() {

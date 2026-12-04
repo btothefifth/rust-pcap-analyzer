@@ -4,7 +4,7 @@ use super::*;
 use pcap_evidence_core::ErrorCode;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(super) struct SessionScope {
+pub(crate) struct SessionScope {
     source_id: String,
     session: u64,
     capture: [u8; 32],
@@ -12,8 +12,8 @@ pub(super) struct SessionScope {
 
 /// No OPEN payload is retained: unknown parameters/capabilities are hash-only.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(super) struct OpenWitness {
-    pub(super) value: Json,
+pub(crate) struct OpenWitness {
+    pub(crate) value: Json,
     encoded_bytes: usize,
     nodes: usize,
     references: usize,
@@ -21,7 +21,7 @@ pub(super) struct OpenWitness {
 
 /// Parsed advertisements from one OPEN, never a negotiated endpoint state.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub(super) struct CapabilitySet {
+pub(crate) struct CapabilitySet {
     pub four_octet_asn: Option<u32>,
     pub mp: BTreeSet<(u16, u8)>,
     pub add_path: BTreeMap<(u16, u8), u8>,
@@ -41,15 +41,15 @@ struct Size {
 }
 
 /// Conservative logical accounting. This is not an allocator or CPU sandbox.
-pub(super) struct Budget<'a> {
+pub(crate) struct Budget<'a> {
     limits: &'a Limits,
     work: usize,
 }
 impl<'a> Budget<'a> {
-    pub(super) fn new(limits: &'a Limits) -> Self {
+    pub(crate) fn new(limits: &'a Limits) -> Self {
         Self { limits, work: 0 }
     }
-    pub(super) fn charge(&mut self, amount: usize) -> Result<()> {
+    pub(crate) fn charge(&mut self, amount: usize) -> Result<()> {
         self.work = add(self.work, amount)?;
         cap(self.work, self.limits.work, "bgp_producer_work")
     }
@@ -145,7 +145,7 @@ impl<'a> Budget<'a> {
         self.charge(mul(bytes, 4)?)?;
         Ok(bytes)
     }
-    pub(super) fn routes(
+    pub(crate) fn routes(
         &mut self,
         count: usize,
         attrs: &PathAttributes,
@@ -411,7 +411,7 @@ fn capability_value(code: u8, value: &[u8], start: usize) -> (Json, Json, &'stat
 
 /// An offline grammar hypothesis requires one complete, unambiguous OPEN on
 /// each side of the same source/session. It establishes no endpoint state.
-pub(super) fn layout_evidence(state: &SessionState, scoped: bool) -> (LayoutContext, &'static str) {
+pub(crate) fn layout_evidence(state: &SessionState, scoped: bool) -> (LayoutContext, &'static str) {
     let mut context = LayoutContext {
         peer_relationship: state.peer_relationship,
         peer_relationship_configured: state.peer_relationship_configured,
@@ -596,7 +596,7 @@ fn session_json(state: &SessionState, scoped: bool) -> Json {
     ])
 }
 
-pub(super) fn decode(
+pub(crate) fn decode(
     bytes: &EvidenceBytes,
     metadata: PcapMetadata,
     state: &mut SessionState,
@@ -944,7 +944,7 @@ fn field(name: &'static str, start: usize, end: usize) -> Json {
 
 /// Validate the common BGP message frame without introducing capture evidence.
 /// The caller supplies only the capability-derived extended-message bound.
-pub(super) fn validate_message_frame(b: &[u8], extended_message: bool) -> Result<u8> {
+pub(crate) fn validate_message_frame(b: &[u8], extended_message: bool) -> Result<u8> {
     need(b, 19, "bgp_header")?;
     if b[..16] != [255; 16] {
         return Err(bad("bgp_marker", 0, "invalid marker"));
@@ -989,7 +989,7 @@ fn parse_open(
     )
 }
 
-pub(super) fn parse_open_imported(
+pub(crate) fn parse_open_imported(
     b: &[u8],
     source: Json,
     evidence: Json,
@@ -1302,7 +1302,7 @@ fn parse_open_body(
     })
 }
 
-pub(super) fn repetition(
+pub(crate) fn repetition(
     ranges: &[AttributeRange],
     code: u8,
     flags: u8,
@@ -1329,7 +1329,7 @@ fn path_json(path: &[AsPathSegment]) -> Json {
         ])
     }))
 }
-pub(super) fn path_alternatives(
+pub(crate) fn path_alternatives(
     b: &[u8],
     limits: &Limits,
 ) -> Result<(Vec<AsPathSegment>, Json, bool)> {
@@ -1370,7 +1370,7 @@ pub(super) fn path_alternatives(
         ambiguous,
     ))
 }
-pub(super) fn attribute_value(code: u8, a: &PathAttributes) -> Json {
+pub(crate) fn attribute_value(code: u8, a: &PathAttributes) -> Json {
     match code {
         1 => a.origin.map_or(Json::Null, Json::from),
         2 | 17 => path_json(&a.as_path),
@@ -1396,7 +1396,7 @@ pub(super) fn attribute_value(code: u8, a: &PathAttributes) -> Json {
 /// Summaries use the first effective occurrence; later duplicates remain in
 /// `attribute_ranges` with their RFC 7606 disposition. Empty list summaries are
 /// never an assertion of an empty path.
-pub(super) fn merge_attribute(
+pub(crate) fn merge_attribute(
     a: &mut PathAttributes,
     value: PathAttributes,
     code: u8,

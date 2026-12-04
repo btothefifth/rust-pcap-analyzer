@@ -3,11 +3,11 @@
 //! The caller owns TCP reconstruction and supplies stable analysis-session IDs.
 //! This manager prevents cross-session state sharing and makes lifecycle removal
 //! explicit; it does not infer endpoint identity or physical connection truth.
-use super::bgp::{PcapMetadata, SessionState};
-use super::bgp_pipeline::{ApplyReceipt, BoundaryReceipt, CapturedSessionPipeline};
-use super::bgp_rib::{PathId, RouteStatus, VersionDisposition};
-use super::bgp_session::{CapabilityContext, PartitionKind, StaleKind};
-use super::model::Limits;
+use crate::pipeline::captured::{ApplyReceipt, BoundaryReceipt, CapturedSessionPipeline};
+use crate::rib::adj_rib_in::{PathId, RouteStatus, VersionDisposition};
+use crate::session::observer::{CapabilityContext, PartitionKind, StaleKind};
+use crate::wire::{PcapMetadata, SessionState};
+use pcap_evidence_core::depth::Limits;
 use pcap_evidence_core::{json::Json, provenance::EvidenceBytes, Error, Result};
 use std::collections::BTreeMap;
 
@@ -117,7 +117,7 @@ impl CapturedSessionManager {
         metadata: PcapMetadata,
     ) -> Result<ApplyReceipt> {
         if metadata.session != Some(session) {
-            return Err(super::model::bad(
+            return Err(pcap_evidence_core::depth::bad(
                 "bgp_manager_session",
                 0,
                 "metadata session differs from manager key",
@@ -177,7 +177,7 @@ impl CapturedSessionManager {
     }
 
     /// Canonical typed candidate state for a currently retained session.
-    pub fn rib(&self, session: u64) -> Option<&super::bgp_rib::AdjRibIn> {
+    pub fn rib(&self, session: u64) -> Option<&crate::rib::adj_rib_in::AdjRibIn> {
         self.sessions.get(&session).map(|pipeline| pipeline.rib())
     }
 

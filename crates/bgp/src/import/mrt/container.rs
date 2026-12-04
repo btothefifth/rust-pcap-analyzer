@@ -2,14 +2,11 @@
 //! claim about collector authenticity, endpoint state, or message negotiation.
 //! RIB attributes are kept in their MRT encoding, including abbreviated
 //! MP_REACH_NLRI, and must not be passed to an UPDATE decoder as wire bytes.
-#[path = "bgp_mrt_ranges.rs"]
-mod ranges;
-
-use super::bgp::{AsPathSegment, ImportedRouteObservation, PathAttributes, Prefix, RouteAction};
-use super::bgp_import::{
-    self, ClockPolicy, ImportContext, ObservationClock, SourceBatch, SourceRange,
+use crate::model::source::{
+    self as bgp_import, ClockPolicy, ImportContext, ObservationClock, SourceBatch, SourceRange,
 };
-use super::model::bad;
+use crate::wire::{AsPathSegment, ImportedRouteObservation, PathAttributes, Prefix, RouteAction};
+use pcap_evidence_core::depth::bad;
 use pcap_evidence_core::{json::Json, sha256, Error, ErrorCode, Result};
 use std::collections::BTreeSet;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
@@ -818,7 +815,7 @@ impl MrtBatch {
     /// peer table with a counted lower-bound search rather than rescanning all
     /// prior records for every RIB entry. The probe count is private test evidence
     /// for the logarithmic lookup contract.
-    pub(super) fn record_index_by_offset(&self, offset: u64) -> Option<(usize, usize)> {
+    pub(crate) fn record_index_by_offset(&self, offset: u64) -> Option<(usize, usize)> {
         let mut low = 0usize;
         let mut high = self.records.len();
         let mut probes = 0usize;
@@ -844,7 +841,7 @@ impl MrtBatch {
         &self,
         record_index: usize,
         entry_index: usize,
-        limits: &super::model::Limits,
+        limits: &pcap_evidence_core::depth::Limits,
     ) -> Result<Option<Json>> {
         let record = self
             .records
@@ -934,11 +931,11 @@ impl MrtBatch {
         if parsed_attributes.partial {
             reasons.insert("partial_attribute_value");
         }
-        let identity = super::bgp::semantic_route_identity(
+        let identity = crate::wire::semantic_route_identity(
             RouteAction::Announce,
             &rib.prefix,
             &parsed_attributes.attributes,
-            super::bgp::SemanticIdentityEvidence {
+            crate::wire::SemanticIdentityEvidence {
                 attributes_present: &parsed_attributes.seen,
                 large_communities: &parsed_attributes.large_communities,
                 incompleteness_reasons: &reasons,
@@ -1013,7 +1010,11 @@ impl MrtBatch {
         } else {
             route.push(("semantic_identity", identity));
         }
-        super::bgp_state::Observation::from_normalized(&normalized, None, limits)?;
+        crate::rib::legacy::candidate_state::Observation::from_normalized(
+            &normalized,
+            None,
+            limits,
+        )?;
         normalized.encode_bounded(limits.input_bytes.min(limits.output_bytes))?;
         Ok(Some(normalized))
     }
@@ -1030,7 +1031,7 @@ struct MrtSemanticAttributes {
 /// MP_REACH uses MRT-specific encoding and remains in the adapter record.
 fn semantic_attributes(
     raw: &[u8],
-    limits: &super::model::Limits,
+    limits: &pcap_evidence_core::depth::Limits,
 ) -> Result<Option<MrtSemanticAttributes>> {
     limits.validate()?;
     if raw.len()
@@ -1110,13 +1111,13 @@ fn semantic_attributes(
                         .map_err(|_| Error::limit("mrt_import_as_path"))?;
                     out.as_path.push(AsPathSegment { kind, values });
                 }
-                if super::bgp::validate_as_path_values(&out.as_path, 0).is_err() {
+                if crate::wire::validate_as_path_values(&out.as_path, 0).is_err() {
                     return Ok(None);
                 }
             }
             3 if len == 4 => {
                 let address = Ipv4Addr::new(value[0], value[1], value[2], value[3]);
-                if super::bgp::validate_ipv4_next_hop(address, 0).is_err() {
+                if crate::wire::validate_ipv4_next_hop(address, 0).is_err() {
                     return Ok(None);
                 }
                 out.next_hop = Some(address.to_string());

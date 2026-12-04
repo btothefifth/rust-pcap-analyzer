@@ -1,12 +1,19 @@
 //! The imported observation-to-RIB join. The RIB owner defines replacement,
 //! withdrawal, reset, and history semantics; this seam supplies checked scope.
-use super::*;
-use crate::deep::{
-    bgp_rib::{
-        PathId, RibAction, RibEvent, RibEventKind, RibScope, RouteStatus, VersionDisposition,
-    },
-    bgp_session::SourcePartition,
+use crate::import::mrt::container::MrtRecord;
+use crate::model::source::{self as bgp_import, ImportContext, ImportPartition};
+use crate::rib::adj_rib_in::{
+    AdjRibIn, PathId, RibAction, RibEvent, RibEventKind, RibScope, RouteStatus, VersionDisposition,
 };
+use crate::rib::legacy::candidate_state::{Observation, RoutePathId};
+use crate::session::observer::SourcePartition;
+use crate::store::mrt_blob::{
+    bgp4mp_reset_generation, event_number, event_text, event_value, prefix_json, MrtReplayArchive,
+};
+use crate::wire::RouteAction;
+use pcap_evidence_core::depth::{bad, Limits};
+use pcap_evidence_core::{json::Json, sha256, Error, Result};
+use std::collections::BTreeMap;
 
 pub(crate) fn observation_event(
     observation: &Observation,
@@ -99,7 +106,7 @@ pub(crate) fn route_projection_incomplete(observation: &Observation) -> bool {
 
 pub(crate) fn end_of_rib_family(
     observation: &Observation,
-) -> Result<Option<crate::deep::bgp_session::Family>> {
+) -> Result<Option<crate::session::observer::Family>> {
     let Some(detail) = event_value(observation.normalized(), "message_detail") else {
         return Ok(None);
     };
@@ -125,7 +132,7 @@ pub(crate) fn end_of_rib_family(
     // Unsupported family evidence remains in the exact source event; it
     // cannot acquire a supported route-family marker by proximity.
     Ok((matches!(afi, 1 | 2) && matches!(safi, 1 | 2))
-        .then_some(crate::deep::bgp_session::Family { afi, safi }))
+        .then_some(crate::session::observer::Family { afi, safi }))
 }
 
 /// A rejected source message cannot prove continuity of older route candidates.
@@ -262,7 +269,7 @@ pub(super) fn quarantine_event(
 
 pub(super) fn apply_continuity_cuts(
     rib: &mut AdjRibIn,
-    cuts: &[super::super::bgp_import::ImportContinuityCut],
+    cuts: &[crate::model::source::ImportContinuityCut],
     native_continuity: &mut Vec<bgp_import::ImportedNativeContinuity>,
     admission: (usize, usize),
     limits: &Limits,
@@ -431,7 +438,7 @@ impl MrtReplayArchive {
 
 pub(crate) fn rib_json(rib: &AdjRibIn, session: Option<&str>) -> Json {
     Json::object([
-        ("schema", crate::deep::bgp_rib::SCHEMA.into()),
+        ("schema", crate::rib::adj_rib_in::SCHEMA.into()),
         ("source_authenticated", false.into()),
         ("endpoint_state_claimed", false.into()),
         ("installed_routes_established", false.into()),

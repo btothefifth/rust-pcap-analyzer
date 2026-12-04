@@ -1,6 +1,6 @@
 //! Bounded, source-bound BMP v3 file framing. No network or endpoint authority.
-use super::bgp_import::SourceRange;
-use super::model::bad;
+use crate::model::source::SourceRange;
+use pcap_evidence_core::depth::bad;
 use pcap_evidence_core::{json::Json, sha256, Error, ErrorCode, Result};
 use std::collections::BTreeSet;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};

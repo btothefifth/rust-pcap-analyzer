@@ -1,8 +1,8 @@
 //! Bounded source-occurrence analysis. Caller expectations are assertions,
 //! never authentication, route installation, or source-coverage certification.
-use super::query::{AsnRole, AsnSelector, AttributeMatch};
 use super::*;
-use crate::deep::bgp_state::{ObservationKind, RouteObservation, RoutePathId};
+use crate::persisted::query::{AsnRole, AsnSelector, AttributeMatch};
+use crate::rib::legacy::candidate_state::{ObservationKind, RouteObservation, RoutePathId};
 
 pub const EXPECTATION_PROFILE_SCHEMA: &str = "pcap-evidence.bgp.expectation-profile.v1";
 pub const EXPECTATION_PROFILE_SCHEMA_V2: &str = "pcap-evidence.bgp.expectation-profile.v2";
@@ -470,7 +470,7 @@ fn parse_u32(value: &str) -> Result<u32> {
 
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
 struct NativeScope {
-    source: crate::deep::bgp_session::SourcePartition,
+    source: crate::session::observer::SourcePartition,
     session: Option<String>,
     generation: Option<u64>,
     direction: Option<u8>,
@@ -533,7 +533,7 @@ struct ScopeGroup {
     scope: NativeScope,
     // Created once from scope during admitted construction, then immutable.
     // This matching projection never owns or reduces continuity state.
-    rib_scope: Option<crate::deep::bgp_rib::RibScope>,
+    rib_scope: Option<crate::rib::adj_rib_in::RibScope>,
     ordinals: Vec<usize>,
 }
 struct ScopeInventory {
@@ -633,7 +633,7 @@ impl ScopeInventory {
                     .session
                     .as_ref()
                     .zip(scope.generation)
-                    .map(|(session, generation)| crate::deep::bgp_rib::RibScope {
+                    .map(|(session, generation)| crate::rib::adj_rib_in::RibScope {
                         source: scope.source.clone(),
                         session: session.clone(),
                         generation,
@@ -660,7 +660,7 @@ impl ScopeInventory {
     }
     fn session_range(
         &self,
-        source: &crate::deep::bgp_session::SourcePartition,
+        source: &crate::session::observer::SourcePartition,
         session: &str,
     ) -> std::ops::Range<usize> {
         let compare = |group: &ScopeGroup| {
@@ -709,7 +709,7 @@ impl ScopeInventory {
     fn imported_effect_matches(
         &self,
         gi: usize,
-        effect: &crate::deep::bgp_import::ImportedNativeContinuity,
+        effect: &crate::model::source::ImportedNativeContinuity,
         work: &mut usize,
         limits: &Limits,
     ) -> Result<bool> {
@@ -981,7 +981,7 @@ impl VerifiedStore {
                     // Opaque source evidence can contain unparsed routes even
                     // without a native mutation. Preserve source/checkpoint-
                     // fenced coverage uncertainty separately from continuity.
-                    if event.kind == crate::deep::bgp_import::ImportedSourceEventKind::Opaque {
+                    if event.kind == crate::model::source::ImportedSourceEventKind::Opaque {
                         if let Some(c) = &event.context {
                             matches |= expectation_scope(e, &import_context_scope(c, limits)?);
                         } else if event.continuity_cuts.is_empty() {
@@ -1354,7 +1354,8 @@ fn selector_metadata_uncertainties(
         causes.push("unsupported_prefix");
     }
     if query.time_window.as_ref().is_some_and(|window| {
-        super::query::time_match(window, source, clock, time) == super::query::Verdict::Unknown
+        crate::persisted::query::time_match(window, source, clock, time)
+            == crate::persisted::query::Verdict::Unknown
     }) {
         causes.push("missing_reported_clock_or_time");
     }
@@ -1391,14 +1392,14 @@ fn query_route(
         }
     }
     if let Some(window) = &query.time_window {
-        match super::query::time_match(
+        match crate::persisted::query::time_match(
             window,
             &o.source().source_id,
             clock,
             o.source().observed_at_ns,
         ) {
-            super::query::Verdict::No => return "not_matched",
-            super::query::Verdict::Unknown => unknown = true,
+            crate::persisted::query::Verdict::No => return "not_matched",
+            crate::persisted::query::Verdict::Unknown => unknown = true,
             _ => {}
         }
     }
@@ -1424,8 +1425,8 @@ impl VerifiedStore {
             || matches!(
                 query.attribute_scope,
                 Some(
-                    super::query::AttributeScope::CurrentEffective
-                        | super::query::AttributeScope::ObservationEvent
+                    crate::persisted::query::AttributeScope::CurrentEffective
+                        | crate::persisted::query::AttributeScope::ObservationEvent
                 )
             )
         {
@@ -1578,7 +1579,9 @@ impl VerifiedStore {
                             (_, None) => "first_announcement_in_observed_segment",
                             (_, Some((bo, br))) => {
                                 let b = &self.observations[bo].routes()[br];
-                                if !super::query::complete(r) || !super::query::complete(b) {
+                                if !crate::persisted::query::complete(r)
+                                    || !crate::persisted::query::complete(b)
+                                {
                                     "attribute_difference_unresolved"
                                 } else if b.attribute_identity() == r.attribute_identity() {
                                     "unchanged_repeated_announcement"
@@ -1875,19 +1878,19 @@ fn charge_work(total: &mut usize, additional: usize, limits: &Limits) -> Result<
     }
     Ok(())
 }
-fn imported_event_breaks_continuity(e: &crate::deep::bgp_import::ImportedSourceEvent) -> bool {
-    use crate::deep::bgp_import::ImportedSourceEventKind as K;
+fn imported_event_breaks_continuity(e: &crate::model::source::ImportedSourceEvent) -> bool {
+    use crate::model::source::ImportedSourceEventKind as K;
     matches!(
         e.kind,
         K::ContinuityGap | K::GenerationBoundary | K::Notification
     ) || e.kind == K::Opaque && e.context.is_some()
 }
 fn import_context_scope(
-    c: &crate::deep::bgp_import::ImportContext,
+    c: &crate::model::source::ImportContext,
     limits: &Limits,
 ) -> Result<NativeScope> {
     Ok(NativeScope {
-        source: crate::deep::bgp_session::SourcePartition::from_import_context(c, limits)?,
+        source: crate::session::observer::SourcePartition::from_import_context(c, limits)?,
         session: Some(c.session.clone()),
         generation: Some(c.generation),
         direction: c.direction,
@@ -1897,7 +1900,7 @@ fn import_context_scope(
     })
 }
 fn imported_effect_scope(
-    effect: &crate::deep::bgp_import::ImportedNativeContinuity,
+    effect: &crate::model::source::ImportedNativeContinuity,
     checkpoint: &str,
 ) -> NativeScope {
     NativeScope {
@@ -1913,7 +1916,7 @@ fn imported_effect_scope(
 fn import_event_matches(
     inventory: &ScopeInventory,
     q: &Query,
-    e: &crate::deep::bgp_import::ImportedSourceEvent,
+    e: &crate::model::source::ImportedSourceEvent,
     work: &mut usize,
     limits: &Limits,
 ) -> Result<bool> {
@@ -2149,9 +2152,9 @@ fn changes_document(
 
 #[cfg(test)]
 mod selector_metadata_tests {
-    use super::super::query::{PrefixRelation, PrefixSelector, ReportedTimeWindow};
     use super::*;
-    use crate::deep::bgp_import::ClockPolicy;
+    use crate::model::source::ClockPolicy;
+    use crate::persisted::query::{PrefixRelation, PrefixSelector, ReportedTimeWindow};
 
     #[test]
     fn unsupported_prefix_and_missing_time_availability_use_shared_typed_selectors() {

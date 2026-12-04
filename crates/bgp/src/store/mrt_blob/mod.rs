@@ -6,27 +6,25 @@
 //! entry, and runs those observations through the shared candidate-state model.
 //! A collector RIB has no captured packet direction, so its entries remain
 //! explicit collector candidates and `missing_scope` in Adj-RIB-In state.
-#[path = "bgp_mrt_archive.rs"]
 mod archive;
-#[path = "bgp_mrt_store_io.rs"]
 mod io_support;
-#[path = "bgp_mrt_store_output.rs"]
 pub(crate) mod output;
-#[path = "bgp_mrt_rib.rs"]
-pub(crate) mod rib_support;
 pub use io_support::read_source;
 
-use super::{
-    bgp::{self, RouteAction, SourceKind},
-    bgp_import::{
-        self, GenerationBoundary, ImportContext, ImportContinuityCut, ImportPartition,
-        ImportedSourceEvent, ImportedSourceEventKind, SourceRange,
-    },
-    bgp_mrt::{Bgp4mpPayload, MrtBatch, MrtBody, MrtLimits, MrtRecord, MrtSource, Rib},
-    bgp_rib::AdjRibIn,
-    bgp_state::{CandidateState, Observation, ObservationKind, PrefixIdentity, RoutePathId},
-    model::{bad, Limits},
+use crate::import::mrt::container::{
+    Bgp4mpPayload, MrtBatch, MrtBody, MrtLimits, MrtRecord, MrtSource, Rib,
 };
+use crate::model::source::{
+    self as bgp_import, GenerationBoundary, ImportContext, ImportContinuityCut, ImportPartition,
+    ImportedSourceEvent, ImportedSourceEventKind, SourceRange,
+};
+use crate::rib::adj_rib_in::AdjRibIn;
+use crate::rib::legacy::candidate_state::{
+    CandidateState, Observation, ObservationKind, PrefixIdentity, RoutePathId,
+};
+use crate::store::rib_support;
+use crate::wire::{self as bgp, RouteAction, SourceKind};
+use pcap_evidence_core::depth::{bad, Limits};
 use pcap_evidence_core::{json::Json, sha256, Error, ErrorCode, Result};
 use std::{
     collections::{BTreeMap, HashSet},
@@ -987,7 +985,13 @@ fn visit_unsupported_rib_entries<F>(
     mut visit: F,
 ) -> Result<usize>
 where
-    F: FnMut(usize, usize, &MrtRecord, &Rib, &super::bgp_mrt::RibEntry) -> Result<()>,
+    F: FnMut(
+        usize,
+        usize,
+        &MrtRecord,
+        &Rib,
+        &crate::import::mrt::container::RibEntry,
+    ) -> Result<()>,
 {
     let mut candidate_index = 0usize;
     let mut rib_entry_count = 0usize;
@@ -1043,7 +1047,7 @@ struct Bgp4mpGenerationBoundaryInput<'a> {
     contexts: &'a mut BTreeMap<(String, ImportPartition), ImportContext>,
     batch: &'a MrtBatch,
     record_index: usize,
-    record: &'a super::bgp_mrt::MrtRecord,
+    record: &'a crate::import::mrt::container::MrtRecord,
     event: &'a Json,
     limits: &'a Limits,
 }
@@ -1158,7 +1162,7 @@ fn append_bgp4mp_generation_boundaries(input: Bgp4mpGenerationBoundaryInput<'_>)
     Ok(())
 }
 
-fn bgp4mp_reset_generation(
+pub(super) fn bgp4mp_reset_generation(
     event: &Json,
     record_index: usize,
 ) -> Result<Option<(u64, &'static str)>> {
@@ -1218,7 +1222,7 @@ fn bgp4mp_reset_generation(
     }
 }
 
-fn event_value<'a>(event: &'a Json, name: &str) -> Option<&'a Json> {
+pub(super) fn event_value<'a>(event: &'a Json, name: &str) -> Option<&'a Json> {
     match event {
         Json::Object(fields) => fields
             .iter()
@@ -1228,27 +1232,27 @@ fn event_value<'a>(event: &'a Json, name: &str) -> Option<&'a Json> {
     }
 }
 
-fn event_text<'a>(event: &'a Json, name: &str) -> Option<&'a str> {
+pub(super) fn event_text<'a>(event: &'a Json, name: &str) -> Option<&'a str> {
     match event_value(event, name)? {
         Json::String(value) => Some(value),
         _ => None,
     }
 }
 
-fn event_number(event: &Json, name: &str) -> Option<u64> {
+pub(super) fn event_number(event: &Json, name: &str) -> Option<u64> {
     match event_value(event, name)? {
         Json::Number(value) => Some(*value),
         _ => None,
     }
 }
 
-fn record_time_ns(record: &super::bgp_mrt::MrtRecord) -> Option<i64> {
+fn record_time_ns(record: &crate::import::mrt::container::MrtRecord) -> Option<i64> {
     let seconds = i64::from(record.time.seconds).checked_mul(1_000_000_000)?;
     let microseconds = i64::from(record.time.microseconds.unwrap_or(0)).checked_mul(1_000)?;
     seconds.checked_add(microseconds)
 }
 
-fn record_json(record: &super::bgp_mrt::MrtRecord) -> Json {
+fn record_json(record: &crate::import::mrt::container::MrtRecord) -> Json {
     let body = match &record.body {
         MrtBody::PeerIndex(table) => Json::object([
             ("kind", "peer_index".into()),
@@ -1304,7 +1308,7 @@ fn record_json(record: &super::bgp_mrt::MrtRecord) -> Json {
     ])
 }
 
-fn mrt_prefix_json(prefix: &super::bgp::Prefix) -> Json {
+fn mrt_prefix_json(prefix: &crate::wire::Prefix) -> Json {
     let address = match (prefix.afi, prefix.address.len()) {
         (1, 4) => Ipv4Addr::new(
             prefix.address[0],
@@ -1328,7 +1332,7 @@ fn mrt_prefix_json(prefix: &super::bgp::Prefix) -> Json {
     ])
 }
 
-fn prefix_json(prefix: &PrefixIdentity) -> Json {
+pub(super) fn prefix_json(prefix: &PrefixIdentity) -> Json {
     Json::object([
         ("afi", prefix.afi.into()),
         ("safi", prefix.safi.into()),
@@ -1418,7 +1422,7 @@ fn append_opaque_source_cut(
 }
 fn native_external_retained(
     base: usize,
-    sessions: &bgp::mrt::ReplayState,
+    sessions: &crate::import::mrt::bgp4mp_replay::ReplayState,
     cuts: &[ImportContinuityCut],
     limits: &Limits,
 ) -> Result<usize> {
@@ -1449,7 +1453,7 @@ fn retain_source_event(
         return Err(Error::limit("bgp_mrt_source_events"));
     }
     let mut bytes = std::mem::size_of::<ImportedSourceEvent>()
-        .checked_add(super::bgp_mrt_stream_store::json_memory(reference))
+        .checked_add(crate::store::mrt_stream::json_memory(reference))
         .and_then(|n| n.checked_add(source_id.len()))
         .and_then(|n| n.checked_add(checkpoint_id.len()))
         .ok_or_else(|| Error::limit("bgp_mrt_source_events"))?;
@@ -2050,8 +2054,8 @@ mod source_event_budget_tests {
 
     #[test]
     fn pending_continuity_growth_is_refreshed_before_native_carrier_copy() {
-        use super::super::bgp_rib::{AdjRibIn, RibEvent, RibEventKind, RibScope};
-        use super::super::bgp_session::SourcePartition;
+        use crate::rib::adj_rib_in::{AdjRibIn, RibEvent, RibEventKind, RibScope};
+        use crate::session::observer::SourcePartition;
         let high = Limits::default();
         let mut body = vec![0; 8];
         body.extend(7u16.to_be_bytes());
@@ -2074,8 +2078,8 @@ mod source_event_budget_tests {
             &MrtLimits::default(),
         )
         .unwrap();
-        let mut sessions = bgp::mrt::ReplayState::default();
-        let replay = bgp::mrt::replay_message_record(
+        let mut sessions = crate::import::mrt::bgp4mp_replay::ReplayState::default();
+        let replay = crate::import::mrt::bgp4mp_replay::replay_message_record(
             &batch,
             0,
             &batch.records[0],
@@ -2227,18 +2231,26 @@ mod source_event_budget_tests {
             &MrtLimits::default(),
         )
         .unwrap();
-        let mut sessions =
-            bgp::mrt::ReplayState::with_peer_relationship(Some(bgp::PeerRelationship::Internal));
+        let mut sessions = crate::import::mrt::bgp4mp_replay::ReplayState::with_peer_relationship(
+            Some(bgp::PeerRelationship::Internal),
+        );
         let mut final_replay = None;
         for (i, r) in batch.records.iter().enumerate() {
             let MrtBody::Bgp4mp(outer) = &r.body else {
                 panic!("BGP4MP fixture")
             };
             if matches!(outer.payload, Bgp4mpPayload::State { .. }) {
-                bgp::mrt::replay_state_record(&batch, i, r, &high, &mut sessions).unwrap();
+                crate::import::mrt::bgp4mp_replay::replay_state_record(
+                    &batch,
+                    i,
+                    r,
+                    &high,
+                    &mut sessions,
+                )
+                .unwrap();
             } else {
                 final_replay = Some(
-                    bgp::mrt::replay_message_record(
+                    crate::import::mrt::bgp4mp_replay::replay_message_record(
                         &batch,
                         i,
                         r,

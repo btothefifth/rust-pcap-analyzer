@@ -2,14 +2,12 @@
 //! emitted only after every independent source completes verified replay.
 //! Earlier rows remain provisional on any error; the caller owns publication.
 //! No decoder state, RIB history, or resume cursor crosses a checkpoint.
-use super::{
-    bgp::{self, PeerRelationship, RouteAction},
-    bgp_mrt_store::MrtReplayOptions,
-    bgp_mrt_stream::{visit_verified, StreamEvent},
-    bgp_mrt_stream_store::{verify_stream, MrtStreamLimits, StreamReceipt},
-    bgp_state::{Observation, ObservationKind, RoutePathId},
-    model::{bad, Limits},
-};
+use crate::rib::legacy::candidate_state::{Observation, ObservationKind, RoutePathId};
+use crate::store::mrt_blob::MrtReplayOptions;
+use crate::store::mrt_stream::{verify_stream, MrtStreamLimits, StreamReceipt};
+use crate::store::mrt_stream_visit::{visit_verified, StreamEvent};
+use crate::wire::{self as bgp, PeerRelationship, RouteAction};
+use pcap_evidence_core::depth::{bad, Limits};
 use pcap_evidence_core::{json::Json, sha256, Error, Result};
 use std::{fs::File, io::Write, path::PathBuf};
 
@@ -1090,7 +1088,7 @@ fn asn_match(observation: &Observation, selector: AsnSelector) -> &'static str {
 }
 /// The common ASN selector rule consumes one already validated native route.
 pub(crate) fn asn_route_match(
-    route: &super::bgp_state::RouteObservation,
+    route: &crate::rib::legacy::candidate_state::RouteObservation,
     selector: AsnSelector,
 ) -> &'static str {
     let mut unknown = false;

@@ -1,10 +1,10 @@
 //! Generic, caller-asserted imported evidence context. No I/O or wire authority.
 //! Immutable identities partition observations; clocks never order them.
-use super::bgp::{self, ImportedRouteObservation, PathAttributes, Prefix};
-use super::bgp_state::{
-    self, array, member, number, optional_direction, optional_text, text, tree_budget,
+use crate::rib::legacy::candidate_state::{
+    self as bgp_state, array, member, number, optional_direction, optional_text, text, tree_budget,
 };
-use super::model::{bad, Limits};
+use crate::wire::{self as bgp, ImportedRouteObservation, PathAttributes, Prefix};
+use pcap_evidence_core::depth::{bad, Limits};
 use pcap_evidence_core::{json::Json, Error, Result};
 
 pub const CONTEXT_SCHEMA: &str = "pcap-evidence.bgp.import-context.v1";
@@ -108,42 +108,49 @@ pub enum ImportedSourceEventKind {
 /// native affected generation or turn immutable replay into another mutation.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ImportedNativeContinuity {
-    pub scope: super::bgp_rib::RibScope,
+    pub scope: crate::rib::adj_rib_in::RibScope,
     pub record_id: String,
     pub reason: String,
-    pub native_status: super::bgp_rib::ApplyStatus,
-    pub(crate) kind: super::bgp_rib::NativeContinuityKind,
-    pub(crate) effect: super::bgp_rib::NativeContinuityEffect,
+    pub native_status: crate::rib::adj_rib_in::ApplyStatus,
+    pub(crate) kind: crate::rib::adj_rib_in::NativeContinuityKind,
+    pub(crate) effect: crate::rib::adj_rib_in::NativeContinuityEffect,
 }
 impl ImportedNativeContinuity {
     pub fn is_reset(&self) -> bool {
         matches!(
             self.kind,
-            super::bgp_rib::NativeContinuityKind::Reset { .. }
+            crate::rib::adj_rib_in::NativeContinuityKind::Reset { .. }
         )
     }
     pub fn generations(&self) -> (u64, u64) {
         match self.kind {
-            super::bgp_rib::NativeContinuityKind::Gap => {
+            crate::rib::adj_rib_in::NativeContinuityKind::Gap => {
                 (self.scope.generation, self.scope.generation)
             }
-            super::bgp_rib::NativeContinuityKind::Reset {
+            crate::rib::adj_rib_in::NativeContinuityKind::Reset {
                 previous_generation,
                 next_generation,
             } => (previous_generation, next_generation),
         }
     }
-    pub fn affects_scope(&self, candidate: &super::bgp_rib::RibScope) -> bool {
-        super::bgp_rib::continuity_affects_scope(self.kind, self.effect, &self.scope, candidate)
+    pub fn affects_scope(&self, candidate: &crate::rib::adj_rib_in::RibScope) -> bool {
+        crate::rib::adj_rib_in::continuity_affects_scope(
+            self.kind,
+            self.effect,
+            &self.scope,
+            candidate,
+        )
     }
     pub fn json(&self) -> Json {
         let (previous, next) = self.generations();
         let effect = match self.effect {
-            super::bgp_rib::NativeContinuityEffect::SessionGeneration => "session_generation",
-            super::bgp_rib::NativeContinuityEffect::SessionAllGenerations => {
+            crate::rib::adj_rib_in::NativeContinuityEffect::SessionGeneration => {
+                "session_generation"
+            }
+            crate::rib::adj_rib_in::NativeContinuityEffect::SessionAllGenerations => {
                 "session_all_generations"
             }
-            super::bgp_rib::NativeContinuityEffect::BaseDirectionalGeneration => {
+            crate::rib::adj_rib_in::NativeContinuityEffect::BaseDirectionalGeneration => {
                 "base_directional_generation"
             }
         };
@@ -180,7 +187,7 @@ impl ImportedNativeContinuity {
 // One logical carrier representation is shared by native preparation and both
 // source-store collectors. Format-specific escaping factors remain at callers.
 fn native_continuity_parts_charge(
-    scope: &super::bgp_rib::RibScope,
+    scope: &crate::rib::adj_rib_in::RibScope,
     record_id: &str,
     reason: &str,
 ) -> usize {
@@ -209,13 +216,13 @@ pub(crate) fn native_continuity_charge(
 /// work, collector retained factor, collector copy-work factor). The collector
 /// is not yet charged in the caller totals; prepared native growth is added once.
 pub(crate) fn apply_native_event(
-    rib: &mut super::bgp_rib::AdjRibIn,
-    event: super::bgp_rib::RibEvent,
+    rib: &mut crate::rib::adj_rib_in::AdjRibIn,
+    event: crate::rib::adj_rib_in::RibEvent,
     origin: Option<[u8; 32]>,
     effects: &mut Vec<ImportedNativeContinuity>,
     admission: (usize, usize, usize, usize),
     limits: &Limits,
-) -> Result<super::bgp_rib::ApplyStatus> {
+) -> Result<crate::rib::adj_rib_in::ApplyStatus> {
     let plan = if let Some(origin) = origin {
         rib.prepare_with_origin(event, origin)?
     } else {
@@ -974,13 +981,13 @@ pub fn normalize_boundary(
 #[cfg(test)]
 mod native_continuity_tests {
     use super::*;
-    use crate::deep::bgp_rib::{AdjRibIn, RibEvent, RibEventKind, RibScope};
+    use crate::rib::adj_rib_in::{AdjRibIn, RibEvent, RibEventKind, RibScope};
     fn scope() -> RibScope {
         RibScope {
-            source: crate::deep::bgp_session::SourcePartition {
+            source: crate::session::observer::SourcePartition {
                 source_id: "source-a".into(),
                 partition_id: "partition-a".into(),
-                kind: crate::deep::bgp_session::PartitionKind::Imported,
+                kind: crate::session::observer::PartitionKind::Imported,
             },
             session: "session-a".into(),
             generation: 0,
@@ -1290,8 +1297,8 @@ mod source_event_construction_tests {
 
     #[test]
     fn native_effects_preserve_reducer_decision_and_refuse_foreign_source() {
-        use crate::deep::bgp_rib::{AdjRibIn, RibEvent, RibEventKind, RibScope};
-        use crate::deep::bgp_session::SourcePartition;
+        use crate::rib::adj_rib_in::{AdjRibIn, RibEvent, RibEventKind, RibScope};
+        use crate::session::observer::SourcePartition;
         let limits = Limits::default();
         let context = context();
         let mut rib = AdjRibIn::for_embedded_projection(limits.clone()).unwrap();

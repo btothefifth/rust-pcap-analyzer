@@ -1,6 +1,10 @@
 //! Source-neutral BGP4MP message locators. No packet IDs, synthetic capture
 //! evidence, inferred negotiated capabilities, or endpoint authority are added.
-use super::*;
+use crate::import::mrt::container::{AsnWidthSource, Bgp4mpPayload, MrtBatch, MrtBody};
+use crate::model::source::SourceRange;
+use pcap_evidence_core::depth::bad;
+use pcap_evidence_core::{sha256, Error, Result};
+use std::net::IpAddr;
 
 impl MrtBatch {
     /// Locate the exact embedded BGP frame in the original MRT byte domain.
@@ -212,6 +216,7 @@ impl MrtBatch {
 #[cfg(test)]
 mod index_tests {
     use super::*;
+    use crate::import::mrt::container::{MrtLimits, MrtSource};
 
     fn record(kind: u16, subtype: u16, body: &[u8]) -> Vec<u8> {
         let mut bytes = 11u32.to_be_bytes().to_vec();
@@ -258,7 +263,7 @@ mod index_tests {
     #[test]
     fn missing_offsets_records_and_entries_are_rejected() {
         let batch = batch();
-        let limits = super::super::super::model::Limits::default();
+        let limits = pcap_evidence_core::depth::Limits::default();
         assert!(batch.record_index_by_offset(1).is_none());
         assert!(batch.record_index_by_offset(u64::MAX).is_none());
         assert!(batch.normalize_rib_entry(usize::MAX, 0, &limits).is_err());
@@ -268,7 +273,7 @@ mod index_tests {
     #[test]
     fn normalization_rechecks_digest_type_and_peer_index() {
         let original = batch();
-        let limits = super::super::super::model::Limits::default();
+        let limits = pcap_evidence_core::depth::Limits::default();
         let mut changed = original.clone();
         changed.records[2].sha256 = "00".repeat(32);
         assert!(changed.normalize_rib_entry(3, 0, &limits).is_err());

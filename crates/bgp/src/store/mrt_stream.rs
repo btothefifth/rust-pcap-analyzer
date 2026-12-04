@@ -1,7 +1,7 @@
 //! Additive PCBMRT02 raw-record storage. No whole-source allocation, packet
 //! carrier, synthetic PIT, or per-chunk checkpoint is introduced. Failed writes
 //! leave an unsealed, consumer-incompatible prefix. The caller owns publication.
-use super::bgp_mrt::{self, MrtLimits, MrtSource};
+use crate::import::mrt::container::{self as bgp_mrt, MrtLimits, MrtSource};
 use pcap_evidence_core::{
     json::Json,
     sha256::{self, Sha256},

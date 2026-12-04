@@ -1,8 +1,8 @@
 //! Configured offline ranking of Adj-RIB-In candidates. A selection is an
 //! explanation of supplied evidence, never an installed or propagated route.
-use super::bgp_rib::{validate_route_key, RouteKey, RouteStatus};
-use super::bgp_session::{PartitionKind, StaleKind};
-use super::model::{bad, Limits};
+use crate::rib::adj_rib_in::{validate_route_key, RouteKey, RouteStatus};
+use crate::session::observer::{PartitionKind, StaleKind};
+use pcap_evidence_core::depth::{bad, Limits};
 use pcap_evidence_core::{json::Json, sha256, Error, Result};
 use std::collections::BTreeMap;
 use std::io::Write;
@@ -525,14 +525,14 @@ fn candidate_identity_json(candidate: &PolicyCandidate) -> Json {
         ("source_id", Json::string(source.source_id.clone())),
     ]);
     let path_id = match candidate.key.path_id {
-        super::bgp_rib::PathId::Absent => {
+        crate::rib::adj_rib_in::PathId::Absent => {
             Json::object([("kind", Json::string("absent")), ("value", Json::Null)])
         }
-        super::bgp_rib::PathId::Present(value) => Json::object([
+        crate::rib::adj_rib_in::PathId::Present(value) => Json::object([
             ("kind", Json::string("present")),
             ("value", Json::from(value)),
         ]),
-        super::bgp_rib::PathId::Unknown => {
+        crate::rib::adj_rib_in::PathId::Unknown => {
             Json::object([("kind", Json::string("unknown")), ("value", Json::Null)])
         }
     };

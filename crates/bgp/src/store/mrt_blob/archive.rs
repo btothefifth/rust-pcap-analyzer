@@ -35,7 +35,7 @@ struct MrtArchiveBuilder<'source> {
     source_event_bytes: usize,
     source_event_work: usize,
     source_observation_bytes: usize,
-    imported_sessions: bgp::mrt::ReplayState,
+    imported_sessions: crate::import::mrt::bgp4mp_replay::ReplayState,
     observations: Vec<Observation>,
     observations_work: usize,
     bgp4mp_contexts: BTreeMap<(String, ImportPartition), ImportContext>,
@@ -63,7 +63,7 @@ struct NativeRecordAdmission {
 impl NativeRecordAdmission {
     fn footprint(
         &self,
-        sessions: &bgp::mrt::ReplayState,
+        sessions: &crate::import::mrt::bgp4mp_replay::ReplayState,
         cuts: &[ImportContinuityCut],
         native_work: usize,
         limits: &Limits,
@@ -78,7 +78,7 @@ impl NativeRecordAdmission {
 }
 
 fn observation_retained_charge(observation: &Observation) -> Result<usize> {
-    let bytes = super::super::bgp_mrt_stream_store::json_memory(observation.normalized())
+    let bytes = crate::store::mrt_stream::json_memory(observation.normalized())
         .checked_add(std::mem::size_of::<Observation>())
         .ok_or_else(|| Error::limit("bgp_mrt_source_events"))?;
     bytes
@@ -119,9 +119,10 @@ impl<'source> MrtArchiveBuilder<'source> {
             source_event_bytes: 0,
             source_event_work: 0,
             source_observation_bytes: 0,
-            imported_sessions: bgp::mrt::ReplayState::with_peer_relationship(
-                options.peer_relationship,
-            ),
+            imported_sessions:
+                crate::import::mrt::bgp4mp_replay::ReplayState::with_peer_relationship(
+                    options.peer_relationship,
+                ),
             observations: Vec::new(),
             observations_work: 0,
             bgp4mp_contexts: BTreeMap::new(),
@@ -247,11 +248,11 @@ impl<'source> MrtArchiveBuilder<'source> {
                             "embedded message differs from original source range",
                         ));
                     }
-                    let replay = bgp::mrt::replay_message_record(
+                    let replay = crate::import::mrt::bgp4mp_replay::replay_message_record(
                         &self.batch,
                         record_index,
                         record,
-                        super::bgp_import::SourceRange {
+                        crate::store::mrt_blob::bgp_import::SourceRange {
                             start: range.start,
                             end: range.end,
                             sha256: range.sha256.clone(),
@@ -359,7 +360,7 @@ impl<'source> MrtArchiveBuilder<'source> {
                 Bgp4mpPayload::State { .. } => {
                     self.bgp4mp_state_changes =
                         increment(self.bgp4mp_state_changes, "bgp_mrt_bgp4mp_states")?;
-                    let event = bgp::mrt::replay_state_record(
+                    let event = crate::import::mrt::bgp4mp_replay::replay_state_record(
                         &self.batch,
                         record_index,
                         record,
@@ -387,7 +388,7 @@ impl<'source> MrtArchiveBuilder<'source> {
             MrtBody::Opaque { reason, .. } => {
                 self.opaque_records = increment(self.opaque_records, "bgp_mrt_opaque_records")?;
                 if *reason == "malformed_bgp4mp_record" {
-                    let event = bgp::mrt::replay_malformed_record(
+                    let event = crate::import::mrt::bgp4mp_replay::replay_malformed_record(
                         &self.batch,
                         record_index,
                         record,
@@ -514,26 +515,27 @@ impl<'source> MrtArchiveBuilder<'source> {
             for observation in &self.observations[observations_before..] {
                 if let Some(event) = rib_support::observation_event(observation, &self.limits)? {
                     let before = self.bgp4mp_rib.accounted_work();
-                    let origin =
-                        if let super::super::bgp_rib::RibEventKind::Update(actions) = &event.kind {
-                            if actions.len() != observation.routes().len() {
-                                return Err(bad(
-                                    "bgp_mrt_native_origin",
-                                    record_index,
-                                    "native actions differ from checked observation route ordinals",
-                                ));
-                            }
-                            // The checked envelope's immutable digest and exact
-                            // route/action order are the producer's version origin.
-                            self.bgp4mp_rib_work = self
-                                .bgp4mp_rib_work
-                                .checked_add(observation.batch_work()?)
-                                .filter(|n| *n <= self.limits.work)
-                                .ok_or_else(|| Error::limit("bgp_mrt_rib_work"))?;
-                            Some(observation.sha256())
-                        } else {
-                            None
-                        };
+                    let origin = if let crate::rib::adj_rib_in::RibEventKind::Update(actions) =
+                        &event.kind
+                    {
+                        if actions.len() != observation.routes().len() {
+                            return Err(bad(
+                                "bgp_mrt_native_origin",
+                                record_index,
+                                "native actions differ from checked observation route ordinals",
+                            ));
+                        }
+                        // The checked envelope's immutable digest and exact
+                        // route/action order are the producer's version origin.
+                        self.bgp4mp_rib_work = self
+                            .bgp4mp_rib_work
+                            .checked_add(observation.batch_work()?)
+                            .filter(|n| *n <= self.limits.work)
+                            .ok_or_else(|| Error::limit("bgp_mrt_rib_work"))?;
+                        Some(observation.sha256())
+                    } else {
+                        None
+                    };
                     bgp_import::apply_native_event(
                         &mut self.bgp4mp_rib,
                         event,
@@ -647,7 +649,7 @@ impl<'source> MrtArchiveBuilder<'source> {
             .any(|event| {
                 matches!(
                     event.kind,
-                    super::super::bgp_rib::RibEventKind::Reset { .. }
+                    crate::rib::adj_rib_in::RibEventKind::Reset { .. }
                 )
             });
         let fallback = (events_before == self.bgp4mp_events.len()).then(|| record_json(record));
