@@ -1,0 +1,214 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:pcap-evidence.dnp3-file-reconciliation.v1",
+  "title": "DNP3 file reconciliation, v1",
+  "$comment": "The id is named in crates/protocols/src/dnp3/file.rs. Derived from every golden output carrying this id and from every output the CLI binaries wrote under the test suites, then corrected from the writers for members no output showed. Objects are closed; a member is required when every observed instance carries it, so variants of one id (for example accepted and rejected records) share one object whose variant-only members are optional. A nested object with its own `schema` id is checked here only by that id and against its own file where one exists. Integer rule: a value typed 32 bits or narrower is a JSON number (`u32`); a 64-bit or wider value is a decimal string (`dec`). Structural only: hashes, cross-field ranges, ordering and source identity are checked by code.",
+  "type": "object",
+  "required": [
+    "schema",
+    "status",
+    "device_effect_established"
+  ],
+  "properties": {
+    "schema": {
+      "const": "pcap-evidence.dnp3-file-reconciliation.v1"
+    },
+    "status": {
+      "type": "string"
+    },
+    "reason": {
+      "type": "string"
+    },
+    "device_effect_established": {
+      "const": false
+    },
+    "session": {
+      "$ref": "#/$defs/dec"
+    },
+    "endpoint_low": {
+      "$ref": "#/$defs/u32"
+    },
+    "endpoint_high": {
+      "$ref": "#/$defs/u32"
+    },
+    "file_handle": {
+      "$ref": "#/$defs/u32"
+    },
+    "last_function": {
+      "$ref": "#/$defs/u32"
+    },
+    "request_ids": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/u32"
+      }
+    },
+    "variations": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/u32"
+      }
+    },
+    "directions": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/u32"
+      }
+    },
+    "status_codes": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/u32"
+      }
+    },
+    "declared_file_size": {
+      "$ref": "#/$defs/u32"
+    },
+    "maximum_block_size": {
+      "$ref": "#/$defs/u32"
+    },
+    "content_bytes_observed": {
+      "$ref": "#/$defs/dec"
+    },
+    "observed_blocks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "block",
+          "bytes",
+          "sha256"
+        ],
+        "properties": {
+          "block": {
+            "$ref": "#/$defs/u32"
+          },
+          "bytes": {
+            "$ref": "#/$defs/dec"
+          },
+          "sha256": {
+            "$ref": "#/$defs/sha256"
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "duplicate_blocks": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/u32"
+      }
+    },
+    "conflicting_blocks": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/u32"
+      }
+    },
+    "status_without_content_blocks": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/u32"
+      }
+    },
+    "metadata_conflict": {
+      "type": "boolean"
+    },
+    "missing_blocks": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "witnesses": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "byte_length",
+          "reconstructed_sha256",
+          "packets",
+          "spans"
+        ],
+        "properties": {
+          "byte_length": {
+            "$ref": "#/$defs/dec"
+          },
+          "reconstructed_sha256": {
+            "$ref": "#/$defs/sha256"
+          },
+          "packets": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "frame",
+                "record_offset"
+              ],
+              "properties": {
+                "frame": {
+                  "$ref": "#/$defs/dec"
+                },
+                "record_offset": {
+                  "$ref": "#/$defs/dec"
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "spans": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "frame",
+                "record_offset",
+                "packet_start",
+                "start",
+                "end"
+              ],
+              "properties": {
+                "frame": {
+                  "$ref": "#/$defs/dec"
+                },
+                "record_offset": {
+                  "$ref": "#/$defs/dec"
+                },
+                "packet_start": {
+                  "$ref": "#/$defs/dec"
+                },
+                "start": {
+                  "$ref": "#/$defs/dec"
+                },
+                "end": {
+                  "$ref": "#/$defs/dec"
+                }
+              },
+              "additionalProperties": false
+            }
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "source_binding": {
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "dec": {
+      "type": "string",
+      "pattern": "^-?[0-9]+$"
+    },
+    "sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "u32": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 4294967295
+    }
+  }
+}

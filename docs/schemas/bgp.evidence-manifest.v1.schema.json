@@ -1,0 +1,274 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:pcap-evidence.bgp.evidence-manifest.v1",
+  "title": "BGP evidence manifest, v1",
+  "$comment": "The id is named in crates/bgp/src/persisted/evidence.rs. Derived from every golden output carrying this id and from every output the CLI binaries wrote under the test suites, then corrected from the writers for members no output showed. Objects are closed; a member is required when every observed instance carries it, so variants of one id (for example accepted and rejected records) share one object whose variant-only members are optional. A nested object with its own `schema` id is checked here only by that id and against its own file where one exists. Integer rule: a value typed 32 bits or narrower is a JSON number (`u32`); a 64-bit or wider value is a decimal string (`dec`). Structural only: hashes, cross-field ranges, ordering and source identity are checked by code.",
+  "type": "object",
+  "required": [
+    "schema",
+    "complete",
+    "rows",
+    "rows_bytes",
+    "rows_sha256",
+    "rows_digest_scope",
+    "sequence",
+    "semantic_profile",
+    "replay_relationship",
+    "window",
+    "coverage",
+    "source_authenticated",
+    "endpoint_state_claimed",
+    "resume_cursor_supported"
+  ],
+  "properties": {
+    "schema": {
+      "const": "pcap-evidence.bgp.evidence-manifest.v1"
+    },
+    "complete": {
+      "type": "boolean"
+    },
+    "rows": {
+      "$ref": "#/$defs/dec"
+    },
+    "rows_bytes": {
+      "$ref": "#/$defs/dec"
+    },
+    "rows_sha256": {
+      "$ref": "#/$defs/sha256"
+    },
+    "rows_digest_scope": {
+      "type": "string"
+    },
+    "sequence": {
+      "type": "object",
+      "required": [
+        "schema"
+      ],
+      "properties": {
+        "schema": {
+          "const": "pcap-evidence.bgp.source-sequence.v1"
+        }
+      }
+    },
+    "semantic_profile": {
+      "type": "string"
+    },
+    "replay_relationship": {
+      "type": "string"
+    },
+    "window": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "object",
+          "required": [
+            "time_basis",
+            "clock_scope",
+            "clock_scope_kind",
+            "clock_scope_semantics",
+            "start_ns",
+            "end_ns",
+            "interval",
+            "certain_occurrence_time_claimed",
+            "asn"
+          ],
+          "properties": {
+            "time_basis": {
+              "type": "string"
+            },
+            "clock_scope": {
+              "type": "string"
+            },
+            "clock_scope_kind": {
+              "type": "string"
+            },
+            "clock_scope_semantics": {
+              "type": "string"
+            },
+            "start_ns": {
+              "$ref": "#/$defs/dec"
+            },
+            "end_ns": {
+              "$ref": "#/$defs/dec"
+            },
+            "interval": {
+              "type": "string"
+            },
+            "certain_occurrence_time_claimed": {
+              "const": false
+            },
+            "asn": {
+              "anyOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "type": "object",
+                  "required": [
+                    "number",
+                    "role"
+                  ],
+                  "properties": {
+                    "number": {
+                      "$ref": "#/$defs/u32"
+                    },
+                    "role": {
+                      "type": "string"
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              ]
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "coverage": {
+      "type": "object",
+      "required": [
+        "records",
+        "rows",
+        "observations",
+        "route_free",
+        "opaque",
+        "rejected",
+        "quarantined",
+        "unsupported",
+        "unknown_time",
+        "unknown_mrt_record_time",
+        "unknown_asn",
+        "selected",
+        "timestamp_regressions",
+        "witnesses",
+        "witnesses_truncated",
+        "count_unit"
+      ],
+      "properties": {
+        "records": {
+          "$ref": "#/$defs/dec"
+        },
+        "rows": {
+          "$ref": "#/$defs/dec"
+        },
+        "observations": {
+          "$ref": "#/$defs/dec"
+        },
+        "route_free": {
+          "$ref": "#/$defs/dec"
+        },
+        "opaque": {
+          "$ref": "#/$defs/dec"
+        },
+        "rejected": {
+          "$ref": "#/$defs/dec"
+        },
+        "quarantined": {
+          "$ref": "#/$defs/dec"
+        },
+        "unsupported": {
+          "$ref": "#/$defs/dec"
+        },
+        "unknown_time": {
+          "$ref": "#/$defs/dec"
+        },
+        "unknown_mrt_record_time": {
+          "$ref": "#/$defs/dec"
+        },
+        "unknown_asn": {
+          "$ref": "#/$defs/dec"
+        },
+        "selected": {
+          "$ref": "#/$defs/dec"
+        },
+        "timestamp_regressions": {
+          "$ref": "#/$defs/dec"
+        },
+        "witnesses": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "sequence_ordinal",
+              "source_sha256",
+              "record_ordinal",
+              "record_offset",
+              "record_sha256",
+              "entry_index",
+              "reason"
+            ],
+            "properties": {
+              "sequence_ordinal": {
+                "$ref": "#/$defs/dec"
+              },
+              "source_sha256": {
+                "$ref": "#/$defs/sha256"
+              },
+              "record_ordinal": {
+                "$ref": "#/$defs/dec"
+              },
+              "record_offset": {
+                "$ref": "#/$defs/dec"
+              },
+              "record_sha256": {
+                "$ref": "#/$defs/sha256"
+              },
+              "entry_index": {
+                "anyOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/$defs/dec"
+                  }
+                ]
+              },
+              "reason": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "witnesses_truncated": {
+          "$ref": "#/$defs/dec"
+        },
+        "count_unit": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "source_authenticated": {
+      "const": false
+    },
+    "endpoint_state_claimed": {
+      "const": false
+    },
+    "resume_cursor_supported": {
+      "type": "boolean"
+    },
+    "semantic_identity": {
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "dec": {
+      "type": "string",
+      "pattern": "^-?[0-9]+$"
+    },
+    "sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "u32": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 4294967295
+    }
+  }
+}

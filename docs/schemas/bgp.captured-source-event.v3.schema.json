@@ -1,0 +1,182 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:pcap-evidence.bgp.captured-source-event.v3",
+  "title": "BGP captured source event, v3",
+  "$comment": "The id is named in crates/bgp/src/store/captured.rs. Derived from every golden output carrying this id and from every output the CLI binaries wrote under the test suites, then corrected from the writers for members no output showed. Objects are closed; a member is required when every observed instance carries it, so variants of one id (for example accepted and rejected records) share one object whose variant-only members are optional. A nested object with its own `schema` id is checked here only by that id and against its own file where one exists. Integer rule: a value typed 32 bits or narrower is a JSON number (`u32`); a 64-bit or wider value is a decimal string (`dec`). Structural only: hashes, cross-field ranges, ordering and source identity are checked by code.",
+  "type": "object",
+  "required": [
+    "cause",
+    "event_kind",
+    "journal_record_sha256",
+    "metadata",
+    "record_id",
+    "route_action_created",
+    "schema",
+    "scopes",
+    "source_authenticated",
+    "source_end",
+    "source_record_index",
+    "source_start",
+    "spans"
+  ],
+  "properties": {
+    "cause": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "event_kind": {
+      "type": "string"
+    },
+    "journal_record_sha256": {
+      "$ref": "#/$defs/sha256"
+    },
+    "metadata": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "additionalProperties": false,
+      "required": [
+        "source_id",
+        "record_id",
+        "direction",
+        "peer",
+        "local",
+        "observed_at_ns"
+      ],
+      "properties": {
+        "source_id": {
+          "type": "string"
+        },
+        "record_id": {
+          "type": "string"
+        },
+        "direction": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 1
+        },
+        "peer": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "local": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "observed_at_ns": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "record_id": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "route_action_created": {
+      "type": "boolean"
+    },
+    "schema": {
+      "const": "pcap-evidence.bgp.captured-source-event.v3"
+    },
+    "scopes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "captured_lifecycle",
+          "generation",
+          "session"
+        ],
+        "properties": {
+          "captured_lifecycle": {
+            "$ref": "#/$defs/dec"
+          },
+          "generation": {
+            "$ref": "#/$defs/dec"
+          },
+          "session": {
+            "$ref": "#/$defs/dec"
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "source_authenticated": {
+      "const": false
+    },
+    "source_end": {
+      "$ref": "#/$defs/dec"
+    },
+    "source_record_index": {
+      "$ref": "#/$defs/dec"
+    },
+    "source_start": {
+      "$ref": "#/$defs/dec"
+    },
+    "spans": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "frame",
+          "record_offset",
+          "packet_start",
+          "start",
+          "end"
+        ],
+        "properties": {
+          "frame": {
+            "$ref": "#/$defs/dec"
+          },
+          "record_offset": {
+            "$ref": "#/$defs/dec"
+          },
+          "packet_start": {
+            "$ref": "#/$defs/dec"
+          },
+          "start": {
+            "$ref": "#/$defs/dec"
+          },
+          "end": {
+            "$ref": "#/$defs/dec"
+          }
+        },
+        "additionalProperties": false
+      }
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "dec": {
+      "type": "string",
+      "pattern": "^-?[0-9]+$"
+    },
+    "sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    }
+  }
+}

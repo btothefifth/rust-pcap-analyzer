@@ -1,0 +1,97 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:pcap-evidence.bgp.persisted-association.v1",
+  "title": "BGP persisted association, v1",
+  "$comment": "The id is named in crates/bgp/src/persisted/mod.rs. Derived from every golden output carrying this id and from every output the CLI binaries wrote under the test suites, then corrected from the writers for members no output showed. Objects are closed; a member is required when every observed instance carries it, so variants of one id (for example accepted and rejected records) share one object whose variant-only members are optional. A nested object with its own `schema` id is checked here only by that id and against its own file where one exists. Integer rule: a value typed 32 bits or narrower is a JSON number (`u32`); a 64-bit or wider value is a decimal string (`dec`). Structural only: hashes, cross-field ranges, ordering and source identity are checked by code.",
+  "type": "object",
+  "required": [
+    "association_report",
+    "comparison_namespace",
+    "endpoint_state_claimed",
+    "occurrences_merged",
+    "schema",
+    "stores"
+  ],
+  "properties": {
+    "association_report": {
+      "type": "object",
+      "required": [
+        "schema"
+      ],
+      "properties": {
+        "schema": {
+          "enum": [
+            "pcap-evidence.bgp.association.v1",
+            "pcap-evidence.bgp.association.v2"
+          ]
+        }
+      }
+    },
+    "comparison_namespace": {
+      "type": "string"
+    },
+    "endpoint_state_claimed": {
+      "const": false
+    },
+    "occurrences_merged": {
+      "type": "boolean"
+    },
+    "schema": {
+      "const": "pcap-evidence.bgp.persisted-association.v1"
+    },
+    "stores": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "original_namespace",
+          "peer_relationship",
+          "peer_relationship_basis",
+          "sealed_store",
+          "source_authenticated",
+          "terminal_sha256"
+        ],
+        "properties": {
+          "original_namespace": {
+            "type": "string"
+          },
+          "peer_relationship": {
+            "type": "string"
+          },
+          "peer_relationship_basis": {
+            "type": "string"
+          },
+          "sealed_store": {
+            "type": "object",
+            "required": [
+              "schema"
+            ],
+            "properties": {
+              "schema": {
+                "enum": [
+                  "pcap-evidence.bgp.bmp-source-store.v2",
+                  "pcap-evidence.bgp.mrt-source-store.v1",
+                  "pcap-evidence.bgp.source-journal.v1"
+                ]
+              }
+            }
+          },
+          "source_authenticated": {
+            "const": false
+          },
+          "terminal_sha256": {
+            "$ref": "#/$defs/sha256"
+          }
+        },
+        "additionalProperties": false
+      }
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    }
+  }
+}

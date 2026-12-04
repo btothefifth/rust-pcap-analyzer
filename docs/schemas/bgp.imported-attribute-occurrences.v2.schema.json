@@ -1,0 +1,210 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:pcap-evidence.bgp.imported-attribute-occurrences.v2",
+  "title": "BGP imported attribute occurrences, v2",
+  "$comment": "The id is named in crates/bgp/src/import/mrt/bgp4mp_replay.rs, crates/bgp/src/rib/legacy/candidate_state/journal.rs. Derived from every golden output carrying this id and from every output the CLI binaries wrote under the test suites, then corrected from the writers for members no output showed. Objects are closed; a member is required when every observed instance carries it, so variants of one id (for example accepted and rejected records) share one object whose variant-only members are optional. A nested object with its own `schema` id is checked here only by that id and against its own file where one exists. Integer rule: a value typed 32 bits or narrower is a JSON number (`u32`); a 64-bit or wider value is a decimal string (`dec`). Structural only: hashes, cross-field ranges, ordering and source identity are checked by code.",
+  "type": "object",
+  "required": [
+    "coordinate_system",
+    "message_length",
+    "message_prefix_hex",
+    "message_sha256",
+    "message_suffix_hex",
+    "occurrences",
+    "schema"
+  ],
+  "properties": {
+    "coordinate_system": {
+      "type": "string"
+    },
+    "message_length": {
+      "type": "string"
+    },
+    "message_prefix_hex": {
+      "type": "string"
+    },
+    "message_sha256": {
+      "$ref": "#/$defs/sha256"
+    },
+    "message_suffix_hex": {
+      "type": "string"
+    },
+    "occurrences": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "decoded",
+          "disposition",
+          "end",
+          "flags",
+          "interpretation",
+          "peer_relationship",
+          "peer_relationship_basis",
+          "peer_relationship_unresolved",
+          "repetition",
+          "sha256",
+          "start",
+          "type",
+          "validation",
+          "value_end",
+          "value_hex",
+          "value_start"
+        ],
+        "properties": {
+          "decoded": {
+            "$ref": "#/$defs/data"
+          },
+          "disposition": {
+            "type": "string"
+          },
+          "end": {
+            "$ref": "#/$defs/dec"
+          },
+          "flags": {
+            "$ref": "#/$defs/u32"
+          },
+          "interpretation": {
+            "type": "string"
+          },
+          "peer_relationship": {
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "type": "string"
+              }
+            ]
+          },
+          "peer_relationship_basis": {
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "type": "string"
+              }
+            ]
+          },
+          "peer_relationship_unresolved": {
+            "type": "boolean"
+          },
+          "repetition": {
+            "type": "string"
+          },
+          "sha256": {
+            "$ref": "#/$defs/sha256"
+          },
+          "start": {
+            "$ref": "#/$defs/dec"
+          },
+          "type": {
+            "$ref": "#/$defs/u32"
+          },
+          "validation": {
+            "type": "object",
+            "required": [
+              "expected_flags",
+              "flags_valid",
+              "known",
+              "length_valid",
+              "multiplicity_valid",
+              "partial_bit_unexpected",
+              "reserved_bits_nonzero"
+            ],
+            "properties": {
+              "expected_flags": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/u32"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "flags_valid": {
+                "type": "boolean"
+              },
+              "known": {
+                "type": "boolean"
+              },
+              "length_valid": {
+                "type": "boolean"
+              },
+              "multiplicity_valid": {
+                "type": "boolean"
+              },
+              "partial_bit_unexpected": {
+                "type": "boolean"
+              },
+              "reserved_bits_nonzero": {
+                "type": "boolean"
+              }
+            },
+            "additionalProperties": false
+          },
+          "value_end": {
+            "$ref": "#/$defs/dec"
+          },
+          "value_hex": {
+            "type": "string"
+          },
+          "value_start": {
+            "$ref": "#/$defs/dec"
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "schema": {
+      "const": "pcap-evidence.bgp.imported-attribute-occurrences.v2"
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "data": {
+      "$comment": "Open data carried as its producer rendered it: any JSON value whose integers fit 32 bits; wider integers are decimal strings.",
+      "anyOf": [
+        {
+          "type": [
+            "null",
+            "boolean",
+            "string"
+          ]
+        },
+        {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/data"
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/data"
+          }
+        }
+      ]
+    },
+    "dec": {
+      "type": "string",
+      "pattern": "^-?[0-9]+$"
+    },
+    "sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "u32": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 4294967295
+    }
+  }
+}

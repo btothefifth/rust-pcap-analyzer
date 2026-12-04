@@ -1,0 +1,201 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:pcap-evidence.bgp.import-context.v1",
+  "title": "BGP import context, v1",
+  "$comment": "The id is named in crates/bgp/src/model/source.rs. Derived from every golden output carrying this id and from every output the CLI binaries wrote under the test suites, then corrected from the writers for members no output showed. Objects are closed; a member is required when every observed instance carries it, so variants of one id (for example accepted and rejected records) share one object whose variant-only members are optional. A nested object with its own `schema` id is checked here only by that id and against its own file where one exists. Integer rule: a value typed 32 bits or narrower is a JSON number (`u32`); a 64-bit or wider value is a decimal string (`dec`). Structural only: hashes, cross-field ranges, ordering and source identity are checked by code.",
+  "type": "object",
+  "required": [
+    "batch",
+    "checkpoint_id",
+    "clock",
+    "direction",
+    "generation",
+    "local",
+    "peer",
+    "provenance",
+    "schema",
+    "session",
+    "source_authenticated",
+    "source_id",
+    "source_schema",
+    "source_version",
+    "wire_verified"
+  ],
+  "properties": {
+    "batch": {
+      "type": "object",
+      "required": [
+        "batch_id",
+        "byte_length",
+        "sha256"
+      ],
+      "properties": {
+        "batch_id": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string"
+            }
+          ]
+        },
+        "byte_length": {
+          "$ref": "#/$defs/dec"
+        },
+        "sha256": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/sha256"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "checkpoint_id": {
+      "type": "string"
+    },
+    "clock": {
+      "type": "object",
+      "required": [
+        "clock_id",
+        "ordering_established",
+        "policy",
+        "reported_uncertainty_ns"
+      ],
+      "properties": {
+        "clock_id": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string"
+            }
+          ]
+        },
+        "ordering_established": {
+          "const": false
+        },
+        "policy": {
+          "type": "string"
+        },
+        "reported_uncertainty_ns": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "direction": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/u32"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "generation": {
+      "$ref": "#/$defs/dec"
+    },
+    "local": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "peer": {
+      "type": "string"
+    },
+    "provenance": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "end",
+          "sha256",
+          "start"
+        ],
+        "properties": {
+          "end": {
+            "$ref": "#/$defs/dec"
+          },
+          "sha256": {
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/$defs/sha256"
+              }
+            ]
+          },
+          "start": {
+            "$ref": "#/$defs/dec"
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "schema": {
+      "const": "pcap-evidence.bgp.import-context.v1"
+    },
+    "session": {
+      "type": "string"
+    },
+    "source_authenticated": {
+      "const": false
+    },
+    "source_id": {
+      "type": "string"
+    },
+    "source_schema": {
+      "type": "string"
+    },
+    "source_version": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "wire_verified": {
+      "const": false
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "dec": {
+      "type": "string",
+      "pattern": "^-?[0-9]+$"
+    },
+    "sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "u32": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 4294967295
+    }
+  }
+}

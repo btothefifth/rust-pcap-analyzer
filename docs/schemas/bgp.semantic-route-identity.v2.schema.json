@@ -1,0 +1,267 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:pcap-evidence.bgp.semantic-route-identity.v2",
+  "title": "BGP semantic route identity, v2",
+  "$comment": "The id is named in crates/bgp/src/render/semantic_identity.rs (the identity) and, through its constant, crates/bgp/src/store/mrt_blob/mod.rs (the opaque-only status of an unsupported RIB entry). Derived from every golden output carrying this id and from every output the CLI binaries wrote under the test suites, then corrected from the writers for members no output showed. Objects are closed; a member is required when every observed instance carries it, so variants of one id (for example accepted and rejected records) share one object whose variant-only members are optional. A nested object with its own `schema` id is checked here only by that id and against its own file where one exists. Integer rule: a value typed 32 bits or narrower is a JSON number (`u32`); a 64-bit or wider value is a decimal string (`dec`). Structural only: hashes, cross-field ranges, ordering and source identity are checked by code.",
+  "anyOf": [
+    {
+      "type": "object",
+      "required": [
+        "canonical_payload",
+        "completeness",
+        "fingerprint_sha256",
+        "incompleteness_reasons",
+        "opaque_occurrence_fingerprints",
+        "schema"
+      ],
+      "properties": {
+        "canonical_payload": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "object",
+              "required": [
+                "attributes",
+                "route_key"
+              ],
+              "properties": {
+                "attributes": {
+                  "type": "object",
+                  "required": [
+                    "aggregator",
+                    "as_path",
+                    "atomic_aggregate",
+                    "cluster_list",
+                    "communities",
+                    "large_communities",
+                    "local_preference",
+                    "med",
+                    "next_hop",
+                    "origin",
+                    "originator_id"
+                  ],
+                  "properties": {
+                    "aggregator": {
+                      "anyOf": [
+                        {
+                          "type": "null"
+                        },
+                        {
+                          "type": "string"
+                        }
+                      ]
+                    },
+                    "as_path": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "kind",
+                          "values"
+                        ],
+                        "properties": {
+                          "kind": {
+                            "$ref": "#/$defs/u32"
+                          },
+                          "values": {
+                            "type": "array",
+                            "items": {
+                              "$ref": "#/$defs/u32"
+                            }
+                          }
+                        },
+                        "additionalProperties": false
+                      }
+                    },
+                    "atomic_aggregate": {
+                      "type": "boolean"
+                    },
+                    "cluster_list": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "communities": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/$defs/u32"
+                      }
+                    },
+                    "large_communities": {
+                      "type": "array",
+                      "items": {
+                        "type": "array",
+                        "items": {
+                          "$ref": "#/$defs/u32"
+                        }
+                      }
+                    },
+                    "local_preference": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/$defs/u32"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "med": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/$defs/u32"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "next_hop": {
+                      "type": "string"
+                    },
+                    "origin": {
+                      "$ref": "#/$defs/u32"
+                    },
+                    "originator_id": {
+                      "anyOf": [
+                        {
+                          "type": "null"
+                        },
+                        {
+                          "type": "string"
+                        }
+                      ]
+                    }
+                  },
+                  "additionalProperties": false
+                },
+                "route_key": {
+                  "type": "object",
+                  "required": [
+                    "prefix"
+                  ],
+                  "properties": {
+                    "prefix": {
+                      "type": "object",
+                      "required": [
+                        "address",
+                        "afi",
+                        "length",
+                        "safi"
+                      ],
+                      "properties": {
+                        "address": {
+                          "type": "string"
+                        },
+                        "afi": {
+                          "$ref": "#/$defs/u32"
+                        },
+                        "length": {
+                          "$ref": "#/$defs/u32"
+                        },
+                        "safi": {
+                          "$ref": "#/$defs/u32"
+                        }
+                      },
+                      "additionalProperties": false
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              },
+              "additionalProperties": false
+            }
+          ]
+        },
+        "completeness": {
+          "type": "string"
+        },
+        "fingerprint_sha256": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/sha256"
+            }
+          ]
+        },
+        "incompleteness_reasons": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "opaque_occurrence_fingerprints": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "type",
+              "flags",
+              "value_sha256"
+            ],
+            "properties": {
+              "type": {
+                "$ref": "#/$defs/u32"
+              },
+              "flags": {
+                "$ref": "#/$defs/u32"
+              },
+              "value_sha256": {
+                "$ref": "#/$defs/sha256"
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "schema": {
+          "const": "pcap-evidence.bgp.semantic-route-identity.v2"
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": [
+        "schema",
+        "completeness",
+        "fingerprint_sha256",
+        "reason",
+        "candidate_admitted"
+      ],
+      "properties": {
+        "schema": {
+          "const": "pcap-evidence.bgp.semantic-route-identity.v2"
+        },
+        "completeness": {
+          "const": "opaque_only"
+        },
+        "fingerprint_sha256": {
+          "type": "null"
+        },
+        "reason": {
+          "const": "path_attribute_semantics_not_normalized"
+        },
+        "candidate_admitted": {
+          "const": false
+        }
+      },
+      "additionalProperties": false
+    }
+  ],
+  "$defs": {
+    "sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "u32": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 4294967295
+    }
+  }
+}

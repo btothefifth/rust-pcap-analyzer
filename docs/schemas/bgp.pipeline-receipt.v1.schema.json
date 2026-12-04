@@ -1,0 +1,79 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:pcap-evidence.bgp.pipeline-receipt.v1",
+  "title": "BGP pipeline receipt, v1",
+  "$comment": "The id is named in crates/product/src/deep/sink/bgp.rs. Derived from every golden output carrying this id and from every output the CLI binaries wrote under the test suites, then corrected from the writers for members no output showed. Objects are closed; a member is required when every observed instance carries it, so variants of one id (for example accepted and rejected records) share one object whose variant-only members are optional. A nested object with its own `schema` id is checked here only by that id and against its own file where one exists. Integer rule: a value typed 32 bits or narrower is a JSON number (`u32`); a 64-bit or wider value is a decimal string (`dec`). Structural only: hashes, cross-field ranges, ordering and source identity are checked by code.",
+  "type": "object",
+  "required": [
+    "schema",
+    "record_id",
+    "endpoint_state_claimed"
+  ],
+  "properties": {
+    "schema": {
+      "const": "pcap-evidence.bgp.pipeline-receipt.v1"
+    },
+    "record_id": {
+      "type": "string"
+    },
+    "observation_sha256": {
+      "$ref": "#/$defs/sha256"
+    },
+    "session_status": {
+      "type": "string"
+    },
+    "rib_status": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "protocol_reset": {
+      "type": "boolean"
+    },
+    "replayed": {
+      "type": "boolean"
+    },
+    "state": {
+      "type": "object",
+      "required": [
+        "schema"
+      ],
+      "properties": {
+        "schema": {
+          "const": "pcap-evidence.bgp.session-summary.v2"
+        }
+      }
+    },
+    "endpoint_state_claimed": {
+      "const": false
+    },
+    "status": {
+      "type": "string"
+    },
+    "code": {
+      "type": "string"
+    },
+    "field": {
+      "type": "string"
+    },
+    "offset": {
+      "$ref": "#/$defs/dec"
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "dec": {
+      "type": "string",
+      "pattern": "^-?[0-9]+$"
+    },
+    "sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    }
+  }
+}

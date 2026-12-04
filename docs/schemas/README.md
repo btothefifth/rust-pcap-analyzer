@@ -25,6 +25,48 @@ around the event (`event`, `previous_sha256`, `event_sha256`).
 | `bgp.association.v3.schema.json` | `pcap-evidence.bgp.association.v3` | BGP association evidence reports |
 | `bgp.captured-source-event.v4.schema.json` | `pcap-evidence.bgp.captured-source-event.v4` | captured BGP source events with decoded continuity |
 | `bgp.route-occurrence-reference.schema.json` | `pcap-evidence.bgp.route-occurrence-reference.v3`, `.v4` | BGP route occurrence references |
+| `association-input.v1.schema.json` | `pcap-evidence.association-input.v1` | Association input |
+| `association-input.v3.schema.json` | `pcap-evidence.association-input.v3` | Association input |
+| `bgp.adj-rib-in-candidate.v1.schema.json` | `pcap-evidence.bgp.adj-rib-in-candidate.v1` | BGP Adj-RIB-In candidate |
+| `bgp.bgp4mp-candidate.v2.schema.json` | `pcap-evidence.bgp.bgp4mp-candidate.v2` | BGP BGP4MP candidate |
+| `bgp.bmp-container.v2.schema.json` | `pcap-evidence.bgp.bmp-container.v2` | BGP BMP container |
+| `bgp.bmp-event.v2.schema.json` | `pcap-evidence.bgp.bmp-event.v2` | BGP BMP event |
+| `bgp.bmp-export.v1.schema.json` | `pcap-evidence.bgp.bmp-export.v1` | BGP BMP export |
+| `bgp.bmp-import-receipt.v1.schema.json` | `pcap-evidence.bgp.bmp-import-receipt.v1` | BGP BMP import receipt |
+| `bgp.bmp-observation.v2.schema.json` | `pcap-evidence.bgp.bmp-observation.v2` | BGP BMP observation |
+| `bgp.bmp-replay.v1.schema.json` | `pcap-evidence.bgp.bmp-replay.v1` | BGP BMP replay |
+| `bgp.bmp-rib-export.v1.schema.json` | `pcap-evidence.bgp.bmp-rib-export.v1` | BGP BMP RIB export |
+| `bgp.bmp-source-store.v2.schema.json` | `pcap-evidence.bgp.bmp-source-store.v2` | BGP BMP source store |
+| `bgp.candidate-state.v1.schema.json` | `pcap-evidence.bgp.candidate-state.v1` | BGP candidate state |
+| `bgp.captured-source-event.v3.schema.json` | `pcap-evidence.bgp.captured-source-event.v3` | BGP captured source event |
+| `bgp.changes.v2.schema.json` | `pcap-evidence.bgp.changes.v2` | BGP changes |
+| `bgp.evidence-manifest.v1.schema.json` | `pcap-evidence.bgp.evidence-manifest.v1` | BGP evidence manifest |
+| `bgp.evidence-row.v1.schema.json` | `pcap-evidence.bgp.evidence-row.v1` | BGP evidence row |
+| `bgp.export-header.v1.schema.json` | `pcap-evidence.bgp.export-header.v1` | BGP export header |
+| `bgp.export-header.v4.schema.json` | `pcap-evidence.bgp.export-header.v4` | BGP export header |
+| `bgp.import-context.v1.schema.json` | `pcap-evidence.bgp.import-context.v1` | BGP import context |
+| `bgp.imported-attribute-occurrences.v2.schema.json` | `pcap-evidence.bgp.imported-attribute-occurrences.v2` | BGP imported attribute occurrences |
+| `bgp.journal-replay.v1.schema.json` | `pcap-evidence.bgp.journal-replay.v1` | BGP journal replay |
+| `bgp.mrt-import-receipt.v2.schema.json` | `pcap-evidence.bgp.mrt-import-receipt.v2` | BGP MRT import receipt |
+| `bgp.mrt-observation.v1.schema.json` | `pcap-evidence.bgp.mrt-observation.v1` | BGP MRT observation |
+| `bgp.mrt-record-summary.v1.schema.json` | `pcap-evidence.bgp.mrt-record-summary.v1` | BGP MRT record summary |
+| `bgp.mrt-replay.v4.schema.json` | `pcap-evidence.bgp.mrt-replay.v4` | BGP MRT replay |
+| `bgp.mrt-session-event.v2.schema.json` | `pcap-evidence.bgp.mrt-session-event.v2` | BGP MRT session event |
+| `bgp.mrt-source-store.v1.schema.json` | `pcap-evidence.bgp.mrt-source-store.v1` | BGP MRT source store |
+| `bgp.mrt-stream-receipt.v3.schema.json` | `pcap-evidence.bgp.mrt-stream-receipt.v3` | BGP MRT stream receipt |
+| `bgp.persisted-association.v1.schema.json` | `pcap-evidence.bgp.persisted-association.v1` | BGP persisted association |
+| `bgp.persisted-policy-result.v3.schema.json` | `pcap-evidence.bgp.persisted-policy-result.v3` | BGP persisted policy result |
+| `bgp.persisted-query.v3.schema.json` | `pcap-evidence.bgp.persisted-query.v3` | BGP persisted query |
+| `bgp.pipeline-receipt.v1.schema.json` | `pcap-evidence.bgp.pipeline-receipt.v1` | BGP pipeline receipt |
+| `bgp.policy-result.v1.schema.json` | `pcap-evidence.bgp.policy-result.v1` | BGP policy result |
+| `bgp.producer-context.v2.schema.json` | `pcap-evidence.bgp.producer-context.v2` | BGP producer context |
+| `bgp.route-evidence.v2.schema.json` | `pcap-evidence.bgp.route-evidence.v2` | BGP route evidence |
+| `bgp.semantic-route-identity.v2.schema.json` | `pcap-evidence.bgp.semantic-route-identity.v2` | BGP semantic route identity |
+| `bgp.session-snapshot.v2.schema.json` | `pcap-evidence.bgp.session-snapshot.v2` | BGP session snapshot |
+| `bgp.session-summary.v2.schema.json` | `pcap-evidence.bgp.session-summary.v2` | BGP session summary |
+| `bgp.source-journal.v1.schema.json` | `pcap-evidence.bgp.source-journal.v1` | BGP source journal |
+| `bgp.source-sequence.v1.schema.json` | `pcap-evidence.bgp.source-sequence.v1` | BGP source sequence |
+| `dnp3-file-reconciliation.v1.schema.json` | `pcap-evidence.dnp3-file-reconciliation.v1` | DNP3 file reconciliation |
 | `interpretation.v1.schema.json` | `pcap-evidence.interpretation.v1` | `tools.product.comparison` research documents |
 | `container-inspection.v1.schema.json` | `pcap-evidence.container-inspection.v1` | `tools/desktop/worker.py` container-only mode (Python, not the Rust analyzer; hash domain `pcap-evidence/container-inspection/v1`) |
 
@@ -43,6 +85,25 @@ around the event (`event`, `previous_sha256`, `event_sha256`).
   values) is open, but its integers must still fit 32 bits (`data` def).
 - Claim keys are present and `false` (`const: false`).
 
+## The BGP, association-input and DNP3 file reconciliation files
+
+These 42 files were derived from output, not written member by member. The
+inputs were every golden instance plus every document the CLI binaries wrote
+under the workspace tests. Library-test outputs were added only where their
+writer confirmed the variant, such as a BMP Peer Down detail, a route without
+`semantic_identity` from a non-captured source, or a member rendered through
+`optional()`. Members no output showed were filled in from their writers
+(`mp_reach` prefixes, path ids, capability layouts, the unsupported-RIB
+evidence rows).
+
+Each object is closed. A member is required when every observed instance
+carries it, so the variants of one id share one object whose variant-only
+members are optional. `semantic-route-identity.v2` is the exception: it has two
+explicit alternatives, the identity and the opaque-only status of an
+unsupported MRT RIB entry. `decoded` values are open data (`data` def). The
+evidence row renders MRT `seconds` and `microseconds` (u32) as decimal
+strings, an exception to the integer rule that its schema records as written.
+
 ## Validation
 
 `python3 -m scripts.check_schemas` (the `schemas` gate of `scripts/check.py`,
@@ -52,8 +113,8 @@ outputs whole, and validates every object whose id has a file here with
 files use; any other keyword is refused. Every file must validate at least one
 golden output, except those no golden case produces, which `tools/tests` validates
 against pinned samples or vectors (listed in the gate as `VECTOR_ONLY`). Ids in
-the outputs without a file here are listed by the gate, not failed: the BGP
-replay, import and query outputs have no schema file yet.
+the outputs without a file here are listed by the gate, not failed; none is
+listed now.
 
 Structural validation does not check source identity, hash chains, cross-field
 ranges, raw packet bytes, ordered state transitions, provenance, semantic replay

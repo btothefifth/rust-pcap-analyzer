@@ -1,0 +1,82 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:pcap-evidence.bgp.session-summary.v2",
+  "title": "BGP session summary, v2",
+  "$comment": "The id is named in crates/bgp/src/pipeline/manager.rs. Derived from every golden output carrying this id and from every output the CLI binaries wrote under the test suites, then corrected from the writers for members no output showed. Objects are closed; a member is required when every observed instance carries it, so variants of one id (for example accepted and rejected records) share one object whose variant-only members are optional. A nested object with its own `schema` id is checked here only by that id and against its own file where one exists. Integer rule: a value typed 32 bits or narrower is a JSON number (`u32`); a 64-bit or wider value is a decimal string (`dec`). Structural only: hashes, cross-field ranges, ordering and source identity are checked by code.",
+  "type": "object",
+  "required": [
+    "schema",
+    "session",
+    "generation",
+    "session_events",
+    "rib_events",
+    "route_entries",
+    "active_routes",
+    "unresolved_routes",
+    "withdrawn_routes",
+    "superseded_routes",
+    "stale_routes",
+    "rejected_routes",
+    "eor_markers",
+    "gaps",
+    "tainted",
+    "endpoint_rib_claimed"
+  ],
+  "properties": {
+    "schema": {
+      "const": "pcap-evidence.bgp.session-summary.v2"
+    },
+    "session": {
+      "$ref": "#/$defs/dec"
+    },
+    "generation": {
+      "$ref": "#/$defs/dec"
+    },
+    "session_events": {
+      "$ref": "#/$defs/dec"
+    },
+    "rib_events": {
+      "$ref": "#/$defs/dec"
+    },
+    "route_entries": {
+      "$ref": "#/$defs/dec"
+    },
+    "active_routes": {
+      "$ref": "#/$defs/dec"
+    },
+    "unresolved_routes": {
+      "$ref": "#/$defs/dec"
+    },
+    "withdrawn_routes": {
+      "$ref": "#/$defs/dec"
+    },
+    "superseded_routes": {
+      "$ref": "#/$defs/dec"
+    },
+    "stale_routes": {
+      "$ref": "#/$defs/dec"
+    },
+    "rejected_routes": {
+      "$ref": "#/$defs/dec"
+    },
+    "eor_markers": {
+      "$ref": "#/$defs/dec"
+    },
+    "gaps": {
+      "$ref": "#/$defs/dec"
+    },
+    "tainted": {
+      "type": "boolean"
+    },
+    "endpoint_rib_claimed": {
+      "const": false
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "dec": {
+      "type": "string",
+      "pattern": "^-?[0-9]+$"
+    }
+  }
+}

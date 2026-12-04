@@ -1,0 +1,1196 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:pcap-evidence.bgp.bmp-event.v2",
+  "title": "BGP BMP event, v2",
+  "$comment": "The id is named in crates/bgp/src/import/bmp/replay.rs. Derived from every golden output carrying this id and from every output the CLI binaries wrote under the test suites, then corrected from the writers for members no output showed. Objects are closed; a member is required when every observed instance carries it, so variants of one id (for example accepted and rejected records) share one object whose variant-only members are optional. A nested object with its own `schema` id is checked here only by that id and against its own file where one exists. Integer rule: a value typed 32 bits or narrower is a JSON number (`u32`); a 64-bit or wider value is a decimal string (`dec`). Structural only: hashes, cross-field ranges, ordering and source identity are checked by code.",
+  "type": "object",
+  "required": [
+    "schema",
+    "source_id",
+    "checkpoint_id",
+    "batch_sha256",
+    "record_index",
+    "record_range",
+    "message_type",
+    "session",
+    "generation",
+    "peer",
+    "status",
+    "issues",
+    "monitor_coverage_uncertain",
+    "detail",
+    "endpoint_state_established"
+  ],
+  "properties": {
+    "schema": {
+      "const": "pcap-evidence.bgp.bmp-event.v2"
+    },
+    "source_id": {
+      "type": "string"
+    },
+    "checkpoint_id": {
+      "type": "string"
+    },
+    "batch_sha256": {
+      "$ref": "#/$defs/sha256"
+    },
+    "record_index": {
+      "$ref": "#/$defs/dec"
+    },
+    "record_range": {
+      "type": "object",
+      "required": [
+        "start",
+        "end",
+        "sha256"
+      ],
+      "properties": {
+        "start": {
+          "$ref": "#/$defs/dec"
+        },
+        "end": {
+          "$ref": "#/$defs/dec"
+        },
+        "sha256": {
+          "$ref": "#/$defs/sha256"
+        }
+      },
+      "additionalProperties": false
+    },
+    "message_type": {
+      "$ref": "#/$defs/u32"
+    },
+    "session": {
+      "type": "string"
+    },
+    "generation": {
+      "$ref": "#/$defs/dec"
+    },
+    "peer": {
+      "type": "object",
+      "required": [
+        "peer_type",
+        "distinguisher",
+        "address",
+        "asn",
+        "bgp_id",
+        "flags",
+        "seconds",
+        "microseconds",
+        "observed_at_ns",
+        "clock_accuracy"
+      ],
+      "properties": {
+        "peer_type": {
+          "$ref": "#/$defs/u32"
+        },
+        "distinguisher": {
+          "type": "string"
+        },
+        "address": {
+          "type": "string"
+        },
+        "asn": {
+          "$ref": "#/$defs/u32"
+        },
+        "bgp_id": {
+          "type": "string"
+        },
+        "flags": {
+          "$ref": "#/$defs/u32"
+        },
+        "seconds": {
+          "$ref": "#/$defs/u32"
+        },
+        "microseconds": {
+          "$ref": "#/$defs/u32"
+        },
+        "observed_at_ns": {
+          "$ref": "#/$defs/dec"
+        },
+        "clock_accuracy": {
+          "type": "null"
+        }
+      },
+      "additionalProperties": false
+    },
+    "status": {
+      "type": "string"
+    },
+    "issues": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "monitor_coverage_uncertain": {
+      "type": "boolean"
+    },
+    "detail": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "object",
+          "required": [],
+          "properties": {
+            "sent_open": {
+              "type": "object",
+              "required": [
+                "source",
+                "open",
+                "evidence",
+                "wire_source_authentication_established"
+              ],
+              "properties": {
+                "source": {
+                  "type": "object",
+                  "required": [
+                    "source_id",
+                    "container_schema",
+                    "peer"
+                  ],
+                  "properties": {
+                    "source_id": {
+                      "type": "string"
+                    },
+                    "container_schema": {
+                      "type": "string"
+                    },
+                    "peer": {
+                      "type": "object",
+                      "required": [
+                        "peer_type",
+                        "distinguisher",
+                        "address",
+                        "asn",
+                        "bgp_id",
+                        "flags",
+                        "seconds",
+                        "microseconds",
+                        "observed_at_ns",
+                        "clock_accuracy"
+                      ],
+                      "properties": {
+                        "peer_type": {
+                          "$ref": "#/$defs/u32"
+                        },
+                        "distinguisher": {
+                          "type": "string"
+                        },
+                        "address": {
+                          "type": "string"
+                        },
+                        "asn": {
+                          "$ref": "#/$defs/u32"
+                        },
+                        "bgp_id": {
+                          "type": "string"
+                        },
+                        "flags": {
+                          "$ref": "#/$defs/u32"
+                        },
+                        "seconds": {
+                          "$ref": "#/$defs/u32"
+                        },
+                        "microseconds": {
+                          "$ref": "#/$defs/u32"
+                        },
+                        "observed_at_ns": {
+                          "$ref": "#/$defs/dec"
+                        },
+                        "clock_accuracy": {
+                          "type": "null"
+                        }
+                      },
+                      "additionalProperties": false
+                    }
+                  },
+                  "additionalProperties": false
+                },
+                "open": {
+                  "type": "object",
+                  "required": [
+                    "version",
+                    "autonomous_system",
+                    "hold_time",
+                    "identifier",
+                    "four_octet_asn",
+                    "capabilities",
+                    "extended_optional_parameters",
+                    "field_ranges",
+                    "parameters",
+                    "capability_occurrences",
+                    "ambiguous",
+                    "negotiation_established"
+                  ],
+                  "properties": {
+                    "version": {
+                      "$ref": "#/$defs/u32"
+                    },
+                    "autonomous_system": {
+                      "$ref": "#/$defs/u32"
+                    },
+                    "hold_time": {
+                      "$ref": "#/$defs/u32"
+                    },
+                    "identifier": {
+                      "type": "string"
+                    },
+                    "four_octet_asn": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/$defs/u32"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "capabilities": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/$defs/u32"
+                      }
+                    },
+                    "extended_optional_parameters": {
+                      "type": "boolean"
+                    },
+                    "field_ranges": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "name",
+                          "start",
+                          "end"
+                        ],
+                        "properties": {
+                          "name": {
+                            "type": "string"
+                          },
+                          "start": {
+                            "$ref": "#/$defs/dec"
+                          },
+                          "end": {
+                            "$ref": "#/$defs/dec"
+                          }
+                        },
+                        "additionalProperties": false
+                      }
+                    },
+                    "parameters": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "type",
+                          "start",
+                          "end",
+                          "value_start",
+                          "sha256",
+                          "interpretation"
+                        ],
+                        "properties": {
+                          "type": {
+                            "$ref": "#/$defs/u32"
+                          },
+                          "start": {
+                            "$ref": "#/$defs/dec"
+                          },
+                          "end": {
+                            "$ref": "#/$defs/dec"
+                          },
+                          "value_start": {
+                            "$ref": "#/$defs/dec"
+                          },
+                          "sha256": {
+                            "$ref": "#/$defs/sha256"
+                          },
+                          "interpretation": {
+                            "type": "string"
+                          }
+                        },
+                        "additionalProperties": false
+                      }
+                    },
+                    "capability_occurrences": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "code",
+                          "length",
+                          "start",
+                          "end",
+                          "value_start",
+                          "value_end",
+                          "parameter_start",
+                          "parameter_end",
+                          "sha256",
+                          "decoded",
+                          "valid",
+                          "invalid_reason",
+                          "repetition",
+                          "interpretation"
+                        ],
+                        "properties": {
+                          "code": {
+                            "$ref": "#/$defs/u32"
+                          },
+                          "length": {
+                            "$ref": "#/$defs/u32"
+                          },
+                          "start": {
+                            "$ref": "#/$defs/dec"
+                          },
+                          "end": {
+                            "$ref": "#/$defs/dec"
+                          },
+                          "value_start": {
+                            "$ref": "#/$defs/dec"
+                          },
+                          "value_end": {
+                            "$ref": "#/$defs/dec"
+                          },
+                          "parameter_start": {
+                            "$ref": "#/$defs/dec"
+                          },
+                          "parameter_end": {
+                            "$ref": "#/$defs/dec"
+                          },
+                          "sha256": {
+                            "$ref": "#/$defs/sha256"
+                          },
+                          "decoded": {
+                            "$ref": "#/$defs/data"
+                          },
+                          "valid": {
+                            "type": "boolean"
+                          },
+                          "invalid_reason": {
+                            "anyOf": [
+                              {
+                                "type": "null"
+                              },
+                              {
+                                "type": "string"
+                              }
+                            ]
+                          },
+                          "repetition": {
+                            "type": "string"
+                          },
+                          "interpretation": {
+                            "type": "string"
+                          }
+                        },
+                        "additionalProperties": false
+                      }
+                    },
+                    "ambiguous": {
+                      "type": "boolean"
+                    },
+                    "negotiation_established": {
+                      "const": false
+                    }
+                  },
+                  "additionalProperties": false
+                },
+                "evidence": {
+                  "type": "object",
+                  "required": [
+                    "start",
+                    "end",
+                    "sha256"
+                  ],
+                  "properties": {
+                    "start": {
+                      "$ref": "#/$defs/dec"
+                    },
+                    "end": {
+                      "$ref": "#/$defs/dec"
+                    },
+                    "sha256": {
+                      "$ref": "#/$defs/sha256"
+                    }
+                  },
+                  "additionalProperties": false
+                },
+                "wire_source_authentication_established": {
+                  "const": false
+                }
+              },
+              "additionalProperties": false
+            },
+            "received_open": {
+              "type": "object",
+              "required": [
+                "source",
+                "open",
+                "evidence",
+                "wire_source_authentication_established"
+              ],
+              "properties": {
+                "source": {
+                  "type": "object",
+                  "required": [
+                    "source_id",
+                    "container_schema",
+                    "peer"
+                  ],
+                  "properties": {
+                    "source_id": {
+                      "type": "string"
+                    },
+                    "container_schema": {
+                      "type": "string"
+                    },
+                    "peer": {
+                      "type": "object",
+                      "required": [
+                        "peer_type",
+                        "distinguisher",
+                        "address",
+                        "asn",
+                        "bgp_id",
+                        "flags",
+                        "seconds",
+                        "microseconds",
+                        "observed_at_ns",
+                        "clock_accuracy"
+                      ],
+                      "properties": {
+                        "peer_type": {
+                          "$ref": "#/$defs/u32"
+                        },
+                        "distinguisher": {
+                          "type": "string"
+                        },
+                        "address": {
+                          "type": "string"
+                        },
+                        "asn": {
+                          "$ref": "#/$defs/u32"
+                        },
+                        "bgp_id": {
+                          "type": "string"
+                        },
+                        "flags": {
+                          "$ref": "#/$defs/u32"
+                        },
+                        "seconds": {
+                          "$ref": "#/$defs/u32"
+                        },
+                        "microseconds": {
+                          "$ref": "#/$defs/u32"
+                        },
+                        "observed_at_ns": {
+                          "$ref": "#/$defs/dec"
+                        },
+                        "clock_accuracy": {
+                          "type": "null"
+                        }
+                      },
+                      "additionalProperties": false
+                    }
+                  },
+                  "additionalProperties": false
+                },
+                "open": {
+                  "type": "object",
+                  "required": [
+                    "version",
+                    "autonomous_system",
+                    "hold_time",
+                    "identifier",
+                    "four_octet_asn",
+                    "capabilities",
+                    "extended_optional_parameters",
+                    "field_ranges",
+                    "parameters",
+                    "capability_occurrences",
+                    "ambiguous",
+                    "negotiation_established"
+                  ],
+                  "properties": {
+                    "version": {
+                      "$ref": "#/$defs/u32"
+                    },
+                    "autonomous_system": {
+                      "$ref": "#/$defs/u32"
+                    },
+                    "hold_time": {
+                      "$ref": "#/$defs/u32"
+                    },
+                    "identifier": {
+                      "type": "string"
+                    },
+                    "four_octet_asn": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/$defs/u32"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "capabilities": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/$defs/u32"
+                      }
+                    },
+                    "extended_optional_parameters": {
+                      "type": "boolean"
+                    },
+                    "field_ranges": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "name",
+                          "start",
+                          "end"
+                        ],
+                        "properties": {
+                          "name": {
+                            "type": "string"
+                          },
+                          "start": {
+                            "$ref": "#/$defs/dec"
+                          },
+                          "end": {
+                            "$ref": "#/$defs/dec"
+                          }
+                        },
+                        "additionalProperties": false
+                      }
+                    },
+                    "parameters": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "type",
+                          "start",
+                          "end",
+                          "value_start",
+                          "sha256",
+                          "interpretation"
+                        ],
+                        "properties": {
+                          "type": {
+                            "$ref": "#/$defs/u32"
+                          },
+                          "start": {
+                            "$ref": "#/$defs/dec"
+                          },
+                          "end": {
+                            "$ref": "#/$defs/dec"
+                          },
+                          "value_start": {
+                            "$ref": "#/$defs/dec"
+                          },
+                          "sha256": {
+                            "$ref": "#/$defs/sha256"
+                          },
+                          "interpretation": {
+                            "type": "string"
+                          }
+                        },
+                        "additionalProperties": false
+                      }
+                    },
+                    "capability_occurrences": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "code",
+                          "length",
+                          "start",
+                          "end",
+                          "value_start",
+                          "value_end",
+                          "parameter_start",
+                          "parameter_end",
+                          "sha256",
+                          "decoded",
+                          "valid",
+                          "invalid_reason",
+                          "repetition",
+                          "interpretation"
+                        ],
+                        "properties": {
+                          "code": {
+                            "$ref": "#/$defs/u32"
+                          },
+                          "length": {
+                            "$ref": "#/$defs/u32"
+                          },
+                          "start": {
+                            "$ref": "#/$defs/dec"
+                          },
+                          "end": {
+                            "$ref": "#/$defs/dec"
+                          },
+                          "value_start": {
+                            "$ref": "#/$defs/dec"
+                          },
+                          "value_end": {
+                            "$ref": "#/$defs/dec"
+                          },
+                          "parameter_start": {
+                            "$ref": "#/$defs/dec"
+                          },
+                          "parameter_end": {
+                            "$ref": "#/$defs/dec"
+                          },
+                          "sha256": {
+                            "$ref": "#/$defs/sha256"
+                          },
+                          "decoded": {
+                            "$ref": "#/$defs/data"
+                          },
+                          "valid": {
+                            "type": "boolean"
+                          },
+                          "invalid_reason": {
+                            "anyOf": [
+                              {
+                                "type": "null"
+                              },
+                              {
+                                "type": "string"
+                              }
+                            ]
+                          },
+                          "repetition": {
+                            "type": "string"
+                          },
+                          "interpretation": {
+                            "type": "string"
+                          }
+                        },
+                        "additionalProperties": false
+                      }
+                    },
+                    "ambiguous": {
+                      "type": "boolean"
+                    },
+                    "negotiation_established": {
+                      "const": false
+                    }
+                  },
+                  "additionalProperties": false
+                },
+                "evidence": {
+                  "type": "object",
+                  "required": [
+                    "start",
+                    "end",
+                    "sha256"
+                  ],
+                  "properties": {
+                    "start": {
+                      "$ref": "#/$defs/dec"
+                    },
+                    "end": {
+                      "$ref": "#/$defs/dec"
+                    },
+                    "sha256": {
+                      "$ref": "#/$defs/sha256"
+                    }
+                  },
+                  "additionalProperties": false
+                },
+                "wire_source_authentication_established": {
+                  "const": false
+                }
+              },
+              "additionalProperties": false
+            },
+            "local_address": {
+              "type": "string"
+            },
+            "local_port": {
+              "$ref": "#/$defs/u32"
+            },
+            "remote_port": {
+              "$ref": "#/$defs/u32"
+            },
+            "negotiation_established": {
+              "const": false
+            },
+            "context_basis": {
+              "type": "string"
+            },
+            "attribute_ranges": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": [
+                  "type",
+                  "flags",
+                  "start",
+                  "end",
+                  "sha256",
+                  "value_start",
+                  "value_end",
+                  "decoded",
+                  "interpretation",
+                  "repetition",
+                  "validation",
+                  "disposition",
+                  "peer_relationship",
+                  "peer_relationship_unresolved",
+                  "peer_relationship_basis"
+                ],
+                "properties": {
+                  "type": {
+                    "$ref": "#/$defs/u32"
+                  },
+                  "flags": {
+                    "$ref": "#/$defs/u32"
+                  },
+                  "start": {
+                    "$ref": "#/$defs/dec"
+                  },
+                  "end": {
+                    "$ref": "#/$defs/dec"
+                  },
+                  "sha256": {
+                    "$ref": "#/$defs/sha256"
+                  },
+                  "value_start": {
+                    "$ref": "#/$defs/dec"
+                  },
+                  "value_end": {
+                    "$ref": "#/$defs/dec"
+                  },
+                  "decoded": {
+                    "$ref": "#/$defs/data"
+                  },
+                  "interpretation": {
+                    "type": "string"
+                  },
+                  "repetition": {
+                    "type": "string"
+                  },
+                  "validation": {
+                    "type": "object",
+                    "required": [
+                      "known",
+                      "expected_flags",
+                      "flags_valid",
+                      "reserved_bits_nonzero",
+                      "partial_bit_unexpected",
+                      "length_valid",
+                      "multiplicity_valid"
+                    ],
+                    "properties": {
+                      "known": {
+                        "type": "boolean"
+                      },
+                      "expected_flags": {
+                        "$ref": "#/$defs/u32"
+                      },
+                      "flags_valid": {
+                        "type": "boolean"
+                      },
+                      "reserved_bits_nonzero": {
+                        "type": "boolean"
+                      },
+                      "partial_bit_unexpected": {
+                        "type": "boolean"
+                      },
+                      "length_valid": {
+                        "type": "boolean"
+                      },
+                      "multiplicity_valid": {
+                        "type": "boolean"
+                      }
+                    },
+                    "additionalProperties": false
+                  },
+                  "disposition": {
+                    "type": "string"
+                  },
+                  "peer_relationship": {
+                    "anyOf": [
+                      {
+                        "type": "null"
+                      },
+                      {
+                        "type": "string"
+                      }
+                    ]
+                  },
+                  "peer_relationship_unresolved": {
+                    "type": "boolean"
+                  },
+                  "peer_relationship_basis": {
+                    "anyOf": [
+                      {
+                        "type": "null"
+                      },
+                      {
+                        "type": "string"
+                      }
+                    ]
+                  }
+                },
+                "additionalProperties": false
+              }
+            },
+            "disposition": {
+              "type": "string"
+            },
+            "known_disposition": {
+              "type": "string"
+            },
+            "route_projection_incomplete": {
+              "type": "boolean"
+            },
+            "internal_local_pref_missing": {
+              "type": "boolean"
+            },
+            "malformed_attribute_envelope": {
+              "anyOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "type": "object",
+                  "required": [
+                    "reason",
+                    "type",
+                    "start",
+                    "end",
+                    "sha256"
+                  ],
+                  "properties": {
+                    "reason": {
+                      "type": "string"
+                    },
+                    "type": {
+                      "$ref": "#/$defs/u32"
+                    },
+                    "start": {
+                      "$ref": "#/$defs/dec"
+                    },
+                    "end": {
+                      "$ref": "#/$defs/dec"
+                    },
+                    "sha256": {
+                      "$ref": "#/$defs/sha256"
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              ]
+            },
+            "peer_relationship": {
+              "type": "string"
+            },
+            "peer_relationship_basis": {
+              "type": "string"
+            },
+            "peer_relationship_unresolved": {
+              "type": "boolean"
+            },
+            "end_of_rib": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": [
+                  "afi",
+                  "safi"
+                ],
+                "properties": {
+                  "afi": {
+                    "$ref": "#/$defs/u32"
+                  },
+                  "safi": {
+                    "$ref": "#/$defs/u32"
+                  }
+                },
+                "additionalProperties": false
+              }
+            },
+            "as4_reconstruction": {
+              "type": "object",
+              "required": [
+                "status",
+                "effective_as_path",
+                "effective_aggregator",
+                "base_as_path_start",
+                "as4_path_start",
+                "base_aggregator_start",
+                "as4_aggregator_start"
+              ],
+              "properties": {
+                "status": {
+                  "type": "string"
+                },
+                "effective_as_path": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "required": [
+                      "kind",
+                      "values"
+                    ],
+                    "properties": {
+                      "kind": {
+                        "$ref": "#/$defs/u32"
+                      },
+                      "values": {
+                        "type": "array",
+                        "items": {
+                          "$ref": "#/$defs/u32"
+                        }
+                      }
+                    },
+                    "additionalProperties": false
+                  }
+                },
+                "effective_aggregator": {
+                  "anyOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "type": "string"
+                    }
+                  ]
+                },
+                "base_as_path_start": {
+                  "type": "string"
+                },
+                "as4_path_start": {
+                  "anyOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "type": "string"
+                    }
+                  ]
+                },
+                "base_aggregator_start": {
+                  "anyOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "type": "string"
+                    }
+                  ]
+                },
+                "as4_aggregator_start": {
+                  "anyOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "type": "string"
+                    }
+                  ]
+                }
+              },
+              "additionalProperties": false
+            },
+            "opaque_nlri": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": [
+                  "kind",
+                  "action",
+                  "start",
+                  "end",
+                  "sha256",
+                  "prefix"
+                ],
+                "properties": {
+                  "kind": {
+                    "type": "string"
+                  },
+                  "action": {
+                    "type": "string"
+                  },
+                  "start": {
+                    "$ref": "#/$defs/dec"
+                  },
+                  "end": {
+                    "$ref": "#/$defs/dec"
+                  },
+                  "sha256": {
+                    "$ref": "#/$defs/sha256"
+                  },
+                  "prefix": {
+                    "type": "object",
+                    "required": [
+                      "afi",
+                      "safi",
+                      "length",
+                      "address"
+                    ],
+                    "properties": {
+                      "afi": {
+                        "$ref": "#/$defs/u32"
+                      },
+                      "safi": {
+                        "$ref": "#/$defs/u32"
+                      },
+                      "length": {
+                        "$ref": "#/$defs/u32"
+                      },
+                      "address": {
+                        "type": "string"
+                      }
+                    },
+                    "additionalProperties": false
+                  }
+                },
+                "additionalProperties": false
+              }
+            },
+            "missing_mandatory_attributes": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/u32"
+              }
+            },
+            "capability_context_basis": {
+              "type": "string"
+            },
+            "container_layout": {
+              "type": "object",
+              "required": [
+                "asn_width",
+                "layout_source"
+              ],
+              "properties": {
+                "asn_width": {
+                  "$ref": "#/$defs/u32"
+                },
+                "layout_source": {
+                  "type": "string"
+                }
+              },
+              "additionalProperties": false
+            },
+            "bmp_policy_view": {
+              "type": "string"
+            },
+            "message_range": {
+              "type": "object",
+              "required": [
+                "start",
+                "end",
+                "sha256"
+              ],
+              "properties": {
+                "start": {
+                  "$ref": "#/$defs/dec"
+                },
+                "end": {
+                  "$ref": "#/$defs/dec"
+                },
+                "sha256": {
+                  "$ref": "#/$defs/sha256"
+                }
+              },
+              "additionalProperties": false
+            },
+            "affected_scopes": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": [
+                  "session",
+                  "generation"
+                ],
+                "properties": {
+                  "session": {
+                    "type": "string"
+                  },
+                  "generation": {
+                    "$ref": "#/$defs/dec"
+                  }
+                },
+                "additionalProperties": false
+              }
+            },
+            "reason": {
+              "$ref": "#/$defs/u32"
+            },
+            "endpoint_down_established": {
+              "const": false
+            },
+            "coverage_closed": {
+              "type": "boolean"
+            },
+            "reported_bgp_down": {
+              "type": "boolean"
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "endpoint_state_established": {
+      "const": false
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "data": {
+      "$comment": "Open data carried as its producer rendered it: any JSON value whose integers fit 32 bits; wider integers are decimal strings.",
+      "anyOf": [
+        {
+          "type": [
+            "null",
+            "boolean",
+            "string"
+          ]
+        },
+        {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/data"
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/data"
+          }
+        }
+      ]
+    },
+    "dec": {
+      "type": "string",
+      "pattern": "^-?[0-9]+$"
+    },
+    "sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "u32": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 4294967295
+    }
+  }
+}

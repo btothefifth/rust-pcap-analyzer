@@ -1,0 +1,156 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:pcap-evidence.bgp.mrt-record-summary.v1",
+  "title": "BGP MRT record summary, v1",
+  "$comment": "The id is named in crates/bgp/src/store/mrt_blob/mod.rs. Derived from every golden output carrying this id and from every output the CLI binaries wrote under the test suites, then corrected from the writers for members no output showed. Objects are closed; a member is required when every observed instance carries it, so variants of one id (for example accepted and rejected records) share one object whose variant-only members are optional. A nested object with its own `schema` id is checked here only by that id and against its own file where one exists. Integer rule: a value typed 32 bits or narrower is a JSON number (`u32`); a 64-bit or wider value is a decimal string (`dec`). Structural only: hashes, cross-field ranges, ordering and source identity are checked by code.",
+  "type": "object",
+  "required": [
+    "schema",
+    "offset",
+    "length",
+    "record_type",
+    "subtype",
+    "seconds",
+    "microseconds",
+    "sha256",
+    "body"
+  ],
+  "properties": {
+    "schema": {
+      "const": "pcap-evidence.bgp.mrt-record-summary.v1"
+    },
+    "offset": {
+      "$ref": "#/$defs/dec"
+    },
+    "length": {
+      "$ref": "#/$defs/u32"
+    },
+    "record_type": {
+      "$ref": "#/$defs/u32"
+    },
+    "subtype": {
+      "$ref": "#/$defs/u32"
+    },
+    "seconds": {
+      "$ref": "#/$defs/u32"
+    },
+    "microseconds": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/u32"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "sha256": {
+      "$ref": "#/$defs/sha256"
+    },
+    "body": {
+      "type": "object",
+      "required": [
+        "kind"
+      ],
+      "properties": {
+        "kind": {
+          "type": "string"
+        },
+        "peer_asn": {
+          "$ref": "#/$defs/u32"
+        },
+        "local_asn": {
+          "$ref": "#/$defs/u32"
+        },
+        "peer_address": {
+          "type": "string"
+        },
+        "local_address": {
+          "type": "string"
+        },
+        "locally_generated": {
+          "type": "boolean"
+        },
+        "add_path": {
+          "type": "boolean"
+        },
+        "payload": {
+          "type": "string"
+        },
+        "old_state": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/u32"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "new_state": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/u32"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "peers": {
+          "type": "string"
+        },
+        "sequence": {
+          "$ref": "#/$defs/u32"
+        },
+        "prefix": {
+          "type": "object",
+          "required": [
+            "afi",
+            "safi",
+            "length",
+            "address"
+          ],
+          "properties": {
+            "afi": {
+              "$ref": "#/$defs/u32"
+            },
+            "safi": {
+              "$ref": "#/$defs/u32"
+            },
+            "length": {
+              "$ref": "#/$defs/u32"
+            },
+            "address": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        },
+        "entries": {
+          "type": "string"
+        },
+        "peer_table_offset": {
+          "$ref": "#/$defs/dec"
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "dec": {
+      "type": "string",
+      "pattern": "^-?[0-9]+$"
+    },
+    "sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "u32": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 4294967295
+    }
+  }
+}

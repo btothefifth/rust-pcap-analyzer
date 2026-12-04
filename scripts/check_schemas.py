@@ -9,8 +9,8 @@ only as digests. Each JSON document, NDJSON line and written file is searched fo
 objects that carry a `schema` id; an object whose id has a schema file is validated
 against it, with `tools.schemas` (the standard-library validator for the keywords
 the schemas use). A product framing object has no `schema` member and is found by
-its `decoder_version`. An NDJSON line around an event is validated against its
-schema's `$defs/line`.
+its `decoder_version`. An NDJSON line around an event (an object with an `event`
+member and no id of its own) is validated against the event schema's `$defs/line`.
 
 Every schema file must validate at least one golden instance, except the files in
 VECTOR_ONLY, which no golden case produces and which their tools/tests vectors cover.
@@ -50,6 +50,50 @@ BY_ID = {
     "pcap-evidence.bgp.association.v2": "bgp.association.schema.json",
     "pcap-evidence.bgp.association.v3": "bgp.association.v3.schema.json",
     "pcap-evidence.bgp.captured-source-event.v4": "bgp.captured-source-event.v4.schema.json",
+    "pcap-evidence.association-input.v1": "association-input.v1.schema.json",
+    "pcap-evidence.association-input.v3": "association-input.v3.schema.json",
+    "pcap-evidence.bgp.adj-rib-in-candidate.v1": "bgp.adj-rib-in-candidate.v1.schema.json",
+    "pcap-evidence.bgp.bgp4mp-candidate.v2": "bgp.bgp4mp-candidate.v2.schema.json",
+    "pcap-evidence.bgp.bmp-container.v2": "bgp.bmp-container.v2.schema.json",
+    "pcap-evidence.bgp.bmp-event.v2": "bgp.bmp-event.v2.schema.json",
+    "pcap-evidence.bgp.bmp-export.v1": "bgp.bmp-export.v1.schema.json",
+    "pcap-evidence.bgp.bmp-import-receipt.v1": "bgp.bmp-import-receipt.v1.schema.json",
+    "pcap-evidence.bgp.bmp-observation.v2": "bgp.bmp-observation.v2.schema.json",
+    "pcap-evidence.bgp.bmp-replay.v1": "bgp.bmp-replay.v1.schema.json",
+    "pcap-evidence.bgp.bmp-rib-export.v1": "bgp.bmp-rib-export.v1.schema.json",
+    "pcap-evidence.bgp.bmp-source-store.v2": "bgp.bmp-source-store.v2.schema.json",
+    "pcap-evidence.bgp.candidate-state.v1": "bgp.candidate-state.v1.schema.json",
+    "pcap-evidence.bgp.captured-source-event.v3": "bgp.captured-source-event.v3.schema.json",
+    "pcap-evidence.bgp.changes.v2": "bgp.changes.v2.schema.json",
+    "pcap-evidence.bgp.evidence-manifest.v1": "bgp.evidence-manifest.v1.schema.json",
+    "pcap-evidence.bgp.evidence-row.v1": "bgp.evidence-row.v1.schema.json",
+    "pcap-evidence.bgp.export-header.v1": "bgp.export-header.v1.schema.json",
+    "pcap-evidence.bgp.export-header.v4": "bgp.export-header.v4.schema.json",
+    "pcap-evidence.bgp.import-context.v1": "bgp.import-context.v1.schema.json",
+    "pcap-evidence.bgp.imported-attribute-occurrences.v2": (
+        "bgp.imported-attribute-occurrences.v2.schema.json"
+    ),
+    "pcap-evidence.bgp.journal-replay.v1": "bgp.journal-replay.v1.schema.json",
+    "pcap-evidence.bgp.mrt-import-receipt.v2": "bgp.mrt-import-receipt.v2.schema.json",
+    "pcap-evidence.bgp.mrt-observation.v1": "bgp.mrt-observation.v1.schema.json",
+    "pcap-evidence.bgp.mrt-record-summary.v1": "bgp.mrt-record-summary.v1.schema.json",
+    "pcap-evidence.bgp.mrt-replay.v4": "bgp.mrt-replay.v4.schema.json",
+    "pcap-evidence.bgp.mrt-session-event.v2": "bgp.mrt-session-event.v2.schema.json",
+    "pcap-evidence.bgp.mrt-source-store.v1": "bgp.mrt-source-store.v1.schema.json",
+    "pcap-evidence.bgp.mrt-stream-receipt.v3": "bgp.mrt-stream-receipt.v3.schema.json",
+    "pcap-evidence.bgp.persisted-association.v1": "bgp.persisted-association.v1.schema.json",
+    "pcap-evidence.bgp.persisted-policy-result.v3": "bgp.persisted-policy-result.v3.schema.json",
+    "pcap-evidence.bgp.persisted-query.v3": "bgp.persisted-query.v3.schema.json",
+    "pcap-evidence.bgp.pipeline-receipt.v1": "bgp.pipeline-receipt.v1.schema.json",
+    "pcap-evidence.bgp.policy-result.v1": "bgp.policy-result.v1.schema.json",
+    "pcap-evidence.bgp.producer-context.v2": "bgp.producer-context.v2.schema.json",
+    "pcap-evidence.bgp.route-evidence.v2": "bgp.route-evidence.v2.schema.json",
+    "pcap-evidence.bgp.semantic-route-identity.v2": "bgp.semantic-route-identity.v2.schema.json",
+    "pcap-evidence.bgp.session-snapshot.v2": "bgp.session-snapshot.v2.schema.json",
+    "pcap-evidence.bgp.session-summary.v2": "bgp.session-summary.v2.schema.json",
+    "pcap-evidence.bgp.source-journal.v1": "bgp.source-journal.v1.schema.json",
+    "pcap-evidence.bgp.source-sequence.v1": "bgp.source-sequence.v1.schema.json",
+    "pcap-evidence.dnp3-file-reconciliation.v1": "dnp3-file-reconciliation.v1.schema.json",
     "pcap-evidence.interpretation.v1": "interpretation.v1.schema.json",
     "pcap-evidence.container-inspection.v1": "container-inspection.v1.schema.json",
 }
@@ -158,7 +202,9 @@ def main() -> int:
                     if isinstance(decoder, str) and decoder in BY_DECODER:
                         check(BY_DECODER[decoder], value, None, where)
                     event = value.get("event")
-                    if isinstance(event, dict) and event.get("schema") in BY_ID:
+                    # An NDJSON line wraps an event and carries no id of its own; an
+                    # object with its own id (a BGP evidence row) is validated by it.
+                    if sid is None and isinstance(event, dict) and event.get("schema") in BY_ID:
                         name = BY_ID[event["schema"]]
                         line = validators[name].root.get("$defs", {}).get("line")
                         if line is None:

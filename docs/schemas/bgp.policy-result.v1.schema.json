@@ -1,0 +1,158 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:pcap-evidence.bgp.policy-result.v1",
+  "title": "BGP policy result, v1",
+  "$comment": "The id is named in crates/bgp/src/analysis/policy.rs. Derived from every golden output carrying this id and from every output the CLI binaries wrote under the test suites, then corrected from the writers for members no output showed. Objects are closed; a member is required when every observed instance carries it, so variants of one id (for example accepted and rejected records) share one object whose variant-only members are optional. A nested object with its own `schema` id is checked here only by that id and against its own file where one exists. Integer rule: a value typed 32 bits or narrower is a JSON number (`u32`); a 64-bit or wider value is a decimal string (`dec`). Structural only: hashes, cross-field ranges, ordering and source identity are checked by code.",
+  "type": "object",
+  "required": [
+    "candidate_set_fingerprint_sha256",
+    "candidate_store_binding",
+    "comparisons",
+    "config_fingerprint_sha256",
+    "config_provenance",
+    "endpoint_rib_established",
+    "excluded",
+    "identity_scope",
+    "propagated_route_established",
+    "schema",
+    "selected",
+    "unresolved"
+  ],
+  "properties": {
+    "candidate_set_fingerprint_sha256": {
+      "$ref": "#/$defs/sha256"
+    },
+    "candidate_store_binding": {
+      "type": "string"
+    },
+    "comparisons": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "left_id",
+          "result",
+          "right_id",
+          "steps"
+        ],
+        "properties": {
+          "left_id": {
+            "type": "string"
+          },
+          "result": {
+            "type": "string"
+          },
+          "right_id": {
+            "type": "string"
+          },
+          "steps": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "criterion",
+                "left",
+                "reason",
+                "result",
+                "right"
+              ],
+              "properties": {
+                "criterion": {
+                  "type": "string"
+                },
+                "left": {
+                  "anyOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "type": "string"
+                    }
+                  ]
+                },
+                "reason": {
+                  "type": "string"
+                },
+                "result": {
+                  "type": "string"
+                },
+                "right": {
+                  "anyOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "type": "string"
+                    }
+                  ]
+                }
+              },
+              "additionalProperties": false
+            }
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "config_fingerprint_sha256": {
+      "$ref": "#/$defs/sha256"
+    },
+    "config_provenance": {
+      "type": "string"
+    },
+    "endpoint_rib_established": {
+      "const": false
+    },
+    "excluded": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "status"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "identity_scope": {
+      "type": "string"
+    },
+    "propagated_route_established": {
+      "const": false
+    },
+    "schema": {
+      "const": "pcap-evidence.bgp.policy-result.v1"
+    },
+    "selected": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "unresolved": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    }
+  }
+}

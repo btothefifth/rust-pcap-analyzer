@@ -1,0 +1,450 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:pcap-evidence.bgp.session-snapshot.v2",
+  "title": "BGP session snapshot, v2",
+  "$comment": "The id is named in crates/bgp/src/pipeline/manager.rs. Derived from every golden output carrying this id and from every output the CLI binaries wrote under the test suites, then corrected from the writers for members no output showed. Objects are closed; a member is required when every observed instance carries it, so variants of one id (for example accepted and rejected records) share one object whose variant-only members are optional. A nested object with its own `schema` id is checked here only by that id and against its own file where one exists. Integer rule: a value typed 32 bits or narrower is a JSON number (`u32`); a 64-bit or wider value is a decimal string (`dec`). Structural only: hashes, cross-field ranges, ordering and source identity are checked by code.",
+  "type": "object",
+  "required": [
+    "schema",
+    "summary",
+    "state",
+    "endpoint_state_claimed"
+  ],
+  "properties": {
+    "schema": {
+      "const": "pcap-evidence.bgp.session-snapshot.v2"
+    },
+    "summary": {
+      "type": "object",
+      "required": [
+        "schema"
+      ],
+      "properties": {
+        "schema": {
+          "const": "pcap-evidence.bgp.session-summary.v2"
+        }
+      }
+    },
+    "state": {
+      "type": "object",
+      "required": [
+        "source_kind",
+        "source_id",
+        "partition_id",
+        "session",
+        "generation",
+        "capability_context",
+        "directions",
+        "gap_reasons",
+        "reset_records",
+        "closed_by_notification",
+        "identity_conflict",
+        "routes",
+        "endpoint_rib_claimed"
+      ],
+      "properties": {
+        "source_kind": {
+          "type": "string"
+        },
+        "source_id": {
+          "type": "string"
+        },
+        "partition_id": {
+          "type": "string"
+        },
+        "session": {
+          "$ref": "#/$defs/dec"
+        },
+        "generation": {
+          "$ref": "#/$defs/dec"
+        },
+        "capability_context": {
+          "type": "object",
+          "required": [
+            "status"
+          ],
+          "properties": {
+            "status": {
+              "type": "string"
+            },
+            "reason": {
+              "type": "string"
+            },
+            "common_codes": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/u32"
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        "directions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "direction",
+              "open_alternatives",
+              "keepalives",
+              "updates",
+              "notifications",
+              "route_refreshes",
+              "end_of_rib",
+              "stale_markers"
+            ],
+            "properties": {
+              "direction": {
+                "$ref": "#/$defs/u32"
+              },
+              "open_alternatives": {
+                "type": "string"
+              },
+              "keepalives": {
+                "type": "string"
+              },
+              "updates": {
+                "type": "string"
+              },
+              "notifications": {
+                "type": "string"
+              },
+              "route_refreshes": {
+                "type": "string"
+              },
+              "end_of_rib": {
+                "type": "string"
+              },
+              "stale_markers": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "gap_reasons": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "reset_records": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "closed_by_notification": {
+          "type": "boolean"
+        },
+        "identity_conflict": {
+          "type": "boolean"
+        },
+        "routes": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "scope",
+              "family",
+              "prefix",
+              "path_id",
+              "status",
+              "last_witness",
+              "versions"
+            ],
+            "properties": {
+              "scope": {
+                "type": "object",
+                "required": [
+                  "source_kind",
+                  "source_id",
+                  "partition_id",
+                  "session",
+                  "generation",
+                  "direction",
+                  "peer"
+                ],
+                "properties": {
+                  "source_kind": {
+                    "type": "string"
+                  },
+                  "source_id": {
+                    "type": "string"
+                  },
+                  "partition_id": {
+                    "type": "string"
+                  },
+                  "session": {
+                    "$ref": "#/$defs/dec"
+                  },
+                  "generation": {
+                    "$ref": "#/$defs/dec"
+                  },
+                  "direction": {
+                    "$ref": "#/$defs/u32"
+                  },
+                  "peer": {
+                    "anyOf": [
+                      {
+                        "type": "null"
+                      },
+                      {
+                        "type": "string"
+                      }
+                    ]
+                  }
+                },
+                "additionalProperties": false
+              },
+              "family": {
+                "type": "object",
+                "required": [
+                  "afi",
+                  "safi"
+                ],
+                "properties": {
+                  "afi": {
+                    "$ref": "#/$defs/u32"
+                  },
+                  "safi": {
+                    "$ref": "#/$defs/u32"
+                  }
+                },
+                "additionalProperties": false
+              },
+              "prefix": {
+                "type": "object",
+                "required": [
+                  "afi",
+                  "safi",
+                  "length",
+                  "address"
+                ],
+                "properties": {
+                  "afi": {
+                    "$ref": "#/$defs/u32"
+                  },
+                  "safi": {
+                    "$ref": "#/$defs/u32"
+                  },
+                  "length": {
+                    "$ref": "#/$defs/u32"
+                  },
+                  "address": {
+                    "type": "string"
+                  }
+                },
+                "additionalProperties": false
+              },
+              "path_id": {
+                "$ref": "#/$defs/path_id"
+              },
+              "status": {
+                "type": "string"
+              },
+              "last_witness": {
+                "type": "string"
+              },
+              "versions": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "attribute_identity",
+                    "attributes",
+                    "witnesses",
+                    "disposition"
+                  ],
+                  "properties": {
+                    "attribute_identity": {
+                      "type": "string"
+                    },
+                    "attributes": {
+                      "type": "object",
+                      "required": [
+                        "aggregator",
+                        "as_path",
+                        "cluster_list",
+                        "communities",
+                        "local_preference",
+                        "med",
+                        "mp_reach",
+                        "mp_unreach",
+                        "next_hop",
+                        "origin",
+                        "originator_id"
+                      ],
+                      "properties": {
+                        "aggregator": {
+                          "anyOf": [
+                            {
+                              "type": "null"
+                            },
+                            {
+                              "type": "string"
+                            }
+                          ]
+                        },
+                        "as_path": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "required": [
+                              "kind",
+                              "values"
+                            ],
+                            "properties": {
+                              "kind": {
+                                "$ref": "#/$defs/u32"
+                              },
+                              "values": {
+                                "type": "array",
+                                "items": {
+                                  "$ref": "#/$defs/u32"
+                                }
+                              }
+                            },
+                            "additionalProperties": false
+                          }
+                        },
+                        "cluster_list": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        },
+                        "communities": {
+                          "type": "array",
+                          "items": {
+                            "$ref": "#/$defs/u32"
+                          }
+                        },
+                        "local_preference": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/$defs/u32"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "med": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/$defs/u32"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "mp_reach": {
+                          "type": "array",
+                          "items": {
+                            "$ref": "#/$defs/prefix"
+                          }
+                        },
+                        "mp_unreach": {
+                          "type": "array",
+                          "items": {
+                            "$ref": "#/$defs/prefix"
+                          }
+                        },
+                        "next_hop": {
+                          "type": "string"
+                        },
+                        "origin": {
+                          "$ref": "#/$defs/u32"
+                        },
+                        "originator_id": {
+                          "anyOf": [
+                            {
+                              "type": "null"
+                            },
+                            {
+                              "type": "string"
+                            }
+                          ]
+                        }
+                      },
+                      "additionalProperties": false
+                    },
+                    "witnesses": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "disposition": {
+                      "type": "string"
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "endpoint_rib_claimed": {
+          "const": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "endpoint_state_claimed": {
+      "const": false
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "dec": {
+      "type": "string",
+      "pattern": "^-?[0-9]+$"
+    },
+    "path_id": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "$ref": "#/$defs/u32"
+        },
+        {
+          "const": "unknown"
+        }
+      ]
+    },
+    "prefix": {
+      "type": "object",
+      "required": [
+        "afi",
+        "safi",
+        "length",
+        "address"
+      ],
+      "properties": {
+        "afi": {
+          "$ref": "#/$defs/u32"
+        },
+        "safi": {
+          "$ref": "#/$defs/u32"
+        },
+        "length": {
+          "$ref": "#/$defs/u32"
+        },
+        "address": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "u32": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 4294967295
+    }
+  }
+}

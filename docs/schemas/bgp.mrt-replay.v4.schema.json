@@ -1,0 +1,265 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:pcap-evidence.bgp.mrt-replay.v4",
+  "title": "BGP MRT replay, v4",
+  "$comment": "The id is named in crates/bgp/src/store/mrt_blob/mod.rs. Derived from every golden output carrying this id and from every output the CLI binaries wrote under the test suites, then corrected from the writers for members no output showed. Objects are closed; a member is required when every observed instance carries it, so variants of one id (for example accepted and rejected records) share one object whose variant-only members are optional. A nested object with its own `schema` id is checked here only by that id and against its own file where one exists. Integer rule: a value typed 32 bits or narrower is a JSON number (`u32`); a 64-bit or wider value is a decimal string (`dec`). Structural only: hashes, cross-field ranges, ordering and source identity are checked by code.",
+  "type": "object",
+  "required": [
+    "schema",
+    "receipt",
+    "adapter_schema",
+    "fresh_process_reduction",
+    "source_authenticated",
+    "endpoint_state_claimed",
+    "bgp4mp_peer_relationship",
+    "bgp4mp_peer_relationship_basis",
+    "bgp4mp_peer_relationship_scope",
+    "collector_candidates",
+    "bgp4mp_candidates",
+    "bgp4mp_events",
+    "candidate_state",
+    "bgp4mp_adj_rib_in",
+    "record_summaries",
+    "opaque_records",
+    "unsupported_rib_entries",
+    "unsupported_rib_entry_evidence",
+    "bgp4mp_messages",
+    "bgp4mp_state_changes"
+  ],
+  "properties": {
+    "schema": {
+      "const": "pcap-evidence.bgp.mrt-replay.v4"
+    },
+    "receipt": {
+      "type": "object",
+      "required": [
+        "schema"
+      ],
+      "properties": {
+        "schema": {
+          "const": "pcap-evidence.bgp.mrt-source-store.v1"
+        }
+      }
+    },
+    "adapter_schema": {
+      "type": "string"
+    },
+    "fresh_process_reduction": {
+      "type": "boolean"
+    },
+    "source_authenticated": {
+      "const": false
+    },
+    "endpoint_state_claimed": {
+      "const": false
+    },
+    "bgp4mp_peer_relationship": {
+      "type": "string"
+    },
+    "bgp4mp_peer_relationship_basis": {
+      "type": "string"
+    },
+    "bgp4mp_peer_relationship_scope": {
+      "type": "string"
+    },
+    "collector_candidates": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "schema"
+        ],
+        "properties": {
+          "schema": {
+            "const": "pcap-evidence.bgp.collector-candidate.v2"
+          }
+        }
+      }
+    },
+    "bgp4mp_candidates": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "schema"
+        ],
+        "properties": {
+          "schema": {
+            "const": "pcap-evidence.bgp.bgp4mp-candidate.v2"
+          }
+        }
+      }
+    },
+    "bgp4mp_events": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "schema"
+        ],
+        "properties": {
+          "schema": {
+            "const": "pcap-evidence.bgp.mrt-session-event.v2"
+          }
+        }
+      }
+    },
+    "candidate_state": {
+      "type": "object",
+      "required": [
+        "schema"
+      ],
+      "properties": {
+        "schema": {
+          "const": "pcap-evidence.bgp.candidate-state.v1"
+        }
+      }
+    },
+    "bgp4mp_adj_rib_in": {
+      "type": "object",
+      "required": [
+        "schema"
+      ],
+      "properties": {
+        "schema": {
+          "const": "pcap-evidence.bgp.adj-rib-in-candidate.v1"
+        }
+      }
+    },
+    "record_summaries": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "schema"
+        ],
+        "properties": {
+          "schema": {
+            "const": "pcap-evidence.bgp.mrt-record-summary.v1"
+          }
+        }
+      }
+    },
+    "opaque_records": {
+      "$ref": "#/$defs/dec"
+    },
+    "unsupported_rib_entries": {
+      "$ref": "#/$defs/dec"
+    },
+    "unsupported_rib_entry_evidence": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "semantic_identity_status",
+          "route_key",
+          "source_record",
+          "attribute_block"
+        ],
+        "properties": {
+          "semantic_identity_status": {
+            "type": "object",
+            "required": [
+              "schema"
+            ],
+            "properties": {
+              "schema": {
+                "const": "pcap-evidence.bgp.semantic-route-identity.v2"
+              }
+            }
+          },
+          "route_key": {
+            "$ref": "#/$defs/prefix"
+          },
+          "source_record": {
+            "type": "object",
+            "required": [
+              "record_index",
+              "record_offset",
+              "record_sha256",
+              "entry_index"
+            ],
+            "properties": {
+              "record_index": {
+                "$ref": "#/$defs/dec"
+              },
+              "record_offset": {
+                "$ref": "#/$defs/dec"
+              },
+              "record_sha256": {
+                "$ref": "#/$defs/sha256"
+              },
+              "entry_index": {
+                "$ref": "#/$defs/dec"
+              }
+            },
+            "additionalProperties": false
+          },
+          "attribute_block": {
+            "type": "object",
+            "required": [
+              "byte_length",
+              "block_sha256"
+            ],
+            "properties": {
+              "byte_length": {
+                "$ref": "#/$defs/dec"
+              },
+              "block_sha256": {
+                "$ref": "#/$defs/sha256"
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "bgp4mp_messages": {
+      "$ref": "#/$defs/dec"
+    },
+    "bgp4mp_state_changes": {
+      "$ref": "#/$defs/dec"
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "dec": {
+      "type": "string",
+      "pattern": "^-?[0-9]+$"
+    },
+    "prefix": {
+      "type": "object",
+      "required": [
+        "afi",
+        "safi",
+        "length",
+        "address"
+      ],
+      "properties": {
+        "afi": {
+          "$ref": "#/$defs/u32"
+        },
+        "safi": {
+          "$ref": "#/$defs/u32"
+        },
+        "length": {
+          "$ref": "#/$defs/u32"
+        },
+        "address": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "u32": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 4294967295
+    }
+  }
+}

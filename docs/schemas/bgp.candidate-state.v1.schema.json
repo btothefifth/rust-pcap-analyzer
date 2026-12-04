@@ -1,0 +1,793 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:pcap-evidence.bgp.candidate-state.v1",
+  "title": "BGP candidate state, v1",
+  "$comment": "The id is named in crates/bgp/src/rib/legacy/candidate_state.rs. Derived from every golden output carrying this id and from every output the CLI binaries wrote under the test suites, then corrected from the writers for members no output showed. Objects are closed; a member is required when every observed instance carries it, so variants of one id (for example accepted and rejected records) share one object whose variant-only members are optional. A nested object with its own `schema` id is checked here only by that id and against its own file where one exists. Integer rule: a value typed 32 bits or narrower is a JSON number (`u32`); a 64-bit or wider value is a decimal string (`dec`). Structural only: hashes, cross-field ranges, ordering and source identity are checked by code.",
+  "type": "object",
+  "required": [
+    "schema",
+    "endpoint_state_established",
+    "rib_established",
+    "best_path_selected",
+    "causality_established",
+    "source_authority_established",
+    "reachability_established",
+    "normative_conformance_certified",
+    "issues",
+    "observations",
+    "outcomes",
+    "sessions",
+    "routes"
+  ],
+  "properties": {
+    "schema": {
+      "const": "pcap-evidence.bgp.candidate-state.v1"
+    },
+    "endpoint_state_established": {
+      "const": false
+    },
+    "rib_established": {
+      "const": false
+    },
+    "best_path_selected": {
+      "const": false
+    },
+    "causality_established": {
+      "const": false
+    },
+    "source_authority_established": {
+      "const": false
+    },
+    "reachability_established": {
+      "const": false
+    },
+    "normative_conformance_certified": {
+      "const": false
+    },
+    "issues": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "observations": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "source",
+          "kind",
+          "observation_sha256",
+          "normalized"
+        ],
+        "properties": {
+          "source": {
+            "type": "object",
+            "required": [
+              "source_kind",
+              "source_id",
+              "record_id",
+              "session",
+              "generation",
+              "direction",
+              "observed_at_ns",
+              "peer",
+              "local"
+            ],
+            "properties": {
+              "source_kind": {
+                "type": "string"
+              },
+              "source_id": {
+                "type": "string"
+              },
+              "record_id": {
+                "type": "string"
+              },
+              "session": {
+                "type": "string"
+              },
+              "generation": {
+                "anyOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/$defs/dec"
+                  }
+                ]
+              },
+              "direction": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/u32"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "observed_at_ns": {
+                "anyOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/$defs/dec"
+                  }
+                ]
+              },
+              "peer": {
+                "type": "string"
+              },
+              "local": {
+                "anyOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "type": "string"
+                  }
+                ]
+              }
+            },
+            "additionalProperties": false
+          },
+          "kind": {
+            "type": "string"
+          },
+          "observation_sha256": {
+            "$ref": "#/$defs/sha256"
+          },
+          "normalized": {
+            "type": "object",
+            "required": [
+              "schema"
+            ],
+            "properties": {
+              "schema": {
+                "const": "pcap-evidence.bgp.route-evidence.v2"
+              }
+            }
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "outcomes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "observation",
+          "status",
+          "effects"
+        ],
+        "properties": {
+          "observation": {
+            "$ref": "#/$defs/dec"
+          },
+          "status": {
+            "type": "string"
+          },
+          "effects": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "prefix",
+                "status",
+                "routes"
+              ],
+              "properties": {
+                "prefix": {
+                  "type": "object",
+                  "required": [
+                    "afi",
+                    "safi",
+                    "length",
+                    "address"
+                  ],
+                  "properties": {
+                    "afi": {
+                      "$ref": "#/$defs/u32"
+                    },
+                    "safi": {
+                      "$ref": "#/$defs/u32"
+                    },
+                    "length": {
+                      "$ref": "#/$defs/u32"
+                    },
+                    "address": {
+                      "type": "string"
+                    }
+                  },
+                  "additionalProperties": false
+                },
+                "status": {
+                  "type": "string"
+                },
+                "routes": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/dec"
+                  }
+                }
+              },
+              "additionalProperties": false
+            }
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "sessions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "source_kind",
+          "source_id",
+          "session",
+          "generation",
+          "closed",
+          "identity_conflict",
+          "generation_witness",
+          "import_partition"
+        ],
+        "properties": {
+          "source_kind": {
+            "type": "string"
+          },
+          "source_id": {
+            "type": "string"
+          },
+          "session": {
+            "type": "string"
+          },
+          "generation": {
+            "$ref": "#/$defs/dec"
+          },
+          "closed": {
+            "type": "boolean"
+          },
+          "identity_conflict": {
+            "type": "boolean"
+          },
+          "generation_witness": {
+            "$ref": "#/$defs/dec"
+          },
+          "import_partition": {
+            "type": "object",
+            "required": [
+              "source_schema",
+              "source_version",
+              "batch",
+              "checkpoint_id",
+              "peer",
+              "local"
+            ],
+            "properties": {
+              "source_schema": {
+                "type": "string"
+              },
+              "source_version": {
+                "type": "string"
+              },
+              "batch": {
+                "type": "object",
+                "required": [
+                  "batch_id",
+                  "sha256",
+                  "byte_length"
+                ],
+                "properties": {
+                  "batch_id": {
+                    "anyOf": [
+                      {
+                        "type": "null"
+                      },
+                      {
+                        "type": "string"
+                      }
+                    ]
+                  },
+                  "sha256": {
+                    "$ref": "#/$defs/sha256"
+                  },
+                  "byte_length": {
+                    "$ref": "#/$defs/dec"
+                  }
+                },
+                "additionalProperties": false
+              },
+              "checkpoint_id": {
+                "type": "string"
+              },
+              "peer": {
+                "type": "string"
+              },
+              "local": {
+                "anyOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "type": "string"
+                  }
+                ]
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "routes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "source_kind",
+          "source_id",
+          "session",
+          "generation",
+          "direction",
+          "prefix",
+          "import_partition",
+          "status",
+          "alternatives"
+        ],
+        "properties": {
+          "source_kind": {
+            "type": "string"
+          },
+          "source_id": {
+            "type": "string"
+          },
+          "session": {
+            "type": "string"
+          },
+          "generation": {
+            "$ref": "#/$defs/dec"
+          },
+          "direction": {
+            "$ref": "#/$defs/u32"
+          },
+          "prefix": {
+            "type": "object",
+            "required": [
+              "afi",
+              "safi",
+              "length",
+              "address"
+            ],
+            "properties": {
+              "afi": {
+                "$ref": "#/$defs/u32"
+              },
+              "safi": {
+                "$ref": "#/$defs/u32"
+              },
+              "length": {
+                "$ref": "#/$defs/u32"
+              },
+              "address": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false
+          },
+          "import_partition": {
+            "type": "object",
+            "required": [
+              "source_schema",
+              "source_version",
+              "batch",
+              "checkpoint_id",
+              "peer",
+              "local"
+            ],
+            "properties": {
+              "source_schema": {
+                "type": "string"
+              },
+              "source_version": {
+                "type": "string"
+              },
+              "batch": {
+                "type": "object",
+                "required": [
+                  "batch_id",
+                  "sha256",
+                  "byte_length"
+                ],
+                "properties": {
+                  "batch_id": {
+                    "anyOf": [
+                      {
+                        "type": "null"
+                      },
+                      {
+                        "type": "string"
+                      }
+                    ]
+                  },
+                  "sha256": {
+                    "$ref": "#/$defs/sha256"
+                  },
+                  "byte_length": {
+                    "$ref": "#/$defs/dec"
+                  }
+                },
+                "additionalProperties": false
+              },
+              "checkpoint_id": {
+                "type": "string"
+              },
+              "peer": {
+                "type": "string"
+              },
+              "local": {
+                "anyOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "type": "string"
+                  }
+                ]
+              }
+            },
+            "additionalProperties": false
+          },
+          "status": {
+            "type": "string"
+          },
+          "alternatives": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "action",
+                "attributes",
+                "attribute_identity",
+                "ambiguous_attributes",
+                "witnesses"
+              ],
+              "properties": {
+                "action": {
+                  "type": "string"
+                },
+                "attributes": {
+                  "type": "object",
+                  "required": [
+                    "aggregator",
+                    "as_path",
+                    "cluster_list",
+                    "communities",
+                    "local_preference",
+                    "med",
+                    "mp_reach",
+                    "mp_unreach",
+                    "next_hop",
+                    "origin",
+                    "originator_id"
+                  ],
+                  "properties": {
+                    "aggregator": {
+                      "anyOf": [
+                        {
+                          "type": "null"
+                        },
+                        {
+                          "type": "string"
+                        }
+                      ]
+                    },
+                    "as_path": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "kind",
+                          "values"
+                        ],
+                        "properties": {
+                          "kind": {
+                            "$ref": "#/$defs/u32"
+                          },
+                          "values": {
+                            "type": "array",
+                            "items": {
+                              "$ref": "#/$defs/u32"
+                            }
+                          }
+                        },
+                        "additionalProperties": false
+                      }
+                    },
+                    "atomic_aggregate": {
+                      "type": "boolean"
+                    },
+                    "cluster_list": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "communities": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/$defs/u32"
+                      }
+                    },
+                    "local_preference": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/$defs/u32"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "med": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/$defs/u32"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "mp_reach": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/$defs/prefix"
+                      }
+                    },
+                    "mp_unreach": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/$defs/prefix"
+                      }
+                    },
+                    "next_hop": {
+                      "anyOf": [
+                        {
+                          "type": "null"
+                        },
+                        {
+                          "type": "string"
+                        }
+                      ]
+                    },
+                    "origin": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/$defs/u32"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "originator_id": {
+                      "anyOf": [
+                        {
+                          "type": "null"
+                        },
+                        {
+                          "type": "string"
+                        }
+                      ]
+                    }
+                  },
+                  "additionalProperties": false
+                },
+                "attribute_identity": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "required": [
+                      "decoded",
+                      "disposition",
+                      "flags",
+                      "interpretation",
+                      "peer_relationship",
+                      "peer_relationship_basis",
+                      "peer_relationship_unresolved",
+                      "repetition",
+                      "sha256",
+                      "type",
+                      "validation"
+                    ],
+                    "properties": {
+                      "decoded": {
+                        "$ref": "#/$defs/data"
+                      },
+                      "disposition": {
+                        "type": "string"
+                      },
+                      "flags": {
+                        "$ref": "#/$defs/u32"
+                      },
+                      "interpretation": {
+                        "type": "string"
+                      },
+                      "peer_relationship": {
+                        "anyOf": [
+                          {
+                            "type": "null"
+                          },
+                          {
+                            "type": "string"
+                          }
+                        ]
+                      },
+                      "peer_relationship_basis": {
+                        "anyOf": [
+                          {
+                            "type": "null"
+                          },
+                          {
+                            "type": "string"
+                          }
+                        ]
+                      },
+                      "peer_relationship_unresolved": {
+                        "type": "boolean"
+                      },
+                      "repetition": {
+                        "type": "string"
+                      },
+                      "sha256": {
+                        "$ref": "#/$defs/sha256"
+                      },
+                      "type": {
+                        "$ref": "#/$defs/u32"
+                      },
+                      "validation": {
+                        "type": "object",
+                        "required": [
+                          "expected_flags",
+                          "flags_valid",
+                          "known",
+                          "length_valid",
+                          "multiplicity_valid",
+                          "partial_bit_unexpected",
+                          "reserved_bits_nonzero"
+                        ],
+                        "properties": {
+                          "expected_flags": {
+                            "$ref": "#/$defs/u32"
+                          },
+                          "flags_valid": {
+                            "type": "boolean"
+                          },
+                          "known": {
+                            "type": "boolean"
+                          },
+                          "length_valid": {
+                            "type": "boolean"
+                          },
+                          "multiplicity_valid": {
+                            "type": "boolean"
+                          },
+                          "partial_bit_unexpected": {
+                            "type": "boolean"
+                          },
+                          "reserved_bits_nonzero": {
+                            "type": "boolean"
+                          }
+                        },
+                        "additionalProperties": false
+                      }
+                    },
+                    "additionalProperties": false
+                  }
+                },
+                "ambiguous_attributes": {
+                  "type": "boolean"
+                },
+                "witnesses": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "required": [
+                      "observation",
+                      "route"
+                    ],
+                    "properties": {
+                      "observation": {
+                        "$ref": "#/$defs/dec"
+                      },
+                      "route": {
+                        "$ref": "#/$defs/dec"
+                      }
+                    },
+                    "additionalProperties": false
+                  }
+                }
+              },
+              "additionalProperties": false
+            }
+          }
+        },
+        "additionalProperties": false
+      }
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "data": {
+      "$comment": "Open data carried as its producer rendered it: any JSON value whose integers fit 32 bits; wider integers are decimal strings.",
+      "anyOf": [
+        {
+          "type": [
+            "null",
+            "boolean",
+            "string"
+          ]
+        },
+        {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/data"
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/data"
+          }
+        }
+      ]
+    },
+    "dec": {
+      "type": "string",
+      "pattern": "^-?[0-9]+$"
+    },
+    "prefix": {
+      "type": "object",
+      "required": [
+        "afi",
+        "safi",
+        "length",
+        "address"
+      ],
+      "properties": {
+        "afi": {
+          "$ref": "#/$defs/u32"
+        },
+        "safi": {
+          "$ref": "#/$defs/u32"
+        },
+        "length": {
+          "$ref": "#/$defs/u32"
+        },
+        "address": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "u32": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 4294967295
+    }
+  }
+}

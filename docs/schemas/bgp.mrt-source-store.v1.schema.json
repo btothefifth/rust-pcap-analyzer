@@ -1,0 +1,62 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:pcap-evidence.bgp.mrt-source-store.v1",
+  "title": "BGP MRT source store, v1",
+  "$comment": "The id is named in crates/bgp/src/store/mrt_blob/mod.rs. Derived from every golden output carrying this id and from every output the CLI binaries wrote under the test suites, then corrected from the writers for members no output showed. Objects are closed; a member is required when every observed instance carries it, so variants of one id (for example accepted and rejected records) share one object whose variant-only members are optional. A nested object with its own `schema` id is checked here only by that id and against its own file where one exists. Integer rule: a value typed 32 bits or narrower is a JSON number (`u32`); a 64-bit or wider value is a decimal string (`dec`). Structural only: hashes, cross-field ranges, ordering and source identity are checked by code.",
+  "type": "object",
+  "required": [
+    "schema",
+    "source_id",
+    "checkpoint_id",
+    "source_sha256",
+    "source_bytes",
+    "records",
+    "terminal_sha256",
+    "sealed",
+    "source_authenticated",
+    "endpoint_state_claimed"
+  ],
+  "properties": {
+    "schema": {
+      "const": "pcap-evidence.bgp.mrt-source-store.v1"
+    },
+    "source_id": {
+      "type": "string"
+    },
+    "checkpoint_id": {
+      "type": "string"
+    },
+    "source_sha256": {
+      "$ref": "#/$defs/sha256"
+    },
+    "source_bytes": {
+      "$ref": "#/$defs/dec"
+    },
+    "records": {
+      "$ref": "#/$defs/dec"
+    },
+    "terminal_sha256": {
+      "$ref": "#/$defs/sha256"
+    },
+    "sealed": {
+      "type": "boolean"
+    },
+    "source_authenticated": {
+      "const": false
+    },
+    "endpoint_state_claimed": {
+      "const": false
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "dec": {
+      "type": "string",
+      "pattern": "^-?[0-9]+$"
+    },
+    "sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    }
+  }
+}
