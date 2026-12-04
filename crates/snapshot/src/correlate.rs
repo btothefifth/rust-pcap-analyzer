@@ -60,7 +60,7 @@ pub(crate) struct ModbusPair {
     pub refs: [MessageRef; 2],
     pub directions: [usize; 2],
     pub bindings: [crate::modbus::MessageBinding; 2],
-    pub tokens: [String; 2],
+    pub summaries: [crate::modbus::transaction::Summary; 2],
 }
 #[derive(Default)]
 struct Group {
@@ -357,7 +357,7 @@ pub(crate) fn transactions_with_flows(
                                     a.messages[request.message].binding(),
                                     b.messages[response.message].binding(),
                                 ],
-                                tokens: [left.token(), right.token()],
+                                summaries: [left, right],
                             });
                             !agrees
                         }

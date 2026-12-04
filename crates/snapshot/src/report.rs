@@ -271,15 +271,13 @@ fn modbus_pair_fields(
     pair: &crate::correlate::ModbusPair,
     status: &'static str,
 ) -> Option<(&'static str, J)> {
-    let [a, b] = &pair.tokens;
+    let [a, b] = &pair.summaries;
     let [req, rsp] = &pair.refs;
     match status {
-        "inconsistent_response" => {
-            Some(("disagreeing_fields", crate::modbus::mismatch_fields(a, b)?))
-        }
+        "inconsistent_response" => Some(("disagreeing_fields", a.disagreeing_fields(b)?)),
         "candidate_pair" | "candidate_unverified_boundary" => Some((
             "read_mapping",
-            crate::modbus::pair_projection(a, b, status, reference(req), reference(rsp))?,
+            a.read_mapping(b, status, reference(req), reference(rsp))?,
         )),
         _ => None,
     }
