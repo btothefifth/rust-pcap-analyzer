@@ -12,6 +12,7 @@ use pcap_evidence_core::{
     provenance::{EvidenceBytes, PacketId},
     sha256,
 };
+use pcap_evidence_testkit::bgp::{self, as_path_segment, attribute, bmp, mrt, prefix, Open};
 use pcap_evidence_testkit::{
     json::{self, Value},
     scratch,
@@ -19,21 +20,39 @@ use pcap_evidence_testkit::{
 };
 use std::fs;
 fn message(kind: u8, body: &[u8]) -> Vec<u8> {
-    pcap_evidence_testkit::bgp::message(kind, body)
+    bgp::message(kind, body)
 }
+/// ORIGIN, a two-octet AS_PATH 65001, NEXT_HOP 192.0.2.9 and MULTI_EXIT_DISC `med`;
+/// with `partial`, also a LARGE_COMMUNITY whose flags carry the partial bit. NLRI
+/// 203.0.113.0/24.
 fn update(med: u32, partial: bool) -> Vec<u8> {
-    let mut a = vec![
-        0x40, 1, 1, 0, 0x40, 2, 4, 2, 1, 0xfd, 0xe9, 0x40, 3, 4, 192, 0, 2, 9, 0x80, 4, 4,
-    ];
-    a.extend_from_slice(&med.to_be_bytes());
+    let mut attributes = [
+        attribute(0x40, bgp::ORIGIN, &[0]),
+        attribute(
+            0x40,
+            bgp::AS_PATH,
+            &as_path_segment(bgp::AS_SEQUENCE, false, &[65001]),
+        ),
+        attribute(0x40, bgp::NEXT_HOP, &[192, 0, 2, 9]),
+        attribute(0x80, bgp::MULTI_EXIT_DISC, &med.to_be_bytes()),
+    ]
+    .concat();
     if partial {
-        a.extend_from_slice(&[0xe0, 32, 12, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 3]);
+        attributes.extend(attribute(
+            0xe0,
+            bgp::LARGE_COMMUNITY,
+            &[0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 3],
+        ));
     }
-    let mut b = vec![0, 0];
-    b.extend_from_slice(&(a.len() as u16).to_be_bytes());
-    b.extend(a);
-    b.extend_from_slice(&[24, 203, 0, 113]);
-    message(2, &b)
+    bgp::update(&[], &attributes, &prefix(24, &[203, 0, 113]))
+}
+/// An OPEN from AS 65001 with BGP identifier `192.0.2.<id>`.
+fn open(id: u8) -> Vec<u8> {
+    Open::new(65001, [192, 0, 2, id]).message()
+}
+/// An UPDATE with no withdrawn routes, attributes or NLRI: the IPv4 End-of-RIB marker.
+fn end_of_rib() -> Vec<u8> {
+    bgp::update(&[], &[], &[])
 }
 fn append(w: &mut JournalWriter, bytes: &[u8], record: &str, frame: u64, direction: u8, time: i64) {
     append_optional_time(w, bytes, record, frame, direction, Some(time));
@@ -82,7 +101,7 @@ fn fixture(updates: &[(u32, bool)], gap: bool) -> (Scratch, VerifiedStore) {
     )
     .unwrap();
     for d in [0, 1] {
-        let open = message(1, &[4, 0xfd, 0xe9, 0, 90, 192, 0, 2, d + 1, 0]);
+        let open = open(d + 1);
         append(&mut w, &open, &format!("open-{d}"), 100 + d as u64, d, 10);
     }
     for (i, &(med, partial)) in updates.iter().enumerate() {
@@ -111,6 +130,26 @@ fn fixture(updates: &[(u32, bool)], gap: bool) -> (Scratch, VerifiedStore) {
 }
 fn profile(presence: &str, prefix: &str, asn: &str, coverage: &str) -> String {
     format!("schema=pcap-evidence.bgp.expectation-profile.v1\nprovenance=explicit-synthetic-caller\ntime_basis=source_occurrence_order\ncoverage={coverage}\nexpectation=row-1|{presence}|capture-a|capture-namespace-sha256:{}:captured-lifecycle:0|1|0|0|192.0.2.1|absent|0|1|1|{prefix}|absent|{asn}|unknown|unknown|unknown|unknown\n",sha256::hex(&[7;32]))
+}
+/// The status of the single expectation in an expectation result.
+fn expectation_status(output: &str) -> String {
+    json::document(output)
+        .str_at("results[0].status")
+        .to_string()
+}
+/// Whether a changes result's selector coverage has a witness whose route did not match.
+fn not_matched_witness(output: &Value) -> bool {
+    output
+        .array_at("selector_coverage.witnesses")
+        .iter()
+        .any(|witness| witness.member_is("match_disposition", "not_matched"))
+}
+/// Whether a changes result has an event of `kind`.
+fn has_event(output: &Value, kind: &str) -> bool {
+    output
+        .array_at("events")
+        .iter()
+        .any(|event| event.member_is("kind", kind))
 }
 #[test]
 fn repeated_occurrences_and_complete_changes_follow_source_order() {
@@ -162,10 +201,13 @@ fn observed_match_supports_present_and_contradicts_absent_with_all_repeats() {
         )
         .unwrap();
         let out = v.expectations(&p, &Limits::default()).unwrap();
-        assert!(out.contains(&format!("\"status\":\"{status}\"")));
+        assert_eq!(expectation_status(&out), status, "{out}");
         assert!(out.contains("update-0"));
         assert!(out.contains("update-1"));
-        assert!(out.contains("\"verified_source_coverage\":\"unknown\""));
+        assert_eq!(
+            json::document(&out).str_at("verified_source_coverage"),
+            "unknown"
+        );
     }
 }
 #[test]
@@ -176,10 +218,10 @@ fn nonmatching_unknown_coverage_and_partial_attributes_remain_unresolved() {
         &Limits::default(),
     )
     .unwrap();
-    assert!(v
-        .expectations(&p, &Limits::default())
-        .unwrap()
-        .contains("\"status\":\"unresolved\""));
+    assert_eq!(
+        expectation_status(&v.expectations(&p, &Limits::default()).unwrap()),
+        "unresolved"
+    );
     let (_s, v) = fixture(&[(1, true)], false);
     let p = ExpectationProfile::parse(
         profile(
@@ -192,10 +234,10 @@ fn nonmatching_unknown_coverage_and_partial_attributes_remain_unresolved() {
         &Limits::default(),
     )
     .unwrap();
-    assert!(v
-        .expectations(&p, &Limits::default())
-        .unwrap()
-        .contains("\"status\":\"unresolved\""));
+    assert_eq!(
+        expectation_status(&v.expectations(&p, &Limits::default()).unwrap()),
+        "unresolved"
+    );
 }
 #[test]
 fn complete_coverage_declaration_remains_explicitly_conditional() {
@@ -212,15 +254,18 @@ fn complete_coverage_declaration_remains_explicitly_conditional() {
     )
     .unwrap();
     let out = v.expectations(&p, &Limits::default()).unwrap();
-    assert!(out.contains("\"status\":\"supported\""));
+    assert_eq!(expectation_status(&out), "supported", "{out}");
     assert!(out.contains("conditional_on_caller_declared_complete_coverage"));
-    assert!(out.contains("\"verified_source_coverage\":\"unknown\""));
+    assert_eq!(
+        json::document(&out).str_at("verified_source_coverage"),
+        "unknown"
+    );
 }
 #[test]
 fn gaps_break_comparisons_and_block_conditional_absence() {
     let (_s, v) = fixture(&[(1, false), (1, false)], true);
     let out = v.changes(&Query::default(), &Limits::default()).unwrap();
-    assert!(out.contains("\"kind\":\"gap\""));
+    assert!(has_event(&json::document(&out), "gap"), "{out}");
     assert!(!out.contains("unchanged_repeated_announcement"));
     let p = ExpectationProfile::parse(
         profile(
@@ -234,7 +279,7 @@ fn gaps_break_comparisons_and_block_conditional_absence() {
     )
     .unwrap();
     let out = v.expectations(&p, &Limits::default()).unwrap();
-    assert!(out.contains("\"status\":\"unresolved\""));
+    assert_eq!(expectation_status(&out), "unresolved", "{out}");
     assert!(out.contains("gap-1"));
 }
 #[test]
@@ -265,7 +310,7 @@ fn empty_sealed_store_cannot_establish_absence() {
     )
     .unwrap();
     let out = v.expectations(&p, &Limits::default()).unwrap();
-    assert!(out.contains("\"status\":\"unresolved\""));
+    assert_eq!(expectation_status(&out), "unresolved", "{out}");
     assert!(out.contains("no_observed_exact_scope"));
 }
 #[test]
@@ -322,7 +367,7 @@ fn explicit_eor_reset_end_and_lifecycle_reuse_are_retained() {
     for d in [0, 1] {
         append(
             &mut w,
-            &message(1, &[4, 0xfd, 0xe9, 0, 90, 192, 0, 2, d + 1, 0]),
+            &open(d + 1),
             &format!("open-{d}"),
             100 + d as u64,
             d,
@@ -330,13 +375,13 @@ fn explicit_eor_reset_end_and_lifecycle_reuse_are_retained() {
         );
     }
     append(&mut w, &update(1, false), "before-eor", 1, 0, 100);
-    append(&mut w, &message(2, &[0, 0, 0, 0]), "eor", 2, 0, 101);
+    append(&mut w, &end_of_rib(), "eor", 2, 0, 101);
     w.reset(1, "explicit-reset", "synthetic reset").unwrap();
     w.end_session(1).unwrap();
     for d in [0, 1] {
         append(
             &mut w,
-            &message(1, &[4, 0xfd, 0xe9, 0, 90, 192, 0, 2, d + 1, 0]),
+            &open(d + 1),
             &format!("reopen-{d}"),
             110 + d as u64,
             d,
@@ -355,10 +400,11 @@ fn explicit_eor_reset_end_and_lifecycle_reuse_are_retained() {
     )
     .unwrap();
     let out = v.changes(&Query::default(), &Limits::default()).unwrap();
-    assert!(out.contains("\"kind\":\"end_of_rib\""));
-    assert!(out.contains("\"kind\":\"reset\""));
-    assert!(out.contains("\"kind\":\"end_session\""));
-    assert!(out.contains("\"captured_lifecycle\":1"));
+    let document = json::document(&out);
+    for kind in ["end_of_rib", "reset", "end_session"] {
+        assert!(has_event(&document, kind), "{kind}: {out}");
+    }
+    assert!(document.any_member("captured_lifecycle", &1u64), "{out}");
     assert!(!out.contains("unchanged_repeated_announcement"));
 }
 #[test]
@@ -408,7 +454,7 @@ fn scope_absence_tokens_and_lifecycle_are_exact() {
     ] {
         let p = ExpectationProfile::parse(input.as_bytes(), &Limits::default()).unwrap();
         let out = v.expectations(&p, &Limits::default()).unwrap();
-        assert!(out.contains("\"status\":\"unresolved\""));
+        assert_eq!(expectation_status(&out), "unresolved", "{out}");
         assert!(out.contains("no_observed_exact_scope"));
     }
     let out = v
@@ -420,7 +466,7 @@ fn scope_absence_tokens_and_lifecycle_are_exact() {
             &Limits::default(),
         )
         .unwrap();
-    assert!(out.contains("\"events\":[]"));
+    assert!(json::document(&out).array_at("events").is_empty(), "{out}");
 }
 #[test]
 fn changes_reject_terminal_row_selectors() {
@@ -445,40 +491,32 @@ fn changes_reject_terminal_row_selectors() {
         .is_err());
 }
 fn imported_update(width: usize, local_pref: bool) -> Vec<u8> {
-    let mut attrs = vec![0x40, 1, 1, 0, 0x40, 2, (width + 2) as u8, 2, 1];
-    if width == 2 {
-        attrs.extend_from_slice(&65001u16.to_be_bytes());
-    } else {
-        attrs.extend_from_slice(&65001u32.to_be_bytes());
-    }
-    attrs.extend_from_slice(&[0x40, 3, 4, 192, 0, 2, 9]);
+    let mut attributes = [
+        attribute(0x40, bgp::ORIGIN, &[0]),
+        attribute(
+            0x40,
+            bgp::AS_PATH,
+            &as_path_segment(bgp::AS_SEQUENCE, width != 2, &[65001]),
+        ),
+        attribute(0x40, bgp::NEXT_HOP, &[192, 0, 2, 9]),
+    ]
+    .concat();
     if local_pref {
-        attrs.extend_from_slice(&[0x40, 5, 4, 0, 0, 0, 100]);
+        attributes.extend(attribute(0x40, bgp::LOCAL_PREF, &100u32.to_be_bytes()));
     }
-    let mut body = vec![0, 0];
-    body.extend_from_slice(&(attrs.len() as u16).to_be_bytes());
-    body.extend(attrs);
-    body.extend_from_slice(&[24, 203, 0, 113]);
-    message(2, &body)
+    bgp::update(&[], &attributes, &prefix(24, &[203, 0, 113]))
 }
+/// BGP4MP between peer AS 65001 at `192.0.2.<peer>` and local AS 65000 at 192.0.2.254,
+/// interface 7, or BMP from one peer (192.0.2.1, AS 65001) with pre- and post-policy
+/// Route Monitoring. `gap` adds an UPDATE without LOCAL_PREF before the last one;
+/// `sibling` adds a second peer (MRT) or the post-policy stream (BMP).
 fn imported_source(format: &str, gap: bool, sibling: bool) -> Vec<u8> {
-    let open = |asn: u16, id: u8| {
-        message(
-            1,
-            &[4, (asn >> 8) as u8, asn as u8, 0, 90, 192, 0, 2, id, 0],
-        )
-    };
+    let open = |asn: u16, id: u8| Open::new(asn, [192, 0, 2, id]).message();
     if format == "mrt" {
         let record = |peer: u8, subtype: u16, payload: &[u8]| {
-            let mut body = vec![0xfd, 0xe9, 0xfd, 0xe8, 0, 7, 0, 1];
-            body.extend_from_slice(&[192, 0, 2, peer, 192, 0, 2, 254]);
-            body.extend_from_slice(payload);
-            let mut out = 100u32.to_be_bytes().to_vec();
-            out.extend_from_slice(&16u16.to_be_bytes());
-            out.extend_from_slice(&subtype.to_be_bytes());
-            out.extend_from_slice(&(body.len() as u32).to_be_bytes());
-            out.extend(body);
-            out
+            let header =
+                mrt::Bgp4mp::ipv4(65001, 65000, [192, 0, 2, peer], [192, 0, 2, 254]).interface(7);
+            mrt::record(100, mrt::BGP4MP, subtype, &header.message(payload))
         };
         let mut records = vec![
             record(1, 0, &[0, 3, 0, 4]),
@@ -510,33 +548,23 @@ fn imported_source(format: &str, gap: bool, sibling: bool) -> Vec<u8> {
         records.concat()
     } else {
         let peer = |flags: u8| {
-            let mut p = vec![0, flags];
-            p.extend_from_slice(&[0; 20]);
-            p.extend_from_slice(&[192, 0, 2, 1]);
-            p.extend_from_slice(&65001u32.to_be_bytes());
-            p.extend_from_slice(&[192, 0, 2, 1]);
-            p.extend_from_slice(&100u32.to_be_bytes());
-            p.extend_from_slice(&0u32.to_be_bytes());
-            p
-        };
-        let record = |kind: u8, payload: &[u8]| {
-            let mut out = vec![3];
-            out.extend_from_slice(&((6 + payload.len()) as u32).to_be_bytes());
-            out.push(kind);
-            out.extend_from_slice(payload);
-            out
+            bmp::PeerHeader::ipv4([192, 0, 2, 1], 65001, [192, 0, 2, 1])
+                .flags(flags)
+                .time(100, 0)
         };
         let rm = |flags: u8, complete: bool| {
-            let mut body = peer(flags);
-            body.extend(imported_update(4, complete));
-            record(0, &body)
+            bmp::route_monitoring(&peer(flags), &imported_update(4, complete))
         };
-        let mut up = peer(0);
-        up.extend_from_slice(&[0; 12]);
-        up.extend_from_slice(&[192, 0, 2, 254, 0, 179, 0x9c, 0x40]);
-        up.extend(open(65000, 254));
-        up.extend(open(65001, 1));
-        let mut records = vec![record(3, &up), rm(0, true)];
+        let up = bmp::PeerUp {
+            local_address: bmp::mapped([192, 0, 2, 254]),
+            local_port: 179,
+            remote_port: 40000,
+            sent_open: open(65000, 254),
+            received_open: open(65001, 1),
+            information: Vec::new(),
+        }
+        .message(&peer(0));
+        let mut records = vec![up, rm(0, true)];
         if sibling {
             records.push(rm(0x40, true));
         }
@@ -712,19 +740,19 @@ fn captured_partition_profile_copies_query_native_partition_exactly() {
         .query(&query, &Limits::default())
         .unwrap()
         .contains(&partition));
-    assert!(store
-        .changes(&query, &Limits::default())
-        .unwrap()
-        .contains("\"kind\":\"announce\""));
+    assert!(has_event(
+        &json::document(store.changes(&query, &Limits::default()).unwrap()),
+        "announce"
+    ));
     let p = ExpectationProfile::parse(
         profile("present", "203.0.113.0/24", "origin:65001", "unknown").as_bytes(),
         &Limits::default(),
     )
     .unwrap();
-    assert!(store
-        .expectations(&p, &Limits::default())
-        .unwrap()
-        .contains("\"status\":\"supported\""));
+    assert_eq!(
+        expectation_status(&store.expectations(&p, &Limits::default()).unwrap()),
+        "supported"
+    );
     let invalid = profile("present", "203.0.113.0/24", "origin:65001", "unknown")
         .replace(":captured-lifecycle:0", ":captured-lifecycle:1");
     assert!(ExpectationProfile::parse(invalid.as_bytes(), &Limits::default()).is_err());
@@ -747,7 +775,7 @@ fn unknown_generation_boundary_remains_uncertain_after_first_observed_generation
     for d in [0, 1] {
         append(
             &mut writer,
-            &message(1, &[4, 0xfd, 0xe9, 0, 90, 192, 0, 2, d + 1, 0]),
+            &open(d + 1),
             &format!("open-{d}"),
             100 + d as u64,
             d,
@@ -777,7 +805,7 @@ fn unknown_generation_boundary_remains_uncertain_after_first_observed_generation
     )
     .unwrap();
     let out = store.expectations(&p, &Limits::default()).unwrap();
-    assert!(out.contains("\"status\":\"unresolved\""));
+    assert_eq!(expectation_status(&out), "unresolved", "{out}");
     assert!(out.contains("gap-before-generation"));
 }
 #[test]
@@ -796,7 +824,7 @@ fn changes_preserves_unknown_field_availability_despite_another_known_no() {
     for d in [0, 1] {
         append(
             &mut writer,
-            &message(1, &[4, 0xfd, 0xe9, 0, 90, 192, 0, 2, d + 1, 0]),
+            &open(d + 1),
             &format!("open-{d}"),
             100 + d as u64,
             d,
@@ -829,9 +857,13 @@ fn changes_preserves_unknown_field_availability_despite_another_known_no() {
         )
         .unwrap();
     assert!(out.contains("unresolved_asn"));
-    assert!(out.contains("\"match_disposition\":\"not_matched\""));
-    assert!(!out.contains("\"kind\":\"announce\""));
-    assert!(out.contains("\"source_coverage\":\"unknown\""));
+    let document = json::document(&out);
+    assert!(not_matched_witness(&document), "{out}");
+    assert!(!document.any_member("kind", "announce"), "{out}");
+    assert_eq!(
+        document.str_at("selector_coverage.source_coverage"),
+        "unknown"
+    );
 }
 #[test]
 fn profile_file_read_admits_input_work_and_retained_before_reading() {
@@ -927,7 +959,7 @@ fn both_outputs_admit_aggregate_span_references_at_exact_and_one_below() {
     );
     let p = ExpectationProfile::parse(text.as_bytes(), &Limits::default()).unwrap();
     let expected = imported.expectations(&p, &Limits::default()).unwrap();
-    assert!(expected.contains("\"status\":\"supported\""));
+    assert_eq!(expectation_status(&expected), "supported", "{expected}");
     let spans = aggregate_spans(&expected);
     assert!(spans > 1);
     let mut limits = Limits {
@@ -959,7 +991,7 @@ fn selected_a_unselected_b_selected_a_uses_b_as_exact_predecessor() {
     for d in [0, 1] {
         append(
             &mut writer,
-            &message(1, &[4, 0xfd, 0xe9, 0, 90, 192, 0, 2, d + 1, 0]),
+            &open(d + 1),
             &format!("open-{d}"),
             100 + d as u64,
             d,
@@ -1028,7 +1060,7 @@ fn missing_reported_time_and_attribute_no_preserve_availability_without_fabricat
     for d in [0, 1] {
         append(
             &mut writer,
-            &message(1, &[4, 0xfd, 0xe9, 0, 90, 192, 0, 2, d + 1, 0]),
+            &open(d + 1),
             &format!("open-{d}"),
             100 + d as u64,
             d,
@@ -1062,8 +1094,9 @@ fn missing_reported_time_and_attribute_no_preserve_availability_without_fabricat
     };
     let output = store.changes(&query, &Limits::default()).unwrap();
     assert!(output.contains("missing_reported_clock_or_time"));
-    assert!(output.contains("\"match_disposition\":\"not_matched\""));
-    assert!(!output.contains("\"kind\":\"announce\""));
+    let document = json::document(&output);
+    assert!(not_matched_witness(&document), "{output}");
+    assert!(!document.any_member("kind", "announce"), "{output}");
     assert!(!output.contains("unsupported_prefix"));
     query.time_window.as_mut().unwrap().source = "other-source".into();
     let output = store.changes(&query, &Limits::default()).unwrap();
@@ -1073,11 +1106,11 @@ fn missing_reported_time_and_attribute_no_preserve_availability_without_fabricat
     query.time_window.as_mut().unwrap().clock_id = "other-clock".into();
     let output = known.changes(&query, &Limits::default()).unwrap();
     assert!(!output.contains("missing_reported_clock_or_time"));
-    assert!(!output.contains("\"kind\":\"announce\""));
+    assert!(!json::document(&output).any_member("kind", "announce"));
     query.time_window.as_mut().unwrap().clock_id = format!("capture:{}", sha256::hex(&[7; 32]));
     query.next_hop = Some("192.0.2.9".parse().unwrap());
     let output = known.changes(&query, &Limits::default()).unwrap();
-    assert!(output.contains("\"kind\":\"announce\""));
+    assert!(has_event(&json::document(&output), "announce"), "{output}");
     assert!(!output.contains("missing_reported_clock_or_time"));
     assert!(!output.contains("unsupported_prefix"));
 }
@@ -1109,7 +1142,7 @@ fn effect_record(
     }
 }
 fn effect_open() -> Vec<u8> {
-    message(1, &[4, 0xfd, 0xe9, 0, 90, 192, 0, 2, 1, 0])
+    open(1)
 }
 fn effect_opens(session: u64, frame: u64) -> Vec<CapturedEffectRecord> {
     vec![
@@ -1132,14 +1165,22 @@ fn effect_opens(session: u64, frame: u64) -> Vec<CapturedEffectRecord> {
 fn mp_opaque_effect_update() -> Vec<u8> {
     // Complete legacy attribute encodings plus unsupported MP family25/1,
     // with MP NLRI retained as opaque. No ordinary NLRI occurs in this record.
-    let mut attrs = vec![
-        0x40, 1, 1, 0, 0x40, 2, 4, 2, 1, 0xfd, 0xe9, 0x40, 3, 4, 192, 0, 2, 9,
-    ];
-    attrs.extend_from_slice(&[0x80, 14, 13, 0, 25, 1, 4, 192, 0, 2, 9, 0, 24, 203, 0, 113]);
-    let mut body = vec![0, 0];
-    body.extend_from_slice(&(attrs.len() as u16).to_be_bytes());
-    body.extend(attrs);
-    message(2, &body)
+    let attributes = [
+        attribute(0x40, bgp::ORIGIN, &[0]),
+        attribute(
+            0x40,
+            bgp::AS_PATH,
+            &as_path_segment(bgp::AS_SEQUENCE, false, &[65001]),
+        ),
+        attribute(0x40, bgp::NEXT_HOP, &[192, 0, 2, 9]),
+        attribute(
+            0x80,
+            bgp::MP_REACH_NLRI,
+            &[0, 25, 1, 4, 192, 0, 2, 9, 0, 24, 203, 0, 113],
+        ),
+    ]
+    .concat();
+    bgp::update(&[], &attributes, &[])
 }
 struct NativeGapProof {
     record: String,
@@ -1289,12 +1330,9 @@ fn captured_decoded_gap_mp_opaque_breaks_sealed_source_predecessor() {
 fn captured_decoded_gap_ordinary_before_first_route_blocks_conditional_absence() {
     // Unilateral ADD-PATH send advertisement leaves ordinary IPv4 layout
     // unresolved; the producer retains this UPDATE as route-free opaque NLRI.
-    let unilateral = message(
-        1,
-        &[
-            4, 0xfd, 0xe9, 0, 90, 192, 0, 2, 1, 8, 2, 6, 69, 4, 0, 1, 1, 2,
-        ],
-    );
+    let unilateral = Open::new(65001, [192, 0, 2, 1])
+        .capabilities(&bgp::capability(bgp::CAPABILITY_ADD_PATH, &[0, 1, 1, 2]))
+        .message();
     let records = vec![
         effect_record(1, "unilateral-addpath-open", 100, 0, unilateral),
         effect_record(1, "ordinary-native-gap", 1, 0, update(1, false)),
@@ -1306,7 +1344,7 @@ fn captured_decoded_gap_ordinary_before_first_route_blocks_conditional_absence()
     assert!(store.observations().iter().all(|o| o.routes().is_empty()));
     let output = decoded_gap_absence(&store);
     assert!(
-        output.contains("\"status\":\"unresolved\""),
+        expectation_status(&output) == "unresolved",
         "opaque ordinary source Gap is not caller-conditional absence proof: {output}"
     );
     assert!(output.contains("ordinary-native-gap"));
@@ -1326,7 +1364,7 @@ fn captured_decoded_gap_mp_before_first_route_blocks_conditional_absence() {
     assert_eq!(gaps.len(), 1);
     let output = decoded_gap_absence(&store);
     assert!(
-        output.contains("\"status\":\"unresolved\""),
+        expectation_status(&output) == "unresolved",
         "before-first-route native Gap remains uncertainty: {output}"
     );
     assert!(output.contains("early-mp-gap"));
@@ -1349,7 +1387,7 @@ fn captured_decoded_gap_contradictory_open_is_actual_bilateral_uncertainty() {
     assert_eq!(gaps[0].reason, "captured_open_content_contradiction");
     let output = decoded_gap_absence(&store);
     assert!(
-        output.contains("\"status\":\"unresolved\""),
+        expectation_status(&output) == "unresolved",
         "actual contradictory OPEN native Gap remains uncertainty: {output}"
     );
     assert!(output.contains("contradictory-open"));
@@ -1376,7 +1414,7 @@ fn captured_decoded_gap_identity_conflict_preserves_native_quarantine_uncertaint
     assert_eq!(gaps[0].record, "same-source-identity");
     let output = decoded_gap_absence(&store);
     assert!(
-        output.contains("\"status\":\"unresolved\""),
+        expectation_status(&output) == "unresolved",
         "native identity conflict is uncertainty: {output}"
     );
 }
@@ -1472,10 +1510,10 @@ fn captured_decoded_gap_valid_empty_non_eor_and_eor_controls_preserve_continuity
     for (label, control, eor) in [
         (
             "empty-non-eor",
-            message(2, &[0, 0, 0, 4, 0x40, 1, 1, 0]),
+            bgp::update(&[], &attribute(0x40, bgp::ORIGIN, &[0]), &[]),
             false,
         ),
-        ("explicit-eor", message(2, &[0, 0, 0, 0]), true),
+        ("explicit-eor", end_of_rib(), true),
     ] {
         let mut records = effect_opens(1, 100);
         records.push(effect_record(
@@ -1512,8 +1550,11 @@ fn captured_decoded_gap_valid_empty_non_eor_and_eor_controls_preserve_continuity
         );
         let expected = decoded_gap_absence(&store);
         assert!(expected.contains("conditional_on_caller_declared_complete_coverage"));
-        assert!(expected.contains("\"status\":\"supported\""));
-        assert!(expected.contains("\"verified_source_coverage\":\"unknown\""));
+        assert_eq!(expectation_status(&expected), "supported", "{expected}");
+        assert_eq!(
+            json::document(&expected).str_at("verified_source_coverage"),
+            "unknown"
+        );
     }
 }
 
@@ -1568,7 +1609,7 @@ fn captured_decoded_gap_native_session_generation_includes_opposite_direction() 
     let output = store
         .expectations(&expectation, &Limits::default())
         .unwrap();
-    assert!(output.contains("\"status\":\"unresolved\""), "{output}");
+    assert_eq!(expectation_status(&output), "unresolved", "{output}");
 }
 
 #[test]
@@ -1599,7 +1640,7 @@ fn captured_decoded_gap_protocol_reset_vetoes_predecessor_generation_absence() {
     assert_eq!(boundary.decision.generations(), (0, 1));
     assert!(boundary.decision.newly_applied);
     let output = decoded_gap_absence(&store);
-    assert!(output.contains("\"status\":\"unresolved\""), "{output}");
+    assert_eq!(expectation_status(&output), "unresolved", "{output}");
     assert!(output.contains("decoded_reset"), "{output}");
     let output = store
         .changes(&Query::default(), &Limits::default())
