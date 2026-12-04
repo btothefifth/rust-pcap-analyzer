@@ -32,7 +32,7 @@ graph TD
 | `pcap-evidence` | `crates/snapshot` | The snapshot engine (whole capture in memory), its analysis report, the correlation adapters, the packet index (`PCIDX001`) and the `pcap-evidence` CLI. |
 | `pcap-evidence-stream` | `crates/stream` | The bounded-window streaming engine, typed events, the event sinks (NDJSON), the analyzer plugin registry and window-close correlators, and the `pcap-stream` CLI. Depends on the snapshot crate for shared engine configuration; the parity harness in its tests compares the two engines. |
 | `pcap-evidence-history` | `crates/history` | The disk-backed history journal and store, range queries, and the history application path (`pcap-history`, `pcap-evidence-history-app`). |
-| `pcap-evidence-bgp` | `crates/bgp` | BGP wire decoding, sessions, Adj-RIB-In candidate state, MRT and BMP import, the BGP stores, persisted analyses, renderers and claims tables. Depends on core only. |
+| `pcap-evidence-bgp` | `crates/bgp` | BGP wire decoding, sessions, Adj-RIB-In candidate state, MRT and BMP import, the BGP stores, persisted analyses, and `render/` (every BGP output document builder and the claims tables). Depends on core only. |
 | `pcap-evidence-product` | `crates/product` | The product and depth sinks (`ProductSink`, `DeepSink`), the product plugin registry, TLV output, and the `pcap-product` and `pcap-depth` CLIs. |
 | `pcap-evidence-ffi` | `crates/ffi` | The C ABI over the snapshot engine; the only crate allowed `unsafe`. |
 | `pcap-evidence-testkit` | `crates/testkit` | Test builders (captures, packets, DNP3, Modbus, BGP, MRT, BMP), strict JSON reading with path lookups, scratch directories. Dev-dependency only; it uses no production encoder. |

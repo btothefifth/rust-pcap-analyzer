@@ -38,8 +38,9 @@ remaining difference between the snapshot and streaming engines
 (`crates/stream/tests/it/parity/`). Its plan, with a progress table that lists
 each deviation, is archived at
 [`archive/2026/implementation/ARCHITECTURE_PLAN.md`](archive/2026/implementation/ARCHITECTURE_PLAN.md).
-One deviation is recorded in its P6 row: only the route-evidence writers live
-in `render/`; the other output documents stay with their owners.
+The deviations its P6 row recorded for BGP types and writers are since done:
+one `PathId`, `Prefix` and `ApplyStatus`, and every BGP output document is built
+under `crates/bgp/src/render/`.
 
 Left open:
 
