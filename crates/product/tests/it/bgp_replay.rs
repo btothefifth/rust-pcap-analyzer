@@ -1036,10 +1036,10 @@ fn association_receipt_preserves_partition_clocks_and_partial_coverage_without_m
         "batch-a",
         "clock-a",
         "reported_uncertainty_ns",
-        "\"ordinal\":\"0\"",
     ] {
         assert!(receipt.encode().contains(text));
     }
+    assert!(json::document(receipt.encode()).any_member("ordinal", "0"));
     assert_eq!(r.receipt().encode(), before);
     assert_eq!(r.candidate_state().unwrap().encode(), state);
 }
