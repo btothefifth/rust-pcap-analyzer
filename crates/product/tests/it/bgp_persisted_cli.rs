@@ -700,7 +700,7 @@ fn imported_rejections_reach_rich_query_and_policy_without_replacing_active_rout
     for format in ["mrt", "bmp"] {
         let scratch = scratch!("bgp-persisted");
         let raw = relationship_source_with_rejections(format, 2);
-        let input = scratch.join(&format!("input.{format}"));
+        let input = scratch.join(format!("input.{format}"));
         fs::write(&input, &raw).unwrap();
         let workspace = scratch.join("import");
         let import_command = format!("import-{format}");
@@ -910,9 +910,9 @@ fn imported_rejections_reach_rich_query_and_policy_without_replacing_active_rout
 }
 
 fn relationship_store(s: &Scratch, format: &str, side: &str) -> PathBuf {
-    let input = s.join(&format!("{side}.{format}"));
+    let input = s.join(format!("{side}.{format}"));
     fs::write(&input, relationship_source(format)).unwrap();
-    let workspace = s.join(&format!("{side}-workspace"));
+    let workspace = s.join(format!("{side}-workspace"));
     let command = format!("import-{format}");
     let result = cli(&[
         "bgp",
@@ -1139,7 +1139,7 @@ fn other_relationship_flag_rejects_wrong_commands_and_malformed_values_without_o
         .iter()
         .enumerate()
     {
-        let output = s.join(&format!("wrong-{n}.json"));
+        let output = s.join(format!("wrong-{n}.json"));
         let mut args = vec![
             "bgp",
             command,
@@ -1158,9 +1158,9 @@ fn other_relationship_flag_rejects_wrong_commands_and_malformed_values_without_o
         assert!(!output.exists());
     }
     for format in ["mrt", "bmp"] {
-        let source = s.join(&format!("wrong-input.{format}"));
+        let source = s.join(format!("wrong-input.{format}"));
         fs::write(&source, relationship_source(format)).unwrap();
-        let workspace = s.join(&format!("denied-{format}-workspace"));
+        let workspace = s.join(format!("denied-{format}-workspace"));
         let command = format!("import-{format}");
         let result = cli(&[
             "bgp",
@@ -1255,7 +1255,7 @@ fn other_relationship_flag_rejects_wrong_commands_and_malformed_values_without_o
     .iter()
     .enumerate()
     {
-        let output = s.join(&format!("malformed-{n}.json"));
+        let output = s.join(format!("malformed-{n}.json"));
         let mut args = vec![
             "bgp",
             "associate",
@@ -1325,7 +1325,7 @@ fn relationship_scope_single_input_query_policy_and_capture_override_boundaries(
         fs::write(&config, profile("skip", "skip", false)).unwrap();
         for command in ["query", "policy"] {
             for rel in ["internal", "external", "unknown"] {
-                let output = s.join(&format!("{command}-{rel}.json"));
+                let output = s.join(format!("{command}-{rel}.json"));
                 let mut args = vec!["bgp", command, text(&store), "--output", text(&output)];
                 if command == "policy" {
                     args.extend(["--policy-profile", text(&config)]);
@@ -1372,7 +1372,7 @@ fn relationship_scope_single_input_query_policy_and_capture_override_boundaries(
                 vec!["--peer-relationship", "internal"],
             ),
         ] {
-            let output = s.join(&format!("captured-override-{n}.json"));
+            let output = s.join(format!("captured-override-{n}.json"));
             let mut args = vec![
                 "bgp",
                 "associate",
