@@ -128,11 +128,11 @@ fn sll2_scope_survives_direct_and_mpls_decode_and_real_stream_keys() {
         let starts: Vec<_> = output
             .0
             .iter()
-            .filter(|event| event.kind == EventKind::FlowStart)
+            .filter(|event| event.kind() == EventKind::FlowStart)
             .collect();
         assert_eq!(starts.len(), 2);
-        assert!(json::document(starts[0].data.encode()).any_member("link_interface", &2u64));
-        assert!(json::document(starts[1].data.encode()).any_member("link_interface", &3u64));
+        assert!(json::document(starts[0].data_json().encode()).any_member("link_interface", &2u64));
+        assert!(json::document(starts[1].data_json().encode()).any_member("link_interface", &3u64));
     }
 }
 
@@ -188,14 +188,14 @@ fn stream_checksum_diagnostics_distinguish_unsupported_operands_from_invalid_byt
     assert!(output
         .0
         .iter()
-        .any(|event| event.kind == EventKind::Diagnostic
+        .any(|event| event.kind() == EventKind::Diagnostic
             && event.status == EvidenceStatus::Unsupported
             && event
-                .data
+                .data_json()
                 .encode()
                 .contains("unsupported_transport_checksum_operands")));
     assert!(!output.0.iter().any(|event| event
-        .data
+        .data_json()
         .encode()
         .contains("invalid_transport_checksum_observed")));
 
@@ -208,9 +208,12 @@ fn stream_checksum_diagnostics_distinguish_unsupported_operands_from_invalid_byt
     assert!(output
         .0
         .iter()
-        .any(|event| event.kind == EventKind::Diagnostic
+        .any(|event| event.kind() == EventKind::Diagnostic
             && event.status == EvidenceStatus::Rejected
-            && event.data.encode().contains("transport_checksum_operands")));
+            && event
+                .data_json()
+                .encode()
+                .contains("transport_checksum_operands")));
 }
 
 #[test]
@@ -240,13 +243,15 @@ fn icmpv6_metadata_does_not_validate_unsupported_checksum_operands() {
             .filter(|e| e.protocol.as_deref() == Some("icmpv6"))
             .collect();
         assert_eq!(metadata.len(), if strict { 1 } else { 2 });
-        assert!(json::document(metadata[0].data.encode()).any_member("checksum_valid", &true));
+        assert!(
+            json::document(metadata[0].data_json().encode()).any_member("checksum_valid", &true)
+        );
         assert_eq!(metadata[0].status, EvidenceStatus::Observed);
         if !strict {
             assert_eq!(metadata[1].status, EvidenceStatus::Unsupported);
         }
-        assert!(output.0.iter().any(|e| e.kind == EventKind::Diagnostic
-            && e.data
+        assert!(output.0.iter().any(|e| e.kind() == EventKind::Diagnostic
+            && e.data_json()
                 .encode()
                 .contains("unsupported_transport_checksum_operands")
             && e.status

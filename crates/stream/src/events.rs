@@ -7,6 +7,11 @@ pub use pcap_evidence_core::provenance::{packet_ref, Evidence};
 use pcap_evidence_core::{json::Json, provenance::PacketId, sha256};
 use std::io::Write;
 
+mod message;
+mod payload;
+pub use message::*;
+pub use payload::*;
+
 pub const SCHEMA: &str = "pcap-evidence.event.v1";
 pub const HASH_DOMAIN: &[u8] = b"pcap-evidence/event/v1\0";
 
@@ -78,9 +83,24 @@ impl EventKind {
         }
     }
 }
+/// Supplementary fields a sink adds to an event's data
+/// ([`Event::extend`]) are named in one of these namespaces. No typed payload
+/// field is, so an extension never shadows the stream's own data.
+pub const EXTENSION_NAMESPACES: [&str; 2] = ["depth_", "product_"];
+
+/// Why [`Event::extend`] refused a field.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ExtensionRefusal {
+    /// The name is outside [`EXTENSION_NAMESPACES`].
+    Namespace,
+    /// The event's data already has a field of that name.
+    Duplicate,
+    /// The event's open-ended data does not render an object.
+    NotAnObject,
+}
+
 #[derive(Clone, Debug)]
 pub struct Event {
-    pub kind: EventKind,
     pub status: EvidenceStatus,
     /// Analysis session/window ID; NOT a claim that this is a unique TCP connection.
     pub session: Option<u64>,
@@ -89,12 +109,14 @@ pub struct Event {
     pub stream_range: Option<(i64, i64)>,
     pub related_events: Vec<u64>,
     pub evidence: Evidence,
-    pub data: Json,
+    /// The typed data; its variant is the event's kind.
+    pub data: Payload,
+    /// Fields sinks added after the data's own, in the order added.
+    extensions: Vec<(&'static str, Json)>,
 }
 impl Event {
-    pub fn new(kind: EventKind, status: EvidenceStatus, data: Json) -> Self {
+    pub fn new(status: EvidenceStatus, data: impl Into<Payload>) -> Self {
         Self {
-            kind,
             status,
             session: None,
             direction: None,
@@ -102,15 +124,66 @@ impl Event {
             stream_range: None,
             related_events: Vec::new(),
             evidence: Evidence::default(),
-            data,
+            data: data.into(),
+            extensions: Vec::new(),
         }
+    }
+    /// An event of `kind` whose data is open-ended ([`Payload::Open`]), as a
+    /// plugin builds it.
+    pub fn open(kind: EventKind, status: EvidenceStatus, data: Json) -> Self {
+        Self::new(status, Payload::Open(kind, data))
+    }
+    pub fn kind(&self) -> EventKind {
+        self.data.kind()
+    }
+    /// Adds a supplementary field after the data's own fields and earlier
+    /// extensions. The name must be in an [`EXTENSION_NAMESPACES`] namespace
+    /// and new to the event.
+    pub fn extend(
+        &mut self,
+        name: &'static str,
+        value: Json,
+    ) -> std::result::Result<(), ExtensionRefusal> {
+        if !EXTENSION_NAMESPACES.iter().any(|n| name.starts_with(n)) {
+            return Err(ExtensionRefusal::Namespace);
+        }
+        let open = self
+            .data
+            .open_members()
+            .ok_or(ExtensionRefusal::NotAnObject)?;
+        if open.contains(&name) || self.extensions.iter().any(|(k, _)| *k == name) {
+            return Err(ExtensionRefusal::Duplicate);
+        }
+        self.extensions.push((name, value));
+        Ok(())
+    }
+    /// A field a sink added.
+    pub fn extension(&self, name: &str) -> Option<&Json> {
+        self.extensions
+            .iter()
+            .find(|(k, _)| *k == name)
+            .map(|(_, v)| v)
+    }
+    pub fn extensions(&self) -> &[(&'static str, Json)] {
+        &self.extensions
+    }
+    /// The v1 `data` member: the payload's rendering, then the extensions.
+    pub fn data_json(&self) -> Json {
+        let mut data = self.data.json();
+        if !self.extensions.is_empty() {
+            // `extend` admits extensions only to data that renders an object.
+            if let Json::Object(fields) = &mut data {
+                fields.extend(self.extensions.iter().cloned());
+            }
+        }
+        data
     }
     pub fn json(&self, run_id: &str, sequence: u64) -> Json {
         Json::object([
             ("schema", SCHEMA.into()),
             ("run_id", run_id.into()),
             ("sequence", sequence.to_string().into()),
-            ("kind", self.kind.as_str().into()),
+            ("kind", self.kind().as_str().into()),
             ("status", self.status.as_str().into()),
             ("source_binding", "requires_capture_complete".into()),
             (
@@ -136,7 +209,7 @@ impl Event {
                 Json::array(self.related_events.iter().map(|n| n.to_string().into())),
             ),
             ("evidence", self.evidence.json()),
-            ("data", self.data.clone()),
+            ("data", self.data_json()),
         ])
     }
 }
@@ -210,23 +283,23 @@ impl<'a> CapturedPacket<'a> {
         &self.sha256
     }
     /// Refuses with `SourceMismatch` unless `event` is this packet's `Packet`
-    /// event: its evidence names exactly this packet and its `packet_sha256`
+    /// event: its evidence names exactly this packet, and its typed payload's
+    /// frame, record offset, data offset, link type, time, `packet_sha256`
     /// and `captured_length` are this packet's. A sink that decodes the bytes
     /// checks this first, so no wrapping sink can pair an event with other
     /// bytes.
     pub fn check(&self, event: &Event) -> Result<()> {
-        let field = |name: &str| match &event.data {
-            Json::Object(fields) => fields.iter().find(|(k, _)| *k == name).map(|(_, v)| v),
-            _ => None,
-        };
-        let digest = sha256::hex(&self.sha256);
-        let length = self.data.len().to_string();
-        let bound = event.kind == EventKind::Packet
-            && event.evidence.packets == [self.id]
-            && matches!(field("packet_sha256"), Some(Json::String(s)) if *s == digest)
-            && match field("captured_length") {
-                Some(Json::Number(n)) => n.to_string() == length,
-                Some(Json::String(s)) => *s == length,
+        let bound = event.evidence.packets == [self.id]
+            && match &event.data {
+                Payload::Packet(p) => {
+                    p.frame == self.id.frame
+                        && p.record_offset == self.id.record_offset
+                        && p.data_offset == self.data_offset
+                        && p.link_type == self.link_type
+                        && p.timestamp_ns == self.time
+                        && p.packet_sha256 == self.sha256
+                        && usize::try_from(p.captured_length).is_ok_and(|n| n == self.data.len())
+                }
                 _ => false,
             };
         if bound {
@@ -320,7 +393,7 @@ impl<W: Write> EventSink for NdjsonSink<W> {
         .encode_bounded_line(self.limit)?;
         let written = self.writer.write_all(line.as_bytes()).and_then(|_| {
             if matches!(
-                event.kind,
+                event.kind(),
                 EventKind::CaptureComplete | EventKind::CaptureAborted
             ) {
                 self.writer.flush()

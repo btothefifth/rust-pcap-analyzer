@@ -10,16 +10,32 @@ use pcap_evidence_stream::{
 };
 use std::collections::BTreeMap;
 
+/// An event with its `data` member as the v1 output renders it. The view
+/// reads the rendered data, which is what a consumer of the stream sees.
+struct Recorded {
+    event: Event,
+    data: Json,
+}
+impl std::ops::Deref for Recorded {
+    type Target = Event;
+    fn deref(&self) -> &Event {
+        &self.event
+    }
+}
+
 #[derive(Default)]
 struct Collect {
-    events: Vec<Event>,
+    events: Vec<Recorded>,
 }
 impl EventSink for Collect {
     fn run_id(&self) -> &str {
         "parity"
     }
     fn emit(&mut self, event: &Event) -> Result<u64> {
-        self.events.push(event.clone());
+        self.events.push(Recorded {
+            event: event.clone(),
+            data: event.data_json(),
+        });
         Ok(self.events.len() as u64)
     }
 }
@@ -94,16 +110,16 @@ fn decimal_address(value: &str) -> std::net::IpAddr {
         .parse()
         .unwrap_or_else(|_| panic!("stream view: `{value}` is not an IP address"))
 }
-fn frames(event: &Event) -> Frames {
+fn frames(event: &Recorded) -> Frames {
     event.evidence.packets.iter().map(|p| p.frame).collect()
 }
-fn evidence_sha(event: &Event) -> Sha {
+fn evidence_sha(event: &Recorded) -> Sha {
     event
         .evidence
         .reconstructed_sha256
-        .unwrap_or_else(|| panic!("stream view: {:?} without a byte hash", event.kind))
+        .unwrap_or_else(|| panic!("stream view: {:?} without a byte hash", event.kind()))
 }
-fn message_ref(event: &Event) -> MessageRef {
+fn message_ref(event: &Recorded) -> MessageRef {
     MessageRef {
         direction: direction(event),
         first_byte: event
@@ -114,20 +130,20 @@ fn message_ref(event: &Event) -> MessageRef {
         sha256: evidence_sha(event),
     }
 }
-fn session(event: &Event) -> u64 {
+fn session(event: &Recorded) -> u64 {
     event
         .session
-        .unwrap_or_else(|| panic!("stream view: {:?} without a session", event.kind))
+        .unwrap_or_else(|| panic!("stream view: {:?} without a session", event.kind()))
 }
-fn direction(event: &Event) -> u8 {
+fn direction(event: &Recorded) -> u8 {
     event
         .direction
-        .unwrap_or_else(|| panic!("stream view: {:?} without a direction", event.kind))
+        .unwrap_or_else(|| panic!("stream view: {:?} without a direction", event.kind()))
 }
-fn range(event: &Event) -> (i64, i64) {
+fn range(event: &Recorded) -> (i64, i64) {
     event
         .stream_range
-        .unwrap_or_else(|| panic!("stream view: {:?} without a stream range", event.kind))
+        .unwrap_or_else(|| panic!("stream view: {:?} without a stream range", event.kind()))
 }
 fn put(facts: &mut Facts, facet: Facet, subject: Subject, value: Value) {
     let previous = facts.insert((facet, subject.clone()), value);
@@ -147,18 +163,18 @@ struct Sessions {
     udp: BTreeMap<u64, Frames>,
 }
 impl Sessions {
-    fn flow(&self, event: &Event) -> FlowId {
+    fn flow(&self, event: &Recorded) -> FlowId {
         self.tcp
             .get(&session(event))
-            .unwrap_or_else(|| panic!("stream view: {:?} outside a TCP session", event.kind))
+            .unwrap_or_else(|| panic!("stream view: {:?} outside a TCP session", event.kind()))
             .clone()
     }
-    fn scope(&self, event: &Event) -> Scope {
+    fn scope(&self, event: &Recorded) -> Scope {
         let id = session(event);
         match (self.tcp.get(&id), self.udp.get(&id)) {
             (Some(flow), _) => Scope::Tcp(flow.clone(), direction(event)),
             (None, Some(datagram)) => Scope::Udp(datagram.clone()),
-            (None, None) => panic!("stream view: {:?} in unknown session {id}", event.kind),
+            (None, None) => panic!("stream view: {:?} in unknown session {id}", event.kind()),
         }
     }
 }
@@ -218,7 +234,7 @@ pub fn reduce(input: &[u8], config: &StreamConfig) -> Facts {
     };
     let events = &sink.events;
     assert_eq!(
-        events.last().map(|event| event.kind),
+        events.last().map(|event| event.kind()),
         Some(EventKind::CaptureComplete),
         "stream view: a successful run ends with capture.complete"
     );
@@ -238,7 +254,7 @@ pub fn reduce(input: &[u8], config: &StreamConfig) -> Facts {
             sha256: summary.source_sha256,
         }),
     );
-    let count = |kind| events.iter().filter(|event| event.kind == kind).count() as u64;
+    let count = |kind| events.iter().filter(|event| event.kind() == kind).count() as u64;
     put(
         &mut facts,
         Facet::Counts,
@@ -279,7 +295,7 @@ pub fn reduce(input: &[u8], config: &StreamConfig) -> Facts {
     let mut uncertain: BTreeMap<u64, u64> = BTreeMap::new();
     let mut sessions = Sessions::default();
     for event in events {
-        match event.kind {
+        match event.kind() {
             EventKind::FlowStart => {
                 keys.insert(session(event), field(&event.data, "key"));
             }
@@ -346,7 +362,7 @@ pub fn reduce(input: &[u8], config: &StreamConfig) -> Facts {
     let mut messages: BTreeMap<u64, MessageRef> = BTreeMap::new();
     for (index, event) in events.iter().enumerate() {
         let data = &event.data;
-        match event.kind {
+        match event.kind() {
             // Counted or resolved above, or without a snapshot counterpart
             // (`network.reassembled` restates a completed IP reassembly).
             EventKind::CaptureStart
@@ -527,14 +543,14 @@ pub fn reduce(input: &[u8], config: &StreamConfig) -> Facts {
     facts
 }
 
-fn verdict(event: &Event) -> Verdict {
+fn verdict(event: &Recorded) -> Verdict {
     Verdict {
         status: event.status.as_str().to_owned(),
         reason: text(&event.data, "reason").to_owned(),
     }
 }
 
-fn network(facts: &mut Facts, sessions: &mut Sessions, event: &Event) {
+fn network(facts: &mut Facts, sessions: &mut Sessions, event: &Recorded) {
     let data = &event.data;
     let observation = if let Some(Json::String(transport)) = find(data, "transport") {
         let (source, destination) = (peer(data, "source"), peer(data, "destination"));
@@ -590,7 +606,7 @@ fn network(facts: &mut Facts, sessions: &mut Sessions, event: &Event) {
     }
 }
 
-fn message(facts: &mut Facts, sessions: &Sessions, event: &Event) {
+fn message(facts: &mut Facts, sessions: &Sessions, event: &Recorded) {
     let data = &event.data;
     let subject = Subject::Scope(sessions.scope(event));
     match event.protocol.as_deref() {
@@ -651,7 +667,7 @@ fn message(facts: &mut Facts, sessions: &Sessions, event: &Event) {
     }
 }
 
-fn confirmation(facts: &mut Facts, sessions: &Sessions, event: &Event) {
+fn confirmation(facts: &mut Facts, sessions: &Sessions, event: &Recorded) {
     let data = &event.data;
     let participant = |json: &Json| Participant {
         direction: narrow(json, "direction"),

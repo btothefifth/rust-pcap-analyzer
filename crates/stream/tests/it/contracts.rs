@@ -86,7 +86,7 @@ fn nonstandard_udp_dns_is_detected_without_port_hints() {
     assert!(out
         .events
         .iter()
-        .any(|e| e.kind == EventKind::Message && e.protocol.as_deref() == Some("dns")));
+        .any(|e| e.kind() == EventKind::Message && e.protocol.as_deref() == Some("dns")));
 }
 #[test]
 fn complete_hash_is_exact_source_bytes() {
@@ -103,7 +103,7 @@ fn packet_ordinals_are_conserved() {
     assert_eq!(
         out.events
             .iter()
-            .filter(|e| e.kind == EventKind::Packet)
+            .filter(|e| e.kind() == EventKind::Packet)
             .count(),
         12
     );
@@ -119,11 +119,11 @@ fn truncated_source_has_abort_and_no_complete() {
     assert!(out
         .events
         .iter()
-        .any(|e| e.kind == EventKind::CaptureAborted));
+        .any(|e| e.kind() == EventKind::CaptureAborted));
     assert!(!out
         .events
         .iter()
-        .any(|e| e.kind == EventKind::CaptureComplete));
+        .any(|e| e.kind() == EventKind::CaptureComplete));
 }
 #[test]
 fn tiny_reads_have_the_same_hash_and_packet_count() {
@@ -157,7 +157,7 @@ fn active_key_eviction_is_explicit_and_bounded() {
     assert!(out
         .events
         .iter()
-        .any(|e| e.kind == EventKind::Boundary && e.status == EvidenceStatus::Incomplete));
+        .any(|e| e.kind() == EventKind::Boundary && e.status == EvidenceStatus::Incomplete));
     assert_eq!(s.packets, 20);
 }
 #[test]
@@ -169,8 +169,10 @@ fn packet_window_rollover_is_not_silent() {
     };
     let (s, out) = analyze(&b, c);
     assert!(s.windows >= 5);
-    assert!(out.events.iter().any(|e| e.kind == EventKind::Boundary
-        && e.data.encode().contains("reconstruction_window_budget")));
+    assert!(out.events.iter().any(|e| e.kind() == EventKind::Boundary
+        && e.data_json()
+            .encode()
+            .contains("reconstruction_window_budget")));
 }
 #[test]
 fn sink_backpressure_errors_stop_analysis() {
@@ -195,7 +197,7 @@ fn plugin_sink_error_is_not_swallowed_as_a_parse_error() {
             "fail-message"
         }
         fn emit(&mut self, e: &Event) -> Result<u64> {
-            if e.kind == EventKind::Message {
+            if e.kind() == EventKind::Message {
                 Err(io::Error::new(io::ErrorKind::BrokenPipe, "consumer stopped").into())
             } else {
                 Ok(1)
@@ -219,14 +221,14 @@ fn no_payload_is_exported_by_default() {
     assert!(out
         .events
         .iter()
-        .all(|e| !e.data.encode().contains("6578616d706c65")));
+        .all(|e| !e.data_json().encode().contains("6578616d706c65")));
 }
 #[test]
 fn every_message_span_stays_in_its_source_packet() {
     let packet = udp(&dns(), 40000, 53000);
     let b = capture(std::slice::from_ref(&packet));
     let (_, out) = analyze(&b, StreamConfig::default());
-    for e in out.events.iter().filter(|e| e.kind == EventKind::Message) {
+    for e in out.events.iter().filter(|e| e.kind() == EventKind::Message) {
         let mut selected = Vec::new();
         for span in &e.evidence.spans {
             selected.extend_from_slice(
@@ -250,7 +252,7 @@ fn vxlan_inner_dns_keeps_outer_packet_spans() {
     let message = out
         .events
         .iter()
-        .find(|e| e.kind == EventKind::Message && e.protocol.as_deref() == Some("dns"))
+        .find(|e| e.kind() == EventKind::Message && e.protocol.as_deref() == Some("dns"))
         .unwrap();
     let mut selected = Vec::new();
     for span in &message.evidence.spans {
@@ -273,7 +275,7 @@ fn invalid_vxlan_reserved_bits_do_not_decode_inner_dns() {
     assert!(!out
         .events
         .iter()
-        .any(|e| e.kind == EventKind::Message && e.protocol.as_deref() == Some("dns")));
+        .any(|e| e.kind() == EventKind::Message && e.protocol.as_deref() == Some("dns")));
 }
 #[test]
 fn ndjson_is_incremental_and_has_a_completion_binding() {
@@ -288,7 +290,7 @@ fn ndjson_is_incremental_and_has_a_completion_binding() {
 }
 #[test]
 fn json_counter_above_2_pow_53_is_a_string() {
-    let e = Event::new(EventKind::Diagnostic, EvidenceStatus::Observed, Json::Null);
+    let e = Event::open(EventKind::Diagnostic, EvidenceStatus::Observed, Json::Null);
     assert!(json::document(e.json("x", (1u64 << 53) + 1).encode())
         .any_member("sequence", "9007199254740993"));
 }
@@ -304,7 +306,7 @@ fn ndjson_partial_write_poisoning() {
         }
     }
     let mut sink = NdjsonSink::new(Broken, "x", 4096).unwrap();
-    let e = Event::new(EventKind::Diagnostic, EvidenceStatus::Observed, Json::Null);
+    let e = Event::open(EventKind::Diagnostic, EvidenceStatus::Observed, Json::Null);
     assert!(sink.emit(&e).is_err());
     assert!(sink.emit(&e).is_err());
     assert!(sink.finish().is_err());
@@ -383,7 +385,7 @@ fn simultaneous_detectors_are_all_emitted_as_ambiguous() {
     let messages: Vec<_> = out
         .events
         .iter()
-        .filter(|e| e.kind == EventKind::Message)
+        .filter(|e| e.kind() == EventKind::Message)
         .collect();
     assert_eq!(messages.len(), 2);
     assert!(messages
@@ -534,7 +536,7 @@ fn a_tunnel_port_alone_does_not_hide_dns() {
     assert!(out
         .events
         .iter()
-        .any(|e| e.kind == EventKind::Message && e.protocol.as_deref() == Some("dns")));
+        .any(|e| e.kind() == EventKind::Message && e.protocol.as_deref() == Some("dns")));
 }
 #[test]
 fn tls_oversized_session_id_is_rejected() {
@@ -568,12 +570,16 @@ impl EventSink for PacketTap {
         "packet-tap"
     }
     fn emit(&mut self, e: &Event) -> Result<u64> {
-        assert_ne!(e.kind, EventKind::Packet, "packet events carry their bytes");
+        assert_ne!(
+            e.kind(),
+            EventKind::Packet,
+            "packet events carry their bytes"
+        );
         self.events.push(e.clone());
         Ok(self.events.len() as u64)
     }
     fn emit_packet(&mut self, e: &Event, p: &CapturedPacket<'_>) -> Result<u64> {
-        assert_eq!(e.kind, EventKind::Packet);
+        assert_eq!(e.kind(), EventKind::Packet);
         p.check(e).unwrap();
         self.events.push(e.clone());
         let event = self.events.len() as u64;

@@ -172,7 +172,7 @@ fn coalesced_bgp_frames_preserve_offsets_and_packet_witnesses() {
         let events = run(&raw, piece, profile, 1024 * 1024, Protocol::Bgp);
         let messages: Vec<_> = events
             .iter()
-            .filter(|e| e.kind == EventKind::Message && e.protocol.as_deref() == Some("bgp"))
+            .filter(|e| e.kind() == EventKind::Message && e.protocol.as_deref() == Some("bgp"))
             .collect();
         assert_eq!(messages.len(), 2000);
         for (i, e) in messages.iter().enumerate() {
@@ -190,12 +190,12 @@ fn coalesced_bgp_frames_preserve_offsets_and_packet_witnesses() {
         }
         assert!(!events
             .iter()
-            .any(|e| e.data.encode().contains("plugin_work")));
+            .any(|e| e.data_json().encode().contains("plugin_work")));
     }
     let limited = run(&raw, raw.len(), false, 1024, Protocol::Bgp);
     assert!(limited
         .iter()
-        .any(|e| e.data.encode().contains("plugin_work")));
+        .any(|e| e.data_json().encode().contains("plugin_work")));
 }
 #[test]
 fn coalesced_imap_numeric_reply_keeps_tagged_completion() {
@@ -208,7 +208,7 @@ fn coalesced_imap_numeric_reply_keeps_tagged_completion() {
     );
     let messages: Vec<_> = events
         .iter()
-        .filter(|e| e.kind == EventKind::Message)
+        .filter(|e| e.kind() == EventKind::Message)
         .collect();
     assert_eq!(messages.len(), 3);
     assert_eq!(messages[1].stream_range, Some((112, 125)));
@@ -243,13 +243,13 @@ fn coalesced_frame_keeps_partial_and_malformed_tail_diagnostics() {
         assert_eq!(
             events
                 .iter()
-                .filter(|e| e.kind == EventKind::Message)
+                .filter(|e| e.kind() == EventKind::Message)
                 .count(),
             1
         );
         let issues: Vec<_> = events
             .iter()
-            .filter(|e| e.kind == EventKind::ProtocolIssue)
+            .filter(|e| e.kind() == EventKind::ProtocolIssue)
             .collect();
         assert_eq!(issues.len(), 1);
         let spans = &issues[0].evidence.spans;

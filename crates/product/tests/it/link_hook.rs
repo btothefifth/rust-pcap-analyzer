@@ -79,7 +79,7 @@ fn link_decoders_see_the_packet_bytes_the_stream_read() {
             let packet = event.related_events[0];
             // The supplementary event directly follows the packet event it decodes.
             assert_eq!(packet, index as u64, "{name}");
-            assert_eq!(tap.events[index - 1].kind, EventKind::Packet, "{name}");
+            assert_eq!(tap.events[index - 1].kind(), EventKind::Packet, "{name}");
             let bytes = &tap.bytes[&packet];
             assert_eq!(event.evidence.spans.len(), 1, "{name}");
             let span = &event.evidence.spans[0];
@@ -107,7 +107,7 @@ fn a_packet_event_without_its_bytes_is_refused() {
         profile: "ics-full".into(),
         emitted: 0,
     };
-    let packet = Event::new(EventKind::Packet, EvidenceStatus::Observed, Json::Null);
+    let packet = Event::open(EventKind::Packet, EvidenceStatus::Observed, Json::Null);
     let error = sink.emit(&packet).unwrap_err();
     assert_eq!(error.code, ErrorCode::Invariant);
     assert_eq!(error.field, "product_packet");

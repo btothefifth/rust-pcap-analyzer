@@ -3,16 +3,30 @@ use pcap_evidence_stream::{
     analyze_reader, Event, EventKind, EventSink, EvidenceStatus, Registry, Result, StreamConfig,
 };
 use pcap_evidence_testkit::{cli, hex, json, tiny_capture};
+/// An event with its `data` member as the v1 output renders it.
+struct Recorded {
+    event: Event,
+    data: Json,
+}
+impl std::ops::Deref for Recorded {
+    type Target = Event;
+    fn deref(&self) -> &Event {
+        &self.event
+    }
+}
 #[derive(Default)]
 struct Collect {
-    events: Vec<Event>,
+    events: Vec<Recorded>,
 }
 impl EventSink for Collect {
     fn run_id(&self) -> &str {
         "semantic-pipeline-test"
     }
     fn emit(&mut self, e: &Event) -> Result<u64> {
-        self.events.push(e.clone());
+        self.events.push(Recorded {
+            event: e.clone(),
+            data: e.data_json(),
+        });
         Ok(self.events.len() as u64)
     }
 }
@@ -39,15 +53,19 @@ fn run(b: &[u8], c: StreamConfig) -> Collect {
 fn streaming_semantics_and_terminal_source_binding() {
     let b = capture("modbus_bits_valid.pcap");
     let out = run(&b, StreamConfig::default());
-    assert_eq!(out.events.last().unwrap().kind, EventKind::CaptureComplete);
+    assert_eq!(
+        out.events.last().unwrap().kind(),
+        EventKind::CaptureComplete
+    );
     assert!(out
         .events
         .iter()
-        .any(|e| e.kind == EventKind::Message && e.data.encode().contains("semantic_subset")));
+        .any(|e| e.kind() == EventKind::Message
+            && e.data_json().encode().contains("semantic_subset")));
     assert!(out
         .events
         .iter()
-        .any(|e| e.kind == EventKind::Transaction && e.status == EvidenceStatus::Candidate));
+        .any(|e| e.kind() == EventKind::Transaction && e.status == EvidenceStatus::Candidate));
 }
 #[test]
 fn streaming_and_snapshot_padding_decisions_agree() {
@@ -55,20 +73,20 @@ fn streaming_and_snapshot_padding_decisions_agree() {
         &capture("modbus_bits_bad_padding.pcap"),
         StreamConfig::default(),
     );
-    assert!(out.events.iter().any(|e| e.kind == EventKind::Transaction
+    assert!(out.events.iter().any(|e| e.kind() == EventKind::Transaction
         && e.status == EvidenceStatus::Rejected
-        && e.data.encode().contains("inconsistent_response")));
+        && e.data_json().encode().contains("inconsistent_response")));
     assert!(!out
         .events
         .iter()
-        .any(|e| e.kind == EventKind::Transaction && e.status == EvidenceStatus::Candidate));
+        .any(|e| e.kind() == EventKind::Transaction && e.status == EvidenceStatus::Candidate));
 }
 #[test]
 fn streaming_dnp_fragment_semantics_survive_tcp_segmentation() {
     let out = run(&capture("dnp3_split_valid.pcap"), StreamConfig::default());
-    assert!(out.events.iter().any(|e| e.kind == EventKind::Message
+    assert!(out.events.iter().any(|e| e.kind() == EventKind::Message
         && e.protocol.as_deref() == Some("dnp3")
-        && e.data.encode().contains("lsb_zero_bit_position")));
+        && e.data_json().encode().contains("lsb_zero_bit_position")));
 }
 #[test]
 fn streaming_dnp_conflicts_are_not_cleaned_up_by_semantics() {
@@ -79,15 +97,11 @@ fn streaming_dnp_conflicts_are_not_cleaned_up_by_semantics() {
     assert!(out
         .events
         .iter()
-        .any(|e| e.kind == EventKind::StreamConflict));
-    assert!(
-        !out.events
-            .iter()
-            .any(|e| e.kind == EventKind::Message
-                && e.data.encode().contains("lsb_zero_bit_position"))
-    );
+        .any(|e| e.kind() == EventKind::StreamConflict));
+    assert!(!out.events.iter().any(|e| e.kind() == EventKind::Message
+        && e.data_json().encode().contains("lsb_zero_bit_position")));
     assert!(!out.events.iter().any(|e| {
-        e.kind == EventKind::Dnp3Confirmation && e.status == EvidenceStatus::Candidate
+        e.kind() == EventKind::Dnp3Confirmation && e.status == EvidenceStatus::Candidate
     }));
 }
 
@@ -97,22 +111,24 @@ fn streaming_dnp3_confirmation_projection_is_source_bound_and_additive() {
     let candidate = out
         .events
         .iter()
-        .find(|e| e.kind == EventKind::Dnp3Confirmation)
+        .find(|e| e.kind() == EventKind::Dnp3Confirmation)
         .expect("streaming DNP3 confirmation projection");
     assert_eq!(candidate.status, EvidenceStatus::Candidate);
     assert!(candidate
-        .data
+        .data_json()
         .encode()
         .contains("generic_transaction_untouched"));
     assert!(candidate.related_events.len() >= 2);
-    assert!(
-        out.events
-            .iter()
-            .any(|e| e.kind == EventKind::CaptureComplete
-                && e.data.encode().contains("source_sha256"))
-    );
+    assert!(out
+        .events
+        .iter()
+        .any(|e| e.kind() == EventKind::CaptureComplete
+            && e.data_json().encode().contains("source_sha256")));
     assert!(!out.events.iter().any(|e| {
-        e.kind == EventKind::Transaction && e.data.encode().contains("dnp3_confirmation_candidate")
+        e.kind() == EventKind::Transaction
+            && e.data_json()
+                .encode()
+                .contains("dnp3_confirmation_candidate")
     }));
 }
 #[test]
@@ -132,7 +148,7 @@ fn streaming_default_provenance_still_reconstructs_original_message_bytes() {
             packets.insert(m.frame, bytes.to_vec());
         }
     }
-    for e in out.events.iter().filter(|e| e.kind == EventKind::Message) {
+    for e in out.events.iter().filter(|e| e.kind() == EventKind::Message) {
         let mut raw = Vec::new();
         for s in &e.evidence.spans {
             raw.extend_from_slice(
@@ -153,13 +169,9 @@ fn streaming_window_cut_remains_explicit_no_cross_cut_semantic_values() {
     assert!(out
         .events
         .iter()
-        .any(|e| e.kind == EventKind::Boundary && e.status == EvidenceStatus::Incomplete));
-    assert!(
-        !out.events
-            .iter()
-            .any(|e| e.kind == EventKind::Message
-                && e.data.encode().contains("lsb_zero_bit_position"))
-    );
+        .any(|e| e.kind() == EventKind::Boundary && e.status == EvidenceStatus::Incomplete));
+    assert!(!out.events.iter().any(|e| e.kind() == EventKind::Message
+        && e.data_json().encode().contains("lsb_zero_bit_position")));
 }
 
 #[test]
@@ -179,10 +191,10 @@ fn modbus_read_mapping_retains_conditional_boundary_and_both_witnesses() {
         let tx = out
             .events
             .iter()
-            .find(|e| e.kind == EventKind::Transaction && e.status == EvidenceStatus::Candidate)
+            .find(|e| e.kind() == EventKind::Transaction && e.status == EvidenceStatus::Candidate)
             .unwrap();
         assert_eq!(tx.related_events.len(), 2);
-        let json = json::document(tx.data.encode());
+        let json = json::document(tx.data_json().encode());
         assert!(json
             .find_all("read_mapping")
             .iter()
@@ -214,7 +226,7 @@ fn competing_modbus_observations_withhold_only_the_affected_group() {
         let tx = stream
             .events
             .iter()
-            .find(|e| e.kind == EventKind::Transaction && e.status != EvidenceStatus::Unsupported)
+            .find(|e| e.kind() == EventKind::Transaction && e.status != EvidenceStatus::Unsupported)
             .unwrap();
         assert_eq!(
             tx.status,
@@ -225,7 +237,7 @@ fn competing_modbus_observations_withhold_only_the_affected_group() {
             },
             "{fixture}"
         );
-        assert_eq!(tx.data.encode().contains("read_mapping"), paired);
+        assert_eq!(tx.data_json().encode().contains("read_mapping"), paired);
         assert_eq!(
             pcap_evidence::report::analysis(&root, false)
                 .encode()
@@ -266,7 +278,7 @@ fn modbus_mapping_references_resolve_to_both_wire_values() {
     let tx = &streaming
         .events
         .iter()
-        .find(|e| e.kind == EventKind::Transaction)
+        .find(|e| e.kind() == EventKind::Transaction)
         .unwrap()
         .data;
     for (mapping, stream) in [
@@ -284,7 +296,7 @@ fn modbus_mapping_references_resolve_to_both_wire_values() {
                     panic!("missing event id")
                 };
                 let event = &streaming.events[sequence.parse::<usize>().unwrap() - 1];
-                assert_eq!(event.kind, EventKind::Message);
+                assert_eq!(event.kind(), EventKind::Message);
                 assert_eq!(field(&event.data, "role"), &Json::from(role));
                 &event.evidence.spans
             } else {
@@ -349,7 +361,7 @@ fn uncertain_tcp_data_blocks_affected_generations_and_preserves_a_successor() {
     assert_eq!(
         out.events
             .iter()
-            .filter(|e| e.data.encode().contains("read_mapping"))
+            .filter(|e| e.data_json().encode().contains("read_mapping"))
             .count(),
         1
     );
@@ -378,7 +390,7 @@ fn uncertain_tcp_data_blocks_affected_generations_and_preserves_a_successor() {
     assert!(!run(&snapped, Default::default())
         .events
         .iter()
-        .any(|e| e.data.encode().contains("read_mapping")));
+        .any(|e| e.data_json().encode().contains("read_mapping")));
 }
 
 #[test]
@@ -397,7 +409,7 @@ fn device_competitors_and_echo_disagreements_reach_both_correlators() {
     let groups: Vec<_> = stream
         .events
         .iter()
-        .filter(|e| e.kind == EventKind::Transaction && e.status != EvidenceStatus::Unsupported)
+        .filter(|e| e.kind() == EventKind::Transaction && e.status != EvidenceStatus::Unsupported)
         .collect();
     assert_eq!((root_groups.len(), groups.len()), (8, 8));
     for (index, name) in [
@@ -488,15 +500,18 @@ fn snapped_headers_follow_their_tunnel_and_later_tcp_generation() {
                 );
             }
             let out = run(&bytes, config);
-            assert!(out
-                .events
-                .iter()
-                .any(|e| e.kind == EventKind::Message && e.protocol.as_deref() == Some("modbus")));
+            assert!(
+                out.events
+                    .iter()
+                    .any(|e| e.kind() == EventKind::Message
+                        && e.protocol.as_deref() == Some("modbus"))
+            );
             let count = out
                 .events
                 .iter()
                 .filter(|e| {
-                    e.kind == EventKind::Transaction && e.data.encode().contains("read_mapping")
+                    e.kind() == EventKind::Transaction
+                        && e.data_json().encode().contains("read_mapping")
                 })
                 .count();
             assert_eq!(
@@ -638,11 +653,11 @@ fn dropped_tcp_data_only_invalidates_plausible_modbus_generations() {
             let events = run(&raw, tight).events;
             assert!(events
                 .iter()
-                .any(|e| e.data.encode().contains("fragment_context_reset")));
+                .any(|e| e.data_json().encode().contains("fragment_context_reset")));
             assert_eq!(
                 events
                     .iter()
-                    .filter(|e| e.data.encode().contains("read_mapping"))
+                    .filter(|e| e.data_json().encode().contains("read_mapping"))
                     .count(),
                 expected,
                 "refused {case}"
@@ -652,7 +667,7 @@ fn dropped_tcp_data_only_invalidates_plausible_modbus_generations() {
         assert_eq!(
             events
                 .iter()
-                .filter(|e| e.data.encode().contains("read_mapping"))
+                .filter(|e| e.data_json().encode().contains("read_mapping"))
                 .count(),
             expected,
             "stream {case}"
@@ -733,7 +748,7 @@ fn tunneled_control_uses_the_fragment_set_disposition_in_both_orders() {
             let addresses = mapping_addresses(
                 out.events
                     .iter()
-                    .filter(|e| e.kind == EventKind::Transaction)
+                    .filter(|e| e.kind() == EventKind::Transaction)
                     .map(|e| &e.data),
             );
             let expected: &[u64] = if eligible { &[9, 17] } else { &[17] };
@@ -741,10 +756,11 @@ fn tunneled_control_uses_the_fragment_set_disposition_in_both_orders() {
                 addresses, expected,
                 "head at {witness_frame}, cap {cap}, flags {flags}"
             );
-            let witness = out
-                .events
-                .iter()
-                .find(|e| e.data.encode().contains("tcp_generation_payload_uncertain"));
+            let witness = out.events.iter().find(|e| {
+                e.data_json()
+                    .encode()
+                    .contains("tcp_generation_payload_uncertain")
+            });
             assert_eq!(
                 witness.map(|e| e.evidence.packets[0].frame),
                 (!eligible).then_some(witness_frame)
@@ -879,8 +895,10 @@ fn fragmented_fin_extent_matches_the_retained_stream_end() {
                     .events
                     .iter()
                     .find(|e| {
-                        e.kind == EventKind::Diagnostic
-                            && e.data.encode().contains("tcp_generation_payload_uncertain")
+                        e.kind() == EventKind::Diagnostic
+                            && e.data_json()
+                                .encode()
+                                .contains("tcp_generation_payload_uncertain")
                     })
                     .unwrap();
                 assert_eq!(diagnostic.evidence.packets[0].frame, frame, "{case}");
@@ -889,7 +907,7 @@ fn fragmented_fin_extent_matches_the_retained_stream_end() {
                 assert!(out
                     .events
                     .iter()
-                    .any(|e| e.data.encode().contains("fragment_context_reset")));
+                    .any(|e| e.data_json().encode().contains("fragment_context_reset")));
             }
             let expected: &[u64] = if known_end && end == 1013 {
                 &[9, 17]
@@ -899,7 +917,7 @@ fn fragmented_fin_extent_matches_the_retained_stream_end() {
             let stream = out
                 .events
                 .iter()
-                .filter(|e| e.kind == EventKind::Transaction)
+                .filter(|e| e.kind() == EventKind::Transaction)
                 .map(|e| &e.data);
             assert_eq!(
                 mapping_addresses(rows.iter()),
@@ -913,7 +931,7 @@ fn fragmented_fin_extent_matches_the_retained_stream_end() {
             );
             assert_eq!(
                 out.events.iter().any(|e| e
-                    .data
+                    .data_json()
                     .encode()
                     .contains("segment_or_fragment_provenance_exceeds_window_budget")),
                 slots == 5
@@ -989,7 +1007,7 @@ fn successfully_reassembled_tcp_releases_its_provisional_header() {
                 run(&bytes, config.clone())
                     .events
                     .iter()
-                    .filter(|e| e.data.encode().contains("read_mapping"))
+                    .filter(|e| e.data_json().encode().contains("read_mapping"))
                     .count(),
                 1
             );
@@ -1022,7 +1040,7 @@ fn window_cut_accounts_for_pending_and_omitted_tcp_headers() {
         assert_eq!(
             events
                 .iter()
-                .any(|e| e.data.encode().contains("read_mapping")),
+                .any(|e| e.data_json().encode().contains("read_mapping")),
             count == 0
         );
     }
@@ -1042,7 +1060,7 @@ fn window_cut_accounts_for_pending_and_omitted_tcp_headers() {
             assert_eq!(
                 events
                     .iter()
-                    .filter(|e| e.data.encode().contains("read_mapping"))
+                    .filter(|e| e.data_json().encode().contains("read_mapping"))
                     .count(),
                 1
             );
@@ -1056,7 +1074,7 @@ fn window_cut_accounts_for_pending_and_omitted_tcp_headers() {
     let events = run(&raw, config).events;
     assert!(!events
         .iter()
-        .any(|e| e.data.encode().contains("read_mapping")));
+        .any(|e| e.data_json().encode().contains("read_mapping")));
 }
 
 #[test]
@@ -1113,21 +1131,25 @@ fn strict_checksum_adjudication_releases_only_completed_reassembly() {
         assert_eq!(
             events
                 .iter()
-                .any(|e| e.data.encode().contains("read_mapping")),
+                .any(|e| e.data_json().encode().contains("read_mapping")),
             paired
         );
         if !paired {
             let loss = events
                 .iter()
-                .find(|e| e.data.encode().contains("tcp_generation_payload_uncertain"))
+                .find(|e| {
+                    e.data_json()
+                        .encode()
+                        .contains("tcp_generation_payload_uncertain")
+                })
                 .unwrap();
             let request = events
                 .iter()
-                .find(|e| e.kind == EventKind::Message)
+                .find(|e| e.kind() == EventKind::Message)
                 .unwrap();
             assert!(loss.session.is_some());
             assert_eq!(loss.session, request.session);
-            assert!(loss.data.encode().contains("\"window\""));
+            assert!(loss.data_json().encode().contains("\"window\""));
         }
     }
 }
@@ -1202,17 +1224,17 @@ fn native_message_budget_admits_earliest_completed_exchange() {
         let events = run(&raw, config).events;
         let frames: Vec<_> = events
             .iter()
-            .filter(|e| e.kind == EventKind::Message)
+            .filter(|e| e.kind() == EventKind::Message)
             .map(|e| e.evidence.packets[0].frame)
             .collect();
         assert_eq!(frames, (3..3 + limit as u64).collect::<Vec<_>>());
         let mappings: Vec<_> = events
             .iter()
-            .filter(|e| e.data.encode().contains("read_mapping"))
+            .filter(|e| e.data_json().encode().contains("read_mapping"))
             .collect();
         assert_eq!(mappings.len(), expected_pairs);
         if limit == 2 && second_id == 2 {
-            assert!(json::document(mappings[0].data.encode())
+            assert!(json::document(mappings[0].data_json().encode())
                 .any_member("starting_address_zero_based", &9u64));
         }
     }
@@ -1236,19 +1258,23 @@ fn ipv6_tunnel_loss_survives_fragment_set_refusal() {
         let events = run(capture, config).events;
         let refused = events
             .iter()
-            .any(|e| e.data.encode().contains("(fragment_sets)"));
+            .any(|e| e.data_json().encode().contains("(fragment_sets)"));
         assert_eq!(refused, slots == 1);
         let mappings: Vec<_> = events
             .iter()
-            .filter(|e| e.kind == EventKind::Transaction)
-            .map(|e| e.data.encode())
+            .filter(|e| e.kind() == EventKind::Transaction)
+            .map(|e| e.data_json().encode())
             .filter(|data| data.contains("read_mapping"))
             .collect();
         assert_eq!(mappings.len(), 1);
         assert!(json::document(&mappings[0]).any_member("starting_address_zero_based", &17u64));
         let losses: Vec<_> = events
             .iter()
-            .filter(|e| e.data.encode().contains("tcp_generation_payload_uncertain"))
+            .filter(|e| {
+                e.data_json()
+                    .encode()
+                    .contains("tcp_generation_payload_uncertain")
+            })
             .flat_map(|e| e.evidence.packets.iter().map(|packet| packet.frame))
             .collect();
         assert_eq!(losses, [7]);
@@ -1297,7 +1323,7 @@ fn gre_checksum_rejection_resolves_only_completed_fragment_sets() {
         assert_eq!(
             events
                 .iter()
-                .any(|e| e.data.encode().contains("read_mapping")),
+                .any(|e| e.data_json().encode().contains("read_mapping")),
             paired
         );
     }
@@ -1334,7 +1360,7 @@ fn snapped_opening_syn_uses_the_observed_initial_sequence_number() {
             run(&raw, config)
                 .events
                 .iter()
-                .any(|e| e.data.encode().contains("read_mapping")),
+                .any(|e| e.data_json().encode().contains("read_mapping")),
             prior_eligible
         );
     }
@@ -1394,7 +1420,7 @@ fn snapped_vxlan_respects_the_outer_ipv6_udp_checksum_policy() {
             assert_eq!(
                 events
                     .iter()
-                    .any(|e| e.data.encode().contains("read_mapping")),
+                    .any(|e| e.data_json().encode().contains("read_mapping")),
                 zero && policy == ChecksumPolicy::RequireValid
             );
         }
@@ -1429,7 +1455,7 @@ fn future_syn_bounds_an_earlier_omitted_payload_across_wraparound() {
             run(&raw, config)
                 .events
                 .iter()
-                .any(|e| e.data.encode().contains("read_mapping")),
+                .any(|e| e.data_json().encode().contains("read_mapping")),
             paired
         );
     }
@@ -1483,7 +1509,7 @@ fn udp_tunnel_loss_respects_enclosing_lengths() {
             let observed = run(&bytes, config.clone())
                 .events
                 .iter()
-                .any(|e| e.data.encode().contains("read_mapping"));
+                .any(|e| e.data_json().encode().contains("read_mapping"));
             assert_eq!(
                 observed,
                 paired,
@@ -1531,10 +1557,10 @@ fn late_predecessor_payload_does_not_belong_to_a_known_successor() {
         let mapped: Vec<_> = run(&bytes, config)
             .events
             .into_iter()
-            .filter(|e| e.data.encode().contains("read_mapping"))
+            .filter(|e| e.data_json().encode().contains("read_mapping"))
             .collect();
         assert_eq!(mapped.len(), 1);
-        assert!(json::document(mapped[0].data.encode())
+        assert!(json::document(mapped[0].data_json().encode())
             .any_member("starting_address_zero_based", &17u64));
     }
 }
@@ -1574,7 +1600,7 @@ fn data_on_a_syn_ack_must_match_the_observed_server_isn() {
                 run(&raw, c)
                     .events
                     .iter()
-                    .any(|e| e.data.encode().contains("read_mapping")),
+                    .any(|e| e.data_json().encode().contains("read_mapping")),
                 isn != 500
             );
         }
@@ -1600,7 +1626,7 @@ fn data_on_a_syn_ack_must_match_the_observed_server_isn() {
             run(&bytes, c)
                 .events
                 .iter()
-                .any(|e| e.data.encode().contains("read_mapping")),
+                .any(|e| e.data_json().encode().contains("read_mapping")),
             isn != 500
         );
     }
@@ -1636,7 +1662,7 @@ fn rejected_reassembly_returns_the_window_slot_before_the_response() {
         assert_eq!(
             events
                 .iter()
-                .any(|e| e.data.encode().contains("read_mapping")),
+                .any(|e| e.data_json().encode().contains("read_mapping")),
             eligible
         );
     }
@@ -1681,11 +1707,13 @@ fn definitive_fragment_rejection_restores_window_activity() {
             assert_eq!(
                 events
                     .iter()
-                    .any(|e| e.data.encode().contains("read_mapping")),
+                    .any(|e| e.data_json().encode().contains("read_mapping")),
                 expected_cut.is_none()
             );
             if let Some(reason) = expected_cut {
-                assert!(events.iter().any(|e| e.data.encode().contains(reason)));
+                assert!(events
+                    .iter()
+                    .any(|e| e.data_json().encode().contains(reason)));
             }
         }
     }
@@ -1727,10 +1755,12 @@ fn late_server_syn_excludes_predecessor_data_without_losing_the_response() {
             .iter()
             .any(|t| t.status == "candidate_pair"));
         let events = run(&raw, c).events;
-        assert!(events.iter().any(|e| e.data.encode().contains(reason)));
         assert!(events
             .iter()
-            .any(|e| e.data.encode().contains("read_mapping")));
+            .any(|e| e.data_json().encode().contains(reason)));
+        assert!(events
+            .iter()
+            .any(|e| e.data_json().encode().contains("read_mapping")));
     }
 }
 
@@ -1772,7 +1802,7 @@ fn fin_uses_the_stream_lower_bound_before_and_after_the_syn_ack() {
             let events = run(&source, config).events;
             assert!(events
                 .iter()
-                .any(|e| e.data.encode().contains("read_mapping")));
+                .any(|e| e.data_json().encode().contains("read_mapping")));
         }
     }
 }
@@ -1806,7 +1836,7 @@ mod provisional_transport {
             run(source, config)
                 .events
                 .iter()
-                .any(|e| e.data.encode().contains("read_mapping")),
+                .any(|e| e.data_json().encode().contains("read_mapping")),
             expected
         );
         root
@@ -1924,7 +1954,7 @@ mod provisional_transport {
                     run(&capture(&frames), c)
                         .events
                         .iter()
-                        .any(|e| e.data.encode().contains("read_mapping")),
+                        .any(|e| e.data_json().encode().contains("read_mapping")),
                     covered && !valid
                 );
             }
@@ -2025,7 +2055,7 @@ mod provisional_transport {
         assert!(run(&capture(&frames), c)
             .events
             .iter()
-            .any(|e| e.data.encode().contains("ambiguous_generation")));
+            .any(|e| e.data_json().encode().contains("ambiguous_generation")));
     }
 
     #[test]
@@ -2053,8 +2083,8 @@ mod provisional_transport {
                     );
                     assert_eq!(
                         run(&source, c).events.iter().any(|e| {
-                            e.kind == EventKind::Transaction
-                                && json::document(e.data.encode())
+                            e.kind() == EventKind::Transaction
+                                && json::document(e.data_json().encode())
                                     .any_member("status", "candidate_pair")
                         }),
                         verified
@@ -2107,11 +2137,11 @@ mod provisional_transport {
                         let events = run(&capture(&frames), c).events;
                         assert!(events
                             .iter()
-                            .any(|e| e.data.encode().contains("fragment_context_reset")));
+                            .any(|e| e.data_json().encode().contains("fragment_context_reset")));
                         assert_eq!(
                             events
                                 .iter()
-                                .any(|e| e.data.encode().contains("read_mapping")),
+                                .any(|e| e.data_json().encode().contains("read_mapping")),
                             strict && invalid
                         );
                     }
@@ -2155,9 +2185,10 @@ mod provisional_transport {
                 let addresses: Vec<_> = events
                     .iter()
                     .filter(|e| {
-                        e.kind == EventKind::Transaction && e.data.encode().contains("read_mapping")
+                        e.kind() == EventKind::Transaction
+                            && e.data_json().encode().contains("read_mapping")
                     })
-                    .map(|e| e.data.encode())
+                    .map(|e| e.data_json().encode())
                     .collect();
                 assert!(addresses
                     .iter()
@@ -2230,15 +2261,18 @@ mod provisional_transport {
                         result.unwrap_err().field,
                         "unretained_tcp_generation_checks"
                     );
-                    assert_eq!(out.events.last().unwrap().kind, EventKind::CaptureAborted);
+                    assert_eq!(out.events.last().unwrap().kind(), EventKind::CaptureAborted);
                 } else {
                     result.unwrap();
-                    assert_eq!(out.events.last().unwrap().kind, EventKind::CaptureComplete);
+                    assert_eq!(
+                        out.events.last().unwrap().kind(),
+                        EventKind::CaptureComplete
+                    );
                 }
                 assert_eq!(
                     out.events
                         .iter()
-                        .any(|e| e.data.encode().contains("read_mapping")),
+                        .any(|e| e.data_json().encode().contains("read_mapping")),
                     checks >= 6 && old_sequence < 500
                 );
             }
@@ -2302,7 +2336,7 @@ mod provisional_transport {
                 assert_eq!(
                     events
                         .iter()
-                        .any(|e| e.data.encode().contains("read_mapping")),
+                        .any(|e| e.data_json().encode().contains("read_mapping")),
                     paired,
                     "completion {time}, window {bytes}, cap {cap}, reverse {reverse}"
                 );
@@ -2326,10 +2360,11 @@ mod provisional_transport {
             let root = pcap_evidence::engine::analyze(&source, c.base.clone()).unwrap();
             assert_eq!(root.flows()[0].uncertain_payload.is_some(), belongs);
             assert_eq!(
-                run(&source, c)
-                    .events
-                    .iter()
-                    .any(|e| { e.data.encode().contains("tcp_generation_payload_uncertain") }),
+                run(&source, c).events.iter().any(|e| {
+                    e.data_json()
+                        .encode()
+                        .contains("tcp_generation_payload_uncertain")
+                }),
                 belongs
             );
         }
@@ -2355,14 +2390,15 @@ mod provisional_transport {
                 assert_eq!(
                     events
                         .iter()
-                        .any(|e| e.data.encode().contains("read_mapping")),
+                        .any(|e| e.data_json().encode().contains("read_mapping")),
                     window >= 23,
                     "window {window}, data on SYN {on_syn}"
                 );
                 assert_eq!(
-                    events
-                        .iter()
-                        .any(|e| e.data.encode().contains("reconstruction_window_budget")),
+                    events.iter().any(|e| e
+                        .data_json()
+                        .encode()
+                        .contains("reconstruction_window_budget")),
                     window < 23
                 );
             }
@@ -2385,10 +2421,10 @@ mod provisional_transport {
         let events = run(&capture(&frames), c).events;
         assert!(events
             .iter()
-            .any(|e| e.data.encode().contains("read_mapping")));
+            .any(|e| e.data_json().encode().contains("read_mapping")));
         assert!(!events
             .iter()
-            .any(|e| e.data.encode().contains("active_state_budget")));
+            .any(|e| e.data_json().encode().contains("active_state_budget")));
     }
 
     #[test]
@@ -2624,13 +2660,13 @@ mod provisional_transport {
                 assert_eq!(
                     events
                         .iter()
-                        .any(|e| e.data.encode().contains("read_mapping")),
+                        .any(|e| e.data_json().encode().contains("read_mapping")),
                     eligible
                 );
                 assert_eq!(
                     events
                         .iter()
-                        .any(|e| e.data.encode().contains("idle_time_boundary")),
+                        .any(|e| e.data_json().encode().contains("idle_time_boundary")),
                     !eligible
                 );
             }
@@ -2650,9 +2686,9 @@ fn modbus_issue_names_match_the_snapshot_and_record_the_cut() {
         run(raw, config)
             .events
             .iter()
-            .filter(|e| e.kind == EventKind::ProtocolIssue)
+            .filter(|e| e.kind() == EventKind::ProtocolIssue)
             .map(|e| {
-                let data = json::document(e.data.encode());
+                let data = json::document(e.data_json().encode());
                 (
                     data.str_at("reason").to_owned(),
                     data.get("cut_at")
@@ -2703,25 +2739,25 @@ fn an_exhausted_dnp3_correlation_budget_aborts_instead_of_judging_one_side() {
         match analyze_reader(&source[..], c, &registry, &mut out) {
             Err(error) => {
                 assert_eq!(error.code, pcap_evidence_core::ErrorCode::LimitExceeded);
-                assert_eq!(out.events.last().unwrap().kind, EventKind::CaptureAborted);
+                assert_eq!(out.events.last().unwrap().kind(), EventKind::CaptureAborted);
             }
             Ok(_) => {
                 // Whenever the run completes, no transaction is an absence verdict.
                 let transactions: Vec<_> = out
                     .events
                     .iter()
-                    .filter(|e| e.kind == EventKind::Transaction)
+                    .filter(|e| e.kind() == EventKind::Transaction)
                     .collect();
                 assert!(!transactions.is_empty(), "checks {checks}");
                 for e in &transactions {
-                    let data = e.data.encode();
+                    let data = e.data_json().encode();
                     assert!(
                         !data.contains("unanswered") && !data.contains("orphan"),
                         "checks {checks}: {data}\n{:?}",
                         out.events
                             .iter()
-                            .filter(|e| e.kind == EventKind::ProtocolIssue)
-                            .map(|e| e.data.encode())
+                            .filter(|e| e.kind() == EventKind::ProtocolIssue)
+                            .map(|e| e.data_json().encode())
                             .collect::<Vec<_>>()
                     );
                 }
@@ -2786,7 +2822,7 @@ fn the_dnp3_decoder_keeps_the_configured_message_limit() {
         let registry = Registry::builtins(&c).unwrap();
         let mut out = Collect::default();
         let result = analyze_reader(&source[..], c, &registry, &mut out);
-        let text: Vec<String> = out.events.iter().map(|e| e.data.encode()).collect();
+        let text: Vec<String> = out.events.iter().map(|e| e.data_json().encode()).collect();
         (result.map(|_| ()), text.join("\n"))
     };
     let (result, events) = run(2);

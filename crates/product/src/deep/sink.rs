@@ -7,19 +7,30 @@
 //! changed). The whole capture is hashed when the sink starts and again at
 //! `finish`, where that hash must also equal the digest of the bytes the
 //! stream analysed.
+//!
+//! The sink reads the stream's typed event data, never its JSON rendering.
+//! Each protocol family is one [`Family`]: the state it keeps across events
+//! and the fields it adds to them. BGP's is [`bgp::Bgp`].
 use super::{model::*, Context, Limits};
 use pcap_evidence_core::{
     json::Json,
-    provenance::{EvidenceBytes, PacketId},
+    provenance::{Evidence, EvidenceBytes, PacketId},
     sha256, Error, ErrorCode, Result,
 };
-use pcap_evidence_stream::{CapturedPacket, Event, EventKind, EventSink};
+use pcap_evidence_protocols::{bacnet, dnp3, iec104, zigbee};
+use pcap_evidence_stream::{
+    events::{ExtensionRefusal, Message, Payload},
+    CapturedPacket, Event, EventKind, EventSink,
+};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     fs::{File, OpenOptions},
     io::{Read, Seek, SeekFrom, Write},
     path::Path,
 };
+
+mod bgp;
+
 // Private scratch format: original byte identity plus exact capture time.
 const ROW: usize = 65;
 
@@ -163,47 +174,31 @@ impl PacketMap {
             start,
         ))
     }
-    pub fn materialize(
-        &mut self,
-        e: &pcap_evidence_core::provenance::Evidence,
-        l: &Limits,
-    ) -> Result<EvidenceBytes> {
-        self.materialize_json(&e.json(), l)
-    }
-    pub fn materialize_json(&mut self, v: &Json, l: &Limits) -> Result<EvidenceBytes> {
-        let n = usize::try_from(number(get(v, "byte_length"))?)
-            .map_err(|_| Error::limit("depth_materialize"))?;
-        let Some(Json::Array(spans)) = get(v, "spans") else {
-            return Err(bad("depth_materialize", 0, "missing spans"));
-        };
-        if n > l.input_bytes || spans.len() > l.spans {
+    /// The bytes `e` names, read again from the source span by span; each
+    /// span's packet must still match its row, and the whole must hash to
+    /// the evidence's reconstructed digest.
+    pub fn materialize(&mut self, e: &Evidence, l: &Limits) -> Result<EvidenceBytes> {
+        let n = e.byte_length;
+        if n > l.input_bytes || e.spans.len() > l.spans {
             return Err(Error::limit("depth_materialize"));
         }
         let mut out = EvidenceBytes::default();
         let mut cursor = 0;
-        for s in spans {
-            let begin = usize::try_from(number(get(s, "start"))?)
-                .map_err(|_| Error::limit("span_offset"))?;
-            let end =
-                usize::try_from(number(get(s, "end"))?).map_err(|_| Error::limit("span_offset"))?;
+        for s in &e.spans {
+            let (begin, end) = (s.start, s.end);
             if begin != cursor || end <= begin || end > n {
                 return Err(bad("depth_materialize", begin, "noncontiguous span layout"));
             }
-            let packet_start = usize::try_from(number(get(s, "packet_start"))?)
-                .map_err(|_| Error::limit("span_offset"))?;
             let piece = self.span(
-                number(get(s, "frame"))?,
-                number(get(s, "record_offset"))?,
-                packet_start,
+                s.packet.frame,
+                s.packet.record_offset,
+                s.packet_start,
                 end - begin,
             )?;
             out.append(&piece, l.input_bytes)?;
             cursor = end;
         }
-        if cursor != n
-            || get(v, "reconstructed_sha256")
-                != Some(&Json::String(sha256::hex(&sha256::digest(out.data()))))
-        {
+        if cursor != n || e.reconstructed_sha256 != Some(sha256::digest(out.data())) {
             return Err(bad(
                 "depth_materialize",
                 cursor,
@@ -217,29 +212,6 @@ impl PacketMap {
         self.index.sync_all()?;
         Ok(())
     }
-}
-
-// The stream producer names canonical endpoint a as source and b as
-// destination in FlowStart.key. These labels do not establish BGP role truth.
-fn flow_endpoints(data: &Json) -> Option<(std::net::IpAddr, std::net::IpAddr)> {
-    let key = get(data, "key")?;
-    if get(key, "transport") != Some(&Json::String("tcp".into())) {
-        return None;
-    }
-    let endpoint = |ip_key, port_key| {
-        let Some(Json::String(text)) = get(key, ip_key) else {
-            return None;
-        };
-        let address = text.parse::<std::net::IpAddr>().ok()?;
-        if address.to_string() != *text || number(get(key, port_key)).ok()? > u16::MAX as u64 {
-            return None;
-        }
-        Some(address)
-    };
-    Some((
-        endpoint("source_ip", "source_port")?,
-        endpoint("destination_ip", "destination_port")?,
-    ))
 }
 
 fn hash_source(source: &mut File) -> Result<[u8; 32]> {
@@ -256,18 +228,15 @@ fn hash_source(source: &mut File) -> Result<[u8; 32]> {
     source.seek(SeekFrom::Start(0))?;
     Ok(capture_hash.finalize())
 }
-fn set(v: &mut Json, key: &'static str, data: Json) -> Result<()> {
-    let Json::Object(fields) = v else {
-        return Err(bad("event_data", 0, "expected object"));
-    };
-    if fields.iter().any(|(k, _)| *k == key) {
-        return Err(bad("depth_extension", 0, "duplicate extension field"));
-    }
-    fields.push((key, data));
-    Ok(())
-}
-fn is_true(v: Option<&Json>) -> bool {
-    matches!(v, Some(Json::Bool(true)))
+/// Adds a depth field to the event's data.
+fn set(e: &mut Event, key: &'static str, data: Json) -> Result<()> {
+    e.extend(key, data).map_err(|refusal| match refusal {
+        ExtensionRefusal::NotAnObject => bad("event_data", 0, "expected object"),
+        ExtensionRefusal::Duplicate => bad("depth_extension", 0, "duplicate extension field"),
+        ExtensionRefusal::Namespace => {
+            bad("depth_extension", 0, "field outside the depth namespace")
+        }
+    })
 }
 fn outcome(result: Result<Report>) -> Json {
     match result {
@@ -292,127 +261,271 @@ fn outcome(result: Result<Report>) -> Json {
         ]),
     }
 }
-fn outcome_json(result: Result<Json>) -> Json {
-    match result {
-        Ok(value) => value,
-        Err(e) => Json::object([
-            ("schema", pcap_evidence_bgp::wire::SCHEMA.into()),
-            (
-                "status",
-                if e.code == ErrorCode::LimitExceeded {
-                    "limited"
-                } else if e.code == ErrorCode::Truncated {
-                    "incomplete"
-                } else {
-                    "rejected"
-                }
-                .into(),
-            ),
-            ("code", e.code.as_str().into()),
-            ("field", e.field.into()),
-            ("offset", e.offset.to_string().into()),
-            ("endpoint_state_established", false.into()),
-            ("causality_established", false.into()),
-        ]),
+
+/// What the sink shares with every family: the packet map, the limits and
+/// the caller's decode context.
+pub(crate) struct Shared {
+    map: PacketMap,
+    limits: Limits,
+    context: Context,
+    run_id: String,
+}
+
+/// One event as the families see it.
+struct Observed<'a> {
+    event: &'a Event,
+    /// A `Packet` event's packet: its link type and its recorded bytes.
+    packet: Option<(u32, EvidenceBytes)>,
+}
+impl Observed<'_> {
+    fn kind(&self) -> EventKind {
+        self.event.kind()
+    }
+    fn protocol(&self) -> &str {
+        self.event.protocol.as_deref().unwrap_or("")
+    }
+    /// A message or network event of `protocol`.
+    fn unit_of(&self, protocol: &str) -> bool {
+        matches!(self.kind(), EventKind::Message | EventKind::Network)
+            && self.protocol() == protocol
+    }
+    /// A message or network event of `protocol` that names source bytes.
+    fn spans_of(&self, protocol: &str) -> bool {
+        self.unit_of(protocol) && !self.event.evidence.spans.is_empty()
+    }
+    /// The session of a gap or conflict in a transport stream.
+    fn transport_boundary(&self) -> Option<u64> {
+        matches!(
+            self.kind(),
+            EventKind::StreamGap | EventKind::StreamConflict
+        )
+        .then_some(self.event.session)
+        .flatten()
+    }
+    /// The session of a flow end.
+    fn flow_end(&self) -> Option<u64> {
+        (self.kind() == EventKind::FlowEnd)
+            .then_some(self.event.session)
+            .flatten()
+    }
+    /// A closed analysis window: no state crosses it.
+    fn window_closed(&self) -> bool {
+        self.kind() == EventKind::Boundary
     }
 }
 
-fn event_record_id(event: &Event, run_id: &str, limits: &Limits) -> Result<String> {
-    let encoded = event.json(run_id, 0).encode_bounded(limits.output_bytes)?;
-    Ok(format!(
-        "event-sha256:{}",
-        sha256::hex(&sha256::digest(encoded.as_bytes()))
-    ))
+/// One protocol family's part of the depth sink: the state it keeps across
+/// events and the fields it adds to the event passed on (`own`).
+trait Family {
+    fn observe(&mut self, seen: &Observed<'_>, own: &mut Event, shared: &mut Shared) -> Result<()>;
 }
 
-fn event_boundary_reason(event: &Event) -> String {
-    let detail = ["reason", "policy"]
-        .into_iter()
-        .find_map(|key| match get(&event.data, key) {
-            Some(Json::String(value)) => Some(value.as_str()),
-            _ => None,
-        })
-        .unwrap_or("unspecified");
-    format!("{}:{detail}", event.kind.as_str())
+/// Zigbee link frames, decoded from the packet's own bytes.
+struct Zigbee;
+impl Family for Zigbee {
+    fn observe(&mut self, seen: &Observed<'_>, own: &mut Event, shared: &mut Shared) -> Result<()> {
+        if let Some((link @ (195 | 230), raw)) = &seen.packet {
+            set(
+                own,
+                "depth_observation",
+                outcome(zigbee::decode(raw, *link == 195, &shared.limits)),
+            )?;
+        }
+        Ok(())
+    }
 }
 
-fn bgp_summary_json(summary: &pcap_evidence_bgp::pipeline::manager::SessionSummary) -> Json {
-    summary.json()
+/// The stateless depth decoders.
+struct Units;
+impl Units {
+    const PROTOCOLS: [&'static str; 10] = [
+        "enip_cip",
+        "s7",
+        "mms",
+        "goose",
+        "sampled_values",
+        "opcua_tcp",
+        "ethercat",
+        "profinet_rt",
+        "powerlink",
+        "stp",
+    ];
+}
+impl Family for Units {
+    fn observe(&mut self, seen: &Observed<'_>, own: &mut Event, shared: &mut Shared) -> Result<()> {
+        let protocol = seen.protocol();
+        if Self::PROTOCOLS.contains(&protocol) && seen.spans_of(protocol) {
+            let raw = shared
+                .map
+                .materialize(&seen.event.evidence, &shared.limits)?;
+            let result = super::decode(protocol, &raw, &shared.context, &shared.limits);
+            set(own, "depth_observation", outcome(result))?;
+        }
+        Ok(())
+    }
 }
 
-fn bgp_apply_json(
-    record_id: &str,
-    receipt: &pcap_evidence_bgp::pipeline::captured::ApplyReceipt,
-    summary: &pcap_evidence_bgp::pipeline::manager::SessionSummary,
-) -> Json {
-    Json::object([
-        ("schema", "pcap-evidence.bgp.pipeline-receipt.v1".into()),
-        ("record_id", record_id.into()),
-        (
-            "observation_sha256",
-            sha256::hex(&receipt.observation_sha256).into(),
-        ),
-        ("session_status", receipt.session_status.as_str().into()),
-        (
-            "rib_status",
-            receipt
-                .rib_status
-                .map_or(Json::Null, |status| status.as_str().into()),
-        ),
-        ("protocol_reset", receipt.protocol_reset.into()),
-        ("replayed", receipt.replayed.into()),
-        ("state", bgp_summary_json(summary)),
-        ("endpoint_state_claimed", false.into()),
-    ])
+/// IEC 104: one APCI session per stream session, cut at every transport
+/// boundary.
+#[derive(Default)]
+struct Iec104 {
+    sessions: BTreeMap<u64, iec104::depth::Session>,
+}
+impl Family for Iec104 {
+    fn observe(&mut self, seen: &Observed<'_>, own: &mut Event, shared: &mut Shared) -> Result<()> {
+        if let Some(id) = seen.transport_boundary() {
+            if let Some(s) = self.sessions.get_mut(&id) {
+                s.gap();
+            }
+        }
+        if let Some(id) = seen.flow_end() {
+            if let Some(mut s) = self.sessions.remove(&id) {
+                s.gap();
+            }
+        }
+        if seen.window_closed() {
+            self.sessions.clear();
+        }
+        if !seen.spans_of("iec104") {
+            return Ok(());
+        }
+        let e = seen.event;
+        let raw = shared.map.materialize(&e.evidence, &shared.limits)?;
+        let result = if let Some(id) = e.session {
+            if !self.sessions.contains_key(&id) && self.sessions.len() >= shared.limits.active {
+                set(own, "depth_state_boundary", "active_state_budget".into())?;
+                self.sessions.clear();
+            }
+            self.sessions.entry(id).or_default().observe(
+                e.direction.unwrap_or(0),
+                &raw,
+                &shared.limits,
+            )
+        } else {
+            super::decode("iec104", &raw, &shared.context, &shared.limits)
+        };
+        set(own, "depth_observation", outcome(result))
+    }
 }
 
-fn bgp_boundary_json(
-    record_id: &str,
-    result: Result<pcap_evidence_bgp::pipeline::captured::BoundaryReceipt>,
-) -> Json {
-    match result {
-        Ok(receipt) => Json::object([
-            ("schema", "pcap-evidence.bgp.pipeline-boundary.v1".into()),
-            ("record_id", record_id.into()),
-            ("session_status", receipt.session_status.as_str().into()),
-            (
-                "rib_status",
-                receipt
-                    .rib_status
-                    .map_or(Json::Null, |status| status.as_str().into()),
-            ),
-            ("previous_generation", receipt.previous_generation.into()),
-            ("generation", receipt.generation.into()),
-            ("replayed", receipt.replayed.into()),
-            ("endpoint_state_claimed", false.into()),
-        ]),
-        Err(error) => Json::object([
-            ("schema", "pcap-evidence.bgp.pipeline-boundary.v1".into()),
-            ("record_id", record_id.into()),
-            ("status", "rejected".into()),
-            ("code", error.code.as_str().into()),
-            ("field", error.field.into()),
-            ("offset", error.offset.to_string().into()),
-            ("endpoint_state_claimed", false.into()),
-        ]),
+/// BACnet/IP: the depth decoder and segmented-message assembly, reset at
+/// every window boundary.
+struct Bacnet {
+    session: bacnet::depth::Session,
+}
+impl Family for Bacnet {
+    fn observe(&mut self, seen: &Observed<'_>, own: &mut Event, shared: &mut Shared) -> Result<()> {
+        if seen.window_closed() {
+            self.session = bacnet::depth::Session::new(shared.limits.clone())?;
+        }
+        if !seen.spans_of("bacnet_ip") {
+            return Ok(());
+        }
+        let e = seen.event;
+        let raw = shared.map.materialize(&e.evidence, &shared.limits)?;
+        let result = super::decode("bacnet_ip", &raw, &shared.context, &shared.limits);
+        set(own, "depth_observation", outcome(result))?;
+        let Some(session) = e.session else {
+            return Ok(());
+        };
+        let Ok(a) = bacnet::depth::apdu(raw.data()) else {
+            return Ok(());
+        };
+        if a.sequence.is_none() || !matches!(a.kind, 0 | 3) {
+            return Ok(());
+        }
+        let key = format!("{}:{}", session, e.direction.unwrap_or(0));
+        let frame = raw.packets().iter().map(|p| p.frame).max().unwrap_or(0);
+        let v = match self.session.push(&key, &raw, frame) {
+            Ok(s) => {
+                let tags = if let Some(ref assembled) = s.completed {
+                    match bacnet::depth::tags(assembled.data(), 0, &shared.limits) {
+                        Ok(t) => Json::array(t.iter().map(|x| x.json(assembled.data()))),
+                        Err(err) => outcome(Err(err)),
+                    }
+                } else {
+                    Json::Null
+                };
+                Json::object([("assembly", s.json()), ("service_tags", tags)])
+            }
+            Err(e) => outcome(Err(e)),
+        };
+        set(own, "depth_segmentation", v)
+    }
+}
+
+/// DNP3: object depth per fragment and for the assembled message, and file
+/// transfer reconciliation, reset at every transport boundary.
+struct Dnp3 {
+    files: dnp3::file::FileReconciler,
+}
+impl Family for Dnp3 {
+    fn observe(&mut self, seen: &Observed<'_>, own: &mut Event, shared: &mut Shared) -> Result<()> {
+        if let Some(id) = seen.transport_boundary().or(seen.flow_end()) {
+            self.files.reset_session(id);
+        }
+        if seen.window_closed() {
+            self.files.reset();
+        }
+        if !seen.unit_of("dnp3") {
+            return Ok(());
+        }
+        let e = seen.event;
+        let Payload::Message(Message::Dnp3Application(message)) = &e.data else {
+            return Ok(());
+        };
+        let fragments = &message.application_fragment_evidence;
+        if fragments.len() > shared.limits.elements {
+            return Err(Error::limit("depth_dnp_fragments"));
+        }
+        let mut results = Vec::new();
+        for fragment in fragments {
+            let raw = shared.map.materialize(&fragment.objects, &shared.limits)?;
+            results.push(outcome(dnp3::depth::objects(
+                &raw,
+                fragment.function,
+                &shared.limits,
+            )));
+        }
+        set(own, "depth_fragments", Json::Array(results))?;
+        if !message.complete {
+            return Ok(());
+        }
+        let raw = shared
+            .map
+            .materialize(&message.application_object_evidence, &shared.limits)?;
+        set(
+            own,
+            "depth_assembled",
+            outcome(dnp3::depth::objects(&raw, message.function, &shared.limits)),
+        )?;
+        if let Some(reconciliation) = self.files.observe(
+            dnp3::file::Observation {
+                session: e.session.unwrap_or(0),
+                direction: e.direction.unwrap_or(0),
+                source: message.source,
+                destination: message.destination,
+                function: message.function,
+                objects: &raw,
+                evidence: e.evidence.json(),
+            },
+            &shared.limits,
+        )? {
+            set(own, "depth_file_transfer", reconciliation)?;
+        }
+        Ok(())
     }
 }
 
 pub struct DeepSink<'a> {
     pub inner: &'a mut dyn EventSink,
-    map: PacketMap,
-    limits: Limits,
-    context: Context,
-    iec: BTreeMap<u64, pcap_evidence_protocols::iec104::depth::Session>,
-    bacnet: pcap_evidence_protocols::bacnet::depth::Session,
-    dnp_file: pcap_evidence_protocols::dnp3::file::FileReconciler,
-    bgp: pcap_evidence_bgp::pipeline::manager::CapturedSessionManager,
-    bgp_seen: BTreeSet<u64>,
-    flow_endpoints: BTreeMap<u64, (std::net::IpAddr, std::net::IpAddr)>,
-    bgp_pending_boundaries: BTreeMap<u64, Vec<(String, String)>>,
-    bgp_pending_count: usize,
-    bgp_pending_overflow: bool,
-    bgp_journal: Option<pcap_evidence_bgp::store::captured::JournalWriter>,
+    shared: Shared,
+    zigbee: Zigbee,
+    units: Units,
+    iec104: Iec104,
+    bacnet: Bacnet,
+    dnp3: Dnp3,
+    bgp: bgp::Bgp,
 }
 impl<'a> DeepSink<'a> {
     pub fn new(
@@ -424,47 +537,33 @@ impl<'a> DeepSink<'a> {
         context: Context,
     ) -> Result<Self> {
         limits.validate()?;
-        let map = PacketMap::create(source, map_path, disk_budget, inner.run_id())?;
-        let bacnet = pcap_evidence_protocols::bacnet::depth::Session::new(limits.clone())?;
-        let bgp = pcap_evidence_bgp::pipeline::manager::CapturedSessionManager::new(
-            map.namespace(),
-            inner.run_id().to_owned(),
-            limits.clone(),
-        )?;
+        let run_id = inner.run_id().to_owned();
+        let map = PacketMap::create(source, map_path, disk_budget, &run_id)?;
+        let bacnet = Bacnet {
+            session: bacnet::depth::Session::new(limits.clone())?,
+        };
+        let bgp = bgp::Bgp::new(map.namespace(), run_id.clone(), limits.clone())?;
         Ok(Self {
             inner,
-            map,
-            limits,
-            context,
-            iec: BTreeMap::new(),
+            shared: Shared {
+                map,
+                limits,
+                context,
+                run_id,
+            },
+            zigbee: Zigbee,
+            units: Units,
+            iec104: Iec104::default(),
             bacnet,
-            dnp_file: pcap_evidence_protocols::dnp3::file::FileReconciler::new(),
+            dnp3: Dnp3 {
+                files: dnp3::file::FileReconciler::new(),
+            },
             bgp,
-            bgp_seen: BTreeSet::new(),
-            flow_endpoints: BTreeMap::new(),
-            bgp_pending_boundaries: BTreeMap::new(),
-            bgp_pending_count: 0,
-            bgp_pending_overflow: false,
-            bgp_journal: None,
         })
     }
 
     pub fn enable_bgp_journal(&mut self, path: &Path, disk_budget: u64) -> Result<()> {
-        if self.bgp_journal.is_some() {
-            return Err(bad(
-                "bgp_journal_state",
-                0,
-                "BGP journal is already enabled",
-            ));
-        }
-        self.bgp_journal = Some(pcap_evidence_bgp::store::captured::JournalWriter::create(
-            path,
-            self.inner.run_id().to_owned(),
-            self.map.namespace(),
-            disk_budget,
-            self.limits.clone(),
-        )?);
-        Ok(())
+        self.bgp.enable_journal(path, disk_budget, &self.shared)
     }
 
     /// Binds the run to its source: `analysed_sha256` is the digest of the
@@ -475,7 +574,7 @@ impl<'a> DeepSink<'a> {
         mut self,
         analysed_sha256: &[u8; 32],
     ) -> Result<Option<pcap_evidence_bgp::store::captured::JournalReceipt>> {
-        if *analysed_sha256 != self.map.namespace() {
+        if *analysed_sha256 != self.shared.map.namespace() {
             return Err(Error::new(
                 ErrorCode::SourceMismatch,
                 0,
@@ -483,71 +582,8 @@ impl<'a> DeepSink<'a> {
                 "capture changed during analysis",
             ));
         }
-        self.map.verify_source()?;
-        self.bgp_journal
-            .take()
-            .map(pcap_evidence_bgp::store::captured::JournalWriter::seal)
-            .transpose()
-    }
-    fn retain_or_apply_bgp_boundary(
-        &mut self,
-        session: u64,
-        record_id: String,
-        reason: String,
-    ) -> Option<Result<pcap_evidence_bgp::pipeline::captured::BoundaryReceipt>> {
-        if self.bgp_seen.contains(&session) {
-            return Some(self.bgp.observe_gap(session, record_id, reason));
-        }
-        if self.bgp_pending_count >= self.limits.elements
-            || (!self.bgp_pending_boundaries.contains_key(&session)
-                && self.bgp_pending_boundaries.len() >= self.limits.elements)
-        {
-            self.bgp_pending_overflow = true;
-            return None;
-        }
-        self.bgp_pending_boundaries
-            .entry(session)
-            .or_default()
-            .push((record_id, reason));
-        self.bgp_pending_count += 1;
-        None
-    }
-    fn prepare_bgp_session(&mut self, session: u64, record_id: &str) -> Result<()> {
-        if self.bgp_pending_overflow {
-            let boundary_id = format!("{record_id}:preclassification-boundary-overflow");
-            let reason = "preclassification_boundary_retention_exceeded";
-            self.bgp.observe_gap(session, boundary_id, reason.into())?;
-        }
-        if let Some(boundaries) = self.bgp_pending_boundaries.remove(&session) {
-            self.bgp_pending_count = self.bgp_pending_count.saturating_sub(boundaries.len());
-            for (boundary_id, reason) in boundaries {
-                self.bgp.observe_gap(session, boundary_id, reason)?;
-            }
-        }
-        Ok(())
-    }
-    fn journal_bgp_preparation(&mut self, session: u64, record_id: &str) -> Result<()> {
-        let Some(journal) = self.bgp_journal.as_mut() else {
-            return Ok(());
-        };
-        if self.bgp_pending_overflow {
-            journal.gap(
-                session,
-                &format!("{record_id}:preclassification-boundary-overflow"),
-                "preclassification_boundary_retention_exceeded",
-            )?;
-        }
-        if let Some(boundaries) = self.bgp_pending_boundaries.get(&session) {
-            for (boundary_id, reason) in boundaries {
-                journal.gap(session, boundary_id, reason)?;
-            }
-        }
-        Ok(())
-    }
-    fn remove_pending_bgp_session(&mut self, session: u64) {
-        if let Some(boundaries) = self.bgp_pending_boundaries.remove(&session) {
-            self.bgp_pending_count = self.bgp_pending_count.saturating_sub(boundaries.len());
-        }
+        self.shared.map.verify_source()?;
+        self.bgp.seal()
     }
     fn augment(&mut self, e: &Event) -> Result<Event> {
         self.observe(e, None)
@@ -559,9 +595,9 @@ impl<'a> DeepSink<'a> {
     /// every other event.
     fn observe(&mut self, e: &Event, packet: Option<&CapturedPacket<'_>>) -> Result<Event> {
         let mut own = e.clone();
-        if e.kind == EventKind::CaptureStart {
+        if e.kind() == EventKind::CaptureStart {
             set(
-                &mut own.data,
+                &mut own,
                 "depth_engine",
                 Json::object([
                     ("schema", VERSION.into()),
@@ -571,7 +607,11 @@ impl<'a> DeepSink<'a> {
                 ]),
             )?;
         }
-        if e.kind == EventKind::Packet {
+        let mut seen = Observed {
+            event: e,
+            packet: None,
+        };
+        if e.kind() == EventKind::Packet {
             let packet = packet.ok_or_else(|| {
                 Error::new(
                     ErrorCode::Invariant,
@@ -581,380 +621,22 @@ impl<'a> DeepSink<'a> {
                 )
             })?;
             packet.check(e)?;
-            let raw = self.map.record(packet)?;
-            let link = packet.link_type();
-            if link == 195 || link == 230 {
-                set(
-                    &mut own.data,
-                    "depth_observation",
-                    outcome(pcap_evidence_protocols::zigbee::decode(
-                        &raw,
-                        link == 195,
-                        &self.limits,
-                    )),
-                )?;
-            }
+            seen.packet = Some((packet.link_type(), self.shared.map.record(packet)?));
         }
-        if e.kind == EventKind::FlowStart {
-            if let Some(id) = e.session {
-                self.flow_endpoints.remove(&id);
-                if self.flow_endpoints.len() < self.limits.elements {
-                    if let Some(endpoints) = flow_endpoints(&e.data) {
-                        self.flow_endpoints.insert(id, endpoints);
-                    }
-                }
-            }
+        let families: [&mut dyn Family; 6] = [
+            &mut self.zigbee,
+            &mut self.iec104,
+            &mut self.dnp3,
+            &mut self.bgp,
+            &mut self.units,
+            &mut self.bacnet,
+        ];
+        for family in families {
+            family.observe(&seen, &mut own, &mut self.shared)?;
         }
-        // A scoped BGP framing issue means the stream decoder omitted source
-        // bytes. It carries the same continuity consequence as a transport
-        // gap, without manufacturing a withdrawal or successor generation.
-        let bgp_issue = e.kind == EventKind::ProtocolIssue && e.protocol.as_deref() == Some("bgp");
-        let transport_boundary = matches!(e.kind, EventKind::StreamGap | EventKind::StreamConflict);
-        if transport_boundary || bgp_issue {
-            if let Some(id) = e.session {
-                if transport_boundary {
-                    if let Some(s) = self.iec.get_mut(&id) {
-                        s.gap();
-                    }
-                }
-                let record_id = event_record_id(e, self.inner.run_id(), &self.limits)?;
-                let reason = event_boundary_reason(e);
-                if self.bgp_seen.contains(&id) {
-                    if let Some(journal) = self.bgp_journal.as_mut() {
-                        journal.gap(id, &record_id, &reason)?;
-                    }
-                }
-                let result = self.retain_or_apply_bgp_boundary(id, record_id.clone(), reason);
-                if let Some(result) = result {
-                    let receipt = result?;
-                    set(
-                        &mut own.data,
-                        "depth_bgp_boundary",
-                        bgp_boundary_json(&record_id, Ok(receipt)),
-                    )?;
-                }
-                if transport_boundary {
-                    self.dnp_file.reset_session(id);
-                }
-            }
-        }
-        if e.kind == EventKind::FlowEnd {
-            if let Some(id) = e.session {
-                if let Some(mut s) = self.iec.remove(&id) {
-                    s.gap();
-                }
-                self.dnp_file.reset_session(id);
-                self.flow_endpoints.remove(&id);
-                self.remove_pending_bgp_session(id);
-                let was_bgp = self.bgp_seen.remove(&id);
-                if was_bgp {
-                    if let Some(journal) = self.bgp_journal.as_mut() {
-                        journal.end_session(id)?;
-                    }
-                }
-                if let Some(summary) = self.bgp.end_session(id) {
-                    if was_bgp {
-                        set(
-                            &mut own.data,
-                            "depth_bgp_session_summary",
-                            bgp_summary_json(&summary),
-                        )?;
-                    }
-                }
-            }
-        }
-        if e.kind == EventKind::Boundary {
-            self.iec.clear();
-            self.flow_endpoints.clear();
-            self.bacnet =
-                pcap_evidence_protocols::bacnet::depth::Session::new(self.limits.clone())?;
-            self.dnp_file.reset();
-            self.bgp_pending_boundaries.clear();
-            self.bgp_pending_count = 0;
-            self.bgp_pending_overflow = false;
-            if self.bgp.active_sessions() != 0 {
-                if let Some(journal) = self.bgp_journal.as_mut() {
-                    journal.clear()?;
-                }
-            }
-            let abandoned: Vec<_> = self
-                .bgp
-                .clear()
-                .into_iter()
-                .filter(|summary| self.bgp_seen.contains(&summary.session))
-                .map(|summary| bgp_summary_json(&summary))
-                .collect();
-            self.bgp_seen.clear();
-            if !abandoned.is_empty() {
-                set(
-                    &mut own.data,
-                    "depth_bgp_unclosed_sessions",
-                    Json::Array(abandoned),
-                )?;
-            }
-        }
-        let protocol = e.protocol.as_deref().unwrap_or("");
-        if e.kind == EventKind::Message || e.kind == EventKind::Network {
-            if protocol == "dnp3" {
-                if let Some(Json::Array(fragments)) = get(&e.data, "application_fragment_evidence")
-                {
-                    if fragments.len() > self.limits.elements {
-                        return Err(Error::limit("depth_dnp_fragments"));
-                    }
-                    let mut results = Vec::new();
-                    for fragment in fragments {
-                        let raw = self.map.materialize_json(
-                            get(fragment, "objects")
-                                .ok_or_else(|| bad("dnp_fragment", 0, "object evidence missing"))?,
-                            &self.limits,
-                        )?;
-                        let f = u8::try_from(number(get(fragment, "function"))?)
-                            .map_err(|_| Error::limit("dnp_function"))?;
-                        results.push(outcome(pcap_evidence_protocols::dnp3::depth::objects(
-                            &raw,
-                            f,
-                            &self.limits,
-                        )));
-                    }
-                    set(&mut own.data, "depth_fragments", Json::Array(results))?;
-                }
-                if is_true(get(&e.data, "complete")) {
-                    if let Some(object_evidence) = get(&e.data, "application_object_evidence") {
-                        let raw = self.map.materialize_json(object_evidence, &self.limits)?;
-                        let function = u8::try_from(number(get(&e.data, "function"))?)
-                            .map_err(|_| Error::limit("dnp_function"))?;
-                        set(
-                            &mut own.data,
-                            "depth_assembled",
-                            outcome(pcap_evidence_protocols::dnp3::depth::objects(
-                                &raw,
-                                function,
-                                &self.limits,
-                            )),
-                        )?;
-                        let source = u16::try_from(number(get(&e.data, "source"))?)
-                            .map_err(|_| Error::limit("dnp_source"))?;
-                        let destination = u16::try_from(number(get(&e.data, "destination"))?)
-                            .map_err(|_| Error::limit("dnp_destination"))?;
-                        if let Some(reconciliation) = self.dnp_file.observe(
-                            pcap_evidence_protocols::dnp3::file::Observation {
-                                session: e.session.unwrap_or(0),
-                                direction: e.direction.unwrap_or(0),
-                                source,
-                                destination,
-                                function,
-                                objects: &raw,
-                                evidence: e.evidence.json(),
-                            },
-                            &self.limits,
-                        )? {
-                            set(&mut own.data, "depth_file_transfer", reconciliation)?;
-                        }
-                    }
-                }
-            } else if protocol == "bgp" && !e.evidence.spans.is_empty() {
-                let raw = self.map.materialize(&e.evidence, &self.limits)?;
-                let record_id = event_record_id(e, self.inner.run_id(), &self.limits)?;
-                let endpoints = e.session.and_then(|id| self.flow_endpoints.get(&id));
-                let (peer, local) = match (e.direction, endpoints) {
-                    (Some(0), Some((a, b))) => (Some(a.to_string()), Some(b.to_string())),
-                    (Some(1), Some((a, b))) => (Some(b.to_string()), Some(a.to_string())),
-                    _ => (None, None),
-                };
-                let observed_at_ns = self.map.observed_at_ns(&raw)?;
-                set(
-                    &mut own.data,
-                    "depth_bgp_capture_metadata",
-                    Json::object([
-                        ("time_basis", "latest_contributing_capture_frame".into()),
-                        ("time_available", observed_at_ns.is_some().into()),
-                        ("clock_calibration", "unknown".into()),
-                        ("clock_uncertainty_ns", Json::Null),
-                        (
-                            "endpoint_basis",
-                            "flow_start_canonical_ip_pair_and_direction".into(),
-                        ),
-                        ("endpoints_available", peer.is_some().into()),
-                        (
-                            "endpoint_unavailable_reason",
-                            if peer.is_some() {
-                                Json::Null
-                            } else if !matches!(e.direction, Some(0 | 1)) {
-                                "direction_missing_or_unknown".into()
-                            } else {
-                                "flow_start_missing_invalid_or_not_retained".into()
-                            },
-                        ),
-                    ]),
-                )?;
-                let metadata = pcap_evidence_bgp::wire::PcapMetadata {
-                    source_id: self.inner.run_id().to_owned(),
-                    record_id: record_id.clone(),
-                    observed_at_ns,
-                    session: e.session,
-                    direction: e.direction,
-                    peer,
-                    local,
-                };
-                if let Some(id) = e.session {
-                    let first_bgp_message = self.bgp_seen.insert(id);
-                    if first_bgp_message {
-                        self.journal_bgp_preparation(id, &record_id)?;
-                    }
-                    if let Some(journal) = self.bgp_journal.as_mut() {
-                        journal.message(id, &raw, &metadata)?;
-                    }
-                    // Preparation is boundary admission, not malformed wire
-                    // evidence. Any failure must stop publication.
-                    if first_bgp_message {
-                        self.prepare_bgp_session(id, &record_id)?;
-                    }
-                    let result = self.bgp.apply_message(id, &raw, metadata);
-                    match result {
-                        Ok(receipt) => {
-                            let summary = self
-                                .bgp
-                                .summary(id)
-                                .ok_or_else(|| Error::limit("bgp_manager_summary_invariant"))?;
-                            set(&mut own.data, "depth_bgp", receipt.normalized.clone())?;
-                            set(
-                                &mut own.data,
-                                "depth_bgp_pipeline",
-                                bgp_apply_json(&record_id, &receipt, &summary),
-                            )?;
-                        }
-                        Err(error) if error.code == ErrorCode::LimitExceeded => return Err(error),
-                        Err(error) => {
-                            // The raw MESSAGE is already the journal carrier.
-                            // Replay derives one gap from its rejection; adding
-                            // a GAP record here would count the omission twice.
-                            let boundary_id = format!("{record_id}:rejected-message");
-                            let receipt = self.bgp.observe_gap(
-                                id,
-                                boundary_id.clone(),
-                                "sealed_source_message_rejected".into(),
-                            )?;
-                            set(
-                                &mut own.data,
-                                "depth_bgp_boundary",
-                                bgp_boundary_json(&boundary_id, Ok(receipt)),
-                            )?;
-                            set(&mut own.data, "depth_bgp", outcome_json(Err(error.clone())))?;
-                            set(
-                                &mut own.data,
-                                "depth_bgp_pipeline",
-                                Json::object([
-                                    ("schema", "pcap-evidence.bgp.pipeline-receipt.v1".into()),
-                                    ("record_id", record_id.into()),
-                                    ("status", "rejected".into()),
-                                    ("code", error.code.as_str().into()),
-                                    ("field", error.field.into()),
-                                    ("offset", error.offset.to_string().into()),
-                                    ("endpoint_state_claimed", false.into()),
-                                ]),
-                            )?;
-                        }
-                    }
-                } else {
-                    let mut state = pcap_evidence_bgp::session::layout::SessionState::default();
-                    let result = pcap_evidence_bgp::session::decode::decode_pcap(
-                        &raw,
-                        metadata,
-                        &mut state,
-                        &self.limits,
-                    );
-                    set(&mut own.data, "depth_bgp", outcome_json(result))?;
-                    set(
-                        &mut own.data,
-                        "depth_bgp_pipeline",
-                        Json::object([
-                            ("schema", "pcap-evidence.bgp.pipeline-receipt.v1".into()),
-                            ("record_id", record_id.into()),
-                            ("status", "unscoped".into()),
-                            ("session", Json::Null),
-                            ("endpoint_state_claimed", false.into()),
-                        ]),
-                    )?;
-                }
-            } else if matches!(
-                protocol,
-                "bacnet_ip"
-                    | "enip_cip"
-                    | "iec104"
-                    | "s7"
-                    | "mms"
-                    | "goose"
-                    | "sampled_values"
-                    | "opcua_tcp"
-                    | "ethercat"
-                    | "profinet_rt"
-                    | "powerlink"
-                    | "stp"
-            ) && !e.evidence.spans.is_empty()
-            {
-                let raw = self.map.materialize(&e.evidence, &self.limits)?;
-                let result = if protocol == "iec104" {
-                    if let Some(id) = e.session {
-                        if !self.iec.contains_key(&id) && self.iec.len() >= self.limits.active {
-                            set(
-                                &mut own.data,
-                                "depth_state_boundary",
-                                "active_state_budget".into(),
-                            )?;
-                            self.iec.clear();
-                        }
-                        self.iec.entry(id).or_default().observe(
-                            e.direction.unwrap_or(0),
-                            &raw,
-                            &self.limits,
-                        )
-                    } else {
-                        super::decode(protocol, &raw, &self.context, &self.limits)
-                    }
-                } else {
-                    super::decode(protocol, &raw, &self.context, &self.limits)
-                };
-                set(&mut own.data, "depth_observation", outcome(result))?;
-                if protocol == "bacnet_ip" && e.session.is_some() {
-                    if let Ok(a) = pcap_evidence_protocols::bacnet::depth::apdu(raw.data()) {
-                        if a.sequence.is_some() && matches!(a.kind, 0 | 3) {
-                            let key =
-                                format!("{}:{}", e.session.unwrap_or(0), e.direction.unwrap_or(0));
-                            let frame = raw.packets().iter().map(|p| p.frame).max().unwrap_or(0);
-                            let s = self.bacnet.push(&key, &raw, frame);
-                            let v = match s {
-                                Ok(s) => {
-                                    let tags = if let Some(ref assembled) = s.completed {
-                                        match pcap_evidence_protocols::bacnet::depth::tags(
-                                            assembled.data(),
-                                            0,
-                                            &self.limits,
-                                        ) {
-                                            Ok(t) => Json::array(
-                                                t.iter().map(|x| x.json(assembled.data())),
-                                            ),
-                                            Err(err) => outcome(Err(err)),
-                                        }
-                                    } else {
-                                        Json::Null
-                                    };
-                                    Json::object([("assembly", s.json()), ("service_tags", tags)])
-                                }
-                                Err(e) => outcome(Err(e)),
-                            };
-                            set(&mut own.data, "depth_segmentation", v)?;
-                        }
-                    }
-                }
-            }
-        }
-        if e.kind == EventKind::CaptureComplete {
-            self.map.finish()?;
-            set(
-                &mut own.data,
-                "depth_complete_protocol_coverage",
-                false.into(),
-            )?;
+        if e.kind() == EventKind::CaptureComplete {
+            self.shared.map.finish()?;
+            set(&mut own, "depth_complete_protocol_coverage", false.into())?;
         }
         Ok(own)
     }
@@ -976,8 +658,10 @@ impl EventSink for DeepSink<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pcap_evidence_core::provenance::{Evidence, PacketId};
-    use pcap_evidence_stream::EvidenceStatus;
+    use pcap_evidence_stream::{
+        events::{FlowKey, FlowStart, IssueDetail, PacketObserved, ProtocolIssue},
+        EvidenceStatus,
+    };
     use std::time::{SystemTime, UNIX_EPOCH};
 
     #[derive(Default)]
@@ -1005,9 +689,8 @@ mod tests {
             54,
         );
         let mut event = Event::new(
-            EventKind::Message,
             EvidenceStatus::Candidate,
-            Json::object([("complete", true.into())]),
+            Message::Plugin(Json::object([("complete", true.into())])),
         );
         event.session = Some(9);
         event.direction = Some(0);
@@ -1070,7 +753,7 @@ mod tests {
                         event.evidence = Evidence::bytes(&EvidenceBytes::from_packet(
                             raw,
                             PacketId {
-                                capture: sink.map.namespace(),
+                                capture: sink.shared.map.namespace(),
                                 frame,
                                 record_offset: frame * 100,
                             },
@@ -1078,7 +761,7 @@ mod tests {
                         ));
                         let result = sink.augment(&event).unwrap();
                         if i == 1 {
-                            let segmentation = get(&result.data, "depth_segmentation").unwrap();
+                            let segmentation = result.extension("depth_segmentation").unwrap();
                             assert_eq!(
                                 get(segmentation, "service_tags") != Some(&Json::Null),
                                 same
@@ -1100,13 +783,28 @@ mod tests {
 
     fn protocol_issue(session: Option<u64>, protocol: &str) -> Event {
         let mut event = Event::new(
-            EventKind::ProtocolIssue,
             EvidenceStatus::Incomplete,
-            Json::object([("reason", "synthetic_omission".into())]),
+            ProtocolIssue {
+                reason: "synthetic_omission".into(),
+                detail: IssueDetail::Fields(Vec::new()),
+            },
         );
         event.session = session;
         event.protocol = Some(protocol.into());
         event
+    }
+
+    /// `event` as an event of `kind` with the same rendered data, as a
+    /// plugin would build it.
+    fn retyped(event: &Event, kind: EventKind) -> Event {
+        let mut other = Event::open(kind, event.status, event.data_json());
+        other.session = event.session;
+        other.direction = event.direction;
+        other.protocol = event.protocol.clone();
+        other.stream_range = event.stream_range;
+        other.related_events = event.related_events.clone();
+        other.evidence = event.evidence.clone();
+        other
     }
 
     fn map_message(sink: &mut DeepSink<'_>, bytes: &[u8]) -> Event {
@@ -1116,7 +814,7 @@ mod tests {
         event.evidence = Evidence::bytes(&EvidenceBytes::from_packet(
             bytes,
             PacketId {
-                capture: sink.map.namespace(),
+                capture: sink.shared.map.namespace(),
                 frame: 1,
                 record_offset: 0,
             },
@@ -1151,20 +849,22 @@ mod tests {
             record_offset,
         };
         let mut event = Event::new(
-            EventKind::Packet,
             EvidenceStatus::Observed,
-            Json::object([
-                ("frame", frame.to_string().into()),
-                ("record_offset", record_offset.to_string().into()),
-                ("data_offset", offset.to_string().into()),
-                ("captured_length", bytes.len().to_string().into()),
-                ("packet_sha256", sha256::hex(&sha256::digest(bytes)).into()),
-                ("link_type", link.into()),
-                (
-                    "timestamp_ns",
-                    time.map_or(Json::Null, |t| t.to_string().into()),
-                ),
-            ]),
+            PacketObserved {
+                frame,
+                record_offset,
+                data_offset: offset as u64,
+                captured_length: bytes.len() as u32,
+                original_length: bytes.len() as u32,
+                link_type: link,
+                section: 0,
+                interface: 0,
+                timestamp_ns: time,
+                raw_timestamp: None,
+                packet_sha256: sha256::digest(bytes),
+                warnings: Vec::new(),
+                snaplen_truncated: false,
+            },
         );
         event.evidence = Evidence::packets(vec![id]);
         let packet = CapturedPacket::new(id, link, offset as u64, time, bytes);
@@ -1181,27 +881,55 @@ mod tests {
         sink.augment_packet(&event, &packet)
     }
 
+    /// A TCP flow start from `a` to `b`. Text that is not an address can
+    /// only reach the sink in data a plugin built, which names no endpoints.
     fn flow_start(session: u64, a: &str, b: &str) -> Event {
-        let mut event = Event::new(
-            EventKind::FlowStart,
-            EvidenceStatus::Candidate,
-            Json::object([(
-                "key",
-                Json::object([
-                    ("source_ip", a.into()),
-                    ("source_port", 50000usize.into()),
-                    ("destination_ip", b.into()),
-                    ("destination_port", 179usize.into()),
-                    ("transport", "tcp".into()),
-                ]),
-            )]),
-        );
+        let endpoint = |text: &str, port| {
+            text.parse()
+                .ok()
+                .map(|address| pcap_evidence_core::wire::Endpoint { address, port })
+        };
+        let mut event = match (endpoint(a, 50000), endpoint(b, 179)) {
+            (Some(a), Some(b)) => Event::new(
+                EvidenceStatus::Candidate,
+                FlowStart {
+                    key: FlowKey {
+                        scope: pcap_evidence_core::wire::Scope {
+                            section: 0,
+                            interface: 0,
+                            link_interface: None,
+                            vlans: Vec::new(),
+                            tunnel: Default::default(),
+                        },
+                        transport: 6,
+                        a,
+                        b,
+                    },
+                    window_id: 1,
+                    identity_basis: "observed_syn_candidate",
+                },
+            ),
+            _ => Event::open(
+                EventKind::FlowStart,
+                EvidenceStatus::Candidate,
+                Json::object([(
+                    "key",
+                    Json::object([
+                        ("source_ip", a.into()),
+                        ("source_port", 50000usize.into()),
+                        ("destination_ip", b.into()),
+                        ("destination_port", 179usize.into()),
+                        ("transport", "tcp".into()),
+                    ]),
+                )]),
+            ),
+        };
         event.session = Some(session);
         event
     }
 
     fn normalized(event: &Event) -> &Json {
-        get(&event.data, "depth_bgp").unwrap()
+        event.extension("depth_bgp").unwrap()
     }
 
     #[test]
@@ -1241,7 +969,7 @@ mod tests {
                         pieces.push(EvidenceBytes::from_packet(
                             chunk,
                             PacketId {
-                                capture: sink.map.namespace(),
+                                capture: sink.shared.map.namespace(),
                                 frame,
                                 record_offset: frame * 100,
                             },
@@ -1266,7 +994,7 @@ mod tests {
                     let mut event = message(1);
                     event.evidence = Evidence::bytes(&raw);
                     event.evidence.packets.push(PacketId {
-                        capture: sink.map.namespace(),
+                        capture: sink.shared.map.namespace(),
                         frame: 4,
                         record_offset: 400,
                     });
@@ -1289,13 +1017,13 @@ mod tests {
                         get(normalized(&output), "local"),
                         Some(&Json::from("198.51.100.2"))
                     );
-                    let basis = get(&output.data, "depth_bgp_capture_metadata").unwrap();
+                    let basis = output.extension("depth_bgp_capture_metadata").unwrap();
                     assert_eq!(
                         get(basis, "time_available"),
                         Some(&Json::Bool(expected.is_some()))
                     );
-                    sink.map.verify_source().unwrap();
-                    sink.bgp_journal.take().unwrap().seal().unwrap();
+                    sink.shared.map.verify_source().unwrap();
+                    sink.bgp.journal.take().unwrap().seal().unwrap();
                     let archive = pcap_evidence_bgp::store::captured::replay(
                         &journal,
                         8192,
@@ -1351,7 +1079,7 @@ mod tests {
                 }
                 assert_eq!(
                     get(
-                        get(&output.data, "depth_bgp_capture_metadata").unwrap(),
+                        output.extension("depth_bgp_capture_metadata").unwrap(),
                         "endpoints_available"
                     ),
                     Some(&Json::Bool(expected.is_some()))
@@ -1368,13 +1096,13 @@ mod tests {
             );
             for kind in [EventKind::FlowEnd, EventKind::Boundary] {
                 let mut end = protocol_issue(Some(9), "bgp");
-                end.kind = kind;
+                end = retyped(&end, kind);
                 sink.augment(&end).unwrap();
                 let output = sink.augment(&original).unwrap();
                 assert_eq!(get(normalized(&output), "peer"), Some(&Json::Null));
                 // End the synthetic unavailable occurrence before ID reuse.
                 let mut occurrence_end = end.clone();
-                occurrence_end.kind = EventKind::FlowEnd;
+                occurrence_end = retyped(&occurrence_end, EventKind::FlowEnd);
                 sink.augment(&occurrence_end).unwrap();
                 sink.augment(&flow_start(9, "2001:db8::1", "2001:db8::2"))
                     .unwrap();
@@ -1389,30 +1117,30 @@ mod tests {
                 );
             }
             let mut end = protocol_issue(Some(9), "bgp");
-            end.kind = EventKind::FlowEnd;
+            end = retyped(&end, EventKind::FlowEnd);
             sink.augment(&end).unwrap();
             // Retention pressure on non-BGP flow starts preserves progress and
             // explicitly leaves skipped sessions unavailable, without borrowing.
-            sink.flow_endpoints.clear();
-            sink.limits.elements = 1;
+            sink.bgp.flow_endpoints.clear();
+            sink.shared.limits.elements = 1;
             sink.augment(&flow_start(10, "192.0.2.1", "192.0.2.2"))
                 .unwrap();
             sink.augment(&flow_start(9, "198.51.100.1", "198.51.100.2"))
                 .unwrap();
-            assert_eq!(sink.flow_endpoints.len(), 1);
-            sink.limits.elements = Limits::default().elements;
+            assert_eq!(sink.bgp.flow_endpoints.len(), 1);
+            sink.shared.limits.elements = Limits::default().elements;
             let output = sink.augment(&original).unwrap();
             assert_eq!(get(normalized(&output), "peer"), Some(&Json::Null));
             assert_eq!(
                 get(
-                    get(&output.data, "depth_bgp_capture_metadata").unwrap(),
+                    output.extension("depth_bgp_capture_metadata").unwrap(),
                     "endpoints_available"
                 ),
                 Some(&Json::Bool(false))
             );
             sink.augment(&flow_start(9, "invalid", "198.51.100.2"))
                 .unwrap();
-            assert!(!sink.flow_endpoints.contains_key(&9));
+            assert!(!sink.bgp.flow_endpoints.contains_key(&9));
         });
     }
 
@@ -1447,38 +1175,39 @@ mod tests {
         with_test_sink(Limits::default(), &[], |sink, _| {
             let mut iec = pcap_evidence_protocols::iec104::depth::Session::default();
             iec.active = Some(true);
-            sink.iec.insert(9, iec);
-            let iec_before = sink.iec[&9].json();
+            sink.iec104.sessions.insert(9, iec);
+            let iec_before = sink.iec104.sessions[&9].json();
             // Non-BGP and sessionless issues cannot supply managed BGP scope.
             sink.augment(&protocol_issue(Some(9), "dnp3")).unwrap();
             sink.augment(&protocol_issue(None, "bgp")).unwrap();
-            assert_eq!(sink.bgp_pending_count, 0);
-            assert_eq!(sink.bgp.active_sessions(), 0);
+            assert_eq!(sink.bgp.pending_count, 0);
+            assert_eq!(sink.bgp.manager.active_sessions(), 0);
 
             // A known session needs no invented direction. Before its first
             // BGP message, keep the exact boundary without allocating state.
             let issue = protocol_issue(Some(9), "bgp");
-            let record_id = event_record_id(&issue, sink.inner.run_id(), &sink.limits).unwrap();
+            let record_id =
+                bgp::event_record_id(&issue, &sink.shared.run_id, &sink.shared.limits).unwrap();
             sink.augment(&issue).unwrap();
-            assert_eq!(sink.iec[&9].json(), iec_before);
-            assert_eq!(sink.bgp_pending_count, 1);
-            assert_eq!(sink.bgp_pending_boundaries[&9][0].0, record_id);
-            assert_eq!(sink.bgp.active_sessions(), 0);
-            sink.prepare_bgp_session(9, "first-message").unwrap();
-            sink.bgp_seen.insert(9);
+            assert_eq!(sink.iec104.sessions[&9].json(), iec_before);
+            assert_eq!(sink.bgp.pending_count, 1);
+            assert_eq!(sink.bgp.pending_boundaries[&9][0].0, record_id);
+            assert_eq!(sink.bgp.manager.active_sessions(), 0);
+            sink.bgp.prepare_session(9, "first-message").unwrap();
+            sink.bgp.seen.insert(9);
             let replay = sink.augment(&issue).unwrap();
-            assert_eq!(sink.bgp.summary(9).unwrap().gaps, 1);
-            assert_eq!(sink.bgp.summary(9).unwrap().generation, 0);
+            assert_eq!(sink.bgp.manager.summary(9).unwrap().gaps, 1);
+            assert_eq!(sink.bgp.manager.summary(9).unwrap().generation, 0);
             assert_eq!(
-                get(get(&replay.data, "depth_bgp_boundary").unwrap(), "replayed"),
+                get(replay.extension("depth_bgp_boundary").unwrap(), "replayed"),
                 Some(&Json::Bool(true))
             );
-            assert_eq!(sink.iec[&9].json(), iec_before);
+            assert_eq!(sink.iec104.sessions[&9].json(), iec_before);
             let mut transport_gap = issue;
-            transport_gap.kind = EventKind::StreamGap;
+            transport_gap = retyped(&transport_gap, EventKind::StreamGap);
             sink.augment(&transport_gap).unwrap();
-            assert!(sink.iec[&9].tainted);
-            assert_eq!(sink.iec[&9].active, None);
+            assert!(sink.iec104.sessions[&9].tainted);
+            assert_eq!(sink.iec104.sessions[&9].active, None);
         });
     }
 
@@ -1497,15 +1226,16 @@ mod tests {
                 sink.enable_bgp_journal(&root.join("bgp.journal.partial"), 4096)
                     .unwrap();
                 sink.bgp
+                    .manager
                     .observe_gap(9, "first-gap".into(), "observed_gap".into())
                     .unwrap();
-                sink.bgp_seen.insert(9);
+                sink.bgp.seen.insert(9);
                 let mut event = protocol_issue(Some(9), "bgp");
-                event.kind = kind;
+                event = retyped(&event, kind);
                 let error = sink.augment(&event).unwrap_err();
                 assert_eq!(error.code, ErrorCode::LimitExceeded);
-                assert_eq!(sink.bgp.summary(9).unwrap().gaps, 1);
-                assert_eq!(sink.bgp.summary(9).unwrap().generation, 0);
+                assert_eq!(sink.bgp.manager.summary(9).unwrap().gaps, 1);
+                assert_eq!(sink.bgp.manager.summary(9).unwrap().generation, 0);
             });
         }
     }
@@ -1522,18 +1252,30 @@ mod tests {
             sink.enable_bgp_journal(&root.join("bgp.journal.partial"), 4096)
                 .unwrap();
             assert!(sink
-                .retain_or_apply_bgp_boundary(9, "retained-gap".into(), "observed_gap".into())
+                .bgp
+                .retain_or_apply_boundary(
+                    9,
+                    "retained-gap".into(),
+                    "observed_gap".into(),
+                    &sink.shared.limits
+                )
                 .is_none());
             assert!(sink
-                .retain_or_apply_bgp_boundary(9, "overflow-gap".into(), "observed_gap".into())
+                .bgp
+                .retain_or_apply_boundary(
+                    9,
+                    "overflow-gap".into(),
+                    "observed_gap".into(),
+                    &sink.shared.limits
+                )
                 .is_none());
-            assert!(sink.bgp_pending_overflow);
+            assert!(sink.bgp.pending_overflow);
             let event = map_message(sink, &keepalive);
             let error = sink.augment(&event).unwrap_err();
             assert_eq!(error.code, ErrorCode::LimitExceeded);
             // Admission may retain the first gap, but cannot publish a rejected
             // source message or allow the owning analyze caller to seal.
-            let summary = sink.bgp.summary(9).unwrap();
+            let summary = sink.bgp.manager.summary(9).unwrap();
             assert_eq!(summary.gaps, 1);
             assert_eq!(summary.session_events, 1);
             assert_eq!(summary.generation, 0);
@@ -1556,7 +1298,7 @@ mod tests {
                 // Packet mapping uses augment directly. This public emit must
                 // be the first event actually forwarded to the inner sink.
                 assert_eq!(EventSink::emit(sink, &first).unwrap(), 1);
-                let before = sink.bgp.snapshot(9).unwrap();
+                let before = sink.bgp.manager.snapshot(9).unwrap();
                 assert_eq!(before.summary.session_events, 1);
                 assert_eq!(before.summary.gaps, 0);
                 let mut second = first.clone();
@@ -1565,9 +1307,9 @@ mod tests {
                     let error = EventSink::emit(sink, &second).unwrap_err();
                     assert_eq!(error.code, ErrorCode::LimitExceeded);
                     assert_eq!(error.field, "bgp_manager_active_sessions");
-                    assert_eq!(sink.bgp.snapshot(9).unwrap(), before);
-                    assert!(!sink.bgp.contains(10));
-                    assert_eq!(sink.bgp.active_sessions(), 1);
+                    assert_eq!(sink.bgp.manager.snapshot(9).unwrap(), before);
+                    assert!(!sink.bgp.manager.contains(10));
+                    assert_eq!(sink.bgp.manager.active_sessions(), 1);
                     // The attempted source MESSAGE precedes manager admission
                     // in the journal. It remains unsealed recovery evidence;
                     // no caller here requests finish after the producer error.
@@ -1603,15 +1345,15 @@ mod tests {
                     // Identical replay is still accepted. The returned inner
                     // count proves the failed second event was not forwarded.
                     assert_eq!(EventSink::emit(sink, &first).unwrap(), 2);
-                    assert_eq!(sink.bgp.snapshot(9).unwrap(), before);
+                    assert_eq!(sink.bgp.manager.snapshot(9).unwrap(), before);
                 } else {
                     assert_eq!(EventSink::emit(sink, &second).unwrap(), 2);
-                    assert_eq!(sink.bgp.active_sessions(), 2);
-                    assert_eq!(sink.bgp.snapshot(9).unwrap(), before);
-                    assert_eq!(sink.bgp.summary(10).unwrap().session_events, 1);
-                    assert_eq!(sink.bgp.summary(10).unwrap().gaps, 0);
-                    sink.map.verify_source().unwrap();
-                    sink.bgp_journal.take().unwrap().seal().unwrap();
+                    assert_eq!(sink.bgp.manager.active_sessions(), 2);
+                    assert_eq!(sink.bgp.manager.snapshot(9).unwrap(), before);
+                    assert_eq!(sink.bgp.manager.summary(10).unwrap().session_events, 1);
+                    assert_eq!(sink.bgp.manager.summary(10).unwrap().gaps, 0);
+                    sink.shared.map.verify_source().unwrap();
+                    sink.bgp.journal.take().unwrap().seal().unwrap();
                     let archive = pcap_evidence_bgp::store::captured::replay(
                         &partial,
                         4096,
@@ -1632,13 +1374,16 @@ mod tests {
         let limits = Limits::default();
         let first = message(1);
         let second = message(2);
-        let original = event_record_id(&first, "run", &limits).unwrap();
+        let original = bgp::event_record_id(&first, "run", &limits).unwrap();
 
         assert_eq!(
             original,
-            event_record_id(&first.clone(), "run", &limits).unwrap()
+            bgp::event_record_id(&first.clone(), "run", &limits).unwrap()
         );
-        assert_ne!(original, event_record_id(&second, "run", &limits).unwrap());
+        assert_ne!(
+            original,
+            bgp::event_record_id(&second, "run", &limits).unwrap()
+        );
     }
 
     #[test]
@@ -1668,15 +1413,16 @@ mod tests {
         .unwrap();
 
         assert!(sink
-            .retain_or_apply_bgp_boundary(7, "gap-7".into(), "test gap".into())
+            .bgp
+            .retain_or_apply_boundary(7, "gap-7".into(), "test gap".into(), &sink.shared.limits)
             .is_none());
-        assert_eq!(sink.bgp.active_sessions(), 0);
-        assert_eq!(sink.bgp_pending_count, 1);
+        assert_eq!(sink.bgp.manager.active_sessions(), 0);
+        assert_eq!(sink.bgp.pending_count, 1);
 
-        sink.prepare_bgp_session(7, "message-7").unwrap();
-        assert_eq!(sink.bgp.active_sessions(), 1);
-        assert_eq!(sink.bgp.summary(7).unwrap().gaps, 1);
-        assert_eq!(sink.bgp_pending_count, 0);
+        sink.bgp.prepare_session(7, "message-7").unwrap();
+        assert_eq!(sink.bgp.manager.active_sessions(), 1);
+        assert_eq!(sink.bgp.manager.summary(7).unwrap().gaps, 1);
+        assert_eq!(sink.bgp.pending_count, 0);
 
         drop(sink);
         std::fs::remove_dir_all(root).unwrap();
@@ -1714,7 +1460,7 @@ mod tests {
         Evidence::bytes(&EvidenceBytes::from_packet(
             bytes,
             PacketId {
-                capture: sink.map.namespace(),
+                capture: sink.shared.map.namespace(),
                 frame,
                 record_offset: frame * 100,
             },
@@ -1728,13 +1474,17 @@ mod tests {
         // source read would fail; one written from the carried bytes does not.
         with_test_sink(Limits::default(), &[], |sink, _| {
             let output = record_packet(sink, 1, 0, b"abc", Some(5)).unwrap();
-            assert_eq!(output.kind, EventKind::Packet);
-            assert_eq!(sink.map.rows, 1);
+            assert_eq!(output.kind(), EventKind::Packet);
+            assert_eq!(sink.shared.map.rows, 1);
             // Materialising the span is the read, and it is refused.
-            let limits = sink.limits.clone();
+            let limits = sink.shared.limits.clone();
             let evidence = span_of(sink, b"bc", 1, 1);
             assert_eq!(
-                sink.map.materialize(&evidence, &limits).unwrap_err().code,
+                sink.shared
+                    .map
+                    .materialize(&evidence, &limits)
+                    .unwrap_err()
+                    .code,
                 ErrorCode::Io
             );
         });
@@ -1745,23 +1495,30 @@ mod tests {
         with_test_sink(Limits::default(), b"abcdef", |sink, root| {
             record_packet(sink, 1, 0, b"abc", None).unwrap();
             record_packet(sink, 2, 3, b"def", None).unwrap();
-            let limits = sink.limits.clone();
+            let limits = sink.shared.limits.clone();
             let first = span_of(sink, b"bc", 1, 1);
             let second = span_of(sink, b"ef", 2, 1);
             assert_eq!(
-                sink.map.materialize(&second, &limits).unwrap().data(),
+                sink.shared
+                    .map
+                    .materialize(&second, &limits)
+                    .unwrap()
+                    .data(),
                 b"ef"
             );
             // The second packet changes in place; the first does not.
             std::fs::write(root.join("source.bin"), b"abcdXf").unwrap();
-            assert_eq!(sink.map.materialize(&first, &limits).unwrap().data(), b"bc");
-            let error = sink.map.materialize(&second, &limits).unwrap_err();
+            assert_eq!(
+                sink.shared.map.materialize(&first, &limits).unwrap().data(),
+                b"bc"
+            );
+            let error = sink.shared.map.materialize(&second, &limits).unwrap_err();
             assert_eq!(error.code, ErrorCode::SourceMismatch);
             assert_eq!(error.field, "depth_source");
             assert_eq!(error.offset, 3);
             assert_eq!(error.detail, "packet no longer matches producer");
             assert_eq!(
-                sink.map.verify_source().unwrap_err().code,
+                sink.shared.map.verify_source().unwrap_err().code,
                 ErrorCode::SourceMismatch
             );
         });
@@ -1779,11 +1536,11 @@ mod tests {
         with_test_sink(Limits::default(), &[], |sink, _| {
             for (index, bytes) in frames.into_iter().enumerate() {
                 for link in [195u32, 230, 228] {
-                    let frame = sink.map.rows + 1;
+                    let frame = sink.shared.map.rows + 1;
                     let (event, packet) =
                         captured_packet_at(frame, frame * 100, index, link, bytes, None);
                     let output = sink.augment_packet(&event, &packet).unwrap();
-                    let observed = get(&output.data, "depth_observation");
+                    let observed = output.extension("depth_observation");
                     if link == 228 {
                         assert!(observed.is_none());
                         continue;
@@ -1791,7 +1548,7 @@ mod tests {
                     let raw = EvidenceBytes::from_packet(
                         bytes,
                         PacketId {
-                            capture: sink.map.namespace(),
+                            capture: sink.shared.map.namespace(),
                             frame,
                             record_offset: frame * 100,
                         },
@@ -1800,7 +1557,7 @@ mod tests {
                     let expected = outcome(pcap_evidence_protocols::zigbee::decode(
                         &raw,
                         link == 195,
-                        &sink.limits,
+                        &sink.shared.limits,
                     ));
                     assert_eq!(observed, Some(&expected));
                 }
@@ -1815,7 +1572,7 @@ mod tests {
             let error = EventSink::emit(sink, &event).unwrap_err();
             assert_eq!(error.code, ErrorCode::Invariant);
             assert_eq!(error.field, "depth_packet");
-            assert_eq!(sink.map.rows, 0);
+            assert_eq!(sink.shared.map.rows, 0);
         });
     }
 

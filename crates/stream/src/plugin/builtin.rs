@@ -6,7 +6,7 @@ use super::{
 };
 use crate::{
     config::StreamConfig,
-    events::{EventSink, EvidenceStatus},
+    events::{EventSink, EvidenceStatus, Message, Modbus, TlsRecord, TransactionDetail},
     malformed, protocols, Error, Result,
 };
 use pcap_evidence_core::{
@@ -365,7 +365,7 @@ fn modbus_close_window(
             ([request], [response]) => {
                 modbus_pair_fields(t.verdict, *request, *response, &messages)
             }
-            _ => Vec::new(),
+            _ => TransactionDetail::None,
         };
         events.push(transaction_event(
             sessions[t.flow],
@@ -388,15 +388,15 @@ fn modbus_pair_fields(
     request: u64,
     response: u64,
     messages: &BTreeMap<u64, &ModbusMessage>,
-) -> Vec<(&'static str, Json)> {
+) -> TransactionDetail {
     let Some((a, b)) = messages
         .get(&request)
         .zip(messages.get(&response))
         .and_then(|(q, r)| modbus::pair_summaries(q, r))
     else {
-        return Vec::new();
+        return TransactionDetail::None;
     };
-    let field = match verdict {
+    let detail = match verdict {
         Verdict::Pair | Verdict::PairUnverifiedBoundary => {
             let status = if verdict == Verdict::Pair {
                 "candidate_pair"
@@ -409,14 +409,14 @@ fn modbus_pair_fields(
                 request.to_string().into(),
                 response.to_string().into(),
             )
-            .map(|mapping| ("read_mapping", mapping))
+            .map(TransactionDetail::ReadMapping)
         }
         Verdict::Inconsistent => a
             .disagreeing_fields(&b)
-            .map(|names| ("disagreeing_fields", names)),
+            .map(TransactionDetail::DisagreeingFields),
         _ => None,
     };
-    field.into_iter().collect()
+    detail.unwrap_or(TransactionDetail::None)
 }
 
 struct UdpBuiltin {
@@ -616,12 +616,11 @@ impl Framer {
                         "tls",
                         &raw,
                         range,
-                        Json::object([
-                            ("record_type", bytes[0].into()),
-                            ("legacy_record_version", protocols::be16(bytes, 1).into()),
-                            ("record_length", protocols::be16(bytes, 3).into()),
-                            ("decrypted", false.into()),
-                        ]),
+                        Message::TlsRecord(TlsRecord {
+                            record_type: bytes[0],
+                            legacy_record_version: protocols::be16(bytes, 1),
+                            record_length: protocols::be16(bytes, 3),
+                        }),
                         None,
                         true,
                     )?;
@@ -838,24 +837,21 @@ fn emit_modbus(
         "modbus",
         raw,
         Some((at, at + raw.len() as i64)),
-        Json::object([
-            ("transaction_id", transaction.into()),
-            ("unit", unit.into()),
-            ("function", function.into()),
-            ("role", format!("{role:?}").to_ascii_lowercase().into()),
-            ("role_from_configuration", configured.into()),
-            ("request_shape_valid", request_valid.into()),
-            ("response_shape_valid", response_valid.into()),
-            ("semantics_supported", supported.into()),
-            ("boundary_verified", boundary.into()),
-            (
-                "semantic_subset",
-                parsed.fields(
-                    decoded_role,
-                    pcap_evidence_protocols::report::Limits::from_capture(&native),
-                ),
+        Message::Modbus(Modbus {
+            transaction_id: transaction,
+            unit,
+            function,
+            role,
+            role_from_configuration: configured,
+            request_shape_valid: request_valid,
+            response_shape_valid: response_valid,
+            semantics_supported: supported,
+            boundary_verified: boundary,
+            semantic_subset: parsed.fields(
+                decoded_role,
+                pcap_evidence_protocols::report::Limits::from_capture(&native),
             ),
-        ]),
+        }),
         None,
         status,
     )?;

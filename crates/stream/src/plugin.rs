@@ -10,7 +10,10 @@
 //! [`TransactionCorrelator`].
 use crate::{
     config::StreamConfig,
-    events::{Event, EventKind, EventSink, Evidence, EvidenceStatus},
+    events::{
+        Detection, DetectorResult, Event, EventSink, Evidence, EvidenceStatus, IssueDetail,
+        Message, ProtocolIssue,
+    },
     malformed, Error, Result,
 };
 use builtin::{Builtin, Kind};
@@ -51,6 +54,15 @@ pub enum Role {
     Request,
     Response,
     Unknown,
+}
+impl Role {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Request => "request",
+            Self::Response => "response",
+            Self::Unknown => "unknown",
+        }
+    }
 }
 #[derive(Clone, Debug)]
 pub struct CorrelationHint {
@@ -256,12 +268,14 @@ impl Output<'_> {
         Ok(())
     }
 
+    /// Emits a message. A plugin's data is a JSON object (`Json` converts to
+    /// [`Message::Plugin`]); the built-in plugins pass their typed shapes.
     pub fn message(
         &mut self,
         protocol: &'static str,
         bytes: &EvidenceBytes,
         range: Option<(i64, i64)>,
-        data: Json,
+        data: impl Into<Message>,
         hint: Option<CorrelationHint>,
         complete: bool,
     ) -> Result<u64> {
@@ -270,7 +284,7 @@ impl Output<'_> {
         } else {
             EvidenceStatus::Incomplete
         };
-        self.emit_message(protocol, bytes, range, data, hint, status)
+        self.emit_message(protocol, bytes, range, data.into(), hint, status)
     }
 
     fn emit_message(
@@ -278,7 +292,7 @@ impl Output<'_> {
         protocol: &'static str,
         bytes: &EvidenceBytes,
         range: Option<(i64, i64)>,
-        data: Json,
+        data: Message,
         hint: Option<CorrelationHint>,
         status: EvidenceStatus,
     ) -> Result<u64> {
@@ -295,7 +309,7 @@ impl Output<'_> {
         } else {
             status
         };
-        let mut e = Event::new(EventKind::Message, status, data);
+        let mut e = Event::new(status, data);
         e.session = Some(self.context.session);
         e.direction = Some(self.context.direction);
         e.protocol = Some(protocol.into());
@@ -342,12 +356,12 @@ impl Output<'_> {
         *self.remaining -= 1;
         let code: String = code.into();
         let key = self.rules.issue_key(&code, bytes, self);
-        let mut data = vec![("reason", code.into())];
-        data.extend(fields);
         let mut e = Event::new(
-            EventKind::ProtocolIssue,
             EvidenceStatus::Incomplete,
-            Json::object(data),
+            ProtocolIssue {
+                reason: code,
+                detail: IssueDetail::Fields(fields),
+            },
         );
         e.session = Some(self.context.session);
         e.direction = Some(self.context.direction);
@@ -517,7 +531,7 @@ impl Registry {
         let mut selected = Vec::new();
         let mut observations = Vec::new();
         for (i, (p, result)) in self.plugins.detect(&input).enumerate() {
-            let data = match result {
+            let result = match result {
                 Err(Violation::NeedMoreWithinPrefix) => {
                     return Err(malformed("detector", "invalid NeedMore contract"));
                 }
@@ -527,19 +541,14 @@ impl Registry {
                         "invalid successful extent or protocol identity",
                     ));
                 }
-                Ok(ProbeResult::NoMatch) => Json::object([
-                    ("detector", p.protocol().into()),
-                    ("result", "no_match".into()),
-                ]),
-                Ok(ProbeResult::NeedMore { minimum_total }) => Json::object([
-                    ("detector", p.protocol().into()),
-                    ("result", "need_more".into()),
-                    ("minimum_total", minimum_total.into()),
-                    (
-                        "probe_budget_exceeded",
-                        (minimum_total > c.max_probe_bytes).into(),
-                    ),
-                ]),
+                Ok(ProbeResult::NoMatch) => DetectorResult::NoMatch {
+                    detector: p.protocol(),
+                },
+                Ok(ProbeResult::NeedMore { minimum_total }) => DetectorResult::NeedMore {
+                    detector: p.protocol(),
+                    minimum_total,
+                    probe_budget_exceeded: minimum_total > c.max_probe_bytes,
+                },
                 Ok(ProbeResult::Match {
                     protocol,
                     strength,
@@ -547,16 +556,15 @@ impl Registry {
                     reason,
                 }) => {
                     selected.push(i);
-                    Json::object([
-                        ("detector", protocol.into()),
-                        ("result", "match".into()),
-                        ("strength", format!("{strength:?}").into()),
-                        ("examined_bytes", examined_bytes.into()),
-                        ("reason", reason.into()),
-                    ])
+                    DetectorResult::Match {
+                        protocol,
+                        strength,
+                        examined_bytes,
+                        reason,
+                    }
                 }
             };
-            observations.push(data);
+            observations.push(result);
         }
         let mut hinted = false;
         if selected.is_empty() && c.allow_port_hints {
@@ -576,17 +584,15 @@ impl Registry {
             EvidenceStatus::Candidate
         };
         let mut e = Event::new(
-            EventKind::Detection,
             status,
-            Json::object([
-                ("results", Json::Array(observations)),
-                (
-                    "selected",
-                    Json::array(selected.iter().map(|i| self.plugin(*i).protocol().into())),
-                ),
-                ("configured_port_fallback", hinted.into()),
-                ("every_match_retained", true.into()),
-            ]),
+            Detection {
+                results: observations,
+                selected: selected
+                    .iter()
+                    .map(|i| self.plugin(*i).protocol())
+                    .collect(),
+                configured_port_fallback: hinted,
+            },
         );
         e.session = Some(ctx.session);
         e.direction = Some(ctx.direction);

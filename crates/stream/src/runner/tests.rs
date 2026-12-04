@@ -1,4 +1,5 @@
 use super::*;
+use crate::events::EventKind;
 use pcap_evidence_core::layers::{self as network, Decoded};
 use pcap_evidence_core::provenance::EvidenceBytes;
 use pcap_evidence_core::reassembly::{PrefixVerdict, TunnelledTcp};
@@ -86,7 +87,8 @@ fn provisional_rejection_and_quarantine_keep_the_original_transaction_witness() 
                     header: segment,
                     ..
                 } = &header.witness;
-                let (key, _) = Key::new(scope.clone(), 6, segment.source, segment.destination);
+                let (key, _) =
+                    Key::canonical(scope.clone(), 6, segment.source, segment.destination);
                 original_session = windows.active[&key].flow_ids.get(&0).copied();
                 observed = Some(header);
             }
@@ -134,7 +136,8 @@ fn provisional_rejection_and_quarantine_keep_the_original_transaction_witness() 
             .0
             .iter()
             .filter(|e| {
-                e.kind == EventKind::Transaction && e.data.encode().contains("read_mapping")
+                e.kind() == EventKind::Transaction
+                    && e.data_json().encode().contains("read_mapping")
             })
             .map(|e| e.session.unwrap())
             .collect();
@@ -143,7 +146,11 @@ fn provisional_rejection_and_quarantine_keep_the_original_transaction_witness() 
         let uncertain: Vec<_> = events
             .0
             .iter()
-            .filter(|e| e.data.encode().contains("tcp_generation_payload_uncertain"))
+            .filter(|e| {
+                e.data_json()
+                    .encode()
+                    .contains("tcp_generation_payload_uncertain")
+            })
             .collect();
         assert_eq!(uncertain.len(), usize::from(quarantined));
         if let Some(e) = uncertain.first() {

@@ -5,10 +5,10 @@
 //! `protocols`.
 use super::{MessageRecord, Role, Spent, TransactionCorrelator};
 use crate::{
-    events::{Event, EventKind, EventSink, EvidenceStatus},
+    events::{Event, EventSink, EvidenceStatus, Transaction, TransactionDetail},
     Error, Result,
 };
-use pcap_evidence_core::{json::Json, Limits};
+use pcap_evidence_core::Limits;
 use pcap_evidence_protocols::transaction::{
     self, Admission, Admitted, Ambiguity, Budget, Context, Input, Pairing, Side, Single, Verdict,
 };
@@ -68,41 +68,27 @@ pub(super) fn stream_v1(protocol: &str, verdict: Verdict) -> (EvidenceStatus, &'
 }
 
 /// One transaction event. `requests` and `responses` are message event ids,
-/// `competing` the ids of competing observations; `fields` are added to the data.
+/// `competing` the ids of competing observations; `detail` is the pair's
+/// field comparison, if the protocol makes one.
 pub(super) fn transaction_event(
     session: u64,
     protocol: &'static str,
     key: String,
     transaction: &transaction::Transaction<impl Sized, u64, u64>,
-    fields: Vec<(&'static str, Json)>,
+    detail: TransactionDetail,
 ) -> Event {
     let (status, reason) = stream_v1(protocol, transaction.verdict);
-    let mut data = vec![
-        ("reason", reason.into()),
-        ("correlation_key", key.into()),
-        (
-            "requests",
-            Json::array(transaction.requests.iter().map(|r| r.to_string().into())),
-        ),
-        (
-            "responses",
-            Json::array(transaction.responses.iter().map(|r| r.to_string().into())),
-        ),
-        ("scope", "bounded_analysis_window".into()),
-    ];
-    if !transaction.unclassified.is_empty() {
-        data.push((
-            "unclassified_messages",
-            Json::array(
-                transaction
-                    .unclassified
-                    .iter()
-                    .map(|r| r.to_string().into()),
-            ),
-        ));
-    }
-    data.extend(fields);
-    let mut e = Event::new(EventKind::Transaction, status, Json::object(data));
+    let mut e = Event::new(
+        status,
+        Transaction {
+            reason,
+            correlation_key: key,
+            requests: transaction.requests.clone(),
+            responses: transaction.responses.clone(),
+            unclassified: transaction.unclassified.clone(),
+            detail,
+        },
+    );
     e.session = Some(session);
     e.protocol = Some(protocol.into());
     e.related_events = transaction
@@ -199,7 +185,7 @@ impl TransactionCorrelator for IdentifierCorrelator {
                 protocol,
                 key,
                 t,
-                Vec::new(),
+                TransactionDetail::None,
             ))?;
         }
         Ok(())

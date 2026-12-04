@@ -3,13 +3,17 @@
 //! are emitted; the engine never silently stitches across discarded history.
 use crate::{
     config::StreamConfig,
-    events::{CapturedPacket, Event, EventKind, EventSink, Evidence, EvidenceStatus},
+    events::{
+        Boundary, CaptureAborted, CaptureComplete, CaptureStart, CapturedPacket,
+        Diagnostic as DiagnosticData, DiagnosticDetail, Event, EventSink, Evidence, EvidenceStatus,
+        FlowEnd, FlowKey as Key, FlowStart, Metadata, Network, PacketObserved, Reassembled,
+        StreamChunk, StreamConflict, StreamGap,
+    },
     plugin::{Context, MessageRecord, Registry, RegistryOutput, Retained, Spent},
     Error, Result,
 };
 use pcap_evidence_core::{
     capture::{CaptureReader, RecordKind},
-    json::Json,
     layers::TcpWitness,
     pipeline::{
         Arrival, Contexts, Decoder, Diagnostic, DiagnosticKind, EvictionPolicy, LayerWalk, Layered,
@@ -21,7 +25,7 @@ use pcap_evidence_core::{
     sha256::{self, Sha256},
     tcp::{Assignment, FlowResult, HeaderDisposition, TcpTracker},
     tunnel::TunnelHop,
-    wire::{self, ChecksumPolicy, Endpoint, Scope, Transport},
+    wire::{self, ChecksumPolicy, Scope, Transport},
 };
 use pcap_evidence_protocols::ProbeTransport;
 use std::collections::{BTreeMap, BTreeSet};
@@ -102,58 +106,6 @@ impl Meter<'_> {
         Ok(())
     }
 }
-#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
-struct Key {
-    // The scope's tunnel path sorts where the separate path field used to.
-    scope: Scope,
-    transport: u8,
-    a: Endpoint,
-    b: Endpoint,
-}
-impl Key {
-    fn new(scope: Scope, transport: u8, src: Endpoint, dst: Endpoint) -> (Self, u8) {
-        let (a, b, d) = if src <= dst {
-            (src, dst, 0)
-        } else {
-            (dst, src, 1)
-        };
-        (
-            Self {
-                scope,
-                transport,
-                a,
-                b,
-            },
-            d,
-        )
-    }
-    fn json(&self) -> Json {
-        Json::object([
-            ("source_ip", self.a.address.to_string().into()),
-            ("source_port", self.a.port.into()),
-            ("destination_ip", self.b.address.to_string().into()),
-            ("destination_port", self.b.port.into()),
-            (
-                "transport",
-                if self.transport == 6 { "tcp" } else { "udp" }.into(),
-            ),
-            ("section", self.scope.section.into()),
-            ("interface", self.scope.interface.into()),
-            (
-                "link_interface",
-                self.scope.link_interface.map_or(Json::Null, Json::from),
-            ),
-            (
-                "vlans",
-                Json::array(self.scope.vlans.iter().copied().map(Json::from)),
-            ),
-            (
-                "tunnel_path",
-                Json::array(self.scope.tunnel.v1_labels().into_iter().map(Json::from)),
-            ),
-        ])
-    }
-}
 struct Active {
     key: Key,
     window: u64,
@@ -180,7 +132,7 @@ fn prefix_tracker<'a>(
     scope: &Scope,
     header: wire::TcpHeader,
 ) -> Option<&'a mut TcpTracker> {
-    let (key, _) = Key::new(scope.clone(), 6, header.source, header.destination);
+    let (key, _) = Key::canonical(scope.clone(), 6, header.source, header.destination);
     active.get_mut(&key)?.tracker.as_mut()
 }
 
@@ -311,15 +263,12 @@ impl<'a> Emitter<'a> {
     }
     fn start_flow(&mut self, a: &Active, id: u64, basis: &'static str) -> Result<()> {
         let mut e = Event::new(
-            EventKind::FlowStart,
             EvidenceStatus::Candidate,
-            Json::object([
-                ("key", a.key.json()),
-                ("window_id", a.window.to_string().into()),
-                ("identity_basis", basis.into()),
-                ("new_physical_connection_claimed", false.into()),
-                ("cross_window_history_retained", false.into()),
-            ]),
+            FlowStart {
+                key: a.key.clone(),
+                window_id: a.window,
+                identity_basis: basis,
+            },
         );
         e.session = Some(id);
         self.sink.emit(&e)?;
@@ -327,9 +276,8 @@ impl<'a> Emitter<'a> {
     }
     fn fragment_notice(&mut self, code: &'static str, packets: Vec<PacketId>) -> Result<()> {
         let mut e = Event::new(
-            EventKind::Diagnostic,
             EvidenceStatus::Incomplete,
-            Json::object([("reason", code.into()), ("layer", "ip_fragments".into())]),
+            DiagnosticData::new(code, DiagnosticDetail::Layer("ip_fragments")),
         );
         e.evidence = Evidence::packets(packets);
         self.sink.emit(&e)?;
@@ -341,12 +289,7 @@ impl<'a> Emitter<'a> {
         packets: Vec<PacketId>,
         status: EvidenceStatus,
     ) -> Result<()> {
-        let reason: String = reason.into();
-        let mut e = Event::new(
-            EventKind::Diagnostic,
-            status,
-            Json::object([("reason", reason.into())]),
-        );
+        let mut e = Event::new(status, DiagnosticData::new(reason, DiagnosticDetail::None));
         e.evidence = Evidence::packets(packets);
         self.sink.emit(&e)?;
         Ok(())
@@ -374,13 +317,14 @@ impl<'a> Emitter<'a> {
     ) -> Result<()> {
         if !flow.outside_syn_span.is_empty() {
             let mut event = Event::new(
-                EventKind::Diagnostic,
                 EvidenceStatus::Observed,
-                Json::object([
-                    ("reason", "stream_position_outside_syn_span".into()),
-                    ("window", window.into()),
-                    ("generation", flow.generation.into()),
-                ]),
+                DiagnosticData::new(
+                    "stream_position_outside_syn_span",
+                    DiagnosticDetail::Window {
+                        window,
+                        generation: flow.generation,
+                    },
+                ),
             );
             event.session = Some(id);
             event.evidence = Evidence::packets(flow.outside_syn_span.clone());
@@ -388,13 +332,14 @@ impl<'a> Emitter<'a> {
         }
         if let Some(packet) = flow.uncertain_payload {
             let mut event = Event::new(
-                EventKind::Diagnostic,
                 EvidenceStatus::Ambiguous,
-                Json::object([
-                    ("reason", "tcp_generation_payload_uncertain".into()),
-                    ("window", window.into()),
-                    ("generation", flow.generation.into()),
-                ]),
+                DiagnosticData::new(
+                    "tcp_generation_payload_uncertain",
+                    DiagnosticDetail::Window {
+                        window,
+                        generation: flow.generation,
+                    },
+                ),
             );
             event.session = Some(id);
             event.evidence = Evidence::packets(vec![packet]);
@@ -423,11 +368,8 @@ impl<'a> Emitter<'a> {
                 continue;
             };
             for gap in &stream.gaps {
-                let mut e = Event::new(
-                    EventKind::StreamGap,
-                    EvidenceStatus::Incomplete,
-                    Json::object([("reason", gap.reason.into())]),
-                );
+                let mut e =
+                    Event::new(EvidenceStatus::Incomplete, StreamGap { reason: gap.reason });
                 e.session = Some(id);
                 e.direction = Some(direction as u8);
                 e.stream_range = Some((gap.start, gap.end));
@@ -435,9 +377,10 @@ impl<'a> Emitter<'a> {
             }
             for conflict in &stream.conflicts {
                 let mut e = Event::new(
-                    EventKind::StreamConflict,
                     EvidenceStatus::Ambiguous,
-                    Json::object([("policy", self.c.base.overlap_policy.as_str().into())]),
+                    StreamConflict {
+                        policy: self.c.base.overlap_policy,
+                    },
                 );
                 e.session = Some(id);
                 e.direction = Some(direction as u8);
@@ -447,23 +390,12 @@ impl<'a> Emitter<'a> {
             }
             for chunk in &stream.chunks {
                 let mut e = Event::new(
-                    EventKind::StreamChunk,
                     EvidenceStatus::Candidate,
-                    Json::object([
-                        (
-                            "base_sequence",
-                            stream.base_sequence.map_or(Json::Null, Json::from),
-                        ),
-                        ("anchored_by_observed_syn", stream.anchored_by_syn.into()),
-                        (
-                            "payload_hex",
-                            if self.c.include_payload {
-                                sha256::hex(chunk.bytes.data()).into()
-                            } else {
-                                Json::Null
-                            },
-                        ),
-                    ]),
+                    StreamChunk {
+                        base_sequence: stream.base_sequence,
+                        anchored_by_observed_syn: stream.anchored_by_syn,
+                        payload: self.c.include_payload.then(|| chunk.bytes.data().to_vec()),
+                    },
                 );
                 e.session = Some(id);
                 e.direction = Some(direction as u8);
@@ -524,27 +456,20 @@ impl<'a> Emitter<'a> {
                 &mut a.remaining,
             )?;
             let mut e = Event::new(
-                EventKind::FlowEnd,
                 if flow.closed && flow.reconstruction_errors.is_empty() {
                     EvidenceStatus::Candidate
                 } else {
                     EvidenceStatus::Incomplete
                 },
-                Json::object([
-                    ("reason", reason.into()),
-                    ("closed_observed", flow.closed.into()),
-                    ("midstream", flow.midstream.into()),
-                    ("window_id", a.window.to_string().into()),
-                    ("local_generation", flow.generation.to_string().into()),
-                    (
-                        "first_timestamp_ns",
-                        flow.first_ns.map_or(Json::Null, |n| n.to_string().into()),
-                    ),
-                    (
-                        "last_timestamp_ns",
-                        flow.last_ns.map_or(Json::Null, |n| n.to_string().into()),
-                    ),
-                ]),
+                FlowEnd::Tcp {
+                    reason,
+                    closed_observed: flow.closed,
+                    midstream: flow.midstream,
+                    window_id: a.window,
+                    local_generation: flow.generation,
+                    first_timestamp_ns: flow.first_ns,
+                    last_timestamp_ns: flow.last_ns,
+                },
             );
             e.session = Some(id);
             e.evidence = Evidence::packets(flow.packets);
@@ -552,13 +477,11 @@ impl<'a> Emitter<'a> {
         }
         if let Some(id) = a.udp_id {
             let mut e = Event::new(
-                EventKind::FlowEnd,
                 EvidenceStatus::Candidate,
-                Json::object([
-                    ("reason", reason.into()),
-                    ("window_id", a.window.to_string().into()),
-                    ("transport", "udp".into()),
-                ]),
+                FlowEnd::Udp {
+                    reason,
+                    window_id: a.window,
+                },
             );
             e.session = Some(id);
             self.sink.emit(&e)?;
@@ -575,16 +498,12 @@ impl<'a> Emitter<'a> {
             EvidenceStatus::Incomplete
         };
         self.sink.emit(&Event::new(
-            EventKind::Boundary,
             status,
-            Json::object([
-                ("reason", reason.into()),
-                ("window_id", a.window.to_string().into()),
-                ("last_frame", a.last_frame.to_string().into()),
-                ("cross_window_protocol_state_retained", false.into()),
-                ("cross_window_retransmission_history_retained", false.into()),
-                ("physical_connection_may_continue", true.into()),
-            ]),
+            Boundary {
+                reason,
+                window_id: a.window,
+                last_frame: a.last_frame,
+            },
         ))?;
         Ok(())
     }
@@ -596,50 +515,27 @@ impl PacketObserver for Emitter<'_> {
         let record_offset = start.packet.record_offset;
         let id = start.id;
         let exact = start.time;
-        let raw_time = meta.timestamp.map_or(Json::Null, |t| {
-            Json::object([
-                ("ticks", t.ticks.to_string().into()),
-                (
-                    "resolution_code",
-                    t.resolution.to_pcapng().map_or(Json::Null, Json::from),
-                ),
-                ("offset_seconds", t.offset_seconds.to_string().into()),
-            ])
-        });
         let data_offset = record_offset
             .checked_add(meta.data_offset as u64)
             .ok_or_else(|| Error::limit("packet_offset"))?;
         let packet = CapturedPacket::new(id, meta.link_type, data_offset, exact, start.packet.data);
         let mut p = Event::new(
-            EventKind::Packet,
             EvidenceStatus::Observed,
-            Json::object([
-                ("frame", meta.frame.to_string().into()),
-                ("record_offset", record_offset.to_string().into()),
-                ("data_offset", data_offset.to_string().into()),
-                ("captured_length", meta.captured_len.into()),
-                ("original_length", meta.original_len.into()),
-                ("link_type", meta.link_type.into()),
-                ("section", meta.section.into()),
-                ("interface", meta.interface.into()),
-                (
-                    "timestamp_ns",
-                    exact.map_or(Json::Null, |n| n.to_string().into()),
-                ),
-                ("raw_timestamp", raw_time),
-                ("packet_sha256", sha256::hex(packet.sha256()).into()),
-                (
-                    "warnings",
-                    Json::array(
-                        start
-                            .packet
-                            .warnings
-                            .iter()
-                            .map(|w| Json::from(w.code.to_owned())),
-                    ),
-                ),
-                ("snaplen_truncated", start.snaplen_truncated().into()),
-            ]),
+            PacketObserved {
+                frame: meta.frame,
+                record_offset,
+                data_offset,
+                captured_length: meta.captured_len,
+                original_length: meta.original_len,
+                link_type: meta.link_type,
+                section: meta.section,
+                interface: meta.interface,
+                timestamp_ns: exact,
+                raw_timestamp: meta.timestamp,
+                packet_sha256: *packet.sha256(),
+                warnings: start.packet.warnings.iter().map(|w| w.code).collect(),
+                snaplen_truncated: start.snaplen_truncated(),
+            },
         );
         p.evidence = Evidence::packets(vec![id]);
         self.sink.emit_packet(&p, &packet)?;
@@ -665,13 +561,12 @@ impl PacketObserver for Emitter<'_> {
 
     fn link_frame(&mut self, frame: LinkFrame<'_>) -> Result<()> {
         let mut e = Event::new(
-            EventKind::Network,
             if frame.supported {
                 EvidenceStatus::Observed
             } else {
                 EvidenceStatus::Unsupported
             },
-            frame.data,
+            Network::Link(frame.data),
         );
         e.protocol = Some(frame.protocol.into());
         e.evidence = Evidence::bytes(frame.bytes);
@@ -681,22 +576,11 @@ impl PacketObserver for Emitter<'_> {
 
     fn reassembled(&mut self, datagram: &wire::Datagram, packets: &[PacketId]) -> Result<()> {
         let mut e = Event::new(
-            EventKind::Reassembled,
             EvidenceStatus::Candidate,
-            Json::object([
-                ("ip_protocol", datagram.protocol.into()),
-                (
-                    "tunnel_path",
-                    Json::array(
-                        datagram
-                            .scope
-                            .tunnel
-                            .v1_labels()
-                            .into_iter()
-                            .map(Json::from),
-                    ),
-                ),
-            ]),
+            Reassembled {
+                ip_protocol: datagram.protocol,
+                tunnel: datagram.scope.tunnel.clone(),
+            },
         );
         e.evidence = Evidence::bytes(&datagram.payload);
         e.evidence.packets = packets.to_vec();
@@ -706,13 +590,12 @@ impl PacketObserver for Emitter<'_> {
 
     fn tunnel(&mut self, outer: &wire::Datagram, hop: &TunnelHop) -> Result<()> {
         let mut e = Event::new(
-            EventKind::Network,
             EvidenceStatus::Candidate,
-            Json::object([
-                ("encapsulation", hop.v1_label().into()),
-                ("source_ip", outer.source.to_string().into()),
-                ("destination_ip", outer.destination.to_string().into()),
-            ]),
+            Network::Tunnel {
+                encapsulation: hop.v1_label(),
+                source_ip: outer.source,
+                destination_ip: outer.destination,
+            },
         );
         e.evidence = Evidence::bytes(&outer.payload);
         self.sink.emit(&e)?;
@@ -731,13 +614,12 @@ impl PacketObserver for Emitter<'_> {
         };
         let datagram = metadata.datagram;
         let mut e = Event::new(
-            EventKind::Network,
             status,
-            Json::object([
-                ("source_ip", datagram.source.to_string().into()),
-                ("destination_ip", datagram.destination.to_string().into()),
-                ("metadata", metadata.data),
-            ]),
+            Network::TransportMetadata {
+                source_ip: datagram.source,
+                destination_ip: datagram.destination,
+                metadata: metadata.data,
+            },
         );
         e.protocol = Some(metadata.protocol.into());
         e.evidence = Evidence::bytes(&datagram.payload);
@@ -901,7 +783,7 @@ impl<'a> Windows<'a> {
         Ok(())
     }
     fn resolve_header(&mut self, scope: Scope, header: wire::TcpHeader, packets: &[PacketId]) {
-        let (key, _) = Key::new(scope.clone(), 6, header.source, header.destination);
+        let (key, _) = Key::canonical(scope.clone(), 6, header.source, header.destination);
         if let Some(active) = self.active.get_mut(&key) {
             if let Some(tracker) = &mut active.tracker {
                 let released = tracker.resolve_reassembly(scope, header, packets);
@@ -927,7 +809,7 @@ impl<'a> Windows<'a> {
         time: Option<i128>,
         disposition: HeaderDisposition,
     ) -> Result<()> {
-        let (key, _) = Key::new(scope.clone(), 6, segment.source, segment.destination);
+        let (key, _) = Key::canonical(scope.clone(), 6, segment.source, segment.destination);
         let mut active = self.admit_window(
             em,
             &key,
@@ -1083,7 +965,7 @@ impl<'a> Windows<'a> {
             )?;
             return Ok(());
         }
-        let (key, direction) = Key::new(scope.clone(), protocol, source, destination);
+        let (key, direction) = Key::canonical(scope.clone(), protocol, source, destination);
         let input = match &transport {
             Transport::Tcp(segment) => WindowInput::Tcp(segment),
             Transport::Udp(_) => WindowInput::Udp,
@@ -1177,25 +1059,18 @@ impl<'a> Windows<'a> {
                     }
                 };
                 let mut e = Event::new(
-                    EventKind::Network,
                     if session.is_some() {
                         EvidenceStatus::Candidate
                     } else {
                         EvidenceStatus::Ambiguous
                     },
-                    Json::object([
-                        ("transport", "tcp".into()),
-                        ("source_ip", source.address.to_string().into()),
-                        ("source_port", source.port.into()),
-                        ("destination_ip", destination.address.to_string().into()),
-                        ("destination_port", destination.port.into()),
-                        ("disposition", disposition.into()),
-                        (
-                            "candidate_sessions",
-                            Json::array(candidates.iter().map(|id: &u64| id.to_string().into())),
-                        ),
-                        ("window_id", a.window.to_string().into()),
-                    ]),
+                    Network::Tcp {
+                        source,
+                        destination,
+                        disposition,
+                        candidate_sessions: candidates,
+                        window_id: a.window,
+                    },
                 );
                 e.session = session;
                 e.direction = Some(direction);
@@ -1205,17 +1080,12 @@ impl<'a> Windows<'a> {
             Transport::Udp(d) => {
                 let id = a.udp_id.ok_or_else(|| Error::limit("udp_session"))?;
                 let mut e = Event::new(
-                    EventKind::Network,
                     EvidenceStatus::Observed,
-                    Json::object([
-                        ("transport", "udp".into()),
-                        ("source_ip", source.address.to_string().into()),
-                        ("source_port", source.port.into()),
-                        ("destination_ip", destination.address.to_string().into()),
-                        ("destination_port", destination.port.into()),
-                        ("window_id", a.window.to_string().into()),
-                        ("datagram_local", true.into()),
-                    ]),
+                    Network::Udp {
+                        source,
+                        destination,
+                        window_id: a.window,
+                    },
                 );
                 e.session = Some(id);
                 e.direction = Some(direction);
@@ -1330,22 +1200,12 @@ pub fn analyze_reader<R: Read>(
         degraded: 0,
     };
     meter.emit(&Event::new(
-        EventKind::CaptureStart,
         EvidenceStatus::Observed,
-        Json::object([
-            ("implementation", "pcap-evidence-stream/0.1.0".into()),
-            ("config", config.json()),
-            (
-                "plugins",
-                Json::array(registry.names().into_iter().map(Json::from)),
-            ),
-            ("source_sha256", Json::Null),
-            ("provenance_binding", "run_id_until_successful_EOF".into()),
-            (
-                "reconstruction_scope",
-                "bounded_active_windows_not_full_history".into(),
-            ),
-        ]),
+        CaptureStart {
+            implementation: "pcap-evidence-stream/0.1.0",
+            config: config.clone(),
+            plugins: registry.names(),
+        },
     ))?;
     let hash_reader = HashReader {
         inner: input,
@@ -1377,18 +1237,14 @@ pub fn analyze_reader<R: Read>(
             } else {
                 let secrets = matches!(record.kind(), RecordKind::Secrets { .. });
                 em.sink.emit(&Event::new(
-                    EventKind::Metadata,
                     EvidenceStatus::Observed,
-                    Json::object([
-                        ("record_offset", record.offset().to_string().into()),
-                        ("record_length", record.raw().len().to_string().into()),
-                        ("kind", format!("{:?}", record.kind()).into()),
-                        (
-                            "record_sha256",
-                            sha256::hex(&sha256::digest(record.raw())).into(),
-                        ),
-                        ("secrets_redacted", secrets.into()),
-                    ]),
+                    Metadata {
+                        record_offset: record.offset(),
+                        record_length: record.raw().len(),
+                        kind: format!("{:?}", record.kind()),
+                        record_sha256: sha256::digest(record.raw()),
+                        secrets_redacted: secrets,
+                    },
                 ))?;
             }
         }
@@ -1402,17 +1258,12 @@ pub fn analyze_reader<R: Read>(
     summary.source_sha256 = read.hash.finalize();
     if let Err(error) = result {
         let _ = meter.emit(&Event::new(
-            EventKind::CaptureAborted,
             EvidenceStatus::Rejected,
-            Json::object([
-                ("reason", error.to_string().into()),
-                ("consumed_bytes", summary.source_bytes.to_string().into()),
-                (
-                    "consumed_prefix_sha256",
-                    sha256::hex(&summary.source_sha256).into(),
-                ),
-                ("complete_source_binding", false.into()),
-            ]),
+            CaptureAborted {
+                reason: error.to_string(),
+                consumed_bytes: summary.source_bytes,
+                consumed_prefix_sha256: summary.source_sha256,
+            },
         ));
         return Err(error);
     }
@@ -1422,27 +1273,18 @@ pub fn analyze_reader<R: Read>(
         .ok_or_else(|| Error::limit("events"))?;
     summary.degraded_events = meter.degraded;
     meter.emit(&Event::new(
-        EventKind::CaptureComplete,
         EvidenceStatus::Observed,
-        Json::object([
-            ("source_bytes", summary.source_bytes.to_string().into()),
-            ("source_sha256", sha256::hex(&summary.source_sha256).into()),
-            ("records", summary.records.to_string().into()),
-            ("packets", summary.packets.to_string().into()),
-            ("events", summary.events.to_string().into()),
-            (
-                "degraded_events",
-                summary.degraded_events.to_string().into(),
-            ),
-            ("windows", summary.windows.to_string().into()),
-            ("peak_active_keys", summary.peak_active_keys.into()),
-            (
-                "peak_retained_tcp_payload",
-                summary.peak_retained_tcp_payload.into(),
-            ),
-            ("complete_container_read", true.into()),
-            ("complete_protocol_history", false.into()),
-        ]),
+        CaptureComplete {
+            source_bytes: summary.source_bytes,
+            source_sha256: summary.source_sha256,
+            records: summary.records,
+            packets: summary.packets,
+            events: summary.events,
+            degraded_events: summary.degraded_events,
+            windows: summary.windows,
+            peak_active_keys: summary.peak_active_keys,
+            peak_retained_tcp_payload: summary.peak_retained_tcp_payload,
+        },
     ))?;
     Ok(summary)
 }

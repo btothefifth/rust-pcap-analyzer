@@ -4,7 +4,10 @@ use pcap_evidence_core::{
     json::Json,
     provenance::{Evidence, EvidenceBytes},
 };
-use pcap_evidence_stream::{CapturedPacket, Event, EventKind, EventSink, EvidenceStatus};
+use pcap_evidence_stream::{
+    events::{Diagnostic, DiagnosticDetail, Network, Payload},
+    CapturedPacket, Event, EventKind, EventSink, EvidenceStatus,
+};
 use std::io::Write;
 pub struct ByteBudget<W: Write> {
     pub inner: W,
@@ -33,14 +36,16 @@ pub struct ProductSink<'a> {
     pub profile: String,
     pub emitted: u64,
 }
-fn set(v: &mut Json, k: &'static str, value: Json) {
-    if let Json::Object(items) = v {
-        if let Some((_, x)) = items.iter_mut().find(|(n, _)| *n == k) {
-            *x = value
-        } else {
-            items.push((k, value));
-        }
-    }
+/// Adds a product field to an event's data.
+fn extend(e: &mut Event, name: &'static str, value: Json) -> Result<()> {
+    e.extend(name, value).map_err(|refusal| {
+        Error::new(
+            ErrorCode::Invariant,
+            0,
+            "product_extension",
+            format!("product field {name} refused: {refusal:?}"),
+        )
+    })
 }
 impl ProductSink<'_> {
     fn send(&mut self, e: &Event) -> Result<u64> {
@@ -57,7 +62,7 @@ impl ProductSink<'_> {
     }
     /// The event as this sink passes it on, once the packet budget admits it.
     fn admit(&mut self, e: &Event) -> Result<Event> {
-        if e.kind == EventKind::Packet {
+        if e.kind() == EventKind::Packet {
             if self.packets >= self.maximum {
                 return Err(Error::limit("product_packet_count"));
             }
@@ -67,29 +72,21 @@ impl ProductSink<'_> {
                 .ok_or_else(|| Error::limit("product_packet_count"))?;
         }
         let mut own = e.clone();
-        if e.kind == EventKind::CaptureStart {
-            set(
-                &mut own.data,
-                "product_profile",
-                self.profile.clone().into(),
-            );
-            set(
-                &mut own.data,
+        if own.kind() == EventKind::CaptureStart {
+            extend(&mut own, "product_profile", self.profile.clone().into())?;
+            extend(
+                &mut own,
                 "product_implementation",
                 "pcap-evidence-product/0.2.0".into(),
-            );
+            )?;
         }
-        if e.kind == EventKind::CaptureComplete {
-            set(
-                &mut own.data,
-                "events",
-                self.emitted
-                    .checked_add(1)
-                    .ok_or_else(|| Error::limit("product_event_count"))?
-                    .to_string()
-                    .into(),
-            );
-            set(&mut own.data, "product_supplementary_events", true.into());
+        if let Payload::CaptureComplete(complete) = &mut own.data {
+            // The run's events include the supplementary ones.
+            complete.events = self
+                .emitted
+                .checked_add(1)
+                .ok_or_else(|| Error::limit("product_event_count"))?;
+            extend(&mut own, "product_supplementary_events", true.into())?;
         }
         Ok(own)
     }
@@ -102,7 +99,7 @@ impl ProductSink<'_> {
         match layer::decode(packet.link_type(), bytes) {
             Ok(Some((at, d))) => {
                 let raw = EvidenceBytes::from_packet(&bytes[at..at + d.consumed], packet.id(), at);
-                let mut ev = Event::new(EventKind::Network, EvidenceStatus::Candidate, d.json());
+                let mut ev = Event::new(EvidenceStatus::Candidate, Network::Link(d.json()));
                 ev.protocol = Some(d.protocol.name().into());
                 ev.related_events.push(id);
                 ev.evidence = Evidence::bytes(&raw);
@@ -111,16 +108,15 @@ impl ProductSink<'_> {
             Ok(None) => {}
             Err(err) => {
                 let mut ev = Event::new(
-                    EventKind::Diagnostic,
                     if err.code == ErrorCode::UnsupportedTransport {
                         EvidenceStatus::Unsupported
                     } else {
                         EvidenceStatus::Rejected
                     },
-                    Json::object([
-                        ("reason", err.to_string().into()),
-                        ("layer", "product_link_subset".into()),
-                    ]),
+                    Diagnostic::new(
+                        err.to_string(),
+                        DiagnosticDetail::Layer("product_link_subset"),
+                    ),
                 );
                 ev.evidence = Evidence::packets(vec![packet.id()]);
                 ev.related_events.push(id);
@@ -135,7 +131,7 @@ impl EventSink for ProductSink<'_> {
         self.inner.run_id()
     }
     fn emit(&mut self, e: &Event) -> Result<u64> {
-        if e.kind == EventKind::Packet {
+        if e.kind() == EventKind::Packet {
             // Without its bytes the link decoders would silently skip the packet.
             return Err(Error::new(
                 ErrorCode::Invariant,

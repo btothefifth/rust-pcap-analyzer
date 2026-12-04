@@ -11,15 +11,17 @@ use super::{
 };
 use crate::{
     config::StreamConfig,
-    events::{Event, EventKind, EventSink, Evidence, EvidenceStatus},
+    events::{
+        Dnp3Application, Dnp3Confirmation, Dnp3ConfirmationFragment, Dnp3FragmentEvidence,
+        Dnp3FragmentSemantics, Dnp3Link, Dnp3Participant, Event, EventSink, Evidence,
+        EvidenceStatus, IssueDetail, Message, ProtocolIssue, TransactionDetail,
+    },
     Error, ErrorCode, Result,
 };
-use pcap_evidence_core::{json::Json, provenance::EvidenceBytes, Limits};
+use pcap_evidence_core::{provenance::EvidenceBytes, Limits};
 use pcap_evidence_protocols::dnp3::{
     self,
-    confirm::{
-        ConfirmationInput, Confirmations, Dnp3ConfirmationCandidate, Dnp3ConfirmationFragment,
-    },
+    confirm::{self, ConfirmationInput, Confirmations, Dnp3ConfirmationCandidate},
     objects,
     pairing::{Dnp3Pairing, MessageAt},
     workflow::{self, FragmentWitness},
@@ -77,22 +79,16 @@ fn confirmation_fragment(
         EvidenceStatus::Observed
     };
     let mut event = Event::new(
-        EventKind::Message,
         status,
-        Json::object([
-            ("projection", "dnp3_confirmation_fragment".into()),
-            ("function_name", function_name.into()),
-            ("function", witness.header().function().into()),
-            ("sequence", witness.header().sequence().into()),
-            (
-                "unsolicited_namespace",
-                witness.header().unsolicited().into(),
-            ),
-            ("source", witness.source().into()),
-            ("destination", witness.destination().into()),
-            ("link_direction", witness.link_direction().into()),
-            ("scope", "one_stream_session_generation".into()),
-        ]),
+        Message::Dnp3ConfirmationFragment(Dnp3ConfirmationFragment {
+            function_name,
+            function: witness.header().function(),
+            sequence: witness.header().sequence(),
+            unsolicited_namespace: witness.header().unsolicited(),
+            source: witness.source(),
+            destination: witness.destination(),
+            link_direction: witness.link_direction(),
+        }),
     );
     event.session = Some(out.context.session);
     event.direction = Some(out.context.direction);
@@ -199,7 +195,15 @@ fn transactions(
     *spent = budget.spent();
     Ok(transactions
         .iter()
-        .map(|t| transaction_event(sessions[t.flow], "dnp3", t.key.to_string(), t, Vec::new()))
+        .map(|t| {
+            transaction_event(
+                sessions[t.flow],
+                "dnp3",
+                t.key.to_string(),
+                t,
+                TransactionDetail::None,
+            )
+        })
         .collect())
 }
 
@@ -207,7 +211,7 @@ fn confirmation_event(
     candidate: &Dnp3ConfirmationCandidate,
     decoded: &[(&Decoded, &[u64])],
 ) -> Result<Event> {
-    let participant = |f: &Dnp3ConfirmationFragment| -> Result<(u64, Json)> {
+    let participant = |f: &confirm::Dnp3ConfirmationFragment| -> Result<(u64, Dnp3Participant)> {
         let (d, ids) = decoded[f.reference.application];
         let event = d
             .events
@@ -221,27 +225,23 @@ fn confirmation_event(
         let header = f.witness.header();
         Ok((
             event,
-            Json::object([
-                ("event", event.to_string().into()),
-                ("session", d.session.to_string().into()),
-                ("window", d.window.to_string().into()),
-                (
-                    "generation",
-                    d.generation
-                        .map_or(Json::Null, |generation| generation.to_string().into()),
-                ),
-                ("direction", d.direction.into()),
-                ("source", f.witness.source().into()),
-                ("destination", f.witness.destination().into()),
-                ("function", header.function().into()),
-                ("sequence", header.sequence().into()),
-                ("unsolicited_namespace", header.unsolicited().into()),
-                ("confirmation_requested", header.confirm_requested().into()),
-                ("link_direction", f.witness.link_direction().into()),
-                ("ambiguous_context", d.ambiguous.into()),
-                ("boundary_verified", d.boundary_verified.into()),
-                ("evidence", Evidence::bytes(raw).json()),
-            ]),
+            Dnp3Participant {
+                event,
+                session: d.session,
+                window: d.window,
+                generation: d.generation,
+                direction: d.direction,
+                source: f.witness.source(),
+                destination: f.witness.destination(),
+                function: header.function(),
+                sequence: header.sequence(),
+                unsolicited_namespace: header.unsolicited(),
+                confirmation_requested: header.confirm_requested(),
+                link_direction: f.witness.link_direction(),
+                ambiguous_context: d.ambiguous,
+                boundary_verified: d.boundary_verified,
+                evidence: Evidence::bytes(raw),
+            },
         ))
     };
     let (status, reason) = match candidate.status {
@@ -272,10 +272,7 @@ fn confirmation_event(
     for target in &candidate.excluded_targets {
         let (event, json) = participant(&target.fragment)?;
         responses.push((target.fragment.reference, event));
-        excluded.push(Json::object([
-            ("reason", target.reason.into()),
-            ("participant", json),
-        ]));
+        excluded.push((target.reason, json));
     }
     responses.sort();
     related.extend(responses.into_iter().map(|(_, event)| event));
@@ -291,25 +288,14 @@ fn confirmation_event(
     packets.sort();
     packets.dedup();
     let mut e = Event::new(
-        EventKind::Dnp3Confirmation,
         status,
-        Json::object([
-            ("projection", "dnp3_confirmation_candidate".into()),
-            ("reason", reason.into()),
-            (
-                "scope",
-                "one_analysis_window_one_stream_session_one_tcp_generation".into(),
-            ),
-            ("confirms", Json::array(confirms)),
-            ("targets", Json::array(targets)),
-            ("excluded_targets", Json::array(excluded)),
-            (
-                "unverified_fragments",
-                candidate.unclassified_fragments.len().into(),
-            ),
-            ("generic_transaction_untouched", true.into()),
-            ("source_binding", "capture_complete_required".into()),
-        ]),
+        Dnp3Confirmation {
+            reason,
+            confirms,
+            targets,
+            excluded_targets: excluded,
+            unverified_fragments: candidate.unclassified_fragments.len(),
+        },
     );
     e.session = Some(
         decoded[candidate.confirms[0].reference.application]
@@ -320,6 +306,22 @@ fn confirmation_event(
     e.related_events = related;
     e.evidence = Evidence::packets(packets);
     Ok(e)
+}
+
+/// The object and workflow projections of the decode's fragment `index`.
+fn fragment_semantics(
+    fragment: &dnp3::ApplicationFragment,
+    index: usize,
+    semantic: &semantics::Limits,
+) -> Dnp3FragmentSemantics {
+    Dnp3FragmentSemantics {
+        fragment_index: index,
+        object_fields: objects::fragment_json(fragment, semantic.clone()),
+        application_workflow: semantics::as_json(workflow::application(
+            fragment.raw(),
+            semantic.clone(),
+        )),
+    }
 }
 
 pub(super) fn decode(
@@ -341,26 +343,17 @@ pub(super) fn decode(
         }
         *out.remaining -= 1;
         let mut event = Event::new(
-            EventKind::ProtocolIssue,
             if rejected.incomplete() {
                 EvidenceStatus::Incomplete
             } else {
                 EvidenceStatus::Rejected
             },
-            Json::object([
-                ("reason", rejected.code().into()),
-                ("layer", "link".into()),
-                (
-                    "declared_length",
-                    rejected
-                        .declared_length()
-                        .map_or(Json::Null, |n| n.to_string().into()),
-                ),
-                (
-                    "resynchronization",
-                    "not_performed_within_failed_boundary".into(),
-                ),
-            ]),
+            ProtocolIssue {
+                reason: rejected.code().into(),
+                detail: IssueDetail::Dnp3Link {
+                    declared_length: rejected.declared_length(),
+                },
+            },
         );
         event.session = Some(out.context.session);
         event.direction = Some(out.context.direction);
@@ -398,26 +391,17 @@ pub(super) fn decode(
         };
         *out.remaining -= 1;
         let mut event = Event::new(
-            EventKind::Message,
             status,
-            Json::object([
-                ("layer", "link".into()),
-                ("control", frame.control().into()),
-                ("function_name", frame.link_control().function_name.into()),
-                ("source", frame.source().into()),
-                ("destination", frame.destination().into()),
-                ("broadcast", frame.broadcast().into()),
-                (
-                    "destination_address_kind",
-                    workflow::address_kind(frame.destination()).into(),
-                ),
-                (
-                    "broadcast_confirm_policy",
-                    workflow::broadcast_confirm_policy(frame.destination())
-                        .map_or(Json::Null, Json::from),
-                ),
-                ("link_workflow", decoded.json()?),
-            ]),
+            Message::Dnp3Link(Dnp3Link {
+                control: frame.control(),
+                function_name: frame.link_control().function_name,
+                source: frame.source(),
+                destination: frame.destination(),
+                broadcast: frame.broadcast(),
+                destination_address_kind: workflow::address_kind(frame.destination()),
+                broadcast_confirm_policy: workflow::broadcast_confirm_policy(frame.destination()),
+                link_workflow: decoded.json()?,
+            }),
         );
         event.session = Some(out.context.session);
         event.direction = Some(out.context.direction);
@@ -508,81 +492,50 @@ pub(super) fn decode(
             "dnp3",
             &selected,
             None,
-            Json::object([
-                ("layer", "application_message".into()),
-                ("source", message.source().into()),
-                ("destination", message.destination().into()),
-                ("function", message.function().into()),
-                (
-                    "function_name",
-                    dnp3::function_code(message.function()).as_str().into(),
+            Message::Dnp3Application(Dnp3Application {
+                source: message.source(),
+                destination: message.destination(),
+                function: message.function(),
+                function_name: dnp3::function_code(message.function()).as_str(),
+                sequence: message.first_sequence(),
+                class: message.class().as_str(),
+                complete: message.complete(),
+                pairing_eligibility: pairing,
+                object_semantic_subset: objects::assembled_message_json(
+                    message.objects(),
+                    message.function(),
+                    message.complete(),
+                    semantic.clone(),
                 ),
-                ("sequence", message.first_sequence().into()),
-                ("class", message.class().as_str().into()),
-                ("complete", message.complete().into()),
-                ("pairing_eligibility", pairing.into()),
-                (
-                    "object_semantics",
-                    "bounded_source_bound_non_secure_subset".into(),
-                ),
-                (
-                    "object_semantic_subset",
-                    objects::assembled_message_json(
-                        message.objects(),
-                        message.function(),
-                        message.complete(),
-                        semantic.clone(),
-                    ),
-                ),
-                (
-                    "object_semantic_subsets",
-                    Json::array(message.fragments().iter().map(|index| {
-                        Json::object([
-                            ("fragment_index", (*index).into()),
-                            (
-                                "object_fields",
-                                objects::fragment_json(&d.fragments()[*index], semantic.clone()),
-                            ),
-                            (
-                                "application_workflow",
-                                semantics::as_json(workflow::application(
-                                    d.fragments()[*index].raw(),
-                                    semantic.clone(),
-                                )),
-                            ),
-                        ])
-                    })),
-                ),
-                (
-                    "application_object_evidence",
-                    Evidence::bytes(message.objects()).json(),
-                ),
-                (
-                    "application_fragment_evidence",
-                    Json::array(message.fragments().iter().map(|index| {
+                object_semantic_subsets: message
+                    .fragments()
+                    .iter()
+                    .map(|index| fragment_semantics(&d.fragments()[*index], *index, &semantic))
+                    .collect(),
+                application_object_evidence: Evidence::bytes(message.objects()),
+                application_fragment_evidence: message
+                    .fragments()
+                    .iter()
+                    .map(|index| {
                         let fragment = &d.fragments()[*index];
-                        Json::object([
-                            ("fragment_index", (*index).into()),
-                            ("control", fragment.control().into()),
-                            ("function", fragment.function().into()),
-                            ("sequence", fragment.sequence().into()),
-                            ("first", fragment.first().into()),
-                            ("final", fragment.final_fragment().into()),
-                            ("objects", Evidence::bytes(fragment.objects()).json()),
-                            ("raw", Evidence::bytes(fragment.raw()).json()),
-                        ])
-                    })),
-                ),
-                (
-                    "transport_scope",
-                    if out.context.transport == ProbeTransport::Udp {
-                        "one_datagram"
-                    } else {
-                        "one_reconstruction_window"
-                    }
-                    .into(),
-                ),
-            ]),
+                        Dnp3FragmentEvidence {
+                            fragment_index: *index,
+                            control: fragment.control(),
+                            function: fragment.function(),
+                            sequence: fragment.sequence(),
+                            first: fragment.first(),
+                            final_fragment: fragment.final_fragment(),
+                            objects: Evidence::bytes(fragment.objects()),
+                            raw: Evidence::bytes(fragment.raw()),
+                        }
+                    })
+                    .collect(),
+                transport_scope: if out.context.transport == ProbeTransport::Udp {
+                    "one_datagram"
+                } else {
+                    "one_reconstruction_window"
+                },
+            }),
             None,
             message.complete(),
         )?;
@@ -595,22 +548,7 @@ pub(super) fn decode(
                 "dnp3",
                 fragment.raw(),
                 None,
-                Json::object([
-                    ("layer", "application_fragment".into()),
-                    ("fragment_index", index.into()),
-                    (
-                        "reason",
-                        "unmatched_or_conflicting_application_fragment".into(),
-                    ),
-                    (
-                        "object_fields",
-                        objects::fragment_json(fragment, semantic.clone()),
-                    ),
-                    (
-                        "application_workflow",
-                        semantics::as_json(workflow::application(fragment.raw(), semantic.clone())),
-                    ),
-                ]),
+                Message::Dnp3Fragment(fragment_semantics(fragment, index, &semantic)),
                 None,
                 false,
             )?;
@@ -639,7 +577,7 @@ pub(super) fn decode(
 mod tests {
     use super::super::{Context, MessageRecord};
     use super::*;
-    use crate::events::EventSink;
+    use crate::events::{EventKind, EventSink};
     use pcap_evidence_core::{provenance::PacketId, wire::Endpoint};
     use std::net::{IpAddr, Ipv4Addr};
 
@@ -778,7 +716,7 @@ mod tests {
         let event = sink
             .0
             .iter()
-            .find(|e| e.data.encode().contains("link_workflow"))
+            .find(|e| e.data_json().encode().contains("link_workflow"))
             .unwrap();
         assert_eq!(event.status, EvidenceStatus::Rejected);
         assert_eq!(
@@ -803,9 +741,9 @@ mod tests {
         let text = sink
             .0
             .iter()
-            .find(|e| e.data.encode().contains("application_message"))
+            .find(|e| e.data_json().encode().contains("application_message"))
             .unwrap()
-            .data
+            .data_json()
             .encode();
         assert!(text.contains("\"kind\":\"object_value\""));
         assert!(text.contains("dnp3_application_fragment_needs_assembly"));
@@ -827,7 +765,8 @@ mod tests {
         let assembled: Vec<u64> = (1..)
             .zip(&sink.0)
             .filter(|(_, e)| {
-                e.kind == EventKind::Message && e.data.encode().contains("application_message")
+                e.kind() == EventKind::Message
+                    && e.data_json().encode().contains("application_message")
             })
             .map(|(id, _)| id)
             .collect();
@@ -836,11 +775,11 @@ mod tests {
         project(&retained, &mut sink, 100_000).unwrap();
         let transactions: Vec<_> = sink.0[before..]
             .iter()
-            .filter(|e| e.kind == EventKind::Transaction)
+            .filter(|e| e.kind() == EventKind::Transaction)
             .collect();
         assert_eq!(transactions.len(), 1);
         assert_eq!(transactions[0].related_events, assembled);
-        let data = transactions[0].data.encode();
+        let data = transactions[0].data_json().encode();
         assert!(data.contains("\"requests\":[]"));
         assert!(data.contains(&format!("\"responses\":[\"{}\"]", assembled[0])));
     }
@@ -868,7 +807,7 @@ mod tests {
         project(&retained, &mut sink, 100_000).unwrap();
         sink.0[before..]
             .iter()
-            .filter(|e| e.kind == EventKind::Transaction)
+            .filter(|e| e.kind() == EventKind::Transaction)
             .cloned()
             .collect()
     }
@@ -921,20 +860,17 @@ mod tests {
         let event = sink
             .0
             .iter()
-            .find(|e| e.kind == EventKind::Dnp3Confirmation)
+            .find(|e| e.kind() == EventKind::Dnp3Confirmation)
             .expect("DNP3-specific projection");
         assert_eq!(event.status, EvidenceStatus::Candidate);
-        let data = event.data.encode();
+        let data = event.data_json().encode();
         assert!(data.contains("generic_transaction_untouched"));
         assert!(data.contains("\"confirms\":["));
         assert!(data.contains("\"targets\":["));
         assert!(data.contains("\"evidence\""));
         assert!(event.related_events.len() >= 2);
-        assert!(!sink
-            .0
-            .iter()
-            .any(|e| e.kind == EventKind::Transaction
-                && e.data.encode().contains("dnp3_confirmation")));
+        assert!(!sink.0.iter().any(|e| e.kind() == EventKind::Transaction
+            && e.data_json().encode().contains("dnp3_confirmation")));
     }
 
     #[test]
@@ -953,11 +889,14 @@ mod tests {
         let unmatched = sink
             .0
             .iter()
-            .find(|e| e.kind == EventKind::Dnp3Confirmation)
+            .find(|e| e.kind() == EventKind::Dnp3Confirmation)
             .unwrap();
         assert_eq!(unmatched.status, EvidenceStatus::Incomplete);
-        assert!(unmatched.data.encode().contains("no_verified_response"));
-        assert!(unmatched.data.encode().contains("\"targets\":[]"));
+        assert!(unmatched
+            .data_json()
+            .encode()
+            .contains("no_verified_response"));
+        assert!(unmatched.data_json().encode().contains("\"targets\":[]"));
 
         let mut sink = Sink::default();
         let mut records = Vec::new();
@@ -982,7 +921,7 @@ mod tests {
         assert_eq!(
             sink.0
                 .iter()
-                .find(|e| e.kind == EventKind::Dnp3Confirmation)
+                .find(|e| e.kind() == EventKind::Dnp3Confirmation)
                 .unwrap()
                 .status,
             EvidenceStatus::Ambiguous
@@ -996,7 +935,7 @@ mod tests {
         project(&separated, &mut sink, 100_000).unwrap();
         let confirmations: Vec<_> = sink.0[before..]
             .iter()
-            .filter(|event| event.kind == EventKind::Dnp3Confirmation)
+            .filter(|event| event.kind() == EventKind::Dnp3Confirmation)
             .collect();
         assert_eq!(confirmations.len(), 1);
         assert_eq!(confirmations[0].status, EvidenceStatus::Incomplete);
@@ -1033,7 +972,7 @@ mod tests {
         assert!(sink
             .0
             .iter()
-            .any(|e| e.data.encode().contains("non_individual_address")));
+            .any(|e| e.data_json().encode().contains("non_individual_address")));
     }
 
     #[test]
@@ -1049,7 +988,7 @@ mod tests {
         assert!(sink.0.iter().any(|e| e.status == EvidenceStatus::Rejected
             && e.evidence.byte_length == raw(&["bad_crc_nested_frame"]).len()));
         assert!(sink.0.iter().any(|e| e
-            .data
+            .data_json()
             .encode()
             .contains("unmatched_or_conflicting_application_fragment")));
         assert!(records.is_empty());
@@ -1058,7 +997,7 @@ mod tests {
     fn confirmation_events(sink: &Sink) -> Vec<&Event> {
         sink.0
             .iter()
-            .filter(|e| e.kind == EventKind::Dnp3Confirmation)
+            .filter(|e| e.kind() == EventKind::Dnp3Confirmation)
             .collect()
     }
 
@@ -1092,7 +1031,7 @@ mod tests {
         let events = confirmation_events(&sink);
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].status, EvidenceStatus::Ambiguous);
-        let data = events[0].data.encode();
+        let data = events[0].data_json().encode();
         assert!(data.contains("\"reason\":\"unverified_fragment_identifier_in_same_flow\""));
         assert!(data.contains("\"unverified_fragments\":1"));
 
@@ -1105,7 +1044,7 @@ mod tests {
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].status, EvidenceStatus::Candidate);
         assert!(events[0]
-            .data
+            .data_json()
             .encode()
             .contains("\"unverified_fragments\":0"));
     }
@@ -1134,7 +1073,7 @@ mod tests {
             project(retained, &mut sink, 100_000).unwrap();
             let events = confirmation_events(&sink);
             assert_eq!(events.len(), 1);
-            (events[0].status, events[0].data.encode())
+            (events[0].status, events[0].data_json().encode())
         };
 
         let unbounded_target = [
