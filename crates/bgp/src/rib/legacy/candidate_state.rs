@@ -25,7 +25,9 @@ pub const SCHEMA: &str = "pcap-evidence.bgp.candidate-state.v1";
 
 pub(crate) mod imported;
 mod journal;
-pub(crate) use imported::{ImportedObservation, ImportedRoute, ImportedUpdate};
+pub(crate) use imported::{
+    ImportedBoundary, ImportedObservation, ImportedRibEntry, ImportedRoute, ImportedUpdate,
+};
 use journal::{identity_text, optional_member};
 
 /// Imported scope is an explicit caller assertion, never inferred from a peer,

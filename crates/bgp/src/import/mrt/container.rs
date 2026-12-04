@@ -3,10 +3,17 @@
 //! RIB attributes are kept in their MRT encoding, including abbreviated
 //! MP_REACH_NLRI, and must not be passed to an UPDATE decoder as wire bytes.
 use crate::budget::{self, MAX_SOURCE_BYTES};
+use crate::import::context::{charge, validate_input};
+use crate::model::message::MessageSource;
 use crate::model::source::{
     ClockPolicy, ImportContext, ObservationClock, SourceBatch, SourceRange,
 };
-use crate::wire::{AsPathSegment, ImportedRouteObservation, PathAttributes, Prefix, RouteAction};
+use crate::render::route_evidence_v1 as render;
+use crate::render::semantic_identity::{semantic_route_identity_parts, SemanticIdentityEvidence};
+use crate::rib::legacy::candidate_state::{ImportedRibEntry, Observation, Source};
+use crate::wire::{
+    AsPathSegment, ImportedRouteObservation, PathAttributes, Prefix, RouteAction, SourceKind,
+};
 use pcap_evidence_core::depth::bad;
 use pcap_evidence_core::{json::Json, sha256, Error, ErrorCode, Result};
 use std::collections::BTreeSet;
@@ -838,7 +845,196 @@ impl MrtBatch {
     /// Unsupported attribute semantics remain in the versioned MRT record.
     /// A RIB supplies no direction or endpoint generation, so this does not
     /// authorize Adj-RIB-In state or merge it with a captured partition.
+    ///
+    /// The envelope of the crate-private `MrtBatch::rib_entry` once its
+    /// observation is built.
     pub fn normalize_rib_entry(
+        &self,
+        record_index: usize,
+        entry_index: usize,
+        limits: &pcap_evidence_core::depth::Limits,
+    ) -> Result<Option<Json>> {
+        let Some(entry) = self.rib_entry(record_index, entry_index, limits)? else {
+            return Ok(None);
+        };
+        // Shares exact normalized route/provenance validation with the reducer.
+        Observation::from_imported_rib_entry(&entry)?;
+        Ok(Some(entry.into_json()))
+    }
+
+    /// The imported RIB entry `entry_index` of RIB record `record_index`:
+    /// its envelope rendered once from the decoded attributes and the typed
+    /// parts, with the envelope's input and output charges applied but no
+    /// observation built ([`Observation::from_imported_rib_entry`] builds it).
+    /// `None` where the entry's attributes have no safe semantic subset.
+    pub(crate) fn rib_entry(
+        &self,
+        record_index: usize,
+        entry_index: usize,
+        limits: &pcap_evidence_core::depth::Limits,
+    ) -> Result<Option<ImportedRibEntry>> {
+        let record = self
+            .records
+            .get(record_index)
+            .ok_or_else(|| bad("mrt_record_index", 0, "missing record"))?;
+        let MrtBody::Rib(rib) = &record.body else {
+            return Err(bad("mrt_rib", 0, "record is not RIB"));
+        };
+        let entry = rib
+            .entries
+            .get(entry_index)
+            .ok_or_else(|| bad("mrt_entry_index", 0, "missing entry"))?;
+        let (table_index, _) = self
+            .record_index_by_offset(rib.peer_table_offset)
+            .ok_or_else(|| bad("mrt_peer_table", 0, "peer table identity missing"))?;
+        let table_record = &self.records[table_index];
+        if table_record.sha256.as_str() != rib.peer_table_sha256.as_str() {
+            return Err(bad("mrt_peer_table", 0, "peer table identity changed"));
+        }
+        let MrtBody::PeerIndex(table) = &table_record.body else {
+            return Err(bad("mrt_peer_table", 0, "peer table identity changed"));
+        };
+        let peer = table
+            .peers
+            .get(usize::from(entry.peer_index))
+            .ok_or_else(|| bad("mrt_peer_index", 0, "peer index outside table"))?;
+        let Some(parsed_attributes) = semantic_attributes(&entry.attributes, limits)? else {
+            return Ok(None);
+        };
+        let peer_identity = format!(
+            "{}:{}:{}:{}",
+            rib.peer_table_sha256, entry.peer_index, peer.address, peer.asn
+        );
+        let session = format!("mrt:{}:{}", rib.peer_table_offset, entry.peer_index);
+        let checkpoint = format!(
+            "{}:{}:{}",
+            self.source.checkpoint_id, rib.peer_table_offset, rib.sequence
+        );
+        let context = ImportContext {
+            source_id: self.source.source_id.clone(),
+            source_schema: SCHEMA.into(),
+            source_version: Some("1".into()),
+            clock: ObservationClock {
+                policy: ClockPolicy::SourceLabel,
+                clock_id: Some("mrt-originated-seconds".into()),
+                reported_uncertainty_ns: None,
+            },
+            batch: SourceBatch {
+                batch_id: None,
+                sha256: Some(self.sha256.clone()),
+                byte_length: Some(self.byte_length),
+            },
+            checkpoint_id: checkpoint,
+            session: session.clone(),
+            generation: 0,
+            direction: None,
+            peer: Some(peer_identity.clone()),
+            local: None,
+            provenance: vec![SourceRange {
+                start: record.offset,
+                end: record.offset + 12 + u64::from(record.length),
+                sha256: Some(record.sha256.clone()),
+            }],
+        };
+        let source = Source {
+            kind: SourceKind::Imported,
+            source_id: self.source.source_id.clone(),
+            record_id: format!("mrt:{}:{}:{}", record.offset, rib.sequence, entry_index),
+            session: Some(session),
+            generation: Some(context.generation),
+            direction: context.direction,
+            observed_at_ns: Some(i64::from(entry.originated_seconds) * 1_000_000_000),
+            peer: Some(peer_identity),
+            local: None,
+        };
+        // `normalize_with_context`'s input and context checks. The record and
+        // context identities agree by construction, and the source and record
+        // labels are nonempty once the context is valid.
+        validate_input(
+            &ImportedRouteObservation {
+                source_id: source.source_id.clone(),
+                record_id: source.record_id.clone(),
+                observed_at_ns: source.observed_at_ns,
+                session: source.session.clone(),
+                peer: source.peer.clone(),
+                local: None,
+                action: RouteAction::Announce,
+                prefix: rib.prefix.clone(),
+                attributes: parsed_attributes.attributes.clone(),
+            },
+            limits,
+        )?;
+        context.validate(limits)?;
+        let mut reasons = BTreeSet::new();
+        if !matches!((rib.afi, rib.safi), (1, 1)) {
+            reasons.insert("unsupported_mrt_route_family");
+        }
+        if [5, 9, 10]
+            .into_iter()
+            .any(|code| parsed_attributes.seen.contains(&code))
+        {
+            reasons.insert("peer_relationship_unresolved");
+        }
+        if parsed_attributes.partial {
+            reasons.insert("partial_attribute_value");
+        }
+        let atomic_aggregate = parsed_attributes.seen.contains(&6);
+        let identity = semantic_route_identity_parts(
+            RouteAction::Announce,
+            &rib.prefix,
+            &parsed_attributes.attributes,
+            SemanticIdentityEvidence {
+                attributes_present: &parsed_attributes.seen,
+                large_communities: &parsed_attributes.large_communities,
+                incompleteness_reasons: &reasons,
+                opaque_occurrences: &[],
+                atomic_aggregate,
+            },
+            limits,
+        )?;
+        let mut large_communities = parsed_attributes.large_communities;
+        large_communities.sort_unstable();
+        large_communities.dedup();
+        let rendered = render::rib_entry(
+            MessageSource {
+                kind: source.kind,
+                source_id: source.source_id.clone(),
+                record_id: source.record_id.clone(),
+                observed_at_ns: source.observed_at_ns,
+                session: source.session.clone(),
+                direction: source.direction,
+                peer: source.peer.clone(),
+                local: None,
+            },
+            &context,
+            &rib.prefix,
+            render::rib_entry_attributes(
+                &parsed_attributes.attributes,
+                atomic_aggregate,
+                &large_communities,
+            ),
+            identity.json.clone(),
+            limits,
+        )?;
+        charge(&rendered, limits)?;
+        Ok(Some(ImportedRibEntry {
+            rendered,
+            source,
+            context,
+            prefix: rib.prefix.clone(),
+            attributes: parsed_attributes.attributes,
+            atomic_aggregate,
+            large_communities,
+            identity,
+            limits: limits.clone(),
+        }))
+    }
+
+    /// The envelope as `normalize_rib_entry` rendered it before
+    /// [`MrtBatch::rib_entry`]: normalized without its RIB projections, then
+    /// patched with them and read back.
+    #[cfg(test)]
+    pub(crate) fn legacy_normalize_rib_entry(
         &self,
         record_index: usize,
         entry_index: usize,
@@ -933,11 +1129,11 @@ impl MrtBatch {
         if parsed_attributes.partial {
             reasons.insert("partial_attribute_value");
         }
-        let identity = crate::wire::semantic_route_identity(
+        let identity = semantic_route_identity_parts(
             RouteAction::Announce,
             &rib.prefix,
             &parsed_attributes.attributes,
-            crate::wire::SemanticIdentityEvidence {
+            SemanticIdentityEvidence {
                 attributes_present: &parsed_attributes.seen,
                 large_communities: &parsed_attributes.large_communities,
                 incompleteness_reasons: &reasons,
@@ -945,7 +1141,8 @@ impl MrtBatch {
                 atomic_aggregate: parsed_attributes.seen.contains(&6),
             },
             limits,
-        )?;
+        )?
+        .json;
         let Json::Object(root) = &mut normalized else {
             return Err(bad(
                 "mrt_semantic_identity",

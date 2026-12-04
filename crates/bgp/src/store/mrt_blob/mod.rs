@@ -23,7 +23,7 @@ use crate::model::source::{
 use crate::render::claims;
 use crate::rib::adj_rib_in::AdjRibIn;
 use crate::rib::legacy::candidate_state::{
-    CandidateState, Observation, PrefixIdentity, RoutePathId,
+    CandidateState, ImportedBoundary, Observation, PrefixIdentity, RoutePathId,
 };
 use crate::store::rib_support::{self, bgp4mp_reset_generation};
 use crate::util::require_sha256_hex;
@@ -978,22 +978,22 @@ where
 /// Turn producer-reported BGP4MP decoder-generation advances into explicit
 /// imported-session boundaries before any successor UPDATE observation is
 /// reduced. Boundaries are emitted only for partitions already represented by
-/// route candidates; they never synthesize route withdrawals.
-struct Bgp4mpGenerationBoundaryInput<'a> {
-    observations: &'a mut Vec<Observation>,
-    observations_work: &'a mut usize,
-    contexts: &'a mut BTreeMap<(String, ImportPartition), ImportContext>,
-    batch: &'a MrtBatch,
-    record_index: usize,
-    record: &'a crate::import::mrt::container::MrtRecord,
-    event: &'a Bgp4mpEvent,
-    limits: &'a Limits,
+/// route candidates; they never synthesize route withdrawals. Each boundary
+/// goes to `admit` before its partition's tracked context advances.
+pub(crate) struct Bgp4mpGenerationBoundaryInput<'a> {
+    pub(crate) contexts: &'a mut BTreeMap<(String, ImportPartition), ImportContext>,
+    pub(crate) batch: &'a MrtBatch,
+    pub(crate) record_index: usize,
+    pub(crate) record: &'a crate::import::mrt::container::MrtRecord,
+    pub(crate) event: &'a Bgp4mpEvent,
+    pub(crate) limits: &'a Limits,
 }
 
-fn append_bgp4mp_generation_boundaries(input: Bgp4mpGenerationBoundaryInput<'_>) -> Result<()> {
+pub(crate) fn append_bgp4mp_generation_boundaries(
+    input: Bgp4mpGenerationBoundaryInput<'_>,
+    admit: &mut dyn FnMut(&ImportedBoundary) -> Result<()>,
+) -> Result<()> {
     let Bgp4mpGenerationBoundaryInput {
-        observations,
-        observations_work,
         contexts,
         batch,
         record_index,
@@ -1067,29 +1067,41 @@ fn append_bgp4mp_generation_boundaries(input: Bgp4mpGenerationBoundaryInput<'_>)
             "mrt-bgp4mp-reset:{}:{}:{}:{}",
             record.offset, record.subtype, record_index, record.sha256
         );
-        let normalized = crate::import::context::normalize_boundary(
+        let imported = crate::import::context::imported_boundary(
             context.clone(),
             boundary,
             record_id,
             record_time_ns(record),
             limits,
         )?;
-        let observation = Observation::from_normalized(&normalized, None, limits)?;
-        *observations_work = observations_work
-            .checked_add(observation.batch_work()?)
-            .ok_or_else(|| Error::limit("bgp_state_work"))?;
-        if *observations_work > limits.work {
-            return Err(Error::limit("bgp_state_work"));
-        }
-        if observations.len() >= limits.elements {
-            return Err(Error::limit("bgp_mrt_observations"));
-        }
-        observations
-            .try_reserve(1)
-            .map_err(|_| Error::limit("bgp_mrt_observations"))?;
-        observations.push(observation);
+        admit(&imported)?;
         contexts.insert(key, context);
     }
+    Ok(())
+}
+
+/// Admit a generation boundary's observation to an archive's observations,
+/// charging its batch work.
+fn admit_boundary(
+    observations: &mut Vec<Observation>,
+    observations_work: &mut usize,
+    boundary: &ImportedBoundary,
+    limits: &Limits,
+) -> Result<()> {
+    let observation = Observation::from_imported_boundary(boundary)?;
+    *observations_work = observations_work
+        .checked_add(observation.batch_work()?)
+        .ok_or_else(|| Error::limit("bgp_state_work"))?;
+    if *observations_work > limits.work {
+        return Err(Error::limit("bgp_state_work"));
+    }
+    if observations.len() >= limits.elements {
+        return Err(Error::limit("bgp_mrt_observations"));
+    }
+    observations
+        .try_reserve(1)
+        .map_err(|_| Error::limit("bgp_mrt_observations"))?;
+    observations.push(observation);
     Ok(())
 }
 

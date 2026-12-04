@@ -1,8 +1,8 @@
 //! One archive-preparation owner: decode source records, apply native replay,
 //! retain source occurrences, then bind candidate ordinals to reduced state.
 use super::{
-    append_bgp4mp_generation_boundaries, append_opaque_source_cut, as_u64, decode_hex_32,
-    increment, materialize_unsupported_rib_evidence, native_external_retained,
+    admit_boundary, append_bgp4mp_generation_boundaries, append_opaque_source_cut, as_u64,
+    decode_hex_32, increment, materialize_unsupported_rib_evidence, native_external_retained,
     preflight_unsupported_rib_evidence, record_json, retain_bgp4mp_event, retain_source_event,
     source_event_held_base, Bgp4mpCandidate, Bgp4mpGenerationBoundaryInput, CollectorCandidate,
     HeldBase, MrtReplayArchive, MrtReplayOptions, MrtStoreReceipt, SourceEventDraft,
@@ -161,9 +161,9 @@ impl<'source> MrtArchiveBuilder<'source> {
         match &record.body {
             MrtBody::Rib(rib) => {
                 for entry_index in 0..rib.entries.len() {
-                    let Some(normalized) =
+                    let Some(entry) =
                         self.batch
-                            .normalize_rib_entry(record_index, entry_index, &self.limits)?
+                            .rib_entry(record_index, entry_index, &self.limits)?
                     else {
                         self.unsupported_rib_entries = increment(
                             self.unsupported_rib_entries,
@@ -175,8 +175,7 @@ impl<'source> MrtArchiveBuilder<'source> {
                         continue;
                     };
                     let candidate_count_before = self.candidates.len();
-                    let observation =
-                        Observation::from_normalized(&normalized, None, &self.limits)?;
+                    let observation = Observation::from_imported_rib_entry(&entry)?;
                     self.observations_work = self
                         .observations_work
                         .checked_add(observation.batch_work()?)
@@ -280,16 +279,21 @@ impl<'source> MrtArchiveBuilder<'source> {
                         &mut self.imported_sessions,
                     )?;
                     opaque_gap = replay.continuity_gap;
-                    append_bgp4mp_generation_boundaries(Bgp4mpGenerationBoundaryInput {
-                        observations: &mut self.observations,
-                        observations_work: &mut self.observations_work,
-                        contexts: &mut self.bgp4mp_contexts,
-                        batch: &self.batch,
-                        record_index,
-                        record,
-                        event: &replay.event,
-                        limits: &self.limits,
-                    })?;
+                    let (observations, observations_work) =
+                        (&mut self.observations, &mut self.observations_work);
+                    append_bgp4mp_generation_boundaries(
+                        Bgp4mpGenerationBoundaryInput {
+                            contexts: &mut self.bgp4mp_contexts,
+                            batch: &self.batch,
+                            record_index,
+                            record,
+                            event: &replay.event,
+                            limits: &self.limits,
+                        },
+                        &mut |boundary| {
+                            admit_boundary(observations, observations_work, boundary, &self.limits)
+                        },
+                    )?;
                     retain_bgp4mp_event(
                         &mut self.bgp4mp_events,
                         &mut self.bgp4mp_event_bytes,
@@ -385,16 +389,21 @@ impl<'source> MrtArchiveBuilder<'source> {
                         &self.limits,
                         &mut self.imported_sessions,
                     )?;
-                    append_bgp4mp_generation_boundaries(Bgp4mpGenerationBoundaryInput {
-                        observations: &mut self.observations,
-                        observations_work: &mut self.observations_work,
-                        contexts: &mut self.bgp4mp_contexts,
-                        batch: &self.batch,
-                        record_index,
-                        record,
-                        event: &event,
-                        limits: &self.limits,
-                    })?;
+                    let (observations, observations_work) =
+                        (&mut self.observations, &mut self.observations_work);
+                    append_bgp4mp_generation_boundaries(
+                        Bgp4mpGenerationBoundaryInput {
+                            contexts: &mut self.bgp4mp_contexts,
+                            batch: &self.batch,
+                            record_index,
+                            record,
+                            event: &event,
+                            limits: &self.limits,
+                        },
+                        &mut |boundary| {
+                            admit_boundary(observations, observations_work, boundary, &self.limits)
+                        },
+                    )?;
                     retain_bgp4mp_event(
                         &mut self.bgp4mp_events,
                         &mut self.bgp4mp_event_bytes,

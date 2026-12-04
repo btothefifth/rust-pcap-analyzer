@@ -10,7 +10,7 @@ use crate::model::source::{
 use crate::render::claims;
 use crate::render::route_evidence_v1 as render;
 use crate::rib::legacy::candidate_state::{
-    ImportedObservation, ImportedUpdate, Source as ObservationSource,
+    ImportedBoundary, ImportedObservation, ImportedUpdate, Source as ObservationSource,
 };
 use crate::session::layout::SessionState;
 use crate::wire::{
@@ -92,7 +92,7 @@ pub(crate) fn replay_record(
                         limits,
                     )?
                     .into_iter()
-                    .map(|boundary| ImportedObservation::Boundary(boundary, limits.clone())),
+                    .map(|boundary| ImportedObservation::Boundary(Box::new(boundary))),
                 );
             }
             state.monitor_closed = true;
@@ -228,7 +228,7 @@ pub(crate) fn replay_record(
                                     )?
                                     .into_iter()
                                     .map(|boundary| {
-                                        ImportedObservation::Boundary(boundary, limits.clone())
+                                        ImportedObservation::Boundary(Box::new(boundary))
                                     }),
                                 );
                             }
@@ -266,7 +266,7 @@ pub(crate) fn replay_record(
                             limits,
                         )?
                         .into_iter()
-                        .map(|boundary| ImportedObservation::Boundary(boundary, limits.clone())),
+                        .map(|boundary| ImportedObservation::Boundary(Box::new(boundary))),
                     );
                     generation = session.decoder.generation();
                     status = if *reason == 5 {
@@ -358,10 +358,9 @@ pub(crate) fn replay_record(
                                             .into_iter()
                                             .map(
                                                 |boundary| {
-                                                    ImportedObservation::Boundary(
+                                                    ImportedObservation::Boundary(Box::new(
                                                         boundary,
-                                                        limits.clone(),
-                                                    )
+                                                    ))
                                                 },
                                             ),
                                         );
@@ -678,7 +677,7 @@ fn reset(
     session: &mut PeerState,
     reason: &str,
     limits: &Limits,
-) -> Result<Vec<Json>> {
+) -> Result<Vec<ImportedBoundary>> {
     let previous = session.decoder.generation();
     session.decoder.reset()?;
     let mut observations = Vec::new();
@@ -693,7 +692,9 @@ fn reset(
                 batch.record_range(record),
                 limits,
             )?;
-            observations.push(crate::import::context::normalize_boundary(
+            // Its observation is built by `ImportedObservation::observation`,
+            // as a replayed UPDATE's is.
+            observations.push(crate::import::context::imported_boundary(
                 context,
                 GenerationBoundary {
                     previous_generation: previous,

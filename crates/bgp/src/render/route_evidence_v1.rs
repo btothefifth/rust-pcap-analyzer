@@ -10,7 +10,8 @@ use crate::model::attrs::{
 };
 use crate::model::message::{DecodedUpdate, MessageSource, OpaqueNlri, RouteRecord};
 use crate::model::prefix::Prefix;
-use crate::model::status::SourceKind;
+use crate::model::source::{GenerationBoundary, ImportContext};
+use crate::model::status::{RouteAction, SourceKind};
 use crate::render::claims;
 use crate::render::semantic_identity::capture_semantic_identity;
 use pcap_evidence_core::depth::{bad, Limits};
@@ -291,23 +292,150 @@ pub(crate) fn envelope(
     generation: u64,
     message_type: u8,
     records: &[RouteRecord],
-    mut issues: Vec<&'static str>,
+    issues: Vec<&'static str>,
     details: EnvelopeDetails,
     limits: &Limits,
 ) -> Result<Json> {
     if records.len() > limits.elements || issues.len() > limits.elements {
         return Err(Error::limit("bgp_route_output"));
     }
+    let routes = records
+        .iter()
+        .map(|record| route_json(record, source.kind, limits))
+        .collect::<Result<Vec<_>>>()?;
+    Ok(envelope_json(
+        source,
+        generation.number(),
+        message_type,
+        routes,
+        issues,
+        details,
+    ))
+}
+
+/// The `routes[].attributes` object of a TABLE_DUMP_V2 RIB entry: the
+/// attribute projection, whether the entry carried ATOMIC_AGGREGATE, and its
+/// LARGE_COMMUNITY values (`large_communities`, sorted and deduplicated).
+pub(crate) fn rib_entry_attributes(
+    a: &PathAttributes,
+    atomic_aggregate: bool,
+    large_communities: &[[u32; 3]],
+) -> Json {
+    let Json::Object(mut fields) = attributes(a) else {
+        unreachable!("route attributes render as an object")
+    };
+    fields.push(("atomic_aggregate", atomic_aggregate.into()));
+    fields.push((
+        "large_communities",
+        Json::array(
+            large_communities
+                .iter()
+                .map(|tuple| Json::array(tuple.iter().copied().map(Json::from))),
+        ),
+    ));
+    Json::Object(fields)
+}
+
+/// The `route-evidence.v1` envelope of one TABLE_DUMP_V2 RIB entry imported
+/// under `context`: one announced route without source spans or attribute
+/// ranges, its [`rib_entry_attributes`] and its semantic identity.
+pub(crate) fn rib_entry(
+    source: MessageSource,
+    context: &ImportContext,
+    prefix: &Prefix,
+    attributes: Json,
+    semantic_identity: Json,
+    limits: &Limits,
+) -> Result<Json> {
+    let issues = vec!["imported_observation_not_wire_verified"];
+    if limits.elements == 0 {
+        return Err(Error::limit("bgp_route_output"));
+    }
+    let route = Json::object([
+        ("action", RouteAction::Announce.as_str().into()),
+        ("prefix", prefix.json()),
+        ("field_start", 0u64.number()),
+        ("field_end", 0u64.number()),
+        ("attributes", attributes),
+        ("attribute_ranges", Json::Array(Vec::new())),
+        ("semantic_identity", semantic_identity),
+    ]);
+    Ok(envelope_json(
+        source,
+        context.generation.to_string().into(),
+        0,
+        vec![route],
+        issues,
+        EnvelopeDetails {
+            message_detail: None,
+            evidence: None,
+            import_context: Some(context.json()),
+        },
+    ))
+}
+
+/// The `route-evidence.v1` envelope of a caller generation boundary: a route
+/// free imported observation carrying its import context and boundary.
+pub(crate) fn generation_boundary(
+    context: &ImportContext,
+    boundary: &GenerationBoundary,
+    record_id: &str,
+    observed_at_ns: Option<i64>,
+) -> Json {
+    let optional = |value: &Option<String>| value.clone().map_or(Json::Null, Json::String);
+    claims::object!([
+        ("schema", SCHEMA.into()),
+        ("source_kind", "imported".into()),
+        ("source_id", context.source_id.clone().into()),
+        ("record_id", record_id.into()),
+        (
+            "observed_at_ns",
+            observed_at_ns.map_or(Json::Null, |n| n.to_string().into()),
+        ),
+        ("session", context.session.clone().into()),
+        ("direction", Json::Null),
+        ("peer", optional(&context.peer)),
+        ("local", optional(&context.local)),
+        ("generation", context.generation.to_string().into()),
+        ("message_type", 0u8.into()),
+        ("routes", Json::Array(Vec::new())),
+        ("message_detail", Json::Null),
+        (
+            "issues",
+            Json::array(
+                [
+                    "imported_observation_not_wire_verified",
+                    "caller_import_generation_boundary",
+                    "route_candidates_are_not_endpoint_state",
+                    "cross_source_correlation_requires_explicit_join",
+                ]
+                .into_iter()
+                .map(Json::from),
+            ),
+        ),
+        ("evidence", Json::Null),
+        ..claims::ROUTE_EVIDENCE,
+        ("import_context", context.json()),
+        ("import_boundary", boundary.json()),
+    ])
+}
+
+/// The envelope of `routes` already rendered, with the two non-authority
+/// issues appended to `issues`.
+fn envelope_json(
+    source: MessageSource,
+    generation: Json,
+    message_type: u8,
+    routes: Vec<Json>,
+    mut issues: Vec<&'static str>,
+    details: EnvelopeDetails,
+) -> Json {
     let non_authoritative = [
         "route_candidates_are_not_endpoint_state",
         "cross_source_correlation_requires_explicit_join",
     ];
     issues.extend(non_authoritative);
-    let routes = records
-        .iter()
-        .map(|record| route_json(record, source.kind, limits))
-        .collect::<Result<Vec<_>>>()?;
-    Ok(claims::object!([
+    claims::object!([
         ("schema", SCHEMA.into()),
         ("source_kind", source.kind.as_str().into()),
         ("source_id", source.source_id.into()),
@@ -322,7 +450,7 @@ pub(crate) fn envelope(
         ("direction", source.direction.map_or(Json::Null, Json::from)),
         ("peer", source.peer.map_or(Json::Null, Json::String)),
         ("local", source.local.map_or(Json::Null, Json::String)),
-        ("generation", generation.number()),
+        ("generation", generation),
         (
             "import_context",
             details.import_context.unwrap_or(Json::Null),
@@ -337,7 +465,7 @@ pub(crate) fn envelope(
         ("issues", Json::array(issues.into_iter().map(Json::from))),
         ("evidence", details.evidence.unwrap_or(Json::Null)),
         ..claims::ROUTE_EVIDENCE,
-    ]))
+    ])
 }
 
 pub(crate) fn route_json(

@@ -3,11 +3,12 @@
 //! continuity effects, and exact imported source occurrences.
 use crate::budget::tree_budget;
 use crate::model::source::{
-    identity, identity_limit, optional, optional_identity, GenerationBoundary, ImportContext,
+    identity, identity_limit, optional_identity, GenerationBoundary, ImportContext,
     ImportContinuityCut, ImportedSourceEventKind,
 };
-use crate::render::claims;
+use crate::render::route_evidence_v1 as render;
 use crate::rib::legacy::candidate_state as bgp_state;
+use crate::rib::legacy::candidate_state::ImportedBoundary;
 use crate::util::{array, member};
 use crate::wire::{self as bgp, ImportedRouteObservation, PathAttributes, Prefix};
 use pcap_evidence_core::depth::{bad, Limits};
@@ -281,7 +282,7 @@ impl ImportedSourceEvent {
 
 // Count variable metadata before the old normalizer allocates/clones its JSON.
 // Unknown attribute semantics are not validated as endpoint behavior.
-fn validate_input(input: &ImportedRouteObservation, l: &Limits) -> Result<()> {
+pub(crate) fn validate_input(input: &ImportedRouteObservation, l: &Limits) -> Result<()> {
     l.validate()?;
     for s in [&input.source_id, &input.record_id] {
         identity(s, l)?;
@@ -381,14 +382,21 @@ fn replace(v: &mut Json, key: &'static str, value: Json) {
     }
 }
 fn finish(v: Json, l: &Limits) -> Result<Json> {
-    if array(member(&v, "issues")?)?.len() > l.elements {
-        return Err(Error::limit("bgp_import_issues"));
-    }
-    tree_budget(&v, l)?;
-    v.encode_bounded(l.input_bytes.min(l.output_bytes))?;
+    charge(&v, l)?;
     // Shares exact normalized route/provenance validation with the reducer.
     bgp_state::Observation::from_normalized(&v, None, l)?;
     Ok(v)
+}
+
+/// The output charges of a normalized imported envelope: its issue count,
+/// its tree and its encoded size.
+pub(crate) fn charge(v: &Json, l: &Limits) -> Result<()> {
+    if array(member(v, "issues")?)?.len() > l.elements {
+        return Err(Error::limit("bgp_import_issues"));
+    }
+    tree_budget(v, l)?;
+    v.encode_bounded(l.input_bytes.min(l.output_bytes))?;
+    Ok(())
 }
 
 /// Compatibility implementation behind bgp::normalize_imported. No placeholder
@@ -442,47 +450,36 @@ pub fn normalize_boundary(
     observed_at_ns: Option<i64>,
     l: &Limits,
 ) -> Result<Json> {
+    let imported = imported_boundary(context, boundary, record_id, observed_at_ns, l)?;
+    // Shares exact normalized route/provenance validation with the reducer.
+    bgp_state::Observation::from_imported_boundary(&imported)?;
+    Ok(imported.into_json())
+}
+
+/// [`normalize_boundary`]'s rendered envelope and the typed parts it was
+/// rendered from, with its input and output charges applied but no
+/// observation built: [`bgp_state::Observation::from_imported_boundary`]
+/// builds it.
+pub(crate) fn imported_boundary(
+    context: ImportContext,
+    boundary: GenerationBoundary,
+    record_id: String,
+    observed_at_ns: Option<i64>,
+    l: &Limits,
+) -> Result<ImportedBoundary> {
     context.validate(l)?;
     boundary.validate(&context, l)?;
     identity(&record_id, l)?;
-    finish(
-        claims::object!([
-            ("schema", bgp::SCHEMA.into()),
-            ("source_kind", "imported".into()),
-            ("source_id", context.source_id.clone().into()),
-            ("record_id", record_id.into()),
-            (
-                "observed_at_ns",
-                observed_at_ns.map_or(Json::Null, |n| n.to_string().into()),
-            ),
-            ("session", context.session.clone().into()),
-            ("direction", Json::Null),
-            ("peer", optional(&context.peer)),
-            ("local", optional(&context.local)),
-            ("generation", context.generation.to_string().into()),
-            ("message_type", 0u8.into()),
-            ("routes", Json::Array(Vec::new())),
-            ("message_detail", Json::Null),
-            (
-                "issues",
-                Json::array(
-                    [
-                        "imported_observation_not_wire_verified",
-                        "caller_import_generation_boundary",
-                        "route_candidates_are_not_endpoint_state",
-                        "cross_source_correlation_requires_explicit_join",
-                    ]
-                    .into_iter()
-                    .map(Json::from),
-                ),
-            ),
-            ("evidence", Json::Null),
-            ..claims::ROUTE_EVIDENCE,
-            ("import_context", context.json()),
-            ("import_boundary", boundary.json()),
-        ]),
-        l,
-    )
+    let rendered = render::generation_boundary(&context, &boundary, &record_id, observed_at_ns);
+    charge(&rendered, l)?;
+    Ok(ImportedBoundary {
+        rendered,
+        context,
+        boundary,
+        record_id,
+        observed_at_ns,
+        limits: l.clone(),
+    })
 }
 
 #[cfg(test)]

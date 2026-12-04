@@ -24,17 +24,6 @@ pub(crate) struct SemanticIdentityEvidence<'a> {
     pub opaque_occurrences: &'a [Json],
 }
 
-pub(crate) fn semantic_route_identity(
-    action: RouteAction,
-    prefix: &Prefix,
-    attributes: &PathAttributes,
-    evidence: SemanticIdentityEvidence<'_>,
-    limits: &Limits,
-) -> Result<Json> {
-    semantic_route_identity_parts(action, prefix, attributes, evidence, limits)
-        .map(|identity| identity.json)
-}
-
 /// A rendered semantic identity and whether it is `complete`.
 #[derive(Clone)]
 pub(crate) struct RenderedIdentity {
@@ -42,7 +31,9 @@ pub(crate) struct RenderedIdentity {
     pub(crate) json: Json,
 }
 
-fn semantic_route_identity_parts(
+/// The semantic identity of one route from its effective attributes and the
+/// evidence about them.
+pub(crate) fn semantic_route_identity_parts(
     action: RouteAction,
     prefix: &Prefix,
     attributes: &PathAttributes,
