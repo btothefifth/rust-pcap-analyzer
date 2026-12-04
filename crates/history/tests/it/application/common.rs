@@ -1,7 +1,7 @@
 //! Shared steps: a tiny capture, its sealed history, and the application consumer run over it.
-use pcap_evidence_history::{analyze_file, query::History, Cancellation, Config};
-use pcap_evidence_history_app::{analyze, Request};
-use pcap_evidence_product::deep::Limits;
+use pcap_evidence_history::application::{analyze, Request};
+use pcap_evidence_history::{analyze_file, query::History, Cancellation, Config, GenerationId};
+use pcap_evidence_protocols::depth::Limits;
 use pcap_evidence_testkit::scratch::Scratch;
 use pcap_evidence_testkit::tiny_capture::{capture, tcp};
 use pcap_evidence_testkit::{json, scratch};
@@ -88,7 +88,7 @@ pub fn some_event_data_has(events: &[json::Value], members: &[(&str, &str)]) -> 
     })
 }
 
-pub fn history_with_gap(config: Config) -> (Scratch, History, [u8; 32]) {
+pub fn history_with_gap(config: Config) -> (Scratch, History, GenerationId) {
     let temp = scratch!("history-app");
     let source = temp.write(
         "source.pcap",

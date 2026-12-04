@@ -1,6 +1,6 @@
 //! Modbus through the history consumer: the same messages and limits at every page size.
-use crate::common::{consume, consume_packets, consume_with_limits};
-use pcap_evidence_product::deep::Limits;
+use super::common::{consume, consume_packets, consume_with_limits};
+use pcap_evidence_protocols::depth::Limits;
 use pcap_evidence_testkit::json;
 
 #[test]

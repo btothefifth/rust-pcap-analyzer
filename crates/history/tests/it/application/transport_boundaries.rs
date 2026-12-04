@@ -1,9 +1,9 @@
 //! Gaps and conflicting bytes in the selected range: one boundary event each, the same event
 //! chain at every page size, and the query work limit applied to the whole selection.
-use crate::common::{history_with_gap, some_event_data_has};
+use super::common::{history_with_gap, some_event_data_has};
+use pcap_evidence_history::application::{analyze, Request};
 use pcap_evidence_history::{analyze_file, query::History, Cancellation, Config};
-use pcap_evidence_history_app::{analyze, Request};
-use pcap_evidence_product::deep::Limits;
+use pcap_evidence_protocols::depth::Limits;
 use pcap_evidence_testkit::tiny_capture::{capture, tcp};
 use pcap_evidence_testkit::{json, scratch};
 use std::sync::atomic::AtomicBool;

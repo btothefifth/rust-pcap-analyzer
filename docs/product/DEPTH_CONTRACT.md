@@ -210,7 +210,7 @@ The history application CLI selects the full direction and allows 1,024 framed
 units across that range. If a 1,025th unit is reached, the CLI exits with code 4
 and leaves the completed prefix and abort record in the `.history-app.partial`
 file beside the requested output. Library callers can select a smaller interval
-with the `start` and `end` fields of `pcap_evidence_history_app::Request` and set the frame quota
+with the `start` and `end` fields of `pcap_evidence_history::application::Request` and set the frame quota
 with `Limits::elements`. Page size controls reads within that interval.
 
 No timing model is invented. Captured timestamps remain source evidence; this

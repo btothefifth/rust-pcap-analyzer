@@ -1,9 +1,9 @@
 //! What reaches the event writer when the run is cancelled, the output limit is reached, or
 //! a write fails.
-use crate::common::history_with_gap;
+use super::common::history_with_gap;
+use pcap_evidence_history::application::{analyze, Request};
 use pcap_evidence_history::Config;
-use pcap_evidence_history_app::{analyze, Request};
-use pcap_evidence_product::deep::Limits;
+use pcap_evidence_protocols::depth::Limits;
 use pcap_evidence_testkit::json;
 use std::sync::atomic::AtomicBool;
 

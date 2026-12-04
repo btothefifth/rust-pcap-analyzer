@@ -1,6 +1,6 @@
 //! ISO COTP reassembly through the history consumer: retained payload budget, end of TSDU,
 //! and connection changes.
-use crate::common::consume;
+use super::common::consume;
 use pcap_evidence_testkit::json;
 
 #[test]

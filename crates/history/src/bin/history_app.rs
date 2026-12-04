@@ -1,18 +1,9 @@
 #![forbid(unsafe_code)]
+use pcap_evidence_history::application::{analyze, Request};
 use pcap_evidence_history::query::History;
-use pcap_evidence_history_app::{analyze, Request};
-use pcap_evidence_product::deep::Limits;
+use pcap_evidence_history::GenerationId;
+use pcap_evidence_protocols::depth::Limits;
 use std::{io::Write, path::Path};
-fn generation(s: &str) -> Result<[u8; 32], Box<dyn std::error::Error>> {
-    if s.len() != 64 || !s.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return Err("generation must be 64 hexadecimal characters".into());
-    }
-    let mut id = [0; 32];
-    for (n, b) in id.iter_mut().enumerate() {
-        *b = u8::from_str_radix(&s[n * 2..n * 2 + 2], 16)?;
-    }
-    Ok(id)
-}
 /// The default output budget: 1 GiB (AD-9). A larger budget is explicit.
 const DEFAULT_MAX_OUTPUT_BYTES: u64 = 1024 * 1024 * 1024;
 
@@ -48,7 +39,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     if args.len() < 6 {
         return Err("USAGE: pcap-evidence-history-app CAPTURE HISTORY_DIR GENERATION_HEX DIRECTION PROTOCOL NEW_OUTPUT [--ua-security-none] [--max-output-bytes N]".into());
     }
-    let generation = generation(&args[2])?;
+    let generation = args[2].parse::<GenerationId>()?;
     let (ua_security_none, max_output_bytes) = options(&args[6..])?;
     let direction = args[3].parse::<u8>()?;
     let mut history = History::open(Path::new(&args[0]), Path::new(&args[1]))?;

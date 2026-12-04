@@ -1,13 +1,13 @@
 //! Finalized disk history -> bounded stateful application interpretation.
 //! Does not assert complete endpoint execution or repair an ambiguous transport.
-#![forbid(unsafe_code)]
+use crate::generation::GenerationId;
+use crate::query::{History, PieceStatus};
 use pcap_evidence_core::{json::Json, sha256, Error, ErrorCode, Result};
-use pcap_evidence_history::query::{History, PieceStatus};
-use pcap_evidence_product::deep::{continuation::Parser, Context, Limits, Report};
+use pcap_evidence_protocols::depth::{continuation::Parser, Context, Limits, Report};
 use std::io::Write;
 #[derive(Clone, Debug)]
 pub struct Request {
-    pub generation: [u8; 32],
+    pub generation: GenerationId,
     pub direction: u8,
     pub start: i64,
     pub end: i64,
@@ -91,7 +91,7 @@ pub fn analyze<W: Write>(
             ("sequence", next_seq.to_string().into()),
             ("kind", kind.into()),
             ("capture_sha256", sha256::hex(&capture_sha256).into()),
-            ("generation", sha256::hex(&request.generation).into()),
+            ("generation", request.generation.to_string().into()),
             ("direction", request.direction.into()),
             ("data", data),
         ]);

@@ -1,6 +1,6 @@
 //! OPC UA secure-channel sequencing through the history consumer: aborts, renewal, close,
 //! sequence gaps and opaque security policies.
-use crate::common::consume;
+use super::common::consume;
 use pcap_evidence_testkit::json;
 
 fn ua(request: u32, sequence: u32, flag: u8, payload: &[u8]) -> Vec<u8> {

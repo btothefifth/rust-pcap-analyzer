@@ -2,7 +2,9 @@
 //! No endpoint truth, automatic attack verdict, or unbounded protocol history is
 //! inferred. See docs/history/CONTRACT.md for the exact supported subset.
 #![forbid(unsafe_code)]
+pub mod application;
 pub mod codec;
+pub mod generation;
 pub mod index;
 pub mod journal;
 pub mod model;
@@ -12,6 +14,7 @@ pub mod query;
 pub mod state;
 pub mod workspace;
 
+pub use generation::{GenerationId, InvalidGenerationId};
 pub use model::{
     CaptureLimits, Config, EpochPolicy, Key, ReplayProfile, SourceIdentity, TcpInput, WalkLimits,
     Witness,

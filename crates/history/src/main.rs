@@ -1,21 +1,12 @@
 #![forbid(unsafe_code)]
-use pcap_evidence_core::{json::Json, sha256};
+use pcap_evidence_core::json::Json;
 use pcap_evidence_history::query::History;
+use pcap_evidence_history::GenerationId;
 use pcap_evidence_history::{
     analyze_file, recover_file, verify_file, Cancellation, Config, EpochPolicy,
 };
 use std::{collections::BTreeSet, path::Path};
 const HELP:&str="pcap-history build SOURCE NEW_WORKSPACE [OPTIONS]\npcap-history verify SOURCE WORKSPACE NEW_REPLAY_WORKSPACE\npcap-history recover SOURCE OLD_WORKSPACE NEW_WORKSPACE [--allow-torn-tail]\npcap-history generations SOURCE WORKSPACE [--after GENERATION_HEX]\npcap-history range SOURCE WORKSPACE GENERATION_HEX DIRECTION START END\n\nBuild options: --nearest-frontier (explicit epoch hypothesis; default strict)\n--max-disk-bytes N --max-source-bytes N --hot-tuples N --sort-entries N\n--max-generations N\nAll query bytes are capture-derived hypotheses, never endpoint truth.\nGeneration pages include payload-bearing hypotheses only. No live acquisition.\nAn interrupted build is unsealed; use explicit recovery to a NEW workspace.";
-fn generation(s: &str) -> Result<[u8; 32], Box<dyn std::error::Error>> {
-    if s.len() != 64 || !s.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return Err("generation must be 64 hexadecimal characters".into());
-    }
-    let mut id = [0; 32];
-    for (n, b) in id.iter_mut().enumerate() {
-        *b = u8::from_str_radix(&s[n * 2..n * 2 + 2], 16)?;
-    }
-    Ok(id)
-}
 fn build_config(options: &[String]) -> Result<Config, Box<dyn std::error::Error>> {
     let mut c = Config::default();
     let mut i = 0;
@@ -82,7 +73,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         "generations" if a.len() == 3 || (a.len() == 5 && a[3] == "--after") => {
             let mut h = History::open(Path::new(&a[1]), Path::new(&a[2]))?;
             let after = if a.len() == 5 {
-                Some(generation(&a[4])?)
+                Some(a[4].parse::<GenerationId>()?)
             } else {
                 None
             };
@@ -97,15 +88,15 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 ("schema", "pcap-evidence.history-generations.v1".into()),
                 (
                     "generations",
-                    Json::array(ids.iter().map(|g| sha256::hex(g).into())),
+                    Json::array(ids.iter().map(|g| g.to_string().into())),
                 ),
-                ("next", last.map_or(Json::Null, |g| sha256::hex(&g).into())),
+                ("next", last.map_or(Json::Null, |g| g.to_string().into())),
                 ("has_more", more.into()),
                 ("scope", "payload_bearing_generation_hypotheses".into()),
             ])
         }
         "range" if a.len() == 7 => {
-            let id = generation(&a[3])?;
+            let id = a[3].parse::<GenerationId>()?;
             let mut h = History::open(Path::new(&a[1]), Path::new(&a[2]))?;
             h.range(id, a[4].parse()?, a[5].parse()?, a[6].parse()?)?
                 .json()

@@ -1,6 +1,7 @@
 //! Bounded interval queries. All conflicting bytes and placement hypotheses survive.
 use crate::{
     bad,
+    generation::GenerationId,
     index::{Index, Row},
     journal::{self, Reader},
     model::{Config, SourceIdentity, TcpInput},
@@ -119,7 +120,12 @@ impl History {
         }
         Ok(())
     }
-    pub fn generations(&mut self, after: Option<[u8; 32]>, limit: usize) -> Result<Vec<[u8; 32]>> {
+    pub fn generations(
+        &mut self,
+        after: Option<GenerationId>,
+        limit: usize,
+    ) -> Result<Vec<GenerationId>> {
+        let after = after.map(|id| id.bytes());
         if !(1..=200).contains(&limit) {
             return Err(Error::limit("generation_page"));
         }
@@ -139,8 +145,8 @@ impl History {
             if after.is_some_and(|id| row.generation <= id) {
                 continue;
             }
-            if out.last() != Some(&row.generation) {
-                out.push(row.generation);
+            if out.last() != Some(&GenerationId::new(row.generation)) {
+                out.push(GenerationId::new(row.generation));
             }
             // Jump over all intervals for this generation rather than scan it.
             at = self.index.lower_bound(row.generation, 1, i64::MAX)?.max(at);
@@ -149,7 +155,7 @@ impl History {
     }
     pub fn range(
         &mut self,
-        generation: [u8; 32],
+        generation: GenerationId,
         direction: u8,
         start: i64,
         end: i64,
@@ -160,7 +166,7 @@ impl History {
 
     fn range_with_next_start(
         &mut self,
-        generation: [u8; 32],
+        generation: GenerationId,
         direction: u8,
         start: i64,
         end: i64,
@@ -173,6 +179,7 @@ impl History {
             return Err(Error::limit("query_bytes"));
         }
         let low = start.saturating_sub(65535);
+        let generation = generation.bytes();
         let mut at = self.index.lower_bound(generation, direction, low)?;
         let mut observations = Vec::<Observation>::new();
         let mut work = 0u64;
@@ -321,7 +328,7 @@ impl History {
         }
         let report = RangeReport {
             source: self.identity.sha256,
-            generation,
+            generation: GenerationId::new(generation),
             direction,
             pieces,
             observations,
@@ -334,7 +341,7 @@ impl History {
     /// candidate piece.
     pub fn evidence_range(
         &mut self,
-        generation: [u8; 32],
+        generation: GenerationId,
         direction: u8,
         start: i64,
         end: i64,
@@ -348,7 +355,7 @@ impl History {
     /// placement or the selection end without reading empty pages in between.
     pub fn evidence_page(
         &mut self,
-        generation: [u8; 32],
+        generation: GenerationId,
         direction: u8,
         start: i64,
         end: i64,
@@ -426,13 +433,14 @@ impl History {
     /// allocations; a limit failure cannot be treated as a shortened extent.
     pub fn extent(
         &mut self,
-        generation: [u8; 32],
+        generation: GenerationId,
         direction: u8,
         max_rows: u64,
     ) -> Result<Option<(i64, i64)>> {
         if direction > 1 || max_rows == 0 {
             return Err(Error::limit("extent_scan"));
         }
+        let generation = generation.bytes();
         let mut at = self.index.lower_bound(generation, direction, i64::MIN)?;
         let mut found: Option<(i64, i64)> = None;
         let mut scanned = 0;
@@ -506,7 +514,7 @@ pub struct Observation {
 #[derive(Clone, Debug)]
 pub struct RangeReport {
     pub source: [u8; 32],
-    pub generation: [u8; 32],
+    pub generation: GenerationId,
     pub direction: u8,
     pub pieces: Vec<RangePiece>,
     pub observations: Vec<Observation>,
@@ -572,7 +580,7 @@ impl RangeReport {
         Json::object([
             ("schema", "pcap-evidence.history-range.v1".into()),
             ("source_sha256", sha256::hex(&self.source).into()),
-            ("generation", sha256::hex(&self.generation).into()),
+            ("generation", self.generation.to_string().into()),
             ("direction", self.direction.into()),
             ("integrity_checked", true.into()),
             ("semantic_replay_verified", false.into()),
