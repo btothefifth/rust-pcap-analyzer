@@ -1,0 +1,51 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:pcap-evidence.depth-run.v1",
+  "title": "Depth run receipt, v1",
+  "$comment": "receipt.json in a `pcap-depth analyze` workspace (crates/product/src/bin/pcap-depth.rs), written whether or not the run completed. `bgp_journal` is the sealed captured BGP journal's receipt, validated by its own schema id. No integer member: the id predates the v2 integer rule and its encoding already follows it. Structural only: source binding needs the terminal event and source verification, not this schema.",
+  "type": "object",
+  "required": [
+    "schema",
+    "status",
+    "all_protocol_gaps_closed",
+    "source_binding",
+    "bgp_journal"
+  ],
+  "properties": {
+    "schema": {
+      "const": "pcap-evidence.depth-run.v1"
+    },
+    "status": {
+      "enum": [
+        "complete_source_read",
+        "incomplete"
+      ]
+    },
+    "all_protocol_gaps_closed": {
+      "const": false
+    },
+    "source_binding": {
+      "const": "requires_terminal_event_and_source_verification"
+    },
+    "bgp_journal": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "object",
+          "required": [
+            "schema"
+          ],
+          "properties": {
+            "schema": {
+              "type": "string",
+              "pattern": "^pcap-evidence\\.bgp\\.source-journal\\.v[0-9]+$"
+            }
+          }
+        }
+      ]
+    }
+  },
+  "additionalProperties": false
+}

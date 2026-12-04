@@ -42,6 +42,7 @@ BY_ID = {
     "pcap-evidence.modbus-alternatives.v2": "modbus-alternatives.v2.schema.json",
     "pcap-evidence.depth.v2": "depth.v2.schema.json",
     "pcap-evidence.history-app.v2": "history-app.v2.schema.json",
+    "pcap-evidence.depth-run.v1": "depth-run.v1.schema.json",
     "pcap-evidence.history-summary.v2": "history-summary.v2.schema.json",
     "pcap-evidence.history-generations.v2": "history-generations.v2.schema.json",
     "pcap-evidence.history-range.v2": "history-range.v2.schema.json",

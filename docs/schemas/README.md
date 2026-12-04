@@ -15,6 +15,7 @@ around the event (`event`, `previous_sha256`, `event_sha256`).
 | `semantic-subset.v2.schema.json` | `pcap-evidence.semantic-subset.v2` | protocol reports nested in the above |
 | `modbus-alternatives.v2.schema.json` | `pcap-evidence.modbus-alternatives.v2` | Modbus role alternatives nested in the above |
 | `depth.v2.schema.json` | `pcap-evidence.depth.v2` | depth reports in `depth_*` extensions and `history-app` events |
+| `depth-run.v1.schema.json` | `pcap-evidence.depth-run.v1` | `pcap-depth analyze` workspace `receipt.json` |
 | `history-app.v2.schema.json` | `pcap-evidence.history-app.v2` | `pcap-evidence-history-app` |
 | `history-summary.v2.schema.json` | `pcap-evidence.history-summary.v2` | `pcap-evidence-history build`, `recover`, `verify` |
 | `history-generations.v2.schema.json` | `pcap-evidence.history-generations.v2` | `pcap-evidence-history generations` |
@@ -52,8 +53,7 @@ files use; any other keyword is refused. Every file must validate at least one
 golden output, except those no golden case produces, which `tools/tests` validates
 against pinned samples or vectors (listed in the gate as `VECTOR_ONLY`). Ids in
 the outputs without a file here are listed by the gate, not failed: the BGP
-replay, import and query outputs and `depth-run.v1`
-have no schema file yet.
+replay, import and query outputs have no schema file yet.
 
 Structural validation does not check source identity, hash chains, cross-field
 ranges, raw packet bytes, ordered state transitions, provenance, semantic replay
