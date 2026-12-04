@@ -79,6 +79,12 @@ output. The analyze path separately accepts `--max-bgp-journal-bytes`. A budget
 failure leaves a `.partial` recovery artifact and never publishes the requested
 final path.
 
+Every command that reads a journal replays it with the same session, retention,
+work and output limits: the 64 MiB source profile that the MRT and BMP stores
+also use. `replay`, `state`, `export` and `query --session` no longer use the
+smaller per-unit depth defaults, so a journal that `analyze` wrote and that
+`query` accepts is not rejected by them on aggregate retention alone.
+
 ## Current boundary
 
 This journal owns captured BGP records from `pcap-depth`. MRT now has a separate

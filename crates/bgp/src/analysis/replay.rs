@@ -4,6 +4,7 @@
 //! association coverage. Feed order is supplied evidence order, not clock order.
 //! A cursor is an integrity reference, never authorization to omit a predecessor.
 use crate::analysis::association::{Coverage, RouteBatch, RouteContext};
+use crate::budget::{walk, JsonCharges, Meter};
 use crate::model::source::ImportContext;
 use crate::rib::legacy::candidate_state::{CandidateState, Observation, ObservationKind};
 use crate::util::{canonical_json as canonical, checked_add, require_sha256_hex};
@@ -331,7 +332,7 @@ impl FeedReplay {
         ]);
         let mut guard = Guard::new(&limits);
         let (_, encoded) = guard.encode(&declaration, limits.input_bytes)?;
-        let reserved_work = guard.work;
+        let reserved_work = guard.work.used();
         let feed_sha256 = digest(encoded.as_bytes());
         let mut prefix = sha256::Sha256::new();
         prefix.update(PREFIX_DOMAIN);
@@ -871,25 +872,22 @@ fn add(a: usize, b: usize) -> Result<usize> {
 /// Recursion, array/key width and strings are checked before canonical cloning.
 struct Guard<'a> {
     limits: &'a Limits,
-    work: usize,
-    nodes: usize,
-    spans: usize,
+    work: Meter,
+    nodes: Meter,
+    spans: Meter,
 }
 impl<'a> Guard<'a> {
     fn new(limits: &'a Limits) -> Self {
+        const BUDGET: &str = "bgp_replay_budget";
         Self {
             limits,
-            work: 0,
-            nodes: 0,
-            spans: 0,
+            work: Meter::with_overflow(limits.work, "bgp_replay_work", BUDGET),
+            nodes: Meter::with_overflow(limits.fields, "bgp_replay_fields", BUDGET),
+            spans: Meter::with_overflow(limits.spans, "bgp_replay_spans", BUDGET),
         }
     }
     fn charge(&mut self, amount: usize) -> Result<()> {
-        self.work = add(self.work, amount)?;
-        if self.work > self.limits.work {
-            return Err(Error::limit("bgp_replay_work"));
-        }
-        Ok(())
+        self.work.charge(amount)
     }
     /// Validate and measure without constructing a serialized document. Structural
     /// counters describe this tree; work carries across all phases of this guard.
@@ -926,88 +924,12 @@ impl<'a> Guard<'a> {
     /// Exact compact JSON length matching the shared encoder, without allocation
     /// for numbers/escaped strings. No object-key or source-array order is changed.
     fn tree(&mut self, value: &Json, depth: usize) -> Result<usize> {
-        if depth > self.limits.depth {
-            return Err(Error::limit("bgp_replay_depth"));
-        }
-        self.nodes = add(self.nodes, 1)?;
-        if self.nodes > self.limits.fields {
-            return Err(Error::limit("bgp_replay_fields"));
-        }
-        self.charge(1)?;
-        match value {
-            Json::Null => Ok(4),
-            Json::Bool(true) => Ok(4),
-            Json::Bool(false) => Ok(5),
-            Json::Number(n) => {
-                // A u64 has at most 20 decimal digits, including zero's one digit.
-                self.charge(20)?;
-                let mut n = *n;
-                let mut digits = 1;
-                while n >= 10 {
-                    n /= 10;
-                    digits += 1;
-                }
-                Ok(digits)
-            }
-            Json::String(s) => self.quoted_len(s),
-            Json::Array(items) => {
-                if items.len() > self.limits.fields {
-                    return Err(Error::limit("bgp_replay_fields"));
-                }
-                let mut size = add(2, items.len().saturating_sub(1))?;
-                for v in items {
-                    size = add(size, self.tree(v, depth + 1)?)?;
-                }
-                Ok(size)
-            }
-            Json::Object(items) => {
-                if items.len() > self.limits.fields {
-                    return Err(Error::limit("bgp_replay_fields"));
-                }
-                let width = items.len();
-                let mut size = add(2, width.saturating_sub(1))?;
-                let mut keys = BTreeSet::new();
-                for (key, v) in items {
-                    size = add(size, add(self.quoted_len(key)?, 1)?)?;
-                    if !keys.insert(*key) {
-                        return Err(bad("bgp_replay_duplicate_key", 0, "duplicate JSON field"));
-                    }
-                    if matches!(
-                        *key,
-                        "endpoint_state_established"
-                            | "rib_established"
-                            | "best_path_selected"
-                            | "reachability_established"
-                            | "attack_established"
-                            | "causality_established"
-                            | "source_authority_established"
-                            | "normative_conformance_certified"
-                            | "wire_verified"
-                            | "source_authenticated"
-                            | "source_verified"
-                            | "ordering_established"
-                            | "namespace_equivalence_established"
-                    ) && v != &Json::Bool(false)
-                    {
-                        return Err(bad(
-                            "bgp_replay_authority",
-                            0,
-                            "authority claims must be absent or false",
-                        ));
-                    }
-                    if matches!(*key, "spans" | "packets" | "ranges" | "provenance") {
-                        if let Json::Array(items) = v {
-                            self.spans = add(self.spans, items.len())?;
-                            if self.spans > self.limits.spans {
-                                return Err(Error::limit("bgp_replay_spans"));
-                            }
-                        }
-                    }
-                    size = add(size, self.tree(v, depth + 1)?)?;
-                }
-                Ok(size)
-            }
-        }
+        let mut size = Size {
+            guard: self,
+            bytes: 0,
+        };
+        walk(value, depth, &mut size)?;
+        Ok(size.bytes)
     }
     fn quoted_len(&mut self, value: &str) -> Result<usize> {
         if value.len() > self.limits.input_bytes {
@@ -1022,6 +944,92 @@ impl<'a> Guard<'a> {
             };
             add(size, bytes)
         })
+    }
+}
+/// Replay charges for one tree: depth, nodes, string size, container width,
+/// duplicate keys, authority claims, span references and traversal work. The
+/// exact compact encoded length is summed as the walk goes.
+struct Size<'b, 'a> {
+    guard: &'b mut Guard<'a>,
+    bytes: usize,
+}
+impl JsonCharges for Size<'_, '_> {
+    type Error = Error;
+    const UNIQUE_KEYS: bool = true;
+    fn node(&mut self, value: &Json, depth: usize) -> Result<()> {
+        let guard = &mut *self.guard;
+        if depth > guard.limits.depth {
+            return Err(Error::limit("bgp_replay_depth"));
+        }
+        guard.nodes.charge(1)?;
+        guard.charge(1)?;
+        let own = match value {
+            Json::Null => 4,
+            Json::Bool(true) => 4,
+            Json::Bool(false) => 5,
+            Json::Number(n) => {
+                // A u64 has at most 20 decimal digits, including zero's one digit.
+                guard.charge(20)?;
+                let mut n = *n;
+                let mut digits = 1;
+                while n >= 10 {
+                    n /= 10;
+                    digits += 1;
+                }
+                digits
+            }
+            Json::String(s) => guard.quoted_len(s)?,
+            Json::Array(items) => {
+                if items.len() > guard.limits.fields {
+                    return Err(Error::limit("bgp_replay_fields"));
+                }
+                add(2, items.len().saturating_sub(1))?
+            }
+            Json::Object(items) => {
+                if items.len() > guard.limits.fields {
+                    return Err(Error::limit("bgp_replay_fields"));
+                }
+                add(2, items.len().saturating_sub(1))?
+            }
+        };
+        self.bytes = add(self.bytes, own)?;
+        Ok(())
+    }
+    fn member(&mut self, key: &'static str, v: &Json, fresh: bool) -> Result<()> {
+        let key_bytes = add(self.guard.quoted_len(key)?, 1)?;
+        self.bytes = add(self.bytes, key_bytes)?;
+        if !fresh {
+            return Err(bad("bgp_replay_duplicate_key", 0, "duplicate JSON field"));
+        }
+        if matches!(
+            key,
+            "endpoint_state_established"
+                | "rib_established"
+                | "best_path_selected"
+                | "reachability_established"
+                | "attack_established"
+                | "causality_established"
+                | "source_authority_established"
+                | "normative_conformance_certified"
+                | "wire_verified"
+                | "source_authenticated"
+                | "source_verified"
+                | "ordering_established"
+                | "namespace_equivalence_established"
+        ) && v != &Json::Bool(false)
+        {
+            return Err(bad(
+                "bgp_replay_authority",
+                0,
+                "authority claims must be absent or false",
+            ));
+        }
+        if matches!(key, "spans" | "packets" | "ranges" | "provenance") {
+            if let Json::Array(items) = v {
+                self.guard.spans.charge(items.len())?;
+            }
+        }
+        Ok(())
     }
 }
 

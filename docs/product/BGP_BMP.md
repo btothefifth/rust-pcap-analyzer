@@ -204,7 +204,11 @@ authenticity is outside this byte-identity contract.
 
 Fresh replay validates magic/version, label bounds, exact source extent,
 source digest, seal, trailing bytes, and resource caps, then reparses original
-BMP and shared BGP semantics. A persisted route projection never substitutes
+BMP and shared BGP semantics. Labels follow the same rule as in the MRT store:
+a label with a control character, or only spaces, is rejected as `bmp_label`
+before the source is hashed or parsed. Only another tool could have written
+such a store; it used to fail later, in the adapter, as `bmp_source`.
+A persisted route projection never substitutes
 for those bytes. Relationship assertions are analysis options and must be
 supplied again to reproduce them. State/query/export use the normal BGP CLI
 verbs and magic dispatch. Export includes source-order raw record rows, events,

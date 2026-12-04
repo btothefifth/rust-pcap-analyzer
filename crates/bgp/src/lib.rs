@@ -9,7 +9,8 @@
 #![forbid(unsafe_code)]
 
 pub mod analysis;
-mod budget;
+pub mod budget;
+pub mod cli;
 pub mod import;
 pub mod model;
 pub mod persisted;

@@ -3,6 +3,7 @@
 //! MRT records remain the source of truth. This adapter reuses the same BGP
 //! OPEN and UPDATE parsers as packet-derived evidence and never manufactures
 //! packet IDs or captured-evidence carriers.
+use crate::budget::{walk, JsonCharges, Meter};
 use crate::import::mrt::container::{Bgp4mp, Bgp4mpPayload, MrtBatch, MrtBody, MrtRecord};
 use crate::model::source::{
     ClockPolicy, ImportContext, ImportContinuityCut, ImportPartition, ImportedSourceEventKind,
@@ -97,11 +98,12 @@ impl ReplayState {
         self.retained_bytes(limits)?;
         // Retention walks JSON nodes and reads string/capacity lengths; it does
         // not scan or serialize every retained OPEN byte on every record.
-        let mut work = self
-            .retention_scan_work()?
-            .checked_mul(2)
-            .filter(|n| *n <= limits.work)
-            .ok_or_else(|| Error::limit("bgp_mrt_gap_work"))?;
+        let mut work = Meter::new(limits.work, "bgp_mrt_gap_work");
+        work.charge(
+            self.retention_scan_work()?
+                .checked_mul(2)
+                .ok_or_else(|| Error::limit("bgp_mrt_gap_work"))?,
+        )?;
         let session = text_at(event, "session");
         let generation = number_at(event, "generation");
         let mut discovered = None;
@@ -144,7 +146,7 @@ impl ReplayState {
                     .and_then(|n| n.checked_add(context.session.len()))
                     .ok_or_else(|| Error::limit("bgp_mrt_continuity_retained"))?;
                 self.admit_continuity_retained(old_bytes, bytes, limits, &mut work)?;
-                charge_cut_work(&mut work, bytes, limits)?;
+                charge_cut_work(&mut work, bytes)?;
                 if old_bytes == 0 {
                     discovered = Some(key.clone());
                 }
@@ -157,7 +159,7 @@ impl ReplayState {
                     .is_some_and(|old| old != next)
                 {
                     for ((known, _), (context, _)) in &mut self.continuity_contexts {
-                        charge_cut_work(&mut work, known.len() + 1, limits)?;
+                        charge_cut_work(&mut work, known.len() + 1)?;
                         if known == session {
                             context.generation = next;
                         }
@@ -217,7 +219,7 @@ impl ReplayState {
                 .and_then(|n| n.checked_add(std::mem::size_of::<PendingContinuityCut>()))
                 .ok_or_else(|| Error::limit("bgp_mrt_gap_retained"))?;
             self.admit_continuity_retained(0, bytes, limits, &mut work)?;
-            charge_cut_work(&mut work, bytes, limits)?;
+            charge_cut_work(&mut work, bytes)?;
             Some(PendingContinuityCut {
                 generation: gap.context.generation,
                 direction: gap.context.direction,
@@ -233,10 +235,10 @@ impl ReplayState {
         let mut pending = Vec::new();
         let mut pending_bytes = 0usize;
         for (key @ (known, _), (context, bytes)) in &self.continuity_contexts {
-            charge_cut_work(&mut work, known.len() + 1, limits)?;
+            charge_cut_work(&mut work, known.len() + 1)?;
             let selected = rejected
                 && if let Some(scopes) = affected {
-                    charge_cut_work(&mut work, scopes.len(), limits)?;
+                    charge_cut_work(&mut work, scopes.len())?;
                     scopes.iter().any(|scope| {
                         text_at(scope, "session") == Some(known.as_str())
                             && number_at(scope, "generation") == Some(context.generation)
@@ -266,7 +268,7 @@ impl ReplayState {
                     .checked_add(1)
                     .and_then(|n| n.checked_mul(3))
                     .ok_or_else(|| Error::limit("bgp_mrt_gap_work"))?;
-                charge_cut_work(&mut work, probe_bytes, limits)?;
+                charge_cut_work(&mut work, probe_bytes)?;
             }
             let inherited = [None, Some(0), Some(1)]
                 .into_iter()
@@ -315,7 +317,7 @@ impl ReplayState {
                 if cuts.len() >= limits.elements {
                     return Err(Error::limit("bgp_mrt_gap_scope"));
                 }
-                charge_cut_work(&mut work, new_bytes, limits)?;
+                charge_cut_work(&mut work, new_bytes)?;
                 let mut cut = context.clone();
                 cut.direction = origin.direction;
                 cut.provenance = vec![origin.provenance.clone()];
@@ -401,11 +403,11 @@ impl ReplayState {
                 return Err(Error::limit("bgp_mrt_gap_scope"));
             }
             self.admit_continuity_retained(0, bytes + cut_bytes, limits, &mut work)?;
-            charge_cut_work(&mut work, bytes, limits)?;
+            charge_cut_work(&mut work, bytes)?;
             self.continuity_retained += bytes;
             self.pending_cuts.insert(session, origin);
         }
-        Ok((cuts, work))
+        Ok((cuts, work.used()))
     }
 
     /// Project only an event just produced by this decoder, using its admitted
@@ -507,25 +509,20 @@ impl ReplayState {
 
     fn retention_scan_work(&self) -> Result<usize> {
         fn nodes(value: &Json) -> Result<usize> {
-            let mut total = 1usize;
-            match value {
-                Json::Array(values) => {
-                    for value in values {
-                        total = total
-                            .checked_add(nodes(value)?)
-                            .ok_or_else(|| Error::limit("bgp_mrt_gap_work"))?;
-                    }
+            struct Nodes(usize);
+            impl JsonCharges for Nodes {
+                type Error = Error;
+                fn node(&mut self, _: &Json, _: usize) -> Result<()> {
+                    self.0 = self
+                        .0
+                        .checked_add(1)
+                        .ok_or_else(|| Error::limit("bgp_mrt_gap_work"))?;
+                    Ok(())
                 }
-                Json::Object(values) => {
-                    for (_, value) in values {
-                        total = total
-                            .checked_add(nodes(value)?)
-                            .ok_or_else(|| Error::limit("bgp_mrt_gap_work"))?;
-                    }
-                }
-                _ => {}
             }
-            Ok(total)
+            let mut count = Nodes(0);
+            walk(value, 1, &mut count)?;
+            Ok(count.0)
         }
         let mut work = self
             .sessions
@@ -551,16 +548,13 @@ impl ReplayState {
         old: usize,
         new: usize,
         limits: &Limits,
-        work: &mut usize,
+        work: &mut Meter,
     ) -> Result<()> {
-        *work = work
-            .checked_add(
-                self.retention_scan_work()?
-                    .checked_mul(2)
-                    .ok_or_else(|| Error::limit("bgp_mrt_gap_work"))?,
-            )
-            .filter(|n| *n <= limits.work)
-            .ok_or_else(|| Error::limit("bgp_mrt_gap_work"))?;
+        work.charge(
+            self.retention_scan_work()?
+                .checked_mul(2)
+                .ok_or_else(|| Error::limit("bgp_mrt_gap_work"))?,
+        )?;
         self.retained_bytes(limits)?
             .checked_sub(old)
             .and_then(|n| n.checked_add(new))
@@ -587,16 +581,12 @@ impl PendingContinuityCut {
             + std::mem::size_of::<Self>()
     }
 }
-fn charge_cut_work(work: &mut usize, bytes: usize, limits: &Limits) -> Result<()> {
-    *work = work
-        .checked_add(
-            bytes
-                .checked_mul(8)
-                .ok_or_else(|| Error::limit("bgp_mrt_gap_work"))?,
-        )
-        .filter(|n| *n <= limits.work)
-        .ok_or_else(|| Error::limit("bgp_mrt_gap_work"))?;
-    Ok(())
+fn charge_cut_work(work: &mut Meter, bytes: usize) -> Result<()> {
+    work.charge(
+        bytes
+            .checked_mul(8)
+            .ok_or_else(|| Error::limit("bgp_mrt_gap_work"))?,
+    )
 }
 
 #[derive(Default)]

@@ -2,6 +2,7 @@
 //! emitted only after every independent source completes verified replay.
 //! Earlier rows remain provisional on any error; the caller owns publication.
 //! No decoder state, RIB history, or resume cursor crosses a checkpoint.
+use crate::budget::Meter;
 use crate::rib::legacy::candidate_state::{Observation, ObservationKind, RoutePathId};
 use crate::store::mrt_blob::MrtReplayOptions;
 use crate::store::mrt_stream::{verify_stream, MrtStreamLimits, StreamReceipt};
@@ -485,10 +486,14 @@ fn create_sequence_inner(
             "bgp_evidence_store_bytes",
         )?;
         let mut local = stream.clone();
-        local.work = local.work.min(limits.work.saturating_sub(budget.work));
-        local.source_bytes = local
-            .source_bytes
-            .min(limits.source_bytes.saturating_sub(budget.source_bytes));
+        local.work = local
+            .work
+            .min(limits.work.saturating_sub(budget.work.used()));
+        local.source_bytes = local.source_bytes.min(
+            limits
+                .source_bytes
+                .saturating_sub(budget.source_bytes.used()),
+        );
         local.store_bytes = local.store_bytes.min(metadata.len());
         local.records = local.records.min(limits.rows.saturating_sub(record_count));
         let receipt = verify_stream(&mut file, &local)?;
@@ -499,12 +504,7 @@ fn create_sequence_inner(
             limits.rows,
             "bgp_evidence_rows",
         )?;
-        budget.source_bytes = add(
-            budget.source_bytes,
-            receipt.byte_length,
-            limits.source_bytes,
-            "bgp_evidence_source_bytes",
-        )?;
+        budget.source_bytes.charge(receipt.byte_length)?;
         let mut entry = SequenceEntry {
             ordinal: ordinal as u64,
             source_id: receipt.source.source_id,
@@ -627,7 +627,9 @@ fn export_inner<W: Write>(
             "bgp_evidence_store_bytes",
         )?;
         let mut local = stream.clone();
-        local.work = local.work.min(limits.work.saturating_sub(budget.work) / 2);
+        local.work = local
+            .work
+            .min(limits.work.saturating_sub(budget.work.used()) / 2);
         local.source_bytes = local.source_bytes.min(entry.source_bytes);
         local.store_bytes = local.store_bytes.min(metadata.len());
         local.records = local.records.min(entry.record_count);
@@ -770,14 +772,10 @@ fn export_inner<W: Write>(
             {
                 return Err(Error::limit("bgp_evidence_retained_bytes"));
             }
-            let remaining = limits.output_bytes.saturating_sub(budget.output);
+            let remaining = limits.output_bytes.saturating_sub(budget.output.used());
             let line = row.encode_bounded_line(limits.row_bytes.min(remaining))?;
             budget.charge((line.len() as u64).saturating_mul(4), limits)?;
-            budget.output = budget
-                .output
-                .checked_add(line.len())
-                .filter(|size| *size <= limits.output_bytes)
-                .ok_or_else(|| Error::limit("bgp_evidence_output_bytes"))?;
+            budget.output.charge(line.len())?;
             writer.write_all(line.as_bytes())?;
             hash.update(line.as_bytes());
             rows_bytes = add(
@@ -795,7 +793,7 @@ fn export_inner<W: Write>(
                 "terminal source does not match sequence",
             ));
         }
-        budget.work -= reserved_work;
+        budget.work.settle(budget.work.used() - reserved_work);
         budget.charge(receipt.work_used, limits)?;
     }
     let mut manifest = EvidenceManifest {
@@ -821,7 +819,7 @@ fn export_inner<W: Write>(
     );
     let line = manifest
         .json()
-        .encode_bounded_line(limits.output_bytes.saturating_sub(budget.output))?;
+        .encode_bounded_line(limits.output_bytes.saturating_sub(budget.output.used()))?;
     budget.charge((line.len() as u64).saturating_mul(3), limits)?;
     writer.write_all(line.as_bytes())?;
     Ok(manifest)
@@ -1157,22 +1155,21 @@ impl StatusCoverage {
     }
 }
 struct Budget {
-    work: u64,
-    output: usize,
-    source_bytes: u64,
+    work: Meter<u64>,
+    output: Meter,
+    source_bytes: Meter<u64>,
 }
 impl Budget {
     fn new(limits: &EvidenceLimits) -> Result<Self> {
         limits.validate()?;
         Ok(Self {
-            work: 0,
-            output: 0,
-            source_bytes: 0,
+            work: Meter::new(limits.work, "bgp_evidence_work"),
+            output: Meter::new(limits.output_bytes, "bgp_evidence_output_bytes"),
+            source_bytes: Meter::new(limits.source_bytes, "bgp_evidence_source_bytes"),
         })
     }
-    fn charge(&mut self, amount: u64, limits: &EvidenceLimits) -> Result<()> {
-        self.work = add(self.work, amount, limits.work, "bgp_evidence_work")?;
-        Ok(())
+    fn charge(&mut self, amount: u64, _: &EvidenceLimits) -> Result<()> {
+        self.work.charge(amount)
     }
 }
 fn increment(value: u64) -> Result<u64> {

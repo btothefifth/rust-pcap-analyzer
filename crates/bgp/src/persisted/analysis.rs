@@ -6,6 +6,7 @@ use super::{
     optional_ip, optional_u32, preflight_envelope, preflight_store, reference_spans, Query,
     VerifiedStore, MAX_PROFILE_BYTES,
 };
+use crate::budget::Meter;
 use crate::model::source::ObservationClock;
 use crate::persisted::query::{AsnRole, AsnSelector, AttributeMatch};
 use crate::rib::adj_rib_in::PathId;
@@ -561,7 +562,7 @@ impl ScopeInventory {
     fn new(
         store: &VerifiedStore,
         held_allocation: usize,
-        work: &mut usize,
+        work: &mut Meter,
         limits: &Limits,
     ) -> Result<Self> {
         // Admit the worst case (one group per observation), its ordinals/map,
@@ -620,7 +621,6 @@ impl ScopeInventory {
             allocation
                 .checked_add(comparisons)
                 .ok_or_else(|| Error::limit("bgp_analysis_scope_inventory_allocation"))?,
-            limits,
         )?;
         let mut grouped: BTreeMap<NativeScope, Vec<usize>> = BTreeMap::new();
         for oi in 0..store.observations.len() {
@@ -689,13 +689,8 @@ impl ScopeInventory {
         self.groups.partition_point(|g| compare(g).is_lt())
             ..self.groups.partition_point(|g| !compare(g).is_gt())
     }
-    fn expectation_ordinals(
-        &self,
-        e: &Expectation,
-        work: &mut usize,
-        limits: &Limits,
-    ) -> Result<&[usize]> {
-        charge_work(work, self.lookup_work(), limits)?;
+    fn expectation_ordinals(&self, e: &Expectation, work: &mut Meter) -> Result<&[usize]> {
+        charge_work(work, self.lookup_work())?;
         // The exact expectation scope includes native absence, never wildcard.
         // Source/session narrowing avoids constructing another partition/projection.
         let source = e.query.source.as_deref();
@@ -716,7 +711,7 @@ impl ScopeInventory {
         let compare = |g: &ScopeGroup| g.scope.source.kind.cmp(&kind).then_with(|| compare(g));
         let start = self.groups.partition_point(|g| compare(g).is_lt());
         let end = self.groups.partition_point(|g| !compare(g).is_gt());
-        charge_work(work, end - start, limits)?;
+        charge_work(work, end - start)?;
         Ok(self.groups[start..end]
             .iter()
             .find(|g| expectation_scope(e, &g.scope))
@@ -726,10 +721,9 @@ impl ScopeInventory {
         &self,
         gi: usize,
         effect: &crate::import::context::ImportedNativeContinuity,
-        work: &mut usize,
-        limits: &Limits,
+        work: &mut Meter,
     ) -> Result<bool> {
-        charge_work(work, 1, limits)?;
+        charge_work(work, 1)?;
         Ok(self.groups[gi]
             .rib_scope
             .as_ref()
@@ -758,7 +752,7 @@ fn observation_reference(store: &VerifiedStore, index: usize) -> Json {
     let c = store.captured_observation_evidence.get(index);
     Json::object([
         ("observation_index", index.into()),
-        ("source_occurrence_id", store.occurrence_id(o).into()),
+        ("source_occurrence_id", store.occurrence_id(index).into()),
         ("record_id", o.source().record_id.clone().into()),
         (
             "normalized_observation_sha256",
@@ -855,13 +849,13 @@ impl VerifiedStore {
         {
             return Err(Error::limit("bgp_expectation_work"));
         }
-        let mut work = 0usize;
+        let mut work = Meter::new(limits.work, "bgp_changes_work");
         let inventory = ScopeInventory::new(self, member_bound * 64, &mut work, limits)?;
         let mut evaluations = Vec::new();
         for e in &profile.expectations {
             e.query.validate()?;
             identity(&e.id)?;
-            let scoped_ordinals = inventory.expectation_ordinals(e, &mut work, limits)?;
+            let scoped_ordinals = inventory.expectation_ordinals(e, &mut work)?;
             let mut evaluation = ExpectationEvaluation {
                 status: "unresolved",
                 reason: "unknown_source_coverage",
@@ -874,12 +868,7 @@ impl VerifiedStore {
             };
             for &oi in scoped_ordinals {
                 let o = &self.observations[oi];
-                work = work
-                    .checked_add(1 + o.routes().len())
-                    .ok_or_else(|| Error::limit("bgp_expectation_work"))?;
-                if work > limits.work {
-                    return Err(Error::limit("bgp_expectation_work"));
-                }
+                work.charge_as(1 + o.routes().len(), "bgp_expectation_work")?;
                 evaluation.scoped_observations += 1;
                 // Captured MESSAGE effects come only from the native carrier;
                 // preserve the established imported control-evidence contract.
@@ -921,18 +910,13 @@ impl VerifiedStore {
             // Journal gaps, resets, end/clear and rejected containers remain scope-
             // bound uncertainty; they can never be converted to missing routes.
             for (ei, event) in self.captured_source_events.iter().enumerate() {
-                work = work
-                    .checked_add(1)
-                    .ok_or_else(|| Error::limit("bgp_expectation_work"))?;
-                if work > limits.work {
-                    return Err(Error::limit("bgp_expectation_work"));
-                }
+                work.charge_as(1, "bgp_expectation_work")?;
                 let mut relevant = false;
                 if event.continuity.is_some() {
                     // The producer owns scope/effect semantics, including inert
                     // immutable replay and whole-generation native quarantine.
                     if let Some(&oi) = scoped_ordinals.first() {
-                        charge_work(&mut work, 1, limits)?;
+                        charge_work(&mut work, 1)?;
                         if captured_continuity_matches(self, ei, oi, &mut work, limits)? {
                             relevant = true;
                         }
@@ -961,29 +945,18 @@ impl VerifiedStore {
                 }
             }
             for (ei, event) in self.imported_source_events.iter().enumerate() {
-                work = work
-                    .checked_add(1)
-                    .ok_or_else(|| Error::limit("bgp_expectation_work"))?;
-                if work > limits.work {
-                    return Err(Error::limit("bgp_expectation_work"));
-                }
-                work = work
-                    .checked_add(event.continuity_cuts.len())
-                    .ok_or_else(|| Error::limit("bgp_expectation_work"))?;
-                if work > limits.work {
-                    return Err(Error::limit("bgp_expectation_work"));
-                }
+                work.charge_as(1, "bgp_expectation_work")?;
+                work.charge_as(event.continuity_cuts.len(), "bgp_expectation_work")?;
                 let mut matches = false;
                 if e.query.source.as_deref() == Some(event.source_id.as_str())
                     && e.checkpoint.as_deref() == Some(event.checkpoint_id.as_str())
                     && e.lifecycle.is_none()
                 {
                     for effect in &event.native_continuity {
-                        charge_work(&mut work, 1, limits)?;
+                        charge_work(&mut work, 1)?;
                         if let Some(&oi) = scoped_ordinals.first() {
                             let gi = inventory.observation_groups[oi];
-                            matches |=
-                                inventory.imported_effect_matches(gi, effect, &mut work, limits)?;
+                            matches |= inventory.imported_effect_matches(gi, effect, &mut work)?;
                         }
                         let scope = imported_effect_scope(effect, &event.checkpoint_id);
                         if expectation_scope(e, &scope) {
@@ -1469,7 +1442,7 @@ impl VerifiedStore {
         if estimated > limits.retained_bytes {
             return Err(Error::limit("bgp_changes_retained"));
         }
-        let mut inventory_work = 0usize;
+        let mut inventory_work = Meter::new(limits.work, "bgp_changes_work");
         let inventory = ScopeInventory::new(self, estimated, &mut inventory_work, limits)?;
         let mut items = Vec::new();
         items
@@ -1539,20 +1512,15 @@ impl VerifiedStore {
         let mut previous: BTreeMap<usize, BTreeMap<ChangeKey, (usize, usize)>> = BTreeMap::new();
         let mut changes = Vec::new();
         let mut availability = Vec::new();
-        let mut work = count
-            .checked_mul((usize::BITS - count.max(1).leading_zeros()) as usize + 2)
-            .and_then(|n| n.checked_add(inventory_work))
-            .ok_or_else(|| Error::limit("bgp_changes_work"))?;
-        if work > limits.work {
-            return Err(Error::limit("bgp_changes_work"));
-        }
+        let mut work = Meter::new(limits.work, "bgp_changes_work");
+        work.charge(
+            count
+                .checked_mul((usize::BITS - count.max(1).leading_zeros()) as usize + 2)
+                .and_then(|n| n.checked_add(inventory_work.used()))
+                .ok_or_else(|| Error::limit("bgp_changes_work"))?,
+        )?;
         for item in items {
-            work = work
-                .checked_add(1)
-                .ok_or_else(|| Error::limit("bgp_changes_work"))?;
-            if work > limits.work {
-                return Err(Error::limit("bgp_changes_work"));
-            }
+            work.charge_as(1, "bgp_changes_work")?;
             match item.item {
                 SourceItem::Observation(oi) => {
                     let o = &self.observations[oi];
@@ -1569,12 +1537,7 @@ impl VerifiedStore {
                         });
                     }
                     for (ri, r) in o.routes().iter().enumerate() {
-                        work = work
-                            .checked_add(1)
-                            .ok_or_else(|| Error::limit("bgp_changes_work"))?;
-                        if work > limits.work {
-                            return Err(Error::limit("bgp_changes_work"));
-                        }
+                        work.charge_as(1, "bgp_changes_work")?;
                         let key = ChangeKey {
                             prefix: r.prefix().clone(),
                             path_id: r.path_id(),
@@ -1649,7 +1612,7 @@ impl VerifiedStore {
                             }
                             let oi = inventory.groups[*gi].ordinals[0];
                             match captured_continuity_matches(self, ei, oi, &mut work, limits) {
-                                Ok(true) => match charge_work(&mut work, routes.len(), limits) {
+                                Ok(true) => match charge_work(&mut work, routes.len()) {
                                     Ok(()) => false,
                                     Err(error) => {
                                         failure = Some(error);
@@ -1673,13 +1636,8 @@ impl VerifiedStore {
                                 .len()
                                 .checked_mul(e.scopes.len())
                                 .ok_or_else(|| Error::limit("bgp_changes_work"))?,
-                            limits,
                         )?;
-                        charge_work(
-                            &mut work,
-                            previous.values().map(BTreeMap::len).sum(),
-                            limits,
-                        )?;
+                        charge_work(&mut work, previous.values().map(BTreeMap::len).sum())?;
                         previous.retain(|gi, _| {
                             let scope = &inventory.groups[*gi].scope;
                             !e.scopes.iter().any(|s| {
@@ -1696,7 +1654,6 @@ impl VerifiedStore {
                             .len()
                             .checked_mul(e.scopes.len().saturating_add(1))
                             .ok_or_else(|| Error::limit("bgp_changes_work"))?,
-                        limits,
                     )?;
                     if capture_event_matches(self, &inventory, query, ei, &mut work, limits)? {
                         changes.push(Change {
@@ -1725,17 +1682,16 @@ impl VerifiedStore {
                             .len()
                             .checked_mul(2)
                             .ok_or_else(|| Error::limit("bgp_changes_work"))?,
-                        limits,
                     )?;
                     for effect in &e.native_continuity {
-                        charge_work(&mut work, inventory.lookup_work(), limits)?;
+                        charge_work(&mut work, inventory.lookup_work())?;
                         for gi in
                             inventory.session_range(&effect.scope.source, &effect.scope.session)
                         {
-                            if inventory.imported_effect_matches(gi, effect, &mut work, limits)? {
+                            if inventory.imported_effect_matches(gi, effect, &mut work)? {
                                 // Removing a group still visits/drops its retained route keys.
                                 let routes = previous.get(&gi).map_or(0, BTreeMap::len);
-                                charge_work(&mut work, routes + inventory.lookup_work(), limits)?;
+                                charge_work(&mut work, routes + inventory.lookup_work())?;
                                 previous.remove(&gi);
                             }
                         }
@@ -1805,13 +1761,12 @@ fn captured_continuity_matches(
     store: &VerifiedStore,
     event_index: usize,
     observation_index: usize,
-    work: &mut usize,
+    work: &mut Meter,
     limits: &Limits,
 ) -> Result<bool> {
     charge_work(
         work,
         store.captured_continuity_match_charge(observation_index)?,
-        limits,
     )?;
     store.captured_continuity_matches(event_index, observation_index, limits)
 }
@@ -1820,7 +1775,7 @@ fn capture_event_matches(
     inventory: &ScopeInventory,
     q: &Query,
     event_index: usize,
-    work: &mut usize,
+    work: &mut Meter,
     limits: &Limits,
 ) -> Result<bool> {
     let e = &store.captured_source_events[event_index];
@@ -1878,14 +1833,8 @@ fn capture_event_matches(
         && q.peer.is_none()
         && q.lifecycle.is_none())
 }
-fn charge_work(total: &mut usize, additional: usize, limits: &Limits) -> Result<()> {
-    *total = total
-        .checked_add(additional)
-        .ok_or_else(|| Error::limit("bgp_changes_work"))?;
-    if *total > limits.work {
-        return Err(Error::limit("bgp_changes_work"));
-    }
-    Ok(())
+fn charge_work(total: &mut Meter, additional: usize) -> Result<()> {
+    total.charge_as(additional, "bgp_changes_work")
 }
 fn imported_event_breaks_continuity(e: &crate::import::context::ImportedSourceEvent) -> bool {
     use crate::model::source::ImportedSourceEventKind as K;
@@ -1926,7 +1875,7 @@ fn import_event_matches(
     inventory: &ScopeInventory,
     q: &Query,
     e: &crate::import::context::ImportedSourceEvent,
-    work: &mut usize,
+    work: &mut Meter,
     limits: &Limits,
 ) -> Result<bool> {
     if q.source
@@ -1940,14 +1889,14 @@ fn import_event_matches(
         return Ok(false);
     }
     for effect in &e.native_continuity {
-        charge_work(work, inventory.lookup_work(), limits)?;
+        charge_work(work, inventory.lookup_work())?;
         // Canonical continuity can broaden direction within an admitted native
         // partition. Select the actual scope first; query peer text cannot
         // manufacture a different peer inside that immutable partition.
         for gi in inventory.session_range(&effect.scope.source, &effect.scope.session) {
-            charge_work(work, 1, limits)?;
+            charge_work(work, 1)?;
             if query_scope(q, &inventory.groups[gi].scope)
-                && inventory.imported_effect_matches(gi, effect, work, limits)?
+                && inventory.imported_effect_matches(gi, effect, work)?
             {
                 return Ok(true);
             }

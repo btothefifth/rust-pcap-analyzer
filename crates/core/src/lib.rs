@@ -21,6 +21,7 @@ pub mod pipeline;
 pub mod provenance;
 pub mod publish;
 pub mod reassembly;
+pub mod sealed;
 pub mod sha256;
 pub mod tcp;
 pub mod time;
