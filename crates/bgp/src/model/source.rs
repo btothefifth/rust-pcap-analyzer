@@ -391,7 +391,7 @@ impl ImportContext {
         Ok(self.json())
     }
     /// Reads a stored or caller-supplied context; its claims must hold the
-    /// values [`Self::json`] renders.
+    /// values `json` renders.
     pub fn from_json(v: &Json, l: &Limits) -> Result<Self> {
         fn holds(v: &Json, claims: &Claims) -> Result<bool> {
             for (name, claim) in claims.members() {
