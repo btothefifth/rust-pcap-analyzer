@@ -235,12 +235,8 @@ fn fingerprint(value: &Json) -> &Json {
     field(identity(value), "fingerprint_sha256")
 }
 fn mrt_record(subtype: u16, seconds: u32, body: &[u8]) -> Vec<u8> {
-    let mut out = seconds.to_be_bytes().to_vec();
-    out.extend(16u16.to_be_bytes());
-    out.extend(subtype.to_be_bytes());
-    out.extend(u32::try_from(body.len()).unwrap().to_be_bytes());
-    out.extend(body);
-    out
+    use pcap_evidence_testkit::bgp::mrt;
+    mrt::record(seconds, mrt::BGP4MP, subtype, body)
 }
 fn mrt_body(four: bool) -> Vec<u8> {
     let mut body = Vec::new();

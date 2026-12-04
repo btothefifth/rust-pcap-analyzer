@@ -15,12 +15,7 @@ fn source() -> MrtSource {
     }
 }
 fn record(t: u32, kind: u16, subtype: u16, b: &[u8]) -> Vec<u8> {
-    let mut v = t.to_be_bytes().to_vec();
-    v.extend(kind.to_be_bytes());
-    v.extend(subtype.to_be_bytes());
-    v.extend((b.len() as u32).to_be_bytes());
-    v.extend(b);
-    v
+    pcap_evidence_testkit::bgp::mrt::record(t, kind, subtype, b)
 }
 fn store(raw: &[u8]) -> Vec<u8> {
     let mut out = Vec::new();

@@ -58,12 +58,7 @@ impl Read for Split<'_> {
     }
 }
 fn record(time: u32, kind: u16, subtype: u16, body: &[u8]) -> Vec<u8> {
-    let mut raw = time.to_be_bytes().to_vec();
-    raw.extend(kind.to_be_bytes());
-    raw.extend(subtype.to_be_bytes());
-    raw.extend((body.len() as u32).to_be_bytes());
-    raw.extend(body);
-    raw
+    pcap_evidence_testkit::bgp::mrt::record(time, kind, subtype, body)
 }
 fn table(time: u32) -> Vec<u8> {
     let mut body = vec![

@@ -429,11 +429,7 @@ fn opaque_mp_withdrawal_breaks_continuity_without_inventing_withdrawals() {
 #[test]
 fn unresolved_attribute_layout_is_rejected_not_promoted_to_active_state() {
     fn hex(value: &str) -> Vec<u8> {
-        value
-            .as_bytes()
-            .chunks_exact(2)
-            .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
-            .collect()
+        pcap_evidence_testkit::hex::decode(value)
     }
     let dual_width = hex(
         "ffffffffffffffffffffffffffffffff003302000000184001010040020a02020001020102010002400304c000020118cb0071",

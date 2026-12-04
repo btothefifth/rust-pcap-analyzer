@@ -14,13 +14,7 @@ use pcap_evidence_bgp::{
 use pcap_evidence_core::depth::Limits;
 
 fn record(seconds: u32, kind: u16, subtype: u16, body: &[u8]) -> Vec<u8> {
-    let mut v = Vec::new();
-    v.extend(seconds.to_be_bytes());
-    v.extend(kind.to_be_bytes());
-    v.extend(subtype.to_be_bytes());
-    v.extend((body.len() as u32).to_be_bytes());
-    v.extend(body);
-    v
+    pcap_evidence_testkit::bgp::mrt::record(seconds, kind, subtype, body)
 }
 fn source() -> MrtSource {
     MrtSource {

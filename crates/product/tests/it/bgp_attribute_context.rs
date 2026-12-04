@@ -941,17 +941,7 @@ impl Scratch {
 }
 
 fn mrt_record(seconds: u32, record_type: u16, subtype: u16, body: &[u8]) -> Vec<u8> {
-    let mut bytes = Vec::new();
-    bytes.extend_from_slice(&seconds.to_be_bytes());
-    bytes.extend_from_slice(&record_type.to_be_bytes());
-    bytes.extend_from_slice(&subtype.to_be_bytes());
-    bytes.extend_from_slice(
-        &u32::try_from(body.len())
-            .expect("synthetic MRT body fits")
-            .to_be_bytes(),
-    );
-    bytes.extend_from_slice(body);
-    bytes
+    pcap_evidence_testkit::bgp::mrt::record(seconds, record_type, subtype, body)
 }
 
 fn bgp_message(message_type: u8, payload: &[u8]) -> Vec<u8> {
