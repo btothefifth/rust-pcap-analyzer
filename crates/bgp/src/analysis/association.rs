@@ -2098,17 +2098,12 @@ impl JsonCharges for Tree<'_, '_> {
                 "duplicate JSON key",
             ));
         }
-        if matches!(
-            key,
-            "endpoint_state_established"
-                | "rib_established"
-                | "best_path_selected"
-                | "reachability_established"
-                | "attack_established"
-                | "causality_established"
-                | "source_authority_established"
-                | "normative_conformance_certified"
-        ) && value != &Json::Bool(false)
+        // The report's own claims, refused anywhere in a tree whenever they
+        // differ from the report's values: caller provenance and witnesses
+        // reach these trees.
+        if claims::ASSOCIATION_REPORT
+            .value(key)
+            .is_some_and(|claim| value != &Json::Bool(claim))
         {
             return Err(bad(
                 "bgp_association_authority",

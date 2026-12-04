@@ -8,6 +8,7 @@ use super::{
 };
 use crate::budget::tree_budget;
 use crate::model::source::{GenerationBoundary, ImportContext};
+use crate::render::claims;
 use crate::util::{
     array, byte, canonical_json as canonical, checked_add as add, member, number, object,
     optional_direction, optional_text, require_sha256_hex, text,
@@ -34,8 +35,11 @@ impl Observation {
                 "expected normalized route evidence",
             ));
         }
-        for name in ["endpoint_state_established", "causality_established"] {
-            if member(value, name)? != &Json::Bool(false) {
+        // Stored documents are untrusted: every claim a route-evidence
+        // document carries must hold its renderer's value. Only documents
+        // decoded from a captured message carry the captured claims.
+        for (name, claim) in claims::ROUTE_EVIDENCE.members() {
+            if member(value, name)? != &claim {
                 return Err(bad(
                     "bgp_state_authority",
                     0,
@@ -43,14 +47,8 @@ impl Observation {
                 ));
             }
         }
-        for name in [
-            "rib_established",
-            "best_path_selected",
-            "reachability_established",
-            "source_authority_established",
-            "normative_conformance_certified",
-        ] {
-            if optional_member(value, name)?.is_some_and(|claim| claim != &Json::Bool(false)) {
+        for (name, claim) in claims::CAPTURED_ROUTE_EVIDENCE.members() {
+            if optional_member(value, name)?.is_some_and(|stored| stored != &claim) {
                 return Err(bad(
                     "bgp_state_authority",
                     0,

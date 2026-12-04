@@ -1,7 +1,7 @@
 //! Generic, caller-asserted imported evidence context. No I/O or wire authority.
 //! Immutable identities partition observations; clocks never order them.
 use crate::budget::tree_budget;
-use crate::render::claims;
+use crate::render::claims::{self, Claims};
 use crate::util::{
     array, member, number, optional_direction, optional_text, require_sha256_hex, text,
 };
@@ -390,7 +390,17 @@ impl ImportContext {
         self.validate(l)?;
         Ok(self.json())
     }
+    /// Reads a stored or caller-supplied context; its claims must hold the
+    /// values [`Self::json`] renders.
     pub fn from_json(v: &Json, l: &Limits) -> Result<Self> {
+        fn holds(v: &Json, claims: &Claims) -> Result<bool> {
+            for (name, claim) in claims.members() {
+                if member(v, name)? != &claim {
+                    return Ok(false);
+                }
+            }
+            Ok(true)
+        }
         l.validate()?;
         tree_budget(v, l)?;
         v.encode_bounded(l.input_bytes.min(l.output_bytes))?;
@@ -414,10 +424,7 @@ impl ImportContext {
                 "source_authenticated",
             ],
         )?;
-        if text(member(v, "schema")?)? != CONTEXT_SCHEMA
-            || member(v, "wire_verified")? != &Json::Bool(false)
-            || member(v, "source_authenticated")? != &Json::Bool(false)
-        {
+        if text(member(v, "schema")?)? != CONTEXT_SCHEMA || !holds(v, &claims::IMPORT_CONTEXT)? {
             return Err(bad(
                 "bgp_import_schema",
                 0,
@@ -434,7 +441,7 @@ impl ImportContext {
                 "ordering_established",
             ],
         )?;
-        if member(clock, "ordering_established")? != &Json::Bool(false) {
+        if !holds(clock, &claims::IMPORT_CLOCK)? {
             return Err(bad(
                 "bgp_import_clock",
                 0,

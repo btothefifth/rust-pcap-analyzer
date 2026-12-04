@@ -6,7 +6,7 @@
 use crate::analysis::association::{Coverage, RouteBatch, RouteContext};
 use crate::budget::{walk, JsonCharges, Meter};
 use crate::model::source::ImportContext;
-use crate::render::claims;
+use crate::render::claims::{self, Claims};
 use crate::rib::legacy::candidate_state::{CandidateState, Observation, ObservationKind};
 use crate::util::{canonical_json as canonical, checked_add, require_sha256_hex};
 use crate::wire::SourceKind;
@@ -18,6 +18,15 @@ pub const FEED_SCHEMA: &str = "pcap-evidence.bgp.replay-feed.v1";
 pub const RECEIPT_SCHEMA: &str = "pcap-evidence.bgp.replay-receipt.v1";
 pub const ASSOCIATION_RECEIPT_SCHEMA: &str = "pcap-evidence.bgp.replay-association.v1";
 const PREFIX_DOMAIN: &[u8] = b"pcap-evidence/bgp/replay-prefix/v1\0";
+/// The claims the replay guard refuses to see contradicted anywhere in a
+/// tree it measures: its receipts' and the import context's. Caller feed
+/// records reach the guard.
+const GUARDED_CLAIMS: &[&Claims] = &[
+    &claims::REPLAY_RECEIPT,
+    &claims::REPLAY_ASSOCIATION,
+    &claims::IMPORT_CONTEXT,
+    &claims::IMPORT_CLOCK,
+];
 
 /// Partial/final describes the declared sequence, never completeness of a RIB.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -992,23 +1001,7 @@ impl JsonCharges for Size<'_, '_> {
         if !fresh {
             return Err(bad("bgp_replay_duplicate_key", 0, "duplicate JSON field"));
         }
-        if matches!(
-            key,
-            "endpoint_state_established"
-                | "rib_established"
-                | "best_path_selected"
-                | "reachability_established"
-                | "attack_established"
-                | "causality_established"
-                | "source_authority_established"
-                | "normative_conformance_certified"
-                | "wire_verified"
-                | "source_authenticated"
-                | "source_verified"
-                | "ordering_established"
-                | "namespace_equivalence_established"
-        ) && v != &Json::Bool(false)
-        {
+        if claims::value_in(GUARDED_CLAIMS, key).is_some_and(|claim| v != &Json::Bool(claim)) {
             return Err(bad(
                 "bgp_replay_authority",
                 0,

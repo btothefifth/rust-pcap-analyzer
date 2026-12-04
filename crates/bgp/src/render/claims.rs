@@ -36,6 +36,19 @@ impl Claims {
         let fields: &'static [(&'static str, bool)] = self.fields;
         fields.iter().map(|&(key, value)| (key, Json::Bool(value)))
     }
+
+    /// The fixed value of `key`, or `None` when this object makes no such claim.
+    pub(crate) fn value(&self, key: &str) -> Option<bool> {
+        self.fields
+            .iter()
+            .find(|(name, _)| *name == key)
+            .map(|&(_, value)| value)
+    }
+}
+
+/// The fixed value of `key` in the first of `tables` that claims it.
+pub(crate) fn value_in(tables: &[&Claims], key: &str) -> Option<bool> {
+    tables.iter().find_map(|table| table.value(key))
 }
 
 /// An empty member list for [`members!`], which pushes each member in turn
