@@ -1,6 +1,6 @@
 use crate::common;
 use common::*;
-use pcap_evidence::fragment::{FragmentOutcome, FragmentReassembler, Mode, PrefixInspector};
+use pcap_evidence::fragment::{FragmentOutcome, FragmentReassembler, PrefixInspector};
 use pcap_evidence::provenance::EvidenceBytes;
 use pcap_evidence::provenance::PacketId;
 use pcap_evidence::tcp::*;
@@ -450,7 +450,6 @@ fn quarantine_exposes_only_the_contiguous_agreed_prefix() {
                     fragment(offset, true, bytes, frame, false),
                     frame,
                     &[],
-                    Mode::Observing,
                     &mut Inspect(
                         |_: &Datagram, _: &[PacketId]| (Some(5), None),
                         |prefix: &Datagram| {
@@ -517,7 +516,6 @@ fn quarantine_charges_only_retained_bytes_and_schedules_only_retained_progress()
                     d,
                     i as u64 + 1,
                     &[],
-                    Mode::Observing,
                     &mut Inspect(&mut inspect, |_: &Datagram| None),
                 )
                 .outcome
@@ -531,7 +529,6 @@ fn quarantine_charges_only_retained_bytes_and_schedules_only_retained_progress()
                 fragment(4, true, bytes, frame, false),
                 frame,
                 &[],
-                Mode::Observing,
                 &mut Inspect(&mut inspect, |d: &Datagram| {
                     previews.push(d.payload.data().to_vec());
                     None

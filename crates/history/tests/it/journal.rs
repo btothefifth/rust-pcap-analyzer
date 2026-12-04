@@ -1,7 +1,10 @@
-use pcap_evidence_history::{analyze_file, recover_file, verify_file, Cancellation, Config};
+use pcap_evidence_history::{
+    analyze_file, recover_file, verify_file, Cancellation, Config, ReplayProfile,
+};
 use pcap_evidence_history::{
     journal::{self, Reader, Writer},
     query::History,
+    workspace,
 };
 use pcap_evidence_testkit::scratch;
 use pcap_evidence_testkit::tiny_capture::{capture, tcp};
@@ -22,7 +25,7 @@ fn streaming_journal_reassembles_reordering_and_duplicates() {
     assert_eq!(summary.intervals, 3);
     let mut h = History::open(&source, &dir).unwrap();
     let id = h.generations(None, 10).unwrap()[0];
-    let result = h.range(id, 0, 0, 6).unwrap().encode();
+    let result = h.range(id, 0, 0, 6).unwrap().json().encode();
     assert!(result.contains("616263"));
     assert!(result.contains("646566"));
     assert!(!result.contains("conflicting_bytes"));
@@ -43,6 +46,7 @@ fn late_conflicts_are_not_last_writer_wins() {
     assert!(h
         .range(id, 0, 0, 3)
         .unwrap()
+        .json()
         .encode()
         .contains("conflicting_bytes"));
 }
@@ -55,7 +59,6 @@ fn eviction_and_external_sort_are_replay_deterministic() {
         hot_tuples: 1,
         sort_entries: 2,
         merge_fan_in: 2,
-        checkpoint_records: 2,
         ..Config::default()
     };
     analyze_file(&source, &dir, c, &Cancellation::default()).unwrap();
@@ -151,14 +154,74 @@ fn duplicate_destination_is_no_clobber() {
     assert_eq!(before, fs::read(dir.join("journal.bin")).unwrap());
 }
 #[test]
+fn earlier_history_engine_requires_rebuild_from_original_capture() {
+    let t = scratch!("history-journal");
+    let source = t.write("a.pcap", include_bytes!("../../fixtures/reorder.pcap"));
+    let dir = t.join("journal");
+    analyze_file(&source, &dir, Config::default(), &Cancellation::default()).unwrap();
+    let path = dir.join("journal.bin");
+    let current = fs::read(&path).unwrap();
+    assert_eq!(&current[..8], b"PCHIST03");
+    assert_eq!(current[..8], journal::MAGIC);
+    for earlier in [b"PCHIST01", b"PCHIST02"] {
+        let mut bytes = current.clone();
+        bytes[..8].copy_from_slice(earlier);
+        fs::write(&path, bytes).unwrap();
+        let error = Reader::open(&path).err().unwrap();
+        assert_eq!(error.field, "history_engine");
+        assert!(error
+            .to_string()
+            .contains("rebuild a new workspace from the immutable original capture"));
+        assert!(History::open(&source, &dir).is_err());
+    }
+    let mut bytes = current;
+    bytes[..8].copy_from_slice(b"NOTHIST1");
+    fs::write(&path, bytes).unwrap();
+    assert_eq!(Reader::open(&path).err().unwrap().field, "history_magic");
+}
+#[test]
+fn the_replay_profile_is_persisted_and_replayed() {
+    let t = scratch!("history-journal");
+    let source = t.write("a.pcap", include_bytes!("../../fixtures/interleaved.pcap"));
+    let dir = t.join("journal");
+    let mut profile = ReplayProfile::from(Config {
+        hot_tuples: 1,
+        ..Config::default()
+    });
+    profile.walk.fragment_sets = 3;
+    profile.capture.max_options = 17;
+    analyze_file(&source, &dir, profile.clone(), &Cancellation::default()).unwrap();
+    let header = Reader::open(&dir.join("journal.bin")).unwrap().header;
+    assert_eq!(header.profile, profile);
+    assert_eq!(
+        ReplayProfile::decode(&profile.encode().unwrap()).unwrap(),
+        profile
+    );
+    // Verification replays with the stored profile, not the defaults.
+    verify_file(&source, &dir, &t.join("replay"), &Cancellation::default()).unwrap();
+    let replayed = Reader::open(&t.join("replay").join("journal.bin"))
+        .unwrap()
+        .header;
+    assert_eq!(replayed.profile, profile);
+    // Byte budgets default to at most one gibibyte (AD-9).
+    let defaults = ReplayProfile::default();
+    assert!(defaults.config.max_source_bytes <= 1 << 30);
+    assert!(defaults.config.max_disk_bytes <= 1 << 30);
+    assert!(defaults.walk.fragment_bytes <= 1 << 30);
+    assert!(defaults.capture.max_block_bytes <= 1 << 30);
+    let mut bad = ReplayProfile::default();
+    bad.walk.max_scope_hops = 17;
+    assert_eq!(bad.encode().unwrap_err().field, "history_profile");
+}
+#[test]
 fn failed_writer_stays_poisoned() {
     let t = scratch!("history-journal");
     let source = pcap_evidence_history::SourceIdentity {
         sha256: [1; 32],
         bytes: 10,
     };
-    let q = journal::quota(1024);
-    let mut w = Writer::create(&t.join("j"), source, Config::default(), q).unwrap();
+    let q = workspace::quota(1024);
+    let mut w = Writer::create(&t.join("j"), source, Config::default().into(), q).unwrap();
     assert!(w.append(journal::NOTICE, &vec![1; 1024]).is_err());
     assert!(w.append(journal::SEAL, &[]).is_err());
 }
@@ -203,8 +266,8 @@ fn recovery_requires_eof_after_abort_and_replays_a_clean_abort_prefix() {
     let mut writer = Writer::create(
         &old.join("journal.bin"),
         header.source,
-        header.config,
-        journal::quota(65536),
+        header.profile,
+        workspace::quota(65536),
     )
     .unwrap();
     writer.append(journal::ABORT, &[]).unwrap();

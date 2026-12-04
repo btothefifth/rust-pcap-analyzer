@@ -15,10 +15,20 @@ from pathlib import Path
 
 from tools.evidence.containers import Reader as CaptureReader
 
-MAGIC = b"PCHIST01"
+ENGINE = 3
+MAGIC = b"PCHIST%02d" % ENGINE
 DOMAIN = b"pcap-evidence/history-record/v1\0"
-ENGINE = b"pcap-evidence-history/2;state-policy/1"
 MAX_RECORD = 16 * 1024 * 1024
+GIB = 1024**3
+KINDS = (1, 2, 3, 254, 255)
+MAX_REASON = 16  # decision reason codes are 1..=16
+MAX_TUNNELS = 16
+MAX_MPLS_LABELS = 16
+# Notice codes whose field is an error kind (1..=24), a fragment notice (1..=10) or a
+# link-frame kind (1..=4). Every other code from 1 to 18 carries no field.
+NOTICE_ERROR_CODES = frozenset({1, 5, 6, 9, 11, 13, 18})
+NOTICE_FIELDS = {16: 10, 17: 4}
+MAX_NOTICE_FRAMES = 4096
 
 
 class InvalidHistory(ValueError):
@@ -75,7 +85,7 @@ def exact(file, n, eof=False):
     return bytes(out)
 
 
-def identity(path, maximum=1024**4):
+def identity(path, maximum=GIB):
     path = Path(path)
     if path.is_symlink() or not path.is_file():
         raise InvalidHistory("regular non-symlink source required")
@@ -93,6 +103,11 @@ def identity(path, maximum=1024**4):
 def header(file):
     prefix = exact(file, 12)
     if prefix[:8] != MAGIC:
+        if prefix[:6] == MAGIC[:6]:
+            raise InvalidHistory(
+                "journal of another history engine; rebuild a new workspace from the "
+                "immutable original capture"
+            )
         raise InvalidHistory("unsupported journal magic")
     n = struct.unpack("<I", prefix[8:])[0]
     if n > 4096:
@@ -103,17 +118,30 @@ def header(file):
         raise InvalidHistory("header hash mismatch")
     d = Cursor(body)
     source = {"sha256": d.take(32).hex(), "bytes": d.integer("Q")}
-    config = Cursor(d.blob(2048))
+    config = Cursor(d.blob(4096))
     d.end()
-    if config.blob(128) != ENGINE:
-        raise InvalidHistory(
-            "unknown engine/policy version; rebuild a new workspace from the immutable "
-            "original capture"
-        )
-    limits = config.unpack("Q" * 15)
+    limits = config.unpack("Q" * 14)
     policy = config.integer("B")
+    capture = config.unpack("Q" * 4)
+    walk = config.unpack("Q" * 7)
     config.end()
     v = limits
+    block, packet, interfaces, options = capture
+    depth, hops, contexts, sets, per_set, fragment_bytes, lifetime = walk
+    if (
+        not 28 <= block <= GIB
+        or not 1 <= packet <= block
+        or not 1 <= interfaces <= 65536
+        or not 1 <= options <= 1_000_000
+        or depth > MAX_TUNNELS
+        or not 1 <= hops <= MAX_TUNNELS
+        or not 1 <= contexts <= 4096
+        or not 1 <= sets <= 65536
+        or not 1 <= per_set <= 65536
+        or not 1 <= fragment_bytes <= GIB
+        or not lifetime
+    ):
+        raise InvalidHistory("invalid replay profile")
     if (
         policy not in (0, 1)
         or not 0 < v[0] <= ((1 << 64) - 1) // 8
@@ -130,11 +158,18 @@ def header(file):
         or not 1 <= v[11] <= 1024 * 1024
         or not 1 <= v[12] <= 65536
         or not v[13]
-        or not v[14]
         or source["bytes"] > v[0]
     ):
         raise InvalidHistory("invalid configuration")
-    return dict(source=source, limits=limits, policy=policy, hash=digest, size=12 + n + 32)
+    return dict(
+        source=source,
+        limits=limits,
+        policy=policy,
+        capture=capture,
+        walk=walk,
+        hash=digest,
+        size=12 + n + 32,
+    )
 
 
 def records(file, h):
@@ -154,11 +189,41 @@ def records(file, h):
             raise InvalidHistory("journal hash mismatch")
         kind, seq = struct.unpack("<BQ", payload[:9])
         ordinal += 1
-        if kind not in (1, 2, 3, 4, 254, 255) or seq != ordinal:
+        if kind not in KINDS or seq != ordinal:
             raise InvalidHistory("record sequence/type")
         terminal = kind in (254, 255)
         previous = digest
         yield kind, seq, payload[9:], offset, digest
+
+
+def decode_address(d):
+    family = d.integer("B")
+    if family not in (4, 6):
+        raise InvalidHistory("address family")
+    return family, d.take(4 if family == 4 else 16)
+
+
+def decode_hop(d):
+    """One tunnel hop: (kind, fields). Outer endpoints must be in ascending order."""
+    kind = d.integer("B")
+    if kind == 1:
+        return ("wlan", d.take(6))
+    if kind == 2:
+        n = d.integer("B")
+        if n > MAX_MPLS_LABELS:
+            raise InvalidHistory("MPLS label budget")
+        return ("mpls", d.unpack("I" * n))
+    if kind in (3, 4, 5):
+        if kind == 3:
+            present = d.boolean()
+            value = d.integer("I") if present else None
+        else:
+            value = d.integer("I")
+        low, high = decode_address(d), decode_address(d)
+        if low > high:
+            raise InvalidHistory("noncanonical tunnel endpoints")
+        return ({3: "gre", 4: "vxlan", 5: "geneve"}[kind], value, low, high)
+    raise InvalidHistory("unknown tunnel hop")
 
 
 def decode_key(raw):
@@ -172,19 +237,15 @@ def decode_key(raw):
     if any(x > 4095 for x in vlans):
         raise InvalidHistory("VLAN ID")
     n = d.integer("B")
-    if n > 16:
+    if n > MAX_TUNNELS:
         raise InvalidHistory("tunnel budget")
-    tunnels = [d.blob(512).decode("utf-8") for _ in range(n)]
+    tunnels = [decode_hop(d) for _ in range(n)]
     endpoints = []
     for _ in range(2):
-        family = d.integer("B")
-        if family not in (4, 6):
-            raise InvalidHistory("address family")
-        endpoints.append((family, d.take(4 if family == 4 else 16), d.integer("H")))
+        family, address = decode_address(d)
+        endpoints.append((family, address, d.integer("H")))
     d.end()
-    if endpoints[0] > endpoints[1] or any(
-        any(ord(c) < 32 or 127 <= ord(c) <= 159 for c in p) for p in tunnels
-    ):
+    if endpoints[0] > endpoints[1]:
         raise InvalidHistory("noncanonical tuple")
     return dict(
         section=section,
@@ -237,10 +298,12 @@ def decode_tcp(body, h):
         placements.append((g, dr, start, selected))
     if len(set(placements)) != len(placements):
         raise InvalidHistory("duplicate placement hypothesis")
-    n = decision.integer("I")
+    n = decision.integer("B")
     if n > 32:
         raise InvalidHistory("reason budget")
-    reasons = [decision.blob(256).decode("utf-8") for _ in range(n)]
+    reasons = decision.unpack("B" * n)
+    if any(not 1 <= r <= MAX_REASON for r in reasons):
+        raise InvalidHistory("unknown decision reason")
     decision.end()
     return dict(
         key=key,
@@ -253,6 +316,29 @@ def decode_tcp(body, h):
         policy_assumption=assumption,
         reasons=reasons,
     )
+
+
+def decode_notice(body):
+    """A notice: (code, field or None, frames)."""
+    d = Cursor(body)
+    code = d.integer("B")
+    if not 1 <= code <= 18:
+        raise InvalidHistory("unknown notice kind")
+    field = None
+    if code in NOTICE_ERROR_CODES:
+        field = d.integer("B")
+        if not 1 <= field <= 24:
+            raise InvalidHistory("unknown notice error kind")
+    elif code in NOTICE_FIELDS:
+        field = d.integer("B")
+        if not 1 <= field <= NOTICE_FIELDS[code]:
+            raise InvalidHistory("unknown notice field")
+    n = d.integer("I")
+    if n > MAX_NOTICE_FRAMES:
+        raise InvalidHistory("notice witness budget")
+    frames = d.unpack("Q" * n)
+    d.end()
+    return code, field, frames
 
 
 def packet_row(raw):
@@ -301,8 +387,7 @@ def verify(source, workspace):
         oracle = iter(independent_packets())
         packet_count = tcp_count = notice_count = interval_count = 0
         seal = None
-        prior_digest = h["hash"]
-        for kind, _seq, body, _offset, digest in records(journal, h):
+        for kind, _seq, body, _offset, _digest in records(journal, h):
             if kind == 1:
                 r = next(oracle, None)
                 if r is None:
@@ -365,29 +450,14 @@ def verify(source, workspace):
                 if item["payload"]:
                     interval_count += len(item["placements"])
             elif kind == 3:
-                d = Cursor(body)
-                d.blob(2048).decode("utf-8")
-                n = d.integer("I")
-                if n > 4096:
-                    raise InvalidHistory("notice witness budget")
-                frames = d.unpack("Q" * n)
-                d.end()
+                _code, _field, frames = decode_notice(body)
                 if any(not 1 <= f <= packet_count for f in frames):
                     raise InvalidHistory("notice frame outside observed source")
                 notice_count += 1
-            elif kind == 4:
-                d = Cursor(body)
-                n = d.integer("Q")
-                consumed = d.integer("Q")
-                checkpoint = d.take(32)
-                d.end()
-                if n != packet_count or consumed != source_bytes or checkpoint != prior_digest:
-                    raise InvalidHistory("checkpoint prefix differs")
             elif kind == 254:
                 raise InvalidHistory("analysis aborted")
             elif kind == 255:
                 seal = body
-            prior_digest = digest
         if seal is None:
             raise InvalidHistory("journal is an incomplete prefix")
         if next(oracle, None) is not None:

@@ -144,12 +144,14 @@ def python_tests(*, research: bool) -> Command:
 
 
 # Every fixture generator. `--check` regenerates in memory and compares with the
-# checked-in bytes; nothing is written.
+# checked-in bytes; nothing is written. `history_stores` also runs the debug
+# pcap-history binary that the `test` gate builds.
 FIXTURE_GENERATORS = (
     "make_fixtures",
     "make_semantic_fixtures",
     "product_fixtures",
     "history_fixtures",
+    "history_stores",
     "research_cases",
     "build_hardening_corpus",
 )
@@ -234,7 +236,7 @@ GATES: tuple[Gate, ...] = (
         cargo("clippy", "--workspace", "--all-targets", *CARGO_FLAGS, "--", "-D", "warnings"))),
     Gate("test", "quick", lambda c: ok(
         cargo("test", "--workspace", "--all-targets", *CARGO_FLAGS))),
-    Gate("fixtures", "quick", fixture_steps),
+    Gate("fixtures", "quick", fixture_steps, needs=("test",)),
     Gate("python-lint", "quick", lambda c: ok(ruff("format", "--check", "."), ruff("check", "."))),
     Gate("script-tests", "quick", lambda c: ok(python_tests(research=False))),
     Gate("web-tests", "quick", lambda c: ok(

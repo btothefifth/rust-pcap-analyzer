@@ -13,7 +13,7 @@ use crate::tcp::{HeaderDisposition, TcpTracker};
 use crate::wire::{self, ChecksumPolicy, Datagram, Scope, TcpHeader};
 use crate::{ErrorCode, Limits, Result};
 
-pub use crate::fragment::{Mode, PrefixInspector, ReassemblyStats};
+pub use crate::fragment::{PrefixInspector, ReassemblyStats};
 
 /// The classification of a fragment set's contiguous prefix.
 #[derive(Clone)]
@@ -359,12 +359,17 @@ impl Reassembly {
         self.sets.finish_with(retired)
     }
 
-    /// Admit one datagram without classifying prefixes or enclosing
-    /// contributors ([`Mode::Replay`], the v1 history journal ordering). A
-    /// set admitted this way must not be pushed with a classifier.
-    pub fn replay(&mut self, datagram: Datagram, frame: u64) -> Result<FragmentOutcome> {
+    /// Admit one datagram without classifying its prefixes, so no loss
+    /// witness is reported. A set admitted this way must not be pushed with
+    /// a classifier.
+    pub fn admit(
+        &mut self,
+        datagram: Datagram,
+        frame: u64,
+        ancestors: &[PacketId],
+    ) -> Result<FragmentOutcome> {
         self.sets
-            .admit(datagram, frame, &[], Mode::Replay, &mut NoInspection)
+            .admit(datagram, frame, ancestors, &mut NoInspection)
             .outcome
     }
 
@@ -378,12 +383,9 @@ impl Reassembly {
     ) -> Push {
         if datagram.fragment.is_none() {
             // An unfragmented datagram is delivered without inspection.
-            let pushed =
-                self.sets
-                    .admit(datagram, frame, ancestors, Mode::Replay, &mut NoInspection);
             return Push {
                 retraction: None,
-                outcome: pushed.outcome,
+                outcome: self.admit(datagram, frame, ancestors),
                 events: Vec::new(),
             };
         }
@@ -399,9 +401,7 @@ impl Reassembly {
             refine: Vec::new(),
             agreed: None,
         };
-        let pushed = self
-            .sets
-            .admit(datagram, frame, ancestors, Mode::Observing, &mut inspection);
+        let pushed = self.sets.admit(datagram, frame, ancestors, &mut inspection);
         let quarantined = pushed.disputed.is_some();
         let retraction = pushed
             .disputed

@@ -69,18 +69,6 @@ pub enum FragmentOutcome {
     Rejected(FragmentNotice),
 }
 
-/// Whether a consumer classifies fragment prefixes. A caller uses one mode for
-/// the whole life of a fragment set.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum Mode {
-    /// No prefix consumer. Capacity refusals are reported before the arrival
-    /// is classified (the v1 history journal ordering), and a quarantined set
-    /// schedules no further inspection.
-    Replay,
-    /// A [`PrefixInspector`] classifies contiguous prefixes for loss attribution.
-    Observing,
-}
-
 /// A fragment set entered, or stayed in, quarantine during one push.
 pub struct Disputed<V> {
     /// The prefix verdict this dispute withdrew; present the first time only.
@@ -125,7 +113,7 @@ impl FragmentReassembler {
         frame: u64,
         ancestors: &[PacketId],
     ) -> Result<FragmentOutcome> {
-        self.admit(datagram, frame, ancestors, Mode::Replay, &mut NoInspection)
+        self.admit(datagram, frame, ancestors, &mut NoInspection)
             .outcome
     }
 }
@@ -188,10 +176,11 @@ impl<V> FragmentReassembler<V> {
         Some(a)
     }
 
-    /// Admit one datagram. While observing, the inspector classifies the
-    /// contiguous prefix at the scheduled length or when header metadata
-    /// changes; an unchanged duplicate reuses the cached verdict. The caller
-    /// must use the same inspector and policy throughout a fragment set.
+    /// Admit one datagram. The inspector classifies the contiguous prefix at
+    /// the scheduled length or when header metadata changes; an unchanged
+    /// duplicate reuses the cached verdict. The caller must use the same
+    /// inspector and policy throughout a fragment set; [`NoInspection`]
+    /// settles at once and classifies nothing.
     ///
     /// When the arriving fragment belongs to a quarantined set the result
     /// carries a [`Disputed`] report, whose first instance returns any cached
@@ -202,12 +191,10 @@ impl<V> FragmentReassembler<V> {
         datagram: Datagram,
         frame: u64,
         ancestors: &[PacketId],
-        mode: Mode,
         inspector: &mut dyn PrefixInspector<V>,
     ) -> Pushed<V> {
         let mut disputed = None;
-        let outcome =
-            self.admit_datagram(datagram, frame, ancestors, mode, inspector, &mut disputed);
+        let outcome = self.admit_datagram(datagram, frame, ancestors, inspector, &mut disputed);
         Pushed { outcome, disputed }
     }
 
@@ -216,7 +203,6 @@ impl<V> FragmentReassembler<V> {
         mut datagram: Datagram,
         frame: u64,
         ancestors: &[PacketId],
-        mode: Mode,
         inspector: &mut dyn PrefixInspector<V>,
         disputed: &mut Option<Disputed<V>>,
     ) -> Result<FragmentOutcome> {
@@ -267,20 +253,8 @@ impl<V> FragmentReassembler<V> {
         admitted_packets.dedup();
         let too_many = admitted_packets.len() > self.limits.max_fragments_per_set
             || existing.is_some_and(|set| set.parts.len() >= self.limits.max_fragments_per_set);
-        // Plain replay journals capacity refusals before it classifies the
-        // arrival. Keep that v1 ordering when no prefix consumer is attached.
-        if mode == Mode::Replay && existing.is_none_or(|set| set.verdict.is_none()) {
-            if too_many {
-                return Err(Error::limit("fragments_per_set"));
-            }
-            if existing.is_none_or(|set| set.disputed_at.is_none())
-                && datagram.payload.len() > self.limits.max_retained_payload - self.retained
-            {
-                return Err(Error::limit("fragment_payload"));
-            }
-        }
-        let quarantine = existing
-            .and_then(|set| set.quarantine_plan(&datagram, &info, end, mode, &mut self.stats));
+        let quarantine =
+            existing.and_then(|set| set.quarantine_plan(&datagram, &info, end, &mut self.stats));
         let charge = quarantine
             .as_ref()
             .map_or(datagram.payload.len(), |plan| plan.piece_len);
@@ -300,15 +274,9 @@ impl<V> FragmentReassembler<V> {
             let set = self.sets.get_mut(&key).expect("disputed set exists");
             let code = plan.code;
             let packets = refusal.is_none().then_some(admitted_packets);
-            *disputed =
-                Some(set.inspect_quarantine(datagram, &info, plan, packets, mode, inspector)?);
+            *disputed = Some(set.inspect_quarantine(datagram, &info, plan, packets, inspector)?);
             if let Some(reason) = refusal {
                 return Err(Error::limit(reason));
-            }
-            // Replay still records contributors, but has no prefix inspection
-            // to schedule after this set has entered quarantine.
-            if mode == Mode::Replay {
-                set.next_inspection_len = None;
             }
             self.retained = total;
             return Ok(FragmentOutcome::Rejected(FragmentNotice {
@@ -317,7 +285,7 @@ impl<V> FragmentReassembler<V> {
             }));
         }
         if let Some(reason) = refusal {
-            if let (Some(set), Mode::Observing) = (existing, mode) {
+            if let Some(set) = existing {
                 if set.reusable_verdict(&datagram, &info).is_none() {
                     set.inspect_refused(datagram, &info, end, &admitted_packets, inspector)?;
                 }
@@ -430,16 +398,11 @@ impl<V> FragmentReassembler<V> {
                 && contiguous > 0
                 && (new_prefix || learned_end || checksum_changed || (info.offset == 0 && !repeat))
             {
-                if mode == Mode::Observing {
-                    let prefix = &mut set.prefix;
-                    set_prefix_extent(prefix, set.end);
-                    let (next, verdict) = inspector.inspect(prefix, &set.packets);
-                    set.next_inspection_len = next.map(|n| n.max(contiguous + 1));
-                    set.verdict = verdict;
-                } else {
-                    set.next_inspection_len = Some(1);
-                    set.verdict = None;
-                }
+                let prefix = &mut set.prefix;
+                set_prefix_extent(prefix, set.end);
+                let (next, verdict) = inspector.inspect(prefix, &set.packets);
+                set.next_inspection_len = next.map(|n| n.max(contiguous + 1));
+                set.verdict = verdict;
             }
         }
         if !ready {

@@ -1,15 +1,19 @@
 //! Bounded interval queries. All conflicting bytes and placement hypotheses survive.
 use crate::{
     bad,
-    codec::Decoder,
     index::{Index, Row},
     journal::{self, Reader},
     model::{Config, SourceIdentity, TcpInput},
     pipeline::{decode_tcp_record, PacketRow},
     state::Decision,
+    workspace::{self, Seal, JOURNAL, PACKETS, RANGES},
     Error, Result,
 };
-use pcap_evidence_core::{json::Json, sha256};
+use pcap_evidence_core::{
+    json::Json,
+    provenance::{EvidenceBytes, PacketId},
+    sha256,
+};
 use std::{
     collections::BTreeSet,
     fs::File,
@@ -26,14 +30,13 @@ pub struct History {
     pub identity: SourceIdentity,
 }
 
-include!("typed_range_impl.rs");
 impl History {
     /// Checks complete chain and source/index hashes, NOT normative correctness or
     /// semantic replay. Use pipeline::verify_file for same-engine source-derived replay.
     pub fn open(source: &Path, workspace: &Path) -> Result<Self> {
-        let mut reader = Reader::open(&workspace.join("journal.bin"))?;
-        let config = reader.header.config.clone();
-        if journal::hash_file(source, config.max_source_bytes)? != reader.header.source {
+        let mut reader = Reader::open(&workspace.join(JOURNAL))?;
+        let config = reader.header.profile.config.clone();
+        if workspace::hash_file(source, config.max_source_bytes)? != reader.header.source {
             return Err(bad("history_source", "source identity mismatch"));
         }
         let mut seal = None;
@@ -48,28 +51,19 @@ impl History {
                 "no complete seal; do not present partial history as verified",
             )
         })?;
-        let mut d = Decoder::new(&body);
-        let packet_count = d.u64()?;
-        let _tcp = d.u64()?;
-        let _notices = d.u64()?;
-        let intervals = d.u64()?;
-        let range_hash = d.hash()?;
-        let range_len = d.u64()?;
-        let packet_hash = d.hash()?;
-        let packet_len = d.u64()?;
-        d.finish()?;
-        let range = journal::hash_file(&workspace.join("ranges.idx"), config.max_disk_bytes)?;
-        let packet = journal::hash_file(&workspace.join("packets.idx"), config.max_disk_bytes)?;
-        if range.sha256 != range_hash
-            || range.bytes != range_len
-            || packet.sha256 != packet_hash
-            || packet.bytes != packet_len
-            || range_len
-                != intervals
+        let seal = Seal::decode(&body)?;
+        let range = workspace::hash_file(&workspace.join(RANGES), config.max_disk_bytes)?;
+        let packet = workspace::hash_file(&workspace.join(PACKETS), config.max_disk_bytes)?;
+        if range != seal.ranges
+            || packet != seal.packet_index
+            || range.bytes
+                != seal
+                    .intervals
                     .checked_mul(crate::index::WIDTH as u64)
                     .ok_or_else(|| Error::limit("index_count"))?
-            || packet_len
-                != packet_count
+            || packet.bytes
+                != seal
+                    .packets
                     .checked_mul(PacketRow::WIDTH as u64)
                     .ok_or_else(|| Error::limit("packet_count"))?
         {
@@ -78,7 +72,7 @@ impl History {
                 "sealed index identities/counts disagree",
             ));
         }
-        let mut index = Index::open(&workspace.join("ranges.idx"))?;
+        let mut index = Index::open(&workspace.join(RANGES))?;
         let mut previous = None;
         for n in 0..index.count {
             let row = index.at(n)?;
@@ -92,13 +86,13 @@ impl History {
             source: File::open(source)?,
             journal: reader,
             index,
-            packets: File::open(workspace.join("packets.idx"))?,
+            packets: File::open(workspace.join(PACKETS))?,
             config,
             identity,
         })
     }
     fn source_witnesses(&mut self, input: &TcpInput, work: &mut u64) -> Result<()> {
-        for w in &input.witnesses {
+        for w in input.witnesses() {
             let p = PacketRow::get(&mut self.packets, w.frame)?;
             let n = (w.end - w.start) as usize;
             if p.record_offset != w.record_offset
@@ -116,7 +110,7 @@ impl History {
             let mut bytes = vec![0; n];
             self.source.seek(SeekFrom::Start(w.source_offset))?;
             self.source.read_exact(&mut bytes)?;
-            if input.raw[w.start as usize..w.end as usize] != bytes {
+            if input.raw()[w.start as usize..w.end as usize] != bytes {
                 return Err(bad(
                     "history_witness",
                     "stored transport bytes disagree with original source",
@@ -159,7 +153,7 @@ impl History {
         direction: u8,
         start: i64,
         end: i64,
-    ) -> Result<Json> {
+    ) -> Result<RangeReport> {
         self.range_with_next_start(generation, direction, start, end)
             .map(|(report, _)| report)
     }
@@ -170,7 +164,7 @@ impl History {
         direction: u8,
         start: i64,
         end: i64,
-    ) -> Result<(Json, Option<i64>)> {
+    ) -> Result<(RangeReport, Option<i64>)> {
         let size = end
             .checked_sub(start)
             .filter(|n| *n > 0)
@@ -180,7 +174,7 @@ impl History {
         }
         let low = start.saturating_sub(65535);
         let mut at = self.index.lower_bound(generation, direction, low)?;
-        let mut observations = Vec::<(Row, TcpInput, Decision)>::new();
+        let mut observations = Vec::<Observation>::new();
         let mut work = 0u64;
         let mut scanned = 0usize;
         let mut boundaries = BTreeSet::from([start, end]);
@@ -238,7 +232,11 @@ impl History {
             self.source_witnesses(&input, &mut work)?;
             boundaries.insert(row.start.max(start));
             boundaries.insert(row.end.min(end));
-            observations.push((row, input, decision));
+            observations.push(Observation {
+                row,
+                input,
+                decision,
+            });
         }
         let cuts: Vec<_> = boundaries.into_iter().collect();
         let mut pieces = Vec::new();
@@ -249,15 +247,16 @@ impl History {
             let mut conflicts: Vec<bool> = Vec::new();
             let mut uncertain = false;
             let mut ids = Vec::new();
-            for (i, (row, input, _decision)) in observations.iter().enumerate() {
+            for (i, o) in observations.iter().enumerate() {
                 work = work
                     .checked_add(1)
                     .ok_or_else(|| Error::limit("query_work"))?;
                 if work > self.config.max_query_work {
                     return Err(Error::limit("query_work"));
                 }
-                if row.start <= a && row.end >= b {
-                    let raw = &input.payload()[(a - row.start) as usize..(b - row.start) as usize];
+                if o.row.start <= a && o.row.end >= b {
+                    let raw =
+                        &o.input.payload()[(a - o.row.start) as usize..(b - o.row.start) as usize];
                     work = work
                         .checked_add(raw.len() as u64)
                         .ok_or_else(|| Error::limit("query_work"))?;
@@ -275,8 +274,8 @@ impl History {
                     } else {
                         selected = Some(raw);
                     }
-                    uncertain |= !row.selected;
-                    ids.push(Json::from(i));
+                    uncertain |= !o.row.selected;
+                    ids.push(i);
                 }
             }
             // Placement is constant over this interval, but its observations
@@ -287,32 +286,26 @@ impl History {
                     .filter(|&n| n <= self.config.max_query_intervals.saturating_mul(4))
                     .ok_or_else(|| Error::limit("query_evidence_references"))?;
                 let status = if conflict {
-                    "conflicting_bytes"
+                    PieceStatus::ConflictingBytes
                 } else if uncertain {
-                    "ambiguous_sequence_placement"
+                    PieceStatus::AmbiguousSequencePlacement
                 } else if selected.is_some() {
-                    "candidate"
+                    PieceStatus::Candidate
                 } else {
-                    "gap"
+                    PieceStatus::Gap
                 };
                 let bytes = selected.filter(|_| !conflict && !uncertain);
-                pieces.push(Json::object([
-                    ("start", (a + lo as i64).to_string().into()),
-                    ("end", (a + hi as i64).to_string().into()),
-                    ("status", status.into()),
-                    (
-                        "observation_ids",
-                        Json::Array(if hi == (b - a) as usize {
-                            std::mem::take(&mut ids)
-                        } else {
-                            ids.clone()
-                        }),
-                    ),
-                    (
-                        "bytes_hex",
-                        bytes.map_or(Json::Null, |raw| sha256::hex(&raw[lo..hi]).into()),
-                    ),
-                ]));
+                pieces.push(RangePiece {
+                    start: a + lo as i64,
+                    end: a + hi as i64,
+                    status,
+                    observations: if hi == (b - a) as usize {
+                        std::mem::take(&mut ids)
+                    } else {
+                        ids.clone()
+                    },
+                    bytes: bytes.map(|raw| raw[lo..hi].to_vec()),
+                });
                 Ok(())
             };
             if conflicts.is_empty() {
@@ -326,55 +319,29 @@ impl History {
                 }
             }
         }
-        let evidence = observations
-            .iter()
-            .enumerate()
-            .map(|(i, (row, input, decision))| {
-                Json::object([
-                    ("id", i.into()),
-                    ("journal_sequence", row.ordinal.to_string().into()),
-                    ("packet", input.frame.to_string().into()),
-                    ("start", row.start.to_string().into()),
-                    ("end", row.end.to_string().into()),
-                    ("placement_selected", row.selected.into()),
-                    ("policy_assumption", decision.policy_assumption.into()),
-                    (
-                        "decision_reasons",
-                        Json::array(decision.reasons.iter().cloned().map(Json::from)),
-                    ),
-                    ("state_before_sha256", sha256::hex(&decision.before).into()),
-                    ("state_after_sha256", sha256::hex(&decision.after).into()),
-                    ("tcp_header_bytes", input.header_bytes.into()),
-                    (
-                        "payload_sha256",
-                        sha256::hex(&sha256::digest(input.payload())).into(),
-                    ),
-                    (
-                        "witnesses",
-                        Json::array(input.witnesses.iter().map(|w| {
-                            Json::object([
-                                ("frame", w.frame.to_string().into()),
-                                ("source_offset", w.source_offset.to_string().into()),
-                                ("packet_start", w.packet_start.into()),
-                                ("raw_start", w.start.into()),
-                                ("raw_end", w.end.into()),
-                            ])
-                        })),
-                    ),
-                ])
-            });
-        let result = Json::object([
-            ("schema", "pcap-evidence.history-range.v1".into()),
-            ("source_sha256", sha256::hex(&self.identity.sha256).into()),
-            ("generation", sha256::hex(&generation).into()),
-            ("direction", direction.into()),
-            ("integrity_checked", true.into()),
-            ("semantic_replay_verified", false.into()),
-            ("pieces", Json::Array(pieces)),
-            ("observations", Json::array(evidence)),
-        ]);
-        result.encode_bounded(self.config.max_record_bytes)?;
-        Ok((result, next_start))
+        let report = RangeReport {
+            source: self.identity.sha256,
+            generation,
+            direction,
+            pieces,
+            observations,
+        };
+        report.json().encode_bounded(self.config.max_record_bytes)?;
+        Ok((report, next_start))
+    }
+
+    /// Every piece of a range with the source-addressed bytes of each
+    /// candidate piece.
+    pub fn evidence_range(
+        &mut self,
+        generation: [u8; 32],
+        direction: u8,
+        start: i64,
+        end: i64,
+    ) -> Result<EvidenceRange> {
+        let report = self.range(generation, direction, start, end)?;
+        let pieces = self.evidence(&report)?;
+        Ok(EvidenceRange { pieces, report })
     }
 
     /// Read one page of a selection. A trailing gap extends to the next indexed
@@ -392,10 +359,240 @@ impl History {
         }
         let page_end = start.saturating_add_unsigned(page_bytes as u64).min(end);
         let (report, next) = self.range_with_next_start(generation, direction, start, page_end)?;
-        let mut pieces = self.typed_evidence(report)?.pieces;
-        if let Some(gap) = pieces.last_mut().filter(|p| p.status == "gap") {
+        let mut pieces = self.evidence(&report)?;
+        if let Some(gap) = pieces.last_mut().filter(|p| p.status == PieceStatus::Gap) {
             gap.end = next.unwrap_or(end).min(end);
         }
         Ok(pieces)
     }
+
+    /// Address each candidate piece's bytes in the source through the first
+    /// observation that holds it. The range query already compared every
+    /// observation's witnessed bytes with the source.
+    fn evidence(&self, report: &RangeReport) -> Result<Vec<EvidencePiece>> {
+        let limit = self.config.max_query_bytes;
+        let mut copied = 0usize;
+        let mut out = Vec::with_capacity(report.pieces.len());
+        for piece in &report.pieces {
+            let mut bytes = None;
+            if piece.status == PieceStatus::Candidate {
+                let o = piece
+                    .observations
+                    .first()
+                    .and_then(|&id| report.observations.get(id))
+                    .ok_or_else(|| bad("typed_range", "no source observation"))?;
+                let header = o.input.header_bytes();
+                let offset = |at: i64| -> Result<usize> {
+                    usize::try_from(at - o.row.start)
+                        .ok()
+                        .and_then(|n| n.checked_add(header))
+                        .ok_or_else(|| Error::limit("typed_offset"))
+                };
+                let (raw_start, raw_end) = (offset(piece.start)?, offset(piece.end)?);
+                copied = copied
+                    .checked_add(raw_end - raw_start)
+                    .filter(|n| *n <= limit)
+                    .ok_or_else(|| Error::limit("typed_range_bytes"))?;
+                let mut joined = EvidenceBytes::default();
+                for w in o.input.witnesses() {
+                    let (w_start, w_end) = (w.start as usize, w.end as usize);
+                    let (lo, hi) = (w_start.max(raw_start), w_end.min(raw_end));
+                    if hi <= lo {
+                        continue;
+                    }
+                    let packet = PacketId {
+                        capture: self.identity.sha256,
+                        frame: w.frame,
+                        record_offset: w.record_offset,
+                    };
+                    let packet_start = w.packet_start as usize + (lo - w_start);
+                    let part =
+                        EvidenceBytes::from_packet(&o.input.raw()[lo..hi], packet, packet_start);
+                    joined.append(&part, limit)?;
+                }
+                bytes = Some(joined);
+            }
+            out.push(EvidencePiece {
+                start: piece.start,
+                end: piece.end,
+                status: piece.status,
+                bytes,
+            });
+        }
+        Ok(out)
+    }
+
+    /// Streaming index scan with a caller-visible work cap. No capture-sized
+    /// allocations; a limit failure cannot be treated as a shortened extent.
+    pub fn extent(
+        &mut self,
+        generation: [u8; 32],
+        direction: u8,
+        max_rows: u64,
+    ) -> Result<Option<(i64, i64)>> {
+        if direction > 1 || max_rows == 0 {
+            return Err(Error::limit("extent_scan"));
+        }
+        let mut at = self.index.lower_bound(generation, direction, i64::MIN)?;
+        let mut found: Option<(i64, i64)> = None;
+        let mut scanned = 0;
+        while at < self.index.count {
+            let row = self.index.at(at)?;
+            if row.generation != generation || row.direction != direction {
+                break;
+            }
+            scanned += 1;
+            if scanned > max_rows {
+                return Err(Error::limit("extent_scan"));
+            }
+            found = Some(match found {
+                Some((a, b)) => (a.min(row.start), b.max(row.end)),
+                None => (row.start, row.end),
+            });
+            at += 1;
+        }
+        Ok(found)
+    }
+}
+
+/// What the bytes of one piece of a range are.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PieceStatus {
+    /// Every observation covering the piece agrees and its placement was selected.
+    Candidate,
+    /// No observation covers the piece.
+    Gap,
+    /// Observations covering the piece disagree on its bytes.
+    ConflictingBytes,
+    /// An observation covering the piece has an unselected placement.
+    AmbiguousSequencePlacement,
+}
+
+impl PieceStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Candidate => "candidate",
+            Self::Gap => "gap",
+            Self::ConflictingBytes => "conflicting_bytes",
+            Self::AmbiguousSequencePlacement => "ambiguous_sequence_placement",
+        }
+    }
+}
+
+/// A maximal part of a range over which the covering observations and their
+/// agreement do not change.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RangePiece {
+    pub start: i64,
+    pub end: i64,
+    pub status: PieceStatus,
+    /// Indexes into [`RangeReport::observations`] of every observation covering the piece.
+    pub observations: Vec<usize>,
+    /// The agreed bytes of a [`PieceStatus::Candidate`] piece.
+    pub bytes: Option<Vec<u8>>,
+}
+
+/// One journalled TCP observation that overlaps the range, with the index
+/// row that placed it there.
+#[derive(Clone, Debug)]
+pub struct Observation {
+    pub row: Row,
+    pub input: TcpInput,
+    pub decision: Decision,
+}
+
+/// The pieces of one generation direction between two stream offsets and
+/// every observation they come from.
+#[derive(Clone, Debug)]
+pub struct RangeReport {
+    pub source: [u8; 32],
+    pub generation: [u8; 32],
+    pub direction: u8,
+    pub pieces: Vec<RangePiece>,
+    pub observations: Vec<Observation>,
+}
+
+impl RangeReport {
+    /// The `pcap-evidence.history-range.v1` document.
+    pub fn json(&self) -> Json {
+        let pieces = self.pieces.iter().map(|p| {
+            Json::object([
+                ("start", p.start.to_string().into()),
+                ("end", p.end.to_string().into()),
+                ("status", p.status.as_str().into()),
+                (
+                    "observation_ids",
+                    Json::array(p.observations.iter().map(|&i| Json::from(i))),
+                ),
+                (
+                    "bytes_hex",
+                    p.bytes
+                        .as_ref()
+                        .map_or(Json::Null, |b| sha256::hex(b).into()),
+                ),
+            ])
+        });
+        let observations = self.observations.iter().enumerate().map(|(i, o)| {
+            Json::object([
+                ("id", i.into()),
+                ("journal_sequence", o.row.ordinal.to_string().into()),
+                ("packet", o.input.frame().to_string().into()),
+                ("start", o.row.start.to_string().into()),
+                ("end", o.row.end.to_string().into()),
+                ("placement_selected", o.row.selected.into()),
+                ("policy_assumption", o.decision.policy_assumption.into()),
+                (
+                    "decision_reasons",
+                    Json::array(o.decision.reasons.iter().map(|r| Json::from(r.as_str()))),
+                ),
+                (
+                    "state_before_sha256",
+                    sha256::hex(&o.decision.before).into(),
+                ),
+                ("state_after_sha256", sha256::hex(&o.decision.after).into()),
+                ("tcp_header_bytes", o.input.header_bytes().into()),
+                (
+                    "payload_sha256",
+                    sha256::hex(&sha256::digest(o.input.payload())).into(),
+                ),
+                (
+                    "witnesses",
+                    Json::array(o.input.witnesses().iter().map(|w| {
+                        Json::object([
+                            ("frame", w.frame.to_string().into()),
+                            ("source_offset", w.source_offset.to_string().into()),
+                            ("packet_start", w.packet_start.into()),
+                            ("raw_start", w.start.into()),
+                            ("raw_end", w.end.into()),
+                        ])
+                    })),
+                ),
+            ])
+        });
+        Json::object([
+            ("schema", "pcap-evidence.history-range.v1".into()),
+            ("source_sha256", sha256::hex(&self.source).into()),
+            ("generation", sha256::hex(&self.generation).into()),
+            ("direction", self.direction.into()),
+            ("integrity_checked", true.into()),
+            ("semantic_replay_verified", false.into()),
+            ("pieces", Json::array(pieces)),
+            ("observations", Json::array(observations)),
+        ])
+    }
+}
+
+/// A piece of a range with the source-addressed bytes of a candidate piece.
+#[derive(Clone, Debug)]
+pub struct EvidencePiece {
+    pub start: i64,
+    pub end: i64,
+    pub status: PieceStatus,
+    pub bytes: Option<EvidenceBytes>,
+}
+
+#[derive(Clone, Debug)]
+pub struct EvidenceRange {
+    pub pieces: Vec<EvidencePiece>,
+    pub report: RangeReport,
 }

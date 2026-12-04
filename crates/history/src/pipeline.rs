@@ -3,9 +3,11 @@ use crate::{
     bad,
     codec::{Decoder, Encoder},
     index::{self, Row},
-    journal::{self, Quota, Reader, Writer},
-    model::{Config, Key, SourceIdentity, TcpInput, Witness},
-    state::{Decision, Store},
+    journal::{self, Reader, Writer},
+    model::{Config, Key, ReplayProfile, SourceIdentity, TcpInput, WalkLimits, Witness},
+    notice::{self, FragmentNotice, LinkFrameKind, Notice, NoticeKind},
+    state::{Decision, Reason, Store},
+    workspace::{self, Quota, Workspace, JOURNAL, PACKETS, PLACEMENTS, SEALED, STATE},
     Error, ErrorCode, Result,
 };
 use pcap_evidence_core::{
@@ -179,45 +181,38 @@ struct Pipeline<'a> {
     summary: Summary,
 }
 impl Pipeline<'_> {
-    fn notice(&mut self, reason: &str, frames: &[u64]) -> Result<()> {
-        if reason.len() > 2048 || frames.len() > 4096 {
-            return Err(Error::limit("history_notice"));
-        }
-        let mut e = Encoder::default();
-        e.text(reason)?;
-        e.u32(frames.len() as u32);
-        for n in frames {
-            e.u64(*n);
-        }
-        self.journal.append(journal::NOTICE, &e.0)?;
+    fn notice(&mut self, kind: NoticeKind, frames: Vec<u64>) -> Result<()> {
+        let body = Notice { kind, frames }.encode()?;
+        self.journal.append(journal::NOTICE, &body)?;
         self.summary.notices += 1;
         Ok(())
     }
 }
 
-/// The history walk: layered decoding through at most four tunnels, refusing
-/// a scope of more than 16 hops; only TCP is journaled. Fragments are replayed
-/// without loss witnesses in at most 16 per-path contexts, all reset when a
-/// 17th is needed; a failure resets its context.
-fn walk_config(capture: [u8; 32]) -> WalkConfig {
+/// The history walk: layered decoding through the profile's tunnel depth and
+/// scope length; only TCP is journaled. Fragments are admitted without loss
+/// witnesses in the profile's per-path contexts, all reset when one more is
+/// needed; a failure resets its context.
+fn walk_config(capture: [u8; 32], walk: &WalkLimits) -> WalkConfig {
     WalkConfig {
         capture,
         checksum_policy: ChecksumPolicy::Observe,
         decoder: LayerDecoder::Layered(Layered {
-            max_tunnel_depth: 4,
-            max_scope_hops: Some(16),
+            max_tunnel_depth: walk.max_tunnel_depth,
+            max_scope_hops: Some(walk.max_scope_hops),
             rejected_tunnel_udp: false,
             transports: Transports::TcpOnly,
         }),
         loss_witnesses: false,
         contexts: Contexts {
             limits: Limits {
-                max_retained_payload: 1024 * 1024,
-                max_fragment_sets: 32,
-                max_fragments_per_set: 128,
+                max_retained_payload: walk.fragment_bytes,
+                max_fragment_sets: walk.fragment_sets,
+                max_fragments_per_set: walk.fragments_per_set,
+                fragment_frame_lifetime: walk.fragment_lifetime,
                 ..Limits::default()
             },
-            max: 16,
+            max: walk.fragment_contexts,
             overflow: Overflow::ResetAll,
             fragments_only: true,
             on_error: OnError::Reset,
@@ -225,34 +220,52 @@ fn walk_config(capture: [u8; 32]) -> WalkConfig {
     }
 }
 
-/// The v1 journal notice for a diagnostic kind, or None for a kind the
-/// journal records elsewhere. Kinds only a snapshot or stream walk produces
-/// are errors.
-fn notice_reason(d: &Diagnostic) -> Result<Option<String>> {
+/// The capture reader limits a profile sets.
+fn capture_limits(profile: &ReplayProfile) -> Result<Limits> {
+    let c = &profile.capture;
+    Ok(Limits {
+        max_input_bytes: usize::try_from(profile.config.max_source_bytes)
+            .map_err(|_| Error::limit("source"))?,
+        max_records: usize::try_from(profile.config.max_records)
+            .map_err(|_| Error::limit("records"))?,
+        max_block_bytes: c.max_block_bytes,
+        max_packet_bytes: c.max_packet_bytes,
+        max_interfaces: c.max_interfaces,
+        max_options: c.max_options,
+        ..Limits::default()
+    })
+}
+
+/// The journal notice for a diagnostic kind, or None for a kind the journal
+/// records elsewhere. Kinds only a snapshot or stream walk produces are
+/// errors.
+fn notice_kind(d: &Diagnostic) -> Result<Option<NoticeKind>> {
     use DiagnosticKind as K;
-    let error = || d.error.as_ref().ok_or_else(|| d.kind.unexpected());
-    let fixed = |reason: &str| Ok(Some(reason.to_owned()));
-    match d.kind {
-        K::LinkDecode => Ok(Some(format!("network_decode:{}", error()?))),
-        K::IpChecksumInvalid => fixed("invalid_ip_checksum_observed_not_repaired"),
-        K::TunnelScopeLimit => fixed("tunnel_scope_limit"),
-        K::FragmentContextsReset => fixed("fragment_context_budget_reset"),
-        K::FragmentContextReset => Ok(Some(format!("fragment_budget_or_error:{}", error()?))),
-        K::Normalization => Ok(Some(format!("network_normalization:{}", error()?))),
-        K::OuterUdpChecksumInvalid => fixed("invalid_outer_udp_checksum_observed_not_repaired"),
-        K::OuterUdpChecksumUnchecked => fixed("unsupported_outer_udp_checksum_operands"),
-        K::OuterUdpRejected => Ok(Some(format!("outer_udp_decode:{}", error()?))),
-        K::TunnelDepthLimit => fixed("tunnel_depth_limit"),
-        K::TunnelRejected => Ok(Some(format!(
-            "tunnel_interpretation_unavailable:{}",
-            error()?
-        ))),
-        K::NotTcp => fixed("non_tcp_observation_retained_in_source"),
-        K::TransportRejected => Ok(Some(format!("tcp_decode:{}", error()?))),
-        K::TransportNotTcp => fixed("transport_not_tcp"),
-        K::TcpChecksumUnchecked => fixed("unsupported_transport_checksum_operands"),
+    use NoticeKind as N;
+    let error = || {
+        d.error
+            .as_ref()
+            .map(|e| e.code)
+            .ok_or_else(|| d.kind.unexpected())
+    };
+    Ok(Some(match d.kind {
+        K::LinkDecode => N::NetworkDecode(error()?),
+        K::IpChecksumInvalid => N::IpChecksumInvalid,
+        K::TunnelScopeLimit => N::TunnelScopeLimit,
+        K::FragmentContextsReset => N::FragmentContextsReset,
+        K::FragmentContextReset => N::FragmentContextReset(error()?),
+        K::Normalization => N::Normalization(error()?),
+        K::OuterUdpChecksumInvalid => N::OuterUdpChecksumInvalid,
+        K::OuterUdpChecksumUnchecked => N::OuterUdpChecksumUnchecked,
+        K::OuterUdpRejected => N::OuterUdpRejected(error()?),
+        K::TunnelDepthLimit => N::TunnelDepthLimit,
+        K::TunnelRejected => N::TunnelRejected(error()?),
+        K::NotTcp => N::NotTcp,
+        K::TransportRejected => N::TransportRejected(error()?),
+        K::TransportNotTcp => N::TransportNotTcp,
+        K::TcpChecksumUnchecked => N::TcpChecksumUnchecked,
         // An invalid TCP checksum is a reason on the segment's decision.
-        K::TcpChecksumInvalid => Ok(None),
+        K::TcpChecksumInvalid => return Ok(None),
         K::TimestampAbsent
         | K::TimestampNotExact
         | K::SnaplenTruncated
@@ -263,8 +276,8 @@ fn notice_reason(d: &Diagnostic) -> Result<Option<String>> {
         | K::MetadataChecksumRejected
         | K::MetadataRejected
         | K::UdpChecksumInvalid
-        | K::UdpChecksumUnchecked => Err(d.kind.unexpected()),
-    }
+        | K::UdpChecksumUnchecked => return Err(d.kind.unexpected()),
+    }))
 }
 
 impl PacketObserver for Pipeline<'_> {
@@ -314,18 +327,21 @@ impl PacketObserver for Pipeline<'_> {
     fn diagnostic(&mut self, d: Diagnostic) -> Result<()> {
         if d.kind == DiagnosticKind::FragmentIncomplete {
             let code = d.fragment.ok_or_else(|| d.kind.unexpected())?;
-            return self.notice(code, &d.packets.iter().map(|p| p.frame).collect::<Vec<_>>());
+            return self.notice(
+                NoticeKind::Fragment(FragmentNotice::of(code)?),
+                d.packets.iter().map(|p| p.frame).collect(),
+            );
         }
-        match notice_reason(&d)? {
-            Some(reason) => self.notice(&reason, &[d.frame]),
+        match notice_kind(&d)? {
+            Some(kind) => self.notice(kind, vec![d.frame]),
             None => Ok(()),
         }
     }
 
     fn link_frame(&mut self, frame: LinkFrame<'_>) -> Result<()> {
         self.notice(
-            &format!("outside_tcp_history:{}", frame.protocol),
-            &[frame.frame],
+            NoticeKind::OutsideTcpHistory(LinkFrameKind::of(frame.protocol)?),
+            vec![frame.frame],
         )
     }
 
@@ -343,8 +359,7 @@ impl PacketObserver for Pipeline<'_> {
             interface: d.scope.interface,
             link_interface: d.scope.link_interface,
             vlans: d.scope.vlans.clone(),
-            // The journal stores the version 1 rendering of the tunnel path.
-            tunnels: d.scope.tunnel.v1_labels(),
+            tunnels: d.scope.tunnel.clone(),
             a,
             b,
         };
@@ -384,7 +399,7 @@ impl PacketObserver for Pipeline<'_> {
             &self.config,
         ) {
             Ok(p) => p,
-            Err(e) => return self.notice(&format!("tcp_input:{e}"), &[frame]),
+            Err(e) => return self.notice(NoticeKind::TcpInputRejected(e.code), vec![frame]),
         };
         let mut decision = self
             .states
@@ -392,13 +407,9 @@ impl PacketObserver for Pipeline<'_> {
             .ok_or_else(|| bad("history_state", "state store finished"))?
             .ingest(&input)?;
         if segment.checksum == wire::Checksum::Invalid {
-            decision
-                .reasons
-                .push("invalid_tcp_checksum_observed_not_repaired".into());
+            decision.reasons.push(Reason::TcpChecksumInvalid);
         } else if segment.checksum == wire::Checksum::NotChecked {
-            decision
-                .reasons
-                .push("unsupported_transport_checksum_operands".into());
+            decision.reasons.push(Reason::TcpChecksumUnchecked);
         }
         let (offset, digest) = self
             .journal
@@ -430,7 +441,7 @@ impl PacketObserver for Pipeline<'_> {
     }
 }
 fn source_hash(path: &Path, c: &Config, cancel: &Cancellation) -> Result<SourceIdentity> {
-    journal::regular(path)?;
+    workspace::regular(path)?;
     let mut f = File::open(path)?;
     let mut b = [0u8; 65536];
     let mut h = Sha256::new();
@@ -456,34 +467,37 @@ fn source_hash(path: &Path, c: &Config, cancel: &Cancellation) -> Result<SourceI
 }
 /// Two streaming source passes. This does not allocate a capture-sized buffer or
 /// call an external parser. Output is a new private workspace; partial workspaces
-/// remain unsealed and can be inspected/recovered explicitly.
+/// remain unsealed and can be inspected/recovered explicitly. A [`Config`]
+/// builds with the default capture and walk limits.
 pub fn analyze_file(
     source: &Path,
     destination: &Path,
-    config: Config,
+    profile: impl Into<ReplayProfile>,
     cancel: &Cancellation,
 ) -> Result<Summary> {
-    config.validate()?;
+    let profile = profile.into();
+    profile.validate()?;
+    let config = profile.config.clone();
     let identity = source_hash(source, &config, cancel)?;
-    journal::new_workspace(destination)?;
-    let q = journal::quota(config.max_disk_bytes);
+    let workspace = Workspace::create(destination, config.max_disk_bytes)?;
+    let q = workspace.quota().clone();
     let writer = Writer::create(
-        &destination.join("journal.bin"),
+        &workspace.path(JOURNAL),
         identity.clone(),
-        config.clone(),
+        profile.clone(),
         q.clone(),
     )?;
     let table = OpenOptions::new()
         .read(true)
         .write(true)
         .create_new(true)
-        .open(destination.join("packets.idx"))?;
+        .open(workspace.path(PACKETS))?;
     let placements = OpenOptions::new()
         .write(true)
         .create_new(true)
-        .open(destination.join("placements.raw"))?;
+        .open(workspace.path(PLACEMENTS))?;
     let states = Store::new(
-        &destination.join("state"),
+        &workspace.path(STATE),
         config.clone(),
         identity.clone(),
         q.clone(),
@@ -506,15 +520,9 @@ pub fn analyze_file(
             sealed: false,
         },
     };
-    let mut walk = LayerWalk::new(walk_config(identity.sha256));
+    let mut walk = LayerWalk::new(walk_config(identity.sha256, &profile.walk));
     let run = (|| -> Result<()> {
-        let limits = Limits {
-            max_input_bytes: usize::try_from(config.max_source_bytes)
-                .map_err(|_| Error::limit("source"))?,
-            max_records: usize::try_from(config.max_records)
-                .map_err(|_| Error::limit("records"))?,
-            ..Limits::default()
-        };
+        let limits = capture_limits(&profile)?;
         let mut reader = CaptureReader::new(File::open(source)?, limits, ParseMode::Strict)?;
         let mut hash = Sha256::new();
         let mut consumed = 0u64;
@@ -526,15 +534,6 @@ pub fn analyze_file(
                 .ok_or_else(|| Error::limit("source"))?;
             if let Some(packet) = Packet::of(&record) {
                 walk.packet(&packet, &mut p, &mut PassThrough)?;
-                if p.summary.packets % config.checkpoint_records == 0 {
-                    let mut e = Encoder::default();
-                    e.u64(p.summary.packets);
-                    e.u64(consumed);
-                    e.hash(&p.journal.previous);
-                    p.table.sync_all()?;
-                    p.placements.sync_all()?;
-                    p.journal.append(journal::CHECKPOINT, &e.0)?;
-                }
             }
         }
         if (SourceIdentity {
@@ -559,9 +558,9 @@ pub fn analyze_file(
         Ok(())
     })();
     if let Err(error) = run {
-        let mut e = Encoder::default();
-        e.text(&error.to_string())?;
-        let _ = p.journal.append(journal::ABORT, &e.0);
+        let _ = p
+            .journal
+            .append(journal::ABORT, &[notice::error_code(error.code)]);
         return Err(error);
     }
     // Windows requires closing the source placement handle before external sort.
@@ -569,26 +568,22 @@ pub fn analyze_file(
     drop(p.table);
     cancel.check()?;
     let total = index::sort_checked(
-        destination,
+        workspace.root(),
         config.sort_entries,
         config.merge_fan_in,
         &q,
         || cancel.check(),
     )?;
     cancel.check()?;
-    let ranges = journal::hash_file(&destination.join("ranges.idx"), config.max_disk_bytes)?;
-    let packets = journal::hash_file(&destination.join("packets.idx"), config.max_disk_bytes)?;
-    let mut seal = Encoder::default();
-    seal.u64(p.summary.packets);
-    seal.u64(p.summary.tcp_records);
-    seal.u64(p.summary.notices);
-    seal.u64(total);
-    seal.hash(&ranges.sha256);
-    seal.u64(ranges.bytes);
-    seal.hash(&packets.sha256);
-    seal.u64(packets.bytes);
-    p.journal.append(journal::SEAL, &seal.0)?;
-    journal::sync_directory(destination)?;
+    workspace.seal(
+        &mut p.journal,
+        [
+            p.summary.packets,
+            p.summary.tcp_records,
+            p.summary.notices,
+            total,
+        ],
+    )?;
     p.summary.intervals = total;
     p.summary.disk_high_water = q.borrow().peak;
     p.summary.sealed = true;
@@ -602,16 +597,17 @@ pub fn verify_file(
     replay: &Path,
     cancel: &Cancellation,
 ) -> Result<Summary> {
-    let mut old = Reader::open(&workspace.join("journal.bin"))?;
+    let mut old = Reader::open(&workspace.join(JOURNAL))?;
     while old.next_record()?.is_some() {}
     if !old.sealed {
         return Err(bad("history_verify", "unsealed input journal"));
     }
-    let summary = analyze_file(source, replay, old.header.config.clone(), cancel)?;
-    for name in ["journal.bin", "ranges.idx", "packets.idx"] {
+    let summary = analyze_file(source, replay, old.header.profile.clone(), cancel)?;
+    for name in SEALED {
         cancel.check()?;
-        if journal::hash_file(&workspace.join(name), old.header.config.max_disk_bytes)?
-            != journal::hash_file(&replay.join(name), old.header.config.max_disk_bytes)?
+        let maximum = old.header.profile.config.max_disk_bytes;
+        if workspace::hash_file(&workspace.join(name), maximum)?
+            != workspace::hash_file(&replay.join(name), maximum)?
         {
             return Err(bad(
                 "history_replay",
@@ -630,7 +626,7 @@ pub fn recover_file(
     allow_torn_tail: bool,
     cancel: &Cancellation,
 ) -> Result<Summary> {
-    let mut reader = Reader::open(&old.join("journal.bin"))?;
+    let mut reader = Reader::open(&old.join(JOURNAL))?;
     let mut prefix = reader.header.bytes;
     loop {
         match reader.next_record() {
@@ -647,13 +643,13 @@ pub fn recover_file(
             Err(e) => return Err(e),
         }
     }
-    if source_hash(source, &reader.header.config, cancel)? != reader.header.source {
+    if source_hash(source, &reader.header.profile.config, cancel)? != reader.header.source {
         return Err(bad("history_recovery", "changed source"));
     }
-    let result = analyze_file(source, new, reader.header.config.clone(), cancel)?;
-    let mut a = File::open(old.join("journal.bin"))?.take(prefix);
-    let mut b = File::open(new.join("journal.bin"))?.take(prefix);
-    if journal::hash_reader(&mut a, prefix)? != journal::hash_reader(&mut b, prefix)? {
+    let result = analyze_file(source, new, reader.header.profile.clone(), cancel)?;
+    let mut a = File::open(old.join(JOURNAL))?.take(prefix);
+    let mut b = File::open(new.join(JOURNAL))?.take(prefix);
+    if workspace::hash_reader(&mut a, prefix)? != workspace::hash_reader(&mut b, prefix)? {
         return Err(bad(
             "history_recovery",
             "new replay does not reproduce valid original prefix",

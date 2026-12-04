@@ -26,7 +26,7 @@ fn sll2_link_interfaces_remain_separate_through_spill_journal_and_replay() {
     assert_eq!(generations.len(), 2);
     let mut payloads = Vec::new();
     for generation in generations {
-        let range = history.range(generation, 0, 0, 3).unwrap().encode();
+        let range = history.range(generation, 0, 0, 3).unwrap().json().encode();
         assert!(!range.contains("conflicting_bytes"));
         assert!(range.contains("6f6e65") ^ range.contains("74776f"));
         payloads.push(range);
@@ -70,8 +70,8 @@ fn reverse_tunnel_directions_share_generation_and_distinct_tunnels_do_not() {
         assert_eq!(generations.len(), 2, "{kind}: one generation per tunnel");
         let mut matched = 0;
         for generation in generations {
-            let forward = history.range(generation, 0, 0, 3).unwrap().encode();
-            let reverse = history.range(generation, 1, 0, 3).unwrap().encode();
+            let forward = history.range(generation, 0, 0, 3).unwrap().json().encode();
+            let reverse = history.range(generation, 1, 0, 3).unwrap().json().encode();
             if forward.contains("616263") {
                 assert!(
                     reverse.contains("78797a"),

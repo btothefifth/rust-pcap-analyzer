@@ -2,7 +2,7 @@
 use crate::{
     bad,
     codec::{Decoder, Encoder},
-    journal::{remove_owned, Quota},
+    workspace::{self, remove_owned, Quota},
     Error, Result,
 };
 use std::{
@@ -139,9 +139,9 @@ pub fn sort_checked(
     if !(2..=1_000_000).contains(&entries) || !(2..=64).contains(&fan_in) {
         return Err(bad("history_sort", "invalid sort budgets"));
     }
-    let input = root.join("placements.raw");
+    let input = root.join(workspace::PLACEMENTS);
     let mut source = BufReader::with_capacity(65536, File::open(&input)?);
-    let runs = root.join("sort");
+    let runs = root.join(workspace::SORT);
     fs::create_dir(&runs)?;
     let mut count = 0u64;
     let mut total = 0u64;
@@ -185,7 +185,7 @@ pub fn sort_checked(
         let f = OpenOptions::new()
             .write(true)
             .create_new(true)
-            .open(root.join("ranges.idx"))?;
+            .open(root.join(workspace::RANGES))?;
         f.sync_all()?;
         fs::remove_dir(runs)?;
         return Ok(0);
@@ -237,7 +237,10 @@ pub fn sort_checked(
         pass += 1;
         count = next;
     }
-    fs::rename(runs.join(format!("{pass}-0.idx")), root.join("ranges.idx"))?;
+    fs::rename(
+        runs.join(format!("{pass}-0.idx")),
+        root.join(workspace::RANGES),
+    )?;
     fs::remove_dir(runs)?;
     Ok(total)
 }
@@ -247,7 +250,7 @@ pub struct Index {
 }
 impl Index {
     pub fn open(path: &Path) -> Result<Self> {
-        crate::journal::regular(path)?;
+        workspace::regular(path)?;
         let file = File::open(path)?;
         let n = file.metadata()?.len();
         if n % WIDTH as u64 != 0 {

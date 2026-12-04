@@ -1,6 +1,7 @@
 //! TCP generation ownership: which connection instance owns each segment.
 use super::assembler::{sequence_delta, OverlapPolicy, StreamAssembler, StreamResult};
 use super::loss::{HeaderDisposition, UnretainedHeader};
+use super::ownership::{self, Basis, Class, Control, Handshake, OwnershipPolicy, Survey};
 use crate::provenance::PacketId;
 use crate::wire::{Endpoint, Scope, TcpSegment};
 use crate::{Error, ErrorCode, Limits, Result};
@@ -352,26 +353,6 @@ impl TcpTracker {
             _ => false,
         }
     }
-    fn opening_syn_owner(
-        &self,
-        history: &[usize],
-        direction: usize,
-        sequence: u32,
-        when: Option<i128>,
-    ) -> Option<usize> {
-        let same_syn = history.iter().rev().copied().find(|id| {
-            let f = &self.flows[*id];
-            f.closed_at.is_none() && self.active_at(f, when) && f.syn[direction] == Some(sequence)
-        });
-        let simultaneous = history.last().copied().filter(|id| {
-            let f = &self.flows[*id];
-            f.closed_at.is_none()
-                && self.active_at(f, when)
-                && f.first_payload_at.is_none()
-                && f.can_accept_opposite_syn(direction)
-        });
-        same_syn.or(simultaneous)
-    }
     pub(super) fn arrival(&self) -> Arrival {
         Arrival {
             ordinal: self.next_input,
@@ -426,104 +407,36 @@ impl TcpTracker {
         direction: usize,
         when: Option<i128>,
         segment: &TcpSegment,
-    ) -> Owner {
-        let history = self.keys.get(key).map_or(&[][..], Vec::as_slice);
-        if segment.syn() && !segment.ack() {
-            return self
-                .opening_syn_owner(history, direction, segment.sequence, when)
-                .map_or(Owner::New { midstream: false }, Owner::Existing);
-        }
-        if history.is_empty() {
-            return Owner::New { midstream: true };
-        }
-        let mut candidates = Vec::new();
-        let mut closed_candidates = Vec::new();
-        let mut closed_final_ack_candidates = Vec::new();
-        let mut conflicting_syn = false;
-        for id in history {
-            let f = &self.flows[*id];
-            if !self.active_at(f, when) {
-                continue;
+    ) -> Result<Owner> {
+        let policy = FlowOwnership {
+            tracker: self,
+            history: self.keys.get(key).map_or(&[][..], Vec::as_slice),
+            when,
+            segment,
+        };
+        let (owner, basis) = ownership::owner(&policy, &Control::of(segment, direction))?;
+        let id = |c: &ownership::Candidate<()>| policy.history[c.generation];
+        Ok(match owner {
+            // The most recent generation that already holds this SYN owns it.
+            ownership::Owner::Existing(found) if basis == Basis::RepeatedSyn => {
+                Owner::Existing(found.last().map(id).ok_or_else(|| {
+                    Error::new(
+                        ErrorCode::Invariant,
+                        0,
+                        "tcp_owner",
+                        "repeated SYN without owner",
+                    )
+                })?)
             }
-            if segment.syn()
-                && segment.ack()
-                && f.acknowledges_syn(1 - direction, segment.acknowledgement) == Some(false)
-            {
-                conflicting_syn |= f.closed_at.is_none() && self.plausible(f, direction, segment);
-                continue;
+            ownership::Owner::Existing(found) if found.len() == 1 => Owner::Existing(id(&found[0])),
+            ownership::Owner::Existing(found) => Owner::Unresolved(Assignment::Ambiguous {
+                candidate_flow_ids: found.iter().map(id).collect(),
+            }),
+            ownership::Owner::New { midstream } => Owner::New { midstream },
+            ownership::Owner::Unassigned(reason) => {
+                Owner::Unresolved(Assignment::Unassigned { reason })
             }
-            if segment.syn()
-                && segment.ack()
-                && f.completes_handshake(
-                    direction,
-                    segment.sequence,
-                    segment.acknowledgement,
-                    self.next_input,
-                    self.limits.max_stream_span as i64,
-                )
-            {
-                candidates.push(*id);
-                continue;
-            }
-            if self.plausible(f, direction, segment) {
-                if segment.syn() && f.syn[direction].is_some_and(|isn| isn != segment.sequence) {
-                    conflicting_syn |= f.closed_at.is_none();
-                    continue;
-                }
-                if f.closed_at.is_some() {
-                    closed_candidates.push(*id);
-                    if Self::is_final_ack(f, direction, segment) {
-                        closed_final_ack_candidates.push(*id);
-                    }
-                } else {
-                    candidates.push(*id);
-                }
-            }
-        }
-        if closed_final_ack_candidates.len() == 1
-            && closed_candidates.len() == 1
-            && candidates.is_empty()
-        {
-            Owner::Existing(closed_final_ack_candidates[0])
-        } else if !closed_candidates.is_empty() {
-            if segment.syn() && candidates.is_empty() {
-                // A SYN establishes a new generation even when the initial
-                // SYN was not captured (for example, an observed SYN-ACK).
-                Owner::New { midstream: true }
-            } else if candidates.is_empty() {
-                Owner::Unresolved(Assignment::Unassigned {
-                    reason: "closed_generation_requires_syn",
-                })
-            } else {
-                let mut possible = closed_candidates;
-                possible.extend(candidates);
-                possible.sort_unstable();
-                Owner::Unresolved(Assignment::Ambiguous {
-                    candidate_flow_ids: possible,
-                })
-            }
-        } else if candidates.len() > 1 {
-            Owner::Unresolved(Assignment::Ambiguous {
-                candidate_flow_ids: candidates,
-            })
-        } else if let Some(id) = candidates.first() {
-            Owner::Existing(*id)
-        } else if conflicting_syn {
-            Owner::Unresolved(Assignment::Unassigned {
-                reason: "conflicting_syn_for_generation",
-            })
-        } else {
-            let all_expired = history
-                .iter()
-                .all(|id| !self.active_at(&self.flows[*id], when));
-            if all_expired || segment.syn() {
-                Owner::New { midstream: true }
-            } else {
-                Owner::Unresolved(Assignment::Unassigned {
-                    reason: "sequence_outside_known_generations",
-                })
-            }
-        }
+        })
     }
     /// TCP payload bytes currently held across all generations in this tracker.
     pub fn retained_payload_bytes(&self) -> usize {
@@ -564,7 +477,7 @@ impl TcpTracker {
     ) -> Result<usize> {
         let (key, direction) = FlowKey::new(scope, segment.source, segment.destination);
         self.retained_after(
-            &self.owner(&key, direction, when, segment),
+            &self.owner(&key, direction, when, segment)?,
             direction,
             segment,
         )
@@ -577,7 +490,7 @@ impl TcpTracker {
         when: Option<i128>,
         segment: TcpSegment,
     ) -> Result<Assignment> {
-        let owner = self.owner(key, direction, when, &segment);
+        let owner = self.owner(key, direction, when, &segment)?;
         let retained = self.retained_after(&owner, direction, &segment)?;
         if retained > self.limits.max_retained_payload {
             return Err(Error::limit("tcp_retained_payload"));
@@ -754,5 +667,112 @@ impl TcpTracker {
             });
         }
         Ok(output)
+    }
+}
+
+/// The tracker's ownership policy: generations expire after the idle horizon,
+/// a closed generation takes only its exact final ACK, and a segment has at
+/// most one owner. Several possible owners make it ambiguous.
+struct FlowOwnership<'a> {
+    tracker: &'a TcpTracker,
+    /// Flow ids of the tuple's generations, oldest first.
+    history: &'a [usize],
+    when: Option<i128>,
+    segment: &'a TcpSegment,
+}
+
+impl FlowOwnership<'_> {
+    fn flow(&self, generation: usize) -> &Flow {
+        &self.tracker.flows[self.history[generation]]
+    }
+}
+
+impl OwnershipPolicy for FlowOwnership<'_> {
+    type Placement = ();
+
+    fn generations(&self) -> usize {
+        self.history.len()
+    }
+
+    fn handshake(&self, generation: usize) -> Handshake {
+        let f = self.flow(generation);
+        Handshake {
+            syn: f.syn,
+            midstream: f.midstream,
+            open: f.closed_at.is_none() && self.tracker.active_at(f, self.when),
+            quiet: f.first_payload_at.is_none(),
+        }
+    }
+
+    fn origin(&self) {}
+
+    fn classify(&self, generation: usize, c: &Control, placements: &mut Vec<()>) -> Result<Class> {
+        let (tracker, f, segment) = (self.tracker, self.flow(generation), self.segment);
+        let direction = c.direction;
+        if !tracker.active_at(f, self.when) {
+            return Ok(Class::Expired);
+        }
+        if c.syn() && f.acknowledges_syn(c.peer(), c.acknowledgement) == Some(false) {
+            return Ok(Class::ConflictingSyn {
+                open: f.closed_at.is_none() && tracker.plausible(f, direction, segment),
+            });
+        }
+        if c.syn()
+            && f.completes_handshake(
+                direction,
+                c.sequence,
+                c.acknowledgement,
+                tracker.next_input,
+                tracker.limits.max_stream_span as i64,
+            )
+        {
+            placements.push(());
+            return Ok(Class::Open);
+        }
+        if !tracker.plausible(f, direction, segment) {
+            return Ok(Class::Excluded);
+        }
+        if c.syn() && f.syn[direction].is_some_and(|isn| isn != c.sequence) {
+            return Ok(Class::ConflictingSyn {
+                open: f.closed_at.is_none(),
+            });
+        }
+        placements.push(());
+        Ok(if f.closed_at.is_some() {
+            Class::Closed {
+                final_ack: TcpTracker::is_final_ack(f, direction, segment),
+            }
+        } else {
+            Class::Open
+        })
+    }
+
+    fn resolve(&self, survey: Survey<()>, c: &Control) -> ownership::Owner<()> {
+        use ownership::Owner as O;
+        let closed = survey.candidates.iter().filter(|x| x.closed).count();
+        let open = survey.candidates.len() - closed;
+        if survey.final_ack.len() == 1 && closed == 1 && open == 0 {
+            return O::Existing(survey.candidates);
+        }
+        if closed != 0 {
+            return if c.syn() && open == 0 {
+                // A SYN establishes a new generation even when the initial
+                // SYN was not captured (for example, an observed SYN-ACK).
+                O::New { midstream: true }
+            } else if open == 0 {
+                O::Unassigned("closed_generation_requires_syn")
+            } else {
+                O::Existing(survey.candidates)
+            };
+        }
+        if open != 0 {
+            O::Existing(survey.candidates)
+        } else if survey.conflicting_syn {
+            O::Unassigned("conflicting_syn_for_generation")
+        } else if survey.all_expired || c.syn() {
+            O::New { midstream: true }
+        } else {
+            O::Unassigned("sequence_outside_known_generations")
+        }
     }
 }

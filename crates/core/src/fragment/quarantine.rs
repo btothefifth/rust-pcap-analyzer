@@ -1,8 +1,6 @@
 //! Disputed fragment sets: conflicting bytes or lengths quarantine a set.
 use super::prefix::PrefixInspector;
-use super::set::{
-    append_pending, update_metadata, Assembly, Disputed, Mode, Part, ReassemblyStats,
-};
+use super::set::{append_pending, update_metadata, Assembly, Disputed, Part, ReassemblyStats};
 use crate::provenance::{EvidenceBytes, PacketId};
 use crate::wire::{Datagram, FragmentInfo};
 use crate::{Error, Result};
@@ -20,7 +18,6 @@ impl<V> Assembly<V> {
         arrival: &Datagram,
         info: &FragmentInfo,
         end: usize,
-        mode: Mode,
         stats: &mut ReassemblyStats,
     ) -> Option<Quarantine> {
         let conflict = self.conflict(arrival, info, end, stats);
@@ -32,8 +29,7 @@ impl<V> Assembly<V> {
             None => conflict?,
         };
         let stop = end.min(bound);
-        let piece_len = if mode == Mode::Observing
-            && self.next_inspection_len.is_some_and(|next| next <= bound)
+        let piece_len = if self.next_inspection_len.is_some_and(|next| next <= bound)
             && stop > self.prefix.payload.len()
         {
             stop.saturating_sub(info.offset)
@@ -53,7 +49,6 @@ impl<V> Assembly<V> {
         info: &FragmentInfo,
         plan: Quarantine,
         admitted_packets: Option<Vec<PacketId>>,
-        mode: Mode,
         inspector: &mut dyn PrefixInspector<V>,
     ) -> Result<Disputed<V>> {
         let retained = admitted_packets.is_some();
@@ -113,10 +108,7 @@ impl<V> Assembly<V> {
                 more: true,
             });
             prefix.declared_payload_len = length + 1;
-            let next = match mode {
-                Mode::Observing => inspector.inspect_disputed(prefix, &self.packets),
-                Mode::Replay => None,
-            };
+            let next = inspector.inspect_disputed(prefix, &self.packets);
             if retained {
                 self.next_inspection_len = next.map(|n| n.max(length + 1));
             }
@@ -140,8 +132,8 @@ impl<V> Assembly<V> {
         {
             return None;
         }
-        // A fragment can violate more than one rule. V1 history records the
-        // overlap verdict first, then a range violation, then a disputed end.
+        // A fragment can violate more than one rule. The overlap verdict comes
+        // first, then a range violation, then a disputed end.
         let boundary = self
             .end
             .unwrap_or(65_535)
