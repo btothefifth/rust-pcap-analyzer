@@ -1,4 +1,4 @@
-# Streaming evidence contract — candidate v1
+# Streaming evidence contract — candidate v2
 
 This is the written contract for the delivered source. The local Windows native
 gate for the current source passed; that is not a claim of API stability,
@@ -75,16 +75,24 @@ binding for the streaming run.
 
 Run IDs must be unique in the consumer's namespace for distinct runs. Replaying a
 run for deterministic verification intentionally reuses its run ID and config.
-Sequence, session, offsets, byte extents and exact timestamps are decimal strings;
-JSON numbers are used only for bounded small fields such as ports and flags.
-`timestamp_ns` is null when absent or not exactly representable; raw timestamp
-clock metadata remains available in the packet event.
+One integer rule holds for every v2 output, events and snapshot reports alike: a
+value whose Rust type is 32 bits wide or narrower (ports, flags, link types,
+lengths typed `u32`, directions, counts typed `u32`) is a JSON number; every
+64-bit or wider value (`u64`, `i64`, `usize`, `i128`: frames, record and data
+offsets, sequences, ids, sessions, byte extents, nanosecond timestamps, counters)
+is a decimal string, because JSON consumers, the desktop JavaScript included,
+cannot hold 64-bit integers exactly. The packet event's `timestamp` is
+`{"unix_ns", "raw": {"ticks", "resolution_code", "offset_seconds"}}`: `unix_ns` is
+null when the time is absent or not exactly representable in nanoseconds, and
+`raw` is null when the record has no timestamp. A packet reference is
+`{"frame", "record_offset"}` and an error is `{"code", "field"}`: the core error
+code and the stable field label, never error text.
 
 ## Event envelope and byte representation
 
 Each NDJSON line contains `event`, `previous_sha256`, and `event_sha256`. Event
-fields are defined structurally by `event.schema.json`. `schema` is
-`pcap-evidence.event.v1`. The callback API receives the typed `Event` before JSON
+fields are defined structurally by `docs/schemas/event.v2.schema.json` (its
+`$defs/line` is the line). `schema` is `pcap-evidence.event.v2`. The callback API receives the typed `Event` before JSON
 serialization; callback consumers need not parse text at all. `Event::data` is a
 typed `Payload`, one variant per shape the stream emits, and `Event::kind()`
 follows from it. Data a plugin supplies itself stays JSON: `Payload::Open`,
@@ -92,13 +100,12 @@ follows from it. Data a plugin supplies itself stays JSON: `Payload::Open`,
 sink adds fields through `Event::extend`, only under the `depth_` and `product_`
 namespaces, never over a field of the data, and only on object data; extensions
 render after the data's own fields. `Event::data_json()` is the rendered `data`
-member, and the typed rendering is byte-identical to the JSON the stream built
-before payloads were typed, so event hashes did not change.
+member.
 
 The first previous hash is 32 zero bytes. For every line:
 
 ```
-SHA256("pcap-evidence/event/v1\0" bytes || previous_digest_32_bytes || exact_event_JSON_bytes)
+SHA256("pcap-evidence/event/v2\0" bytes || previous_digest_32_bytes || exact_event_JSON_bytes)
 ```
 
 The exact serializer output matters: reordering keys, altering whitespace or
@@ -124,8 +131,10 @@ The DNP3 projection is TCP-only, source-bound and scoped to one capture/session/
 window/generation; it retains exact fragment participant evidence and does not
 change generic transaction events or pair separate UDP datagrams. Consumers
 should retain events whose types they do not yet interpret. A future incompatible
-contract must change the schema identifier; v1 is still a release-review
-candidate, not a promised Rust ABI.
+contract must change the schema identifier; v2 is still a release-review
+candidate, not a promised Rust ABI. v2 replaced v1 without a v1 writer: the
+integer rule, the packet reference, span, timestamp and error encodings, and the
+transaction and diagnostic vocabularies changed together.
 
 The DNP3 projection and the snapshot report's DNP3 confirmation candidates come
 from one correlator (`pcap_evidence_protocols::dnp3::confirm`) with one rule set.
@@ -144,11 +153,12 @@ the boundary evidence explicitly (`correlate::BoundaryEvidence`): an application
 without its reconstructed flow has no verified boundary and an ambiguous
 context; only a caller that attests otherwise gets a verified one. Work and fragment budgets are the
 configured `max_correlation_checks` and `max_protocol_messages`; the DNP3 decoder
-also starts from the configured limits. The verdict uses the streaming status
-vocabulary: the snapshot's `candidate_confirmation` is `candidate` with reason
-`unique_verified_stream_fragment_identifiers_not_receipt_or_causality`,
-`unmatched_confirmation` is `incomplete`, and `ambiguous` keeps its name and
-reason.
+also starts from the configured limits. Both engines render the typed verdict
+(`ConfirmationVerdict`) through one table: a candidate is `candidate` with reason
+`unique_verified_fragment_identifiers_not_receipt_or_causality`, an unmatched
+confirmation is `incomplete`, each ambiguity is `ambiguous` with its own reason,
+and an unverified fragment is `unsupported` with the failed check's field label.
+An unverified fragment's `protocol.issue` carries the decoder's error object.
 
 ## Transactions
 
@@ -198,24 +208,39 @@ rendered `transaction:unit:function` text.
   truncation adds `cut_at: "gap_or_window_end"`, because its runs also end at window
   boundaries.
 
-Each engine renders the typed verdict through one table: `v1_vocabulary` in the snapshot
-and `stream_v1` here. The two vocabularies differ only in names; plan package P8 unifies
-them.
+Both engines render the typed verdict through one table,
+`pcap_evidence_protocols::transaction::Verdict::{status, reason}`; the status is
+from the shared status set (`core::status::EvidenceStatus`) and the reason is the
+same in every engine and protocol. A Modbus `read_mapping` carries the verdict's
+status and reason.
 
-| Verdict | Snapshot status / reason | Stream status / reason |
+| Verdict | Status | Reason |
 |---|---|---|
-| pair | `candidate_pair` / `matching_protocol_identifiers_not_attack_proof` | `candidate` / `matching_identifiers_not_causality` |
-| pair, unverified boundary | `candidate_unverified_boundary` / protocol reason | `candidate` / `candidate_unverified_boundary` |
-| inconsistent | `inconsistent_response` / `request_response_pdu_fields_disagree` | `rejected` / `inconsistent_response` |
-| competing observation | `ambiguous` / `competing_modbus_observation` | `ambiguous` / same |
-| identifier reuse, same direction | `ambiguous` / protocol reason | `ambiguous` / `identifier_reuse_or_direction_conflict` |
-| unanswered | `unanswered` / `response_not_observed` | `incomplete` / `unanswered_in_window` |
-| orphan | `orphan_response` / `request_not_observed` | `incomplete` / `orphan_response` |
-| missing side in transport loss | `incomplete` / `{response,request}_may_lie_in_transport_loss` | same |
-| no response expected, unsolicited, confirmation | own status / reason | `observed` / same reason |
-| unsupported, unverified, unpairable | `unclassified` / reason | `unsupported` / same reason |
-| transport discontinuity | `unclassified` / `modbus_transport_discontinuity` | `incomplete` / same |
-| ambiguous context | `ambiguous` / `ambiguous_stream_context` | same |
+| pair | `candidate` | `matching_identifiers_not_causality` |
+| pair, unverified boundary | `candidate` | `candidate_unverified_boundary` |
+| inconsistent | `rejected` | `inconsistent_response` |
+| competing observation | `ambiguous` | `competing_observation` |
+| identifier reuse | `ambiguous` | `identifier_reuse` |
+| directions not opposite | `ambiguous` | `request_response_capture_directions_not_opposite` |
+| unanswered | `incomplete` | `response_not_observed` |
+| orphan | `incomplete` | `request_not_observed` |
+| missing side in transport loss | `incomplete` | `{response,request}_may_lie_in_transport_loss` |
+| application fragments missing | `incomplete` | `application_fragments_missing` |
+| no response expected | `observed` | `captured_function_explicitly_suppresses_response` |
+| unsolicited | `observed` | `no_request_required` |
+| confirmation | `observed` | `fragment_confirmation_observed_pairing_not_implemented` |
+| unverified | `unsupported` | the failed check's field label |
+| unsupported function or role | `unsupported` | `function_or_role_not_supported` |
+| unpairable shape or role | `unsupported` | `invalid_or_unsupported_pdu_shape_or_endpoint_role` |
+| capture scope invalid, MBAP metadata mismatch | `unsupported` | `modbus_transaction_capture_scope_invalid`, `modbus_mbap_metadata_mismatch` |
+| transport discontinuity | `incomplete` | `transport_discontinuity` |
+| ambiguous context | `ambiguous` | `ambiguous_stream_context` |
+
+Packet diagnostics have one vocabulary too, `core::pipeline::DiagnosticKind::as_str`
+(for example `timestamp_absent`, `timestamp_not_exact_nanoseconds`,
+`snaplen_truncated_packet`, `link_decode_rejected`); a `diagnostic` event's `reason`
+is that name or one of the stream's own, and its `error` is the decoder's error
+object or null.
 
 ## Provenance and relations
 

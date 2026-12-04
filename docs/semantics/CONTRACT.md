@@ -156,8 +156,10 @@ The existing envelope schemas stay at v1. New optional nested fields are:
   `application_object_evidence` used by opt-in depth consumers.
 - Streaming Modbus message: `semantic_subset`.
 
-The nested schemas are `pcap-evidence.semantic-subset.v1` and
-`pcap-evidence.modbus-alternatives.v1`; `semantic.schema.json` describes them.
+The nested schemas are `pcap-evidence.semantic-subset.v2` and
+`pcap-evidence.modbus-alternatives.v2`; `docs/schemas/semantic-subset.v2.schema.json`
+and `docs/schemas/modbus-alternatives.v2.schema.json` describe them. v2 replaced
+v1 when errors became `{code, field}` (no offset, no detail text).
 Strict consumers that disallow additive application-data fields must update or
 version their projection. Exact serialized outputs and event hashes change;
 regenerate source-bound projections and fixtures rather than rehashing old logs

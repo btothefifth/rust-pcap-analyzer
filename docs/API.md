@@ -254,9 +254,8 @@ status, json)` carries data a caller builds as JSON. `Output::message` takes
 as given. Sinks add fields with `Event::extend(name, value)`, which refuses names
 outside `depth_`/`product_`, a name already present and non-object data, and read
 them back with `extension`/`extensions`. `event.data_json()` renders the payload
-followed by its extensions, and `event.json(run_id, sequence)` the whole event;
-the bytes, and so the event hashes, are those of `pcap-evidence.event.v1`
-unchanged. See [streaming/CONTRACT.md](streaming/CONTRACT.md).
+followed by its extensions, and `event.json(run_id, sequence)` the whole
+`pcap-evidence.event.v2` event. See [streaming/CONTRACT.md](streaming/CONTRACT.md).
 
 ## Full offline analysis and labels
 
@@ -467,11 +466,30 @@ budget; output beyond the budget fails the run rather than truncating it.
 
 ## JSON representation
 
-Report schemas are explicitly named `pcap-evidence.*.v1`. Exact timestamps and large
-signed offsets are serialized as decimal strings; do not round them through JSON
-floating-point numbers. Packet ordinal and record offset are distinct. Stream and
-protocol byte objects carry length, digest and source spans; payload hex is opt-in
-except the explicit `packet` extraction command.
+Every output names its schema (`pcap-evidence.analysis.v2`, `inspect.v2`,
+`packet.v2`, `index-verification.v2`, `event.v2`, `semantic-subset.v2`,
+`modbus-alternatives.v2`, `depth.v2`, `history-app.v2`; the BGP and history store
+outputs keep their own ids). The schema files are in [schemas/](schemas/README.md)
+and the `schemas` gate validates every golden output against them.
+
+One integer rule: a value whose Rust type is 32 bits wide or narrower is a JSON
+number; a 64-bit or wider value (`u64`, `i64`, `usize`, `i128`) is a decimal
+string, small `usize` indexes included; do not round them through JSON
+floating-point numbers. The rule follows the type, so a wire field that a decoder
+widens to `u64` (product framing numbers, depth `wire_unsigned` values, semantic
+`unsigned` values) is a string. Directions (0 or 1) are numbers.
+
+One packet reference `{"frame", "record_offset"}` (packet ordinal and record
+offset are distinct), one span `{"frame", "record_offset", "packet_start",
+"start", "end"}`, one evidence object `{"byte_length", "reconstructed_sha256",
+"packets", "spans"}` (the snapshot adds `hex` with `--include-payload`) and one
+timestamp `{"unix_ns", "raw": {"ticks", "resolution_code", "offset_seconds"}}`
+in every v2 output. An interface clock is `{"resolution_code", "offset_seconds"}`.
+Errors are `{"code", "field"}`: the code from the core error table and the stable
+field label, never error text. Enumerations (`parse_mode`, `checksum_policy`,
+`overlap_policy`, record kinds, detector strength, endian) are their `as_str`
+names. Claims that an output does not establish are present and `false`.
+Payload hex is opt-in except the explicit `packet` extraction command.
 
 Every provenance span names the original packet ID, a byte interval in the derived
 object, and a starting byte offset **inside the captured packet**, not inside its
