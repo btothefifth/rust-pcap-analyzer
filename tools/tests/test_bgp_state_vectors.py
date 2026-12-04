@@ -1,10 +1,12 @@
 """Independent fixture arithmetic only; this does not execute the Rust reducer."""
-from pathlib import Path
+
 import hashlib
 import struct
 import unittest
 
-FIXTURE = Path(__file__).with_name("fixtures") / "bgp_state.hex"
+from tools.tests import PRODUCT_FIXTURES
+
+FIXTURE = PRODUCT_FIXTURES / "bgp_state.hex"
 
 
 def vectors():
@@ -33,9 +35,13 @@ class WireArithmetic(unittest.TestCase):
         self.v = vectors()
 
     def test_fixed_extents(self):
-        expected = {"announce": (45, 2), "withdraw": (27, 2),
-                    "notification": (23, 3), "keepalive": (19, 4),
-                    "duplicate_origin": (49, 2)}
+        expected = {
+            "announce": (45, 2),
+            "withdraw": (27, 2),
+            "notification": (23, 3),
+            "keepalive": (19, 4),
+            "duplicate_origin": (49, 2),
+        }
         self.assertEqual(set(self.v), set(expected))
         for name, (length, kind) in expected.items():
             self.assertEqual(len(self.v[name]), length)

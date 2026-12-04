@@ -1,0 +1,16 @@
+# Tool configuration only. The Python in this repository is not a distributable package:
+# it is the local gate and fixture generators (scripts/) and the tooling (tools/), all
+# imported from the repository root as `scripts.…` and `tools.…`.
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+# Python sources only: ruff would otherwise also reformat code blocks in Markdown.
+extend-exclude = ["target", "out", ".local-tooling", ".local-build", "*.md"]
+
+[tool.ruff.lint]
+# pycodestyle, pyflakes, isort and bugbear. Nothing stricter.
+select = ["E", "W", "F", "I", "B"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["scripts", "tools"]

@@ -1,8 +1,7 @@
 import hashlib
 import json
-from pathlib import Path
 import unittest
-
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 MATRIX = ROOT / "docs" / "product" / "bgp-support-matrix.json"
@@ -29,12 +28,8 @@ class BgpSupportMatrixTests(unittest.TestCase):
         cls.matrix = json.loads(MATRIX.read_text(encoding="utf-8"))
 
     def test_schema_and_authority_are_pinned(self):
-        self.assertEqual(
-            self.matrix["schema"], "pcap-evidence.bgp-support-matrix.v1"
-        )
-        self.assertEqual(
-            self.matrix["authority"], "docs/product/BGP_COMPLETION.md"
-        )
+        self.assertEqual(self.matrix["schema"], "pcap-evidence.bgp-support-matrix.v1")
+        self.assertEqual(self.matrix["authority"], "docs/product/BGP_COMPLETION.md")
         self.assertTrue((ROOT / self.matrix["authority"]).is_file())
 
     def test_every_declared_profile_area_has_exactly_one_current_row(self):
@@ -97,9 +92,7 @@ class BgpSupportMatrixTests(unittest.TestCase):
             self.assertIn(selector, help_detail)
 
     def test_no_row_claims_full_qualification_before_all_gates_exist(self):
-        qualified = [
-            entry for entry in self.matrix["entries"] if entry["state"] == "qualified"
-        ]
+        qualified = [entry for entry in self.matrix["entries"] if entry["state"] == "qualified"]
         self.assertEqual(qualified, [])
 
 

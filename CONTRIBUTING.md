@@ -18,15 +18,23 @@ python3 scripts/check.py full    # adds release tests, feature profiles, ABI, mu
 ```
 
 Run `quick` while you work and `full` before a change lands. `full` is the
-acceptance signal; hosted CI only repeats it. Each gate writes its log to
-`out/check/<commit>/`, which git ignores. `python3 scripts/check.py --list`
-prints the gates, and any gate can be run by name.
+acceptance signal; hosted CI only repeats it. `python3 scripts/check.py research`
+runs the research-tooling tests and catalog audit on their own; `full` includes
+them. Each gate writes its log to `out/check/<commit>/`, which git ignores.
+`python3 scripts/check.py --list` prints the gates, and any gate can be run by
+name.
 
-One test-only Python package is needed for the schema tests:
+Two development-only Python packages are needed: the `ruff` formatter and
+linter (the `python-lint` gate) and `jsonschema` (schema tests). Install them,
+pinned, into the ignored `.local-tooling/` directory, which the gate looks in
+first:
 
 ```sh
-python3 -m pip install -r scripts/requirements-qualification.txt
+python3 -m venv .local-tooling/venv
+.local-tooling/venv/bin/python -m pip install -r scripts/requirements-dev.txt
 ```
+
+Format Python with `.local-tooling/venv/bin/ruff format .`.
 
 `golden/` pins the output of every command-line tool over the checked-in
 fixtures. If a change is meant to alter output, regenerate with

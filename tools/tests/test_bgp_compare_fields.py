@@ -1,4 +1,5 @@
 """Finite availability/schema controls; native producer join is a separate gate."""
+
 import copy
 import hashlib
 import json
@@ -19,10 +20,29 @@ def fixture(*, action="withdraw", projection=True):
     row["event"] = {"parse_status": "decoded_update_candidate", "issues": []}
     row["field_availability"] = {
         "schema": "pcap-evidence.bgp.route-field-availability.v1",
-        "source_reference": {key: row.get(key) for key in ("sequence_ordinal", "source_sha256", "store_seal", "record_ordinal", "record_offset", "record_sha256", "entry_index")},
+        "source_reference": {
+            key: row.get(key)
+            for key in (
+                "sequence_ordinal",
+                "source_sha256",
+                "store_seal",
+                "record_ordinal",
+                "record_offset",
+                "record_sha256",
+                "entry_index",
+            )
+        },
         "route_projection_complete": projection,
         "status": "complete" if projection else "incomplete",
-        "routes": [{"route_index": "0", "action": action, "prefix": copy.deepcopy(route["prefix"]), "path_id": None}]}
+        "routes": [
+            {
+                "route_index": "0",
+                "action": action,
+                "prefix": copy.deepcopy(route["prefix"]),
+                "path_id": None,
+            }
+        ],
+    }
     row["schema"] = "pcap-evidence.bgp.evidence-row.v2"
     rebind_rows(row, manifest)
     manifest["schema"] = "pcap-evidence.bgp.evidence-manifest.v2"
@@ -35,11 +55,34 @@ def seal(row, manifest):
     raw = json.dumps(row, separators=(",", ":")).encode() + b"\n"
     manifest["rows_bytes"] = str(len(raw))
     manifest["rows_sha256"] = hashlib.sha256(raw).hexdigest()
-    keys = ("schema", "complete", "rows", "rows_bytes", "rows_sha256", "rows_digest_scope", "sequence", "semantic_profile", "replay_relationship", "window", "coverage", "source_authenticated", "endpoint_state_claimed", "resume_cursor_supported", "comparison_fields", "field_availability_schema")
+    keys = (
+        "schema",
+        "complete",
+        "rows",
+        "rows_bytes",
+        "rows_sha256",
+        "rows_digest_scope",
+        "sequence",
+        "semantic_profile",
+        "replay_relationship",
+        "window",
+        "coverage",
+        "source_authenticated",
+        "endpoint_state_claimed",
+        "resume_cursor_supported",
+        "comparison_fields",
+        "field_availability_schema",
+    )
     payload = {key: manifest[key] for key in keys}
     seq = manifest["sequence"]
-    payload["sequence"] = {key: seq[key] for key in ("schema", "ordering", "independent_checkpoints", "entries", "sequence_digest")}
-    manifest["semantic_identity"] = hashlib.sha256(b"pcap-evidence/bgp-evidence-manifest/v2\0" + json.dumps(payload, separators=(",", ":")).encode()).hexdigest()
+    payload["sequence"] = {
+        key: seq[key]
+        for key in ("schema", "ordering", "independent_checkpoints", "entries", "sequence_digest")
+    }
+    manifest["semantic_identity"] = hashlib.sha256(
+        b"pcap-evidence/bgp-evidence-manifest/v2\0"
+        + json.dumps(payload, separators=(",", ":")).encode()
+    ).hexdigest()
     return raw
 
 
@@ -52,7 +95,11 @@ class PerFieldComparisonTests(unittest.TestCase):
         for action in ("withdraw", "announce"):
             row, manifest = fixture(action=action)
             document = convert(row, manifest)
-            results = {r["field"]: r for r in bgp.compare(document, document)["rows"] if r["group"] == "nlri"}
+            results = {
+                r["field"]: r
+                for r in bgp.compare(document, document)["rows"]
+                if r["group"] == "nlri"
+            }
             for field in ("route_actions", "route_prefixes"):
                 self.assertEqual(results[field]["result"], "agreement")
             for field in ("routes", "semantic_identity"):
@@ -81,7 +128,9 @@ class PerFieldComparisonTests(unittest.TestCase):
             lambda r, m: r["field_availability"]["routes"][0].update(route_index="1"),
             lambda r, m: r["field_availability"]["routes"].clear(),
             lambda r, m: r["field_availability"]["routes"][0]["prefix"].update(extra=None),
-            lambda r, m: r["observation"]["message_detail"].update(route_projection_incomplete=True),
+            lambda r, m: r["observation"]["message_detail"].update(
+                route_projection_incomplete=True
+            ),
             lambda r, m: m.update(field_availability_schema="unknown"),
         )
         for mutation in mutations:
@@ -103,14 +152,28 @@ class PerFieldComparisonTests(unittest.TestCase):
             row["observation"]["routes"][0]["path_id"] = valid_id
             row["field_availability"]["routes"][0]["path_id"] = valid_id
             document = convert(row, manifest)
-            self.assertEqual(document["observations"][0]["fields"]["nlri"]["route_prefixes"]["value"][0]["path_id"], valid_id)
+            self.assertEqual(
+                document["observations"][0]["fields"]["nlri"]["route_prefixes"]["value"][0][
+                    "path_id"
+                ],
+                valid_id,
+            )
             self.assertEqual(bgp.validate(document), document)
-            self.assertEqual(next(r for r in bgp.compare(document, document)["rows"] if r["field"] == "route_prefixes")["result"], "agreement")
+            self.assertEqual(
+                next(
+                    r
+                    for r in bgp.compare(document, document)["rows"]
+                    if r["field"] == "route_prefixes"
+                )["result"],
+                "agreement",
+            )
             bad = copy.deepcopy(document)
-            bad["observations"][0]["evidence"]["observation"]["routes"][0]["path_id"] = bool(valid_id)
-            for consumer in (lambda: bgp.validate(bad), lambda: bgp.compare(bad, document)):
+            bad["observations"][0]["evidence"]["observation"]["routes"][0]["path_id"] = bool(
+                valid_id
+            )
+            for consumer in (bgp.validate, lambda value, peer=document: bgp.compare(value, peer)):
                 with self.assertRaisesRegex(InvalidResearch, "raw observation path id"):
-                    consumer()
+                    consumer(bad)
 
     def test_reloaded_manifest_sequence_and_interpretation_versions_close(self):
         row, manifest = fixture()
@@ -132,8 +195,10 @@ class PerFieldComparisonTests(unittest.TestCase):
                 bgp.validate(bad)
         legacy_row, legacy_raw, legacy_manifest = native_export()
         legacy = bgp.from_native(legacy_raw, legacy_manifest)
-        for mode_key, value in (("comparison_fields", "per-field-v2"),
-                                ("field_availability_schema", "pcap-evidence.bgp.route-field-availability.v1")):
+        for mode_key, value in (
+            ("comparison_fields", "per-field-v2"),
+            ("field_availability_schema", "pcap-evidence.bgp.route-field-availability.v1"),
+        ):
             bad_legacy = copy.deepcopy(legacy)
             bad_legacy["native_evidence"][mode_key] = value
             with self.assertRaisesRegex(InvalidResearch, "retained legacy native manifest"):
@@ -150,11 +215,15 @@ class PerFieldComparisonTests(unittest.TestCase):
         row, manifest = fixture()
         self.assertEqual(convert(row, manifest)["producer"]["version"], "evidence-row.v2")
         _, raw, legacy_manifest = native_export()
-        self.assertEqual(bgp.from_native(raw, legacy_manifest)["producer"]["version"], "evidence-row.v1")
+        self.assertEqual(
+            bgp.from_native(raw, legacy_manifest)["producer"]["version"], "evidence-row.v1"
+        )
 
     def test_native_prefix_shape_rejects_host_bits_and_ipv6_zone_alias(self):
-        for prefix in ({"afi": 1, "safi": 1, "length": 24, "address": "192.0.2.1"},
-                       {"afi": 2, "safi": 1, "length": 64, "address": "fe80::%eth0"}):
+        for prefix in (
+            {"afi": 1, "safi": 1, "length": 24, "address": "192.0.2.1"},
+            {"afi": 2, "safi": 1, "length": 64, "address": "fe80::%eth0"},
+        ):
             row, manifest = fixture()
             row["observation"]["routes"][0]["prefix"] = copy.deepcopy(prefix)
             row["field_availability"]["routes"][0]["prefix"] = copy.deepcopy(prefix)
@@ -165,7 +234,11 @@ class PerFieldComparisonTests(unittest.TestCase):
         row, manifest = fixture()
         raw = seal(row, manifest)
         with self.assertRaisesRegex(InvalidResearch, "digest mismatch"):
-            bgp.from_native(raw.replace(b'"withdraw"', b'"announce"'), manifest, comparison_fields="per-field-v2")
+            bgp.from_native(
+                raw.replace(b'"withdraw"', b'"announce"'),
+                manifest,
+                comparison_fields="per-field-v2",
+            )
         manifest["field_availability_schema"] = "unknown"
         with self.assertRaises(InvalidResearch):
             bgp.from_native(raw, manifest, comparison_fields="per-field-v2")
@@ -192,8 +265,12 @@ class PerFieldComparisonTests(unittest.TestCase):
         row, manifest = fixture()
         document = convert(row, manifest)
         for mutation in (
-            lambda d: d["observations"][0]["fields"]["nlri"]["route_actions"]["value"][0].update(action="announce"),
-            lambda d: d["observations"][0]["field_coverage"]["nlri"].update(route_actions="partial"),
+            lambda d: d["observations"][0]["fields"]["nlri"]["route_actions"]["value"][0].update(
+                action="announce"
+            ),
+            lambda d: d["observations"][0]["field_coverage"]["nlri"].update(
+                route_actions="partial"
+            ),
             lambda d: d["observations"][0]["evidence"]["field_availability"].update(extra=None),
             lambda d: d["native_evidence"].update(field_availability_schema="unknown"),
         ):
@@ -211,7 +288,9 @@ class PerFieldComparisonTests(unittest.TestCase):
         document["observations"][0].pop("evidence")
         document["observations"][0]["coverage"]["nlri"] = "complete"
         document["observations"][0]["field_coverage"]["nlri"]["route_actions"] = "partial"
-        result = next(r for r in bgp.compare(document, document)["rows"] if r["field"] == "route_actions")
+        result = next(
+            r for r in bgp.compare(document, document)["rows"] if r["field"] == "route_actions"
+        )
         self.assertEqual(result["result"], "not_comparable")
         self.assertEqual(result["reason"], "per_field_coverage_gap")
 
@@ -224,8 +303,12 @@ class PerFieldComparisonTests(unittest.TestCase):
         external["producer"]["origin"] = "independent_fixture"
         external["producer"]["id"] = "independent-fields"
         external["observations"][0].pop("evidence")
-        external["observations"][0]["fields"]["nlri"]["route_actions"]["value"][0]["action"] = "announce"
-        result = next(r for r in bgp.compare(native, external)["rows"] if r["field"] == "route_actions")
+        external["observations"][0]["fields"]["nlri"]["route_actions"]["value"][0]["action"] = (
+            "announce"
+        )
+        result = next(
+            r for r in bgp.compare(native, external)["rows"] if r["field"] == "route_actions"
+        )
         self.assertEqual(result["result"], "disagreement")
         self.assertEqual(result["reason"], "normalized_value_differs")
 

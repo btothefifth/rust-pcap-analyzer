@@ -4,22 +4,39 @@ A self-hash is NOT a trust boundary. `build` checks bytes/links; only `verify`
 regenerates the canonical analysis with a trusted executable and compares every
 stored projection. A receipt does not make a subsequently mutable database trusted.
 """
+
 from __future__ import annotations
+
 import argparse
 import hashlib
 import json
 import os
-from pathlib import Path
 import sqlite3
 import subprocess
 import sys
 import tempfile
+from pathlib import Path
 from typing import Any, BinaryIO, Iterator
-from .common import (InvalidEvidence, bounded_lines, canonical, digest_file, digest_hex,
-                     load_json, publish_new, signed, small_int, time_key, unsigned)
+
+from .common import (
+    InvalidEvidence,
+    bounded_lines,
+    canonical,
+    digest_file,
+    digest_hex,
+    load_json,
+    publish_new,
+    signed,
+    small_int,
+    time_key,
+    unsigned,
+)
 
 DOMAIN = b"pcap-evidence/event/v1\0"
 SCHEMA_ID = "pcap-evidence.analytics.v1"
+# SQLite keeps this text in sqlite_master and it is compared when an index is opened, so
+# its bytes are part of the format. A trailing backslash joins two source lines without
+# changing them.
 SCHEMA = """
 CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
 CREATE TABLE events(seq TEXT PRIMARY KEY, seq_sort TEXT NOT NULL UNIQUE,
@@ -31,7 +48,8 @@ CREATE TABLE packets(frame TEXT PRIMARY KEY, frame_sort TEXT NOT NULL UNIQUE,
  interface INTEGER NOT NULL, sha256 TEXT NOT NULL, timestamp_ns TEXT, ts_sort TEXT,
  raw_timestamp TEXT NOT NULL) WITHOUT ROWID;
 CREATE TABLE sessions(session TEXT PRIMARY KEY, transport TEXT, source_ip TEXT,
- source_port INTEGER, destination_ip TEXT, destination_port INTEGER, key_json TEXT NOT NULL) WITHOUT ROWID;
+ source_port INTEGER, destination_ip TEXT, destination_port INTEGER, key_json TEXT NOT NULL)\
+ WITHOUT ROWID;
 CREATE TABLE event_packets(seq TEXT NOT NULL REFERENCES events(seq),
  frame TEXT NOT NULL REFERENCES packets(frame), PRIMARY KEY(seq,frame)) WITHOUT ROWID;
 CREATE TABLE spans(seq TEXT NOT NULL REFERENCES events(seq), ordinal INTEGER NOT NULL,
@@ -55,10 +73,17 @@ CREATE INDEX facts_lookup ON facts(key,value,seq);
 CREATE INDEX constraints_scope ON stream_constraints(session,direction);
 """
 TABLE_KEYS = {
-    "meta": "key", "events": "seq_sort", "packets": "frame_sort", "sessions": "session",
-    "event_packets": "seq,frame", "spans": "seq,ordinal", "relations": "seq,target",
-    "facts": "seq,key,value", "stream_constraints": "seq",
+    "meta": "key",
+    "events": "seq_sort",
+    "packets": "frame_sort",
+    "sessions": "session",
+    "event_packets": "seq,frame",
+    "spans": "seq,ordinal",
+    "relations": "seq,target",
+    "facts": "seq,key,value",
+    "stream_constraints": "seq",
 }
+
 
 class ChainReader:
     def __init__(self, file: BinaryIO, max_line: int = 8 * 1024 * 1024):
@@ -74,7 +99,11 @@ class ChainReader:
             if self.complete is not None:
                 raise InvalidEvidence("events after capture.complete")
             wrapper = load_json(line)
-            if type(wrapper) is not dict or set(wrapper) != {"event", "previous_sha256", "event_sha256"}:
+            if type(wrapper) is not dict or set(wrapper) != {
+                "event",
+                "previous_sha256",
+                "event_sha256",
+            }:
                 raise InvalidEvidence("invalid hash-chain wrapper")
             event = wrapper["event"]
             if type(event) is not dict or event.get("schema") != "pcap-evidence.event.v1":
@@ -91,7 +120,11 @@ class ChainReader:
             if unsigned(event.get("sequence")) != self.count:
                 raise InvalidEvidence("noncontiguous event sequence")
             run = event.get("run_id")
-            if not isinstance(run, str) or not 1 <= len(run.encode()) <= 128 or any(ord(c) < 32 for c in run):
+            if (
+                not isinstance(run, str)
+                or not 1 <= len(run.encode()) <= 128
+                or any(ord(c) < 32 for c in run)
+            ):
                 raise InvalidEvidence("invalid run ID")
             if self.count == 1:
                 if event.get("kind") != "capture.start":
@@ -112,7 +145,12 @@ class ChainReader:
 
 
 def schema_rows(db: sqlite3.Connection) -> list[tuple]:
-    return list(db.execute("SELECT type,name,tbl_name,sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY type,name"))
+    return list(
+        db.execute(
+            "SELECT type,name,tbl_name,sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' "
+            "ORDER BY type,name"
+        )
+    )
 
 
 def connect_read(path: Path) -> sqlite3.Connection:
@@ -165,11 +203,26 @@ def primitive_facts(data: Any, prefix: str = "", depth: int = 0) -> Iterator[tup
         yield prefix, value
 
 
-def _project(db: sqlite3.Connection, wrapper: dict, e: dict, source: BinaryIO | None,
-             source_size: int | None, frame_count: int) -> tuple[int, int]:
+def _project(
+    db: sqlite3.Connection,
+    wrapper: dict,
+    e: dict,
+    source: BinaryIO | None,
+    source_size: int | None,
+    frame_count: int,
+) -> tuple[int, int]:
     seq = e["sequence"]
-    kind, status, session, direction, protocol = (e.get(k) for k in ("kind", "status", "session", "direction", "protocol"))
-    if not isinstance(kind, str) or status not in {"observed", "candidate", "ambiguous", "incomplete", "unsupported", "rejected"}:
+    kind, status, session, direction, protocol = (
+        e.get(k) for k in ("kind", "status", "session", "direction", "protocol")
+    )
+    if not isinstance(kind, str) or status not in {
+        "observed",
+        "candidate",
+        "ambiguous",
+        "incomplete",
+        "unsupported",
+        "rejected",
+    }:
         raise InvalidEvidence("invalid event kind/status")
     if session is not None:
         unsigned(session)
@@ -177,9 +230,21 @@ def _project(db: sqlite3.Connection, wrapper: dict, e: dict, source: BinaryIO | 
         small_int(direction, 1)
     if protocol is not None and (not isinstance(protocol, str) or len(protocol) > 128):
         raise InvalidEvidence("invalid protocol identifier")
-    db.execute("INSERT INTO events VALUES (?,?,?,?,?,?,?,?,?,?)",
-               (seq, f"{int(seq):020d}", kind, status, session, direction, protocol,
-                wrapper["previous_sha256"], wrapper["event_sha256"], canonical(e).decode()))
+    db.execute(
+        "INSERT INTO events VALUES (?,?,?,?,?,?,?,?,?,?)",
+        (
+            seq,
+            f"{int(seq):020d}",
+            kind,
+            status,
+            session,
+            direction,
+            protocol,
+            wrapper["previous_sha256"],
+            wrapper["event_sha256"],
+            canonical(e).decode(),
+        ),
+    )
     data = e.get("data")
     if not isinstance(data, dict):
         raise InvalidEvidence("event.data must be an object")
@@ -194,30 +259,58 @@ def _project(db: sqlite3.Connection, wrapper: dict, e: dict, source: BinaryIO | 
         expected = digest_hex(data["packet_sha256"])
         if source_size is not None and offset + cap > source_size:
             raise InvalidEvidence("packet outside supplied source")
-        if source is not None and hashlib.sha256(packet_at(source, offset, cap)).digest() != expected:
+        if (
+            source is not None
+            and hashlib.sha256(packet_at(source, offset, cap)).digest() != expected
+        ):
             raise InvalidEvidence("packet bytes disagree with source")
         ns = data.get("timestamp_ns")
-        db.execute("INSERT INTO packets VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)", (
-            frame, f"{int(frame):020d}", str(record_offset), str(offset), cap,
-            small_int(data["original_length"]), small_int(data["link_type"]),
-            small_int(data["section"]), small_int(data["interface"]), expected.hex(),
-            ns, time_key(ns), canonical(data.get("raw_timestamp")).decode(),
-        ))
+        db.execute(
+            "INSERT INTO packets VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (
+                frame,
+                f"{int(frame):020d}",
+                str(record_offset),
+                str(offset),
+                cap,
+                small_int(data["original_length"]),
+                small_int(data["link_type"]),
+                small_int(data["section"]),
+                small_int(data["interface"]),
+                expected.hex(),
+                ns,
+                time_key(ns),
+                canonical(data.get("raw_timestamp")).decode(),
+            ),
+        )
         frame_count += 1
     if kind == "flow.start":
         if session is None:
             raise InvalidEvidence("flow.start without session ID")
         key = data["key"]
-        db.execute("INSERT INTO sessions VALUES (?,?,?,?,?,?,?)", (
-            session, key["transport"], key["source_ip"], small_int(key["source_port"], 65535),
-            key["destination_ip"], small_int(key["destination_port"], 65535), canonical(key).decode(),
-        ))
+        db.execute(
+            "INSERT INTO sessions VALUES (?,?,?,?,?,?,?)",
+            (
+                session,
+                key["transport"],
+                key["source_ip"],
+                small_int(key["source_port"], 65535),
+                key["destination_ip"],
+                small_int(key["destination_port"], 65535),
+                canonical(key).decode(),
+            ),
+        )
     evidence = e.get("evidence")
     if type(evidence) is not dict:
         raise InvalidEvidence("missing typed evidence")
     refs = evidence.get("packets")
     spans = evidence.get("spans")
-    if not isinstance(refs, list) or not isinstance(spans, list) or len(refs) > 100_000 or len(spans) > 100_000:
+    if (
+        not isinstance(refs, list)
+        or not isinstance(spans, list)
+        or len(refs) > 100_000
+        or len(spans) > 100_000
+    ):
         raise InvalidEvidence("invalid/excessive evidence references")
     frame_set = set()
     for ref in refs:
@@ -238,12 +331,16 @@ def _project(db: sqlite3.Connection, wrapper: dict, e: dict, source: BinaryIO | 
         start, end, local = (unsigned(span[k]) for k in ("start", "end", "packet_start"))
         if frame not in frame_set or start != cursor or end <= start or end > length:
             raise InvalidEvidence("noncontiguous or unreferenced source span")
-        row = db.execute("SELECT record_offset,data_offset,caplen FROM packets WHERE frame=?", (frame,)).fetchone()
+        row = db.execute(
+            "SELECT record_offset,data_offset,caplen FROM packets WHERE frame=?", (frame,)
+        ).fetchone()
         if row is None or row[0] != span["record_offset"] or local + end - start > row[2]:
             raise InvalidEvidence("span exceeds its source packet")
         if source is not None:
             reconstructed.update(packet_at(source, int(row[1]) + local, end - start))
-        db.execute("INSERT INTO spans VALUES (?,?,?,?,?,?)", (seq, ordinal, frame, local, start, end))
+        db.execute(
+            "INSERT INTO spans VALUES (?,?,?,?,?,?)", (seq, ordinal, frame, local, start, end)
+        )
         cursor = end
     if cursor != length:
         raise InvalidEvidence("spans do not cover reconstructed bytes")
@@ -261,15 +358,27 @@ def _project(db: sqlite3.Connection, wrapper: dict, e: dict, source: BinaryIO | 
         if unsigned(target) >= int(seq):
             raise InvalidEvidence("forward or self event relationship")
         db.execute("INSERT INTO relations VALUES (?,?)", (seq, target))
-        db.execute("INSERT OR IGNORE INTO event_packets SELECT ?,frame FROM event_packets WHERE seq=?", (seq, target))
+        db.execute(
+            "INSERT OR IGNORE INTO event_packets SELECT ?,frame FROM event_packets WHERE seq=?",
+            (seq, target),
+        )
     interval = e.get("stream_range")
     if interval is not None:
         start, end = signed(interval["start"], 64), signed(interval["end"], 64)
         if start > end:
             raise InvalidEvidence("inverted stream range")
         if kind in {"stream.gap", "stream.conflict"}:
-            db.execute("INSERT INTO stream_constraints VALUES (?,?,?,?,?,?)",
-                       (seq, session, direction, str(start), str(end), str(data.get("reason", data.get("policy", "")))))
+            db.execute(
+                "INSERT INTO stream_constraints VALUES (?,?,?,?,?,?)",
+                (
+                    seq,
+                    session,
+                    direction,
+                    str(start),
+                    str(end),
+                    str(data.get("reason", data.get("policy", ""))),
+                ),
+            )
     omitted = 0
     if kind == "protocol.message":
         for count, (key, value) in enumerate(primitive_facts(data)):
@@ -281,16 +390,27 @@ def _project(db: sqlite3.Connection, wrapper: dict, e: dict, source: BinaryIO | 
             for header in data.get("headers", []):
                 value = header.get("value", {}).get("text")
                 if isinstance(value, str) and len(value.encode()) <= 2048:
-                    db.execute("INSERT OR IGNORE INTO facts VALUES (?,?,?)", (seq, "http." + header["name"], value))
+                    db.execute(
+                        "INSERT OR IGNORE INTO facts VALUES (?,?,?)",
+                        (seq, "http." + header["name"], value),
+                    )
     return frame_count, omitted
 
 
-def build(log: BinaryIO, destination: Path, *, source: Path | None,
-          max_line: int = 8 * 1024 * 1024, max_disk: int | None = None) -> dict:
+def build(
+    log: BinaryIO,
+    destination: Path,
+    *,
+    source: Path | None,
+    max_line: int = 8 * 1024 * 1024,
+    max_disk: int | None = None,
+) -> dict:
     destination = destination.resolve()
     if destination.exists():
         raise FileExistsError(destination)
-    fd, filename = tempfile.mkstemp(prefix=".evidence-index-", suffix=".sqlite", dir=destination.parent)
+    fd, filename = tempfile.mkstemp(
+        prefix=".evidence-index-", suffix=".sqlite", dir=destination.parent
+    )
     os.close(fd)
     temp = Path(filename)
     db = sqlite3.connect(temp)
@@ -313,7 +433,9 @@ def build(log: BinaryIO, destination: Path, *, source: Path | None,
             if reader.count % 1000 == 0:
                 db.commit()
                 if max_disk is not None:
-                    used = sum(p.stat().st_size for p in (temp, Path(str(temp) + "-wal")) if p.exists())
+                    used = sum(
+                        p.stat().st_size for p in (temp, Path(str(temp) + "-wal")) if p.exists()
+                    )
                     if used > max_disk:
                         raise InvalidEvidence("index disk budget exceeded")
         if reader.start is None or reader.complete is None:
@@ -322,16 +444,27 @@ def build(log: BinaryIO, destination: Path, *, source: Path | None,
         if unsigned(final["packets"]) != count:
             raise InvalidEvidence("completion packet count mismatch")
         expected_source = digest_hex(final["source_sha256"]).hex()
-        if source is not None and (source.stat().st_size != unsigned(final["source_bytes"]) or digest_file(source) != expected_source):
+        if source is not None and (
+            source.stat().st_size != unsigned(final["source_bytes"])
+            or digest_file(source) != expected_source
+        ):
             raise InvalidEvidence("source identity mismatch")
         config = reader.start["data"]["config"]
-        metadata = dict(schema=SCHEMA_ID, run_id=reader.run_id, source_sha256=expected_source,
-                        source_bytes=final["source_bytes"], events=str(reader.count), packets=str(count),
-                        terminal_event_sha256=reader.previous.hex(), config=config,
-                        config_sha256=hashlib.sha256(canonical(config)).hexdigest(),
-                        implementation=reader.start["data"]["implementation"],
-                        verification="source_bytes_and_spans_checked" if source else "event_chain_only",
-                        semantic_replay_verified=False, metadata_values_not_indexed=omitted)
+        metadata = dict(
+            schema=SCHEMA_ID,
+            run_id=reader.run_id,
+            source_sha256=expected_source,
+            source_bytes=final["source_bytes"],
+            events=str(reader.count),
+            packets=str(count),
+            terminal_event_sha256=reader.previous.hex(),
+            config=config,
+            config_sha256=hashlib.sha256(canonical(config)).hexdigest(),
+            implementation=reader.start["data"]["implementation"],
+            verification="source_bytes_and_spans_checked" if source else "event_chain_only",
+            semantic_replay_verified=False,
+            metadata_values_not_indexed=omitted,
+        )
         for key, value in metadata.items():
             _meta(db, key, value)
         db.commit()
@@ -357,13 +490,20 @@ def build(log: BinaryIO, destination: Path, *, source: Path | None,
 def replay_args(config: dict, source: Path, run_id: str) -> list[str]:
     args = ["analyze", str(source.resolve()), "--run-id", run_id]
     options = {
-        "max_active_keys": "active-flows", "max_active_payload": "active-bytes",
-        "window_payload": "window-bytes", "window_packets": "window-packets",
-        "idle_frames": "idle-frames", "max_tunnel_contexts": "tunnel-contexts",
-        "max_tunnel_depth": "tunnel-depth", "fragment_payload": "fragment-bytes",
-        "max_event_bytes": "event-bytes", "max_plugin_bytes": "plugin-bytes",
-        "max_plugin_events": "plugin-events", "max_probe_bytes": "probe-bytes",
-        "max_source_bytes": "source-bytes", "max_detectors": "detectors",
+        "max_active_keys": "active-flows",
+        "max_active_payload": "active-bytes",
+        "window_payload": "window-bytes",
+        "window_packets": "window-packets",
+        "idle_frames": "idle-frames",
+        "max_tunnel_contexts": "tunnel-contexts",
+        "max_tunnel_depth": "tunnel-depth",
+        "fragment_payload": "fragment-bytes",
+        "max_event_bytes": "event-bytes",
+        "max_plugin_bytes": "plugin-bytes",
+        "max_plugin_events": "plugin-events",
+        "max_probe_bytes": "probe-bytes",
+        "max_source_bytes": "source-bytes",
+        "max_detectors": "detectors",
         "idle_timeout_ns": "idle-ns",
     }
     for key, option in options.items():
@@ -372,11 +512,17 @@ def replay_args(config: dict, source: Path, run_id: str) -> list[str]:
             raise InvalidEvidence("invalid replay configuration")
         args += ["--" + option, str(value)]
     limits = {
-        "max_block_bytes": "block-bytes", "max_packet_bytes": "packet-bytes",
-        "max_interfaces": "interfaces", "max_options": "options", "max_stream_span": "stream-span",
-        "max_fragment_sets": "fragment-sets", "max_fragments_per_set": "fragments-per-set",
-        "fragment_frame_lifetime": "fragment-lifetime", "max_protocol_messages": "native-messages",
-        "max_application_bytes": "application-bytes", "max_correlation_checks": "correlation-checks",
+        "max_block_bytes": "block-bytes",
+        "max_packet_bytes": "packet-bytes",
+        "max_interfaces": "interfaces",
+        "max_options": "options",
+        "max_stream_span": "stream-span",
+        "max_fragment_sets": "fragment-sets",
+        "max_fragments_per_set": "fragments-per-set",
+        "fragment_frame_lifetime": "fragment-lifetime",
+        "max_protocol_messages": "native-messages",
+        "max_application_bytes": "application-bytes",
+        "max_correlation_checks": "correlation-checks",
     }
     for key, option in limits.items():
         args += ["--" + option, str(config["container_limits"][key])]
@@ -387,17 +533,25 @@ def replay_args(config: dict, source: Path, run_id: str) -> list[str]:
         if not isinstance(ports, list) or not ports:
             raise InvalidEvidence("CLI replay currently requires nonempty configured port lists")
         args += ["--" + option, ",".join(str(small_int(p, 65535)) for p in ports)]
-    for enabled, option in ((config["include_payload"], "include-payload"),
-                            (config["allow_port_hints"], "allow-port-hints"),
-                            (config["parse_mode"] == "evidence", "evidence"),
-                            (config["checksums"] == "RequireValid", "strict-checksums")):
+    for enabled, option in (
+        (config["include_payload"], "include-payload"),
+        (config["allow_port_hints"], "allow-port-hints"),
+        (config["parse_mode"] == "evidence", "evidence"),
+        (config["checksums"] == "RequireValid", "strict-checksums"),
+    ):
         if enabled:
             args.append("--" + option)
     return args
 
 
-def verify(database: Path, source: Path, binary: Path, *, timeout: float = 3600,
-           expected_config_sha256: str | None = None) -> dict:
+def verify(
+    database: Path,
+    source: Path,
+    binary: Path,
+    *,
+    timeout: float = 3600,
+    expected_config_sha256: str | None = None,
+) -> dict:
     db = connect_read(database)
     try:
         meta = read_meta(db)
@@ -409,47 +563,76 @@ def verify(database: Path, source: Path, binary: Path, *, timeout: float = 3600,
             raise FileNotFoundError(f"trusted replay executable unavailable: {binary}")
         with tempfile.TemporaryDirectory(prefix="pcap-index-replay-") as directory:
             directory = Path(directory)
-            log, errors, rebuilt = (directory / name for name in ("events.ndjson", "stderr.txt", "rebuilt.sqlite"))
+            log, errors, rebuilt = (
+                directory / name for name in ("events.ndjson", "stderr.txt", "rebuilt.sqlite")
+            )
             with log.open("wb") as output, errors.open("wb") as stderr:
-                run = subprocess.run([str(binary.resolve()), *replay_args(meta["config"], source, meta["run_id"])],
-                                     stdout=output, stderr=stderr, timeout=timeout, check=False)
+                run = subprocess.run(
+                    [str(binary.resolve()), *replay_args(meta["config"], source, meta["run_id"])],
+                    stdout=output,
+                    stderr=stderr,
+                    timeout=timeout,
+                    check=False,
+                )
             if run.returncode != 0:
                 with errors.open("rt", errors="replace") as detail_file:
                     detail = detail_file.read(4096)
                 raise InvalidEvidence(f"canonical replay failed ({run.returncode}): {detail}")
             with log.open("rb") as stream:
-                build(stream, rebuilt, source=source, max_line=small_int(meta["config"]["max_event_bytes"]))
+                build(
+                    stream,
+                    rebuilt,
+                    source=source,
+                    max_line=small_int(meta["config"]["max_event_bytes"]),
+                )
             other = connect_read(rebuilt)
             try:
-                    for table, order in TABLE_KEYS.items():
-                        # Iterating cursors, not fetchall: even whole-database comparison is bounded.
-                        left = db.execute(f"SELECT * FROM {table} ORDER BY {order}")
-                        right = other.execute(f"SELECT * FROM {table} ORDER BY {order}")
-                        try:
-                            while True:
-                                a, b = left.fetchone(), right.fetchone()
-                                if a != b:
-                                    raise InvalidEvidence(f"canonical replay disagrees with index table {table}")
-                                if a is None:
-                                    break
-                        finally:
-                            # Explicitly release cursors before Windows removes the
-                            # rebuilt database from the temporary replay directory.
-                            left.close()
-                            right.close()
+                for table, order in TABLE_KEYS.items():
+                    # Iterating cursors, not fetchall: even whole-database comparison is bounded.
+                    left = db.execute(f"SELECT * FROM {table} ORDER BY {order}")
+                    right = other.execute(f"SELECT * FROM {table} ORDER BY {order}")
+                    try:
+                        while True:
+                            a, b = left.fetchone(), right.fetchone()
+                            if a != b:
+                                raise InvalidEvidence(
+                                    f"canonical replay disagrees with index table {table}"
+                                )
+                            if a is None:
+                                break
+                    finally:
+                        # Explicitly release cursors before Windows removes the
+                        # rebuilt database from the temporary replay directory.
+                        left.close()
+                        right.close()
             finally:
                 other.close()
-        return dict(status="PASS", verification="source_and_canonical_replay_and_all_projections",
-                    source_sha256=meta["source_sha256"], config_sha256=meta["config_sha256"],
-                    binary_sha256=digest_file(binary), events=meta["events"], packets=meta["packets"])
+        return dict(
+            status="PASS",
+            verification="source_and_canonical_replay_and_all_projections",
+            source_sha256=meta["source_sha256"],
+            config_sha256=meta["config_sha256"],
+            binary_sha256=digest_file(binary),
+            events=meta["events"],
+            packets=meta["packets"],
+        )
     finally:
         db.close()
 
 
-def query(database: Path, *, protocol: str | None = None, session: str | None = None,
-          ip: str | None = None, port: int | None = None, start_ns: str | None = None,
-          end_ns: str | None = None, metadata: tuple[str, str] | None = None,
-          kind: str | None = None, limit: int = 100) -> Iterator[dict]:
+def query(
+    database: Path,
+    *,
+    protocol: str | None = None,
+    session: str | None = None,
+    ip: str | None = None,
+    port: int | None = None,
+    start_ns: str | None = None,
+    end_ns: str | None = None,
+    metadata: tuple[str, str] | None = None,
+    kind: str | None = None,
+    limit: int = 100,
+) -> Iterator[dict]:
     if not 1 <= limit <= 1_000_000:
         raise ValueError("limit must be 1..1000000")
     if start_ns is not None and end_ns is not None and signed(start_ns) > signed(end_ns):
@@ -480,11 +663,21 @@ def query(database: Path, *, protocol: str | None = None, session: str | None = 
         if end_ns is not None:
             clauses.append("p.ts_sort<=?")
             values.append(time_key(end_ns))
-        conditions.append("EXISTS(SELECT 1 FROM event_packets ep JOIN packets p ON p.frame=ep.frame WHERE " + " AND ".join(clauses) + ")")
+        conditions.append(
+            "EXISTS(SELECT 1 FROM event_packets ep JOIN packets p ON p.frame=ep.frame WHERE "
+            + " AND ".join(clauses)
+            + ")"
+        )
     if metadata is not None:
-        conditions.append("EXISTS(SELECT 1 FROM facts f WHERE f.seq=e.seq AND f.key=? AND f.value=?)")
+        conditions.append(
+            "EXISTS(SELECT 1 FROM facts f WHERE f.seq=e.seq AND f.key=? AND f.value=?)"
+        )
         values.extend(metadata)
-    sql = "SELECT e.body FROM events e" + (" WHERE " + " AND ".join(conditions) if conditions else "") + " ORDER BY e.seq_sort LIMIT ?"
+    sql = (
+        "SELECT e.body FROM events e"
+        + (" WHERE " + " AND ".join(conditions) if conditions else "")
+        + " ORDER BY e.seq_sort LIMIT ?"
+    )
     values.append(limit)
     db = connect_read(database)
     try:
@@ -520,19 +713,51 @@ def main(argv: list[str]) -> int:
     if a.command == "build":
         stream = sys.stdin.buffer if a.events == "-" else open(a.events, "rb")
         try:
-            print(json.dumps(build(stream, a.database, source=a.source, max_line=a.max_line, max_disk=a.max_disk), indent=2))
+            print(
+                json.dumps(
+                    build(
+                        stream,
+                        a.database,
+                        source=a.source,
+                        max_line=a.max_line,
+                        max_disk=a.max_disk,
+                    ),
+                    indent=2,
+                )
+            )
         finally:
             if stream is not sys.stdin.buffer:
                 stream.close()
     elif a.command == "verify":
-        print(json.dumps(verify(a.database, a.source, a.binary, timeout=a.timeout, expected_config_sha256=a.expected_config_sha256), indent=2))
+        print(
+            json.dumps(
+                verify(
+                    a.database,
+                    a.source,
+                    a.binary,
+                    timeout=a.timeout,
+                    expected_config_sha256=a.expected_config_sha256,
+                ),
+                indent=2,
+            )
+        )
     else:
         metadata = None
         if a.metadata:
             if "=" not in a.metadata:
                 parser.error("--metadata requires key=value")
             metadata = tuple(a.metadata.split("=", 1))
-        for event in query(a.database, protocol=a.protocol, session=a.session, ip=a.ip, port=a.port,
-                           start_ns=a.start_ns, end_ns=a.end_ns, metadata=metadata, kind=a.kind, limit=a.limit):
+        for event in query(
+            a.database,
+            protocol=a.protocol,
+            session=a.session,
+            ip=a.ip,
+            port=a.port,
+            start_ns=a.start_ns,
+            end_ns=a.end_ns,
+            metadata=metadata,
+            kind=a.kind,
+            limit=a.limit,
+        ):
             print(canonical(event).decode())
     return 0

@@ -1,17 +1,22 @@
 """Local worker lifecycle budgets, separate from capture-time parser semantics."""
+
 from __future__ import annotations
-from contextlib import AbstractContextManager
+
 import json
 import os
-from pathlib import Path
 import signal
 import threading
 import time
 import uuid
-from .storage import census, StorageDenied
+from contextlib import AbstractContextManager
+from pathlib import Path
+
+from .storage import StorageDenied, census
+
 
 class WorkerStopped(RuntimeError):
     pass
+
 
 def publish_state(path, value, *, attempts=25, retry_delay=0.004):
     """Atomic replacement with unique staging, durable file flush, bounded retry.
@@ -20,10 +25,16 @@ def publish_state(path, value, *, attempts=25, retry_delay=0.004):
     asserted only on POSIX; this is not protection against a hostile local owner.
     """
     path = Path(path)
-    raw = json.dumps(value, sort_keys=True, separators=(",", ":"),
-                     ensure_ascii=False, allow_nan=False).encode("utf-8")
-    if (len(raw) > 65536 or type(attempts) is not int or not 1 <= attempts <= 100
-            or type(retry_delay) not in (int, float) or not 0 <= retry_delay <= 1):
+    raw = json.dumps(
+        value, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False
+    ).encode("utf-8")
+    if (
+        len(raw) > 65536
+        or type(attempts) is not int
+        or not 1 <= attempts <= 100
+        or type(retry_delay) not in (int, float)
+        or not 0 <= retry_delay <= 1
+    ):
         raise ValueError("state publication budget")
     temp = path.with_name(path.name + "." + uuid.uuid4().hex + ".next")
     try:
@@ -48,6 +59,7 @@ def publish_state(path, value, *, attempts=25, retry_delay=0.004):
     finally:
         temp.unlink(missing_ok=True)
 
+
 class ResourceGuard(AbstractContextManager):
     """Kill a direct native child on cancellation, timeout, or observed disk excess.
 
@@ -55,6 +67,7 @@ class ResourceGuard(AbstractContextManager):
     Existing bounded log writes and SQLite limits remain independent safeguards.
     No packet expiration, timestamps, or TCP decision uses this wall clock.
     """
+
     def __init__(self, directory, disk_budget, timeout_seconds=86400):
         if type(disk_budget) is not int or not 65536 <= disk_budget <= 64 * 1024**4:
             raise ValueError("worker disk budget outside 64 KiB..64 TiB")
@@ -118,6 +131,7 @@ class ResourceGuard(AbstractContextManager):
                     self.stop("disk_measurement_" + type(error).__name__)
                 if self.stopped.is_set():
                     return
+
         if threading.current_thread() is threading.main_thread():
             for name in ("SIGTERM", "SIGINT", "SIGBREAK"):
                 sig = getattr(signal, name, None)

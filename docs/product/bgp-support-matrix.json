@@ -35,7 +35,7 @@
       ],
       "tests": [
         "crates/product/tests/it/bgp_producer.rs",
-        "crates/product/tests/bgp_producer_vectors.py",
+        "tools/tests/test_bgp_producer_vectors.py",
         "crates/product/tests/it/bgp_phase1.rs"
       ],
       "remaining": "The parser applies RFC 6286 four-octet unsigned nonzero Identifier semantics and retains dotted display, including values previously rejected by a unicast-only guard. Complete malformed-message disposition and declared-profile qualification remain open. See https://www.rfc-editor.org/rfc/rfc6286.html#section-2."
@@ -51,7 +51,7 @@
       "tests": [
         "crates/product/tests/it/bgp_producer.rs",
         "crates/product/tests/it/bgp_phase1.rs",
-        "crates/product/tests/bgp_phase1_vectors.py"
+        "tools/tests/test_bgp_phase1_vectors.py"
       ],
       "remaining": "Capability context is offline evidence and does not establish endpoint negotiation. Complete declared capability grammar and independent profile qualification remain open; persisted multi-session observation is present in the current implementation."
     },
@@ -110,7 +110,7 @@
       "tests": [
         "crates/product/tests/it/bgp_producer.rs",
         "crates/product/tests/it/bgp_phase1.rs",
-        "crates/product/tests/bgp_phase1_vectors.py"
+        "tools/tests/test_bgp_phase1_vectors.py"
       ],
       "remaining": "route-selection and endpoint use of reconstructed candidate are unqualified"
     },
@@ -162,7 +162,7 @@
         "crates/product/tests/it/bgp_bmp.rs",
         "crates/product/tests/it/bgp_persisted_cli.rs",
         "crates/product/tests/it/bgp_persisted_evidence.rs",
-        "crates/product/tests/bgp_persisted_evidence_schema_vectors.py"
+        "tools/tests/test_bgp_persisted_evidence_schema_vectors.py"
       ],
       "remaining": "Richer source-scoped finite-state observation remains open. Actual speaker or router FSM state is outside this offline profile. Caller-reported GR/LLGR timer assessment is design pending and must preserve source-clock uncertainty separately from broader qualification; no wall-clock expiry is inferred. Normative profile coverage, real-corpus parity, and qualification remain open. Generation boundaries retain history and never fabricate per-prefix withdrawals."
     },
@@ -205,10 +205,10 @@
         "crates/product/tests/it/bgp_import.rs",
         "crates/product/tests/it/bgp_replay.rs",
         "crates/product/tests/it/bgp_mrt.rs",
-        "crates/product/tests/bgp_mrt_vectors.py",
+        "tools/tests/test_bgp_mrt_vectors.py",
         "crates/product/tests/it/bgp_mrt_bgp4mp_replay.rs",
         "crates/product/tests/it/bgp_bmp.rs",
-        "crates/product/tests/bgp_bmp_vectors.py",
+        "tools/tests/test_bgp_bmp_vectors.py",
         "crates/product/tests/it/pcap_depth_cli.rs"
       ],
       "remaining": "MRT/BMP imports retain source bytes and source-ordered candidate evidence. Broader cross-source fixtures, sustained fuzzing, lawful real-corpus parity, scale/RSS, and normative qualification remain open. Collector labels and hashes do not authenticate a source."
@@ -242,7 +242,7 @@
         "crates/product/tests/it/bgp_persisted_selectors.rs",
         "crates/product/tests/it/bgp_persisted_analysis.rs",
         "crates/product/tests/it/bgp_persisted_evidence.rs",
-        "crates/product/tests/bgp_persisted_evidence_schema_vectors.py",
+        "tools/tests/test_bgp_persisted_evidence_schema_vectors.py",
         "crates/product/tests/it/bgp_imported_analysis_feedback.rs"
       ],
       "remaining": "Captured/MRT/BMP replay, rich typed query, source-ordered changes and caller-scoped expectations, policy, association, export, and full persisted evidence are offline product surfaces. The 12-case persisted-evidence owner suite returned 12 passing finite checks, including captured continuity. Native version-origin references bind only checked observation digests and route/action ordinals; they do not authenticate sources or establish endpoint state. The captured decoded-Gap continuity handoff is described in BGP_CAPTURED_CONTINUITY.md. The planned root-owned receipt will record executed outcomes and exact source inventory; local, hosted, and qualification scopes remain separate."
@@ -257,7 +257,7 @@
       ],
       "tests": [
         "tools/tests/test_bgp_support_matrix.py",
-        "crates/product/tests/bgp_producer_vectors.py"
+        "tools/tests/test_bgp_producer_vectors.py"
       ],
       "remaining": "The support-matrix test pins the pcap-depth usage().detail selector text from source; it is static and does not execute the native CLI. Current repository CI is Linux-only. The planned root-owned evidence/bgp-profile-review-validation.json receipt will record the final assembled source inventory and scoped outcomes; local, hosted, and qualification scopes remain separate. Older Windows/macOS receipts are historical. Sustained fuzzing, lawful real-corpus differential/minimization, representative scale/RSS, security review, and complete normative coverage remain open."
     },

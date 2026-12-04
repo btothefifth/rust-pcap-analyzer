@@ -4,29 +4,48 @@ The bundled manifest is navigation to upstream fixtures, not a claim that each
 upstream fixture is a real production recording or freely relicensable. No third
 party packet bytes are redistributed by this handoff.
 """
+
 from __future__ import annotations
+
 import argparse
 import hashlib
 import json
 import os
-from pathlib import Path, PurePosixPath
 import tempfile
-import urllib.request
 import urllib.parse
-from .common import InvalidEvidence, digest_file, digest_hex, publish_new, load_json
+import urllib.request
+from pathlib import Path, PurePosixPath
 
-ALLOWED_HOSTS = {"raw.githubusercontent.com", "gitlab.com", "www.wireshark.org", "wiki.wireshark.org"}
+from .common import InvalidEvidence, digest_file, digest_hex, load_json, publish_new
+
+ALLOWED_HOSTS = {
+    "raw.githubusercontent.com",
+    "gitlab.com",
+    "www.wireshark.org",
+    "wiki.wireshark.org",
+}
+
 
 def validate_url(url: str) -> str:
     u = urllib.parse.urlsplit(url)
-    if u.scheme != "https" or u.hostname not in ALLOWED_HOSTS or u.username or u.password or u.port not in (None, 443):
-        raise InvalidEvidence("corpus URLs must use an approved HTTPS upstream host without credentials")
+    if (
+        u.scheme != "https"
+        or u.hostname not in ALLOWED_HOSTS
+        or u.username
+        or u.password
+        or u.port not in (None, 443)
+    ):
+        raise InvalidEvidence(
+            "corpus URLs must use an approved HTTPS upstream host without credentials"
+        )
     return url
+
 
 class SafeRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         validate_url(newurl)
         return super().redirect_request(req, fp, code, msg, headers, newurl)
+
 
 def destination(root: Path, name: str) -> Path:
     p = PurePosixPath(name)
@@ -39,9 +58,12 @@ def destination(root: Path, name: str) -> Path:
         raise InvalidEvidence("symlink in corpus destination")
     return target
 
+
 def entries(path: Path) -> list[dict]:
     manifest = load_json(path.read_bytes())
-    if manifest.get("schema") != "pcap-evidence.corpus.v1" or not isinstance(manifest.get("entries"), list):
+    if manifest.get("schema") != "pcap-evidence.corpus.v1" or not isinstance(
+        manifest.get("entries"), list
+    ):
         raise InvalidEvidence("unsupported corpus manifest")
     seen = set()
     for e in manifest["entries"]:
@@ -56,6 +78,7 @@ def entries(path: Path) -> list[dict]:
             raise InvalidEvidence("explicit third-party license review declaration required")
     return manifest["entries"]
 
+
 def verify_entry(path: Path, entry: dict) -> dict:
     if not path.is_file():
         return dict(name=entry["name"], status="BLOCKED", reason="capture_not_fetched")
@@ -68,7 +91,10 @@ def verify_entry(path: Path, entry: dict) -> dict:
                 h.update(b)
         if h.hexdigest() != entry["git_blob_sha1"]:
             raise InvalidEvidence("Git blob identity disagrees with corpus pin")
-    return dict(name=entry["name"], status="PASS", verification="exact_source_bytes", sha256=entry["sha256"])
+    return dict(
+        name=entry["name"], status="PASS", verification="exact_source_bytes", sha256=entry["sha256"]
+    )
+
 
 def fetch_entry(root: Path, entry: dict) -> dict:
     target = destination(root, entry["name"])
@@ -79,7 +105,9 @@ def fetch_entry(root: Path, entry: dict) -> dict:
     temp = Path(name)
     try:
         opener = urllib.request.build_opener(SafeRedirect())
-        request = urllib.request.Request(validate_url(entry["url"]), headers={"User-Agent": "pcap-evidence-corpus/1"})
+        request = urllib.request.Request(
+            validate_url(entry["url"]), headers={"User-Agent": "pcap-evidence-corpus/1"}
+        )
         with os.fdopen(fd, "wb") as out, opener.open(request, timeout=30) as remote:
             count = 0
             while True:
@@ -96,6 +124,7 @@ def fetch_entry(root: Path, entry: dict) -> dict:
     finally:
         temp.unlink(missing_ok=True)
 
+
 def main(argv: list[str]) -> int:
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("action", choices=["verify", "fetch"])
@@ -104,10 +133,25 @@ def main(argv: list[str]) -> int:
     p.add_argument("--allow-network", action="store_true")
     a = p.parse_args(argv)
     if a.action == "fetch" and not a.allow_network:
-        p.error("fetch requires explicit --allow-network and your authorization to use upstream captures")
+        p.error(
+            "fetch requires explicit --allow-network and your authorization to use upstream "
+            "captures"
+        )
     results = []
     for e in entries(a.manifest):
-        result = fetch_entry(a.directory, e) if a.action == "fetch" else verify_entry(destination(a.directory, e["name"]), e)
+        result = (
+            fetch_entry(a.directory, e)
+            if a.action == "fetch"
+            else verify_entry(destination(a.directory, e["name"]), e)
+        )
         results.append(result)
-    print(json.dumps(dict(status="BLOCKED" if any(x["status"] == "BLOCKED" for x in results) else "PASS", entries=results), indent=2))
+    print(
+        json.dumps(
+            dict(
+                status="BLOCKED" if any(x["status"] == "BLOCKED" for x in results) else "PASS",
+                entries=results,
+            ),
+            indent=2,
+        )
+    )
     return 2 if any(x["status"] == "BLOCKED" for x in results) else 0

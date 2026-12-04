@@ -33,8 +33,14 @@ def attribute(flags, code, value):
 
 
 def update(attributes, nlri=b"", withdrawn=b""):
-    return message(2, struct.pack(">H", len(withdrawn)) + withdrawn
-                   + struct.pack(">H", len(attributes)) + attributes + nlri)
+    return message(
+        2,
+        struct.pack(">H", len(withdrawn))
+        + withdrawn
+        + struct.pack(">H", len(attributes))
+        + attributes
+        + nlri,
+    )
 
 
 def segment(kind, values, width):
@@ -50,12 +56,14 @@ class Phase1WireVectors(unittest.TestCase):
     def test_declared_capability_code_and_length_arithmetic(self):
         cases = [
             (1, b"\0\2\0\1"),  # IPv6 unicast AFI/SAFI
-            (2, b""), (70, b""),
+            (2, b""),
+            (70, b""),
             (65, struct.pack(">I", 70000)),
             (64, b"\x8f\xff\0\2\1\x80"),  # restart flags/time + family
             (71, b"\0\2\1\x80\0\0\x3c"),  # LLGR family + 60 s
             (69, b"\0\2\1\3"),  # IPv6 unicast, send+receive
-            (6, b""), (9, b"\4"),
+            (6, b""),
+            (9, b"\4"),
             (200, b"\xde\xad"),
         ]
         raw = opened(AS_TRANS, [capability(code, value) for code, value in cases])
@@ -65,12 +73,14 @@ class Phase1WireVectors(unittest.TestCase):
         self.assertEqual(raw[30], sum(2 + len(value) for _, value in cases))
         cursor = 31
         for code, value in cases:
-            self.assertEqual(raw[cursor:cursor + 2], bytes((code, len(value))))
-            self.assertEqual(raw[cursor + 2:cursor + 2 + len(value)], value)
+            self.assertEqual(raw[cursor : cursor + 2], bytes((code, len(value))))
+            self.assertEqual(raw[cursor + 2 : cursor + 2 + len(value)], value)
             cursor += 2 + len(value)
         self.assertEqual(cursor, len(raw))
-        self.assertEqual(hashlib.sha256(b"\xde\xad").hexdigest(),
-                         "59ca84fb79f2a7447b9e82c7412df58c688910cba202b7d4e9bf329ce07f931c")
+        self.assertEqual(
+            hashlib.sha256(b"\xde\xad").hexdigest(),
+            "59ca84fb79f2a7447b9e82c7412df58c688910cba202b7d4e9bf329ce07f931c",
+        )
 
     def test_duplicate_conflicting_and_truncated_capabilities(self):
         first = capability(69, b"\0\2\1\2")
@@ -84,7 +94,9 @@ class Phase1WireVectors(unittest.TestCase):
             self.assertEqual(raw[37:43], second)
         valid = opened(64512, [first])
         for cut in (18, 19, 29, 30, 31, 32, 36):
-            self.assertLess(len(valid[:cut]), int.from_bytes(valid[16:18], "big") if cut >= 18 else len(valid))
+            self.assertLess(
+                len(valid[:cut]), int.from_bytes(valid[16:18], "big") if cut >= 18 else len(valid)
+            )
         malformed = bytearray(valid)
         malformed[32] = 5
         self.assertEqual(malformed[32], 5)
@@ -98,9 +110,10 @@ class Phase1WireVectors(unittest.TestCase):
         self.assertEqual(raw[19:23], b"\0\0" + len(attr).to_bytes(2, "big"))
         self.assertEqual(raw[23:27], ORIGIN)
         self.assertEqual(two[0:2], b"\2\3")
-        self.assertEqual([int.from_bytes(two[i:i + 2], "big") for i in (2, 4, 6)],
-                         [65000, AS_TRANS, 64512])
-        self.assertEqual([int.from_bytes(four[i:i + 4], "big") for i in (2, 6)], [70000, 64512])
+        self.assertEqual(
+            [int.from_bytes(two[i : i + 2], "big") for i in (2, 4, 6)], [65000, AS_TRANS, 64512]
+        )
+        self.assertEqual([int.from_bytes(four[i : i + 4], "big") for i in (2, 6)], [70000, 64512])
         # RFC 6793 section 4.2.3: prepend the first N-M old ASNs, here 3-2=1.
         self.assertEqual([65000] + [70000, 64512], [65000, 70000, 64512])
         self.assertEqual(raw[-4:], bytes.fromhex("18cb0071"))
@@ -159,7 +172,7 @@ class Phase1WireVectors(unittest.TestCase):
         self.assertEqual(raw[32:36], left[32:34] + right[:2])
         self.assertEqual(int.from_bytes(raw[32:36], "big"), 70000)
         coalesced = raw + message(4)
-        self.assertEqual(coalesced[len(raw):], b"\xff" * 16 + b"\0\x13\4")
+        self.assertEqual(coalesced[len(raw) :], b"\xff" * 16 + b"\0\x13\4")
         self.assertEqual(int.from_bytes(coalesced[16:18], "big"), len(raw))
 
     def test_declared_extension_tuple_widths_and_otc_boundary(self):
@@ -171,12 +184,14 @@ class Phase1WireVectors(unittest.TestCase):
         self.assertEqual((community[0], community[1]), (0, 2))
         self.assertEqual(int.from_bytes(aigp[1:3], "big"), len(aigp))
         self.assertEqual(int.from_bytes(aigp[3:], "big"), 9)
-        self.assertEqual(tuple(int.from_bytes(large[i:i+4], "big") for i in (0, 4, 8)), (1, 2, 3))
+        self.assertEqual(
+            tuple(int.from_bytes(large[i : i + 4], "big") for i in (0, 4, 8)), (1, 2, 3)
+        )
         self.assertEqual(int.from_bytes(otc, "big"), 65636)
 
     def test_extended_message_and_coalesced_header_arithmetic(self):
         payload = b"\0" * 4070
-        attribute_bytes = bytes((0xd0, 200)) + len(payload).to_bytes(2, "big") + payload
+        attribute_bytes = bytes((0xD0, 200)) + len(payload).to_bytes(2, "big") + payload
         large = update(attribute_bytes, b"")
         self.assertEqual(len(attribute_bytes), 4074)
         self.assertEqual(len(large), 4097)
@@ -185,7 +200,7 @@ class Phase1WireVectors(unittest.TestCase):
         self.assertEqual(coalesced[4097:4116], b"\xff" * 16 + b"\0\x13\4")
 
     def test_nonzero_integer_id_and_malformed_attribute_outer_boundary(self):
-        for value in (1, 0xc0000201, 0xe0000001, 0xffffffff):
+        for value in (1, 0xC0000201, 0xE0000001, 0xFFFFFFFF):
             raw = bytearray(opened(64512, []))
             raw[24:28] = value.to_bytes(4, "big")
             self.assertEqual(int.from_bytes(raw[24:28], "big"), value)

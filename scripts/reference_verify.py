@@ -3,12 +3,15 @@
 Uses struct/Fraction/hashlib and hand-authored TRUTH.json. It intentionally does
 not import the fixture generator, Rust sources, or Rust expected output.
 """
+
 from __future__ import annotations
+
 import hashlib
 import json
 import struct
 from fractions import Fraction
 from pathlib import Path
+
 ROOT = Path(__file__).resolve().parents[1]
 FIX = ROOT / "crates" / "snapshot" / "tests" / "fixtures"
 
@@ -34,7 +37,7 @@ def options(body: bytes, endian: str) -> dict[int, list[bytes]]:
                 raise InvalidCapture("end length")
             break
         need(body[pos:], (length + 3) // 4 * 4)
-        out.setdefault(code, []).append(body[pos:pos + length])
+        out.setdefault(code, []).append(body[pos : pos + length])
         pos += (length + 3) // 4 * 4
     return out
 
@@ -42,14 +45,18 @@ def options(body: bytes, endian: str) -> dict[int, list[bytes]]:
 def nanos(ticks: int, resolution: int, offset: int) -> str | None:
     base = 2 if resolution >= 128 else 10
     exponent = resolution % 128
-    time = Fraction(ticks, base ** exponent) * 10**9 + offset * 10**9
+    time = Fraction(ticks, base**exponent) * 10**9 + offset * 10**9
     return str(time.numerator) if time.denominator == 1 else None
 
 
 def parse(data: bytes) -> dict:
     need(data, 4)
-    magic = {b"\xd4\xc3\xb2\xa1": ("<", 6), b"\xa1\xb2\xc3\xd4": (">", 6),
-             b"\x4d\x3c\xb2\xa1": ("<", 9), b"\xa1\xb2\x3c\x4d": (">", 9)}
+    magic = {
+        b"\xd4\xc3\xb2\xa1": ("<", 6),
+        b"\xa1\xb2\xc3\xd4": (">", 6),
+        b"\x4d\x3c\xb2\xa1": ("<", 9),
+        b"\xa1\xb2\x3c\x4d": (">", 9),
+    }
     packets = []
     if data[:4] in magic:
         endian, resolution = magic[data[:4]]
@@ -63,10 +70,19 @@ def parse(data: bytes) -> dict:
             sec, frac, cap, orig = struct.unpack_from(endian + "IIII", data, pos)
             if cap > orig or cap > snap or frac >= 10**resolution:
                 raise InvalidCapture("packet invariants")
-            need(data[pos + 16:], cap)
-            packets.append(dict(offset=pos, data_offset=16, data=data[pos + 16:pos + 16 + cap],
-                                link=link & 65535, original=orig, section=0, interface=0,
-                                ns=str(sec * 10**9 + frac * 10**(9-resolution))))
+            need(data[pos + 16 :], cap)
+            packets.append(
+                dict(
+                    offset=pos,
+                    data_offset=16,
+                    data=data[pos + 16 : pos + 16 + cap],
+                    link=link & 65535,
+                    original=orig,
+                    section=0,
+                    interface=0,
+                    ns=str(sec * 10**9 + frac * 10 ** (9 - resolution)),
+                )
+            )
             pos += 16 + cap
         return dict(records=1 + len(packets), packets=packets)
     if data[:4] != b"\x0a\x0d\x0d\x0a":
@@ -78,8 +94,8 @@ def parse(data: bytes) -> dict:
     records = 0
     while pos < len(data):
         need(data[pos:], 12)
-        if data[pos:pos + 4] == b"\x0a\x0d\x0d\x0a":
-            bom = data[pos + 8:pos + 12]
+        if data[pos : pos + 4] == b"\x0a\x0d\x0d\x0a":
+            bom = data[pos + 8 : pos + 12]
             if bom not in [b"\x4d\x3c\x2b\x1a", b"\x1a\x2b\x3c\x4d"]:
                 raise InvalidCapture("BOM")
             endian = "<" if bom[0] == 0x4D else ">"
@@ -93,7 +109,7 @@ def parse(data: bytes) -> dict:
         need(data[pos:], size)
         if struct.unpack_from(endian + "I", data, pos + size - 4)[0] != size:
             raise InvalidCapture("block trailer")
-        body = data[pos + 8:pos + size - 4]
+        body = data[pos + 8 : pos + size - 4]
         if kind == 0x0A0D0D0A:
             need(body, 16)
             if struct.unpack_from(endian + "HH", body, 4) != (1, 0):
@@ -116,8 +132,18 @@ def parse(data: bytes) -> dict:
             if cap > orig or (snap and cap > snap):
                 raise InvalidCapture("lengths")
             need(body[20:], (cap + 3) // 4 * 4)
-            packets.append(dict(offset=pos, data_offset=28, data=body[20:20 + cap], link=link,
-                                original=orig, section=section, interface=interface, ns=nanos((hi << 32) | lo, res, off)))
+            packets.append(
+                dict(
+                    offset=pos,
+                    data_offset=28,
+                    data=body[20 : 20 + cap],
+                    link=link,
+                    original=orig,
+                    section=section,
+                    interface=interface,
+                    ns=nanos((hi << 32) | lo, res, off),
+                )
+            )
         elif kind == 3:
             need(body, 4)
             if not interfaces:
@@ -127,8 +153,18 @@ def parse(data: bytes) -> dict:
             cap = min(orig, snap) if snap else orig
             if len(body) != 4 + (cap + 3) // 4 * 4:
                 raise InvalidCapture("SPB length")
-            packets.append(dict(offset=pos, data_offset=12, data=body[4:4 + cap], link=link, original=orig,
-                                section=section, interface=0, ns=None))
+            packets.append(
+                dict(
+                    offset=pos,
+                    data_offset=12,
+                    data=body[4 : 4 + cap],
+                    link=link,
+                    original=orig,
+                    section=section,
+                    interface=0,
+                    ns=None,
+                )
+            )
         pos += size
         records += 1
     return dict(records=records, packets=packets)
@@ -148,7 +184,7 @@ def tcp_streams(packets: list[dict]) -> dict[tuple, bytes]:
         tcp = ip[ip_header:total]
         src_port, dst_port, seq = struct.unpack_from(">HHI", tcp)
         key = (bytes(ip[12:16]), src_port, bytes(ip[16:20]), dst_port)
-        payload = tcp[(tcp[12] >> 4) * 4:]
+        payload = tcp[(tcp[12] >> 4) * 4 :]
         seq += bool(tcp[13] & 2)
         positions = observations.setdefault(key, {})
         for i, b in enumerate(payload):
@@ -180,7 +216,7 @@ def dnp_applications(stream: bytes) -> list[bytes]:
     result = []
     pos = 0
     while pos < len(stream):
-        header = stream[pos:pos + 10]
+        header = stream[pos : pos + 10]
         assert len(header) == 10 and header[:2] == b"\x05\x64"
         assert crc(header[:8]) == int.from_bytes(header[8:], "little")
         length = header[2] - 5
@@ -188,8 +224,8 @@ def dnp_applications(stream: bytes) -> list[bytes]:
         parts = []
         while length:
             n = min(16, length)
-            part = stream[pos:pos + n]
-            assert crc(part) == int.from_bytes(stream[pos + n:pos + n + 2], "little")
+            part = stream[pos : pos + n]
+            assert crc(part) == int.from_bytes(stream[pos + n : pos + n + 2], "little")
             parts.append(part)
             pos += n + 2
             length -= n
@@ -206,9 +242,13 @@ def verify() -> dict:
         data = (FIX / name).read_bytes()
         assert len(data) == receipt["bytes"], name
         assert hashlib.sha256(data).hexdigest() == receipt["sha256"], name
-    summary = {"fixture_hashes_verified": len(manifest), "container_cases_verified": 0,
-               "rejected_fixture_cases": 0, "native_rust_executed": False,
-               "scope": "Python fixture/oracle validation only; not a Rust build or test result"}
+    summary = {
+        "fixture_hashes_verified": len(manifest),
+        "container_cases_verified": 0,
+        "rejected_fixture_cases": 0,
+        "native_rust_executed": False,
+        "scope": "Python fixture/oracle validation only; not a Rust build or test result",
+    }
     for name, expected in truth.items():
         try:
             actual = parse((FIX / name).read_bytes())
@@ -220,9 +260,16 @@ def verify() -> dict:
         assert len(actual["packets"]) == expected["packets"], name
         if "records" in expected:
             assert actual["records"] == expected["records"], (name, actual["records"])
-        for expected_key, key in [("times_ns", "ns"), ("interfaces", "interface"), ("sections", "section")]:
+        for expected_key, key in [
+            ("times_ns", "ns"),
+            ("interfaces", "interface"),
+            ("sections", "section"),
+        ]:
             if expected_key in expected:
-                assert [p[key] for p in actual["packets"]] == expected[expected_key], (name, expected_key)
+                assert [p[key] for p in actual["packets"]] == expected[expected_key], (
+                    name,
+                    expected_key,
+                )
         if "lengths" in expected:
             assert [len(p["data"]) for p in actual["packets"]] == expected["lengths"]
         summary["container_cases_verified"] += 1
@@ -237,10 +284,17 @@ def verify() -> dict:
     for key, data in streams.items():
         tx, protocol, length, unit = struct.unpack_from(">HHHB", data)
         assert (tx, protocol, unit) == (42, 0, 1) and length == len(data) - 6
-        assert data[7:] == (bytes.fromhex("03021234") if key[1] == 502 else bytes.fromhex("0300000001"))
-    summary["independent_protocol_fixture_checks"] = ["DNP3 CRC known vector", "TCP reordering/dedup fixture",
-                                                    "DNP3 request/response/unsolicited", "Modbus role independent of SYN initiator"]
+        assert data[7:] == (
+            bytes.fromhex("03021234") if key[1] == 502 else bytes.fromhex("0300000001")
+        )
+    summary["independent_protocol_fixture_checks"] = [
+        "DNP3 CRC known vector",
+        "TCP reordering/dedup fixture",
+        "DNP3 request/response/unsolicited",
+        "Modbus role independent of SYN initiator",
+    ]
     return summary
+
 
 if __name__ == "__main__":
     print(json.dumps(verify(), indent=2, sort_keys=True))

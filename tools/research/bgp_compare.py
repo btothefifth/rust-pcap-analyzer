@@ -4,6 +4,7 @@ Imported command arrays are inert provenance. Agreement neither establishes
 correctness nor admits a route into canonical state. The normalization config
 hash identifies common semantic options, not the adapter executable.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -15,7 +16,15 @@ import json
 import re
 from pathlib import Path
 
-from .contract import MAX_DOCUMENT, MAX_ROWS, InvalidResearch, canonical, decode_json, digest, read_json
+from .contract import (
+    MAX_DOCUMENT,
+    MAX_ROWS,
+    InvalidResearch,
+    canonical,
+    decode_json,
+    digest,
+    read_json,
+)
 
 SCHEMA = "pcap-evidence.bgp.interpretation.v1"
 SCHEMA_V2 = "pcap-evidence.bgp.interpretation.v2"
@@ -35,14 +44,50 @@ FIELD_STATES = {"observed", "unknown", "incomplete", "unsupported"}
 NATIVE_PROFILE = "pcap-evidence.bgp.semantic-route-identity.v2"
 MAX_NATIVE_DOCUMENT = 256 * 1024 * 1024
 MAX_NATIVE_ROWS = 1_000_000
-ENTRY_KEYS = ("ordinal", "source_id", "checkpoint_id", "source_sha256", "source_bytes", "record_count",
-              "final_chain", "store_seal", "predecessor_digest")
-COVERAGE_KEYS = ("records", "rows", "observations", "route_free", "opaque", "rejected", "unsupported",
-                 "unknown_time", "unknown_mrt_record_time", "unknown_asn", "selected", "timestamp_regressions", "witnesses",
-                 "witnesses_truncated", "count_unit")
-MANIFEST_KEYS = ("schema", "complete", "rows", "rows_bytes", "rows_sha256", "rows_digest_scope", "sequence",
-                 "semantic_profile", "replay_relationship", "window", "coverage", "source_authenticated",
-                 "endpoint_state_claimed", "resume_cursor_supported")
+ENTRY_KEYS = (
+    "ordinal",
+    "source_id",
+    "checkpoint_id",
+    "source_sha256",
+    "source_bytes",
+    "record_count",
+    "final_chain",
+    "store_seal",
+    "predecessor_digest",
+)
+COVERAGE_KEYS = (
+    "records",
+    "rows",
+    "observations",
+    "route_free",
+    "opaque",
+    "rejected",
+    "unsupported",
+    "unknown_time",
+    "unknown_mrt_record_time",
+    "unknown_asn",
+    "selected",
+    "timestamp_regressions",
+    "witnesses",
+    "witnesses_truncated",
+    "count_unit",
+)
+MANIFEST_KEYS = (
+    "schema",
+    "complete",
+    "rows",
+    "rows_bytes",
+    "rows_sha256",
+    "rows_digest_scope",
+    "sequence",
+    "semantic_profile",
+    "replay_relationship",
+    "window",
+    "coverage",
+    "source_authenticated",
+    "endpoint_state_claimed",
+    "resume_cursor_supported",
+)
 
 
 def _coverage_keys(coverage):
@@ -65,13 +110,19 @@ def _native_status(event):
 
 def _status_counts(status):
     # These overlapping diagnostic classes do not establish reducer admission.
-    return {"opaque": "opaque" in status, "rejected": "reject" in status,
-            "quarantined": "quarantin" in status, "unsupported": "unsupported" in status}
+    return {
+        "opaque": "opaque" in status,
+        "rejected": "reject" in status,
+        "quarantined": "quarantin" in status,
+        "unsupported": "unsupported" in status,
+    }
 
 
 def _compact(value):
     """Rust Json wire identity uses prescribed insertion order, never sorted keys."""
-    return json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode(
+        "utf-8"
+    )
 
 
 def _domain_hash(domain, raw):
@@ -85,21 +136,53 @@ def _ordered(value, keys, label):
 
 def _native_manifest_payload(manifest):
     """Reconstruct every ordered native DTO, including canonical sidecars."""
-    keys = MANIFEST_KEYS + (("comparison_fields", "field_availability_schema") if manifest.get("schema") == NATIVE_MANIFEST_V2 else ())
+    keys = MANIFEST_KEYS + (
+        ("comparison_fields", "field_availability_schema")
+        if manifest.get("schema") == NATIVE_MANIFEST_V2
+        else ()
+    )
     payload = {key: manifest[key] for key in keys}
     sequence = manifest["sequence"]
-    payload["sequence"] = {key: sequence[key] for key in ("schema", "ordering", "independent_checkpoints", "entries", "sequence_digest")}
-    payload["sequence"]["entries"] = [{**{key: entry[key] for key in ENTRY_KEYS}, "entry_digest": entry["entry_digest"]}
-                                       for entry in sequence["entries"]]
-    coverage = _ordered(manifest["coverage"], _coverage_keys(manifest["coverage"]), "native coverage")
+    payload["sequence"] = {
+        key: sequence[key]
+        for key in ("schema", "ordering", "independent_checkpoints", "entries", "sequence_digest")
+    }
+    payload["sequence"]["entries"] = [
+        {**{key: entry[key] for key in ENTRY_KEYS}, "entry_digest": entry["entry_digest"]}
+        for entry in sequence["entries"]
+    ]
+    coverage = _ordered(
+        manifest["coverage"], _coverage_keys(manifest["coverage"]), "native coverage"
+    )
     if type(coverage["witnesses"]) is not list or len(coverage["witnesses"]) > 4096:
         raise InvalidResearch("native coverage witness budget")
-    witness_keys = ("sequence_ordinal", "source_sha256", "record_ordinal", "record_offset", "record_sha256", "entry_index", "reason")
-    coverage["witnesses"] = [_ordered(witness, witness_keys, "coverage witness") for witness in coverage["witnesses"]]
+    witness_keys = (
+        "sequence_ordinal",
+        "source_sha256",
+        "record_ordinal",
+        "record_offset",
+        "record_sha256",
+        "entry_index",
+        "reason",
+    )
+    coverage["witnesses"] = [
+        _ordered(witness, witness_keys, "coverage witness") for witness in coverage["witnesses"]
+    ]
     payload["coverage"] = coverage
     window = manifest["window"]
     if window is not None:
-        window_keys = ("time_basis", "clock_scope") + (("clock_scope_kind",) if "clock_scope_kind" in window else ()) + ("clock_scope_semantics", "start_ns", "end_ns", "interval", "certain_occurrence_time_claimed", "asn")
+        window_keys = (
+            ("time_basis", "clock_scope")
+            + (("clock_scope_kind",) if "clock_scope_kind" in window else ())
+            + (
+                "clock_scope_semantics",
+                "start_ns",
+                "end_ns",
+                "interval",
+                "certain_occurrence_time_claimed",
+                "asn",
+            )
+        )
         window = _ordered(window, window_keys, "native window")
         if "clock_scope_kind" in window:
             kind = window["clock_scope_kind"]
@@ -116,7 +199,11 @@ def _native_manifest_payload(manifest):
 
 
 def _keys(value, required, optional=(), label="object"):
-    if type(value) is not dict or not set(required) <= value.keys() or value.keys() - set(required) - set(optional):
+    if (
+        type(value) is not dict
+        or not set(required) <= value.keys()
+        or value.keys() - set(required) - set(optional)
+    ):
         raise InvalidResearch("invalid " + label + " keys")
 
 
@@ -162,8 +249,15 @@ def fields_at(row, name):
 
 def _native_sequence(sequence):
     """One exact schema/order/hash owner for native sequence compatibility."""
-    _keys(sequence, ("schema", "entries", "sequence_digest", "ordering", "independent_checkpoints"), label="native sequence")
-    if sequence["ordering"] != "caller_file_order" or sequence["independent_checkpoints"] is not True:
+    _keys(
+        sequence,
+        ("schema", "entries", "sequence_digest", "ordering", "independent_checkpoints"),
+        label="native sequence",
+    )
+    if (
+        sequence["ordering"] != "caller_file_order"
+        or sequence["independent_checkpoints"] is not True
+    ):
         raise InvalidResearch("native sequence ordering contract")
     if sequence["schema"] != "pcap-evidence.bgp.source-sequence.v1":
         raise InvalidResearch("unsupported native sequence schema")
@@ -178,7 +272,13 @@ def _native_sequence(sequence):
         ordinal = _uint(entry["ordinal"], "source ordinal")
         if ordinal != len(by_ordinal):
             raise InvalidResearch("native source ordinals must be contiguous")
-        for key in ("source_sha256", "final_chain", "store_seal", "predecessor_digest", "entry_digest"):
+        for key in (
+            "source_sha256",
+            "final_chain",
+            "store_seal",
+            "predecessor_digest",
+            "entry_digest",
+        ):
             _hash(entry[key], key)
         for key in ("source_id", "checkpoint_id"):
             _text(entry[key], key, 1024)
@@ -188,7 +288,10 @@ def _native_sequence(sequence):
             raise InvalidResearch("native record count/source size contract")
         if entry["predecessor_digest"] != predecessor:
             raise InvalidResearch("native sequence predecessor mismatch")
-        expected = _domain_hash("pcap-evidence/bgp-source-sequence/v1", _compact({key: entry[key] for key in ENTRY_KEYS}))
+        expected = _domain_hash(
+            "pcap-evidence/bgp-source-sequence/v1",
+            _compact({key: entry[key] for key in ENTRY_KEYS}),
+        )
         if entry["entry_digest"] != expected:
             raise InvalidResearch("native sequence entry digest mismatch")
         predecessor = expected
@@ -199,17 +302,32 @@ def _native_sequence(sequence):
 
 
 def _availability_manifest(manifest):
-    _keys(manifest, MANIFEST_KEYS + ("semantic_identity", "comparison_fields", "field_availability_schema"), label="per-field native manifest")
-    if (manifest["schema"] != NATIVE_MANIFEST_V2 or manifest["complete"] is not True
-            or manifest["comparison_fields"] != "per-field-v2"
-            or manifest["field_availability_schema"] != AVAILABILITY_SCHEMA):
+    _keys(
+        manifest,
+        MANIFEST_KEYS + ("semantic_identity", "comparison_fields", "field_availability_schema"),
+        label="per-field native manifest",
+    )
+    if (
+        manifest["schema"] != NATIVE_MANIFEST_V2
+        or manifest["complete"] is not True
+        or manifest["comparison_fields"] != "per-field-v2"
+        or manifest["field_availability_schema"] != AVAILABILITY_SCHEMA
+    ):
         raise InvalidResearch("unsupported native field availability manifest")
-    if (manifest["semantic_profile"] != NATIVE_PROFILE
-            or manifest["rows_digest_scope"] != "exact_ndjson_rows_including_newlines_excluding_manifest"
-            or any(manifest[key] is not False for key in ("source_authenticated", "endpoint_state_claimed", "resume_cursor_supported"))):
+    if (
+        manifest["semantic_profile"] != NATIVE_PROFILE
+        or manifest["rows_digest_scope"]
+        != "exact_ndjson_rows_including_newlines_excluding_manifest"
+        or any(
+            manifest[key] is not False
+            for key in ("source_authenticated", "endpoint_state_claimed", "resume_cursor_supported")
+        )
+    ):
         raise InvalidResearch("native availability manifest authority/profile mismatch")
     entries, by_ordinal = _native_sequence(manifest["sequence"])
-    expected = _domain_hash("pcap-evidence/bgp-evidence-manifest/v2", _compact(_native_manifest_payload(manifest)))
+    expected = _domain_hash(
+        "pcap-evidence/bgp-evidence-manifest/v2", _compact(_native_manifest_payload(manifest))
+    )
     if _hash(manifest["semantic_identity"], "native semantic identity") != expected:
         raise InvalidResearch("native manifest semantic identity mismatch")
     return entries, by_ordinal
@@ -240,18 +358,36 @@ def _availability(declaration, expected_ref, observation):
     Exact export commitments are checked by from_native before this projection.
     A self-consistent export does not authenticate its producer or source.
     """
-    _keys(declaration, ("schema", "source_reference", "route_projection_complete", "status", "routes"), label="field availability")
+    _keys(
+        declaration,
+        ("schema", "source_reference", "route_projection_complete", "status", "routes"),
+        label="field availability",
+    )
     if declaration["schema"] != AVAILABILITY_SCHEMA:
         raise InvalidResearch("unsupported native field availability schema")
     reference = declaration["source_reference"]
-    _keys(reference, ("sequence_ordinal", "source_sha256", "store_seal", "record_ordinal", "record_offset", "record_sha256", "entry_index"), label="availability source reference")
+    _keys(
+        reference,
+        (
+            "sequence_ordinal",
+            "source_sha256",
+            "store_seal",
+            "record_ordinal",
+            "record_offset",
+            "record_sha256",
+            "entry_index",
+        ),
+        label="availability source reference",
+    )
     for key in ("sequence_ordinal", "record_ordinal", "record_offset"):
         if type(reference[key]) is not str or reference[key] != str(_uint(reference[key], key)):
             raise InvalidResearch("noncanonical availability reference")
     for key in ("source_sha256", "store_seal", "record_sha256"):
         _hash(reference[key], key)
     if reference["entry_index"] is not None:
-        if type(reference["entry_index"]) is not str or reference["entry_index"] != str(_uint(reference["entry_index"], "entry index")):
+        if type(reference["entry_index"]) is not str or reference["entry_index"] != str(
+            _uint(reference["entry_index"], "entry index")
+        ):
             raise InvalidResearch("noncanonical availability entry index")
     if reference != expected_ref:
         raise InvalidResearch("availability source reference mismatch")
@@ -275,16 +411,25 @@ def _availability(declaration, expected_ref, observation):
         raise InvalidResearch("availability route cardinality mismatch")
     detail = observation.get("message_detail")
     if projection:
-        certain_projection = (type(detail) is dict and detail.get("route_projection_incomplete") is False
-            or detail is None and reference["entry_index"] is not None and observation.get("message_type") == 0)
+        certain_projection = (
+            type(detail) is dict
+            and detail.get("route_projection_incomplete") is False
+            or detail is None
+            and reference["entry_index"] is not None
+            and observation.get("message_type") == 0
+        )
         if not certain_projection:
             raise InvalidResearch("availability contradicts opaque route projection")
     if status == "complete" and not projection:
         raise InvalidResearch("complete fields require complete route projection")
     actions, prefixes = [], []
-    for index, (route, raw_route) in enumerate(zip(routes, raw_routes)):
+    for index, (route, raw_route) in enumerate(zip(routes, raw_routes, strict=True)):
         _keys(route, ("route_index", "action", "prefix", "path_id"), label="available route")
-        if route["route_index"] != str(index) or type(route["action"]) is not str or route["action"] not in ("announce", "withdraw"):
+        if (
+            route["route_index"] != str(index)
+            or type(route["action"]) is not str
+            or route["action"] not in ("announce", "withdraw")
+        ):
             raise InvalidResearch("available route index/action mismatch")
         if type(raw_route) is not dict or raw_route.get("action") != route["action"]:
             raise InvalidResearch("availability action contradicts observation")
@@ -296,7 +441,9 @@ def _availability(declaration, expected_ref, observation):
         if path_id is not None and (type(path_id) is not int or not 0 <= path_id < 1 << 32):
             raise InvalidResearch("invalid available path id")
         raw_path_id = raw_route.get("path_id")
-        if raw_path_id is not None and (type(raw_path_id) is not int or not 0 <= raw_path_id < 1 << 32):
+        if raw_path_id is not None and (
+            type(raw_path_id) is not int or not 0 <= raw_path_id < 1 << 32
+        ):
             raise InvalidResearch("invalid raw observation path id")
         if raw_path_id != path_id:
             raise InvalidResearch("availability path id contradicts observation")
@@ -314,26 +461,44 @@ def validate(value):
     """
     if len(canonical(value)) > MAX_DOCUMENT:
         raise InvalidResearch("BGP interpretation byte budget")
-    _keys(value, ("schema", "source", "normalization", "producer", "observations"),
-          ("native_evidence", "native_partition", "native_coverage_verification"), "interpretation")
+    _keys(
+        value,
+        ("schema", "source", "normalization", "producer", "observations"),
+        ("native_evidence", "native_partition", "native_coverage_verification"),
+        "interpretation",
+    )
     if value["schema"] not in (SCHEMA, SCHEMA_V2):
         raise InvalidResearch("unsupported BGP interpretation schema")
     out = copy.deepcopy(value)
     if "native_evidence" in out:
         native_manifest = out["native_evidence"]
-        expected_manifest_schema = NATIVE_MANIFEST_V2 if out["schema"] == SCHEMA_V2 else "pcap-evidence.bgp.evidence-manifest.v1"
-        if type(native_manifest) is not dict or native_manifest.get("schema") != expected_manifest_schema:
+        expected_manifest_schema = (
+            NATIVE_MANIFEST_V2
+            if out["schema"] == SCHEMA_V2
+            else "pcap-evidence.bgp.evidence-manifest.v1"
+        )
+        if (
+            type(native_manifest) is not dict
+            or native_manifest.get("schema") != expected_manifest_schema
+        ):
             raise InvalidResearch("interpretation/native manifest schema mismatch")
         if out["schema"] == SCHEMA_V2:
             _availability_manifest(native_manifest)
         else:
-            _keys(native_manifest, MANIFEST_KEYS + ("semantic_identity",), label="retained legacy native manifest")
+            _keys(
+                native_manifest,
+                MANIFEST_KEYS + ("semantic_identity",),
+                label="retained legacy native manifest",
+            )
     if "native_coverage_verification" in out:
         verification = out["native_coverage_verification"]
         manifest = out.get("native_evidence")
-        if (verification not in ("complete", "legacy_quarantine_unavailable")
-                or type(manifest) is not dict or type(manifest.get("coverage")) is not dict
-                or (verification == "complete") != ("quarantined" in manifest["coverage"])):
+        if (
+            verification not in ("complete", "legacy_quarantine_unavailable")
+            or type(manifest) is not dict
+            or type(manifest.get("coverage")) is not dict
+            or (verification == "complete") != ("quarantined" in manifest["coverage"])
+        ):
             raise InvalidResearch("native coverage verification availability mismatch")
     source = out["source"]
     _keys(source, ("sha256", "bytes"), label="source")
@@ -350,18 +515,41 @@ def validate(value):
     _keys(producer, ("id", "version", "adapter_version", "origin", "command"), label="producer")
     for key in ("id", "version", "adapter_version"):
         _text(producer[key], "producer " + key)
-    if type(producer["origin"]) is not str or producer["origin"] not in {"native_evidence", "external_tool", "independent_fixture", "manual_research"}:
+    if type(producer["origin"]) is not str or producer["origin"] not in {
+        "native_evidence",
+        "external_tool",
+        "independent_fixture",
+        "manual_research",
+    }:
         raise InvalidResearch("unsupported producer origin")
     command = producer["command"]
-    if type(command) is not list or len(command) > 128 or any(type(x) is not str or len(x) > 4096 for x in command):
+    if (
+        type(command) is not list
+        or len(command) > 128
+        or any(type(x) is not str or len(x) > 4096 for x in command)
+    ):
         raise InvalidResearch("inert command metadata budget")
     rows = out["observations"]
     if type(rows) is not list or len(rows) > MAX_ROWS:
         raise InvalidResearch("BGP observation budget")
     if "native_partition" in out:
         partition = out["native_partition"]
-        _keys(partition, ("schema", "source_ordinal", "row_start", "row_end", "source_rows", "whole_export_verified"), label="native partition")
-        if partition["schema"] != "pcap-evidence.bgp.interpretation-partition.v1" or partition["whole_export_verified"] is not True:
+        _keys(
+            partition,
+            (
+                "schema",
+                "source_ordinal",
+                "row_start",
+                "row_end",
+                "source_rows",
+                "whole_export_verified",
+            ),
+            label="native partition",
+        )
+        if (
+            partition["schema"] != "pcap-evidence.bgp.interpretation-partition.v1"
+            or partition["whole_export_verified"] is not True
+        ):
             raise InvalidResearch("invalid native partition verification")
         for key in ("source_ordinal", "row_start", "row_end", "source_rows"):
             partition[key] = str(_uint(partition[key], "native partition " + key))
@@ -379,13 +567,17 @@ def validate(value):
         if ordinal >= len(entries) or type(entries[ordinal]) is not dict:
             raise InvalidResearch("native partition source ordinal absent")
         entry = entries[ordinal]
-        if (entry.get("source_sha256") != source["sha256"]
-                or _uint(entry.get("source_bytes"), "partition source bytes") != length
-                or total > _uint(manifest.get("rows"), "partition export rows")):
+        if (
+            entry.get("source_sha256") != source["sha256"]
+            or _uint(entry.get("source_bytes"), "partition source bytes") != length
+            or total > _uint(manifest.get("rows"), "partition export rows")
+        ):
             raise InvalidResearch("native partition source/manifest mismatch")
     seen = set()
     for row in rows:
-        required = ("record_offset", "source_range", "disposition", "coverage", "fields") + (("field_coverage",) if v2 else ())
+        required = ("record_offset", "source_range", "disposition", "coverage", "fields") + (
+            ("field_coverage",) if v2 else ()
+        )
         _keys(row, required, ("entry_index", "evidence"), "observation")
         offset = _uint(row["record_offset"], "record offset")
         row["record_offset"] = str(offset)
@@ -408,7 +600,9 @@ def validate(value):
         if type(row["disposition"]) is not str or row["disposition"] not in DISPOSITIONS:
             raise InvalidResearch("invalid BGP disposition")
         coverage, fields = row["coverage"], row["fields"]
-        if type(coverage) is not dict or any(type(x) is not str or x not in COVERAGE for x in coverage.values()):
+        if type(coverage) is not dict or any(
+            type(x) is not str or x not in COVERAGE for x in coverage.values()
+        ):
             raise InvalidResearch("invalid field-group coverage")
         if type(fields) is not dict or len(fields) > 64 or len(coverage) > 64:
             raise InvalidResearch("field-group budget")
@@ -435,7 +629,21 @@ def validate(value):
                 if name not in fields.get("nlri", {}):
                     raise InvalidResearch("per-field coverage without its field")
         if "evidence" in row:
-            _keys(row["evidence"], ("record_sha256", "record_ordinal", "sequence_ordinal", "source_id", "checkpoint_id", "store_seal", "event", "observation") + (("field_availability",) if v2 else ()), label="native row evidence")
+            _keys(
+                row["evidence"],
+                (
+                    "record_sha256",
+                    "record_ordinal",
+                    "sequence_ordinal",
+                    "source_id",
+                    "checkpoint_id",
+                    "store_seal",
+                    "event",
+                    "observation",
+                )
+                + (("field_availability",) if v2 else ()),
+                label="native row evidence",
+            )
             evidence = row["evidence"]
             for key in ("record_sha256", "store_seal"):
                 _hash(evidence[key], key)
@@ -452,27 +660,45 @@ def validate(value):
             if type(evidence) is not dict:
                 raise InvalidResearch("native per-field evidence required")
             declaration = evidence["field_availability"]
-            expected_ref = {"source_sha256": source["sha256"], "record_offset": row["record_offset"],
-                **{key: evidence[key] for key in ("sequence_ordinal", "store_seal", "record_ordinal", "record_sha256")},
-                "entry_index": row.get("entry_index")}
+            expected_ref = {
+                "source_sha256": source["sha256"],
+                "record_offset": row["record_offset"],
+                **{
+                    key: evidence[key]
+                    for key in ("sequence_ordinal", "store_seal", "record_ordinal", "record_sha256")
+                },
+                "entry_index": row.get("entry_index"),
+            }
             entries = manifest["sequence"]["entries"]
             ordinal = _uint(evidence["sequence_ordinal"], "availability source ordinal")
             if ordinal >= len(entries):
                 raise InvalidResearch("availability source ordinal absent")
             entry = entries[ordinal]
-            if (str(_uint(entry["ordinal"], "source ordinal")) != str(ordinal)
-                    or entry["source_sha256"] != source["sha256"]
-                    or _uint(entry["source_bytes"], "source bytes") != length
-                    or entry["store_seal"] != evidence["store_seal"]
-                    or entry["source_id"] != evidence["source_id"]
-                    or entry["checkpoint_id"] != evidence["checkpoint_id"]
-                    or _uint(evidence["record_ordinal"], "record ordinal") >= _uint(entry["record_count"], "record count")):
+            if (
+                str(_uint(entry["ordinal"], "source ordinal")) != str(ordinal)
+                or entry["source_sha256"] != source["sha256"]
+                or _uint(entry["source_bytes"], "source bytes") != length
+                or entry["store_seal"] != evidence["store_seal"]
+                or entry["source_id"] != evidence["source_id"]
+                or entry["checkpoint_id"] != evidence["checkpoint_id"]
+                or _uint(evidence["record_ordinal"], "record ordinal")
+                >= _uint(entry["record_count"], "record count")
+            ):
                 raise InvalidResearch("availability manifest source reference mismatch")
-            actions, prefixes, coverage = _availability(declaration, expected_ref, evidence["observation"])
-            for name, values in zip(PER_FIELD_NAMES, (actions, prefixes)):
-                status = "observed" if coverage == "complete" else "incomplete" if coverage == "partial" else "unknown"
-                if (row["field_coverage"]["nlri"][name] != coverage
-                        or fields_at(row, name) != _field(values, status)):
+            actions, prefixes, coverage = _availability(
+                declaration, expected_ref, evidence["observation"]
+            )
+            for name, values in zip(PER_FIELD_NAMES, (actions, prefixes), strict=True):
+                status = (
+                    "observed"
+                    if coverage == "complete"
+                    else "incomplete"
+                    if coverage == "partial"
+                    else "unknown"
+                )
+                if row["field_coverage"]["nlri"][name] != coverage or fields_at(
+                    row, name
+                ) != _field(values, status):
                     raise InvalidResearch("native per-field projection contradicts declaration")
     if len(canonical(out)) > MAX_DOCUMENT:
         raise InvalidResearch("normalized BGP interpretation byte budget")
@@ -501,17 +727,24 @@ def compare(left, right, *, maximum=MAX_ROWS, output_limit=MAX_DOCUMENT):
         raise InvalidResearch("comparison source identity mismatch")
     if left["normalization"] != right["normalization"]:
         raise InvalidResearch("comparison normalization profile/config mismatch")
-    a = {_anchor(r): r for r in left["observations"]}
-    b = {_anchor(r): r for r in right["observations"]}
+    a = {_anchor(entry): entry for entry in left["observations"]}
+    b = {_anchor(entry): entry for entry in right["observations"]}
     rows, first, used = [], None, 0
     counts = {"agreement": 0, "disagreement": 0, "not_comparable": 0}
 
-    def add(anchor, group, field, outcome, reason, lv, rv, l, r):
+    def add(anchor, group, field, outcome, reason, lv, rv, left_row, right_row):
         nonlocal first, used
-        row = {"record_offset": str(anchor[0]), "group": group, "field": field,
-               "result": outcome, "reason": reason, "left": lv, "right": rv,
-               "left_source_range": None if l is None else l["source_range"],
-               "right_source_range": None if r is None else r["source_range"]}
+        row = {
+            "record_offset": str(anchor[0]),
+            "group": group,
+            "field": field,
+            "result": outcome,
+            "reason": reason,
+            "left": lv,
+            "right": rv,
+            "left_source_range": None if left_row is None else left_row["source_range"],
+            "right_source_range": None if right_row is None else right_row["source_range"],
+        }
         if anchor[1] >= 0:
             row["entry_index"] = str(anchor[1])
         used += len(canonical(row)) + 1
@@ -523,39 +756,110 @@ def compare(left, right, *, maximum=MAX_ROWS, output_limit=MAX_DOCUMENT):
         counts[outcome] += 1
 
     for anchor in sorted(a.keys() | b.keys()):
-        l, r = a.get(anchor), b.get(anchor)
-        if l is None or r is None:
-            add(anchor, "disposition", "/", "not_comparable", "missing_observation", l, r, l, r)
+        left_row, right_row = a.get(anchor), b.get(anchor)
+        if left_row is None or right_row is None:
+            add(
+                anchor,
+                "disposition",
+                "/",
+                "not_comparable",
+                "missing_observation",
+                left_row,
+                right_row,
+                left_row,
+                right_row,
+            )
             continue
-        if l["source_range"] != r["source_range"]:
-            add(anchor, "framing", "source_range", "disagreement", "source_range_differs",
-                l["source_range"], r["source_range"], l, r)
-            add(anchor, "disposition", "/", "not_comparable", "source_range_mismatch",
-                l["disposition"], r["disposition"], l, r)
-            for group in sorted(set(l["fields"]) | set(r["fields"])):
-                lf, rf = l["fields"].get(group, {}), r["fields"].get(group, {})
+        if left_row["source_range"] != right_row["source_range"]:
+            add(
+                anchor,
+                "framing",
+                "source_range",
+                "disagreement",
+                "source_range_differs",
+                left_row["source_range"],
+                right_row["source_range"],
+                left_row,
+                right_row,
+            )
+            add(
+                anchor,
+                "disposition",
+                "/",
+                "not_comparable",
+                "source_range_mismatch",
+                left_row["disposition"],
+                right_row["disposition"],
+                left_row,
+                right_row,
+            )
+            for group in sorted(set(left_row["fields"]) | set(right_row["fields"])):
+                lf, rf = left_row["fields"].get(group, {}), right_row["fields"].get(group, {})
                 for name in sorted(lf.keys() | rf.keys()) or ["/"]:
-                    add(anchor, group, name, "not_comparable", "source_range_mismatch",
-                        lf.get(name), rf.get(name), l, r)
+                    add(
+                        anchor,
+                        group,
+                        name,
+                        "not_comparable",
+                        "source_range_mismatch",
+                        lf.get(name),
+                        rf.get(name),
+                        left_row,
+                        right_row,
+                    )
             continue
-        complete = l["coverage"].get("disposition") == r["coverage"].get("disposition") == "complete"
-        ld, rd = l["disposition"], r["disposition"]
+        complete = (
+            left_row["coverage"].get("disposition")
+            == right_row["coverage"].get("disposition")
+            == "complete"
+        )
+        ld, rd = left_row["disposition"], right_row["disposition"]
         comparable = complete and ld in {"accepted", "rejected"} and rd in {"accepted", "rejected"}
-        add(anchor, "disposition", "/", ("agreement" if ld == rd else "disagreement") if comparable else "not_comparable",
-            "agreement_is_not_correctness" if comparable and ld == rd else "acceptance_differs" if comparable else "disposition_coverage_or_uncertainty", ld, rd, l, r)
-        groups = set(l["fields"]) | set(r["fields"]) | set(l["coverage"]) | set(r["coverage"])
+        add(
+            anchor,
+            "disposition",
+            "/",
+            ("agreement" if ld == rd else "disagreement") if comparable else "not_comparable",
+            "agreement_is_not_correctness"
+            if comparable and ld == rd
+            else "acceptance_differs"
+            if comparable
+            else "disposition_coverage_or_uncertainty",
+            ld,
+            rd,
+            left_row,
+            right_row,
+        )
+        groups = (
+            set(left_row["fields"])
+            | set(right_row["fields"])
+            | set(left_row["coverage"])
+            | set(right_row["coverage"])
+        )
         groups.discard("disposition")
-        for group in sorted(groups, key=lambda x: (GROUPS.index(x) if x in GROUPS else len(GROUPS), x)):
-            lf, rf = l["fields"].get(group, {}), r["fields"].get(group, {})
-            complete = l["coverage"].get(group) == r["coverage"].get(group) == "complete"
+        for group in sorted(
+            groups, key=lambda x: (GROUPS.index(x) if x in GROUPS else len(GROUPS), x)
+        ):
+            lf, rf = left_row["fields"].get(group, {}), right_row["fields"].get(group, {})
+            complete = (
+                left_row["coverage"].get(group) == right_row["coverage"].get(group) == "complete"
+            )
             names = sorted(lf.keys() | rf.keys()) or ["/"]
             for name in names:
                 lv, rv = lf.get(name), rf.get(name)
                 reason = None
                 if group not in GROUPS:
                     reason = "unknown_field_group"
-                elif v2 and group == "nlri" and name in PER_FIELD_NAMES and not (
-                        l["field_coverage"]["nlri"][name] == r["field_coverage"]["nlri"][name] == "complete"):
+                elif (
+                    v2
+                    and group == "nlri"
+                    and name in PER_FIELD_NAMES
+                    and not (
+                        left_row["field_coverage"]["nlri"][name]
+                        == right_row["field_coverage"]["nlri"][name]
+                        == "complete"
+                    )
+                ):
                     reason = "per_field_coverage_gap"
                 elif not complete and not (v2 and group == "nlri" and name in PER_FIELD_NAMES):
                     reason = "field_group_coverage_gap"
@@ -564,23 +868,42 @@ def compare(left, right, *, maximum=MAX_ROWS, output_limit=MAX_DOCUMENT):
                 elif lv["status"] != "observed" or rv["status"] != "observed":
                     reason = "unknown_or_incomplete_field"
                 if reason:
-                    add(anchor, group, name, "not_comparable", reason, lv, rv, l, r)
+                    add(anchor, group, name, "not_comparable", reason, lv, rv, left_row, right_row)
                 else:
                     same = canonical(lv["value"]) == canonical(rv["value"])
-                    add(anchor, group, name, "agreement" if same else "disagreement",
-                        "agreement_is_not_correctness" if same else "normalized_value_differs", lv, rv, l, r)
-    result = {"schema": DIFFERENTIAL_SCHEMA_V2 if v2 else DIFFERENTIAL_SCHEMA, "source": left["source"],
-              "normalization": left["normalization"], "producers": [left["producer"], right["producer"]],
-              "counts": counts, "rows": rows, "first_observed_disagreement": first,
-              "consensus_used": False, "state_admission": False,
-              "comparison_changes_canonical_evidence": False,
-              "producer_authentication": "not_established", "semantic_correctness_proven": False,
-              "policy": "raw_source_witness_and_primary_specification_adjudication_required"}
+                    add(
+                        anchor,
+                        group,
+                        name,
+                        "agreement" if same else "disagreement",
+                        "agreement_is_not_correctness" if same else "normalized_value_differs",
+                        lv,
+                        rv,
+                        left_row,
+                        right_row,
+                    )
+    result = {
+        "schema": DIFFERENTIAL_SCHEMA_V2 if v2 else DIFFERENTIAL_SCHEMA,
+        "source": left["source"],
+        "normalization": left["normalization"],
+        "producers": [left["producer"], right["producer"]],
+        "counts": counts,
+        "rows": rows,
+        "first_observed_disagreement": first,
+        "consensus_used": False,
+        "state_admission": False,
+        "comparison_changes_canonical_evidence": False,
+        "producer_authentication": "not_established",
+        "semantic_correctness_proven": False,
+        "policy": "raw_source_witness_and_primary_specification_adjudication_required",
+    }
     if "native_partition" in left or "native_partition" in right:
         result["native_partitions"] = [left.get("native_partition"), right.get("native_partition")]
     if "native_coverage_verification" in left or "native_coverage_verification" in right:
-        result["native_coverage_verifications"] = [left.get("native_coverage_verification"),
-                                                    right.get("native_coverage_verification")]
+        result["native_coverage_verifications"] = [
+            left.get("native_coverage_verification"),
+            right.get("native_coverage_verification"),
+        ]
     if len(canonical(result)) > output_limit:
         raise InvalidResearch("comparison output byte budget")
     return result
@@ -600,32 +923,62 @@ def _native_observation(row, *, per_field=False):
     event, observation = row["event"], row["observation"]
     event = event if type(event) is dict else {}
     status = event.get("parse_status")
-    accepted = {"decoded_open", "decoded_update_candidate", "decoded_notification_reset",
-                "decoded_keepalive", "decoded_route_refresh"}
-    disposition = "accepted" if type(status) is str and status in accepted else "rejected" if status == "rejected" else "unknown"
+    accepted = {
+        "decoded_open",
+        "decoded_update_candidate",
+        "decoded_notification_reset",
+        "decoded_keepalive",
+        "decoded_route_refresh",
+    }
+    disposition = (
+        "accepted"
+        if type(status) is str and status in accepted
+        else "rejected"
+        if status == "rejected"
+        else "unknown"
+    )
     # The MRT stream emits RIB announcements as imported carrier type 0, with
     # event.kind and no session parse status. Require its actual normalized
     # route evidence; neither arbitrary imports nor wire UPDATEs imply RIB
     # decoding. Semantic completeness remains a separate projection below.
     routes = observation.get("routes") if type(observation) is dict else None
-    if (status is None and event.get("kind") == "rib_entry"
-            and type(observation) is dict and type(observation.get("message_type")) is int
-            and observation["message_type"] == 0 and type(routes) is list and routes
-            and all(type(route) is dict and route.get("action") == "announce"
-                    and type(route.get("prefix")) is dict and type(route.get("attributes")) is dict
-                    for route in routes)):
+    if (
+        status is None
+        and event.get("kind") == "rib_entry"
+        and type(observation) is dict
+        and type(observation.get("message_type")) is int
+        and observation["message_type"] == 0
+        and type(routes) is list
+        and routes
+        and all(
+            type(route) is dict
+            and route.get("action") == "announce"
+            and type(route.get("prefix")) is dict
+            and type(route.get("attributes")) is dict
+            for route in routes
+        )
+    ):
         disposition = "accepted"
     coverage = {group: "not_collected" for group in GROUPS}
     coverage["disposition"] = "complete" if disposition in {"accepted", "rejected"} else "partial"
-    fields = {"framing": {"record_bytes": _field(str(_uint(row["record_bytes"]))),
-                          "record_type": _field(row["record_type"]), "subtype": _field(row["subtype"]),
-                          "mrt_record_time": _field(row["mrt_record_time"], "unknown" if row["mrt_record_time"]["time_ns"] is None else "observed")},
-              "validation": {"parse_status": _field(status),
-                             "issues": _field(event.get("issues"))}}
+    fields = {
+        "framing": {
+            "record_bytes": _field(str(_uint(row["record_bytes"]))),
+            "record_type": _field(row["record_type"]),
+            "subtype": _field(row["subtype"]),
+            "mrt_record_time": _field(
+                row["mrt_record_time"],
+                "unknown" if row["mrt_record_time"]["time_ns"] is None else "observed",
+            ),
+        },
+        "validation": {"parse_status": _field(status), "issues": _field(event.get("issues"))},
+    }
     coverage["framing"] = "complete"
     coverage["validation"] = "partial"
     if type(observation) is dict:
-        fields["message"] = {key: _field(observation.get(key)) for key in ("message_type", "message_detail")}
+        fields["message"] = {
+            key: _field(observation.get(key)) for key in ("message_type", "message_detail")
+        }
         coverage["message"] = "complete"
         routes = observation.get("routes")
         if type(routes) is list and all(type(route) is dict for route in routes):
@@ -635,38 +988,101 @@ def _native_observation(row, *, per_field=False):
             # An explicit false also covers a family-header-only EOR with
             # opaque family metadata but no undecoded route payload. Older
             # carriers without the flag must preserve opaque NLRI uncertainty.
-            projection_incomplete = (detail["route_projection_incomplete"] is not False
-                                     if "route_projection_incomplete" in detail
-                                     else bool(detail.get("opaque_nlri")))
+            projection_incomplete = (
+                detail["route_projection_incomplete"] is not False
+                if "route_projection_incomplete" in detail
+                else bool(detail.get("opaque_nlri"))
+            )
             complete = not projection_incomplete and all(
-                type(identity) is dict and identity.get("schema") == NATIVE_PROFILE
-                and identity.get("completeness") == "complete" for identity in identities)
+                type(identity) is dict
+                and identity.get("schema") == NATIVE_PROFILE
+                and identity.get("completeness") == "complete"
+                for identity in identities
+            )
             semantic_status = "observed" if complete else "incomplete"
-            fields["nlri"] = {"routes": _field(
-                [{key: route.get(key) for key in ("action", "prefix")} for route in routes], semantic_status),
-                "semantic_identity": _field(identities, semantic_status)}
+            fields["nlri"] = {
+                "routes": _field(
+                    [{key: route.get(key) for key in ("action", "prefix")} for route in routes],
+                    semantic_status,
+                ),
+                "semantic_identity": _field(identities, semantic_status),
+            }
             attributes_complete = complete and all("attributes" in route for route in routes)
-            fields["attributes"] = {"route_attributes": _field(
-                [{"attributes": route["attributes"]} if "attributes" in route else {} for route in routes],
-                "observed" if attributes_complete else "incomplete")}
+            fields["attributes"] = {
+                "route_attributes": _field(
+                    [
+                        {"attributes": route["attributes"]} if "attributes" in route else {}
+                        for route in routes
+                    ],
+                    "observed" if attributes_complete else "incomplete",
+                )
+            }
             raw_keys = ("attribute_ranges", "imported_attribute_occurrences")
-            fields["raw_evidence"] = {key: _field([route.get(key) for route in routes],
-                "observed" if all(key in route for route in routes) else "unknown") for key in raw_keys}
+            fields["raw_evidence"] = {
+                key: _field(
+                    [route.get(key) for route in routes],
+                    "observed" if all(key in route for route in routes) else "unknown",
+                )
+                for key in raw_keys
+            }
             coverage["raw_evidence"] = "complete"
             coverage["nlri"] = "complete" if complete else "partial"
             coverage["attributes"] = "complete" if attributes_complete else "partial"
         fields["validation"]["normalized_issues"] = _field(observation.get("issues"))
-    projected = {"record_offset": row["record_offset"], "entry_index": row.get("entry_index"),
-            "source_range": {"kind": "source_range", "start": row["record_offset"],
-                             "end": str(_uint(row["record_offset"]) + _uint(row["record_bytes"]))},
-            "disposition": disposition, "coverage": coverage, "fields": fields,
-            "evidence": {key: row[key] for key in ("record_sha256", "record_ordinal", "sequence_ordinal",
-                                                    "source_id", "checkpoint_id", "store_seal", "event", "observation")}}
+    projected = {
+        "record_offset": row["record_offset"],
+        "entry_index": row.get("entry_index"),
+        "source_range": {
+            "kind": "source_range",
+            "start": row["record_offset"],
+            "end": str(_uint(row["record_offset"]) + _uint(row["record_bytes"])),
+        },
+        "disposition": disposition,
+        "coverage": coverage,
+        "fields": fields,
+        "evidence": {
+            key: row[key]
+            for key in (
+                "record_sha256",
+                "record_ordinal",
+                "sequence_ordinal",
+                "source_id",
+                "checkpoint_id",
+                "store_seal",
+                "event",
+                "observation",
+            )
+        },
+    }
     if per_field:
-        expected_ref = {key: row.get(key) for key in ("sequence_ordinal", "source_sha256", "store_seal", "record_ordinal", "record_offset", "record_sha256", "entry_index")}
-        actions, prefixes, available = _availability(row["field_availability"], expected_ref, row["observation"])
-        status = "observed" if available == "complete" else "incomplete" if available == "partial" else "unknown"
-        fields.setdefault("nlri", {}).update({name: _field(values, status) for name, values in zip(PER_FIELD_NAMES, (actions, prefixes))})
+        expected_ref = {
+            key: row.get(key)
+            for key in (
+                "sequence_ordinal",
+                "source_sha256",
+                "store_seal",
+                "record_ordinal",
+                "record_offset",
+                "record_sha256",
+                "entry_index",
+            )
+        }
+        actions, prefixes, available = _availability(
+            row["field_availability"], expected_ref, row["observation"]
+        )
+        status = (
+            "observed"
+            if available == "complete"
+            else "incomplete"
+            if available == "partial"
+            else "unknown"
+        )
+        fields.setdefault("nlri", {}).update(
+            {
+                name: _field(values, status)
+                for name, values in zip(PER_FIELD_NAMES, (actions, prefixes), strict=True)
+            }
+        )
         projected["field_coverage"] = {"nlri": {name: available for name in PER_FIELD_NAMES}}
         projected["evidence"]["field_availability"] = row["field_availability"]
     return projected
@@ -687,15 +1103,37 @@ def _native_lines(stream):
         yield part, decode_json(part)
 
 
-def from_native(raw, manifest=None, *, source_ordinal=None, row_start=None, row_count=None, comparison_fields="legacy-v1"):
+def from_native(
+    raw,
+    manifest=None,
+    *,
+    source_ordinal=None,
+    row_start=None,
+    row_count=None,
+    comparison_fields="legacy-v1",
+):
     """Convert bounded native bytes; file callers use the streaming entrypoint."""
     if type(raw) is not bytes or len(raw) > MAX_NATIVE_DOCUMENT:
         raise InvalidResearch("native evidence byte budget")
-    return _from_native_stream(io.BytesIO(raw), manifest, source_ordinal=source_ordinal,
-                               row_start=row_start, row_count=row_count, comparison_fields=comparison_fields)
+    return _from_native_stream(
+        io.BytesIO(raw),
+        manifest,
+        source_ordinal=source_ordinal,
+        row_start=row_start,
+        row_count=row_count,
+        comparison_fields=comparison_fields,
+    )
 
 
-def _from_native_stream(stream, manifest=None, *, source_ordinal=None, row_start=None, row_count=None, comparison_fields="legacy-v1"):
+def _from_native_stream(
+    stream,
+    manifest=None,
+    *,
+    source_ordinal=None,
+    row_start=None,
+    row_count=None,
+    comparison_fields="legacy-v1",
+):
     """Verify the entire seekable export before publishing a bounded partition.
 
     A first pass verifies exact NDJSON commitments and the terminal manifest.
@@ -717,7 +1155,10 @@ def _from_native_stream(stream, manifest=None, *, source_ordinal=None, row_start
     rows_count, rows_bytes, row_hash = 0, 0, hashlib.sha256()
     terminal = None
     for part, value in _native_lines(stream):
-        if type(value) is dict and value.get("schema") in ("pcap-evidence.bgp.evidence-manifest.v1", NATIVE_MANIFEST_V2):
+        if type(value) is dict and value.get("schema") in (
+            "pcap-evidence.bgp.evidence-manifest.v1",
+            NATIVE_MANIFEST_V2,
+        ):
             if terminal is not None:
                 raise InvalidResearch("multiple native manifests")
             terminal = value
@@ -733,7 +1174,13 @@ def _from_native_stream(stream, manifest=None, *, source_ordinal=None, row_start
         manifest = terminal
     elif terminal is not None and canonical(manifest) != canonical(terminal):
         raise InvalidResearch("sidecar/terminal manifest mismatch")
-    _keys(manifest, MANIFEST_KEYS + ("semantic_identity",) + (("comparison_fields", "field_availability_schema") if per_field else ()), label="native manifest")
+    _keys(
+        manifest,
+        MANIFEST_KEYS
+        + ("semantic_identity",)
+        + (("comparison_fields", "field_availability_schema") if per_field else ()),
+        label="native manifest",
+    )
     if terminal is None and rows_bytes + len(_compact(manifest)) + 1 > MAX_NATIVE_DOCUMENT:
         raise InvalidResearch("native evidence byte budget including manifest")
     if manifest["schema"] != manifest_schema or manifest["complete"] is not True:
@@ -741,15 +1188,22 @@ def _from_native_stream(stream, manifest=None, *, source_ordinal=None, row_start
     for flag in ("endpoint_state_claimed", "source_authenticated", "resume_cursor_supported"):
         if manifest[flag] is not False:
             raise InvalidResearch("native manifest authority flag")
-    if type(manifest["replay_relationship"]) is not str or manifest["replay_relationship"] not in {"unknown", "internal", "external"}:
+    if type(manifest["replay_relationship"]) is not str or manifest["replay_relationship"] not in {
+        "unknown",
+        "internal",
+        "external",
+    }:
         raise InvalidResearch("native replay relationship")
     if manifest["semantic_profile"] != NATIVE_PROFILE:
         raise InvalidResearch("unsupported native semantic profile")
     if manifest["rows_digest_scope"] != "exact_ndjson_rows_including_newlines_excluding_manifest":
         raise InvalidResearch("native row digest scope")
     _hash(manifest["semantic_identity"], "native semantic identity")
-    if (_uint(manifest["rows"]) != rows_count or _uint(manifest["rows_bytes"]) != rows_bytes
-            or _hash(manifest["rows_sha256"], "native rows hash") != row_hash.hexdigest()):
+    if (
+        _uint(manifest["rows"]) != rows_count
+        or _uint(manifest["rows_bytes"]) != rows_bytes
+        or _hash(manifest["rows_sha256"], "native rows hash") != row_hash.hexdigest()
+    ):
         raise InvalidResearch("native row count/bytes/digest mismatch")
     if per_field:
         entries, by_ordinal = _availability_manifest(manifest)
@@ -764,8 +1218,11 @@ def _from_native_stream(stream, manifest=None, *, source_ordinal=None, row_start
     for key in coverage_keys:
         if key not in {"witnesses", "count_unit"}:
             _uint(manifest["coverage"][key], "native coverage count")
-    if (manifest["coverage"]["count_unit"] != "rows_except_records_unknown_mrt_record_time_and_timestamp_regressions"
-            or _uint(manifest["coverage"]["rows"]) != rows_count):
+    if (
+        manifest["coverage"]["count_unit"]
+        != "rows_except_records_unknown_mrt_record_time_and_timestamp_regressions"
+        or _uint(manifest["coverage"]["rows"]) != rows_count
+    ):
         raise InvalidResearch("native coverage row count/unit mismatch")
     if source_ordinal is None:
         if len(entries) != 1:
@@ -775,20 +1232,50 @@ def _from_native_stream(stream, manifest=None, *, source_ordinal=None, row_start
     if source_ordinal not in by_ordinal:
         raise InvalidResearch("selected native source ordinal absent")
     selected, observations = by_ordinal[source_ordinal], []
-    row_required = ("schema", "provisional", "sequence_ordinal", "source_id", "checkpoint_id", "source_sha256",
-                    "full_source_bytes", "store_seal", "record_ordinal", "record_offset", "record_bytes", "record_type", "subtype", "record_sha256",
-                    "mrt_record_time", "rib_originated_time_ns", "observation_time_ns", "event", "observation",
-                    "window_disposition", "asn_disposition", "selected", "certain_occurrence_time_claimed")
-    records = {ordinal: {"count": 0, "end": 0, "last": None, "time": None} for ordinal in by_ordinal}
+    row_required = (
+        "schema",
+        "provisional",
+        "sequence_ordinal",
+        "source_id",
+        "checkpoint_id",
+        "source_sha256",
+        "full_source_bytes",
+        "store_seal",
+        "record_ordinal",
+        "record_offset",
+        "record_bytes",
+        "record_type",
+        "subtype",
+        "record_sha256",
+        "mrt_record_time",
+        "rib_originated_time_ns",
+        "observation_time_ns",
+        "event",
+        "observation",
+        "window_disposition",
+        "asn_disposition",
+        "selected",
+        "certain_occurrence_time_claimed",
+    )
+    records = {
+        ordinal: {"count": 0, "end": 0, "last": None, "time": None} for ordinal in by_ordinal
+    }
     previous_anchor = None
-    counts = {key: 0 for key in coverage_keys if key not in {"witnesses", "witnesses_truncated", "count_unit"}}
+    counts = {
+        key: 0
+        for key in coverage_keys
+        if key not in {"witnesses", "witnesses_truncated", "count_unit"}
+    }
     witnesses = manifest["coverage"]["witnesses"]
     witness_count = source_rows = retained_bytes = 0
     replay_hash, replay_bytes, replay_count = hashlib.sha256(), 0, 0
     replay_terminal = False
     stream.seek(0)
     for part, row in _native_lines(stream):
-        if type(row) is dict and row.get("schema") in ("pcap-evidence.bgp.evidence-manifest.v1", NATIVE_MANIFEST_V2):
+        if type(row) is dict and row.get("schema") in (
+            "pcap-evidence.bgp.evidence-manifest.v1",
+            NATIVE_MANIFEST_V2,
+        ):
             if replay_terminal or terminal is None or canonical(row) != canonical(terminal):
                 raise InvalidResearch("native manifest changed between verification passes")
             replay_terminal = True
@@ -798,8 +1285,16 @@ def _from_native_stream(stream, manifest=None, *, source_ordinal=None, row_start
         replay_hash.update(part)
         replay_bytes += len(part)
         replay_count += 1
-        _keys(row, row_required + (("field_availability",) if per_field else ()), ("entry_index",), "native evidence row")
-        if row["schema"] != (NATIVE_ROW_V2 if per_field else "pcap-evidence.bgp.evidence-row.v1") or row["provisional"] is not True:
+        _keys(
+            row,
+            row_required + (("field_availability",) if per_field else ()),
+            ("entry_index",),
+            "native evidence row",
+        )
+        if (
+            row["schema"] != (NATIVE_ROW_V2 if per_field else "pcap-evidence.bgp.evidence-row.v1")
+            or row["provisional"] is not True
+        ):
             raise InvalidResearch("invalid native evidence row schema")
         ordinal = _uint(row["sequence_ordinal"], "native source ordinal")
         entry = by_ordinal.get(ordinal)
@@ -811,9 +1306,17 @@ def _from_native_stream(stream, manifest=None, *, source_ordinal=None, row_start
             if type(row[key]) is not int or not 0 <= row[key] < 1 << 16:
                 raise InvalidResearch("native MRT record type/subtype must be u16 JSON integers")
         time = row["mrt_record_time"]
-        _keys(time, ("seconds", "microseconds", "validity", "precision", "time_ns"), label="native record time")
+        _keys(
+            time,
+            ("seconds", "microseconds", "validity", "precision", "time_ns"),
+            label="native record time",
+        )
         seconds = _uint(time["seconds"], "native seconds")
-        micros = None if time["microseconds"] is None else _uint(time["microseconds"], "native microseconds")
+        micros = (
+            None
+            if time["microseconds"] is None
+            else _uint(time["microseconds"], "native microseconds")
+        )
         if seconds >= 1 << 32 or micros is not None and micros >= 1 << 32:
             raise InvalidResearch("native MRT raw timestamp outside u32")
         if row["record_type"] != 17:
@@ -823,7 +1326,11 @@ def _from_native_stream(stream, manifest=None, *, source_ordinal=None, row_start
         elif micros >= 1_000_000:
             validity, precision, time_ns = "invalid_microseconds", "unknown", None
         else:
-            validity, precision, time_ns = "microseconds", "microseconds", seconds * 1_000_000_000 + micros * 1000
+            validity, precision, time_ns = (
+                "microseconds",
+                "microseconds",
+                seconds * 1_000_000_000 + micros * 1000,
+            )
         reported_ns = None if time["time_ns"] is None else _signed(time["time_ns"], "native time")
         if time["validity"] != validity or time["precision"] != precision or reported_ns != time_ns:
             raise InvalidResearch("native MRT time representation mismatch")
@@ -832,8 +1339,12 @@ def _from_native_stream(stream, manifest=None, *, source_ordinal=None, row_start
                 _signed(row[key], key)
         if time_ns is None and row["observation_time_ns"] is not None:
             raise InvalidResearch("unknown MRT time cannot establish an observation time label")
-        for row_key, entry_key in (("source_sha256", "source_sha256"), ("store_seal", "store_seal"),
-                                   ("source_id", "source_id"), ("checkpoint_id", "checkpoint_id")):
+        for row_key, entry_key in (
+            ("source_sha256", "source_sha256"),
+            ("store_seal", "store_seal"),
+            ("source_id", "source_id"),
+            ("checkpoint_id", "checkpoint_id"),
+        ):
             if row[row_key] != entry[entry_key]:
                 raise InvalidResearch("native row source/seal mismatch")
         if _uint(row["full_source_bytes"]) != _uint(entry["source_bytes"]):
@@ -847,12 +1358,23 @@ def _from_native_stream(stream, manifest=None, *, source_ordinal=None, row_start
         _hash(row["record_sha256"], "native record digest")
         if row.get("entry_index") is not None:
             _uint(row["entry_index"], "native entry index")
-        anchor = ordinal, offset, None if row.get("entry_index") is None else _uint(row["entry_index"])
+        anchor = (
+            ordinal,
+            offset,
+            None if row.get("entry_index") is None else _uint(row["entry_index"]),
+        )
         ordered_anchor = ordinal, record_ordinal, -1 if anchor[2] is None else anchor[2]
         if previous_anchor is not None and ordered_anchor <= previous_anchor:
             raise InvalidResearch("native chronology order mismatch")
         previous_anchor = ordered_anchor
-        record_identity = offset, size, row["record_sha256"], row["record_type"], row["subtype"], _compact(time)
+        record_identity = (
+            offset,
+            size,
+            row["record_sha256"],
+            row["record_type"],
+            row["subtype"],
+            _compact(time),
+        )
         inventory = records[ordinal]
         if record_ordinal == inventory["count"] - 1:
             if inventory["last"] != record_identity:
@@ -865,8 +1387,11 @@ def _from_native_stream(stream, manifest=None, *, source_ordinal=None, row_start
             inventory.update(count=inventory["count"] + 1, end=offset + size, last=record_identity)
             counts["records"] += 1
             counts["unknown_mrt_record_time"] += time_ns is None
-            counts["timestamp_regressions"] += (time_ns is not None and inventory["time"] is not None
-                                                 and time_ns < inventory["time"])
+            counts["timestamp_regressions"] += (
+                time_ns is not None
+                and inventory["time"] is not None
+                and time_ns < inventory["time"]
+            )
             # Unknown labels interrupt adjacent-record comparison. Each source
             # has its own clock and record inventory; entries do not multiply it.
             inventory["time"] = time_ns
@@ -889,63 +1414,134 @@ def _from_native_stream(stream, manifest=None, *, source_ordinal=None, row_start
             reasons.append(validity)
         if row["asn_disposition"] == "unknown_asn":
             reasons.append("unknown_asn")
-        if any(counted for key, counted in status_counts.items() if key != "quarantined" or quarantine_available):
+        if any(
+            counted
+            for key, counted in status_counts.items()
+            if key != "quarantined" or quarantine_available
+        ):
             reasons.append(status)
         for reason in reasons:
             if witness_count < len(witnesses):
-                expected_witness = {"sequence_ordinal": str(ordinal), "source_sha256": entry["source_sha256"],
-                    "record_ordinal": str(record_ordinal), "record_offset": str(offset),
+                expected_witness = {
+                    "sequence_ordinal": str(ordinal),
+                    "source_sha256": entry["source_sha256"],
+                    "record_ordinal": str(record_ordinal),
+                    "record_offset": str(offset),
                     "record_sha256": row["record_sha256"],
-                    "entry_index": None if anchor[2] is None else str(anchor[2]), "reason": reason}
+                    "entry_index": None if anchor[2] is None else str(anchor[2]),
+                    "reason": reason,
+                }
                 if witnesses[witness_count] != expected_witness:
                     raise InvalidResearch("native coverage witness contradicts row evidence")
             witness_count += 1
         if per_field:
-            reference = {key: row.get(key) for key in ("sequence_ordinal", "source_sha256", "store_seal", "record_ordinal", "record_offset", "record_sha256", "entry_index")}
+            reference = {
+                key: row.get(key)
+                for key in (
+                    "sequence_ordinal",
+                    "source_sha256",
+                    "store_seal",
+                    "record_ordinal",
+                    "record_offset",
+                    "record_sha256",
+                    "entry_index",
+                )
+            }
             _availability(row["field_availability"], reference, row["observation"])
         if ordinal == source_ordinal:
-            retain = source_rows >= row_start and (row_count is None or source_rows < row_start + row_count)
+            retain = source_rows >= row_start and (
+                row_count is None or source_rows < row_start + row_count
+            )
             source_rows += 1
             if retain:
                 projected = _native_observation(row, per_field=per_field)
                 retained_bytes += len(canonical(projected)) + 1
                 if len(observations) >= MAX_ROWS or retained_bytes > MAX_DOCUMENT:
-                    raise InvalidResearch("native interpretation output budget exceeded; use explicit row partition")
+                    raise InvalidResearch(
+                        "native interpretation output budget exceeded; use explicit row partition"
+                    )
                 observations.append(projected)
     if replay_terminal != (terminal is not None):
         raise InvalidResearch("native manifest changed between verification passes")
-    if (replay_count != rows_count or replay_bytes != rows_bytes or replay_hash.digest() != row_hash.digest()):
+    if (
+        replay_count != rows_count
+        or replay_bytes != rows_bytes
+        or replay_hash.digest() != row_hash.digest()
+    ):
         raise InvalidResearch("native rows changed between verification passes")
-    if any(inventory["count"] != _uint(by_ordinal[ordinal]["record_count"]) for ordinal, inventory in records.items()):
+    if any(
+        inventory["count"] != _uint(by_ordinal[ordinal]["record_count"])
+        for ordinal, inventory in records.items()
+    ):
         raise InvalidResearch("native chronology coverage incomplete")
-    if any(inventory["end"] != _uint(by_ordinal[ordinal]["source_bytes"]) for ordinal, inventory in records.items()):
+    if any(
+        inventory["end"] != _uint(by_ordinal[ordinal]["source_bytes"])
+        for ordinal, inventory in records.items()
+    ):
         raise InvalidResearch("native record ranges do not cover full source")
     if any(_uint(manifest["coverage"][key]) != value for key, value in counts.items()):
         raise InvalidResearch("native coverage contradicts row evidence")
-    if (len(witnesses) > witness_count
-            or _uint(manifest["coverage"]["witnesses_truncated"]) != witness_count - len(witnesses)):
+    if len(witnesses) > witness_count or _uint(
+        manifest["coverage"]["witnesses_truncated"]
+    ) != witness_count - len(witnesses):
         raise InvalidResearch("native coverage witness truncation contradicts row evidence")
     if narrowed and (row_start >= source_rows or row_start + row_count > source_rows):
         raise InvalidResearch("native partition outside selected source rows")
-    config = {"semantic_profile": manifest["semantic_profile"], "replay_relationship": manifest["replay_relationship"]}
-    result = {"schema": SCHEMA_V2 if per_field else SCHEMA, "source": {"sha256": selected["source_sha256"], "bytes": selected["source_bytes"]},
-                     "normalization": {"profile": NORMALIZATION_V2 if per_field else NORMALIZATION, "config_sha256": digest(canonical(config))},
-                     "producer": {"id": "pcap-evidence-native", "version": "evidence-row.v2" if per_field else "evidence-row.v1", "adapter_version": "4" if per_field else "3",
-                                  "origin": "native_evidence", "command": []},
-                     "observations": observations, "native_evidence": manifest,
-                     "native_coverage_verification": "complete" if quarantine_available else "legacy_quarantine_unavailable"}
+    config = {
+        "semantic_profile": manifest["semantic_profile"],
+        "replay_relationship": manifest["replay_relationship"],
+    }
+    result = {
+        "schema": SCHEMA_V2 if per_field else SCHEMA,
+        "source": {"sha256": selected["source_sha256"], "bytes": selected["source_bytes"]},
+        "normalization": {
+            "profile": NORMALIZATION_V2 if per_field else NORMALIZATION,
+            "config_sha256": digest(canonical(config)),
+        },
+        "producer": {
+            "id": "pcap-evidence-native",
+            "version": "evidence-row.v2" if per_field else "evidence-row.v1",
+            "adapter_version": "4" if per_field else "3",
+            "origin": "native_evidence",
+            "command": [],
+        },
+        "observations": observations,
+        "native_evidence": manifest,
+        "native_coverage_verification": "complete"
+        if quarantine_available
+        else "legacy_quarantine_unavailable",
+    }
     if narrowed:
-        result["native_partition"] = {"schema": "pcap-evidence.bgp.interpretation-partition.v1",
-            "source_ordinal": str(source_ordinal), "row_start": str(row_start),
-            "row_end": str(row_start + row_count), "source_rows": str(source_rows), "whole_export_verified": True}
+        result["native_partition"] = {
+            "schema": "pcap-evidence.bgp.interpretation-partition.v1",
+            "source_ordinal": str(source_ordinal),
+            "row_start": str(row_start),
+            "row_end": str(row_start + row_count),
+            "source_rows": str(source_rows),
+            "whole_export_verified": True,
+        }
     return validate(result)
 
 
-def convert_native_file(rows_path, manifest_path=None, *, source_ordinal=None, row_start=None, row_count=None, comparison_fields="legacy-v1"):
+def convert_native_file(
+    rows_path,
+    manifest_path=None,
+    *,
+    source_ordinal=None,
+    row_start=None,
+    row_count=None,
+    comparison_fields="legacy-v1",
+):
     manifest = None if manifest_path is None else read_json(manifest_path)
     with Path(rows_path).open("rb") as stream:
-        return _from_native_stream(stream, manifest, source_ordinal=source_ordinal,
-                                   row_start=row_start, row_count=row_count, comparison_fields=comparison_fields)
+        return _from_native_stream(
+            stream,
+            manifest,
+            source_ordinal=source_ordinal,
+            row_start=row_start,
+            row_count=row_count,
+            comparison_fields=comparison_fields,
+        )
 
 
 def main(argv=None):
@@ -955,8 +1551,12 @@ def main(argv=None):
     native.add_argument("rows", type=Path)
     native.add_argument("manifest", type=Path, nargs="?")
     native.add_argument("--source-ordinal", type=int)
-    native.add_argument("--comparison-fields", choices=sorted(COMPARISON_FIELDS), default="legacy-v1")
-    native.add_argument("--row-start", type=int, help="source-local zero-based row start; requires --row-count")
+    native.add_argument(
+        "--comparison-fields", choices=sorted(COMPARISON_FIELDS), default="legacy-v1"
+    )
+    native.add_argument(
+        "--row-start", type=int, help="source-local zero-based row start; requires --row-count"
+    )
     native.add_argument("--row-count", type=int, help="explicit bounded partition size (1..10000)")
     compare_parser = commands.add_parser("compare", help="compare attributed interpretations")
     compare_parser.add_argument("left", type=Path)
@@ -965,18 +1565,29 @@ def main(argv=None):
     compare_parser.add_argument("--output-bytes", type=int, default=MAX_DOCUMENT)
     args = parser.parse_args(argv)
     if args.command == "native":
-        result = convert_native_file(args.rows, args.manifest, source_ordinal=args.source_ordinal,
-                                     row_start=args.row_start, row_count=args.row_count, comparison_fields=args.comparison_fields)
+        result = convert_native_file(
+            args.rows,
+            args.manifest,
+            source_ordinal=args.source_ordinal,
+            row_start=args.row_start,
+            row_count=args.row_count,
+            comparison_fields=args.comparison_fields,
+        )
     else:
-        result = compare(read_interpretation(args.left), read_interpretation(args.right),
-                         maximum=args.max_rows, output_limit=args.output_bytes)
+        result = compare(
+            read_interpretation(args.left),
+            read_interpretation(args.right),
+            maximum=args.max_rows,
+            output_limit=args.output_bytes,
+        )
     print(canonical(result).decode("utf-8"))
     return 0
 
 
 if __name__ == "__main__":
     try:
-        raise SystemExit(main())
+        status = main()
     except (ValueError, OSError) as error:
         print(canonical({"status": "ERROR", "reason": str(error)}).decode("utf-8"))
-        raise SystemExit(1)
+        status = 1
+    raise SystemExit(status)

@@ -2,6 +2,7 @@
 """The one local gate for this repository.
 
     python3 scripts/check.py quick          # format, lint, debug tests, script tests
+    python3 scripts/check.py research       # research tooling tests and catalog audit
     python3 scripts/check.py full           # everything a change must pass before it lands
     python3 scripts/check.py clippy golden  # named gates only
     python3 scripts/check.py --list
@@ -10,6 +11,7 @@ Every gate writes its log to out/check/<commit>[-dirty]/<gate>.log and the run w
 summary.json beside them. out/ is ignored by git. Nothing is downloaded or installed.
 Exit status is 0 only when every selected gate passed.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -23,11 +25,13 @@ import time
 from pathlib import Path
 from typing import Callable
 
-sys.dont_write_bytecode = True
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from owned_process import run as run_owned  # noqa: E402
-
 ROOT = Path(__file__).resolve().parents[1]
+# Every Python module is imported from the repository root as `scripts.…` or `tools.…`.
+# This file is the one script that is started by path, so it adds the root itself.
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(ROOT))
+from tools.owned_process import run as run_owned  # noqa: E402
+
 PYTHON = sys.executable
 CARGO_FLAGS = ["--locked", "--offline"]
 PRODUCT = "pcap-evidence-product"
@@ -39,6 +43,7 @@ TESTKIT = "pcap-evidence-testkit"
 
 # Crate -> crates it may depend on. A dependency outside this table, or any dependency
 # that is not a workspace path, fails the `deps` gate.
+# fmt: off
 ALLOWED_DEPENDENCIES: dict[str, set[str]] = {
     TESTKIT: set(),
     "pcap-evidence-core": set(),
@@ -53,6 +58,7 @@ ALLOWED_DEPENDENCIES: dict[str, set[str]] = {
     },
     "pcap-evidence-ffi": {"pcap-evidence"},
 }
+# fmt: on
 
 
 @dataclasses.dataclass(frozen=True)
@@ -71,7 +77,7 @@ Step = tuple[Command, int]  # command and the exit status that means success
 @dataclasses.dataclass(frozen=True)
 class Gate:
     name: str
-    tier: str  # "quick" gates also run in "full"
+    tier: str  # "quick", "full" or "research"; `full` runs every tier
     steps: Callable[[Context], list[Step]]
     timeout: int = 900
     needs: tuple[str, ...] = ()
@@ -91,31 +97,89 @@ def feature_steps(_: Context) -> list[Step]:
     steps: list[Step] = []
     for verb in ("check", "test"):
         for features in FEATURE_PROFILES:
-            command = cargo(verb, "-p", PRODUCT, *CARGO_FLAGS, "--all-targets",
-                            "--no-default-features")
+            command = cargo(
+                verb, "-p", PRODUCT, *CARGO_FLAGS, "--all-targets", "--no-default-features"
+            )
             if features:
                 command += ["--features", features]
             steps.append((command, 0))
     return steps
 
 
-def script_test_steps(_: Context) -> list[Step]:
-    return ok(
-        [PYTHON, "-m", "unittest", "discover", "-s", "tools/tests"],
-        [PYTHON, "-m", "unittest", "discover", "-s", "crates/product/tests", "-p", "*vectors.py"],
-        [PYTHON, "-m", "unittest", "tools.depth.test_opcua_crypto"],
-        [PYTHON, "scripts/test_semantic_tools.py"],
-        [PYTHON, "scripts/test_owned_process.py"],
-        [PYTHON, "scripts/test_oracle.py"],
-    )
+def script(name: str, *arguments: str) -> Command:
+    """A module under scripts/, run from the repository root so that its imports resolve."""
+    return [PYTHON, "-m", f"scripts.{name}", *arguments]
+
+
+def ruff(*arguments: str) -> Command:
+    """The pinned ruff from scripts/requirements-dev.txt: the local venv first, then PATH."""
+    local = ROOT / ".local-tooling" / "venv" / "bin" / "ruff"
+    return [str(local) if local.is_file() else "ruff", *arguments]
+
+
+# Tests of the research tooling (tools/research). They run in the `research` tier, which
+# `full` includes; `quick` leaves them out. Every other tools/tests module is a script test.
+RESEARCH_TESTS = frozenset(
+    {
+        "test_bgp_bundle",
+        "test_bgp_compare",
+        "test_bgp_compare_fields",
+        "test_mrtparse_adapter",
+        "test_next_lifecycle",
+        "test_product_research",
+        "test_research_minimize",
+        "test_research_pagination",
+    }
+)
+
+
+def python_tests(*, research: bool) -> Command:
+    names = sorted(path.stem for path in (ROOT / "tools" / "tests").glob("test_*.py"))
+    missing = RESEARCH_TESTS - set(names)
+    if missing:
+        raise SystemExit("RESEARCH_TESTS names missing modules: " + ", ".join(sorted(missing)))
+    chosen = [name for name in names if (name in RESEARCH_TESTS) == research]
+    return [PYTHON, "-m", "unittest", *(f"tools.tests.{name}" for name in chosen)]
+
+
+# Every fixture generator. `--check` regenerates in memory and compares with the
+# checked-in bytes; nothing is written.
+FIXTURE_GENERATORS = (
+    "make_fixtures",
+    "make_semantic_fixtures",
+    "product_fixtures",
+    "history_fixtures",
+    "research_cases",
+    "build_hardening_corpus",
+)
+
+
+def fixture_steps(_: Context) -> list[Step]:
+    checks = [script(name, "--check") for name in FIXTURE_GENERATORS]
+    return ok(*checks, script("reference_verify"))
 
 
 def live_denial_steps(context: Context) -> list[Step]:
     binary = str(context.out / "capture-denied")
-    compile_command = ["cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-DPCAP_TEST_DENY_SOCKET",
-                       "crates/product/live/capture_linux.c", "-o", binary]
-    run_command = [binary, "--allow-live-capture", "--interface", "test0", "--output",
-                   str(context.out / "must-not-exist.pcap")]
+    compile_command = [
+        "cc",
+        "-std=c11",
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+        "-DPCAP_TEST_DENY_SOCKET",
+        "crates/product/live/capture_linux.c",
+        "-o",
+        binary,
+    ]
+    run_command = [
+        binary,
+        "--allow-live-capture",
+        "--interface",
+        "test0",
+        "--output",
+        str(context.out / "must-not-exist.pcap"),
+    ]
     return [(compile_command, 0), (run_command, 3)]
 
 
@@ -129,7 +193,10 @@ def dependency_check(context: Context) -> str | None:
     """Enforce the crate layering and the no-external-dependency rule."""
     done = subprocess.run(
         ["cargo", "metadata", "--format-version", "1", "--no-deps", *CARGO_FLAGS],
-        cwd=ROOT, capture_output=True, text=True, check=False,
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
     )
     if done.returncode != 0:
         return "cargo metadata failed: " + done.stderr.strip()[-400:]
@@ -149,12 +216,16 @@ def dependency_check(context: Context) -> str | None:
             elif dependency["name"] not in allowed:
                 problems.append(f"{package['name']}: may not depend on {dependency['name']}")
     missing = set(ALLOWED_DEPENDENCIES) - {package["name"] for package in packages}
-    problems += [f"{name}: listed in ALLOWED_DEPENDENCIES but not in the workspace"
-                 for name in sorted(missing)]
+    problems += [
+        f"{name}: listed in ALLOWED_DEPENDENCIES but not in the workspace"
+        for name in sorted(missing)
+    ]
     (context.out / "deps.log").write_text("\n".join(problems or ["ok"]) + "\n", encoding="utf-8")
     return "; ".join(problems) or None
 
 
+# The gate table is laid out by hand, one gate per entry, so that it reads as a table.
+# fmt: off
 GATES: tuple[Gate, ...] = (
     Gate("fmt", "quick", lambda c: ok(cargo("fmt", "--all", "--check"))),
     Gate("deps", "quick", lambda c: [], after=dependency_check),
@@ -162,10 +233,9 @@ GATES: tuple[Gate, ...] = (
         cargo("clippy", "--workspace", "--all-targets", *CARGO_FLAGS, "--", "-D", "warnings"))),
     Gate("test", "quick", lambda c: ok(
         cargo("test", "--workspace", "--all-targets", *CARGO_FLAGS))),
-    Gate("fixtures", "quick", lambda c: ok(
-        [PYTHON, "scripts/make_fixtures.py", "--check"],
-        [PYTHON, "scripts/reference_verify.py"])),
-    Gate("script-tests", "quick", script_test_steps),
+    Gate("fixtures", "quick", fixture_steps),
+    Gate("python-lint", "quick", lambda c: ok(ruff("format", "--check", "."), ruff("check", "."))),
+    Gate("script-tests", "quick", lambda c: ok(python_tests(research=False))),
     Gate("web-tests", "quick", lambda c: ok(
         ["node", "--test", "desktop/web/model.test.mjs", "desktop/web/app.test.mjs"])),
     Gate("golden", "quick", lambda c: ok([PYTHON, "scripts/golden.py", "--check"]),
@@ -182,31 +252,36 @@ GATES: tuple[Gate, ...] = (
         cargo("check", "--manifest-path", "fuzz/Cargo.toml", "--target-dir",
               str(c.target / "fuzz"), *CARGO_FLAGS)), env=(("RUSTFLAGS", "--cfg fuzzing"),)),
     Gate("cli", "full", lambda c: ok(
-        [PYTHON, "scripts/check_cli.py", "--binary", c.binary("debug", "pcap-evidence")],
-        [PYTHON, "scripts/check_hardening_cli.py", "--binary",
-         c.binary("debug", "pcap-evidence")]), needs=("test",)),
+        script("check_cli", "--binary", c.binary("debug", "pcap-evidence")),
+        script("check_hardening_cli", "--binary",
+               c.binary("debug", "pcap-evidence"))), needs=("test",)),
     Gate("semantic-cases", "full", lambda c: ok(
-        [PYTHON, "scripts/semantic_case_runner.py", "--probe",
-         c.binary("release", "examples/semantic_probe"), "--output",
-         str(c.out / "semantic-cases.json")]), needs=("build-release",)),
+        script("semantic_case_runner", "--probe",
+               c.binary("release", "examples/semantic_probe"), "--output",
+               str(c.out / "semantic-cases.json"))), needs=("build-release",)),
     Gate("output-parity", "full", lambda c: ok(
-        [PYTHON, "scripts/validate_semantic_product.py", "--binary",
-         c.binary("release", "pcap-product"), "--output-dir", str(c.out / "output-parity")]),
+        script("validate_semantic_product", "--binary",
+               c.binary("release", "pcap-product"), "--output-dir", str(c.out / "output-parity"))),
          needs=("build-release",)),
-    Gate("research-audit", "full", lambda c: ok(
+    Gate("research-tests", "research", lambda c: ok(python_tests(research=True))),
+    Gate("research-audit", "research", lambda c: ok(
         [PYTHON, "-m", "tools.research", "audit", "--root", str(ROOT)])),
     Gate("linked-abi", "full", lambda c: ok(
-        [PYTHON, "scripts/check_linked_abi.py", "--output", str(c.out / "linked-abi"),
-         "--library", c.binary("release", "libpcap_evidence_ffi.so")]), needs=("build-release",)),
+        script("check_linked_abi", "--output", str(c.out / "linked-abi"),
+               "--library", c.binary("release", "libpcap_evidence_ffi.so"))),
+         needs=("build-release",)),
     Gate("live-denial", "full", live_denial_steps, after=live_denial_after),
-    Gate("mutation", "full", lambda c: ok([PYTHON, "scripts/mutation_check.py"]), timeout=1800),
+    Gate("mutation", "full", lambda c: ok(script("mutation_check")), timeout=1800),
 )
+# fmt: on
 
 
 def run_directory() -> Path:
     def git(*arguments: str) -> str:
-        return subprocess.run(["git", *arguments], cwd=ROOT, capture_output=True, text=True,
-                              check=False).stdout.strip()
+        return subprocess.run(
+            ["git", *arguments], cwd=ROOT, capture_output=True, text=True, check=False
+        ).stdout.strip()
+
     commit = git("rev-parse", "--short=12", "HEAD") or "unknown"
     dirty = "-dirty" if git("status", "--porcelain") else ""
     return ROOT / "out" / "check" / (commit + dirty)
@@ -224,16 +299,25 @@ def run_gate(gate: Gate, context: Context, environment: dict[str, str]) -> dict:
                 log.write(("$ " + " ".join(command) + "\n").encode())
                 log.flush()
                 try:
-                    result = run_owned(command, cwd=ROOT, env=gate_environment, stdout=log,
-                                       stderr=log, timeout=gate.timeout,
-                                       max_output_bytes=MAX_LOG_BYTES)
+                    result = run_owned(
+                        command,
+                        cwd=ROOT,
+                        env=gate_environment,
+                        stdout=log,
+                        stderr=log,
+                        timeout=gate.timeout,
+                        max_output_bytes=MAX_LOG_BYTES,
+                    )
                 except FileNotFoundError as error:
                     row.update(status="FAIL", reason=f"cannot run {command[0]}: {error}")
                     break
                 if result.reason or result.returncode != expected:
-                    row.update(status="FAIL", command=command, returncode=result.returncode,
-                               reason=result.reason or f"exit {result.returncode}, "
-                               f"expected {expected}")
+                    row.update(
+                        status="FAIL",
+                        command=command,
+                        returncode=result.returncode,
+                        reason=result.reason or f"exit {result.returncode}, expected {expected}",
+                    )
                     break
         row["log"] = log_path.name
     if row["status"] == "PASS" and gate.after:
@@ -256,6 +340,8 @@ def select(names: list[str]) -> list[Gate]:
     for name in names:
         if name == "quick":
             chosen += [gate.name for gate in GATES if gate.tier == "quick"]
+        elif name == "research":
+            chosen += [gate.name for gate in GATES if gate.tier == "research"]
         elif name == "full":
             chosen += [gate.name for gate in GATES]
         elif name in by_name:
@@ -266,9 +352,12 @@ def select(names: list[str]) -> list[Gate]:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__,
-                                     formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("gates", nargs="*", default=["quick"], help="quick, full or gate names")
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    parser.add_argument(
+        "gates", nargs="*", default=["quick"], help="quick, research, full or gate names"
+    )
     parser.add_argument("--list", action="store_true", help="print the gate table and exit")
     parser.add_argument("--fail-fast", action="store_true", help="stop at the first failure")
     arguments = parser.parse_args()
@@ -284,8 +373,9 @@ def main() -> int:
     out.mkdir(parents=True)
     target = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target"))
     context = Context(out=out, target=target if target.is_absolute() else ROOT / target)
-    environment = dict(os.environ, PYTHONDONTWRITEBYTECODE="1", PYTHONHASHSEED="0",
-                       CARGO_TERM_COLOR="never")
+    environment = dict(
+        os.environ, PYTHONDONTWRITEBYTECODE="1", PYTHONHASHSEED="0", CARGO_TERM_COLOR="never"
+    )
 
     rows: list[dict] = []
     failed: set[str] = set()
@@ -293,8 +383,7 @@ def main() -> int:
     for gate in selected:
         blocking = [need for need in gate.needs if need in failed]
         if blocking:
-            row = {"gate": gate.name, "status": "SKIPPED",
-                   "reason": "needs " + ", ".join(blocking)}
+            row = {"gate": gate.name, "status": "SKIPPED", "reason": "needs " + ", ".join(blocking)}
         else:
             missing = [need for need in gate.needs if need not in names]
             if missing:
@@ -304,20 +393,29 @@ def main() -> int:
         rows.append(row)
         if row["status"] != "PASS":
             failed.add(gate.name)
-        print(f"  {row['status']} {gate.name}"
-              + (f" ({row['seconds']}s)" if "seconds" in row else "")
-              + (f": {row['reason']}" if "reason" in row else ""), flush=True)
+        print(
+            f"  {row['status']} {gate.name}"
+            + (f" ({row['seconds']}s)" if "seconds" in row else "")
+            + (f": {row['reason']}" if "reason" in row else ""),
+            flush=True,
+        )
         if row["status"] == "FAIL" and "log" in row:
             print(tail(out / row["log"]))
         if failed and arguments.fail_fast:
             break
 
     status = "FAIL" if failed else "PASS"
-    summary = {"schema": "pcap-evidence.check.v1", "status": status, "gates": rows,
-               "requested": arguments.gates}
+    summary = {
+        "schema": "pcap-evidence.check.v1",
+        "status": status,
+        "gates": rows,
+        "requested": arguments.gates,
+    }
     (out / "summary.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
-    print(f"{status}: {len(rows) - len(failed)}/{len(rows)} gates passed; receipts in "
-          f"{out.relative_to(ROOT)}")
+    print(
+        f"{status}: {len(rows) - len(failed)}/{len(rows)} gates passed; receipts in "
+        f"{out.relative_to(ROOT)}"
+    )
     return 1 if failed else 0
 
 
