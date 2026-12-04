@@ -7,7 +7,7 @@
 //! `analysis.complete`.
 use std::path::Path;
 
-const KEYS: [&str; 15] = [
+const KEYS: [&str; 16] = [
     "complete_protocol_history",
     "endpoint_behavior_established",
     "payload_semantics_complete",
@@ -23,15 +23,12 @@ const KEYS: [&str; 15] = [
     "causality_established",
     "endpoint_state_claimed",
     "new_physical_connection_claimed",
+    "connection_context_verified",
 ];
 /// Claim keys no golden case reaches; each renders only as `false` wherever it
 /// appears. `dnp3::depth::tests` renders the control relay output block's; the
-/// Modbus register field and connected CIP message claims have no rendering test.
-const UNREACHED_KEYS: [&str; 3] = [
-    "physical_operation_verified",
-    "physical_effect_verified",
-    "connection_context_verified",
-];
+/// Modbus register field claim has no rendering test.
+const UNREACHED_KEYS: [&str; 2] = ["physical_operation_verified", "physical_effect_verified"];
 
 fn walk(dir: &Path, found: &mut Vec<std::path::PathBuf>) {
     for entry in std::fs::read_dir(dir).unwrap() {

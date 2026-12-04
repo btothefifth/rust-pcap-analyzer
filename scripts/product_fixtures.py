@@ -368,6 +368,24 @@ def links():
     }
 
 
+def mstp_bpdu():
+    """An MSTP BPDU (IEEE 802.1Q-2018 clause 14): CIST fields, the MST configuration
+    identifier, CIST internal root path cost, bridge id and remaining hops, then one
+    MSTI configuration message (version 3 length 64 + 16). The product framer does
+    not frame MSTP on a link, so `pcap-depth decode stp` is its only golden path."""
+    root = bytes.fromhex("8000020000000001")
+    bridge = bytes.fromhex("8000020000000002")
+    bpdu = struct.pack("!HBBB", 0, 3, 2, 0x7C) + root + struct.pack("!I", 20000) + bridge
+    bpdu += struct.pack("!HHHHH", 0x8001, 256, 5120, 512, 3840)
+    bpdu += bytes([0]) + struct.pack("!H", 80)
+    bpdu += bytes([0]) + b"example".ljust(32, b"\0") + struct.pack("!H", 1) + bytes(range(16))
+    bpdu += struct.pack("!I", 3_000_000) + bridge + bytes([20])
+    bpdu += bytes([0x7C]) + bytes.fromhex("8001020000000003") + struct.pack("!I", 2000)
+    bpdu += bytes([0x80, 0x80, 20])
+    assert len(bpdu) == 118
+    return bpdu
+
+
 def generated():
     """Every generated file by name, and the protocol inventory written beside them."""
     files = {}
@@ -401,6 +419,7 @@ def generated():
     files["enip_cip_connection.pcap"] = enip_cip_connection()
     files["dnp3_file_status.pcap"] = dnp3_file_status()
     files["opcua_read.pcap"] = opcua_read()
+    files["stp_mstp.bin"] = mstp_bpdu()
     files["inventory.json"] = (json.dumps(inventory, indent=2) + "\n").encode()
     return files, inventory
 

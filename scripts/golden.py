@@ -271,6 +271,13 @@ def collect() -> dict[str, dict]:
                     scrub,
                     workspace,
                 )
+        # A standalone MSTP BPDU: the link framer refuses MSTP, so only the
+        # depth decoder renders its MSTI fields.
+        cases["depth/decode/stp_mstp"] = run(
+            "pcap-depth",
+            ["decode", "stp", "crates/product/tests/fixtures/stp_mstp.bin"],
+            scrub,
+        )
         cases["product/registry"] = run("pcap-product", ["registry"], scrub)
 
         for capture in core + history:
