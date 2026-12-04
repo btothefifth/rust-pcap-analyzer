@@ -250,6 +250,26 @@ def nested_ids(schemas: dict) -> dict[str, list[str]]:
                     per_id.setdefault(name, set()).update((inside | common) - own)
             carried.update((name, sorted(nested)) for name, nested in per_id.items())
             continue
+        # `allOf` conditionals on the document's own id: the `then` part
+        # belongs to the ids the `if` names, the `else` part to the others.
+        conditionals = [
+            item
+            for item in schema.get("allOf", [])
+            if own & set(named_ids(item.get("if", {}).get("properties", {}).get("schema", {})))
+        ]
+        if conditionals:
+            shared = dict(schema)
+            shared["allOf"] = [item for item in schema["allOf"] if item not in conditionals]
+            common = {name for name in named_ids(shared) if ID.fullmatch(name)}
+            per_id = {name: set(common) for name in own}
+            for item in conditionals:
+                named = own & set(named_ids(item["if"]["properties"]["schema"]))
+                for part, ids in (("then", named), ("else", own - named)):
+                    inside = {name for name in named_ids(item.get(part, {})) if ID.fullmatch(name)}
+                    for name in ids:
+                        per_id[name] |= inside
+            carried.update((name, sorted(nested - own)) for name, nested in per_id.items())
+            continue
         nested = sorted({name for name in named_ids(schema) if ID.fullmatch(name)} - own)
         for name in own:
             carried[name] = nested

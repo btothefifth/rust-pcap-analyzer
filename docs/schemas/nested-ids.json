@@ -14,7 +14,6 @@
   ],
   "pcap-evidence.bgp.adj-rib-in-candidate.v1": [],
   "pcap-evidence.bgp.association.v5": [
-    "pcap-evidence.association-input.v3",
     "pcap-evidence.association-input.v4",
     "pcap-evidence.bgp.candidate-boundary.v1",
     "pcap-evidence.bgp.route-evidence.v2"
@@ -28,8 +27,16 @@
   "pcap-evidence.bgp.association.v7": [
     "pcap-evidence.association-input.v3",
     "pcap-evidence.association-input.v4",
+    "pcap-evidence.bgp.bmp-event.v2",
+    "pcap-evidence.bgp.bmp-source-store.v2",
     "pcap-evidence.bgp.candidate-boundary.v1",
-    "pcap-evidence.bgp.route-evidence.v2"
+    "pcap-evidence.bgp.captured-source-event.v5",
+    "pcap-evidence.bgp.captured-source-event.v6",
+    "pcap-evidence.bgp.import-context.v1",
+    "pcap-evidence.bgp.mrt-session-event.v2",
+    "pcap-evidence.bgp.mrt-source-store.v1",
+    "pcap-evidence.bgp.route-evidence.v2",
+    "pcap-evidence.bgp.source-journal.v1"
   ],
   "pcap-evidence.bgp.bgp4mp-candidate.v2": [],
   "pcap-evidence.bgp.bmp-candidate-query.v2": [

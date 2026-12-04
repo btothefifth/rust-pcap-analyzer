@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "urn:pcap-evidence.bgp.association",
   "title": "Bounded non-causal candidate evidence association",
-  "$comment": "Structural projection only. Runtime Limits, source verification, policy compatibility, exact ranges and complete candidate coverage are independent obligations. Opaque evidence objects preserve producer fields; this schema is not authentication or semantic proof. Route-evidence inputs use association-input.v3 and require association report v2; Flow/Security retain v1. Store seals establish integrity only.",
+  "$comment": "Structural projection only. Runtime Limits, source verification, policy compatibility, exact ranges and complete candidate coverage are independent obligations. Opaque evidence objects preserve producer fields; this schema is not authentication or semantic proof. Route-evidence inputs use association-input.v3 and require report v6, which may also carry flow and security inputs (association-input.v4); a report with only flow and security inputs is v5. Store seals establish integrity only.",
   "type": "object",
   "required": [
     "schema",
@@ -291,60 +291,11 @@
         "additionalProperties": false,
         "properties": {
           "evidence": {
-            "oneOf": [
-              {
-                "type": "object",
-                "required": [
-                  "schema",
-                  "side"
-                ],
-                "properties": {
-                  "schema": {
-                    "const": "pcap-evidence.association-input.v4"
-                  },
-                  "side": {
-                    "enum": [
-                      "internal_flow",
-                      "internal_security"
-                    ]
-                  }
-                }
-              },
-              {
-                "type": "object",
-                "required": [
-                  "schema",
-                  "side"
-                ],
-                "properties": {
-                  "schema": {
-                    "const": "pcap-evidence.association-input.v3"
-                  },
-                  "side": {
-                    "const": "route_evidence"
-                  },
-                  "native_disposition": {
-                    "type": "object",
-                    "required": [
-                      "action",
-                      "current"
-                    ],
-                    "additionalProperties": false,
-                    "properties": {
-                      "action": {
-                        "enum": [
-                          "announce",
-                          "withdraw"
-                        ]
-                      },
-                      "current": {
-                        "type": "boolean"
-                      }
-                    }
-                  }
-                }
-              }
-            ]
+            "type": "object",
+            "required": [
+              "schema"
+            ],
+            "$comment": "Its shape depends on the report id; see allOf."
           },
           "input_sha256": {
             "type": "string",
@@ -626,22 +577,44 @@
             "items": {
               "properties": {
                 "evidence": {
-                  "type": "object",
-                  "required": [
-                    "schema",
-                    "side"
-                  ],
-                  "properties": {
-                    "schema": {
-                      "const": "pcap-evidence.association-input.v4"
+                  "allOf": [
+                    {
+                      "type": "object",
+                      "required": [
+                        "schema",
+                        "side"
+                      ],
+                      "properties": {
+                        "schema": {
+                          "const": "pcap-evidence.association-input.v4"
+                        },
+                        "side": {
+                          "enum": [
+                            "internal_flow",
+                            "internal_security"
+                          ]
+                        }
+                      }
                     },
-                    "side": {
-                      "enum": [
-                        "internal_flow",
-                        "internal_security"
-                      ]
+                    {
+                      "type": "object",
+                      "required": [
+                        "schema",
+                        "side"
+                      ],
+                      "properties": {
+                        "schema": {
+                          "const": "pcap-evidence.association-input.v4"
+                        },
+                        "side": {
+                          "enum": [
+                            "internal_flow",
+                            "internal_security"
+                          ]
+                        }
+                      }
                     }
-                  }
+                  ]
                 }
               }
             }
@@ -673,7 +646,67 @@
                 "evidence"
               ]
             },
-            "minContains": 1
+            "minContains": 1,
+            "items": {
+              "properties": {
+                "evidence": {
+                  "oneOf": [
+                    {
+                      "type": "object",
+                      "required": [
+                        "schema",
+                        "side"
+                      ],
+                      "properties": {
+                        "schema": {
+                          "const": "pcap-evidence.association-input.v4"
+                        },
+                        "side": {
+                          "enum": [
+                            "internal_flow",
+                            "internal_security"
+                          ]
+                        }
+                      }
+                    },
+                    {
+                      "type": "object",
+                      "required": [
+                        "schema",
+                        "side"
+                      ],
+                      "properties": {
+                        "schema": {
+                          "const": "pcap-evidence.association-input.v3"
+                        },
+                        "side": {
+                          "const": "route_evidence"
+                        },
+                        "native_disposition": {
+                          "type": "object",
+                          "required": [
+                            "action",
+                            "current"
+                          ],
+                          "additionalProperties": false,
+                          "properties": {
+                            "action": {
+                              "enum": [
+                                "announce",
+                                "withdraw"
+                              ]
+                            },
+                            "current": {
+                              "type": "boolean"
+                            }
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
           }
         }
       }

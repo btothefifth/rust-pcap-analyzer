@@ -21,14 +21,16 @@ def full_report():
             "source_event_kind": "gap",
             "witness": {
                 "side": "right",
-                "source_store": {},
+                "source_store": {
+                    "sealed_store": {"schema": "pcap-evidence.bgp.mrt-source-store.v1"}
+                },
                 "note_plane": "source_container_event",
                 "source_event_index": "2",
                 "source_record_index": "1",
                 "bound_observation_index": None,
                 "context": None,
                 "continuity_cuts": [],
-                "source_event": {},
+                "source_event": {"schema": "pcap-evidence.bgp.mrt-session-event.v2"},
             },
         }
     ]

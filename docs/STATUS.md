@@ -44,12 +44,22 @@ under `crates/bgp/src/render/`.
 
 Left open:
 
-- Every id a command-line tool writes has a schema file, and a golden case
-  produces it. The 54 BGP, association-input and DNP3 file reconciliation
-  files were derived from outputs (see [schemas/README](schemas/README.md)),
-  so the variants of one id share one object with optional members. Open
-  protocol data is checked only for the integer rule. The five ids only the
-  library API returns have files too, checked against samples their tests pin.
+- Every output id has a schema file. A golden case produces each id except
+  `bgp.association.v5` (the flow report, which `bgp associate` writes only when
+  the other store yields no internal evidence) and the library-only ids; for
+  those, samples the tests pin are checked instead. The 54 BGP,
+  association-input and DNP3 file reconciliation files were derived from
+  outputs (see [schemas/README](schemas/README.md)), so the variants of one id
+  share one object with optional members. Open protocol data is checked only
+  for the integer rule.
+- A route-evidence document a caller hands the library
+  (`Observation::from_normalized`, `RouteEvidence::from_normalized`,
+  `FeedRecord::from_normalized`) is checked by the reader, which refuses
+  members no writer renders at the document, route and attribute level. The
+  values of the attributes and other members the reader does not interpret are
+  retained as given. So a caller can still pass a value outside the schema
+  into candidate-state, association or replay output. Closing that means
+  rendering those outputs from typed values instead of echoing the input.
 
 ## Backlog
 

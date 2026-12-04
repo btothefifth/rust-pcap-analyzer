@@ -160,6 +160,11 @@ reaches that. The two Python-tool files (`VECTOR_ONLY`) are validated by
 the outputs without a file here are listed by the gate, not failed; none is
 listed now.
 
+The files describe what this tool writes. A route-evidence document a caller
+hands the library is checked by its reader instead. The reader refuses unknown
+members at the document, route and attribute level, but retains the values it
+does not interpret as given; see [STATUS](../STATUS.md).
+
 Structural validation does not check source identity, hash chains, cross-field
 ranges, raw packet bytes, ordered state transitions, provenance, semantic replay
 or producer authenticity. The producers and verifiers enforce those.

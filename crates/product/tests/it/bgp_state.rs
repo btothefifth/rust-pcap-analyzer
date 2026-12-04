@@ -583,7 +583,7 @@ fn captured_content_identity_does_not_collapse_distinct_packet_occurrences() {
 }
 
 #[test]
-fn discarded_duplicate_attributes_do_not_create_ambiguity_and_unknown_tokens_survive() {
+fn discarded_duplicate_attributes_do_not_create_ambiguity_and_unknown_attributes_are_refused() {
     let mut state = fresh();
     let v = captured(
         "duplicate_origin",
@@ -612,9 +612,9 @@ fn discarded_duplicate_attributes_do_not_create_ambiguity_and_unknown_tokens_sur
     assert!(state
         .encode()
         .contains("attribute_identity_tokens_are_opaque_not_verified_digests"));
-    // An extension unknown to the consumer survives both the journal and path key.
-    let mut first = input("unknown-a", RouteAction::Announce, 1);
-    let Json::Array(mut r) = get(&first, "routes").clone() else {
+    // An attribute no writer renders is refused, not carried as given.
+    let mut unknown = input("unknown-a", RouteAction::Announce, 1);
+    let Json::Array(mut r) = get(&unknown, "routes").clone() else {
         panic!()
     };
     let mut attributes = get(&r[0], "attributes").clone();
@@ -624,25 +624,11 @@ fn discarded_duplicate_attributes_do_not_create_ambiguity_and_unknown_tokens_sur
         Json::Array(vec![123u8.into(), 7u8.into()]),
     );
     set(&mut r[0], "attributes", attributes);
-    set(&mut first, "routes", Json::Array(r));
-    let mut second = first.clone();
-    set(&mut second, "record_id", "unknown-b".into());
-    let Json::Array(mut r) = get(&second, "routes").clone() else {
-        panic!()
+    set(&mut unknown, "routes", Json::Array(r));
+    let Err(error) = Observation::from_normalized(&unknown, None, &Limits::default()) else {
+        panic!("an unknown attribute is refused");
     };
-    let mut attributes = get(&r[0], "attributes").clone();
-    set(&mut attributes, "unreviewed_attribute", Json::Null);
-    set(&mut r[0], "attributes", attributes);
-    set(&mut second, "routes", Json::Array(r));
-    let mut imported = fresh();
-    let scope = Some(ImportScope {
-        generation: 0,
-        direction: 0,
-    });
-    imported.apply(observe(&first, scope)).unwrap();
-    imported.apply(observe(&second, scope)).unwrap();
-    assert!(imported.routes()[0].conflicting());
-    assert!(imported.encode().contains("unreviewed_attribute"));
+    assert_eq!(error.field, "bgp_state_schema");
 }
 
 #[test]

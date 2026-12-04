@@ -373,7 +373,14 @@
                         ]
                       },
                       "sha256": {
-                        "$ref": "#/$defs/sha256"
+                        "anyOf": [
+                          {
+                            "type": "null"
+                          },
+                          {
+                            "$ref": "#/$defs/sha256"
+                          }
+                        ]
                       },
                       "byte_length": {
                         "anyOf": [
@@ -558,7 +565,14 @@
                         ]
                       },
                       "sha256": {
-                        "$ref": "#/$defs/sha256"
+                        "anyOf": [
+                          {
+                            "type": "null"
+                          },
+                          {
+                            "$ref": "#/$defs/sha256"
+                          }
+                        ]
                       },
                       "byte_length": {
                         "anyOf": [

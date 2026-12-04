@@ -120,8 +120,9 @@ and operational ingestion all remain caller responsibilities.
 - `FeedRecord::from_normalized(ordinal, &Json, Coverage, &Limits)` validates and
   freezes the existing normalized envelope. It requires an immutable record ID,
   full import context, and either routes or a normalized generation boundary.
-  Source identity, clocks, uncertainty, path attributes, prefix/action, unknown
-  extensions, issues and provenance are retained. `observation()`, `coverage()`,
+  Source identity, clocks, uncertainty, path attributes, prefix/action, issues
+  and provenance are retained. A member no route-evidence writer renders (at
+  the document, route or attribute level) is refused (`bgp_state_schema`). `observation()`, `coverage()`,
   `ordinal()` and `encode()` are read-only.
 - `FeedEnvelope::new(ImportContext, Cursor, Vec<FeedRecord>, Completion, &Limits)`
   validates one contiguous page in supplied order. It does not sort timestamps

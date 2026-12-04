@@ -1040,7 +1040,7 @@ fn captured_normalized_case_preserves_packet_spans_and_remains_distinct_from_imp
     assert!(!has(&r, Reason::ChangedContentConflict));
 }
 #[test]
-fn unknown_attributes_and_upstream_incomplete_issues_are_retained_without_repair() {
+fn unknown_attributes_are_refused_and_upstream_incomplete_issues_are_retained() {
     let mut v = normalized(&import_context(), "r", 5, RouteAction::Announce, Some(100));
     let Json::Object(fields) = &mut v else {
         panic!()
@@ -1067,11 +1067,20 @@ fn unknown_attributes_and_upstream_incomplete_issues_are_retained_without_repair
         "issues",
         Json::array(["unreviewed_semantics".into()]),
     );
+    // An attribute no writer renders is refused, not retained as given.
+    assert!(RouteEvidence::from_normalized(&v, 0, &route_context(), &Limits::default()).is_err());
+    // Upstream-incomplete issues alone are retained and lower the coverage.
+    let mut v = normalized(&import_context(), "r", 5, RouteAction::Announce, Some(100));
+    set(
+        &mut v,
+        "issues",
+        Json::array(["unreviewed_semantics".into()]),
+    );
     let route =
         RouteEvidence::from_normalized(&v, 0, &route_context(), &Limits::default()).unwrap();
     let r = run(vec![route], vec![internal("i")], policy());
     assert!(has(&r, Reason::InsufficientCoverage));
-    assert!(r.encode().contains("opaque-not-a-verdict"));
+    assert!(r.encode().contains("unreviewed_semantics"));
 }
 #[test]
 fn forged_authority_claims_in_either_side_are_rejected() {
@@ -1311,4 +1320,27 @@ fn caller_boundary_notes_match_their_pinned_samples() {
         "association-boundary-notes.ndjson",
         &format!("{}\n{}\n", flow.encode(), evidence.encode()),
     );
+}
+
+/// A batch named by its id alone (no digest, no length) is admitted; the
+/// candidate state's import partitions then carry a null digest.
+#[test]
+fn batch_without_digest_matches_its_pinned_sample() {
+    let mut c = import_context();
+    c.batch = SourceBatch {
+        batch_id: Some("batch-a".into()),
+        sha256: None,
+        byte_length: None,
+    };
+    c.provenance = vec![SourceRange {
+        start: 0,
+        end: 13,
+        sha256: None,
+    }];
+    let mut state = CandidateState::new(Limits::default()).unwrap();
+    state
+        .apply(observation(&c, "r", 5, RouteAction::Announce))
+        .unwrap();
+    assert!(state.encode().contains(r#""sha256":null"#));
+    crate::bgp_replay::pin_library_sample("candidate-state-batch-id.json", state.encode());
 }

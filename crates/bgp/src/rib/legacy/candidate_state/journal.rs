@@ -19,17 +19,16 @@ use pcap_evidence_core::{json::Json, sha256, Error, Result};
 use std::collections::BTreeSet;
 use std::net::{Ipv4Addr, Ipv6Addr};
 
-/// Every top-level member a route-evidence document's writers render
-/// (`docs/schemas/bgp.route-evidence.v2.schema.json`).
-const ROUTE_EVIDENCE_MEMBERS: [&str; 31] = [
+/// Every top-level member of an accepted route-evidence document
+/// (`docs/schemas/bgp.route-evidence.v2.schema.json`; the failure-only
+/// `status`, `code`, `field` and `offset` are never accepted).
+const ROUTE_EVIDENCE_MEMBERS: [&str; 27] = [
     "attack_established",
     "best_path_selected",
     "causality_established",
-    "code",
     "direction",
     "endpoint_state_established",
     "evidence",
-    "field",
     "generation",
     "import_boundary",
     "import_context",
@@ -40,7 +39,6 @@ const ROUTE_EVIDENCE_MEMBERS: [&str; 31] = [
     "negotiation_established",
     "normative_conformance_certified",
     "observed_at_ns",
-    "offset",
     "peer",
     "producer_context",
     "reachability_established",
@@ -52,8 +50,45 @@ const ROUTE_EVIDENCE_MEMBERS: [&str; 31] = [
     "source_authority_established",
     "source_id",
     "source_kind",
-    "status",
 ];
+/// Every member of a route in a route-evidence document.
+const ROUTE_MEMBERS: [&str; 9] = [
+    "action",
+    "attribute_ranges",
+    "attributes",
+    "field_end",
+    "field_start",
+    "imported_attribute_occurrences",
+    "path_id",
+    "prefix",
+    "semantic_identity",
+];
+/// Every member of a route's attributes object.
+const ATTRIBUTE_MEMBERS: [&str; 13] = [
+    "aggregator",
+    "as_path",
+    "atomic_aggregate",
+    "cluster_list",
+    "communities",
+    "large_communities",
+    "local_preference",
+    "med",
+    "mp_reach",
+    "mp_unreach",
+    "next_hop",
+    "origin",
+    "originator_id",
+];
+
+/// Refuses a member of `value` outside `names`: route evidence is closed, so
+/// no member a writer does not render is carried along as given.
+fn closed(value: &Json, names: &[&str], what: &'static str) -> Result<()> {
+    if object(value)?.iter().any(|(name, _)| !names.contains(name)) {
+        return Err(bad("bgp_state_schema", 0, what));
+    }
+    Ok(())
+}
+
 impl Observation {
     pub fn from_normalized(
         value: &Json,
@@ -70,14 +105,11 @@ impl Observation {
                 "expected normalized route evidence",
             ));
         }
-        // The document is closed: a member no route-evidence writer renders is
-        // refused, not carried along as uninterpreted data.
-        if object(value)?
-            .iter()
-            .any(|(name, _)| !ROUTE_EVIDENCE_MEMBERS.contains(name))
-        {
-            return Err(bad("bgp_state_schema", 0, "unknown route-evidence member"));
-        }
+        closed(
+            value,
+            &ROUTE_EVIDENCE_MEMBERS,
+            "unknown route-evidence member",
+        )?;
         // Stored documents are untrusted: every claim a route-evidence
         // document carries must hold its renderer's value. Only documents
         // decoded from a captured message carry the captured claims.
@@ -298,6 +330,12 @@ fn parse_route(
     import_context: Option<&ImportContext>,
     limits: &Limits,
 ) -> Result<RouteObservation> {
+    closed(raw, &ROUTE_MEMBERS, "unknown route member")?;
+    closed(
+        member(raw, "attributes")?,
+        &ATTRIBUTE_MEMBERS,
+        "unknown route attribute",
+    )?;
     let action = match text(member(raw, "action")?)? {
         "announce" => RouteAction::Announce,
         "withdraw" => RouteAction::Withdraw,

@@ -486,7 +486,27 @@
                     ]
                   },
                   "source_store": {
-                    "type": "object"
+                    "type": "object",
+                    "required": [
+                      "sealed_store"
+                    ],
+                    "properties": {
+                      "sealed_store": {
+                        "type": "object",
+                        "required": [
+                          "schema"
+                        ],
+                        "properties": {
+                          "schema": {
+                            "enum": [
+                              "pcap-evidence.bgp.mrt-source-store.v1",
+                              "pcap-evidence.bgp.bmp-source-store.v2",
+                              "pcap-evidence.bgp.source-journal.v1"
+                            ]
+                          }
+                        }
+                      }
+                    }
                   },
                   "note_plane": {
                     "const": "normalized_observation"
@@ -503,7 +523,15 @@
                     "pattern": "^[0-9a-f]{64}$"
                   },
                   "normalized_observation": {
-                    "type": "object"
+                    "type": "object",
+                    "required": [
+                      "schema"
+                    ],
+                    "properties": {
+                      "schema": {
+                        "const": "pcap-evidence.bgp.route-evidence.v2"
+                      }
+                    }
                   }
                 }
               },
@@ -525,7 +553,27 @@
                     ]
                   },
                   "source_store": {
-                    "type": "object"
+                    "type": "object",
+                    "required": [
+                      "sealed_store"
+                    ],
+                    "properties": {
+                      "sealed_store": {
+                        "type": "object",
+                        "required": [
+                          "schema"
+                        ],
+                        "properties": {
+                          "schema": {
+                            "enum": [
+                              "pcap-evidence.bgp.mrt-source-store.v1",
+                              "pcap-evidence.bgp.bmp-source-store.v2",
+                              "pcap-evidence.bgp.source-journal.v1"
+                            ]
+                          }
+                        }
+                      }
+                    }
                   },
                   "note_plane": {
                     "const": "source_container_event"
@@ -535,7 +583,20 @@
                     "pattern": "^(0|[1-9][0-9]*)$"
                   },
                   "source_event": {
-                    "type": "object"
+                    "type": "object",
+                    "required": [
+                      "schema"
+                    ],
+                    "properties": {
+                      "schema": {
+                        "enum": [
+                          "pcap-evidence.bgp.mrt-session-event.v2",
+                          "pcap-evidence.bgp.bmp-event.v2",
+                          "pcap-evidence.bgp.captured-source-event.v5",
+                          "pcap-evidence.bgp.captured-source-event.v6"
+                        ]
+                      }
+                    }
                   }
                 }
               },
@@ -561,7 +622,27 @@
                     ]
                   },
                   "source_store": {
-                    "type": "object"
+                    "type": "object",
+                    "required": [
+                      "sealed_store"
+                    ],
+                    "properties": {
+                      "sealed_store": {
+                        "type": "object",
+                        "required": [
+                          "schema"
+                        ],
+                        "properties": {
+                          "schema": {
+                            "enum": [
+                              "pcap-evidence.bgp.mrt-source-store.v1",
+                              "pcap-evidence.bgp.bmp-source-store.v2",
+                              "pcap-evidence.bgp.source-journal.v1"
+                            ]
+                          }
+                        }
+                      }
+                    }
                   },
                   "note_plane": {
                     "const": "source_container_event"
@@ -591,7 +672,15 @@
                         "type": "null"
                       },
                       {
-                        "type": "object"
+                        "type": "object",
+                        "required": [
+                          "schema"
+                        ],
+                        "properties": {
+                          "schema": {
+                            "const": "pcap-evidence.bgp.import-context.v1"
+                          }
+                        }
                       }
                     ]
                   },
@@ -607,7 +696,15 @@
                       ],
                       "properties": {
                         "context": {
-                          "type": "object"
+                          "type": "object",
+                          "required": [
+                            "schema"
+                          ],
+                          "properties": {
+                            "schema": {
+                              "const": "pcap-evidence.bgp.import-context.v1"
+                            }
+                          }
                         },
                         "record_id": {
                           "type": "string"
@@ -619,7 +716,20 @@
                     }
                   },
                   "source_event": {
-                    "type": "object"
+                    "type": "object",
+                    "required": [
+                      "schema"
+                    ],
+                    "properties": {
+                      "schema": {
+                        "enum": [
+                          "pcap-evidence.bgp.mrt-session-event.v2",
+                          "pcap-evidence.bgp.bmp-event.v2",
+                          "pcap-evidence.bgp.captured-source-event.v5",
+                          "pcap-evidence.bgp.captured-source-event.v6"
+                        ]
+                      }
+                    }
                   }
                 }
               }
