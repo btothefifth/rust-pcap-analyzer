@@ -1,3 +1,4 @@
+use super::{ethercat_datagram, ethercat_header, DatagramDefect};
 use crate::depth::model::*;
 use pcap_evidence_core::{json::Json, provenance::EvidenceBytes, Error, Result};
 
@@ -11,12 +12,14 @@ pub fn decode(protocol: &str, bytes: &EvidenceBytes, l: &Limits) -> Result<Repor
 }
 fn ethercat(bytes: &EvidenceBytes, l: &Limits) -> Result<Report> {
     let b = bytes.data();
-    let header = le16(b, 0)?;
-    let n = usize::from(header & 0x7ff) + 2;
+    let Some(header) = ethercat_header(b) else {
+        return Err(truncated(b, "u16"));
+    };
+    let n = header.length;
     need(b, n, "ethercat")?;
     let mut r = Report::new("ethercat", bytes, l)?;
-    r.u("frame_type", u64::from(header >> 12), 0..2)?;
-    if header >> 12 != 1 {
+    r.u("frame_type", u64::from(header.frame_type), 0..2)?;
+    if header.frame_type != 1 {
         r.note(Status::Unsupported, "ethercat_non_datagram_frame", 2, n)?;
         return Ok(r);
     }
@@ -27,12 +30,14 @@ fn ethercat(bytes: &EvidenceBytes, l: &Limits) -> Result<Report> {
         if count > l.elements {
             return Err(Error::limit("ethercat_datagrams"));
         }
-        need(&b[..n], p + 10, "ethercat_datagram")?;
-        let cmd = b[p];
-        let length = le16(b, p + 6)?;
-        let size = usize::from(length & 0x7ff);
-        let end = p + 12 + size;
-        need(&b[..n], end, "ethercat_data")?;
+        let datagram = ethercat_datagram(&b[..n], p).map_err(|defect| match defect {
+            DatagramDefect::ShortHeader => truncated(&b[..n], "ethercat_datagram"),
+            DatagramDefect::ShortData { .. } => truncated(&b[..n], "ethercat_data"),
+        })?;
+        let cmd = datagram.command;
+        let length = datagram.length_word;
+        let size = datagram.data.len();
+        let end = datagram.end;
         r.add(
             format!("datagram[{count}]"),
             Json::object([
