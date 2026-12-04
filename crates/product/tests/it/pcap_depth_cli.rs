@@ -1,97 +1,68 @@
-use std::{
-    fs,
-    path::PathBuf,
-    process::Command,
-    time::{SystemTime, UNIX_EPOCH},
+use pcap_evidence_testkit::bgp::{
+    as_path_segment, attribute, mrt, prefix, AS_PATH, AS_SEQUENCE, NEXT_HOP, ORIGIN,
 };
+use pcap_evidence_testkit::{cli, scratch};
+use std::{fs, path::PathBuf};
 
 fn mrt_record(seconds: u32, kind: u16, subtype: u16, body: &[u8]) -> Vec<u8> {
-    let mut value = Vec::new();
-    value.extend_from_slice(&seconds.to_be_bytes());
-    value.extend_from_slice(&kind.to_be_bytes());
-    value.extend_from_slice(&subtype.to_be_bytes());
-    value.extend_from_slice(&(body.len() as u32).to_be_bytes());
-    value.extend_from_slice(body);
-    value
+    mrt::record(seconds, kind, subtype, body)
 }
 
 fn mrt_fixture() -> Vec<u8> {
-    let mut table = vec![
-        192, 0, 2, 1, 0, 1, b'v', 0, 1, 2, 192, 0, 2, 2, 203, 0, 113, 9,
-    ];
-    table.extend_from_slice(&65551u32.to_be_bytes());
-    let table = mrt_record(11, 13, 1, &table);
-    let mut attributes = vec![0x40, 1, 1, 0, 0x40, 2, 6, 2, 1];
-    attributes.extend_from_slice(&65551u32.to_be_bytes());
-    attributes.extend_from_slice(&[0x40, 3, 4, 192, 0, 2, 9]);
-    let mut rib = vec![0, 0, 0, 7, 24, 203, 0, 113, 0, 1, 0, 0];
-    rib.extend_from_slice(&10u32.to_be_bytes());
-    rib.extend_from_slice(&(attributes.len() as u16).to_be_bytes());
-    rib.extend_from_slice(&attributes);
-    [table, mrt_record(12, 13, 2, &rib)].concat()
+    let peer = mrt::peer_entry(mrt::PEER_AS4, [192, 0, 2, 2], &[203, 0, 113, 9], 65551);
+    let table = mrt::peer_index_table([192, 0, 2, 1], b"v", &[peer]);
+    let table = mrt_record(11, mrt::TABLE_DUMP_V2, mrt::PEER_INDEX_TABLE, &table);
+    let attributes = [
+        attribute(0x40, ORIGIN, &[0]),
+        attribute(0x40, AS_PATH, &as_path_segment(AS_SEQUENCE, true, &[65551])),
+        attribute(0x40, NEXT_HOP, &[192, 0, 2, 9]),
+    ]
+    .concat();
+    let entry = mrt::rib_entry(0, 10, &attributes);
+    let rib = mrt::rib(7, &prefix(24, &[203, 0, 113]), &[entry]);
+    [
+        table,
+        mrt_record(12, mrt::TABLE_DUMP_V2, mrt::RIB_IPV4_UNICAST, &rib),
+    ]
+    .concat()
 }
 
 #[cfg(all(feature = "standard", feature = "binary"))]
-use pcap_evidence::{capture::Endian, sha256, time::Timestamp, writer::PcapWriter, Limits};
+use pcap_evidence_testkit::{
+    bgp::{self, Open},
+    capture::{Pcap, LINKTYPE_IPV4},
+    hex,
+    json::{self, Value},
+    packet::{Ipv4, Tcp, PROTOCOL_TCP},
+    sha256,
+};
 
 #[cfg(all(feature = "standard", feature = "binary"))]
 fn bgp_message(kind: u8, body: &[u8]) -> Vec<u8> {
-    let mut message = vec![0xff; 16];
-    message.extend_from_slice(&u16::try_from(19 + body.len()).unwrap().to_be_bytes());
-    message.push(kind);
-    message.extend_from_slice(body);
-    message
+    bgp::message(kind, body)
 }
 
 #[cfg(all(feature = "standard", feature = "binary"))]
 fn bgp_capability(code: u8, value: &[u8]) -> Vec<u8> {
-    let mut capability = vec![code, u8::try_from(value.len()).unwrap()];
-    capability.extend_from_slice(value);
-    capability
+    bgp::capability(code, value)
 }
 
 #[cfg(all(feature = "standard", feature = "binary"))]
 fn bgp_open(as16: u16, router_id: [u8; 4], capabilities: &[Vec<u8>]) -> Vec<u8> {
-    let capabilities: Vec<u8> = capabilities.iter().flatten().copied().collect();
-    let mut body = vec![4];
-    body.extend_from_slice(&as16.to_be_bytes());
-    body.extend_from_slice(&90u16.to_be_bytes());
-    body.extend_from_slice(&router_id);
-    body.push(u8::try_from(capabilities.len() + 2).unwrap());
-    body.extend_from_slice(&[2, u8::try_from(capabilities.len()).unwrap()]);
-    body.extend(capabilities);
-    bgp_message(1, &body)
-}
-
-#[cfg(all(feature = "standard", feature = "binary"))]
-fn bgp_attribute(flags: u8, code: u8, payload: &[u8]) -> Vec<u8> {
-    let mut attribute = vec![flags, code, u8::try_from(payload.len()).unwrap()];
-    attribute.extend_from_slice(payload);
-    attribute
+    Open::new(as16, router_id)
+        .capabilities(&capabilities.concat())
+        .message()
 }
 
 #[cfg(all(feature = "standard", feature = "binary"))]
 fn bgp_update() -> Vec<u8> {
-    let mut attributes = bgp_attribute(0x40, 1, &[0]);
-    attributes.extend(bgp_attribute(0x40, 2, &[2, 1, 0, 1, 0x11, 0x70]));
-    attributes.extend(bgp_attribute(0x40, 3, &[192, 0, 2, 1]));
-    let mut body = vec![0, 0];
-    body.extend_from_slice(&u16::try_from(attributes.len()).unwrap().to_be_bytes());
-    body.extend(attributes);
-    body.extend_from_slice(&[24, 203, 0, 113]);
-    bgp_message(2, &body)
-}
-
-#[cfg(all(feature = "standard", feature = "binary"))]
-fn internet_checksum(bytes: &[u8]) -> u16 {
-    let mut sum = 0u64;
-    for pair in bytes.chunks(2) {
-        sum += (u64::from(pair[0]) << 8) + u64::from(*pair.get(1).unwrap_or(&0));
-    }
-    while sum > 0xffff {
-        sum = (sum & 0xffff) + (sum >> 16);
-    }
-    !(sum as u16)
+    let attributes = [
+        attribute(0x40, ORIGIN, &[0]),
+        attribute(0x40, AS_PATH, &[2, 1, 0, 1, 0x11, 0x70]),
+        attribute(0x40, NEXT_HOP, &[192, 0, 2, 1]),
+    ]
+    .concat();
+    bgp::update(&[], &attributes, &[24, 203, 0, 113])
 }
 
 #[cfg(all(feature = "standard", feature = "binary"))]
@@ -107,33 +78,46 @@ fn tcp_packet(
     identification: u16,
     payload: &[u8],
 ) -> Vec<u8> {
-    let mut packet = vec![0u8; 40];
-    packet[0] = 0x45;
-    packet[2..4].copy_from_slice(&u16::try_from(40 + payload.len()).unwrap().to_be_bytes());
-    packet[4..6].copy_from_slice(&identification.to_be_bytes());
-    packet[8] = 64;
-    packet[9] = 6;
-    packet[12..16].copy_from_slice(&source);
-    packet[16..20].copy_from_slice(&destination);
-    packet[20..22].copy_from_slice(&source_port.to_be_bytes());
-    packet[22..24].copy_from_slice(&destination_port.to_be_bytes());
-    packet[24..28].copy_from_slice(&sequence.to_be_bytes());
-    packet[28..32].copy_from_slice(&acknowledgment.to_be_bytes());
-    packet[32] = 0x50;
-    packet[33] = flags;
-    packet[34..36].copy_from_slice(&65_535u16.to_be_bytes());
-    packet.extend_from_slice(payload);
-    let checksum = internet_checksum(&packet[..20]);
-    packet[10..12].copy_from_slice(&checksum.to_be_bytes());
-    let mut pseudo_header = Vec::with_capacity(12 + packet.len() - 20);
-    pseudo_header.extend_from_slice(&source);
-    pseudo_header.extend_from_slice(&destination);
-    pseudo_header.extend_from_slice(&[0, 6]);
-    pseudo_header.extend_from_slice(&u16::try_from(packet.len() - 20).unwrap().to_be_bytes());
-    pseudo_header.extend_from_slice(&packet[20..]);
-    let checksum = internet_checksum(&pseudo_header);
-    packet[36..38].copy_from_slice(&checksum.to_be_bytes());
-    packet
+    let mut tcp = Tcp::new(source_port, destination_port);
+    tcp.sequence = sequence;
+    tcp.acknowledgment = acknowledgment;
+    tcp.flags = flags;
+    tcp.window = 65_535;
+    let mut ip = Ipv4::new(source, destination, PROTOCOL_TCP);
+    ip.identification = identification;
+    ip.packet(&tcp.segment_ipv4(source, destination, payload))
+}
+
+/// A raw-IPv4 capture with packet `n` at second `n + 1`.
+#[cfg(all(feature = "standard", feature = "binary"))]
+fn capture_one_per_second(packets: &[Vec<u8>]) -> Vec<u8> {
+    Pcap::new(LINKTYPE_IPV4)
+        .packets(packets, |index| (u32::try_from(index + 1).unwrap(), 0))
+        .bytes()
+}
+
+/// A JSON integer or a decimal string holding one.
+#[cfg(all(feature = "standard", feature = "binary"))]
+#[track_caller]
+fn int_at(value: &Value, path: &str) -> u64 {
+    let found = value.at(path);
+    found
+        .as_u64()
+        .or_else(|| found.as_str().and_then(|text| text.parse().ok()))
+        .unwrap_or_else(|| panic!("{path} is not an integer: {found}"))
+}
+
+/// Python truthiness: null, false, zero, and empty strings, arrays and objects are false.
+#[cfg(all(feature = "standard", feature = "binary"))]
+fn truthy(value: &Value) -> bool {
+    match value {
+        Value::Null => false,
+        Value::Bool(value) => *value,
+        Value::Number(_) => value.as_f64() != Some(0.0),
+        Value::String(text) => !text.is_empty(),
+        Value::Array(items) => !items.is_empty(),
+        Value::Object(members) => !members.is_empty(),
+    }
 }
 
 #[cfg(all(feature = "standard", feature = "binary"))]
@@ -248,54 +232,30 @@ fn capture_ordered_bgp_session() -> Vec<u8> {
             &[],
         ),
     ];
-    let mut writer = PcapWriter::new(
-        Vec::new(),
-        Endian::Little,
-        false,
-        228,
-        65_535,
-        Limits::default(),
-    )
-    .unwrap();
-    for (index, packet) in packets.iter().enumerate() {
-        writer
-            .packet(
-                Timestamp::legacy(u32::try_from(index + 1).unwrap(), 0, false).unwrap(),
-                u32::try_from(packet.len()).unwrap(),
-                packet,
-            )
-            .unwrap();
-    }
-    writer.finish().unwrap()
+    capture_one_per_second(&packets)
 }
 
 #[test]
 fn dnp3_pcap_depth_consumes_assembled_and_fragment_evidence() {
     let input =
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../snapshot/tests/fixtures/dnp3_tcp.pcap");
-    let nonce = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .expect("clock after epoch")
-        .as_nanos();
-    let workspace = std::env::temp_dir().join(format!(
-        "pcap-evidence-depth-dnp3-{}-{nonce}",
-        std::process::id()
-    ));
+    let scratch = scratch!("pcap-depth-cli");
+    let workspace = scratch.join("workspace");
     assert!(!workspace.exists(), "test workspace collision");
 
-    let result = Command::new(env!("CARGO_BIN_EXE_pcap-depth"))
-        .args([
+    let result = cli::run(
+        env!("CARGO_BIN_EXE_pcap-depth"),
+        [
             "analyze",
             input.to_str().expect("fixture path is UTF-8"),
             "--workspace",
             workspace.to_str().expect("workspace path is UTF-8"),
             "--format",
             "ndjson",
-        ])
-        .output()
-        .expect("pcap-depth binary runs");
+        ],
+    );
     assert!(
-        result.status.success(),
+        result.success(),
         "pcap-depth failed: {}",
         String::from_utf8_lossy(&result.stderr)
     );
@@ -303,8 +263,6 @@ fn dnp3_pcap_depth_consumes_assembled_and_fragment_evidence() {
     assert!(events.contains("\"depth_fragments\""));
     assert!(events.contains("\"depth_assembled\""));
     assert!(events.contains("\"application_object_evidence\""));
-
-    fs::remove_dir_all(workspace).expect("remove isolated test workspace");
 }
 
 // Each fixture traverses TCP reconstruction, the shallow framer, DeepSink,
@@ -387,51 +345,22 @@ fn capture_bgp_omission(mode: &str) -> Vec<u8> {
         add(true, right_end, left_end + 1, 0x11, &[]);
         add(false, left_end + 1, right_end + 1, 0x10, &[]);
     }
-    let mut writer = PcapWriter::new(
-        Vec::new(),
-        Endian::Little,
-        false,
-        228,
-        65_535,
-        Limits::default(),
-    )
-    .unwrap();
-    for (index, packet) in packets.iter().enumerate() {
-        writer
-            .packet(
-                Timestamp::legacy((index + 1) as u32, 0, false).unwrap(),
-                packet.len() as u32,
-                packet,
-            )
-            .unwrap();
-    }
     assert!(packets.len() <= 40);
-    let capture = writer.finish().unwrap();
+    let capture = capture_one_per_second(&packets);
     assert!(capture.len() <= 10_000);
     capture
 }
 
 #[cfg(all(feature = "standard", feature = "binary"))]
 fn assert_capture_bgp_omission(mode: &str) {
-    let nonce = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let root = std::env::temp_dir().join(format!(
-        "pcap-depth-omission-{mode}-{}-{nonce}",
-        std::process::id()
-    ));
-    fs::create_dir(&root).unwrap();
+    let root = scratch!("pcap-depth-cli");
     let input = root.join("capture.pcap");
     let workspace = root.join("workspace");
     fs::write(&input, capture_bgp_omission(mode)).unwrap();
     let run = |args: &[&str]| {
-        let output = Command::new(env!("CARGO_BIN_EXE_pcap-depth"))
-            .args(args)
-            .output()
-            .unwrap();
+        let output = cli::run(env!("CARGO_BIN_EXE_pcap-depth"), args);
         assert!(
-            output.status.success(),
+            output.success(),
             "fixture {root:?}: {:?}: {}",
             args,
             String::from_utf8_lossy(&output.stderr)
@@ -489,126 +418,281 @@ fn assert_capture_bgp_omission(mode: &str) {
         "--output",
         all.to_str().unwrap(),
     ]);
-    let python = std::env::var("PYTHON").unwrap_or_else(|_| {
-        if cfg!(windows) {
-            "python".into()
-        } else {
-            "python3".into()
-        }
-    });
-    let checked = Command::new(python).args(["-c", r#"
-import hashlib,json,pathlib,struct,sys
-root=pathlib.Path(sys.argv[1]); mode=sys.argv[2]
-def load(name): return json.loads((root/name).read_text())
-events=[json.loads(x)['event'] for x in (root/'workspace/events.ndjson').read_text().splitlines()]
-assert not any('invalid_transport_checksum_observed' in json.dumps(e) for e in events)
-messages=[e for e in events if e.get('protocol')=='bgp' and e['kind']=='protocol.message']
-prior=[e for e in messages if e['session']=='1' and e['data'].get('depth_bgp_pipeline',{}).get('state',{}).get('active_routes')==1]
-assert prior, 'fixture did not reach a valid prior route'
-first_route=next(e for e in prior if e['data']['depth_bgp_pipeline']['state']['route_entries']==1)
-assert first_route['data']['depth_bgp_pipeline']['state']['gaps']==0
-immediate={e['session']:e['data']['depth_bgp_session_summary'] for e in events if 'depth_bgp_session_summary' in e['data']}
-state=load('state.json'); snapshots={s['summary']['session']:s for s in state['sessions']}
-query=load('query.json'); assert len(query['occurrences'])==1
-assert query['occurrences'][0]==snapshots['1']
-export=[json.loads(x) for x in (root/'export.json').read_text().splitlines()]
-assert {s['summary']['session']:s for s in export if s.get('schema')=='pcap-evidence.bgp.session-snapshot.v1'}==snapshots
-for sid in ['1','2']:
-    assert immediate[sid]==snapshots[sid]['summary'], (mode,'immediate/replay summary mismatch',immediate[sid],snapshots[sid]['summary'])
-    assert immediate[sid]['generation']==0
-    assert not snapshots[sid]['state']['reset_records']
-assert immediate['2']['gaps']==0 and immediate['2']['active_routes']==1
-assert immediate['2']['route_entries']==1
-rich=load('rich.json')['routes']; rows=load('all.json')['routes']
-assert len(rich)==2 and all(not r['native_current'] for r in rows), 'END is historical, not selectable'
-original=next(r for r in rows if r['session']=='1' and r['prefix']=='203.0.113.0/24')
-assert any(first_route['data']['depth_bgp_pipeline']['record_id'] in v['witnesses'] for v in original['alternatives']), 'prior route witness lost'
-assert all(r['generation']==0 for r in rows)
-# Every closed candidate is excluded by policy, even the unaffected Active history.
-def walk(x):
-    if isinstance(x,dict):
-        yield x
-        for v in x.values(): yield from walk(v)
-    elif isinstance(x,list):
-        for v in x: yield from walk(v)
-policy=list(walk(load('policy.json')))
-assert any(x.get('schema')=='pcap-evidence.bgp.policy-result.v1' for x in policy)
-assert all(x.get('selected') is None for x in policy if 'selected' in x)
-if mode=='valid':
-    assert immediate['1']['gaps']==0 and immediate['1']['withdrawn_routes']==1
-    assert original['status']=='withdrawn'
-    assert len(messages)==9, 'retransmission duplicated a framed message'
-elif mode=='framer':
-    assert immediate['1']['gaps']==0, ('recoverable attribute error invented a gap',immediate['1'])
-    assert immediate['1']['withdrawn_routes']==1 and immediate['1']['active_routes']==1
-    assert original['status']=='withdrawn'
-    assert not any(e['kind']=='protocol.issue' and e.get('protocol')=='bgp' for e in events)
-    recovered=[e for e in messages if e['session']=='1' and e['data'].get('depth_bgp',{}).get('message_detail',{}).get('update_disposition')=='treat_as_withdraw']
-    assert len(recovered)==1
-    first=recovered[0]
-    following=messages[messages.index(first)+1]
-    assert following['session']=='1' and following['direction']==first['direction']
-    expected=bytes.fromhex('ffffffffffffffffffffffffffffffff001e020000000340010118cb0071')
-    successor=bytes.fromhex('ffffffffffffffffffffffffffffffff001b02000418cb00710000')
-    capture=(root/'capture.pcap').read_bytes()
-    for event,raw in [(first,expected),(following,successor)]:
-        evidence=event['evidence']
-        assert evidence['reconstructed_sha256']==hashlib.sha256(raw).hexdigest()
-        assert int(evidence['byte_length'])==len(raw) and len(evidence['spans'])==1
-        span=evidence['spans'][0]
-        offset=int(span['record_offset'])+16+int(span['packet_start'])
-        assert capture[offset:offset+len(raw)]==raw
-    assert first['evidence']['spans'][0]['record_offset']==following['evidence']['spans'][0]['record_offset']
-    assert int(following['evidence']['spans'][0]['packet_start'])==int(first['evidence']['spans'][0]['packet_start'])+len(expected)
-    # Sealed MESSAGE records retain each exact frame separately; no GAP is
-    # invented for an attribute grammar error recoverable by the deep producer.
-    journal=(root/'workspace/bgp.journal').read_bytes(); pos=42
-    source_len=struct.unpack_from('<I',journal,pos)[0]; pos+=4+source_len
-    kinds=[]; bodies=[]
-    while pos<len(journal):
-        kind=journal[pos]; size=struct.unpack_from('<Q',journal,pos+1)[0]
-        kinds.append(kind); body=journal[pos+73:pos+73+size]
-        if kind==1: bodies.append(body)
-        pos+=73+size
-    assert 2 not in kinds and 3 not in kinds and kinds.count(1)==len(messages)
-    assert kinds.count(4)==2 and kinds[-1]==255
-    assert sum(expected in body for body in bodies)==1
-    assert sum(successor in body for body in bodies)==1
-    assert state['rejected_records']=='0' and state['boundaries']=='0'
-    assert len(messages)==9, 'coalesced successor was omitted or duplicated'
-else:
-    assert immediate['1']['gaps']==1, (mode,'one omission must produce one scoped gap',immediate['1'])
-    assert immediate['1']['active_routes']==0 and immediate['1']['withdrawn_routes']==0
-    assert immediate['1']['superseded_routes']==0
-    assert all(r['status']=='unresolved' for r in rows if r['session']=='1')
-    assert all(v['disposition']=='current' for v in original['alternatives']), 'omission invented withdrawal or supersession'
-    later=[e for e in messages if e['session']=='1' and e['data'].get('depth_bgp_pipeline',{}).get('state',{}).get('gaps')==1]
-    assert later and all(e['data']['depth_bgp_pipeline']['state']['active_routes']==0 for e in later)
-    if mode=='header':
-        issues=[e for e in events if e['kind']=='protocol.issue' and e.get('protocol')=='bgp']
-        assert len(issues)==1 and issues[0]['session']=='1' and issues[0]['direction'] is not None
-        issue=issues[0]; assert issue['data']['depth_bgp_boundary']['generation']==0
-        assert issue['data']['depth_bgp_boundary']['previous_generation']==0
-        bad=bytearray.fromhex('ffffffffffffffffffffffffffffffff002f020000001440010100400206020100011170400304c000020118cb0071')
-        bad[0]=0
-        expected=bytes(bad)+bytes.fromhex('ffffffffffffffffffffffffffffffff001b02000418cb00710000')
-        assert issue['evidence']['reconstructed_sha256']==hashlib.sha256(expected).hexdigest()
-        assert int(issue['evidence']['byte_length'])==len(expected)
-        assert len(messages)==7, 'invalid common header unexpectedly resynchronized into successor'
-        assert state['rejected_records']=='0' and state['boundaries']=='1'
-    else:
-        rejected=[e for e in messages if e['data'].get('depth_bgp_pipeline',{}).get('status')=='rejected']
-        assert len(rejected)==1 and rejected[0]['session']=='1'
-        assert state['rejected_records']=='1' and state['boundaries']=='0', 'MESSAGE rejection must not add journal GAP'
-print(json.dumps({'mode':mode,'capture_sha256':hashlib.sha256((root/'capture.pcap').read_bytes()).hexdigest(),'immediate':immediate,'rejected_records':state['rejected_records'],'boundaries':state['boundaries']},sort_keys=True))
-"#, root.to_str().unwrap(), mode]).output().unwrap();
+    let load = |name: &str| json::document(fs::read(root.join(name)).unwrap());
+    let events: Vec<Value> = json::lines(fs::read(workspace.join("events.ndjson")).unwrap())
+        .into_iter()
+        .map(|line| line.at("event").clone())
+        .collect();
+    assert!(!events.iter().any(|e| e
+        .to_string()
+        .contains("invalid_transport_checksum_observed")));
+    let messages: Vec<&Value> = events
+        .iter()
+        .filter(|e| e.member_is("protocol", "bgp") && e.str_at("kind") == "protocol.message")
+        .collect();
+    let pipeline_state = |e: &Value, name: &str| {
+        e.get(&format!("data.depth_bgp_pipeline.state.{name}"))
+            .cloned()
+    };
+    let prior: Vec<&&Value> = messages
+        .iter()
+        .filter(|e| {
+            e.str_at("session") == "1"
+                && pipeline_state(e, "active_routes").is_some_and(|v| v == 1u64)
+        })
+        .collect();
     assert!(
-        checked.status.success(),
-        "JSON oracle failed; retained fixture {root:?}: {}",
-        String::from_utf8_lossy(&checked.stderr)
+        !prior.is_empty(),
+        "fixture did not reach a valid prior route"
     );
-    println!("{}", String::from_utf8_lossy(&checked.stdout));
-    fs::remove_dir_all(root).unwrap();
+    let first_route = prior
+        .iter()
+        .find(|e| *e.at("data.depth_bgp_pipeline.state.route_entries") == 1u64)
+        .unwrap();
+    assert_eq!(first_route.at("data.depth_bgp_pipeline.state.gaps"), &0u64);
+    // Later summaries replace earlier ones for the same session.
+    let mut immediate = std::collections::BTreeMap::new();
+    for e in &events {
+        if let Some(summary) = e.at("data").member("depth_bgp_session_summary") {
+            immediate.insert(e.str_at("session").to_string(), summary.clone());
+        }
+    }
+    let state = load("state.json");
+    let snapshots: std::collections::BTreeMap<String, Value> = state
+        .array_at("sessions")
+        .iter()
+        .map(|s| (s.str_at("summary.session").to_string(), s.clone()))
+        .collect();
+    let query = load("query.json");
+    assert_eq!(query.array_at("occurrences").len(), 1);
+    assert_eq!(&query.array_at("occurrences")[0], &snapshots["1"]);
+    let export: std::collections::BTreeMap<String, Value> =
+        json::lines(fs::read(root.join("export.json")).unwrap())
+            .into_iter()
+            .filter(|s| s.member_is("schema", "pcap-evidence.bgp.session-snapshot.v1"))
+            .map(|s| (s.str_at("summary.session").to_string(), s))
+            .collect();
+    assert_eq!(export, snapshots);
+    for sid in ["1", "2"] {
+        assert_eq!(
+            &immediate[sid],
+            snapshots[sid].at("summary"),
+            "{mode}: immediate/replay summary mismatch"
+        );
+        assert_eq!(immediate[sid].at("generation"), &0u64);
+        assert!(!truthy(snapshots[sid].at("state.reset_records")));
+    }
+    assert_eq!(immediate["2"].at("gaps"), &0u64);
+    assert_eq!(immediate["2"].at("active_routes"), &1u64);
+    assert_eq!(immediate["2"].at("route_entries"), &1u64);
+    let rich = load("rich.json");
+    let all = load("all.json");
+    let rows = all.array_at("routes");
+    assert_eq!(rich.array_at("routes").len(), 2);
+    assert!(
+        rows.iter().all(|r| !truthy(r.at("native_current"))),
+        "END is historical, not selectable"
+    );
+    let original = rows
+        .iter()
+        .find(|r| r.str_at("session") == "1" && r.str_at("prefix") == "203.0.113.0/24")
+        .unwrap();
+    let witness = first_route.at("data.depth_bgp_pipeline.record_id");
+    assert!(
+        original
+            .array_at("alternatives")
+            .iter()
+            .any(|v| v.array_at("witnesses").contains(witness)),
+        "prior route witness lost"
+    );
+    assert!(rows.iter().all(|r| *r.at("generation") == 0u64));
+    // Every closed candidate is excluded by policy, even the unaffected Active history.
+    let policy = load("policy.json");
+    let policy_objects: Vec<&Value> = policy
+        .descendants()
+        .into_iter()
+        .filter(|x| x.as_object().is_some())
+        .collect();
+    assert!(policy_objects
+        .iter()
+        .any(|x| x.member_is("schema", "pcap-evidence.bgp.policy-result.v1")));
+    assert!(policy_objects
+        .iter()
+        .filter_map(|x| x.member("selected"))
+        .all(Value::is_null));
+    let summary = &immediate["1"];
+    let session_one = |e: &&&Value| e.str_at("session") == "1";
+    let state_text = |name: &str| state.str_at(name).to_string();
+    if mode == "valid" {
+        assert_eq!(summary.at("gaps"), &0u64);
+        assert_eq!(summary.at("withdrawn_routes"), &1u64);
+        assert_eq!(original.str_at("status"), "withdrawn");
+        assert_eq!(
+            messages.len(),
+            9,
+            "retransmission duplicated a framed message"
+        );
+    } else if mode == "framer" {
+        assert_eq!(
+            summary.at("gaps"),
+            &0u64,
+            "recoverable attribute error invented a gap: {summary}"
+        );
+        assert_eq!(summary.at("withdrawn_routes"), &1u64);
+        assert_eq!(summary.at("active_routes"), &1u64);
+        assert_eq!(original.str_at("status"), "withdrawn");
+        assert!(!events
+            .iter()
+            .any(|e| e.str_at("kind") == "protocol.issue" && e.member_is("protocol", "bgp")));
+        let recovered: Vec<usize> = (0..messages.len())
+            .filter(|&index| {
+                let e = messages[index];
+                e.str_at("session") == "1"
+                    && e.get("data.depth_bgp.message_detail.update_disposition")
+                        .is_some_and(|v| v == "treat_as_withdraw")
+            })
+            .collect();
+        assert_eq!(recovered.len(), 1);
+        let first = messages[recovered[0]];
+        let following = messages[recovered[0] + 1];
+        assert_eq!(following.str_at("session"), "1");
+        assert_eq!(following.at("direction"), first.at("direction"));
+        let expected = hex::decode("ffffffffffffffffffffffffffffffff001e020000000340010118cb0071");
+        let successor = hex::decode("ffffffffffffffffffffffffffffffff001b02000418cb00710000");
+        let capture = fs::read(root.join("capture.pcap")).unwrap();
+        for (event, raw) in [(first, &expected), (following, &successor)] {
+            let evidence = event.at("evidence");
+            assert_eq!(evidence.str_at("reconstructed_sha256"), sha256::hex(raw));
+            assert_eq!(int_at(evidence, "byte_length"), raw.len() as u64);
+            assert_eq!(evidence.array_at("spans").len(), 1);
+            let span = evidence.at("spans[0]");
+            let offset =
+                (int_at(span, "record_offset") + 16 + int_at(span, "packet_start")) as usize;
+            assert_eq!(&capture[offset..offset + raw.len()], &raw[..]);
+        }
+        assert_eq!(
+            first.at("evidence.spans[0].record_offset"),
+            following.at("evidence.spans[0].record_offset")
+        );
+        assert_eq!(
+            int_at(following, "evidence.spans[0].packet_start"),
+            int_at(first, "evidence.spans[0].packet_start") + expected.len() as u64
+        );
+        // Sealed MESSAGE records retain each exact frame separately; no GAP is
+        // invented for an attribute grammar error recoverable by the deep producer.
+        let journal = fs::read(workspace.join("bgp.journal")).unwrap();
+        let mut pos = 42;
+        let source_length = u32::from_le_bytes(journal[pos..pos + 4].try_into().unwrap()) as usize;
+        pos += 4 + source_length;
+        let mut kinds = Vec::new();
+        let mut bodies = Vec::new();
+        while pos < journal.len() {
+            let kind = journal[pos];
+            let size = u64::from_le_bytes(journal[pos + 1..pos + 9].try_into().unwrap()) as usize;
+            kinds.push(kind);
+            let body = &journal[pos + 73..pos + 73 + size];
+            if kind == 1 {
+                bodies.push(body);
+            }
+            pos += 73 + size;
+        }
+        let count = |wanted: u8| kinds.iter().filter(|kind| **kind == wanted).count();
+        assert!(count(2) == 0 && count(3) == 0 && count(1) == messages.len());
+        assert!(count(4) == 2 && kinds.last() == Some(&255));
+        let containing = |needle: &[u8]| {
+            bodies
+                .iter()
+                .filter(|body| body.windows(needle.len()).any(|window| window == needle))
+                .count()
+        };
+        assert_eq!(containing(&expected), 1);
+        assert_eq!(containing(&successor), 1);
+        assert_eq!(state_text("rejected_records"), "0");
+        assert_eq!(state_text("boundaries"), "0");
+        assert_eq!(
+            messages.len(),
+            9,
+            "coalesced successor was omitted or duplicated"
+        );
+    } else {
+        assert_eq!(
+            summary.at("gaps"),
+            &1u64,
+            "{mode}: one omission must produce one scoped gap: {summary}"
+        );
+        assert_eq!(summary.at("active_routes"), &0u64);
+        assert_eq!(summary.at("withdrawn_routes"), &0u64);
+        assert_eq!(summary.at("superseded_routes"), &0u64);
+        assert!(rows
+            .iter()
+            .filter(|r| r.str_at("session") == "1")
+            .all(|r| r.str_at("status") == "unresolved"));
+        assert!(
+            original
+                .array_at("alternatives")
+                .iter()
+                .all(|v| v.str_at("disposition") == "current"),
+            "omission invented withdrawal or supersession"
+        );
+        let later: Vec<&&Value> = messages
+            .iter()
+            .filter(|e| session_one(e) && pipeline_state(e, "gaps").is_some_and(|v| v == 1u64))
+            .collect();
+        assert!(!later.is_empty());
+        assert!(later
+            .iter()
+            .all(|e| *e.at("data.depth_bgp_pipeline.state.active_routes") == 0u64));
+        if mode == "header" {
+            let issues: Vec<&Value> = events
+                .iter()
+                .filter(|e| e.str_at("kind") == "protocol.issue" && e.member_is("protocol", "bgp"))
+                .collect();
+            assert_eq!(issues.len(), 1);
+            let issue = issues[0];
+            assert_eq!(issue.str_at("session"), "1");
+            assert!(!issue.at("direction").is_null());
+            assert_eq!(issue.at("data.depth_bgp_boundary.generation"), &0u64);
+            assert_eq!(
+                issue.at("data.depth_bgp_boundary.previous_generation"),
+                &0u64
+            );
+            let mut expected = hex::decode(
+                "ffffffffffffffffffffffffffffffff002f020000001440010100400206020100011170400304c000020118cb0071",
+            );
+            expected[0] = 0;
+            expected.extend(hex::decode(
+                "ffffffffffffffffffffffffffffffff001b02000418cb00710000",
+            ));
+            assert_eq!(
+                issue.str_at("evidence.reconstructed_sha256"),
+                sha256::hex(&expected)
+            );
+            assert_eq!(int_at(issue, "evidence.byte_length"), expected.len() as u64);
+            assert_eq!(
+                messages.len(),
+                7,
+                "invalid common header unexpectedly resynchronized into successor"
+            );
+            assert_eq!(state_text("rejected_records"), "0");
+            assert_eq!(state_text("boundaries"), "1");
+        } else {
+            let rejected: Vec<&&Value> = messages
+                .iter()
+                .filter(|e| {
+                    e.get("data.depth_bgp_pipeline.status")
+                        .is_some_and(|v| v == "rejected")
+                })
+                .collect();
+            assert_eq!(rejected.len(), 1);
+            assert_eq!(rejected[0].str_at("session"), "1");
+            assert_eq!(state_text("rejected_records"), "1");
+            assert_eq!(
+                state_text("boundaries"),
+                "0",
+                "MESSAGE rejection must not add journal GAP"
+            );
+        }
+    }
 }
 
 #[test]
@@ -638,35 +722,27 @@ fn bgp_capture_valid_withdrawal_and_retransmission_control() {
 #[test]
 #[cfg(all(feature = "standard", feature = "binary"))]
 fn bgp_pcap_depth_emits_normalized_route_evidence() {
-    let nonce = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .expect("clock after epoch")
-        .as_nanos();
-    let root = std::env::temp_dir().join(format!(
-        "pcap-evidence-depth-bgp-{}-{nonce}",
-        std::process::id()
-    ));
+    let root = scratch!("pcap-depth-cli");
     let input = root.join("capture-ordered-bgp.pcap");
     let workspace = root.join("output");
-    fs::create_dir(&root).expect("create isolated test root");
     let capture = capture_ordered_bgp_session();
-    let capture_sha256 = sha256::hex(&sha256::digest(&capture));
+    let capture_sha256 = sha256::hex(&capture);
     fs::write(&input, capture).expect("write BGP capture");
     assert!(!workspace.exists(), "test workspace collision");
 
-    let result = Command::new(env!("CARGO_BIN_EXE_pcap-depth"))
-        .args([
+    let result = cli::run(
+        env!("CARGO_BIN_EXE_pcap-depth"),
+        [
             "analyze",
             input.to_str().expect("fixture path is UTF-8"),
             "--workspace",
             workspace.to_str().expect("workspace path is UTF-8"),
             "--format",
             "ndjson",
-        ])
-        .output()
-        .expect("pcap-depth binary runs");
+        ],
+    );
     assert!(
-        result.status.success(),
+        result.success(),
         "pcap-depth failed: {}",
         String::from_utf8_lossy(&result.stderr)
     );
@@ -711,18 +787,18 @@ fn bgp_pcap_depth_emits_normalized_route_evidence() {
     assert!(!workspace.join("bgp.journal.partial").exists());
 
     let state = root.join("bgp-state.json");
-    let replay = Command::new(env!("CARGO_BIN_EXE_pcap-depth"))
-        .args([
+    let replay = cli::run(
+        env!("CARGO_BIN_EXE_pcap-depth"),
+        [
             "bgp",
             "state",
             journal.to_str().expect("journal path is UTF-8"),
             "--output",
             state.to_str().expect("state path is UTF-8"),
-        ])
-        .output()
-        .expect("fresh-process BGP replay runs");
+        ],
+    );
     assert!(
-        replay.status.success(),
+        replay.success(),
         "BGP replay failed: {}",
         String::from_utf8_lossy(&replay.stderr)
     );
@@ -735,8 +811,9 @@ fn bgp_pcap_depth_emits_normalized_route_evidence() {
     assert!(state_text.contains("\"values\":[70000]"));
 
     let query = root.join("bgp-session.json");
-    let queried = Command::new(env!("CARGO_BIN_EXE_pcap-depth"))
-        .args([
+    let queried = cli::run(
+        env!("CARGO_BIN_EXE_pcap-depth"),
+        [
             "bgp",
             "query",
             journal.to_str().expect("journal path is UTF-8"),
@@ -744,11 +821,10 @@ fn bgp_pcap_depth_emits_normalized_route_evidence() {
             "1",
             "--output",
             query.to_str().expect("query path is UTF-8"),
-        ])
-        .output()
-        .expect("fresh-process BGP query runs");
+        ],
+    );
     assert!(
-        queried.status.success(),
+        queried.success(),
         "BGP query failed: {}",
         String::from_utf8_lossy(&queried.stderr)
     );
@@ -758,40 +834,41 @@ fn bgp_pcap_depth_emits_normalized_route_evidence() {
     assert!(query_text.contains("\"status\":\"active\""));
 
     let export = root.join("bgp-export.ndjson");
-    let exported = Command::new(env!("CARGO_BIN_EXE_pcap-depth"))
-        .args([
+    let exported = cli::run(
+        env!("CARGO_BIN_EXE_pcap-depth"),
+        [
             "bgp",
             "export",
             journal.to_str().expect("journal path is UTF-8"),
             "--output",
             export.to_str().expect("export path is UTF-8"),
-        ])
-        .output()
-        .expect("fresh-process BGP export runs");
-    assert!(exported.status.success());
+        ],
+    );
+    assert!(exported.success());
     let export_text = fs::read_to_string(&export).expect("BGP export");
     assert!(export_text.contains("pcap-evidence.bgp.export-header.v1"));
     assert!(export_text.contains("pcap-evidence.bgp.session-snapshot.v1"));
 
-    let overwrite = Command::new(env!("CARGO_BIN_EXE_pcap-depth"))
-        .args([
+    let overwrite = cli::run(
+        env!("CARGO_BIN_EXE_pcap-depth"),
+        [
             "bgp",
             "state",
             journal.to_str().expect("journal path is UTF-8"),
             "--output",
             state.to_str().expect("state path is UTF-8"),
-        ])
-        .output()
-        .expect("no-overwrite check runs");
-    assert!(!overwrite.status.success());
+        ],
+    );
+    assert!(!overwrite.success());
     assert_eq!(
         fs::read(&state).expect("original state survives"),
         state_bytes
     );
 
     let limited_state = root.join("limited-state.json");
-    let limited_output = Command::new(env!("CARGO_BIN_EXE_pcap-depth"))
-        .args([
+    let limited_output = cli::run(
+        env!("CARGO_BIN_EXE_pcap-depth"),
+        [
             "bgp",
             "state",
             journal.to_str().expect("journal path is UTF-8"),
@@ -799,16 +876,16 @@ fn bgp_pcap_depth_emits_normalized_route_evidence() {
             limited_state.to_str().expect("limited path is UTF-8"),
             "--max-output-bytes",
             "1",
-        ])
-        .output()
-        .expect("output budget check runs");
-    assert!(!limited_output.status.success());
+        ],
+    );
+    assert!(!limited_output.success());
     assert!(!limited_state.exists());
     assert!(root.join("limited-state.json.partial").exists());
 
     let limited_workspace = root.join("limited-journal");
-    let limited_journal = Command::new(env!("CARGO_BIN_EXE_pcap-depth"))
-        .args([
+    let limited_journal = cli::run(
+        env!("CARGO_BIN_EXE_pcap-depth"),
+        [
             "analyze",
             input.to_str().expect("fixture path is UTF-8"),
             "--workspace",
@@ -819,14 +896,11 @@ fn bgp_pcap_depth_emits_normalized_route_evidence() {
             "ndjson",
             "--max-bgp-journal-bytes",
             "128",
-        ])
-        .output()
-        .expect("journal budget check runs");
-    assert!(!limited_journal.status.success());
+        ],
+    );
+    assert!(!limited_journal.success());
     assert!(limited_workspace.join("bgp.journal.partial").exists());
     assert!(!limited_workspace.join("bgp.journal").exists());
-
-    fs::remove_dir_all(root).expect("remove isolated test workspace");
 }
 
 /// Named fix: `bgp import-mrt` and `bgp import-bmp` create the workspace only
@@ -834,21 +908,14 @@ fn bgp_pcap_depth_emits_normalized_route_evidence() {
 /// and the same command succeeds once the input is fixed.
 #[test]
 fn rejected_import_leaves_no_workspace_and_a_retry_succeeds() {
-    let nonce = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .expect("clock after epoch")
-        .as_nanos();
-    let root = std::env::temp_dir().join(format!(
-        "pcap-evidence-depth-retry-{}-{nonce}",
-        std::process::id()
-    ));
-    fs::create_dir(&root).expect("create isolated test root");
+    let root = scratch!("pcap-depth-cli");
     for command in ["import-mrt", "import-bmp"] {
         let input = root.join(format!("{command}.source"));
         let workspace = root.join(format!("{command}.workspace"));
         let import = || {
-            Command::new(env!("CARGO_BIN_EXE_pcap-depth"))
-                .args([
+            cli::run(
+                env!("CARGO_BIN_EXE_pcap-depth"),
+                [
                     "bgp",
                     command,
                     input.to_str().expect("source path is UTF-8"),
@@ -858,20 +925,19 @@ fn rejected_import_leaves_no_workspace_and_a_retry_succeeds() {
                     "collector-a",
                     "--checkpoint",
                     "dump-7",
-                ])
-                .output()
-                .expect("import process runs")
+                ],
+            )
         };
         // Neither an MRT record nor a BMP message: rejected while parsing.
         fs::write(&input, [0xffu8; 64]).expect("write malformed source");
         let rejected = import();
-        assert_eq!(rejected.status.code(), Some(4), "{command}");
+        assert_eq!(rejected.code, Some(4), "{command}");
         assert!(!workspace.exists(), "{command} left a workspace behind");
         if command == "import-mrt" {
             fs::write(&input, mrt_fixture()).expect("write MRT source");
             let retried = import();
             assert!(
-                retried.status.success(),
+                retried.success(),
                 "retry failed: {}",
                 String::from_utf8_lossy(&retried.stderr)
             );
@@ -879,26 +945,18 @@ fn rejected_import_leaves_no_workspace_and_a_retry_succeeds() {
             assert!(workspace.join("receipt.json").is_file());
         }
     }
-    fs::remove_dir_all(root).expect("remove isolated test root");
 }
 
 #[test]
 fn bgp_mrt_cli_persists_replays_queries_and_exports_source_bound_candidates() {
-    let nonce = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .expect("clock after epoch")
-        .as_nanos();
-    let root = std::env::temp_dir().join(format!(
-        "pcap-evidence-depth-mrt-{}-{nonce}",
-        std::process::id()
-    ));
+    let root = scratch!("pcap-depth-cli");
     let input = root.join("collector.mrt");
     let workspace = root.join("imported");
-    fs::create_dir(&root).expect("create isolated MRT test root");
     fs::write(&input, mrt_fixture()).expect("write MRT source");
 
-    let imported = Command::new(env!("CARGO_BIN_EXE_pcap-depth"))
-        .args([
+    let imported = cli::run(
+        env!("CARGO_BIN_EXE_pcap-depth"),
+        [
             "bgp",
             "import-mrt",
             input.to_str().expect("MRT path is UTF-8"),
@@ -908,11 +966,10 @@ fn bgp_mrt_cli_persists_replays_queries_and_exports_source_bound_candidates() {
             "collector-a",
             "--checkpoint",
             "dump-7",
-        ])
-        .output()
-        .expect("MRT import process runs");
+        ],
+    );
     assert!(
-        imported.status.success(),
+        imported.success(),
         "MRT import failed: {}",
         String::from_utf8_lossy(&imported.stderr)
     );
@@ -925,18 +982,18 @@ fn bgp_mrt_cli_persists_replays_queries_and_exports_source_bound_candidates() {
     assert!(receipt.contains("\"source_authenticated\":false"));
 
     let state = root.join("mrt-state.json");
-    let replayed = Command::new(env!("CARGO_BIN_EXE_pcap-depth"))
-        .args([
+    let replayed = cli::run(
+        env!("CARGO_BIN_EXE_pcap-depth"),
+        [
             "bgp",
             "state",
             store.to_str().expect("store path is UTF-8"),
             "--output",
             state.to_str().expect("state path is UTF-8"),
-        ])
-        .output()
-        .expect("MRT replay process runs");
+        ],
+    );
     assert!(
-        replayed.status.success(),
+        replayed.success(),
         "MRT replay failed: {}",
         String::from_utf8_lossy(&replayed.stderr)
     );
@@ -950,8 +1007,9 @@ fn bgp_mrt_cli_persists_replays_queries_and_exports_source_bound_candidates() {
     assert!(state_text.contains("\"endpoint_state_claimed\":false"));
 
     let query = root.join("mrt-session.json");
-    let queried = Command::new(env!("CARGO_BIN_EXE_pcap-depth"))
-        .args([
+    let queried = cli::run(
+        env!("CARGO_BIN_EXE_pcap-depth"),
+        [
             "bgp",
             "query",
             store.to_str().expect("store path is UTF-8"),
@@ -959,10 +1017,9 @@ fn bgp_mrt_cli_persists_replays_queries_and_exports_source_bound_candidates() {
             "mrt:0:0",
             "--output",
             query.to_str().expect("query path is UTF-8"),
-        ])
-        .output()
-        .expect("MRT query process runs");
-    assert!(queried.status.success());
+        ],
+    );
+    assert!(queried.success());
     let query_text = fs::read_to_string(&query).expect("MRT query output");
     assert!(query_text.contains("pcap-evidence.bgp.imported-session-query.v4"));
     assert!(query_text.contains("collector_candidate"));
@@ -970,17 +1027,17 @@ fn bgp_mrt_cli_persists_replays_queries_and_exports_source_bound_candidates() {
     assert!(query_text.contains("\"observations\":["));
 
     let export = root.join("mrt-export.ndjson");
-    let exported = Command::new(env!("CARGO_BIN_EXE_pcap-depth"))
-        .args([
+    let exported = cli::run(
+        env!("CARGO_BIN_EXE_pcap-depth"),
+        [
             "bgp",
             "export",
             store.to_str().expect("store path is UTF-8"),
             "--output",
             export.to_str().expect("export path is UTF-8"),
-        ])
-        .output()
-        .expect("MRT export process runs");
-    assert!(exported.status.success());
+        ],
+    );
+    assert!(exported.success());
     let export_text = fs::read_to_string(&export).expect("MRT export output");
     assert!(export_text.contains("pcap-evidence.bgp.export-header.v4"));
     assert!(export_text.contains("\"source_kind\":\"imported\""));
@@ -996,25 +1053,26 @@ fn bgp_mrt_cli_persists_replays_queries_and_exports_source_bound_candidates() {
     assert!(export_lines[1].contains("\"end_of_rib\":[]"));
     assert!(export_lines[1].contains("\"endpoint_state_claimed\":false"));
 
-    let overwrite = Command::new(env!("CARGO_BIN_EXE_pcap-depth"))
-        .args([
+    let overwrite = cli::run(
+        env!("CARGO_BIN_EXE_pcap-depth"),
+        [
             "bgp",
             "state",
             store.to_str().expect("store path is UTF-8"),
             "--output",
             state.to_str().expect("state path is UTF-8"),
-        ])
-        .output()
-        .expect("MRT no-overwrite check runs");
-    assert!(!overwrite.status.success());
+        ],
+    );
+    assert!(!overwrite.success());
     assert_eq!(
         fs::read(&state).expect("original MRT state survives"),
         state_bytes
     );
 
     let limited = root.join("limited-mrt-state.json");
-    let limited_result = Command::new(env!("CARGO_BIN_EXE_pcap-depth"))
-        .args([
+    let limited_result = cli::run(
+        env!("CARGO_BIN_EXE_pcap-depth"),
+        [
             "bgp",
             "state",
             store.to_str().expect("store path is UTF-8"),
@@ -1022,10 +1080,9 @@ fn bgp_mrt_cli_persists_replays_queries_and_exports_source_bound_candidates() {
             limited.to_str().expect("limited path is UTF-8"),
             "--max-output-bytes",
             "1",
-        ])
-        .output()
-        .expect("MRT output budget check runs");
-    assert!(!limited_result.status.success());
+        ],
+    );
+    assert!(!limited_result.success());
     assert!(!limited.exists());
     assert!(root.join("limited-mrt-state.json.partial").exists());
 
@@ -1034,20 +1091,18 @@ fn bgp_mrt_cli_persists_replays_queries_and_exports_source_bound_candidates() {
     corrupt_bytes[20] ^= 1;
     fs::write(&corrupt, corrupt_bytes).expect("write corrupt MRT store");
     let corrupt_output = root.join("corrupt-state.json");
-    let rejected = Command::new(env!("CARGO_BIN_EXE_pcap-depth"))
-        .args([
+    let rejected = cli::run(
+        env!("CARGO_BIN_EXE_pcap-depth"),
+        [
             "bgp",
             "state",
             corrupt.to_str().expect("corrupt path is UTF-8"),
             "--output",
             corrupt_output.to_str().expect("corrupt output is UTF-8"),
-        ])
-        .output()
-        .expect("corrupt MRT replay process runs");
-    assert!(!rejected.status.success());
+        ],
+    );
+    assert!(!rejected.success());
     assert!(!corrupt_output.exists());
-
-    fs::remove_dir_all(root).expect("remove isolated MRT test workspace");
 }
 
 // Ordinary PCAP admission, raw-span reconstruction, journal sealing and fresh
@@ -1055,15 +1110,7 @@ fn bgp_mrt_cli_persists_replays_queries_and_exports_source_bound_candidates() {
 #[test]
 #[cfg(all(feature = "standard", feature = "binary"))]
 fn captured_bgp_metadata_survives_sealing_and_fresh_peer_query() {
-    let nonce = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let root = std::env::temp_dir().join(format!(
-        "pcap-captured-metadata-{}-{nonce}",
-        std::process::id()
-    ));
-    fs::create_dir(&root).unwrap();
+    let root = scratch!("pcap-depth-cli");
     let input = root.join("capture.pcap");
     let workspace = root.join("workspace");
     let mut capture = capture_ordered_bgp_session();
@@ -1077,12 +1124,9 @@ fn captured_bgp_metadata_survives_sealing_and_fresh_peer_query() {
     assert_eq!(offset, capture.len());
     fs::write(&input, capture).unwrap();
     let run = |args: &[&str]| {
-        let output = Command::new(env!("CARGO_BIN_EXE_pcap-depth"))
-            .args(args)
-            .output()
-            .unwrap();
+        let output = cli::run(env!("CARGO_BIN_EXE_pcap-depth"), args);
         assert!(
-            output.status.success(),
+            output.success(),
             "{args:?}: {}",
             String::from_utf8_lossy(&output.stderr)
         );
@@ -1124,42 +1168,52 @@ fn captured_bgp_metadata_survives_sealing_and_fresh_peer_query() {
             output.to_str().unwrap(),
         ]);
     }
-    let python = std::env::var("PYTHON").unwrap_or_else(|_| {
-        if cfg!(windows) {
-            "python".into()
+    let events: Vec<Value> = json::lines(fs::read(workspace.join("events.ndjson")).unwrap())
+        .into_iter()
+        .map(|line| line.at("event").clone())
+        .collect();
+    let messages: Vec<&Value> = events
+        .iter()
+        .filter(|e| e.member_is("protocol", "bgp") && e.str_at("kind") == "protocol.message")
+        .collect();
+    assert_eq!(messages.len(), 3);
+    for e in &messages {
+        let n = e.at("data.depth_bgp");
+        let m = e.at("data.depth_bgp_capture_metadata");
+        assert_eq!(m.str_at("time_basis"), "latest_contributing_capture_frame");
+        assert_eq!(m.at("time_available"), &true);
+        assert_eq!(m.str_at("clock_calibration"), "unknown");
+        assert!(m.at("clock_uncertainty_ns").is_null());
+        assert_eq!(m.at("endpoints_available"), &true);
+        let endpoints = if *e.at("direction") == 0u64 {
+            ("10.0.0.1", "10.0.0.2")
         } else {
-            "python3".into()
-        }
-    });
-    let checked = Command::new(python).args(["-c", r#"
-import json,pathlib,sys
-root=pathlib.Path(sys.argv[1])
-events=[json.loads(line)['event'] for line in (root/'workspace/events.ndjson').read_text().splitlines()]
-messages=[e for e in events if e.get('protocol')=='bgp' and e['kind']=='protocol.message']
-assert len(messages)==3
-for e in messages:
-    n=e['data']['depth_bgp']; m=e['data']['depth_bgp_capture_metadata']
-    assert m['time_basis']=='latest_contributing_capture_frame' and m['time_available'] is True
-    assert m['clock_calibration']=='unknown' and m['clock_uncertainty_ns'] is None
-    assert m['endpoints_available'] is True
-    assert (n['peer'],n['local']) == (('10.0.0.1','10.0.0.2') if e['direction']==0 else ('10.0.0.2','10.0.0.1'))
-    assert n['endpoint_state_established'] is False and n['causality_established'] is False
-update=next(e for e in messages if e['data']['depth_bgp']['message_type']==2)
-assert [int(s['frame']) for s in update['evidence']['spans']]==[7,6]
-assert update['data']['depth_bgp']['observed_at_ns']=='7000000000'
-state=json.loads((root/'state.json').read_text())
-assert state['fresh_process_reduction'] is True
-rows=json.loads((root/'matching.json').read_text())['routes']
-assert len(rows)==1 and rows[0]['peer']=='10.0.0.1' and rows[0]['direction']==0
-assert rows[0]['observed_at_ns']=='7000000000'
-assert json.loads((root/'opposite.json').read_text())['routes']==[]
-"#, root.to_str().unwrap()]).output().unwrap();
-    assert!(
-        checked.status.success(),
-        "{}",
-        String::from_utf8_lossy(&checked.stderr)
-    );
-    fs::remove_dir_all(root).unwrap();
+            ("10.0.0.2", "10.0.0.1")
+        };
+        assert_eq!((n.str_at("peer"), n.str_at("local")), endpoints);
+        assert_eq!(n.at("endpoint_state_established"), &false);
+        assert_eq!(n.at("causality_established"), &false);
+    }
+    let update = messages
+        .iter()
+        .find(|e| *e.at("data.depth_bgp.message_type") == 2u64)
+        .unwrap();
+    let frames: Vec<u64> = update
+        .array_at("evidence.spans")
+        .iter()
+        .map(|s| int_at(s, "frame"))
+        .collect();
+    assert_eq!(frames, [7, 6]);
+    assert_eq!(update.str_at("data.depth_bgp.observed_at_ns"), "7000000000");
+    let load = |name: &str| json::document(fs::read(root.join(name)).unwrap());
+    assert_eq!(load("state.json").at("fresh_process_reduction"), &true);
+    let matching = load("matching.json");
+    let rows = matching.array_at("routes");
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].str_at("peer"), "10.0.0.1");
+    assert_eq!(rows[0].at("direction"), &0u64);
+    assert_eq!(rows[0].str_at("observed_at_ns"), "7000000000");
+    assert!(load("opposite.json").array_at("routes").is_empty());
 }
 
 /// `sessions` BGP sessions one after another, each on its own port: both
@@ -1236,25 +1290,7 @@ fn capture_sequential_sessions(sessions: u16, keepalives: usize) -> Vec<u8> {
             &[],
         ));
     }
-    let mut writer = PcapWriter::new(
-        Vec::new(),
-        Endian::Little,
-        false,
-        228,
-        65_535,
-        Limits::default(),
-    )
-    .unwrap();
-    for (index, packet) in packets.iter().enumerate() {
-        writer
-            .packet(
-                Timestamp::legacy(u32::try_from(index + 1).unwrap(), 0, false).unwrap(),
-                u32::try_from(packet.len()).unwrap(),
-                packet,
-            )
-            .unwrap();
-    }
-    writer.finish().unwrap()
+    capture_one_per_second(&packets)
 }
 
 /// `analyze` journals far more than the depth defaults retain, and every read
@@ -1267,24 +1303,11 @@ fn capture_sequential_sessions(sessions: u16, keepalives: usize) -> Vec<u8> {
 #[test]
 fn every_journal_read_path_accepts_what_analyze_wrote() {
     const SESSIONS: u16 = 300;
-    let nonce = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .expect("clock after epoch")
-        .as_nanos();
-    let root = std::env::temp_dir().join(format!(
-        "pcap-evidence-depth-journal-limits-{}-{nonce}",
-        std::process::id()
-    ));
-    fs::create_dir(&root).unwrap();
+    let root = scratch!("pcap-depth-cli");
     let input = root.join("keepalives.pcap");
     fs::write(&input, capture_sequential_sessions(SESSIONS, 4)).unwrap();
     let workspace = root.join("analysis");
-    let depth = |args: &[&str]| {
-        Command::new(env!("CARGO_BIN_EXE_pcap-depth"))
-            .args(args)
-            .output()
-            .unwrap()
-    };
+    let depth = |args: &[&str]| cli::run(env!("CARGO_BIN_EXE_pcap-depth"), args);
     let analyzed = depth(&[
         "analyze",
         input.to_str().unwrap(),
@@ -1292,7 +1315,7 @@ fn every_journal_read_path_accepts_what_analyze_wrote() {
         workspace.to_str().unwrap(),
     ]);
     assert!(
-        analyzed.status.success(),
+        analyzed.success(),
         "{}",
         String::from_utf8_lossy(&analyzed.stderr)
     );
@@ -1310,11 +1333,10 @@ fn every_journal_read_path_accepts_what_analyze_wrote() {
         args.extend_from_slice(&["--output", output.to_str().unwrap()]);
         let result = depth(&args);
         assert!(
-            result.status.success(),
+            result.success(),
             "bgp {name} {extra:?}: {}",
             String::from_utf8_lossy(&result.stderr)
         );
         assert!(output.is_file());
     }
-    fs::remove_dir_all(root).unwrap();
 }
