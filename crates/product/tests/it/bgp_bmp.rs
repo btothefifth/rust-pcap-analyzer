@@ -11,6 +11,7 @@ use pcap_evidence_bgp::{
     wire::PcapMetadata,
 };
 use pcap_evidence_core::depth::Limits;
+use pcap_evidence_core::json::LegacyNumber;
 use pcap_evidence_core::{
     json::Json,
     provenance::{EvidenceBytes, PacketId},
@@ -1758,8 +1759,8 @@ fn malformed_peer_and_monitor_events_retain_actual_affected_session_queries() {
         assert_eq!(
             field(event, "record_range"),
             &Json::object([
-                ("start", range.start.into()),
-                ("end", range.end.into()),
+                ("start", range.start.number()),
+                ("end", range.end.number()),
                 ("sha256", range.sha256.unwrap().into()),
             ])
         );
@@ -1786,12 +1787,18 @@ fn malformed_peer_and_monitor_events_retain_actual_affected_session_queries() {
             assert_eq!(
                 field(field(event, "detail"), "affected_scopes"),
                 &Json::array([
-                    Json::object([("session", "bmp:0:pre".into()), ("generation", 0u64.into())]),
+                    Json::object([
+                        ("session", "bmp:0:pre".into()),
+                        ("generation", 0u64.number())
+                    ]),
                     Json::object([
                         ("session", "bmp:0:post".into()),
-                        ("generation", 0u64.into())
+                        ("generation", 0u64.number())
                     ]),
-                    Json::object([("session", "bmp:1:pre".into()), ("generation", 0u64.into())]),
+                    Json::object([
+                        ("session", "bmp:1:pre".into()),
+                        ("generation", 0u64.number())
+                    ]),
                 ])
             );
         } else {
@@ -1849,7 +1856,7 @@ fn lifecycle_event_scope_inventory_excludes_untouched_and_future_policy_streams(
             ),
             &Json::array([Json::object([
                 ("session", "bmp:0:pre".into()),
-                ("generation", 0u64.into())
+                ("generation", 0u64.number())
             ])])
         );
         assert_fresh_bmp_replay(&scratch, &archive);
@@ -1918,7 +1925,7 @@ fn scoped_opaque_event_retains_nonzero_generation_and_unmatched_peer_isolation()
         ),
         &Json::array([Json::object([
             ("session", "bmp:0:pre".into()),
-            ("generation", 1u64.into())
+            ("generation", 1u64.number())
         ])])
     );
     assert_eq!(archive.bmp_rib.gaps().len(), 1);

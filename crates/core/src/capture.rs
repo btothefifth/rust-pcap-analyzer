@@ -164,6 +164,64 @@ impl RecordKind {
             Self::Unknown { .. } => "unknown",
         }
     }
+    /// The values decoded from the record, after its kind's name: one
+    /// projection for every output that shows a record. A packet's values
+    /// are its packet metadata, which outputs project with the packet, so it
+    /// has none here.
+    pub fn fields(&self) -> Vec<(&'static str, crate::json::Json)> {
+        use crate::json::Json;
+        match self {
+            Self::LegacyHeader(h) => vec![
+                ("snaplen", h.snaplen.into()),
+                ("link_word", h.link_word.into()),
+                ("nanoseconds", h.nanos.into()),
+            ],
+            Self::Section {
+                id,
+                declared_length,
+            } => vec![
+                ("id", (*id).into()),
+                ("declared_length", Json::opt_int(*declared_length)),
+            ],
+            Self::Interface(i) => vec![
+                ("section", i.section.into()),
+                ("id", i.id.into()),
+                ("link_type", i.link_type.into()),
+                ("snaplen", i.snaplen.into()),
+                (
+                    "clock",
+                    Json::object([
+                        (
+                            "resolution_code",
+                            Json::opt_int(i.resolution.to_pcapng().ok()),
+                        ),
+                        ("offset_seconds", Json::int(i.offset_seconds)),
+                    ]),
+                ),
+            ],
+            Self::Packet(_) => Vec::new(),
+            Self::Names { records } => vec![("name_records", Json::int(*records))],
+            Self::Statistics {
+                interface,
+                timestamp,
+            } => vec![
+                ("interface", (*interface).into()),
+                ("timestamp", crate::time::json(Some(*timestamp))),
+            ],
+            Self::Secrets {
+                secrets_type,
+                secrets_len,
+            } => vec![
+                ("secrets_type", (*secrets_type).into()),
+                ("length", (*secrets_len).into()),
+            ],
+            Self::Custom { pen, copy_on_edit } => vec![
+                ("pen", (*pen).into()),
+                ("copy_on_edit", (*copy_on_edit).into()),
+            ],
+            Self::Unknown { block_type } => vec![("block_type", (*block_type).into())],
+        }
+    }
 }
 
 /// Immutable raw bytes plus validated offsets. Unknown bytes remain untouched.

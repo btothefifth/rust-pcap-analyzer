@@ -40,10 +40,19 @@ pub struct PacketMap {
     index: File,
     rows: u64,
     max_disk: u64,
+    max_source: u64,
     namespace: [u8; 32],
 }
 impl PacketMap {
-    pub fn create(mut source: File, path: &Path, max_disk: u64, _run_id: &str) -> Result<Self> {
+    /// Every whole-source pass (this one, and `verify_source`'s) reads at most
+    /// `max_source` bytes, the run's source budget, and fails past it.
+    pub fn create(
+        mut source: File,
+        path: &Path,
+        max_disk: u64,
+        max_source: u64,
+        _run_id: &str,
+    ) -> Result<Self> {
         if max_disk < ROW as u64 {
             return Err(Error::limit("depth_packet_map_disk"));
         }
@@ -52,12 +61,13 @@ impl PacketMap {
             .write(true)
             .create_new(true)
             .open(path)?;
-        let namespace = hash_source(&mut source)?;
+        let namespace = hash_source(&mut source, max_source)?;
         Ok(Self {
             source,
             index,
             rows: 0,
             max_disk,
+            max_source,
             namespace,
         })
     }
@@ -122,7 +132,7 @@ impl PacketMap {
         self.namespace
     }
     pub fn verify_source(&mut self) -> Result<()> {
-        if hash_source(&mut self.source)? != self.namespace {
+        if hash_source(&mut self.source, self.max_source)? != self.namespace {
             return Err(Error::new(
                 ErrorCode::SourceMismatch,
                 0,
@@ -215,14 +225,22 @@ impl PacketMap {
     }
 }
 
-fn hash_source(source: &mut File) -> Result<[u8; 32]> {
+/// The source's digest, reading at most `max` bytes and one more to refuse a
+/// longer source.
+fn hash_source(source: &mut File, max: u64) -> Result<[u8; 32]> {
     let mut capture_hash = sha256::Sha256::new();
     let mut chunk = vec![0u8; 64 * 1024];
+    let mut total = 0u64;
     source.seek(SeekFrom::Start(0))?;
     loop {
-        let count = source.read(&mut chunk)?;
+        let room = usize::try_from((max - total).saturating_add(1)).unwrap_or(usize::MAX);
+        let count = source.read(&mut chunk[..room.min(64 * 1024)])?;
         if count == 0 {
             break;
+        }
+        total += count as u64;
+        if total > max {
+            return Err(Error::limit("source_bytes"));
         }
         capture_hash.update(&chunk[..count]);
     }
@@ -534,12 +552,13 @@ impl<'a> DeepSink<'a> {
         source: File,
         map_path: &Path,
         disk_budget: u64,
+        max_source: u64,
         limits: Limits,
         context: Context,
     ) -> Result<Self> {
         limits.validate()?;
         let run_id = inner.run_id().to_owned();
-        let map = PacketMap::create(source, map_path, disk_budget, &run_id)?;
+        let map = PacketMap::create(source, map_path, disk_budget, max_source, &run_id)?;
         let bacnet = Bacnet {
             session: bacnet::depth::Session::new(limits.clone())?,
         };
@@ -724,6 +743,7 @@ mod tests {
             File::open(source).unwrap(),
             &root.join("packet.map"),
             4096,
+            u64::MAX,
             limits,
             Context::default(),
         )
@@ -927,9 +947,9 @@ mod tests {
                     "key",
                     Json::object([
                         ("source_ip", a.into()),
-                        ("source_port", 50000usize.into()),
+                        ("source_port", 50000u16.into()),
                         ("destination_ip", b.into()),
-                        ("destination_port", 179usize.into()),
+                        ("destination_port", 179u16.into()),
                         ("transport", "tcp".into()),
                     ]),
                 )]),
@@ -1164,6 +1184,7 @@ mod tests {
                     File::open(root.join("source.bin")).unwrap(),
                     &path,
                     budget,
+                    u64::MAX,
                     "run",
                 )
                 .unwrap();
@@ -1418,6 +1439,7 @@ mod tests {
             source,
             &map_path,
             4096,
+            u64::MAX,
             Limits::default(),
             Context::default(),
         )
@@ -1458,11 +1480,51 @@ mod tests {
             .write(true)
             .open(&source_path)
             .unwrap();
-        let mut map = PacketMap::create(source, &map_path, 4096, "run").unwrap();
+        let mut map = PacketMap::create(source, &map_path, 4096, u64::MAX, "run").unwrap();
         assert_eq!(map.namespace(), sha256::digest(b"original capture"));
         std::fs::write(&source_path, b"changed capture!").unwrap();
         let error = map.verify_source().unwrap_err();
         assert_eq!(error.code, ErrorCode::SourceMismatch);
+        drop(map);
+        // The source budget holds for every whole-source pass: a source of
+        // exactly the budget is read, one byte more is refused, at creation
+        // and when the source grows before verification.
+        let length = b"changed capture!".len() as u64;
+        for (budget, accepted) in [(length, true), (length - 1, false)] {
+            let path = root.join(format!("budget-{budget}.map"));
+            let created = PacketMap::create(
+                File::open(&source_path).unwrap(),
+                &path,
+                4096,
+                budget,
+                "run",
+            );
+            match accepted {
+                true => drop(created.unwrap()),
+                false => {
+                    let error = created.err().unwrap();
+                    assert_eq!(
+                        (error.code, error.field),
+                        (ErrorCode::LimitExceeded, "source_bytes")
+                    );
+                }
+            }
+        }
+        let path = root.join("grows.map");
+        let mut map = PacketMap::create(
+            File::open(&source_path).unwrap(),
+            &path,
+            4096,
+            length,
+            "run",
+        )
+        .unwrap();
+        std::fs::write(&source_path, b"changed capture!+").unwrap();
+        let error = map.verify_source().unwrap_err();
+        assert_eq!(
+            (error.code, error.field),
+            (ErrorCode::LimitExceeded, "source_bytes")
+        );
         drop(map);
         std::fs::remove_dir_all(root).unwrap();
     }
@@ -1623,6 +1685,7 @@ mod tests {
                 File::open(&source_path).unwrap(),
                 &root.join(format!("packet-{index}.map")),
                 4096,
+                u64::MAX,
                 Limits::default(),
                 Context::default(),
             )

@@ -25,6 +25,7 @@ use crate::wire::{
     UpdateAction,
 };
 use pcap_evidence_core::depth::{bad, be16, Limits};
+use pcap_evidence_core::json::LegacyNumber;
 use pcap_evidence_core::{json::Json, sha256, Error, ErrorCode, Result};
 use std::collections::BTreeMap;
 
@@ -1271,7 +1272,7 @@ pub(crate) fn replay_message_record(
                             "observation_record_id",
                             record_id(record_index, record, &message_range).into(),
                         ),
-                        ("route_count", route_count.into()),
+                        ("route_count", route_count.number()),
                     ])),
                     Some(message_range.clone()),
                 ),
@@ -1317,7 +1318,7 @@ pub(crate) fn replay_message_record(
                         "data_sha256",
                         sha256::hex(&sha256::digest(&bytes[21..])).into(),
                     ),
-                    ("next_generation", next_generation.into()),
+                    ("next_generation", next_generation.number()),
                 ])),
                 Some(message_range),
             );
@@ -1579,8 +1580,8 @@ pub(crate) fn replay_malformed_record(
         ("schema", "pcap-evidence.bgp.mrt-session-event.v1".into()),
         ("source_id", batch.source.source_id.clone().into()),
         ("checkpoint_id", batch.source.checkpoint_id.clone().into()),
-        ("record_index", record_index.into()),
-        ("record_offset", record.offset.into()),
+        ("record_index", record_index.number()),
+        ("record_offset", record.offset.number()),
         ("record_sha256", record.sha256.clone().into()),
         ("record_range", range_json(&record_source_range(record)?)),
         (
@@ -1982,7 +1983,7 @@ pub(crate) fn imported_attribute_inventory(
             "pcap-evidence.bgp.imported-attribute-occurrences.v1".into(),
         ),
         ("coordinate_system", "bgp-message-relative".into()),
-        ("message_length", message.len().into()),
+        ("message_length", message.len().number()),
         (
             "message_sha256",
             message_range
@@ -2093,7 +2094,7 @@ fn source_json(
 fn message_evidence(record: &MrtRecord, outer: &Bgp4mp, range: &SourceRange) -> Json {
     claims::object!([
         ("kind", "mrt_bgp4mp_message_range".into()),
-        ("record_offset", record.offset.into()),
+        ("record_offset", record.offset.number()),
         ("record_sha256", record.sha256.clone().into()),
         ("record_type", record.record_type.into()),
         ("record_subtype", record.subtype.into()),
@@ -2120,8 +2121,8 @@ fn record_source_range(record: &MrtRecord) -> Result<SourceRange> {
 
 fn range_json(range: &SourceRange) -> Json {
     Json::object([
-        ("start", range.start.into()),
-        ("end", range.end.into()),
+        ("start", range.start.number()),
+        ("end", range.end.number()),
         (
             "sha256",
             range.sha256.clone().map_or(Json::Null, Json::String),
@@ -2156,8 +2157,8 @@ fn event_json(
         ("schema", "pcap-evidence.bgp.mrt-session-event.v1".into()),
         ("source_id", batch.source.source_id.clone().into()),
         ("checkpoint_id", batch.source.checkpoint_id.clone().into()),
-        ("record_index", record_index.into()),
-        ("record_offset", record.offset.into()),
+        ("record_index", record_index.number()),
+        ("record_offset", record.offset.number()),
         ("record_sha256", record.sha256.clone().into()),
         (
             "record_range",
@@ -2166,7 +2167,7 @@ fn event_json(
         ("event_kind", event_kind.as_str().into()),
         ("parse_status", parse_status.as_str().into()),
         ("session", key.into()),
-        ("generation", generation.into()),
+        ("generation", generation.number()),
         ("direction", direction.map_or(Json::Null, Json::from)),
         ("peer_asn", outer.peer_asn.into()),
         ("local_asn", outer.local_asn.into()),
@@ -2216,7 +2217,7 @@ fn rejected_message_event(
         vec![issue],
         Some(Json::object([
             ("code", format!("{:?}", error.code).into()),
-            ("offset", error.offset.into()),
+            ("offset", error.offset.number()),
             (
                 "message_sha256",
                 range.sha256.clone().map_or(Json::Null, Json::String),

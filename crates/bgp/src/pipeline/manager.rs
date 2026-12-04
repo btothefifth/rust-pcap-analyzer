@@ -10,6 +10,7 @@ use crate::session::layout::SessionState;
 use crate::session::observer::{CapabilityContext, PartitionKind};
 use crate::wire::PcapMetadata;
 use pcap_evidence_core::depth::Limits;
+use pcap_evidence_core::json::LegacyNumber;
 use pcap_evidence_core::{json::Json, provenance::EvidenceBytes, Error, Result};
 use std::collections::BTreeMap;
 
@@ -36,18 +37,18 @@ impl SessionSummary {
         claims::object!([
             ("schema", "pcap-evidence.bgp.session-summary.v1".into()),
             ("session", self.session.to_string().into()),
-            ("generation", self.generation.into()),
-            ("session_events", self.session_events.into()),
-            ("rib_events", self.rib_events.into()),
-            ("route_entries", self.route_entries.into()),
-            ("active_routes", self.active_routes.into()),
-            ("unresolved_routes", self.unresolved_routes.into()),
-            ("withdrawn_routes", self.withdrawn_routes.into()),
-            ("superseded_routes", self.superseded_routes.into()),
-            ("stale_routes", self.stale_routes.into()),
-            ("rejected_routes", self.rejected_routes.into()),
-            ("eor_markers", self.eor_markers.into()),
-            ("gaps", self.gaps.into()),
+            ("generation", self.generation.number()),
+            ("session_events", self.session_events.number()),
+            ("rib_events", self.rib_events.number()),
+            ("route_entries", self.route_entries.number()),
+            ("active_routes", self.active_routes.number()),
+            ("unresolved_routes", self.unresolved_routes.number()),
+            ("withdrawn_routes", self.withdrawn_routes.number()),
+            ("superseded_routes", self.superseded_routes.number()),
+            ("stale_routes", self.stale_routes.number()),
+            ("rejected_routes", self.rejected_routes.number()),
+            ("eor_markers", self.eor_markers.number()),
+            ("gaps", self.gaps.number()),
             ("tainted", self.tainted.into()),
             ..claims::SESSION_SUMMARY,
         ])
@@ -251,14 +252,14 @@ fn snapshot(session: u64, pipeline: &CapturedSessionPipeline) -> SessionSnapshot
         |view| {
             Json::array(view.directions.iter().enumerate().map(|(direction, item)| {
                 Json::object([
-                    ("direction", direction.into()),
-                    ("open_alternatives", item.opens.len().into()),
-                    ("keepalives", item.keepalives.len().into()),
-                    ("updates", item.updates.len().into()),
-                    ("notifications", item.notifications.len().into()),
-                    ("route_refreshes", item.refreshes.len().into()),
-                    ("end_of_rib", item.eors.len().into()),
-                    ("stale_markers", item.stale.len().into()),
+                    ("direction", direction.number()),
+                    ("open_alternatives", item.opens.len().number()),
+                    ("keepalives", item.keepalives.len().number()),
+                    ("updates", item.updates.len().number()),
+                    ("notifications", item.notifications.len().number()),
+                    ("route_refreshes", item.refreshes.len().number()),
+                    ("end_of_rib", item.eors.len().number()),
+                    ("stale_markers", item.stale.len().number()),
                 ])
             }))
         },
@@ -282,7 +283,7 @@ fn snapshot(session: u64, pipeline: &CapturedSessionPipeline) -> SessionSnapshot
                         entry.key.scope.source.partition_id.clone().into(),
                     ),
                     ("session", entry.key.scope.session.clone().into()),
-                    ("generation", entry.key.scope.generation.into()),
+                    ("generation", entry.key.scope.generation.number()),
                     (
                         "direction",
                         entry.key.scope.direction.map_or(Json::Null, Json::from),
@@ -335,7 +336,7 @@ fn snapshot(session: u64, pipeline: &CapturedSessionPipeline) -> SessionSnapshot
         ("source_id", key.source.source_id.clone().into()),
         ("partition_id", key.source.partition_id.clone().into()),
         ("session", key.session.clone().into()),
-        ("generation", summary.generation.into()),
+        ("generation", summary.generation.number()),
         ("capability_context", capability_context),
         ("directions", directions),
         (

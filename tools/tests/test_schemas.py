@@ -214,5 +214,17 @@ class SchemaFiles(unittest.TestCase):
         self.assertTrue(packet_schema.errors(value))
 
 
+class GateOutputs(unittest.TestCase):
+    def test_a_malformed_ndjson_line_is_reported_not_skipped(self):
+        from scripts.check_schemas import documents
+
+        self.assertEqual(documents('{"a":1}'), ([{"a": 1}], None))
+        self.assertEqual(documents('{"a":1}\n{"b":2}\n'), ([{"a": 1}, {"b": 2}], None))
+        # Text that is not JSON at all is not an output to validate.
+        self.assertEqual(documents("usage: pcap-depth ...\n"), ([], None))
+        # One broken line among NDJSON lines is a failure with its line number.
+        self.assertEqual(documents('{"a":1}\nBROKEN JSON\n{"b":2}'), ([{"a": 1}, {"b": 2}], 2))
+
+
 if __name__ == "__main__":
     unittest.main()

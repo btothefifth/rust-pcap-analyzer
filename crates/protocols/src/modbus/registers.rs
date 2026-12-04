@@ -77,7 +77,7 @@ impl RegisterField {
             ("type", self.scalar.name().into()),
             (
                 "word_order",
-                Json::array(self.word_order.iter().copied().map(Json::from)),
+                Json::array(self.word_order.iter().copied().map(Json::int)),
             ),
             ("swap_bytes_in_word", self.swap_bytes_in_word.into()),
             ("scale_numerator", self.scale_numerator.to_string().into()),

@@ -888,3 +888,47 @@ fn without_its_flow_an_application_has_no_verified_boundary() {
         "{missing:?}"
     );
 }
+
+#[test]
+fn only_a_possible_solicited_response_blocks_an_unanswered_request() {
+    use pcap_evidence_testkit::dnp3::link_frame;
+    // One transport segment carrying the first application fragment (FIR,
+    // not FIN) of a response with the request's sequence 15, from outstation
+    // 10 to master 1.
+    let first_fragment = |control: u8, function: u8| ApplicationAnalysis {
+        flow: 0,
+        direction: 1,
+        protocol: "dnp3",
+        data: ApplicationData::Dnp3(
+            dnp3::decode(
+                &stream(&[link_frame(0x44, 1, 10, &[0xc0, control, function, 0, 0])]),
+                &Limits::default(),
+            )
+            .unwrap(),
+        ),
+    };
+    for (response, expected) in [
+        // Solicited: it could be the answer.
+        (
+            first_fragment(0x8f, 0x81),
+            ("ambiguous", "competing_observation"),
+        ),
+        // Unsolicited (UNS): another sequence space, never the answer.
+        (
+            first_fragment(0x9f, 0x82),
+            ("incomplete", "response_not_observed"),
+        ),
+    ] {
+        let t = correlate::transactions(
+            &[application(&["class_scan_15"], 0), response],
+            &Limits::default(),
+            correlate::BoundaryEvidence::AttestedByCaller,
+        )
+        .unwrap();
+        let request = t.iter().find(|t| !t.requests.is_empty()).unwrap();
+        assert_eq!(
+            (request.verdict.status().as_str(), request.verdict.reason()),
+            expected
+        );
+    }
+}

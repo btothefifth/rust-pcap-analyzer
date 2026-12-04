@@ -27,8 +27,8 @@ fn unsupported(field: &'static str) -> Error {
 
 #[derive(Clone, Debug)]
 struct Descriptor {
-    file_size: u64,
-    maximum_block_size: u64,
+    file_size: u32,
+    maximum_block_size: u16,
 }
 
 #[derive(Clone, Debug)]
@@ -67,15 +67,15 @@ enum FileObject {
     Descriptor {
         variation: u8,
         request_id: u16,
-        file_size: u64,
-        maximum_block_size: u64,
+        file_size: u32,
+        maximum_block_size: u16,
     },
     Status {
         variation: u8,
         handle: u32,
         request_id: u16,
-        file_size: u64,
-        maximum_block_size: u64,
+        file_size: u32,
+        maximum_block_size: u16,
         status: u8,
     },
     Block {
@@ -143,8 +143,8 @@ fn parse_object(variation: u8, b: &[u8]) -> Result<FileObject> {
             Ok(FileObject::Descriptor {
                 variation,
                 request_id: le16(b, 24)?,
-                file_size: u64::from(le32(b, 16)?),
-                maximum_block_size: u64::from(le16(b, 22)?),
+                file_size: le32(b, 16)?,
+                maximum_block_size: le16(b, 22)?,
             })
         }
         4 => {
@@ -154,8 +154,8 @@ fn parse_object(variation: u8, b: &[u8]) -> Result<FileObject> {
             Ok(FileObject::Status {
                 variation,
                 handle: le32(b, 0)?,
-                file_size: u64::from(le32(b, 4)?),
-                maximum_block_size: u64::from(le16(b, 8)?),
+                file_size: le32(b, 4)?,
+                maximum_block_size: le16(b, 8)?,
                 request_id: le16(b, 10)?,
                 status: b[12],
             })
@@ -204,7 +204,7 @@ fn parse_object(variation: u8, b: &[u8]) -> Result<FileObject> {
             Ok(FileObject::Descriptor {
                 variation,
                 request_id: le16(b, 18)?,
-                file_size: u64::from(le32(b, 6)?),
+                file_size: le32(b, 6)?,
                 maximum_block_size: 0,
             })
         }
@@ -536,7 +536,7 @@ impl FileReconciler {
             .declared
             .as_ref()
             .filter(|d| d.maximum_block_size > 0)
-            .map(|d| d.file_size.div_ceil(d.maximum_block_size));
+            .map(|d| u64::from(d.file_size).div_ceil(u64::from(d.maximum_block_size)));
         let upper = expected.unwrap_or_else(|| {
             state
                 .blocks
@@ -561,7 +561,7 @@ impl FileReconciler {
             && state
                 .declared
                 .as_ref()
-                .is_some_and(|d| d.file_size == content_bytes);
+                .is_some_and(|d| u64::from(d.file_size) == content_bytes);
         let status = if state.metadata_conflict || !state.conflicting_blocks.is_empty() {
             "ambiguous"
         } else if coverage_complete {
@@ -607,13 +607,13 @@ impl FileReconciler {
                     .as_ref()
                     .map_or(Json::Null, |d| d.maximum_block_size.into()),
             ),
-            ("content_bytes_observed", content_bytes.into()),
+            ("content_bytes_observed", Json::int(content_bytes)),
             (
                 "observed_blocks",
                 Json::array(state.blocks.iter().map(|(n, b)| {
                     Json::object([
                         ("block", (*n).into()),
-                        ("bytes", b.length.into()),
+                        ("bytes", Json::int(b.length)),
                         ("sha256", b.sha256.clone().into()),
                     ])
                 })),

@@ -7,6 +7,7 @@ use crate::render::claims;
 use crate::wire::producer::{add, cap, identity, mul, Budget};
 use crate::wire::{LayoutContext, OpenState};
 use pcap_evidence_core::json::Json;
+use pcap_evidence_core::json::LegacyNumber;
 use pcap_evidence_core::{Error, Result};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -172,7 +173,11 @@ pub(crate) fn session_json(state: &SessionState, scoped: bool) -> Json {
         ("scope_bound", scoped.into()),
         (
             "asn_width",
-            if width == 0 { Json::Null } else { width.into() },
+            if width == 0 {
+                Json::Null
+            } else {
+                width.number()
+            },
         ),
         ("asn_width_basis", basis.into()),
         (
@@ -238,7 +243,7 @@ pub(crate) fn session_json(state: &SessionState, scoped: bool) -> Json {
                         (
                             "advertised_asn_width",
                             if state.unambiguous_open(*direction).is_some() {
-                                state.asn_width(*direction).into()
+                                state.asn_width(*direction).number()
                             } else {
                                 Json::Null
                             },

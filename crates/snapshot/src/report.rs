@@ -523,7 +523,7 @@ fn snapshot_fields(
                     .map(move |(index, application)| {
                         let data = match &application.data {
                             ApplicationData::Failed(e)
-                            | ApplicationData::ModbusFailed { error: e, .. } => {
+                            | ApplicationData::DecodeFailed { error: e, .. } => {
                                 P::object([("error", error(e).into())])
                             }
                             ApplicationData::Dnp3(d) => dnp3_data(d, include_payload, limits),
@@ -742,37 +742,6 @@ pub fn inspect(source: &[u8], limits: Limits, mode: ParseMode, include_payload: 
     for record in CaptureIter::new(source, limits, mode)? {
         let record = record?;
         let body = match record.kind() {
-            RecordKind::LegacyHeader(h) => J::object([
-                ("kind", "pcap_header".into()),
-                ("snaplen", h.snaplen.into()),
-                ("link_word", h.link_word.into()),
-                ("nanoseconds", h.nanos.into()),
-            ]),
-            RecordKind::Section {
-                id,
-                declared_length,
-            } => J::object([
-                ("kind", "section".into()),
-                ("id", (*id).into()),
-                (
-                    "declared_length",
-                    declared_length.map_or(J::Null, |n| J::string(n.to_string())),
-                ),
-            ]),
-            RecordKind::Interface(i) => J::object([
-                ("kind", "interface".into()),
-                ("section", i.section.into()),
-                ("id", i.id.into()),
-                ("link_type", i.link_type.into()),
-                ("snaplen", i.snaplen.into()),
-                (
-                    "clock",
-                    J::object([
-                        ("resolution_code", J::opt_int(i.resolution.to_pcapng().ok())),
-                        ("offset_seconds", J::int(i.offset_seconds)),
-                    ]),
-                ),
-            ]),
             RecordKind::Packet(p) => {
                 let (_, bytes) = record.packet().ok_or_else(|| {
                     Error::new(
@@ -792,34 +761,7 @@ pub fn inspect(source: &[u8], limits: Limits, mode: ParseMode, include_payload: 
                 }
                 J::object(fields)
             }
-            RecordKind::Names { records } => {
-                J::object([("kind", "names".into()), ("name_records", J::int(*records))])
-            }
-            RecordKind::Statistics {
-                interface,
-                timestamp: t,
-            } => J::object([
-                ("kind", "statistics".into()),
-                ("interface", (*interface).into()),
-                ("timestamp", timestamp(Some(*t))),
-            ]),
-            RecordKind::Secrets {
-                secrets_type,
-                secrets_len,
-            } => J::object([
-                ("kind", "secrets_redacted".into()),
-                ("secrets_type", (*secrets_type).into()),
-                ("length", (*secrets_len).into()),
-            ]),
-            RecordKind::Custom { pen, copy_on_edit } => J::object([
-                ("kind", "custom".into()),
-                ("pen", (*pen).into()),
-                ("copy_on_edit", (*copy_on_edit).into()),
-            ]),
-            RecordKind::Unknown { block_type } => J::object([
-                ("kind", "unknown".into()),
-                ("block_type", (*block_type).into()),
-            ]),
+            kind => J::object(std::iter::once(("kind", kind.as_str().into())).chain(kind.fields())),
         };
         records.push(J::object([
             ("offset", J::int(record.offset())),

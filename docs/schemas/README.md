@@ -2,7 +2,7 @@
 
 One JSON Schema (draft 2020-12) file per kept output schema id. Each file
 describes the object that carries the id in its `schema` member; for the
-NDJSON outputs (`event.v2`, `history-app.v2`), `$defs/line` describes the line
+NDJSON outputs (`event.v2`, `history-app.v2`, `container-inspection.v1`), `$defs/line` describes the line
 around the event (`event`, `previous_sha256`, `event_sha256`).
 
 | File | Ids | Producer |
@@ -22,6 +22,7 @@ around the event (`event`, `previous_sha256`, `event_sha256`).
 | `bgp.captured-source-event.v2.schema.json` | `pcap-evidence.bgp.captured-source-event.v2` | captured BGP source events with decoded continuity |
 | `bgp.route-occurrence-reference.schema.json` | `pcap-evidence.bgp.route-occurrence-reference.v1`, `.v2` | BGP route occurrence references |
 | `interpretation.v1.schema.json` | `pcap-evidence.interpretation.v1` | `tools.product.comparison` research documents |
+| `container-inspection.v1.schema.json` | `pcap-evidence.container-inspection.v1` | `tools/desktop/worker.py` container-only mode (Python, not the Rust analyzer; hash domain `pcap-evidence/container-inspection/v1`) |
 
 ## Encoding rules the v2 schemas enforce
 

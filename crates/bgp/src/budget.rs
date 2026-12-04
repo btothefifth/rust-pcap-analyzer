@@ -421,7 +421,13 @@ mod tests {
                 Ok(())
             }
         }
-        let value = Json::object([("a", Json::array([Json::from(1u64)])), ("a", Json::Null)]);
+        let value = Json::object([
+            (
+                "a",
+                Json::array([pcap_evidence_core::json::LegacyNumber::number(1u64)]),
+            ),
+            ("a", Json::Null),
+        ]);
         let mut trace = Trace(Vec::new());
         total(&value, &mut trace);
         assert_eq!(

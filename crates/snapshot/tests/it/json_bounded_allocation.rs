@@ -5,8 +5,8 @@ fn samples() -> Vec<Json> {
         Json::Null,
         true.into(),
         false.into(),
-        0u64.into(),
-        u64::MAX.into(),
+        Json::Number(0),
+        Json::Number(u64::MAX),
         "".into(),
         "quotes\" slash\\ newline\n return\r tab\t backspace\u{8} formfeed\u{c} null\0 \u{1f} café 🔎".into(),
         Json::Array(vec![]),
@@ -62,7 +62,7 @@ fn decimal_size_boundaries_are_exact_without_temporary_strings() {
     for number in [0u64, 9, 10, 99, 100, 999, 1000, u32::MAX as u64, u64::MAX] {
         let expected = number.to_string();
         assert_eq!(
-            Json::from(number).encoded_len_bounded(20).unwrap(),
+            Json::Number(number).encoded_len_bounded(20).unwrap(),
             expected.len()
         );
     }

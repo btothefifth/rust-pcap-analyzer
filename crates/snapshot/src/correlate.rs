@@ -32,6 +32,21 @@ pub fn dnp3_confirmation_candidates(
     limits: &Limits,
     boundaries: BoundaryEvidence<'_>,
 ) -> Result<Vec<Dnp3ConfirmationCandidate>> {
+    // A flow with a failed DNP3 direction has unknown messages: its context is
+    // ambiguous, as for transport loss.
+    let failed: BTreeSet<usize> = applications
+        .iter()
+        .filter(|a| {
+            matches!(
+                a.data,
+                ApplicationData::DecodeFailed {
+                    protocol: ProtocolId::Dnp3,
+                    ..
+                }
+            )
+        })
+        .map(|a| a.flow)
+        .collect();
     let inputs: Vec<_> = applications
         .iter()
         .map(|application| {
@@ -52,7 +67,7 @@ pub fn dnp3_confirmation_candidates(
                     ApplicationData::Dnp3(result) => Some(result),
                     _ => None,
                 },
-                ambiguous,
+                ambiguous: ambiguous || failed.contains(&application.flow),
                 boundary_verified,
             }
         })
@@ -164,6 +179,7 @@ pub(crate) fn transactions_with_flows(
     let mut dnp3 = Vec::new();
     let mut modbus = Vec::new();
     let mut competitors = Vec::new();
+    let mut dnp3_competitors = Vec::new();
     for (ai, application) in applications.iter().enumerate() {
         let (boundary_verified, loss, anomalous) = match boundaries {
             BoundaryEvidence::Flows(flows) => match flows.get(application.flow) {
@@ -227,18 +243,30 @@ pub(crate) fn transactions_with_flows(
                     });
                 }
             }
-            ApplicationData::ModbusFailed { capture, .. } => competitors.push(Competitor {
-                flow: application.flow,
-                capture: *capture,
-                prefix: String::new(),
-                witness: None,
-            }),
+            // The failed direction's messages are unknown: no verdict of the
+            // flow is supported (a blanket competitor of its capture).
+            ApplicationData::DecodeFailed {
+                protocol, capture, ..
+            } => {
+                let blanket = Competitor {
+                    flow: application.flow,
+                    capture: *capture,
+                    prefix: String::new(),
+                    witness: None,
+                };
+                match protocol {
+                    ProtocolId::Dnp3 => dnp3_competitors.push(blanket),
+                    ProtocolId::Modbus => competitors.push(blanket),
+                    _ => {}
+                }
+            }
             ApplicationData::Failed(_) => {}
         }
     }
     let mut budget = Budget::new(limits);
     let witness = |r: &MessageRef| -> Witness { (r.application, "message", r.message) };
-    let dnp3 = transaction::correlate(&Dnp3Pairing, &dnp3, &[], witness, &mut budget)?;
+    let dnp3 =
+        transaction::correlate(&Dnp3Pairing, &dnp3, &dnp3_competitors, witness, &mut budget)?;
     let modbus =
         transaction::correlate(&ModbusPairing, &modbus, &competitors, witness, &mut budget)?;
     let mut singles = Vec::new();

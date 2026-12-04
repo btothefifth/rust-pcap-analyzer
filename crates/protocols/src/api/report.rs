@@ -128,7 +128,7 @@ impl Value {
                 ("length", length.to_string().into()),
                 ("sha256", sha256::hex(digest).into()),
             ]),
-            Self::RelativeMilliseconds16(n) => n.to_string().into(),
+            Self::RelativeMilliseconds16(n) => (*n).into(),
         }
     }
 }
@@ -420,7 +420,7 @@ impl<'a> Report<'a> {
                                     ("range", range_json(&f.range)),
                                     ("basis", f.basis.into()),
                                     ("bit", f.bit.map_or(Json::Null, Json::from)),
-                                    ("evidence", witness(self.source, &f.range)),
+                                    ("evidence", witness(self.source, &f.range, true)),
                                 ])
                             })),
                         ),
@@ -440,20 +440,11 @@ impl<'a> Report<'a> {
                         ("range", range_json(&(self.consumed..self.source.len()))),
                         (
                             "evidence",
-                            if !tail_limited {
-                                witness(self.source, &(self.consumed..self.source.len()))
-                            } else {
-                                Json::object([
-                                    (
-                                        "sha256",
-                                        sha256::hex(&sha256::digest(
-                                            &self.source.data()[self.consumed..],
-                                        ))
-                                        .into(),
-                                    ),
-                                    ("spans", Json::Array(Vec::new())),
-                                ])
-                            },
+                            witness(
+                                self.source,
+                                &(self.consumed..self.source.len()),
+                                !tail_limited,
+                            ),
                         ),
                     ])
                 } else {
@@ -477,32 +468,41 @@ fn range_json(r: &Range<usize>) -> Json {
         ("end", r.end.to_string().into()),
     ])
 }
-fn witness(source: &EvidenceBytes, range: &Range<usize>) -> Json {
+/// The evidence of `range` of `source` in the one evidence encoding
+/// ([`pcap_evidence_core::provenance::Evidence`]), its spans relative to the
+/// range. `with_spans` false (the report's span budget is spent) lists no
+/// spans and no packets; the length and digest remain.
+fn witness(source: &EvidenceBytes, range: &Range<usize>, with_spans: bool) -> Json {
+    use pcap_evidence_core::provenance::{Evidence, SourceSpan};
     let first = source.spans().partition_point(|s| s.end <= range.start);
-    Json::object([
-        (
-            "sha256",
-            sha256::hex(&sha256::digest(&source.data()[range.clone()])).into(),
-        ),
-        (
-            "spans",
-            Json::array(
-                source.spans()[first..]
-                    .iter()
-                    .take_while(|s| s.start < range.end)
-                    .map(|s| {
-                        let a = range.start.max(s.start);
-                        let b = range.end.min(s.end);
-                        crate::provenance::span(
-                            &s.packet,
-                            s.packet_start + (a - s.start),
-                            a - range.start,
-                            b - range.start,
-                        )
-                    }),
-            ),
-        ),
-    ])
+    let spans: Vec<SourceSpan> = if with_spans {
+        source.spans()[first..]
+            .iter()
+            .take_while(|s| s.start < range.end)
+            .map(|s| {
+                let a = range.start.max(s.start);
+                let b = range.end.min(s.end);
+                SourceSpan {
+                    start: a - range.start,
+                    end: b - range.start,
+                    packet: s.packet,
+                    packet_start: s.packet_start + (a - s.start),
+                }
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let mut packets: Vec<_> = spans.iter().map(|s| s.packet).collect();
+    packets.sort();
+    packets.dedup();
+    Evidence {
+        spans,
+        packets,
+        reconstructed_sha256: Some(sha256::digest(&source.data()[range.clone()])),
+        byte_length: range.len(),
+    }
+    .json()
 }
 
 pub(crate) fn fail(code: ErrorCode, at: usize, field: &'static str) -> Error {

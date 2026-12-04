@@ -457,7 +457,7 @@ fn applications(facts: &mut Facts, analysis: &Analysis, flows: &[FlowId]) {
                     issue(facts, &scope, "modbus", found.code);
                 }
             }
-            ApplicationData::Failed(error) | ApplicationData::ModbusFailed { error, .. } => {
+            ApplicationData::Failed(error) | ApplicationData::DecodeFailed { error, .. } => {
                 issue(facts, &scope, application.protocol, &error_kind(error));
             }
         }

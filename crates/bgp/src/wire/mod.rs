@@ -5,6 +5,7 @@
 //! provenance from route interpretation and never claims that a route was
 //! installed, selected, or caused an internal flow.
 use pcap_evidence_core::depth::{bad, be16, be32, need, Limits};
+use pcap_evidence_core::json::LegacyNumber;
 use pcap_evidence_core::{json::Json, provenance::EvidenceBytes, sha256, Error, Result};
 use std::collections::BTreeSet;
 use std::net::{Ipv4Addr, Ipv6Addr};
@@ -170,17 +171,17 @@ pub(crate) fn pcap_evidence(bytes: &EvidenceBytes) -> Json {
 pub(crate) fn notification_detail(b: &[u8]) -> Json {
     let data_len = u64::try_from(b.len().saturating_sub(21)).map_or(u64::MAX, |n| n);
     Json::object([
-        ("code", u64::from(b[19]).into()),
-        ("subcode", u64::from(b[20]).into()),
-        ("data_len", data_len.into()),
+        ("code", u64::from(b[19]).number()),
+        ("subcode", u64::from(b[20]).number()),
+        ("data_len", data_len.number()),
         ("data_sha256", payload_sha256(&b[21..]).into()),
     ])
 }
 
 pub(crate) fn route_refresh_detail(b: &[u8]) -> Result<Json> {
     Ok(Json::object([
-        ("afi", u64::from(be16(b, 19)?).into()),
-        ("reserved", u64::from(b[21]).into()),
+        ("afi", u64::from(be16(b, 19)?).number()),
+        ("reserved", u64::from(b[21]).number()),
         (
             "subtype_kind",
             match b[21] {
@@ -191,7 +192,7 @@ pub(crate) fn route_refresh_detail(b: &[u8]) -> Result<Json> {
             }
             .into(),
         ),
-        ("safi", u64::from(b[22]).into()),
+        ("safi", u64::from(b[22]).number()),
     ]))
 }
 
@@ -1314,8 +1315,8 @@ fn decode_attribute_value(
                             ("type", chunk[0].into()),
                             ("subtype", chunk[1].into()),
                             ("value_sha256", payload_sha256(&chunk[2..]).into()),
-                            ("start", (value_start + index * 8).into()),
-                            ("end", (value_start + (index + 1) * 8).into()),
+                            ("start", (value_start + index * 8).number()),
+                            ("end", (value_start + (index + 1) * 8).number()),
                         ])
                     }),
             ));
@@ -1343,7 +1344,7 @@ fn decode_attribute_value(
                 }
                 tuples.push(Json::object([
                     ("type", b[q].into()),
-                    ("length", tlv_len.into()),
+                    ("length", tlv_len.number()),
                     (
                         "metric",
                         if b[q] == 1 {
@@ -1352,7 +1353,7 @@ fn decode_attribute_value(
                                     .try_into()
                                     .map_err(|_| bad("bgp_aigp", q, "metric truncated"))?,
                             )
-                            .into()
+                            .number()
                         } else {
                             Json::Null
                         },

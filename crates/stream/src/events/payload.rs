@@ -248,9 +248,10 @@ impl CaptureAborted {
 pub struct Metadata {
     pub record_offset: u64,
     pub record_length: usize,
-    /// The record kind's name
-    /// ([`pcap_evidence_core::capture::RecordKind::as_str`]).
-    pub kind: &'static str,
+    /// The decoded record: `kind` renders its name
+    /// ([`pcap_evidence_core::capture::RecordKind::as_str`]) and `detail` its
+    /// values ([`pcap_evidence_core::capture::RecordKind::fields`]).
+    pub kind: pcap_evidence_core::capture::RecordKind,
     pub record_sha256: [u8; 32],
     pub secrets_redacted: bool,
 }
@@ -259,7 +260,8 @@ impl Metadata {
         Json::object([
             ("record_offset", Json::int(self.record_offset)),
             ("record_length", Json::int(self.record_length)),
-            ("kind", self.kind.into()),
+            ("kind", self.kind.as_str().into()),
+            ("detail", Json::object(self.kind.fields())),
             ("record_sha256", sha256::hex(&self.record_sha256).into()),
             ("secrets_redacted", self.secrets_redacted.into()),
         ])

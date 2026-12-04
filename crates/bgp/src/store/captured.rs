@@ -7,6 +7,7 @@ use crate::pipeline::manager::{CapturedSessionManager, SessionSnapshot};
 use crate::render::claims;
 use crate::wire::PcapMetadata;
 use pcap_evidence_core::depth::{bad, Limits};
+use pcap_evidence_core::json::LegacyNumber;
 use pcap_evidence_core::{
     codec,
     json::Json,
@@ -371,22 +372,22 @@ impl CapturedSourceEvent {
                 .into(),
             ),
             ("event_kind", self.kind.name().into()),
-            ("source_record_index", self.source_record_index.into()),
+            ("source_record_index", self.source_record_index.number()),
             (
                 "journal_record_sha256",
                 sha256::hex(&self.journal_record_sha256).into(),
             ),
-            ("source_start", self.source_start.into()),
-            ("source_end", self.source_end.into()),
+            ("source_start", self.source_start.number()),
+            ("source_end", self.source_end.number()),
             (
                 "scopes",
                 Json::array(self.scopes.iter().map(|scope| {
                     Json::object([
                         ("session", scope.session.to_string().into()),
-                        ("captured_lifecycle", scope.lifecycle.into()),
+                        ("captured_lifecycle", scope.lifecycle.number()),
                         (
                             "generation",
-                            scope.generation.map_or(Json::Null, Json::from),
+                            scope.generation.map_or(Json::Null, LegacyNumber::number),
                         ),
                     ])
                 })),
@@ -417,15 +418,15 @@ impl CapturedSourceEvent {
                 "spans",
                 Json::array(self.packet_spans.iter().map(|span| {
                     Json::object([
-                        ("start", span.start.into()),
-                        ("end", span.end.into()),
-                        ("packet_start", span.packet_start.into()),
+                        ("start", span.start.number()),
+                        ("end", span.end.number()),
+                        ("packet_start", span.packet_start.number()),
                         (
                             "packet",
                             Json::object([
                                 ("capture", sha256::hex(&span.packet.capture).into()),
-                                ("frame", span.packet.frame.into()),
-                                ("record_offset", span.packet.record_offset.into()),
+                                ("frame", span.packet.frame.number()),
+                                ("record_offset", span.packet.record_offset.number()),
                             ]),
                         ),
                     ])
@@ -438,7 +439,7 @@ impl CapturedSourceEvent {
             fields.push((
                 "decoded_continuity",
                 Json::object([
-                    ("observation_index", c.observation_index.into()),
+                    ("observation_index", c.observation_index.number()),
                     (
                         "observation_sha256",
                         sha256::hex(&c.observation_sha256).into(),

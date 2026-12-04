@@ -4,6 +4,7 @@
 use crate::budget::Meter;
 use crate::import::mrt::container::{self as bgp_mrt, MrtLimits, MrtSource};
 use crate::render::claims;
+use pcap_evidence_core::json::LegacyNumber;
 use pcap_evidence_core::{
     json::Json,
     sealed,
@@ -102,13 +103,13 @@ impl StreamReceipt {
             ("source_id", self.source.source_id.clone().into()),
             ("checkpoint_id", self.source.checkpoint_id.clone().into()),
             ("source_sha256", self.sha256.clone().into()),
-            ("source_bytes", self.byte_length.into()),
-            ("record_count", self.record_count.into()),
+            ("source_bytes", self.byte_length.number()),
+            ("record_count", self.record_count.number()),
             ("final_chain", self.final_chain.clone().into()),
             ("seal", self.seal.clone().into()),
-            ("high_water_bytes", (self.high_water_bytes as u64).into()),
-            ("work_used", self.work_used.into()),
-            ("output_bytes", self.output_bytes.into()),
+            ("high_water_bytes", (self.high_water_bytes as u64).number()),
+            ("work_used", self.work_used.number()),
+            ("output_bytes", self.output_bytes.number()),
             ..claims::MRT_STREAM_RECEIPT,
         ])
     }

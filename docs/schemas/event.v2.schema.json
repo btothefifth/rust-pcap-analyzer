@@ -1226,6 +1226,7 @@
         "record_offset",
         "record_length",
         "kind",
+        "detail",
         "record_sha256",
         "secrets_redacted"
       ],
@@ -1248,6 +1249,88 @@
             "custom",
             "unknown"
           ]
+        },
+        "detail": {
+          "$comment": "The record's decoded values (core RecordKind::fields), the members inspect.v2 shows after a record's kind. A packet record has none.",
+          "type": "object",
+          "properties": {
+            "snaplen": {
+              "$ref": "#/$defs/u32"
+            },
+            "link_word": {
+              "$ref": "#/$defs/u32"
+            },
+            "nanoseconds": {
+              "type": "boolean"
+            },
+            "id": {
+              "$ref": "#/$defs/u32"
+            },
+            "declared_length": {
+              "anyOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "$ref": "#/$defs/dec"
+                }
+              ]
+            },
+            "section": {
+              "$ref": "#/$defs/u32"
+            },
+            "link_type": {
+              "$ref": "#/$defs/u32"
+            },
+            "clock": {
+              "type": "object",
+              "required": [
+                "resolution_code",
+                "offset_seconds"
+              ],
+              "properties": {
+                "resolution_code": {
+                  "anyOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "$ref": "#/$defs/u8"
+                    }
+                  ]
+                },
+                "offset_seconds": {
+                  "$ref": "#/$defs/dec"
+                }
+              },
+              "additionalProperties": false
+            },
+            "name_records": {
+              "$ref": "#/$defs/dec"
+            },
+            "interface": {
+              "$ref": "#/$defs/u32"
+            },
+            "timestamp": {
+              "$ref": "#/$defs/timestamp"
+            },
+            "secrets_type": {
+              "$ref": "#/$defs/u32"
+            },
+            "length": {
+              "$ref": "#/$defs/u32"
+            },
+            "pen": {
+              "$ref": "#/$defs/u32"
+            },
+            "copy_on_edit": {
+              "type": "boolean"
+            },
+            "block_type": {
+              "$ref": "#/$defs/u32"
+            }
+          },
+          "additionalProperties": false
         },
         "record_sha256": {
           "$ref": "#/$defs/sha256"

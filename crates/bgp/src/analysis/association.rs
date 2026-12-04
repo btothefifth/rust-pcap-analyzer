@@ -11,6 +11,7 @@ use crate::rib::legacy::candidate_state::{
 use crate::util::{self, canonical_json as canonical, require_sha256_hex};
 use crate::wire::{RouteAction, SourceKind};
 use pcap_evidence_core::depth::{bad, Limits};
+use pcap_evidence_core::json::LegacyNumber;
 use pcap_evidence_core::{json::Json, sha256, Error, Result};
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
@@ -950,7 +951,7 @@ impl InternalEvidence {
                         .iter()
                         .find(|(k, _)| *k == "route_index")
                         .map(|(_, v)| v)
-                        != Some(&Json::from(index))
+                        != Some(&LegacyNumber::number(index))
                 }
                 _ => true,
             }

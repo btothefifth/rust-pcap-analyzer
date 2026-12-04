@@ -1,5 +1,6 @@
 //! AS4_PATH and AS4_AGGREGATOR reconstruction against the two-octet path.
 use super::*;
+use pcap_evidence_core::json::LegacyNumber;
 
 #[test]
 fn old_new_as4_suffix_and_aggregator_are_reconstructed_from_raw_occurrences() {
@@ -28,7 +29,7 @@ fn old_new_as4_suffix_and_aggregator_are_reconstructed_from_raw_occurrences() {
     assert_eq!(ranges(&value).len(), 6);
     assert_eq!(
         get(reconstruction, "base_as_path_start"),
-        &Json::from(27usize)
+        &LegacyNumber::number(27usize)
     );
     assert_eq!(get(&value, "negotiation_established"), &Json::Bool(false));
     let state_observation = Observation::from_normalized(&value, None, &Limits::default()).unwrap();

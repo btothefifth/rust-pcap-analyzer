@@ -18,6 +18,7 @@ use crate::store::{captured as bgp_store, mrt_blob as bgp_mrt_store};
 use crate::util::{canonicalize, number_at, value_at};
 use crate::wire as bgp;
 use pcap_evidence_core::depth::{bad, Limits};
+use pcap_evidence_core::json::LegacyNumber;
 use pcap_evidence_core::{json::Json, sha256, Error, ErrorCode, Result};
 use std::convert::Infallible;
 use std::{
@@ -399,7 +400,7 @@ impl RouteRow {
                 self.checkpoint.clone().map_or(Json::Null, Json::from),
             ),
             ("session", self.key.scope.session.clone().into()),
-            ("generation", self.key.scope.generation.into()),
+            ("generation", self.key.scope.generation.number()),
             (
                 "direction",
                 self.key.scope.direction.map_or(Json::Null, Json::from),
@@ -428,7 +429,7 @@ impl RouteRow {
             ("rejection", self.rejection.clone().unwrap_or(Json::Null)),
             (
                 "captured_lifecycle",
-                self.lifecycle.map_or(Json::Null, Json::from),
+                self.lifecycle.map_or(Json::Null, LegacyNumber::number),
             ),
             ("clock", clock_json(&self.clock)),
             (
@@ -731,7 +732,7 @@ impl VerifiedStore {
                             }
                             let mut native_origin = origin.json();
                             if let Json::Object(origin_fields) = &mut native_origin {
-                                origin_fields.push(("version_index", version_index.into()));
+                                origin_fields.push(("version_index", version_index.number()));
                             }
                             fields.push(("native_origin", native_origin));
                         }
@@ -760,7 +761,8 @@ impl VerifiedStore {
                     ("attribute_identity", v.attribute_identity.clone().into()),
                     (
                         "native_version_index",
-                        v.native_version_index.map_or(Json::Null, Json::from),
+                        v.native_version_index
+                            .map_or(Json::Null, LegacyNumber::number),
                     ),
                     (
                         "origin_binding",
@@ -1527,7 +1529,7 @@ impl VerifiedStore {
                 ("side", side.into()),
                 ("source_store", self.reference()),
                 ("note_plane", "normalized_observation".into()),
-                ("observation_index", index.into()),
+                ("observation_index", index.number()),
                 ("source_occurrence_id", self.occurrence_id(index).into()),
                 (
                     "normalized_observation_sha256",
@@ -1587,7 +1589,7 @@ impl VerifiedStore {
                 ("side", side.into()),
                 ("source_store", self.reference()),
                 ("note_plane", "source_container_event".into()),
-                ("source_event_index", index.into()),
+                ("source_event_index", index.number()),
                 ("source_event", borrowed.clone()),
             ]);
             notes.push(association::SelectionNote::from_source_event(
@@ -1629,11 +1631,13 @@ impl VerifiedStore {
                 ("side", side.into()),
                 ("source_store", self.reference()),
                 ("note_plane", "source_container_event".into()),
-                ("source_event_index", index.into()),
-                ("source_record_index", event.source_record_index.into()),
+                ("source_event_index", index.number()),
+                ("source_record_index", event.source_record_index.number()),
                 (
                     "bound_observation_index",
-                    event.observation_index.map_or(Json::Null, Json::from),
+                    event
+                        .observation_index
+                        .map_or(Json::Null, LegacyNumber::number),
                 ),
                 (
                     "context",
@@ -1764,7 +1768,7 @@ impl VerifiedStore {
                             ranges: c.map(|c| c.provenance.clone()).unwrap_or_default(),
                             details: Json::object([
                                 ("normalized_observation", o.normalized().clone()),
-                                ("route_index", index.into()),
+                                ("route_index", index.number()),
                                 ("original_record_id", o.source().record_id.clone().into()),
                                 ("source_occurrence", other.occurrence_id(oi).into()),
                                 (
@@ -2257,7 +2261,7 @@ fn occurrence_reference(
             "normalized_observation_sha256",
             sha256::hex(&o.sha256()).into(),
         ),
-        ("route_index", index.into()),
+        ("route_index", index.number()),
         (
             "route_key",
             Json::object([
@@ -2273,7 +2277,7 @@ fn occurrence_reference(
                     .into(),
                 ),
                 ("session", key.scope.session.clone().into()),
-                ("generation", key.scope.generation.into()),
+                ("generation", key.scope.generation.number()),
                 (
                     "direction",
                     key.scope.direction.map_or(Json::Null, Json::from),
@@ -2294,19 +2298,19 @@ fn occurrence_reference(
         ("original_namespace", namespace.into()),
         (
             "captured_lifecycle",
-            capture.map_or(Json::Null, |e| e.lifecycle.into()),
+            capture.map_or(Json::Null, |e| e.lifecycle.number()),
         ),
         (
             "source_record_index",
-            capture.map_or(Json::Null, |e| e.source_record_index.into()),
+            capture.map_or(Json::Null, |e| e.source_record_index.number()),
         ),
         (
             "source_start",
-            capture.map_or(Json::Null, |e| e.source_start.into()),
+            capture.map_or(Json::Null, |e| e.source_start.number()),
         ),
         (
             "source_end",
-            capture.map_or(Json::Null, |e| e.source_end.into()),
+            capture.map_or(Json::Null, |e| e.source_end.number()),
         ),
         (
             "journal_record_sha256",
@@ -2426,7 +2430,9 @@ fn clock_json(clock: &ObservationClock) -> Json {
         ),
         (
             "reported_uncertainty_ns",
-            clock.reported_uncertainty_ns.map_or(Json::Null, Json::from),
+            clock
+                .reported_uncertainty_ns
+                .map_or(Json::Null, LegacyNumber::number),
         ),
     ])
 }
@@ -2864,7 +2870,7 @@ mod prospective_note_tests {
                     record_id: format!("cut:{index}"),
                     reason: "original-container-rejection".into(),
                 }],
-                reference: Json::object([("source_record_index", index.into())]),
+                reference: Json::object([("source_record_index", index.number())]),
             })
             .collect();
         let left = source(events);

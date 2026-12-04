@@ -162,6 +162,7 @@ fn analyze(v: &[String]) -> Result<()> {
                     File::open(input)?,
                     &workspace.join("packets.map"),
                     max_index,
+                    max_source,
                     Limits::default(),
                     context.clone(),
                 )?;
@@ -192,6 +193,7 @@ fn analyze(v: &[String]) -> Result<()> {
                         File::open(input)?,
                         &workspace.join("packets.map"),
                         max_index,
+                        max_source,
                         Limits::default(),
                         context.clone(),
                     )?;

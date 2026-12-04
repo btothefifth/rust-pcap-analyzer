@@ -18,6 +18,7 @@ use crate::wire::{
     SourceKind, UpdateAction,
 };
 use pcap_evidence_core::depth::{bad, Limits};
+use pcap_evidence_core::json::LegacyNumber;
 use pcap_evidence_core::{json::Json, Error, ErrorCode, Result};
 use std::collections::BTreeMap;
 
@@ -504,7 +505,7 @@ pub(crate) fn replay_record(
         ("source_id", batch.source.source_id.clone().into()),
         ("checkpoint_id", batch.source.checkpoint_id.clone().into()),
         ("batch_sha256", batch.sha256.clone().into()),
-        ("record_index", index.into()),
+        ("record_index", index.number()),
         (
             "record_range",
             bgp_bmp::range_json(&batch.record_range(record)),
@@ -514,7 +515,7 @@ pub(crate) fn replay_record(
             "session",
             session_label.clone().map_or(Json::Null, Json::String),
         ),
-        ("generation", generation.into()),
+        ("generation", generation.number()),
         (
             "peer",
             record.peer.as_ref().map_or(Json::Null, BmpPeer::json),

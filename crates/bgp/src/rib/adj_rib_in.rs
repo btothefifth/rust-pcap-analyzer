@@ -5,6 +5,7 @@ use crate::model::prefix::PrefixIdentity;
 pub use crate::rib::legacy::projection::LegacyAdapter;
 use crate::session::observer::{Family, PartitionKind, SessionKey, SourcePartition, StaleKind};
 use pcap_evidence_core::depth::{bad, Limits};
+use pcap_evidence_core::json::LegacyNumber;
 use pcap_evidence_core::{json::Json, sha256, Error, Result};
 use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
@@ -151,12 +152,12 @@ impl NativeVersionOccurrence {
     /// Explicit evidence projection. Existing default native JSON omits this.
     pub fn json(&self) -> Json {
         Json::object([
-            ("event_index", self.event_index.into()),
+            ("event_index", self.event_index.number()),
             (
                 "observation_sha256",
                 sha256::hex(&self.observation_sha256).into(),
             ),
-            ("route_index", self.route_index.into()),
+            ("route_index", self.route_index.number()),
         ])
     }
 }

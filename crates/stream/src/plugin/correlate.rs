@@ -84,6 +84,9 @@ impl Pairing for RecordPairing {
                 Role::Unknown => None,
             },
             admitted,
+            // Every packet of a run shares one namespace.
+            capture: Some([0; 32]),
+            counterpart: true,
         })
     }
     fn compatible(&self, request: &String, response: &String) -> bool {

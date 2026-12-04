@@ -189,8 +189,11 @@ pub enum ApplicationData {
     Dnp3(Dnp3Result),
     Modbus(ModbusResult),
     Failed(Error),
-    /// The capture and generation remain known when Modbus decoding exhausts a limit.
-    ModbusFailed {
+    /// A decoder of `protocol` failed (a limit or an invariant) on bytes of a
+    /// known capture. Every transaction of its flow then has a competing
+    /// observation: the failed direction's messages are unknown.
+    DecodeFailed {
+        protocol: ProtocolId,
         capture: [u8; 32],
         error: Error,
     },
@@ -200,7 +203,7 @@ impl ApplicationData {
     /// incomplete message.
     pub fn has_diagnostics(&self) -> bool {
         match self {
-            Self::Failed(_) | Self::ModbusFailed { .. } => true,
+            Self::Failed(_) | Self::DecodeFailed { .. } => true,
             Self::Dnp3(d) => !d.issues().is_empty() || d.messages().iter().any(|m| !m.complete()),
             Self::Modbus(m) => !m.issues.is_empty(),
         }
@@ -210,7 +213,7 @@ impl ApplicationData {
         match self {
             Self::Dnp3(d) => d.messages().iter().map(|m| m.packets().to_vec()).collect(),
             Self::Modbus(m) => m.messages.iter().map(|m| m.raw.packets()).collect(),
-            Self::Failed(_) | Self::ModbusFailed { .. } => Vec::new(),
+            Self::Failed(_) | Self::DecodeFailed { .. } => Vec::new(),
         }
     }
 }

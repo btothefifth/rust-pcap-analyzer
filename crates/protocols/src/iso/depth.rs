@@ -451,7 +451,8 @@ pub fn s7(bytes: &EvidenceBytes, l: &Limits) -> Result<Report> {
             need(b, at + 4, "s7_data")?;
             let code = b[at];
             let ty = b[at + 1];
-            let len = usize::from(be16(b, at + 2)?);
+            let declared = be16(b, at + 2)?;
+            let len = usize::from(declared);
             let size = match ty {
                 3..=5 => len.div_ceil(8),
                 9 => len,
@@ -467,7 +468,7 @@ pub fn s7(bytes: &EvidenceBytes, l: &Limits) -> Result<Report> {
                 Json::object([
                     ("return_code", code.into()),
                     ("transport_size", ty.into()),
-                    ("declared_length", len.into()),
+                    ("declared_length", declared.into()),
                     ("raw", hex(&b[at + 4..at + 4 + size])),
                 ]),
                 at..at + 4 + size,

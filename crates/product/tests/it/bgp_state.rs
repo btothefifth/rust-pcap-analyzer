@@ -7,6 +7,7 @@ use pcap_evidence_bgp::{
     wire::PcapMetadata, wire::Prefix, wire::RouteAction, wire::SourceKind,
 };
 use pcap_evidence_core::depth::Limits;
+use pcap_evidence_core::json::LegacyNumber;
 use pcap_evidence_core::{
     json::Json,
     provenance::{EvidenceBytes, PacketId},
@@ -901,7 +902,7 @@ fn malformed_captured_spans_ranges_and_digest_shape_fail_closed() {
     let Json::Array(mut r) = get(&v, "routes").clone() else {
         panic!()
     };
-    set(&mut r[0], "field_end", 46usize.into());
+    set(&mut r[0], "field_end", 46usize.number());
     set(&mut v, "routes", Json::Array(r));
     assert!(Observation::from_normalized(&v, None, &Limits::default()).is_err());
     assert!(Observation::from_normalized(

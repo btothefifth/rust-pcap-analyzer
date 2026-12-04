@@ -127,6 +127,12 @@ Event kinds cover capture start/complete/abort/metadata, packet/network observat
 network reconstruction, flow start/end, stream chunks/gaps/conflicts, protocol
 selection/messages/issues, generic transaction candidates, the separate
 `dnp3.confirmation_candidate` projection, diagnostics and coverage cuts.
+A `capture.metadata` event names its record `kind` and carries `detail`, the values
+the container reader decoded for that kind (for example an interface's link type,
+snap length and clock, a statistics block's interface and timestamp, a
+decryption-secrets block's type and length, a custom block's id): the same values the
+snapshot's `inspect.v2` prints for the record. `RecordKind::fields` in core is the
+one source of both.
 The DNP3 projection is TCP-only, source-bound and scoped to one capture/session/
 window/generation; it retains exact fragment participant evidence and does not
 change generic transaction events or pair separate UDP datagrams. Consumers
@@ -184,9 +190,21 @@ rendered `transaction:unit:function` text.
   When it was observed with a role and a key but kept out for a reason that leaves it a
   possible counterpart (incomplete, unverified, transport discontinuity, capture scope or
   metadata mismatch, ambiguous context), it competes with the group of that key in its
-  flow: that group cannot be `unanswered`, `orphan_response` or missing a side in
-  transport loss for the side the message could fill; it is `ambiguous`
-  (`competing_observation`) and lists the message as competing.
+  flow and capture (in every capture when its own capture is unknown) if the group has a
+  message it could answer: a group missing that side cannot be `unanswered`,
+  `orphan_response` or missing a side in transport loss, and a request and response
+  cannot be a unique pair; the group is `ambiguous` (`competing_observation`) and lists
+  the message as competing. A DNP3 unsolicited response or confirmation, complete or
+  not, has its own sequence space and competes with no request. A Modbus message bound
+  to a capture competes through the MBAP prefix its bytes carry, not through its decoded
+  key, which a metadata mismatch leaves untrusted. A DNP3 transport reassembly that
+  never yields a message (a lone first segment with no final one) produces no
+  competitor, so it does not make a group `ambiguous`; this is a known gap.
+- A decoder that fails on one direction (a limit or an invariant) in the snapshot engine
+  leaves that direction's messages unknown: every transaction group of its flow is
+  `ambiguous` (`competing_observation`), and a DNP3 failure makes the flow's confirmation
+  context ambiguous. The stream engine aborts the capture on such a budget failure
+  instead (below).
 - A DNP3 message whose function is outside the request/response model (class unknown,
   such as Secure Authentication) has no role and is listed under `unclassified_messages`.
 - An analyzer that exhausts a budget (a `LimitExceeded` error) aborts the capture. A

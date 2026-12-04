@@ -141,7 +141,8 @@ def verify_device_objects(events, capture):
                         if (
                             field["type"] != "unsigned"
                             or field["value"] != str(len(raw))
-                            or field["evidence"]["sha256"] != hashlib.sha256(raw).hexdigest()
+                            or field["evidence"]["reconstructed_sha256"]
+                            != hashlib.sha256(raw).hexdigest()
                         ):
                             raise AssertionError("FC43 device object differs from its wire bytes")
                         objects += 1

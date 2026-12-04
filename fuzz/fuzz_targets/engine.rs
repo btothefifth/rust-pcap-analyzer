@@ -73,7 +73,7 @@ fuzz_target!(|data: &[u8]| {
                         check(&message.raw);
                     }
                 }
-                ApplicationData::Failed(_) | ApplicationData::ModbusFailed { .. } => {}
+                ApplicationData::Failed(_) | ApplicationData::DecodeFailed { .. } => {}
             }
         }
         for datagram in &analysis.datagrams {

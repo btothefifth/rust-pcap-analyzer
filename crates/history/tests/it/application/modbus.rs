@@ -55,13 +55,13 @@ fn history_modbus_nested_interpretations_obey_field_budget() {
                 let digest =
                     pcap_evidence_core::sha256::hex(&pcap_evidence_core::sha256::digest(&adu[8..]));
                 let expected = json::document(format!(
-                    r#"{{"range":{{"start":"8","end":"14"}},"evidence":{{"sha256":"{digest}","spans":[]}}}}"#
+                    r#"{{"range":{{"start":"8","end":"14"}},"evidence":{{"byte_length":"6","reconstructed_sha256":"{digest}","packets":[],"spans":[]}}}}"#
                 ));
                 assert!(
                     events
                         .iter()
                         .any(|event| event.find_all("undecoded_tail").contains(&&expected)),
-                    "limited v1 tail: {output}"
+                    "limited tail: {output}"
                 );
             }
             assert_eq!(output.contains("limit_exceeded"), decoded < 2);

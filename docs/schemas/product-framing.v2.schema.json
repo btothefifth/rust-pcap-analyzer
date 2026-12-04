@@ -60,8 +60,30 @@
       "$ref": "#/$defs/dec"
     },
     "fields": {
-      "$comment": "Frame::num takes a u64, so every numeric framing field is a decimal string; text fields are strings.",
+      "$comment": "Frame::num takes a u64, so every numeric framing field is a decimal string; text fields are strings. The bounded service extensions (docs/product/SERVICE_FIELDS.md) add structured fields: CIP service observations, each stating that no device effect is established, and BACnet property value tags.",
       "type": "object",
+      "properties": {
+        "cip_service_observations": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "device_effect_established"
+            ],
+            "properties": {
+              "device_effect_established": {
+                "const": false
+              }
+            }
+          }
+        },
+        "property_value_tags": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        }
+      },
       "additionalProperties": {
         "type": "string"
       }

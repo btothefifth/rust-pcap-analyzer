@@ -135,7 +135,8 @@ fn modbus_decoder_failure_applies_only_to_its_capture_and_generation() {
         flow: analysis.transactions[0].flow,
         direction: 0,
         protocol: "modbus",
-        data: engine::ApplicationData::ModbusFailed {
+        data: engine::ApplicationData::DecodeFailed {
+            protocol: pcap_evidence_protocols::ProtocolId::Modbus,
             capture: [0; 32],
             error: Error::limit("test"),
         },
@@ -150,7 +151,8 @@ fn modbus_decoder_failure_applies_only_to_its_capture_and_generation() {
     .unwrap()
     .iter()
     .any(|tx| tx.verdict == pcap_evidence::correlate::Verdict::Pair));
-    failure.data = engine::ApplicationData::ModbusFailed {
+    failure.data = engine::ApplicationData::DecodeFailed {
+        protocol: pcap_evidence_protocols::ProtocolId::Modbus,
         capture: analysis.capture_sha256,
         error: Error::limit("test"),
     };
@@ -487,6 +489,55 @@ fn edited_pdu_shape_is_classified_like_a_fresh_observation() {
                             && r.verdict.status().as_str() == "ambiguous"));
                 }
             }
+        }
+    }
+}
+
+#[test]
+fn a_failed_dnp3_direction_leaves_its_flow_without_verdicts() {
+    use pcap_evidence::correlate::{dnp3_confirmation_candidates, transactions, Verdict};
+    use pcap_evidence_core::{Error, Limits};
+    use pcap_evidence_protocols::transaction::Ambiguity;
+    let analysis = engine::analyze(&capture("dnp3_split_valid.pcap"), Config::default()).unwrap();
+    let dnp3: Vec<usize> = (0..analysis.applications().len())
+        .filter(|&i| {
+            matches!(
+                analysis.applications()[i].data,
+                engine::ApplicationData::Dnp3(_)
+            )
+        })
+        .collect();
+    assert!(!dnp3.is_empty());
+    let flows = pcap_evidence::correlate::BoundaryEvidence::Flows(analysis.flows());
+    for failed in dnp3 {
+        let mut applications = analysis.applications().to_vec();
+        let flow = applications[failed].flow;
+        applications[failed].data = engine::ApplicationData::DecodeFailed {
+            protocol: pcap_evidence_protocols::ProtocolId::Dnp3,
+            capture: analysis.capture_sha256,
+            error: Error::limit("dnp3_frames"),
+        };
+        let rows = transactions(&applications, &Limits::default(), flows).unwrap();
+        let groups: Vec<_> = rows
+            .iter()
+            .filter(|t| t.protocol == "dnp3" && t.flow == flow)
+            .filter(|t| !matches!(t.verdict, Verdict::Single(_)))
+            .collect();
+        assert!(!groups.is_empty());
+        for group in groups {
+            assert_eq!(
+                group.verdict,
+                Verdict::Ambiguous(Ambiguity::CompetingObservation)
+            );
+        }
+        // The flow's confirmation context is ambiguous: no candidate or
+        // unmatched verdict.
+        for candidate in dnp3_confirmation_candidates(&applications, &Limits::default(), flows)
+            .unwrap()
+            .iter()
+            .filter(|c| c.flow == flow)
+        {
+            assert_eq!(candidate.verdict.status().as_str(), "ambiguous");
         }
     }
 }

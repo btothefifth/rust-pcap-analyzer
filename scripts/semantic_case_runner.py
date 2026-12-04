@@ -84,7 +84,10 @@ def validate_report(report, case, payload):
                     raise ValueError("invalid witness range")
                 rebuilt.extend(payload[p : p + y - x])
                 cursor = y
-            if bytes(rebuilt) != payload[a:b] or sha(rebuilt) != f["evidence"]["sha256"]:
+            if (
+                bytes(rebuilt) != payload[a:b]
+                or sha(rebuilt) != f["evidence"]["reconstructed_sha256"]
+            ):
                 raise ValueError("field bytes/hash mismatch")
     for rule in case["expected"]["fields"]:
         vals = fields.get(rule["name"], [])

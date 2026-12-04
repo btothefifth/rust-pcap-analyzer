@@ -15,6 +15,7 @@ use crate::util::{
 };
 use crate::wire::{RouteAction, SourceKind, SCHEMA as ROUTE_SCHEMA};
 use pcap_evidence_core::depth::{bad, Limits};
+use pcap_evidence_core::json::LegacyNumber;
 use pcap_evidence_core::{json::Json, sha256, Error, Result};
 use std::collections::BTreeSet;
 use std::net::{Ipv4Addr, Ipv6Addr};
@@ -1055,9 +1056,9 @@ fn validate_imported_occurrence_values(
                 if origin > 2 {
                     return Err(identity_attribute_mismatch("ORIGIN raw value domain"));
                 }
-                Some(Json::from(origin))
+                Some(LegacyNumber::number(origin))
             }
-            4 | 5 | 35 => Some(Json::from(scalar(4)?)),
+            4 | 5 | 35 => Some(LegacyNumber::number(scalar(4)?)),
             6 => {
                 if !value.is_empty() {
                     return Err(identity_attribute_mismatch("ATOMIC_AGGREGATE raw value"));
@@ -1559,7 +1560,7 @@ fn canonical_as_path(value: &Json, limits: &Limits) -> Result<Json> {
             values.sort_unstable();
         }
         normalized.push(Json::object([
-            ("kind", Json::from(kind)),
+            ("kind", LegacyNumber::number(kind)),
             ("values", Json::array(values.into_iter().map(Json::from))),
         ]));
     }

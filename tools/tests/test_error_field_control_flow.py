@@ -16,15 +16,32 @@ BRANCH = re.compile(
     r"|\bmatch\s+(?:&?\s*)?(?:e|err|error)\.field\b"
     r"|\b(?:e|err|error)\.field\.(?:starts_with|ends_with|contains|as_str)\b"
 )
-TEST_MODULE = re.compile(r"^#\[cfg\(test\)\]\s*$")
+TEST_ITEM = re.compile(r"^\s*#\[cfg\(test\)\]\s*$")
+# String and char literals and line comments, whose braces do not delimit items.
+OPAQUE = re.compile(r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])\'|//.*')
 
 
-def production_lines(path: Path):
-    """The lines of `path` before its trailing `#[cfg(test)]` module."""
-    for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
-        if TEST_MODULE.match(line):
-            return
-        yield number, line
+def production_lines(text: str):
+    """The lines of `text` outside every `#[cfg(test)]` item: the item after the
+    attribute ends at its closing brace, or at its `;` when it has no body, and
+    scanning resumes after it."""
+    lines = text.splitlines()
+    index = 0
+    while index < len(lines):
+        if not TEST_ITEM.match(lines[index]):
+            yield index + 1, lines[index]
+            index += 1
+            continue
+        depth = 0
+        opened = False
+        index += 1
+        while index < len(lines):
+            code = OPAQUE.sub("", lines[index])
+            index += 1
+            depth += code.count("{") - code.count("}")
+            opened = opened or "{" in code
+            if (opened and depth <= 0) or (not opened and code.rstrip().endswith(";")):
+                break
 
 
 def violations(root: Path):
@@ -33,7 +50,7 @@ def violations(root: Path):
         relative = path.relative_to(root).as_posix()
         if path.name in {"tests.rs"} or path.name.endswith("_tests.rs") or "/tests/" in relative:
             continue
-        for number, line in production_lines(path):
+        for number, line in production_lines(path.read_text(encoding="utf-8")):
             if BRANCH.search(line):
                 found.append(f"{relative}:{number}: {line.strip()}")
     return found
@@ -57,6 +74,30 @@ class ErrorFieldControlFlowTests(unittest.TestCase):
             "self.field == other",
         ]:
             self.assertFalse(BRANCH.search(line), line)
+
+    def test_only_the_test_item_is_skipped(self):
+        text = "\n".join(
+            [
+                "fn a() {}",
+                "#[cfg(test)]",
+                "fn helper() {",
+                '    let s = "}";',
+                '    if error.field == "x" {}',
+                "}",
+                "#[cfg(test)]",
+                "mod tests;",
+                "fn b() {",
+                '    if error.field == "y" {}',
+                "}",
+                "    #[cfg(test)]",
+                "    mod inner {",
+                "        fn c() { match e.field {} }",
+                "    }",
+                "fn d() {}",
+            ]
+        )
+        kept = [number for number, _ in production_lines(text)]
+        self.assertEqual(kept, [1, 9, 10, 11, 16])
 
 
 if __name__ == "__main__":

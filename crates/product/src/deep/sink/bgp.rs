@@ -10,7 +10,10 @@ use pcap_evidence_bgp::{
     },
     session, store, wire,
 };
-use pcap_evidence_core::{json::Json, sha256, Error, ErrorCode, Result};
+use pcap_evidence_core::{
+    json::{Json, LegacyNumber},
+    sha256, Error, ErrorCode, Result,
+};
 use pcap_evidence_stream::{events::Payload, Event, EventKind};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -131,8 +134,8 @@ fn boundary_json(record_id: &str, result: Result<BoundaryReceipt>) -> Json {
                         .rib_status
                         .map_or(Json::Null, |status| status.as_str().into()),
                 ),
-                ("previous_generation", receipt.previous_generation.into()),
-                ("generation", receipt.generation.into()),
+                ("previous_generation", receipt.previous_generation.number()),
+                ("generation", receipt.generation.number()),
                 ("replayed", receipt.replayed.into()),
             ],
             super::claims::PIPELINE_RECEIPT,
@@ -494,6 +497,28 @@ mod tests {
         events::{IssueDetail, ProtocolIssue, StreamGap},
         EvidenceStatus,
     };
+
+    /// A failed BGP decode renders its outcome with the table's claims, each
+    /// `false` (no golden case reaches this renderer).
+    #[test]
+    fn a_failed_bgp_outcome_states_its_claims_from_the_table() {
+        for (error, status) in [
+            (pcap_evidence_core::Error::limit("bgp_message"), "limited"),
+            (
+                pcap_evidence_core::Error::new(ErrorCode::ProtocolFraming, 3, "bgp_marker", "x"),
+                "rejected",
+            ),
+        ] {
+            let text = outcome_json(Err(error)).encode();
+            assert!(text.contains(&format!("\"status\":\"{status}\"")), "{text}");
+            assert!(
+                text.ends_with(
+                    "\"endpoint_state_established\":false,\"causality_established\":false}"
+                ),
+                "{text}"
+            );
+        }
+    }
 
     /// A boundary's journalled reason is the data's own, typed or open.
     #[test]

@@ -183,17 +183,31 @@ macro_rules! wide {
 }
 narrow!(u8, u16, u32);
 wide!(u64, usize, i64, i128, u128, isize);
+
+/// The integer encoding before the v2 rule: a JSON number whatever the width.
+/// `Json` has no `From<u64>` or `From<usize>`, so a wide integer becomes a
+/// number only through this named call. The BGP outputs, which are not v2
+/// schemas and keep their numeric encodings (`docs/API.md`), use it; a v2
+/// output uses [`Json::int`].
+pub trait LegacyNumber {
+    fn number(self) -> Json;
+}
+impl LegacyNumber for u64 {
+    fn number(self) -> Json {
+        Json::Number(self)
+    }
+}
+impl LegacyNumber for usize {
+    fn number(self) -> Json {
+        Json::Number(self as u64)
+    }
+}
 impl<T: Integer> Integer for &T {
     fn json(self) -> Json {
         (*self).json()
     }
 }
 
-impl From<u64> for Json {
-    fn from(v: u64) -> Self {
-        Self::Number(v)
-    }
-}
 impl From<u32> for Json {
     fn from(v: u32) -> Self {
         Self::Number(u64::from(v))
@@ -207,11 +221,6 @@ impl From<u16> for Json {
 impl From<u8> for Json {
     fn from(v: u8) -> Self {
         Self::Number(u64::from(v))
-    }
-}
-impl From<usize> for Json {
-    fn from(v: usize) -> Self {
-        Self::Number(v as u64)
     }
 }
 impl From<bool> for Json {

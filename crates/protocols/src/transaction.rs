@@ -194,6 +194,16 @@ pub struct Admission<K, S> {
     /// `None` when the message's role is unknown; such a message never pairs.
     pub side: Option<Side>,
     pub admitted: std::result::Result<Admitted<S>, Single>,
+    /// The capture the message's bytes are bound to, when one is known. A
+    /// message kept out of pairing competes only with groups of that capture,
+    /// or with every capture's when its capture is unknown.
+    pub capture: Option<[u8; 32]>,
+    /// Whether the message, kept out of pairing, competes under its key with
+    /// that key's group. `false` when its role puts it in another identifier
+    /// space (a DNP3 unsolicited response or confirmation), or when the
+    /// protocol records its competition otherwise (a Modbus message with a
+    /// capture competes through its observed prefix, [`Pairing::competing`]).
+    pub counterpart: bool,
 }
 
 /// A message that can enter pairing.
@@ -414,7 +424,7 @@ pub fn correlate<P: Pairing, R: Clone, W: Copy>(
     budget: &mut Budget<'_>,
 ) -> Result<Vec<Transaction<P::Key, R, W>>> {
     type Groups<'a, K, S, R> = BTreeMap<([u8; 32], usize, K), Vec<Member<'a, S, R>>>;
-    type KeptOut<K, W> = BTreeMap<(usize, K), Vec<(Side, W)>>;
+    type KeptOut<K, W> = BTreeMap<(usize, K), Vec<(Option<[u8; 32]>, Side, W)>>;
     let mut evidence: BTreeMap<([u8; 32], usize), Evidence<W>> = BTreeMap::new();
     let mut blocked = BTreeSet::new();
     for competitor in competitors {
@@ -433,8 +443,8 @@ pub fn correlate<P: Pairing, R: Clone, W: Copy>(
     }
     let mut groups: Groups<'_, P::Key, P::Summary, R> = BTreeMap::new();
     // Messages with a known role and key that were kept out of pairing, per
-    // (flow, key), whatever their capture: a group missing that side has no
-    // support for the absence.
+    // (flow, key), with their capture when known: a group with a member they
+    // could answer has no support for an absence or for a unique pair.
     let mut held: KeptOut<P::Key, W> = BTreeMap::new();
     let mut output = Vec::new();
     for input in inputs {
@@ -463,10 +473,13 @@ pub fn correlate<P: Pairing, R: Clone, W: Copy>(
             // A message whose role is unknown never pairs.
             (single, side) => {
                 let reason = single.err().unwrap_or(Single::UnpairableShapeOrRole);
-                if let (Some(side), true) = (side, reason.could_be_the_counterpart()) {
+                if let (Some(side), true) = (
+                    side,
+                    admission.counterpart && reason.could_be_the_counterpart(),
+                ) {
                     held.entry((context.flow, admission.key.clone()))
                         .or_default()
-                        .push((side, witness(&input.reference)));
+                        .push((admission.capture, side, witness(&input.reference)));
                 }
                 if let Some((capture, prefix)) = pairing.competing_prefix(&input.message) {
                     evidence
@@ -509,17 +522,19 @@ pub fn correlate<P: Pairing, R: Clone, W: Copy>(
             &summaries,
             &mut remaining,
         )?;
-        let missing = match (requests.is_empty(), responses.is_empty()) {
-            (true, false) => Some(Side::Request),
-            (false, true) => Some(Side::Response),
-            _ => None,
-        };
-        if let (Some(missing), Some(kept_out)) = (missing, held.get(&(flow, key.clone()))) {
-            for (side, witness) in kept_out {
-                if *side == missing {
-                    remaining = remaining
-                        .checked_sub(1)
-                        .ok_or_else(|| Error::limit("correlation_checks"))?;
+        // A kept-out message of one side competes with a group that has a
+        // member of the other side: it could be that member's counterpart,
+        // so the group's absence verdict or its unique pair is unsupported.
+        if let Some(kept_out) = held.get(&(flow, key.clone())) {
+            for (held_capture, side, witness) in kept_out {
+                remaining = remaining
+                    .checked_sub(1)
+                    .ok_or_else(|| Error::limit("correlation_checks"))?;
+                let answers = match side {
+                    Side::Request => !responses.is_empty(),
+                    Side::Response => !requests.is_empty(),
+                };
+                if answers && held_capture.is_none_or(|c| c == capture) {
                     competing.push(*witness);
                 }
             }
@@ -603,6 +618,7 @@ mod tests {
         admitted: std::result::Result<u8, Single>,
         boundary: bool,
         competes: bool,
+        capture: Option<[u8; 32]>,
     }
     impl Pairing for Toy {
         type Message<'m> = &'m Message;
@@ -623,6 +639,9 @@ mod tests {
                     summary,
                     boundary_verified: message.boundary,
                 }),
+                capture: message.capture,
+                // As Modbus: a message with prefix evidence competes by it.
+                counterpart: !message.competes,
             })
         }
         fn compatible(&self, request: &u8, response: &u8) -> bool {
@@ -663,6 +682,7 @@ mod tests {
             admitted: Ok(0),
             boundary: true,
             competes: true,
+            capture: Some([1; 32]),
         }
     }
     fn context(direction: usize) -> Context {
@@ -1002,6 +1022,52 @@ mod tests {
         )
         .unwrap();
         assert_eq!(transactions.last().unwrap().verdict, Verdict::Unanswered);
+    }
+
+    #[test]
+    fn a_kept_out_counterpart_makes_a_pair_ambiguous_within_its_capture() {
+        let kept_out = |side, capture| Message {
+            admitted: Err(Single::Incomplete),
+            competes: false,
+            capture,
+            ..message(1, side)
+        };
+        let pair_with = |other: Message| {
+            run_with(
+                &TOY,
+                &[
+                    (message(1, Side::Request), context(0)),
+                    (message(1, Side::Response), context(1)),
+                    (other, context(1)),
+                ],
+                &[],
+                &Limits::default(),
+            )
+            .unwrap()
+            .last()
+            .unwrap()
+            .clone()
+        };
+        // A second possible response or request: the pair is not unique.
+        for side in [Side::Response, Side::Request] {
+            let group = pair_with(kept_out(side, Some([1; 32])));
+            assert_eq!(
+                group.verdict,
+                Verdict::Ambiguous(Ambiguity::CompetingObservation),
+                "{side:?}"
+            );
+            assert_eq!(group.competing, [2]);
+        }
+        // A message bound to another capture does not compete; one whose
+        // capture is unknown competes in every capture.
+        assert_eq!(
+            pair_with(kept_out(Side::Response, Some([2; 32]))).verdict,
+            Verdict::Pair
+        );
+        assert_eq!(
+            pair_with(kept_out(Side::Response, None)).verdict,
+            Verdict::Ambiguous(Ambiguity::CompetingObservation)
+        );
     }
 
     #[test]

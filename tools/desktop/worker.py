@@ -12,13 +12,11 @@ from pathlib import Path
 
 from tools.evidence.common import canonical
 from tools.evidence.containers import Reader
-from tools.evidence.index import ChainReader, _project
+from tools.evidence.index import INSPECTION_DOMAIN, INSPECTION_SCHEMA, ChainReader, _project
 
 from .resources import ResourceGuard, WorkerStopped, publish_state
 from .storage import MIN_JOB_BUDGET
 from .store import initialize
-
-DOMAIN = b"pcap-evidence/event/v2\0"
 
 
 def state(path, value):
@@ -26,7 +24,12 @@ def state(path, value):
 
 
 def inspection_lines(source, run_id):
-    """Explicit container-reference mode; never presented as Rust protocol analysis."""
+    """Explicit container-reference mode; never presented as Rust protocol analysis.
+
+    Its chain names pcap-evidence.container-inspection.v1 (docs/schemas), not event.v2:
+    the shapes are this producer's own and the hash domain differs, so its log cannot be
+    mistaken for the Rust analyzer's.
+    """
     seq = 0
     previous = bytes(32)
     h = hashlib.sha256()
@@ -38,7 +41,7 @@ def inspection_lines(source, run_id):
         nonlocal seq, previous
         seq += 1
         ev = dict(
-            schema="pcap-evidence.event.v2",
+            schema=INSPECTION_SCHEMA,
             run_id=run_id,
             sequence=str(seq),
             kind=kind,
@@ -54,7 +57,7 @@ def inspection_lines(source, run_id):
             data=data,
         )
         body = canonical(ev)
-        digest = hashlib.sha256(DOMAIN + previous + body).digest()
+        digest = hashlib.sha256(INSPECTION_DOMAIN + previous + body).digest()
         line = (
             canonical(dict(event=ev, previous_sha256=previous.hex(), event_sha256=digest.hex()))
             + b"\n"

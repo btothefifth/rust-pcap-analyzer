@@ -10,6 +10,7 @@ use pcap_evidence_bgp::{
     store::mrt_blob as bgp_mrt_store,
 };
 use pcap_evidence_core::depth::Limits;
+use pcap_evidence_core::json::LegacyNumber;
 use pcap_evidence_core::{json::Json, sha256};
 use pcap_evidence_testkit::bgp::{self, as_path_segment, attribute, bmp, mrt as mrt_record, Open};
 use pcap_evidence_testkit::scratch;
@@ -386,7 +387,10 @@ fn reset_clears_enhanced_refresh_capability_before_the_next_generation() {
         "quarantined_route_refresh_capability_context",
         &wire,
     );
-    assert_eq!(member(last(&archive), "generation"), &Json::from(1u64));
+    assert_eq!(
+        member(last(&archive), "generation"),
+        &LegacyNumber::number(1u64)
+    );
 }
 #[test]
 fn enhanced_refresh_wrong_length_remains_rejected_with_exact_wire_identity() {

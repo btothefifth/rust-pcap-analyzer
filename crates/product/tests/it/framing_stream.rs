@@ -272,3 +272,26 @@ fn coalesced_frame_keeps_partial_and_malformed_tail_diagnostics() {
         assert_eq!(spans[0].packet_start, 54 + 19);
     }
 }
+
+#[test]
+#[cfg(feature = "industrial")]
+fn a_framing_budget_failure_aborts_instead_of_becoming_an_issue() {
+    // An EtherNet/IP SendRRData header (command 0x6f, eight data bytes)
+    // whose common packet format declares `items` items.
+    let enip = |items: u16| {
+        let mut frame = vec![0u8; 32];
+        frame[0] = 0x6f;
+        frame[2] = 8;
+        frame[30..32].copy_from_slice(&items.to_le_bytes());
+        frame
+    };
+    // Zero items decode; 65 exceed the decoder's item budget of 64.
+    let valid = run(&enip(0), 32, false, 65536, Protocol::Enip);
+    assert!(valid.iter().any(|e| e.kind() == EventKind::Message));
+    let raw = [enip(0), enip(65)].concat();
+    let refused = try_run(&raw, raw.len(), false, 65536, Protocol::Enip).unwrap_err();
+    assert_eq!(
+        (refused.code, refused.field),
+        (pcap_evidence_core::ErrorCode::LimitExceeded, "cpf_items")
+    );
+}

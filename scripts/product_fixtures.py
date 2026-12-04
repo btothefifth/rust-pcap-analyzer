@@ -222,6 +222,17 @@ def generated():
         )
     for name, (body, link, _feature) in links().items():
         files[name + ".pcap"] = pcap([body], link)
+    # A service-bearing EtherNet/IP frame (SendRRData; a null address item and
+    # an unconnected data item carrying CIP Get_Attribute_Single on class 1,
+    # instance 1, attribute 1), so the structured service fields reach the
+    # golden cases and the schema gate. Not a protocol of its own: no
+    # inventory row.
+    cip = bytes([0x0E, 0x03, 0x20, 0x01, 0x24, 0x01, 0x30, 0x01])
+    data = struct.pack("<IHH", 0, 0, 2) + struct.pack("<HH", 0, 0)
+    data += struct.pack("<HH", 0xB2, len(cip)) + cip
+    files["enip_cip_service.pcap"] = tcp_capture(
+        struct.pack("<HHII8sI", 0x6F, len(data), 0, 0, bytes(8), 0) + data
+    )
     files["inventory.json"] = (json.dumps(inventory, indent=2) + "\n").encode()
     return files, inventory
 

@@ -117,10 +117,24 @@ impl Pairing for Dnp3Pairing {
                 MessageClass::Unknown => Err(Single::UnsupportedFunctionOrRole),
             }
         };
+        // The capture its packets share, when they share one.
+        let packets = message.packets();
+        budget.charge(
+            packets.len().saturating_add(1),
+            "transaction_capture_scope_work",
+        )?;
+        let capture = packets
+            .first()
+            .map(|first| first.capture)
+            .filter(|capture| packets.iter().all(|p| p.capture == *capture));
         Ok(Admission {
             key,
             side,
             admitted,
+            capture,
+            // An unsolicited response or a confirmation has its own sequence
+            // space; even incomplete it answers no request of this key.
+            counterpart: matches!(class, MessageClass::Request | MessageClass::Response),
         })
     }
 

@@ -165,7 +165,10 @@ fn capture_lifecycle_payloads_render_as_before() {
             Metadata {
                 record_offset: 24,
                 record_length: 28,
-                kind: "secrets_redacted",
+                kind: pcap_evidence_core::capture::RecordKind::Secrets {
+                    secrets_type: 0x544c_534b,
+                    secrets_len: 12,
+                },
                 record_sha256: digest,
                 secrets_redacted: secrets,
             },
@@ -173,11 +176,43 @@ fn capture_lifecycle_payloads_render_as_before() {
                 ("record_offset", 24u64.to_string().into()),
                 ("record_length", 28usize.to_string().into()),
                 ("kind", "secrets_redacted".into()),
+                (
+                    "detail",
+                    Json::object([
+                        ("secrets_type", 0x544c_534bu32.into()),
+                        ("length", 12u32.into()),
+                    ]),
+                ),
                 ("record_sha256", sha256::hex(&digest).into()),
                 ("secrets_redacted", secrets.into()),
             ]),
         );
     }
+    // Every decoded value reaches the event (the snapshot's inspect shows the
+    // same projection).
+    same(
+        Metadata {
+            record_offset: 0,
+            record_length: 16,
+            kind: pcap_evidence_core::capture::RecordKind::Custom {
+                pen: 32473,
+                copy_on_edit: true,
+            },
+            record_sha256: digest,
+            secrets_redacted: false,
+        },
+        Json::object([
+            ("record_offset", "0".into()),
+            ("record_length", "16".into()),
+            ("kind", "custom".into()),
+            (
+                "detail",
+                Json::object([("pen", 32473u32.into()), ("copy_on_edit", true.into())]),
+            ),
+            ("record_sha256", sha256::hex(&digest).into()),
+            ("secrets_redacted", false.into()),
+        ]),
+    );
     for (reason, window_id, last_frame) in [("eof", 1, 2), ("idle", u64::MAX, 0)] {
         same(
             Boundary {
@@ -278,7 +313,7 @@ fn packet_payloads_render_as_before() {
 
 #[test]
 fn network_and_flow_payloads_render_as_before() {
-    let link = Json::object([("protocol", "arp".into()), ("opcode", 1u64.into())]);
+    let link = Json::object([("protocol", "arp".into()), ("opcode", 1u16.into())]);
     same(Network::Link(link.clone()), link);
     same(
         Network::Tunnel {
@@ -292,7 +327,7 @@ fn network_and_flow_payloads_render_as_before() {
             ("destination_ip", ip("192.0.2.1").to_string().into()),
         ]),
     );
-    let metadata = Json::object([("type", 8u64.into())]);
+    let metadata = Json::object([("type", 8u8.into())]);
     same(
         Network::TransportMetadata {
             source_ip: ip("192.0.2.1"),
@@ -949,8 +984,8 @@ fn extensions_follow_the_data_and_never_shadow_it() {
         },
     );
     assert_eq!(event.kind(), EventKind::StreamGap);
-    event.extend("depth_b", 2u64.into()).unwrap();
-    event.extend("product_a", 1u64.into()).unwrap();
+    event.extend("depth_b", 2u8.into()).unwrap();
+    event.extend("product_a", 1u8.into()).unwrap();
     assert_eq!(
         event.data_json().encode(),
         r#"{"reason":"missing_segment","depth_b":2,"product_a":1}"#

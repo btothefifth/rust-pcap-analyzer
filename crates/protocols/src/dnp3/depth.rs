@@ -263,19 +263,22 @@ pub fn objects(bytes: &EvidenceBytes, function: u8, l: &Limits) -> Result<Report
                 need(b, p + 11, "crob")?;
                 r.add(
                     format!("control[{i}]"),
-                    Json::object([
-                        ("point_index", index.to_string().into()),
-                        ("control_code", b[p].into()),
-                        ("operation_type", (b[p] & 15).into()),
-                        ("queue", (b[p] & 16 != 0).into()),
-                        ("clear", (b[p] & 32 != 0).into()),
-                        ("trip_close", (b[p] >> 6).into()),
-                        ("count", b[p + 1].into()),
-                        ("on_time_ms", le32(b, p + 2)?.to_string().into()),
-                        ("off_time_ms", le32(b, p + 6)?.to_string().into()),
-                        ("status", b[p + 10].into()),
-                        ("physical_operation_verified", false.into()),
-                    ]),
+                    Json::object(
+                        [
+                            ("point_index", Json::int(index)),
+                            ("control_code", b[p].into()),
+                            ("operation_type", (b[p] & 15).into()),
+                            ("queue", (b[p] & 16 != 0).into()),
+                            ("clear", (b[p] & 32 != 0).into()),
+                            ("trip_close", (b[p] >> 6).into()),
+                            ("count", b[p + 1].into()),
+                            ("on_time_ms", le32(b, p + 2)?.into()),
+                            ("off_time_ms", le32(b, p + 6)?.into()),
+                            ("status", b[p + 10].into()),
+                        ]
+                        .into_iter()
+                        .chain(crate::claims::members(crate::claims::CONTROL_OPERATION)),
+                    ),
                     p..p + 11,
                     "control_relay_output_block",
                 )?;
@@ -313,8 +316,9 @@ pub fn objects(bytes: &EvidenceBytes, function: u8, l: &Limits) -> Result<Report
                     Json::object([
                         ("index", (first + i as u64).to_string().into()),
                         ("value", ((b[at] >> (bit % 8)) & mask).into()),
-                        ("bit", (bit % 8).into()),
-                        ("width", s.packed.into()),
+                        ("bit", ((bit % 8) as u8).into()),
+                        // One or two bits: the width fits a u8.
+                        ("width", (s.packed as u8).into()),
                     ]),
                     at..at + 1,
                     "packed_point",
@@ -639,5 +643,40 @@ impl ApplicationSequence {
         self.function = None;
         self.fragments = 0;
         self.tainted = true;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pcap_evidence_core::provenance::PacketId;
+
+    #[test]
+    fn a_control_relay_output_block_renders_numbers_and_its_claim_from_the_table() {
+        // SELECT (function 3): group 12 variation 1, qualifier 0x17 (one-octet
+        // count and index), one block for point 5: latch on, count 1, on 7 ms,
+        // off 8 ms, status 0.
+        let object = [12, 1, 0x17, 1, 5, 0x41, 1, 7, 0, 0, 0, 8, 0, 0, 0, 0];
+        let bytes = EvidenceBytes::from_packet(
+            &object,
+            PacketId {
+                capture: [1; 32],
+                frame: 1,
+                record_offset: 0,
+            },
+            0,
+        );
+        let text = objects(&bytes, 3, &Limits::default())
+            .unwrap()
+            .json()
+            .encode();
+        for member in [
+            "\"point_index\":\"5\"",
+            "\"on_time_ms\":7",
+            "\"off_time_ms\":8",
+            "\"physical_operation_verified\":false",
+        ] {
+            assert!(text.contains(member), "{member} in {text}");
+        }
     }
 }

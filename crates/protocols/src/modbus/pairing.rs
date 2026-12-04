@@ -92,6 +92,11 @@ impl Pairing for ModbusPairing {
             key,
             side,
             admitted,
+            capture,
+            // With a capture, a kept-out message competes through its
+            // observed MBAP prefix (`competing_prefix`), not its decoded key,
+            // which a metadata mismatch leaves untrusted.
+            counterpart: capture.is_none(),
         })
     }
 

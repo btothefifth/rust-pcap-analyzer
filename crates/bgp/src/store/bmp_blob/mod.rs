@@ -8,6 +8,7 @@ use crate::rib::legacy::candidate_state::CandidateState;
 use crate::session::observer::SourcePartition;
 use crate::wire::PeerRelationship;
 use pcap_evidence_core::depth::{bad, Limits};
+use pcap_evidence_core::json::LegacyNumber;
 use pcap_evidence_core::sealed::{self, Fault, LabelPolicy};
 use pcap_evidence_core::{json::Json, sha256, Error, ErrorCode, Result};
 use std::fs::File;
@@ -40,9 +41,9 @@ impl BmpStoreReceipt {
             ("source_id", self.source_id.clone().into()),
             ("checkpoint_id", self.checkpoint_id.clone().into()),
             ("source_sha256", sha256::hex(&self.source_sha256).into()),
-            ("source_bytes", self.source_bytes.into()),
+            ("source_bytes", self.source_bytes.number()),
             ("terminal_sha256", sha256::hex(&self.terminal_sha256).into()),
-            ("records", self.records.into()),
+            ("records", self.records.number()),
             ..claims::BMP_SOURCE_STORE,
         ])
     }
@@ -130,7 +131,7 @@ impl BmpReplayArchive {
             .filter(|(_, o)| o.source().session.as_deref() == Some(session))
             .map(|(index, o)| {
                 Json::object([
-                    ("observation_index", index.into()),
+                    ("observation_index", index.number()),
                     ("observation_sha256", sha256::hex(&o.sha256()).into()),
                     ("normalized_observation", o.normalized().clone()),
                 ])

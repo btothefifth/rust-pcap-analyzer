@@ -4,18 +4,24 @@ The Rust tests in `crates/product/tests/it/bgp_persisted_evidence.rs` pin their
 outputs under `crates/product/tests/fixtures/schema_samples/` and assert that each
 run reproduces them byte for byte, so validating the pinned samples here
 validates exactly those outputs. The research interpretation document is built
-by the container adapter from a product fixture capture. `scripts/check_schemas.py`
-names these files as covered here.
+by the container adapter from a product fixture capture; the container-inspection
+chain by the desktop worker's container-only mode from a pcapng with metadata
+blocks. `scripts/check_schemas.py` names these files as covered here.
 """
 
+import io
 import json
+import struct
 import tempfile
 import unittest
 from pathlib import Path
 
 from scripts.product_fixtures import packet, pcap
+from tools.desktop import worker
+from tools.evidence.common import InvalidEvidence, canonical
+from tools.evidence.index import ChainReader
 from tools.research import adapters
-from tools.schemas import validate
+from tools.schemas import Validator, validate
 from tools.tests import ROOT
 
 SCHEMAS = ROOT / "docs/schemas"
@@ -25,6 +31,7 @@ CAPTURED_EVENT_SCHEMA = json.loads(
     (SCHEMAS / "bgp.captured-source-event.v2.schema.json").read_text()
 )
 INTERPRETATION_SCHEMA = json.loads((SCHEMAS / "interpretation.v1.schema.json").read_text())
+INSPECTION_SCHEMA = json.loads((SCHEMAS / "container-inspection.v1.schema.json").read_text())
 
 # Every sample `schema_sample` pins: the imported-collector query, and the query
 # and policy outputs of each repeated-source-occurrence variant.
@@ -82,6 +89,48 @@ class InterpretationSchema(unittest.TestCase):
             document = adapters.container_normalize(source)
         self.assertTrue(document["observations"])
         validate(document, INTERPRETATION_SCHEMA)
+
+
+class ContainerInspectionSchema(unittest.TestCase):
+    def test_container_only_worker_lines_validate_and_index(self):
+        with tempfile.TemporaryDirectory() as name:
+            source = Path(name) / "source.pcapng"
+            source.write_bytes(pcapng_with_metadata())
+            raw = list(worker.inspection_lines(source, "inspection"))
+            lines = [json.loads(line) for line in raw]
+            kinds = [line["event"]["kind"] for line in lines]
+            # Section header, interface and name-resolution blocks are opaque metadata.
+            self.assertEqual(
+                kinds,
+                ["capture.start", *["capture.metadata"] * 3, "packet.observed", "capture.complete"],
+            )
+            validator = Validator(INSPECTION_SCHEMA)
+            for line in lines:
+                errors = list(validator.iter_errors(line, INSPECTION_SCHEMA["$defs"]["line"], "$"))
+                self.assertEqual(errors, [], line["event"]["kind"])
+            # The index reads the chain under its own domain, not event.v2's.
+            events = list(ChainReader(io.BytesIO(b"".join(raw))))
+            self.assertEqual(len(events), 6)
+            forged = json.loads(raw[0])
+            forged["event"]["schema"] = "pcap-evidence.event.v2"
+            with self.assertRaises(InvalidEvidence):
+                list(ChainReader(io.BytesIO(canonical(forged) + b"\n" + b"".join(raw[1:]))))
+
+
+def pcapng_with_metadata():
+    """A section header, an interface, a name-resolution block and one packet."""
+
+    def block(kind, body):
+        body += b"\0" * (-len(body) % 4)
+        length = 12 + len(body)
+        return struct.pack("<II", kind, length) + body + struct.pack("<I", length)
+
+    shb = block(0x0A0D0D0A, struct.pack("<IHHq", 0x1A2B3C4D, 1, 0, -1))
+    idb = block(1, struct.pack("<HHI", 1, 0, 65535))
+    nrb = block(4, struct.pack("<HH", 0, 0))
+    data = bytes(14)
+    epb = block(6, struct.pack("<IIIII", 0, 0, 1, len(data), len(data)) + data)
+    return shb + idb + nrb + epb
 
 
 if __name__ == "__main__":

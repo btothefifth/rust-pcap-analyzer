@@ -7,6 +7,7 @@ use crate::store::mrt_blob::output::{project_rib, Projection};
 use crate::wire::PeerRelationship;
 use pcap_evidence_core::depth::bad;
 use pcap_evidence_core::json::Json;
+use pcap_evidence_core::json::LegacyNumber;
 use pcap_evidence_core::{sha256, Error, Result};
 use std::io::Write;
 #[derive(Clone, Copy)]
@@ -78,7 +79,7 @@ impl BmpReplayArchive {
             out.text("pcap-evidence.bgp.bmp-observation.v1")?;
         }
         out.field("observation_index", !export)?;
-        out.value(index.into())?;
+        out.value(index.number())?;
         out.field("observation_sha256", false)?;
         out.text(&sha256::hex(&observation.sha256()))?;
         out.field("normalized_observation", false)?;

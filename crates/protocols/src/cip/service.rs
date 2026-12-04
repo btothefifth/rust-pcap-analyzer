@@ -89,7 +89,7 @@ fn cip(b: &[u8], d: &mut Frame) -> Result<()> {
     if ![0x6f, 0x70].contains(&command) {
         return Ok(());
     }
-    let count = usize::from(le16(b, 30)?);
+    let count = le16(b, 30)?;
     if count > 64 {
         return Err(Error::limit("cpf_items"));
     }

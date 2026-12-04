@@ -166,6 +166,9 @@ impl Stream {
                         self.offset = Some(end);
                     }
                     Err(e) if e.code == ErrorCode::Truncated && !final_input => break,
+                    // A budget failure aborts the capture (the stream
+                    // contract); it is never a protocol issue.
+                    Err(e) if e.code == ErrorCode::LimitExceeded => return Err(e),
                     Err(e) => {
                         out.error_issue(
                             self.p.name(),

@@ -17,6 +17,10 @@ const KEYS: [&str; 9] = [
     "endpoint_state_claimed",
     "new_physical_connection_claimed",
 ];
+/// Claim keys no golden case reaches; each renders only as `false` wherever it
+/// appears, and its renderer's unit test shows it rendered
+/// (`dnp3::depth::tests` for a control relay output block).
+const UNREACHED_KEYS: [&str; 1] = ["physical_operation_verified"];
 
 fn walk(dir: &Path, found: &mut Vec<std::path::PathBuf>) {
     for entry in std::fs::read_dir(dir).unwrap() {
@@ -48,6 +52,16 @@ fn every_rendered_claim_in_the_goldens_is_false() {
     for file in &files {
         // Goldens hold stdout as a JSON string, so inner quotes are escaped.
         let text = std::fs::read_to_string(file).unwrap().replace("\\\"", "\"");
+        for key in UNREACHED_KEYS {
+            let needle = format!("\"{key}\":");
+            for (at, _) in text.match_indices(&needle) {
+                assert!(
+                    text[at + needle.len()..].starts_with("false"),
+                    "{}: {key} is not false",
+                    file.display()
+                );
+            }
+        }
         for (index, key) in KEYS.iter().enumerate() {
             let needle = format!("\"{key}\":");
             for (at, _) in text.match_indices(&needle) {

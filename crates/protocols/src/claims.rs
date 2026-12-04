@@ -13,6 +13,8 @@ pub const REPORT: Claims = &[
 /// failed report, a CIP service, a DNP3 file reconciliation, a Modbus field
 /// alternative set.
 pub const DEVICE_EFFECT: Claims = &[("device_effect_established", false)];
+/// A DNP3 control relay output block: the command, not its physical result.
+pub const CONTROL_OPERATION: Claims = &[("physical_operation_verified", false)];
 
 #[cfg(test)]
 mod tests {
@@ -22,7 +24,8 @@ mod tests {
     fn every_claim_is_false_and_made_once_per_object() {
         assert!(pcap_evidence_core::claims::all_false_and_unique(&[
             REPORT,
-            DEVICE_EFFECT
+            DEVICE_EFFECT,
+            CONTROL_OPERATION
         ]));
     }
 }

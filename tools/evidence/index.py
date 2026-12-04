@@ -33,6 +33,11 @@ from .common import (
 )
 
 DOMAIN = b"pcap-evidence/event/v2\0"
+# The container-only producer in tools/desktop is not the Rust analyzer and does not emit
+# event.v2 shapes, so its chain names its own schema and hashes under its own domain.
+INSPECTION_SCHEMA = "pcap-evidence.container-inspection.v1"
+INSPECTION_DOMAIN = b"pcap-evidence/container-inspection/v1\0"
+CHAIN_DOMAINS = {"pcap-evidence.event.v2": DOMAIN, INSPECTION_SCHEMA: INSPECTION_DOMAIN}
 SCHEMA_ID = "pcap-evidence.analytics.v1"
 # SQLite keeps this text in sqlite_master and it is compared when an index is opened, so
 # its bytes are part of the format. A trailing backslash joins two source lines without
@@ -93,6 +98,7 @@ class ChainReader:
         self.count = 0
         self.previous = bytes(32)
         self.run_id: str | None = None
+        self.schema: str | None = None
 
     def __iter__(self) -> Iterator[tuple[dict, dict]]:
         for line in bounded_lines(self.file, self.max_line):
@@ -106,12 +112,16 @@ class ChainReader:
             }:
                 raise InvalidEvidence("invalid hash-chain wrapper")
             event = wrapper["event"]
-            if type(event) is not dict or event.get("schema") != "pcap-evidence.event.v2":
+            if type(event) is not dict or event.get("schema") not in CHAIN_DOMAINS:
                 raise InvalidEvidence("unsupported event schema")
+            if self.schema is None:
+                self.schema = event["schema"]
+            elif event["schema"] != self.schema:
+                raise InvalidEvidence("mixed event schemas")
             if digest_hex(wrapper["previous_sha256"]) != self.previous:
                 raise InvalidEvidence("broken previous-event link")
             encoded = canonical(event)
-            digest = hashlib.sha256(DOMAIN + self.previous + encoded).digest()
+            digest = hashlib.sha256(CHAIN_DOMAINS[self.schema] + self.previous + encoded).digest()
             if digest_hex(wrapper["event_sha256"]) != digest:
                 raise InvalidEvidence("event digest mismatch")
             if canonical(wrapper) + b"\n" != line:

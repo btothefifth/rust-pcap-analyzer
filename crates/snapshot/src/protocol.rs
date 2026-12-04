@@ -57,7 +57,11 @@ impl Application for Dnp3 {
     fn decode(&self, input: &Direction<'_>) -> ApplicationData {
         match dnp3::decode(input.stream, &input.config.limits) {
             Ok(result) => ApplicationData::Dnp3(result),
-            Err(error) => ApplicationData::Failed(error),
+            Err(error) => ApplicationData::DecodeFailed {
+                protocol: ProtocolId::Dnp3,
+                capture: input.capture,
+                error,
+            },
         }
     }
 }
@@ -89,7 +93,8 @@ impl Application for Modbus {
         };
         match modbus::decode(input.stream, role, &input.config.limits) {
             Ok(result) => ApplicationData::Modbus(result),
-            Err(error) => ApplicationData::ModbusFailed {
+            Err(error) => ApplicationData::DecodeFailed {
+                protocol: ProtocolId::Modbus,
                 capture: input.capture,
                 error,
             },

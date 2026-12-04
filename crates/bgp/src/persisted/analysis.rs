@@ -17,6 +17,7 @@ use crate::session::observer::{Family, PartitionKind};
 use crate::wire as bgp;
 use pcap_evidence_core::depth::{bad, Limits};
 use pcap_evidence_core::json::Json;
+use pcap_evidence_core::json::LegacyNumber;
 use pcap_evidence_core::{sha256, Error, ErrorCode, Result};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
@@ -514,7 +515,10 @@ impl NativeScope {
                 "session",
                 self.session.clone().map_or(Json::Null, Json::from),
             ),
-            ("generation", self.generation.map_or(Json::Null, Json::from)),
+            (
+                "generation",
+                self.generation.map_or(Json::Null, LegacyNumber::number),
+            ),
             ("direction", self.direction.map_or(Json::Null, Json::from)),
             ("peer", self.peer.clone().map_or(Json::Null, Json::from)),
             (
@@ -523,7 +527,7 @@ impl NativeScope {
             ),
             (
                 "captured_lifecycle",
-                self.lifecycle.map_or(Json::Null, Json::from),
+                self.lifecycle.map_or(Json::Null, LegacyNumber::number),
             ),
         ])
     }
@@ -752,7 +756,7 @@ fn observation_reference(store: &VerifiedStore, index: usize) -> Json {
     let o = &store.observations[index];
     let c = store.captured_observation_evidence.get(index);
     Json::object([
-        ("observation_index", index.into()),
+        ("observation_index", index.number()),
         ("source_occurrence_id", store.occurrence_id(index).into()),
         ("record_id", o.source().record_id.clone().into()),
         (
@@ -761,7 +765,7 @@ fn observation_reference(store: &VerifiedStore, index: usize) -> Json {
         ),
         (
             "source_record_index",
-            c.map_or(Json::Null, |c| c.source_record_index.into()),
+            c.map_or(Json::Null, |c| c.source_record_index.number()),
         ),
         (
             "journal_record_sha256",
@@ -769,9 +773,12 @@ fn observation_reference(store: &VerifiedStore, index: usize) -> Json {
         ),
         (
             "source_start",
-            c.map_or(Json::Null, |c| c.source_start.into()),
+            c.map_or(Json::Null, |c| c.source_start.number()),
         ),
-        ("source_end", c.map_or(Json::Null, |c| c.source_end.into())),
+        (
+            "source_end",
+            c.map_or(Json::Null, |c| c.source_end.number()),
+        ),
         ("clock", clock_json(&observation_clock(o, &store.namespace))),
         (
             "observed_at_ns",
@@ -1105,8 +1112,8 @@ fn expectation_document(
                     ),
                     ("status", r.status.into()),
                     ("reason", r.reason.into()),
-                    ("scoped_observations", r.scoped_observations.into()),
-                    ("complete_selector_mismatches", r.mismatches.into()),
+                    ("scoped_observations", r.scoped_observations.number()),
+                    ("complete_selector_mismatches", r.mismatches.number()),
                     (
                         "scope",
                         Json::object([
@@ -1124,7 +1131,7 @@ fn expectation_document(
                             ),
                             (
                                 "generation",
-                                e.query.generation.map_or(Json::Null, Json::from),
+                                e.query.generation.map_or(Json::Null, LegacyNumber::number),
                             ),
                             ("direction", e.direction.map_or(Json::Null, Json::from)),
                             ("peer", e.peer.clone().map_or(Json::Null, Json::from)),
@@ -1134,7 +1141,7 @@ fn expectation_document(
                             ),
                             (
                                 "captured_lifecycle",
-                                e.lifecycle.map_or(Json::Null, Json::from),
+                                e.lifecycle.map_or(Json::Null, LegacyNumber::number),
                             ),
                             ("afi", e.query.afi.map_or(Json::Null, Json::from)),
                             ("safi", e.query.safi.map_or(Json::Null, Json::from)),
@@ -1193,7 +1200,7 @@ fn expectation_document(
 fn expectation_witness(store: &VerifiedStore, oi: usize, ri: Option<usize>, full: bool) -> Json {
     Json::object([
         ("reference", observation_reference(store, oi)),
-        ("route_index", ri.map_or(Json::Null, Json::from)),
+        ("route_index", ri.map_or(Json::Null, LegacyNumber::number)),
         (
             "evidence",
             if full {
@@ -1934,7 +1941,7 @@ fn changes_document(
             Json::object([
                 ("coverage_scope", "selector_fields".into()),
                 ("source_coverage", "unknown".into()),
-                ("uncertain_occurrences", availability.len().into()),
+                ("uncertain_occurrences", availability.len().number()),
                 (
                     "witnesses",
                     Json::array(availability.iter().map(|a| {
@@ -1943,7 +1950,7 @@ fn changes_document(
                                 "reference",
                                 observation_reference(store, a.observation_index),
                             ),
-                            ("route_index", a.route_index.into()),
+                            ("route_index", a.route_index.number()),
                             ("match_disposition", a.match_disposition.into()),
                             (
                                 "unavailable_fields",
@@ -1965,7 +1972,7 @@ fn changes_document(
                 SourceItem::Observation(oi) => {
                     let o = &store.observations[oi];
                     Json::object([
-                        ("ordinal", ordinal.into()),
+                        ("ordinal", ordinal.number()),
                         (
                             "kind",
                             c.route_index
@@ -2001,7 +2008,10 @@ fn changes_document(
                         ),
                         ("native_scope", inventory.scope(oi).json()),
                         ("reference", observation_reference(store, oi)),
-                        ("route_index", c.route_index.map_or(Json::Null, Json::from)),
+                        (
+                            "route_index",
+                            c.route_index.map_or(Json::Null, LegacyNumber::number),
+                        ),
                         (
                             "normalized_observation",
                             if full {
@@ -2015,7 +2025,7 @@ fn changes_document(
                             c.before.map_or(Json::Null, |(bo, br)| {
                                 Json::object([
                                     ("observation", observation_reference(store, bo)),
-                                    ("route_index", br.into()),
+                                    ("route_index", br.number()),
                                 ])
                             }),
                         ),
@@ -2048,7 +2058,7 @@ fn changes_document(
                     ])
                 }
                 SourceItem::CapturedBoundary(ei) => Json::object([
-                    ("ordinal", ordinal.into()),
+                    ("ordinal", ordinal.number()),
                     ("kind", store.captured_source_events[ei].kind.name().into()),
                     ("difference", c.difference.into()),
                     ("native_partition_id", store.namespace.clone().into()),
@@ -2057,9 +2067,9 @@ fn changes_document(
                 SourceItem::ImportedBoundary(ei) => {
                     let e = &store.imported_source_events[ei];
                     Json::object([
-                        ("ordinal", ordinal.into()),
+                        ("ordinal", ordinal.number()),
                         ("kind", format!("{:?}", e.kind).into()),
-                        ("source_record_index", e.source_record_index.into()),
+                        ("source_record_index", e.source_record_index.number()),
                         ("difference", c.difference.into()),
                         ("reference", e.reference.clone()),
                         ("source_id", e.source_id.clone().into()),

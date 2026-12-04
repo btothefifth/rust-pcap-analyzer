@@ -9,6 +9,7 @@ use pcap_evidence_bgp::{
     session::layout::SessionState, wire::PcapMetadata, wire::PeerRelationship,
 };
 use pcap_evidence_core::depth::Limits;
+use pcap_evidence_core::json::LegacyNumber;
 use pcap_evidence_core::{
     json::Json,
     provenance::{EvidenceBytes, PacketId},
@@ -616,7 +617,12 @@ fn missing_internal_local_pref_is_typed_incompleteness_not_mandatory_treat_as_wi
 #[test]
 fn valid_peer_dependent_attributes_follow_explicit_relationship() {
     let cases: &[(u8, &[u8], &str, Json)] = &[
-        (5, &[0, 0, 0, 42], "local_preference", Json::from(42u64)),
+        (
+            5,
+            &[0, 0, 0, 42],
+            "local_preference",
+            LegacyNumber::number(42u64),
+        ),
         (9, &[192, 0, 2, 9], "originator_id", Json::from("192.0.2.9")),
         (
             10,

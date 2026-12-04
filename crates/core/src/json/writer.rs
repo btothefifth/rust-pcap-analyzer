@@ -171,7 +171,10 @@ mod tests {
             ("empty", Json::array([])),
             ("nothing", Json::Null),
             ("flags", Json::array([true.into(), false.into()])),
-            ("numbers", Json::array([0u64.into(), u64::MAX.into()])),
+            (
+                "numbers",
+                Json::array([Json::Number(0), Json::Number(u64::MAX)]),
+            ),
             ("controls", controls.into()),
             ("quoted", "a\"b\\c/\u{7f}\u{e9}\u{1f600}".into()),
             ("nested", Json::object([("inner", Json::object([]))])),

@@ -14,6 +14,7 @@ use pcap_evidence_bgp::{
     wire::PcapMetadata,
 };
 use pcap_evidence_core::depth::Limits;
+use pcap_evidence_core::json::LegacyNumber;
 use pcap_evidence_core::{
     json::Json,
     provenance::{EvidenceBytes, PacketId},
@@ -260,7 +261,7 @@ fn accepted_versions_keep_exact_occurrences_across_reused_labels_and_lifecycles(
         );
         assert_eq!(
             get(&o.occurrence_ref, "captured_lifecycle"),
-            &life.unwrap().into()
+            &life.unwrap().number()
         );
         assert_eq!(
             get(&o.occurrence_ref, "normalized_observation_sha256"),

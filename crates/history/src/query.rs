@@ -10,6 +10,7 @@ use crate::{
     workspace::{self, Seal, JOURNAL, PACKETS, RANGES},
     Error, Result,
 };
+use pcap_evidence_core::json::LegacyNumber;
 use pcap_evidence_core::{
     json::Json,
     provenance::{EvidenceBytes, PacketId},
@@ -530,7 +531,7 @@ impl RangeReport {
                 ("status", p.status.as_str().into()),
                 (
                     "observation_ids",
-                    Json::array(p.observations.iter().map(|&i| Json::from(i))),
+                    Json::array(p.observations.iter().map(|&i| LegacyNumber::number(i))),
                 ),
                 (
                     "bytes_hex",
@@ -542,7 +543,7 @@ impl RangeReport {
         });
         let observations = self.observations.iter().enumerate().map(|(i, o)| {
             Json::object([
-                ("id", i.into()),
+                ("id", i.number()),
                 ("journal_sequence", o.row.ordinal.to_string().into()),
                 ("packet", o.input.frame().to_string().into()),
                 ("start", o.row.start.to_string().into()),
@@ -558,7 +559,7 @@ impl RangeReport {
                     sha256::hex(&o.decision.before).into(),
                 ),
                 ("state_after_sha256", sha256::hex(&o.decision.after).into()),
-                ("tcp_header_bytes", o.input.header_bytes().into()),
+                ("tcp_header_bytes", o.input.header_bytes().number()),
                 (
                     "payload_sha256",
                     sha256::hex(&sha256::digest(o.input.payload())).into(),

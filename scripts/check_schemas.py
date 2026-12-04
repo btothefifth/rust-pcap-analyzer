@@ -47,6 +47,7 @@ BY_ID = {
     "pcap-evidence.bgp.association.v3": "bgp.association.v3.schema.json",
     "pcap-evidence.bgp.captured-source-event.v2": "bgp.captured-source-event.v2.schema.json",
     "pcap-evidence.interpretation.v1": "interpretation.v1.schema.json",
+    "pcap-evidence.container-inspection.v1": "container-inspection.v1.schema.json",
 }
 # decoder_version -> schema file, for objects without a schema member.
 BY_DECODER = {"product-framing/2": "product-framing.v2.schema.json"}
@@ -55,25 +56,32 @@ VECTOR_ONLY = {
     "bgp.association.v3.schema.json": "tools/tests/test_bgp_persisted_evidence_schema_vectors.py",
     "bgp.captured-source-event.v2.schema.json": "tools/tests/test_product_schemas.py",
     "bgp.route-occurrence-reference.schema.json": "tools/tests/test_product_schemas.py",
+    "container-inspection.v1.schema.json": "tools/tests/test_product_schemas.py",
     "interpretation.v1.schema.json": "tools/tests/test_product_schemas.py",
 }
 
 
-def documents(text: str) -> list:
-    """The JSON values in one output: a document, NDJSON lines, or none."""
+def documents(text: str) -> tuple[list, int | None]:
+    """The JSON values in one output (a document, NDJSON lines, or none for
+    text that is not JSON), and the first line number that does not parse in an
+    output whose other lines are NDJSON: such an output is malformed, never
+    skipped."""
     try:
-        return [json.loads(text)]
+        return [json.loads(text)], None
     except ValueError:
         pass
     values = []
-    for line in text.splitlines():
+    broken = None
+    for number, line in enumerate(text.splitlines(), 1):
         if not line.strip():
             continue
         try:
             values.append(json.loads(line))
         except ValueError:
-            return []
-    return values
+            broken = broken or number
+    if broken is not None and not values:
+        return [], None
+    return values, broken
 
 
 def outputs(case: dict):
@@ -128,7 +136,12 @@ def main() -> int:
 
     for case_name, case in cases.items():
         for field, text in outputs(case):
-            for document in documents(text):
+            values, broken = documents(text)
+            if broken is not None:
+                failures.append(
+                    f"{case_name} {field}: line {broken} is not JSON in an NDJSON output"
+                )
+            for document in values:
                 for value in objects(document):
                     where = f"{case_name} {field}"
                     sid = value.get("schema")

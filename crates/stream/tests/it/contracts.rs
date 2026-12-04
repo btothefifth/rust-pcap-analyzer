@@ -676,3 +676,36 @@ fn packet_events_carry_the_bytes_the_stream_read() {
             .unwrap();
     }
 }
+
+#[test]
+fn the_source_budget_reads_no_byte_past_it_and_names_itself() {
+    let b = capture(&[udp(&dns(), 40000, 40001)]);
+    let budget = |bytes: usize| StreamConfig {
+        max_source_bytes: bytes as u64,
+        ..StreamConfig::default()
+    };
+    // A source of exactly the budget completes.
+    let (summary, _) = analyze(&b, budget(b.len()));
+    assert_eq!(summary.source_bytes, b.len() as u64);
+    // One byte more is the budget failure: typed, with the consumed prefix
+    // ending at the budget.
+    let short = b.len() - 1;
+    let registry = Registry::builtins(&budget(short)).unwrap();
+    let mut out = Collect::default();
+    let error = analyze_reader(&b[..], budget(short), &registry, &mut out).unwrap_err();
+    assert_eq!(
+        (error.code, error.field),
+        (
+            pcap_evidence_stream::ErrorCode::LimitExceeded,
+            "source_bytes"
+        )
+    );
+    let aborted = out.events.last().unwrap();
+    assert_eq!(aborted.kind(), EventKind::CaptureAborted);
+    let pcap_evidence_stream::events::Payload::CaptureAborted(aborted) = &aborted.data else {
+        panic!("capture.aborted payload");
+    };
+    assert_eq!(aborted.error, error);
+    assert_eq!(aborted.consumed_bytes, short as u64);
+    assert_eq!(aborted.consumed_prefix_sha256, sha256::digest(&b[..short]));
+}

@@ -213,7 +213,7 @@ def cases():
             "response",
             "0203170104813412",
             "decoded_subset",
-            [("time", 0, "4660")],
+            [("time", 0, 4660)],
             [],
         ),
         ("dnp-unknown", "dnp3", "response", "63630701010200000081", "unsupported", [], []),

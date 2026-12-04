@@ -117,15 +117,43 @@
       },
       "additionalProperties": false
     },
-    "witness": {
+    "packet_ref": {
       "type": "object",
       "required": [
-        "sha256",
+        "frame",
+        "record_offset"
+      ],
+      "properties": {
+        "frame": {
+          "$ref": "#/$defs/dec"
+        },
+        "record_offset": {
+          "$ref": "#/$defs/dec"
+        }
+      },
+      "additionalProperties": false
+    },
+    "witness": {
+      "$comment": "Core Evidence of a byte range, its spans relative to the range. A tail past the report's span budget lists no spans and no packets.",
+      "type": "object",
+      "required": [
+        "byte_length",
+        "reconstructed_sha256",
+        "packets",
         "spans"
       ],
       "properties": {
-        "sha256": {
+        "byte_length": {
+          "$ref": "#/$defs/dec"
+        },
+        "reconstructed_sha256": {
           "$ref": "#/$defs/sha256"
+        },
+        "packets": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/packet_ref"
+          }
         },
         "spans": {
           "type": "array",
@@ -251,6 +279,12 @@
                       "anyOf": [
                         {
                           "type": "boolean"
+                        },
+                        {
+                          "$comment": "relative_milliseconds_16_unresolved: a u16.",
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 65535
                         },
                         {
                           "$ref": "#/$defs/dec"

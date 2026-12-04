@@ -14,6 +14,7 @@ use crate::model::status::SourceKind;
 use crate::render::claims;
 use crate::render::semantic_identity::capture_semantic_identity;
 use pcap_evidence_core::depth::{bad, Limits};
+use pcap_evidence_core::json::LegacyNumber;
 use pcap_evidence_core::{json::Json, Error, Result};
 
 pub const SCHEMA: &str = "pcap-evidence.bgp.route-evidence.v1";
@@ -76,11 +77,11 @@ pub(crate) fn attribute_range(a: &AttributeRange) -> Json {
     let mut fields = vec![
         ("type", a.code.into()),
         ("flags", a.flags.into()),
-        ("start", a.start.into()),
-        ("end", a.end.into()),
+        ("start", a.start.number()),
+        ("end", a.end.number()),
         ("sha256", a.sha256.clone().into()),
-        ("value_start", a.value_start.into()),
-        ("value_end", a.end.into()),
+        ("value_start", a.value_start.number()),
+        ("value_end", a.end.number()),
         ("decoded", a.value.clone()),
         ("interpretation", a.interpretation.as_str().into()),
         ("repetition", a.repetition.as_str().into()),
@@ -113,10 +114,25 @@ pub(crate) fn as4_reconstruction(r: &As4Reconstruction) -> Json {
             "effective_aggregator",
             optional(r.effective_aggregator.clone()),
         ),
-        ("base_as_path_start", optional(r.base_as_path_start)),
-        ("as4_path_start", optional(r.as4_path_start)),
-        ("base_aggregator_start", optional(r.base_aggregator_start)),
-        ("as4_aggregator_start", optional(r.as4_aggregator_start)),
+        (
+            "base_as_path_start",
+            r.base_as_path_start
+                .map_or(Json::Null, LegacyNumber::number),
+        ),
+        (
+            "as4_path_start",
+            r.as4_path_start.map_or(Json::Null, LegacyNumber::number),
+        ),
+        (
+            "base_aggregator_start",
+            r.base_aggregator_start
+                .map_or(Json::Null, LegacyNumber::number),
+        ),
+        (
+            "as4_aggregator_start",
+            r.as4_aggregator_start
+                .map_or(Json::Null, LegacyNumber::number),
+        ),
     ])
 }
 
@@ -127,8 +143,8 @@ pub(crate) fn malformed_attribute_envelope(m: Option<&MalformedAttributeEnvelope
     Json::object([
         ("reason", m.reason.as_str().into()),
         ("type", optional(m.code)),
-        ("start", m.start.into()),
-        ("end", m.end.into()),
+        ("start", m.start.number()),
+        ("end", m.end.number()),
         ("sha256", m.sha256.clone().into()),
     ])
 }
@@ -137,16 +153,16 @@ pub(crate) fn opaque_nlri(o: &OpaqueNlri) -> Json {
     let Some(route) = &o.route else {
         return Json::object([
             ("kind", o.kind.as_str().into()),
-            ("start", o.start.into()),
-            ("end", o.end.into()),
+            ("start", o.start.number()),
+            ("end", o.end.number()),
             ("sha256", o.sha256.clone().into()),
         ]);
     };
     let mut fields = vec![
         ("kind", o.kind.as_str().into()),
         ("action", route.action.as_str().into()),
-        ("start", o.start.into()),
-        ("end", o.end.into()),
+        ("start", o.start.number()),
+        ("end", o.end.number()),
         ("sha256", o.sha256.clone().into()),
         ("prefix", route.prefix.json()),
     ];
@@ -306,7 +322,7 @@ pub(crate) fn envelope(
         ("direction", source.direction.map_or(Json::Null, Json::from)),
         ("peer", source.peer.map_or(Json::Null, Json::String)),
         ("local", source.local.map_or(Json::Null, Json::String)),
-        ("generation", generation.into()),
+        ("generation", generation.number()),
         (
             "import_context",
             details.import_context.unwrap_or(Json::Null),
@@ -332,8 +348,8 @@ pub(crate) fn route_json(
     let mut value = Json::object([
         ("action", record.action.as_str().into()),
         ("prefix", record.prefix.json()),
-        ("field_start", record.start.into()),
-        ("field_end", record.end.into()),
+        ("field_start", record.start.number()),
+        ("field_end", record.end.number()),
         ("attributes", attributes(&record.attributes)),
         (
             "attribute_ranges",

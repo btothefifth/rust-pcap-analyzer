@@ -2,6 +2,7 @@
 use crate::budget::{Meter, MAX_SOURCE_BYTES};
 use crate::model::source::SourceRange;
 use pcap_evidence_core::depth::bad;
+use pcap_evidence_core::json::LegacyNumber;
 use pcap_evidence_core::{json::Json, sha256, Error, ErrorCode, Result};
 use std::collections::BTreeSet;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
@@ -749,8 +750,8 @@ pub(crate) fn hex(bytes: &[u8]) -> String {
 }
 pub(crate) fn range_json(range: &SourceRange) -> Json {
     Json::object([
-        ("start", range.start.into()),
-        ("end", range.end.into()),
+        ("start", range.start.number()),
+        ("end", range.end.number()),
         (
             "sha256",
             range.sha256.clone().map_or(Json::Null, Json::String),
