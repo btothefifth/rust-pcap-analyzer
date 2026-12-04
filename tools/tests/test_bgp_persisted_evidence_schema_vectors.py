@@ -68,6 +68,8 @@ class EvidenceVersions(unittest.TestCase):
 
     def test_every_written_source_event_is_admitted(self):
         # An MRT record without a replay event is referenced by its summary.
+        # A captured store's witness carries only the event and its index.
+        captured = ("side", "source_store", "note_plane", "source_event_index", "source_event")
         for event in (
             "pcap-evidence.bgp.mrt-session-event.v2",
             "pcap-evidence.bgp.mrt-record-summary.v1",
@@ -76,7 +78,10 @@ class EvidenceVersions(unittest.TestCase):
             "pcap-evidence.bgp.captured-source-event.v6",
         ):
             value = full_report()
-            value["selection_notes"][0]["witness"]["source_event"] = {"schema": event}
+            witness = value["selection_notes"][0]["witness"]
+            witness["source_event"] = {"schema": event}
+            validate(value, SCHEMA)
+            value["selection_notes"][0]["witness"] = {key: witness[key] for key in captured}
             validate(value, SCHEMA)
         value = full_report()
         value["selection_notes"][0]["witness"]["source_event"] = {
