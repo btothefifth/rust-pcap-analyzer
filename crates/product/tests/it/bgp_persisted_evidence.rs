@@ -177,7 +177,7 @@ fn occurrence_refs(x: &Value) -> Vec<&Value> {
 }
 /// Pins `output` as `tests/fixtures/schema_samples/<name>.json`.
 /// `tools/tests/test_product_schemas.py` validates every occurrence reference in
-/// the pinned samples against `docs/product/bgp-route-occurrence-reference.schema.json`;
+/// the pinned samples against `docs/schemas/bgp.route-occurrence-reference.schema.json`;
 /// pinning keeps that validation on exactly these outputs. Set
 /// `UPDATE_SCHEMA_SAMPLES=1` to rewrite the samples after an intended output change.
 #[track_caller]
@@ -186,9 +186,14 @@ fn schema_sample(name: &str, output: &str) {
         !occurrence_refs(&json::document(output)).is_empty(),
         "{name} has no occurrence references"
     );
+    pin_sample(&format!("{name}.json"), output);
+}
+/// Pins `output` under `tests/fixtures/schema_samples/`, where
+/// `tools/tests/test_product_schemas.py` validates it against its schema.
+fn pin_sample(name: &str, output: &str) {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures/schema_samples")
-        .join(format!("{name}.json"));
+        .join(name);
     if std::env::var("UPDATE_SCHEMA_SAMPLES").as_deref() == Ok("1") {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(&path, output).unwrap();
@@ -1050,6 +1055,10 @@ fn decoded_continuity_is_bound_to_source_and_cached_replay_is_inert() {
             );
             assert!(archive.observations[index].routes().is_empty());
         }
+        pin_sample(
+            "captured_source_event/decoded-gap-continuity.json",
+            &Json::array(events.iter().map(|e| e.json())).encode(),
+        );
     }
 }
 #[test]

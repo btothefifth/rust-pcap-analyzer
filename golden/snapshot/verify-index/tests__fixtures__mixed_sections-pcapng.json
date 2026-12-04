@@ -1,0 +1,5 @@
+{
+ "exit": 0,
+ "stderr": "",
+ "stdout": "{\"schema\":\"pcap-evidence.index-verification.v2\",\"verified\":true,\"capture_sha256\":\"6fa7f7950a7cd019bc2ce5b890f23919c94bb911233eb3f96806fc31d35dfc65\",\"packets\":\"4\"}\n"
+}

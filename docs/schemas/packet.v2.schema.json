@@ -1,0 +1,51 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:pcap-evidence.packet.v2",
+  "title": "One packet through a verified index, v2",
+  "$comment": "The `pcap-evidence packet` report (crates/snapshot/src/main.rs). Integer rule: a value typed 32 bits or narrower is a JSON number; a 64-bit or wider value (u64, i64, usize, i128) is a decimal string. Structural only: hashes, span arithmetic, cross-references and source binding are checked by code, not by this schema.",
+  "type": "object",
+  "required": [
+    "schema",
+    "capture_sha256",
+    "frame",
+    "length",
+    "packet_sha256",
+    "packet_hex"
+  ],
+  "properties": {
+    "schema": {
+      "const": "pcap-evidence.packet.v2"
+    },
+    "capture_sha256": {
+      "$ref": "#/$defs/sha256"
+    },
+    "frame": {
+      "$ref": "#/$defs/dec"
+    },
+    "length": {
+      "$ref": "#/$defs/dec"
+    },
+    "packet_sha256": {
+      "$ref": "#/$defs/sha256"
+    },
+    "packet_hex": {
+      "$ref": "#/$defs/hex"
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "dec": {
+      "$comment": "A 64-bit or wider integer (u64, i64, usize, i128): a decimal string.",
+      "type": "string",
+      "pattern": "^-?[0-9]+$"
+    },
+    "sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "hex": {
+      "type": "string",
+      "pattern": "^([0-9a-f]{2})*$"
+    }
+  }
+}

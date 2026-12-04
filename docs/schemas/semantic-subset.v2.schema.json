@@ -1,0 +1,379 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:pcap-evidence.semantic-subset.v2",
+  "title": "Protocol semantic subset report, v2",
+  "$comment": "A bounded protocol decoding report or its failure (crates/protocols/src/api/report.rs). Integer rule: a value typed 32 bits or narrower is a JSON number; a 64-bit or wider value (u64, i64, usize, i128) is a decimal string. Structural only: hashes, span arithmetic, cross-references and source binding are checked by code, not by this schema.",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/report"
+    },
+    {
+      "$ref": "#/$defs/failed"
+    }
+  ],
+  "$defs": {
+    "dec": {
+      "$comment": "A 64-bit or wider integer (u64, i64, usize, i128): a decimal string.",
+      "type": "string",
+      "pattern": "^-?[0-9]+$"
+    },
+    "u8": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 255
+    },
+    "sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "hex": {
+      "type": "string",
+      "pattern": "^([0-9a-f]{2})*$"
+    },
+    "error": {
+      "$comment": "Every error in a v2 output: the ErrorCode table and the stable field label.",
+      "type": "object",
+      "required": [
+        "code",
+        "field"
+      ],
+      "properties": {
+        "code": {
+          "enum": [
+            "io",
+            "usage",
+            "bad_magic",
+            "unsupported_version",
+            "truncated",
+            "invalid_length",
+            "length_mismatch",
+            "invalid_option",
+            "missing_interface",
+            "invalid_timestamp",
+            "inexact_timestamp",
+            "limit_exceeded",
+            "unsupported_link",
+            "unsupported_network",
+            "unsupported_transport",
+            "malformed_packet",
+            "checksum",
+            "sequence_ambiguous",
+            "protocol_framing",
+            "invalid_index",
+            "source_mismatch",
+            "invalid_label",
+            "output_exists",
+            "invariant"
+          ]
+        },
+        "field": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "span": {
+      "$comment": "Reconstructed bytes start..end came from the captured packet's bytes from packet_start.",
+      "type": "object",
+      "required": [
+        "frame",
+        "record_offset",
+        "packet_start",
+        "start",
+        "end"
+      ],
+      "properties": {
+        "frame": {
+          "$ref": "#/$defs/dec"
+        },
+        "record_offset": {
+          "$ref": "#/$defs/dec"
+        },
+        "packet_start": {
+          "$ref": "#/$defs/dec"
+        },
+        "start": {
+          "$ref": "#/$defs/dec"
+        },
+        "end": {
+          "$ref": "#/$defs/dec"
+        }
+      },
+      "additionalProperties": false
+    },
+    "range": {
+      "type": "object",
+      "required": [
+        "start",
+        "end"
+      ],
+      "properties": {
+        "start": {
+          "$ref": "#/$defs/dec"
+        },
+        "end": {
+          "$ref": "#/$defs/dec"
+        }
+      },
+      "additionalProperties": false
+    },
+    "witness": {
+      "type": "object",
+      "required": [
+        "sha256",
+        "spans"
+      ],
+      "properties": {
+        "sha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "spans": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/span"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "report": {
+      "type": "object",
+      "required": [
+        "schema",
+        "protocol",
+        "decoder",
+        "context",
+        "status",
+        "support",
+        "input_length",
+        "input_sha256",
+        "consumed",
+        "all_input_consumed",
+        "device_effect_established",
+        "normative_conformance_certified",
+        "source_binding",
+        "records",
+        "issues",
+        "undecoded_tail"
+      ],
+      "properties": {
+        "schema": {
+          "const": "pcap-evidence.semantic-subset.v2"
+        },
+        "protocol": {
+          "type": "string"
+        },
+        "decoder": {
+          "const": "independent-tier-a-subset/1"
+        },
+        "context": {
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "decoded_subset",
+            "incomplete",
+            "unsupported",
+            "rejected",
+            "limit_exceeded"
+          ]
+        },
+        "support": {
+          "const": "implemented-partial"
+        },
+        "input_length": {
+          "$ref": "#/$defs/dec"
+        },
+        "input_sha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "consumed": {
+          "$ref": "#/$defs/dec"
+        },
+        "all_input_consumed": {
+          "type": "boolean"
+        },
+        "device_effect_established": {
+          "const": false
+        },
+        "normative_conformance_certified": {
+          "const": false
+        },
+        "source_binding": {
+          "const": "inherited_from_parent_capture_or_run"
+        },
+        "records": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "kind",
+              "range",
+              "fields"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string"
+              },
+              "range": {
+                "$ref": "#/$defs/range"
+              },
+              "fields": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "name",
+                    "type",
+                    "value",
+                    "range",
+                    "basis",
+                    "bit",
+                    "evidence"
+                  ],
+                  "properties": {
+                    "name": {
+                      "type": "string"
+                    },
+                    "type": {
+                      "enum": [
+                        "unsigned",
+                        "signed",
+                        "boolean",
+                        "ieee754_binary32_bits",
+                        "ieee754_binary64_bits",
+                        "octets_sha256",
+                        "wire_milliseconds_48",
+                        "relative_milliseconds_16_unresolved"
+                      ]
+                    },
+                    "value": {
+                      "anyOf": [
+                        {
+                          "type": "boolean"
+                        },
+                        {
+                          "$ref": "#/$defs/dec"
+                        },
+                        {
+                          "$ref": "#/$defs/hex"
+                        },
+                        {
+                          "type": "object",
+                          "required": [
+                            "length",
+                            "sha256"
+                          ],
+                          "properties": {
+                            "length": {
+                              "$ref": "#/$defs/dec"
+                            },
+                            "sha256": {
+                              "$ref": "#/$defs/sha256"
+                            }
+                          },
+                          "additionalProperties": false
+                        }
+                      ]
+                    },
+                    "range": {
+                      "$ref": "#/$defs/range"
+                    },
+                    "basis": {
+                      "type": "string"
+                    },
+                    "bit": {
+                      "anyOf": [
+                        {
+                          "type": "null"
+                        },
+                        {
+                          "$ref": "#/$defs/u8"
+                        }
+                      ]
+                    },
+                    "evidence": {
+                      "$ref": "#/$defs/witness"
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "issues": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "code",
+              "range"
+            ],
+            "properties": {
+              "code": {
+                "type": "string"
+              },
+              "range": {
+                "$ref": "#/$defs/range"
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "undecoded_tail": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "object",
+              "required": [
+                "range",
+                "evidence"
+              ],
+              "properties": {
+                "range": {
+                  "$ref": "#/$defs/range"
+                },
+                "evidence": {
+                  "$ref": "#/$defs/witness"
+                }
+              },
+              "additionalProperties": false
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "failed": {
+      "type": "object",
+      "required": [
+        "schema",
+        "status",
+        "error",
+        "device_effect_established"
+      ],
+      "properties": {
+        "schema": {
+          "const": "pcap-evidence.semantic-subset.v2"
+        },
+        "status": {
+          "enum": [
+            "limit_exceeded",
+            "rejected"
+          ]
+        },
+        "error": {
+          "$ref": "#/$defs/error"
+        },
+        "device_effect_established": {
+          "const": false
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

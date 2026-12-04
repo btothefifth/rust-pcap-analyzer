@@ -3,11 +3,10 @@
 import json
 import unittest
 
-import jsonschema
-
+from tools.schemas import ValidationError, validate
 from tools.tests import ROOT
 
-SCHEMA = json.loads((ROOT / "docs/product/bgp-association.schema.json").read_text())
+SCHEMA = json.loads((ROOT / "docs/schemas/bgp.association.schema.json").read_text())
 
 
 def report(version, input_version, side):
@@ -67,23 +66,23 @@ def report(version, input_version, side):
 class Versions(unittest.TestCase):
     def test_old_flow_security_remain_v1(self):
         for side in ("internal_flow", "internal_security"):
-            jsonschema.validate(report(1, 1, side), SCHEMA)
+            validate(report(1, 1, side), SCHEMA)
 
     def test_route_projection_requires_v2(self):
-        jsonschema.validate(report(2, 2, "route_evidence"), SCHEMA)
+        validate(report(2, 2, "route_evidence"), SCHEMA)
         typed = report(2, 2, "route_evidence")
         typed["internal_evidence"][0]["evidence"]["native_disposition"] = {
             "action": "announce",
             "current": False,
         }
-        jsonschema.validate(typed, SCHEMA)
+        validate(typed, SCHEMA)
         for disposition in (
             {"action": "reset", "current": False},
             {"action": "announce", "current": "false"},
         ):
             typed["internal_evidence"][0]["evidence"]["native_disposition"] = disposition
-            with self.assertRaises(jsonschema.ValidationError):
-                jsonschema.validate(typed, SCHEMA)
+            with self.assertRaises(ValidationError):
+                validate(typed, SCHEMA)
 
     def test_mixed_versions_and_wrong_side_are_rejected(self):
         for version, input_version, side in (
@@ -92,12 +91,12 @@ class Versions(unittest.TestCase):
             (2, 2, "internal_flow"),
             (2, 1, "internal_security"),
         ):
-            with self.assertRaises(jsonschema.ValidationError):
-                jsonschema.validate(report(version, input_version, side), SCHEMA)
+            with self.assertRaises(ValidationError):
+                validate(report(version, input_version, side), SCHEMA)
         bad = report(2, 2, "route_evidence")
         bad["source_authority_established"] = True
-        with self.assertRaises(jsonschema.ValidationError):
-            jsonschema.validate(bad, SCHEMA)
+        with self.assertRaises(ValidationError):
+            validate(bad, SCHEMA)
 
 
 if __name__ == "__main__":

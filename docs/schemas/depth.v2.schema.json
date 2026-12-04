@@ -1,0 +1,398 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:pcap-evidence.depth.v2",
+  "title": "Protocol depth report, v2",
+  "$comment": "An independent bounded protocol decoding (crates/protocols/src/depth/model.rs), the depth sink's failure object for one (crates/product/src/deep/sink.rs, outcome), or the depth engine's declaration in its capture.start extension `depth_engine` (crates/product/src/deep/sink.rs). Field values are as the decoder rendered them: wire_unsigned and wire_signed values are u64/i64 and so decimal strings. Integer rule: a value typed 32 bits or narrower is a JSON number; a 64-bit or wider value (u64, i64, usize, i128) is a decimal string. Structural only: hashes, span arithmetic, cross-references and source binding are checked by code, not by this schema.",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/report"
+    },
+    {
+      "$ref": "#/$defs/failed"
+    },
+    {
+      "$ref": "#/$defs/engine"
+    }
+  ],
+  "$defs": {
+    "dec": {
+      "$comment": "A 64-bit or wider integer (u64, i64, usize, i128): a decimal string.",
+      "type": "string",
+      "pattern": "^-?[0-9]+$"
+    },
+    "sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "hex": {
+      "type": "string",
+      "pattern": "^([0-9a-f]{2})*$"
+    },
+    "error": {
+      "$comment": "Every error in a v2 output: the ErrorCode table and the stable field label.",
+      "type": "object",
+      "required": [
+        "code",
+        "field"
+      ],
+      "properties": {
+        "code": {
+          "enum": [
+            "io",
+            "usage",
+            "bad_magic",
+            "unsupported_version",
+            "truncated",
+            "invalid_length",
+            "length_mismatch",
+            "invalid_option",
+            "missing_interface",
+            "invalid_timestamp",
+            "inexact_timestamp",
+            "limit_exceeded",
+            "unsupported_link",
+            "unsupported_network",
+            "unsupported_transport",
+            "malformed_packet",
+            "checksum",
+            "sequence_ambiguous",
+            "protocol_framing",
+            "invalid_index",
+            "source_mismatch",
+            "invalid_label",
+            "output_exists",
+            "invariant"
+          ]
+        },
+        "field": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "packet_ref": {
+      "type": "object",
+      "required": [
+        "frame",
+        "record_offset"
+      ],
+      "properties": {
+        "frame": {
+          "$ref": "#/$defs/dec"
+        },
+        "record_offset": {
+          "$ref": "#/$defs/dec"
+        }
+      },
+      "additionalProperties": false
+    },
+    "span": {
+      "$comment": "Reconstructed bytes start..end came from the captured packet's bytes from packet_start.",
+      "type": "object",
+      "required": [
+        "frame",
+        "record_offset",
+        "packet_start",
+        "start",
+        "end"
+      ],
+      "properties": {
+        "frame": {
+          "$ref": "#/$defs/dec"
+        },
+        "record_offset": {
+          "$ref": "#/$defs/dec"
+        },
+        "packet_start": {
+          "$ref": "#/$defs/dec"
+        },
+        "start": {
+          "$ref": "#/$defs/dec"
+        },
+        "end": {
+          "$ref": "#/$defs/dec"
+        }
+      },
+      "additionalProperties": false
+    },
+    "evidence": {
+      "$comment": "Core Evidence; the snapshot adds hex when the payload is included.",
+      "type": "object",
+      "required": [
+        "byte_length",
+        "reconstructed_sha256",
+        "packets",
+        "spans"
+      ],
+      "properties": {
+        "byte_length": {
+          "$ref": "#/$defs/dec"
+        },
+        "reconstructed_sha256": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/sha256"
+            }
+          ]
+        },
+        "packets": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/packet_ref"
+          }
+        },
+        "spans": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/span"
+          }
+        },
+        "hex": {
+          "$ref": "#/$defs/hex"
+        }
+      },
+      "additionalProperties": false
+    },
+    "data": {
+      "$comment": "Open data carried as its producer rendered it: any JSON value whose integers fit 32 bits; wider integers are decimal strings.",
+      "anyOf": [
+        {
+          "type": [
+            "null",
+            "boolean",
+            "string"
+          ]
+        },
+        {
+          "type": "integer",
+          "minimum": -2147483648,
+          "maximum": 4294967295
+        },
+        {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/data"
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/data"
+          }
+        }
+      ]
+    },
+    "nested": {
+      "$comment": "An object with its own schema id; it is validated against that id's schema file.",
+      "type": "object",
+      "required": [
+        "schema"
+      ],
+      "properties": {
+        "schema": {
+          "type": "string",
+          "pattern": "^pcap-evidence\\."
+        }
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/data"
+      }
+    },
+    "report": {
+      "type": "object",
+      "required": [
+        "schema",
+        "protocol",
+        "support",
+        "interpretation",
+        "device_effect_established",
+        "normative_conformance_certified",
+        "evidence",
+        "fields",
+        "notes"
+      ],
+      "properties": {
+        "schema": {
+          "const": "pcap-evidence.depth.v2"
+        },
+        "protocol": {
+          "type": "string"
+        },
+        "support": {
+          "type": "string"
+        },
+        "interpretation": {
+          "const": "independent_bounded_subset"
+        },
+        "device_effect_established": {
+          "const": false
+        },
+        "normative_conformance_certified": {
+          "const": false
+        },
+        "evidence": {
+          "$ref": "#/$defs/evidence"
+        },
+        "fields": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "name",
+              "value",
+              "start",
+              "end",
+              "basis"
+            ],
+            "properties": {
+              "name": {
+                "type": "string",
+                "maxLength": 256
+              },
+              "value": {
+                "anyOf": [
+                  {
+                    "allOf": [
+                      {
+                        "$ref": "#/$defs/nested"
+                      },
+                      {
+                        "properties": {
+                          "schema": {
+                            "enum": [
+                              "pcap-evidence.semantic-subset.v2"
+                            ]
+                          }
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "allOf": [
+                      {
+                        "$ref": "#/$defs/nested"
+                      },
+                      {
+                        "properties": {
+                          "schema": {
+                            "enum": [
+                              "pcap-evidence.modbus-alternatives.v2"
+                            ]
+                          }
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "$ref": "#/$defs/data"
+                  }
+                ]
+              },
+              "start": {
+                "$ref": "#/$defs/dec"
+              },
+              "end": {
+                "$ref": "#/$defs/dec"
+              },
+              "basis": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "notes": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "status",
+              "code",
+              "start",
+              "end"
+            ],
+            "properties": {
+              "status": {
+                "enum": [
+                  "observed",
+                  "candidate",
+                  "incomplete",
+                  "unsupported",
+                  "ambiguous",
+                  "rejected",
+                  "limited"
+                ]
+              },
+              "code": {
+                "type": "string"
+              },
+              "start": {
+                "$ref": "#/$defs/dec"
+              },
+              "end": {
+                "$ref": "#/$defs/dec"
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "failed": {
+      "type": "object",
+      "required": [
+        "schema",
+        "status",
+        "error",
+        "device_effect_established"
+      ],
+      "properties": {
+        "schema": {
+          "const": "pcap-evidence.depth.v2"
+        },
+        "status": {
+          "enum": [
+            "limited",
+            "incomplete",
+            "rejected"
+          ]
+        },
+        "error": {
+          "$ref": "#/$defs/error"
+        },
+        "device_effect_established": {
+          "const": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "engine": {
+      "type": "object",
+      "required": [
+        "schema",
+        "wire_semantics",
+        "device_maps",
+        "crypto"
+      ],
+      "properties": {
+        "schema": {
+          "const": "pcap-evidence.depth.v2"
+        },
+        "wire_semantics": {
+          "const": "bounded_independent_subsets"
+        },
+        "device_maps": {
+          "const": "explicit_caller_supplied_only"
+        },
+        "crypto": {
+          "const": "not_automatically_enabled"
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

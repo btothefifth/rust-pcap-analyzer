@@ -1,0 +1,160 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:pcap-evidence.modbus-alternatives.v2",
+  "title": "Modbus role alternatives, v2",
+  "$comment": "A Modbus message decoded under each role it may have (crates/protocols/src/modbus/fields.rs). Each interpretation is a semantic-subset.v2 object. Integer rule: a value typed 32 bits or narrower is a JSON number; a 64-bit or wider value (u64, i64, usize, i128) is a decimal string. Structural only: hashes, span arithmetic, cross-references and source binding are checked by code, not by this schema.",
+  "oneOf": [
+    {
+      "type": "object",
+      "required": [
+        "schema",
+        "selection",
+        "interpretations",
+        "device_effect_established"
+      ],
+      "properties": {
+        "schema": {
+          "const": "pcap-evidence.modbus-alternatives.v2"
+        },
+        "selection": {
+          "enum": [
+            "unresolved_role",
+            "caller_supplied_role"
+          ]
+        },
+        "interpretations": {
+          "type": "array",
+          "items": {
+            "allOf": [
+              {
+                "$ref": "#/$defs/nested"
+              },
+              {
+                "properties": {
+                  "schema": {
+                    "enum": [
+                      "pcap-evidence.semantic-subset.v2"
+                    ]
+                  }
+                }
+              }
+            ]
+          }
+        },
+        "device_effect_established": {
+          "const": false
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": [
+        "schema",
+        "status",
+        "error"
+      ],
+      "properties": {
+        "schema": {
+          "const": "pcap-evidence.modbus-alternatives.v2"
+        },
+        "status": {
+          "const": "limit_exceeded"
+        },
+        "error": {
+          "$ref": "#/$defs/error"
+        }
+      },
+      "additionalProperties": false
+    }
+  ],
+  "$defs": {
+    "error": {
+      "$comment": "Every error in a v2 output: the ErrorCode table and the stable field label.",
+      "type": "object",
+      "required": [
+        "code",
+        "field"
+      ],
+      "properties": {
+        "code": {
+          "enum": [
+            "io",
+            "usage",
+            "bad_magic",
+            "unsupported_version",
+            "truncated",
+            "invalid_length",
+            "length_mismatch",
+            "invalid_option",
+            "missing_interface",
+            "invalid_timestamp",
+            "inexact_timestamp",
+            "limit_exceeded",
+            "unsupported_link",
+            "unsupported_network",
+            "unsupported_transport",
+            "malformed_packet",
+            "checksum",
+            "sequence_ambiguous",
+            "protocol_framing",
+            "invalid_index",
+            "source_mismatch",
+            "invalid_label",
+            "output_exists",
+            "invariant"
+          ]
+        },
+        "field": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "data": {
+      "$comment": "Open data carried as its producer rendered it: any JSON value whose integers fit 32 bits; wider integers are decimal strings.",
+      "anyOf": [
+        {
+          "type": [
+            "null",
+            "boolean",
+            "string"
+          ]
+        },
+        {
+          "type": "integer",
+          "minimum": -2147483648,
+          "maximum": 4294967295
+        },
+        {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/data"
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/data"
+          }
+        }
+      ]
+    },
+    "nested": {
+      "$comment": "An object with its own schema id; it is validated against that id's schema file.",
+      "type": "object",
+      "required": [
+        "schema"
+      ],
+      "properties": {
+        "schema": {
+          "type": "string",
+          "pattern": "^pcap-evidence\\."
+        }
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/data"
+      }
+    }
+  }
+}

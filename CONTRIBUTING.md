@@ -24,16 +24,14 @@ them. Each gate writes its log to `out/check/<commit>/`, which git ignores.
 `python3 scripts/check.py --list` prints the gates, and any gate can be run by
 name.
 
-Two development-only Python packages are needed. `ruff` (the `python-lint`
-gate) is looked for in the ignored `.local-tooling/venv` first, then on `PATH`.
-`jsonschema` is imported by the Python schema tests, which `check.py` runs with
-the interpreter that runs it, so it must be importable by that `python3`, not
-only by the venv. The Rust tests need no Python.
+One development-only Python package is needed: `ruff` (the `python-lint`
+gate), looked for in the ignored `.local-tooling/venv` first, then on `PATH`.
+Schemas are validated by `tools/schemas.py`, which uses the standard library
+only. The Rust tests need no Python.
 
 ```sh
 python3 -m venv .local-tooling/venv
 .local-tooling/venv/bin/python -m pip install -r scripts/requirements-dev.txt
-python3 -c "import jsonschema"   # must succeed; install it for python3 if not
 ```
 
 Format Python with `.local-tooling/venv/bin/ruff format .`.

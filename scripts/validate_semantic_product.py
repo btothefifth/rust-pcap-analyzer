@@ -11,11 +11,27 @@ import subprocess
 import sys
 from pathlib import Path
 
-from jsonschema import Draft202012Validator
-
 from tools.product.tlv import events as tlv_events
+from tools.schemas import Validator
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def check_subsets(validators: dict, value, where: str) -> None:
+    """Validate `value` and every object nested in it that carries a semantic schema id."""
+    stack = [value]
+    while stack:
+        item = stack.pop()
+        if isinstance(item, dict):
+            validator = validators.get(item.get("schema"))
+            if validator is not None:
+                errors = validator.errors(item)
+                if errors:
+                    raise AssertionError(f"{where}: {item['schema']}: " + "; ".join(errors[:3]))
+            stack.extend(item.values())
+        elif isinstance(item, list):
+            stack.extend(item)
+
 
 FIXTURES = (
     "dnp3_split_conflict.pcap",
@@ -173,9 +189,12 @@ def main() -> int:
     fixture_root = ROOT / "fixtures" / "semantics"
     output_dir = args.output_dir.resolve()
     output_dir.mkdir(parents=True, exist_ok=False)
-    validator = Draft202012Validator(
-        json.loads((ROOT / "docs/semantics/semantic.schema.json").read_text())
-    )
+    validators = {
+        f"pcap-evidence.{name}": Validator(
+            json.loads((ROOT / f"docs/schemas/{name}.schema.json").read_text())
+        )
+        for name in ("semantic-subset.v2", "modbus-alternatives.v2")
+    }
     results = []
     for fixture_name in FIXTURES:
         capture = fixture_root / fixture_name
@@ -202,7 +221,7 @@ def main() -> int:
             raise AssertionError(f"{capture.name}: incorrect source hash")
         for event in ndjson:
             if "semantic_subset" in event["data"]:
-                validator.validate(event["data"]["semantic_subset"])
+                check_subsets(validators, event["data"]["semantic_subset"], capture.name)
         if fixture_name == "modbus_fc23_split.pcap":
             verify_split_fc23(ndjson, capture)
         if fixture_name == "modbus_interleaved.pcap":

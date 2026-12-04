@@ -1,7 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "urn:pcap-evidence:product-framing:v1",
-  "$comment": "Message-relative ranges; source-span composition and arithmetic are checked by code, not by this structural schema.",
+  "$id": "urn:pcap-evidence.product-framing.v2",
+  "title": "Product framing decoding, product-framing/2",
+  "$comment": "A product framing decoding (crates/product/src/protocols/mod.rs, Decoded::json), identified by decoder_version rather than a schema member. It appears as a network.observed event's data, beside the link fields. Message-relative ranges; arithmetic is checked by code. Integer rule: a value typed 32 bits or narrower is a JSON number; a 64-bit or wider value (u64, i64, usize, i128) is a decimal string. Structural only: hashes, span arithmetic, cross-references and source binding are checked by code, not by this schema.",
   "type": "object",
   "required": [
     "protocol",
@@ -50,17 +51,20 @@
       ]
     },
     "decoder_version": {
-      "const": "product-framing/1"
+      "const": "product-framing/2"
     },
     "support": {
-      "const": "metadata-only"
+      "type": "string"
     },
     "consumed": {
-      "type": "string",
-      "pattern": "^(0|[1-9][0-9]{0,19})$"
+      "$ref": "#/$defs/dec"
     },
     "fields": {
-      "type": "object"
+      "$comment": "Frame::num takes a u64, so every numeric framing field is a decimal string; text fields are strings.",
+      "type": "object",
+      "additionalProperties": {
+        "type": "string"
+      }
     },
     "field_ranges": {
       "type": "array",
@@ -76,12 +80,10 @@
             "type": "string"
           },
           "start": {
-            "type": "string",
-            "pattern": "^(0|[1-9][0-9]{0,19})$"
+            "$ref": "#/$defs/dec"
           },
           "end": {
-            "type": "string",
-            "pattern": "^(0|[1-9][0-9]{0,19})$"
+            "$ref": "#/$defs/dec"
           }
         },
         "additionalProperties": false
@@ -100,5 +102,11 @@
       "const": false
     }
   },
-  "additionalProperties": false
+  "$defs": {
+    "dec": {
+      "$comment": "A 64-bit or wider integer (u64, i64, usize, i128): a decimal string.",
+      "type": "string",
+      "pattern": "^-?[0-9]+$"
+    }
+  }
 }

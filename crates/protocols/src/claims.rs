@@ -3,7 +3,7 @@
 pub use pcap_evidence_core::claims::members;
 use pcap_evidence_core::claims::Claims;
 
-/// A depth report (`pcap-evidence.depth.v1`) and a protocol report
+/// A depth report (`pcap-evidence.depth.v2`) and a protocol report
 /// ([`crate::api::report`]).
 pub const REPORT: Claims = &[
     ("device_effect_established", false),

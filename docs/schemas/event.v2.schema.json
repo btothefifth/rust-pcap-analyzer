@@ -1,0 +1,1951 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:pcap-evidence.event.v2",
+  "title": "Stream event, v2",
+  "$comment": "One event of a pcap-stream or pcap-product NDJSON run (crates/stream/src/events.rs and events/payload.rs). The root describes the event object; $defs/line is the NDJSON line around it, hash-chained under the domain pcap-evidence/event/v2. Data members named depth_* or product_* are sink extensions. Network observations, protocol messages and protocol issues carry open data. Integer rule: a value typed 32 bits or narrower is a JSON number; a 64-bit or wider value (u64, i64, usize, i128) is a decimal string. Structural only: hashes, span arithmetic, cross-references and source binding are checked by code, not by this schema.",
+  "type": "object",
+  "required": [
+    "schema",
+    "run_id",
+    "sequence",
+    "kind",
+    "status",
+    "source_binding",
+    "session",
+    "direction",
+    "protocol",
+    "stream_range",
+    "related_events",
+    "evidence",
+    "data"
+  ],
+  "properties": {
+    "schema": {
+      "const": "pcap-evidence.event.v2"
+    },
+    "run_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "sequence": {
+      "$ref": "#/$defs/dec"
+    },
+    "kind": {
+      "enum": [
+        "capture.start",
+        "capture.complete",
+        "capture.aborted",
+        "capture.metadata",
+        "packet.observed",
+        "network.observed",
+        "network.reassembled",
+        "flow.start",
+        "flow.end",
+        "stream.chunk",
+        "stream.gap",
+        "stream.conflict",
+        "protocol.detection",
+        "protocol.message",
+        "protocol.issue",
+        "transaction.candidate",
+        "dnp3.confirmation_candidate",
+        "diagnostic",
+        "coverage.boundary"
+      ]
+    },
+    "status": {
+      "$ref": "#/$defs/status"
+    },
+    "source_binding": {
+      "const": "requires_capture_complete"
+    },
+    "session": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "$ref": "#/$defs/dec"
+        }
+      ]
+    },
+    "direction": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "$ref": "#/$defs/u8"
+        }
+      ]
+    },
+    "protocol": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "stream_range": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "object",
+          "required": [
+            "start",
+            "end"
+          ],
+          "properties": {
+            "start": {
+              "$ref": "#/$defs/dec"
+            },
+            "end": {
+              "$ref": "#/$defs/dec"
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "related_events": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/dec"
+      }
+    },
+    "evidence": {
+      "$ref": "#/$defs/evidence"
+    },
+    "data": {
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "capture.start"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "$ref": "#/$defs/data.capture.start"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "capture.complete"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "$ref": "#/$defs/data.capture.complete"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "capture.aborted"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "$ref": "#/$defs/data.capture.aborted"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "capture.metadata"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "$ref": "#/$defs/data.capture.metadata"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "packet.observed"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "$ref": "#/$defs/data.packet.observed"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "network.observed"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "$ref": "#/$defs/data.network.observed"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "network.reassembled"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "$ref": "#/$defs/data.network.reassembled"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "flow.start"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "$ref": "#/$defs/data.flow.start"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "flow.end"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "$ref": "#/$defs/data.flow.end"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "stream.chunk"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "$ref": "#/$defs/data.stream.chunk"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "stream.gap"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "$ref": "#/$defs/data.stream.gap"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "stream.conflict"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "$ref": "#/$defs/data.stream.conflict"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "protocol.detection"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "$ref": "#/$defs/data.protocol.detection"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "protocol.message"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "$ref": "#/$defs/data.protocol.message"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "protocol.issue"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "$ref": "#/$defs/data.protocol.issue"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "transaction.candidate"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "$ref": "#/$defs/data.transaction.candidate"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "dnp3.confirmation_candidate"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "$ref": "#/$defs/data.dnp3.confirmation_candidate"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "diagnostic"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "$ref": "#/$defs/data.diagnostic"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "coverage.boundary"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "$ref": "#/$defs/data.coverage.boundary"
+          }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "dec": {
+      "$comment": "A 64-bit or wider integer (u64, i64, usize, i128): a decimal string.",
+      "type": "string",
+      "pattern": "^-?[0-9]+$"
+    },
+    "u8": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 255
+    },
+    "u16": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 65535
+    },
+    "u32": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 4294967295
+    },
+    "sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "hex": {
+      "type": "string",
+      "pattern": "^([0-9a-f]{2})*$"
+    },
+    "status": {
+      "enum": [
+        "observed",
+        "candidate",
+        "ambiguous",
+        "incomplete",
+        "unsupported",
+        "rejected"
+      ]
+    },
+    "error": {
+      "$comment": "Every error in a v2 output: the ErrorCode table and the stable field label.",
+      "type": "object",
+      "required": [
+        "code",
+        "field"
+      ],
+      "properties": {
+        "code": {
+          "enum": [
+            "io",
+            "usage",
+            "bad_magic",
+            "unsupported_version",
+            "truncated",
+            "invalid_length",
+            "length_mismatch",
+            "invalid_option",
+            "missing_interface",
+            "invalid_timestamp",
+            "inexact_timestamp",
+            "limit_exceeded",
+            "unsupported_link",
+            "unsupported_network",
+            "unsupported_transport",
+            "malformed_packet",
+            "checksum",
+            "sequence_ambiguous",
+            "protocol_framing",
+            "invalid_index",
+            "source_mismatch",
+            "invalid_label",
+            "output_exists",
+            "invariant"
+          ]
+        },
+        "field": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "packet_ref": {
+      "type": "object",
+      "required": [
+        "frame",
+        "record_offset"
+      ],
+      "properties": {
+        "frame": {
+          "$ref": "#/$defs/dec"
+        },
+        "record_offset": {
+          "$ref": "#/$defs/dec"
+        }
+      },
+      "additionalProperties": false
+    },
+    "span": {
+      "$comment": "Reconstructed bytes start..end came from the captured packet's bytes from packet_start.",
+      "type": "object",
+      "required": [
+        "frame",
+        "record_offset",
+        "packet_start",
+        "start",
+        "end"
+      ],
+      "properties": {
+        "frame": {
+          "$ref": "#/$defs/dec"
+        },
+        "record_offset": {
+          "$ref": "#/$defs/dec"
+        },
+        "packet_start": {
+          "$ref": "#/$defs/dec"
+        },
+        "start": {
+          "$ref": "#/$defs/dec"
+        },
+        "end": {
+          "$ref": "#/$defs/dec"
+        }
+      },
+      "additionalProperties": false
+    },
+    "evidence": {
+      "$comment": "Core Evidence; the snapshot adds hex when the payload is included.",
+      "type": "object",
+      "required": [
+        "byte_length",
+        "reconstructed_sha256",
+        "packets",
+        "spans"
+      ],
+      "properties": {
+        "byte_length": {
+          "$ref": "#/$defs/dec"
+        },
+        "reconstructed_sha256": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/sha256"
+            }
+          ]
+        },
+        "packets": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/packet_ref"
+          }
+        },
+        "spans": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/span"
+          }
+        },
+        "hex": {
+          "$ref": "#/$defs/hex"
+        }
+      },
+      "additionalProperties": false
+    },
+    "timestamp": {
+      "$comment": "unix_ns is null when the clock has no exact nanosecond projection; raw is null when the record has no timestamp.",
+      "type": "object",
+      "required": [
+        "unix_ns",
+        "raw"
+      ],
+      "properties": {
+        "unix_ns": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/dec"
+            }
+          ]
+        },
+        "raw": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "object",
+              "required": [
+                "ticks",
+                "resolution_code",
+                "offset_seconds"
+              ],
+              "properties": {
+                "ticks": {
+                  "$ref": "#/$defs/dec"
+                },
+                "resolution_code": {
+                  "anyOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "$ref": "#/$defs/u8"
+                    }
+                  ]
+                },
+                "offset_seconds": {
+                  "$ref": "#/$defs/dec"
+                }
+              },
+              "additionalProperties": false
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "data": {
+      "$comment": "Open data carried as its producer rendered it: any JSON value whose integers fit 32 bits; wider integers are decimal strings.",
+      "anyOf": [
+        {
+          "type": [
+            "null",
+            "boolean",
+            "string"
+          ]
+        },
+        {
+          "type": "integer",
+          "minimum": -2147483648,
+          "maximum": 4294967295
+        },
+        {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/data"
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/data"
+          }
+        }
+      ]
+    },
+    "line": {
+      "type": "object",
+      "required": [
+        "event",
+        "previous_sha256",
+        "event_sha256"
+      ],
+      "properties": {
+        "event": {
+          "$ref": "#"
+        },
+        "previous_sha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "event_sha256": {
+          "$ref": "#/$defs/sha256"
+        }
+      },
+      "additionalProperties": false
+    },
+    "stream_config": {
+      "type": "object",
+      "required": [
+        "max_active_keys",
+        "max_active_payload",
+        "window_payload",
+        "window_packets",
+        "idle_frames",
+        "max_tunnel_contexts",
+        "max_tunnel_depth",
+        "fragment_payload",
+        "max_event_bytes",
+        "max_plugin_bytes",
+        "max_plugin_events",
+        "max_detectors",
+        "max_probe_bytes",
+        "max_source_bytes",
+        "include_payload",
+        "allow_port_hints",
+        "parse_mode",
+        "overlap",
+        "checksums",
+        "idle_timeout_ns",
+        "dnp3_ports",
+        "modbus_ports",
+        "container_limits"
+      ],
+      "properties": {
+        "max_active_keys": {
+          "$ref": "#/$defs/dec"
+        },
+        "max_active_payload": {
+          "$ref": "#/$defs/dec"
+        },
+        "window_payload": {
+          "$ref": "#/$defs/dec"
+        },
+        "window_packets": {
+          "$ref": "#/$defs/dec"
+        },
+        "idle_frames": {
+          "$ref": "#/$defs/dec"
+        },
+        "max_tunnel_contexts": {
+          "$ref": "#/$defs/dec"
+        },
+        "max_tunnel_depth": {
+          "$ref": "#/$defs/dec"
+        },
+        "fragment_payload": {
+          "$ref": "#/$defs/dec"
+        },
+        "max_event_bytes": {
+          "$ref": "#/$defs/dec"
+        },
+        "max_plugin_bytes": {
+          "$ref": "#/$defs/dec"
+        },
+        "max_plugin_events": {
+          "$ref": "#/$defs/dec"
+        },
+        "max_detectors": {
+          "$ref": "#/$defs/dec"
+        },
+        "max_probe_bytes": {
+          "$ref": "#/$defs/dec"
+        },
+        "max_source_bytes": {
+          "$ref": "#/$defs/dec"
+        },
+        "include_payload": {
+          "type": "boolean"
+        },
+        "allow_port_hints": {
+          "type": "boolean"
+        },
+        "parse_mode": {
+          "enum": [
+            "strict",
+            "evidence"
+          ]
+        },
+        "overlap": {
+          "enum": [
+            "reject_conflict",
+            "first_observed",
+            "last_observed"
+          ]
+        },
+        "checksums": {
+          "enum": [
+            "observe",
+            "require_valid"
+          ]
+        },
+        "idle_timeout_ns": {
+          "$ref": "#/$defs/dec"
+        },
+        "dnp3_ports": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/u16"
+          }
+        },
+        "modbus_ports": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/u16"
+          }
+        },
+        "container_limits": {
+          "type": "object",
+          "required": [
+            "max_block_bytes",
+            "max_packet_bytes",
+            "max_interfaces",
+            "max_options",
+            "max_stream_span",
+            "max_fragment_sets",
+            "max_fragments_per_set",
+            "fragment_frame_lifetime",
+            "max_protocol_messages",
+            "max_application_bytes",
+            "max_correlation_checks"
+          ],
+          "properties": {
+            "max_block_bytes": {
+              "$ref": "#/$defs/dec"
+            },
+            "max_packet_bytes": {
+              "$ref": "#/$defs/dec"
+            },
+            "max_interfaces": {
+              "$ref": "#/$defs/dec"
+            },
+            "max_options": {
+              "$ref": "#/$defs/dec"
+            },
+            "max_stream_span": {
+              "$ref": "#/$defs/dec"
+            },
+            "max_fragment_sets": {
+              "$ref": "#/$defs/dec"
+            },
+            "max_fragments_per_set": {
+              "$ref": "#/$defs/dec"
+            },
+            "fragment_frame_lifetime": {
+              "$ref": "#/$defs/dec"
+            },
+            "max_protocol_messages": {
+              "$ref": "#/$defs/dec"
+            },
+            "max_application_bytes": {
+              "$ref": "#/$defs/dec"
+            },
+            "max_correlation_checks": {
+              "$ref": "#/$defs/dec"
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "flow_key": {
+      "type": "object",
+      "required": [
+        "source_ip",
+        "source_port",
+        "destination_ip",
+        "destination_port",
+        "transport",
+        "section",
+        "interface",
+        "link_interface",
+        "vlans",
+        "tunnel_path"
+      ],
+      "properties": {
+        "source_ip": {
+          "type": "string"
+        },
+        "source_port": {
+          "$ref": "#/$defs/u16"
+        },
+        "destination_ip": {
+          "type": "string"
+        },
+        "destination_port": {
+          "$ref": "#/$defs/u16"
+        },
+        "transport": {
+          "enum": [
+            "tcp",
+            "udp"
+          ]
+        },
+        "section": {
+          "$ref": "#/$defs/u32"
+        },
+        "interface": {
+          "$ref": "#/$defs/u32"
+        },
+        "link_interface": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/u32"
+            }
+          ]
+        },
+        "vlans": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/u16"
+          }
+        },
+        "tunnel_path": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "participant": {
+      "type": "object",
+      "required": [
+        "event",
+        "session",
+        "window",
+        "generation",
+        "direction",
+        "source",
+        "destination",
+        "function",
+        "sequence",
+        "unsolicited_namespace",
+        "confirmation_requested",
+        "link_direction",
+        "ambiguous_context",
+        "boundary_verified",
+        "evidence"
+      ],
+      "properties": {
+        "event": {
+          "$ref": "#/$defs/dec"
+        },
+        "session": {
+          "$ref": "#/$defs/dec"
+        },
+        "window": {
+          "$ref": "#/$defs/dec"
+        },
+        "generation": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/dec"
+            }
+          ]
+        },
+        "direction": {
+          "$ref": "#/$defs/u8"
+        },
+        "source": {
+          "$ref": "#/$defs/u16"
+        },
+        "destination": {
+          "$ref": "#/$defs/u16"
+        },
+        "function": {
+          "$ref": "#/$defs/u8"
+        },
+        "sequence": {
+          "$ref": "#/$defs/u8"
+        },
+        "unsolicited_namespace": {
+          "type": "boolean"
+        },
+        "confirmation_requested": {
+          "type": "boolean"
+        },
+        "link_direction": {
+          "type": "boolean"
+        },
+        "ambiguous_context": {
+          "type": "boolean"
+        },
+        "boundary_verified": {
+          "type": "boolean"
+        },
+        "evidence": {
+          "$ref": "#/$defs/evidence"
+        }
+      },
+      "additionalProperties": false
+    },
+    "read_mapping": {
+      "type": "object",
+      "required": [
+        "status",
+        "reason",
+        "request",
+        "response",
+        "starting_address_zero_based",
+        "quantity",
+        "request_address_adu_offset",
+        "request_quantity_adu_offset",
+        "response_values_adu_offset",
+        "value_layout",
+        "address_rule",
+        "padding_checked"
+      ],
+      "properties": {
+        "status": {
+          "$ref": "#/$defs/status"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "request": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/reference"
+            },
+            {
+              "$ref": "#/$defs/dec"
+            }
+          ]
+        },
+        "response": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/reference"
+            },
+            {
+              "$ref": "#/$defs/dec"
+            }
+          ]
+        },
+        "starting_address_zero_based": {
+          "$ref": "#/$defs/u16"
+        },
+        "quantity": {
+          "$ref": "#/$defs/u16"
+        },
+        "request_address_adu_offset": {
+          "$ref": "#/$defs/u32"
+        },
+        "request_quantity_adu_offset": {
+          "$ref": "#/$defs/u32"
+        },
+        "response_values_adu_offset": {
+          "$ref": "#/$defs/u32"
+        },
+        "value_layout": {
+          "type": "string"
+        },
+        "address_rule": {
+          "type": "string"
+        },
+        "padding_checked": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "reference": {
+      "type": "object",
+      "required": [
+        "application",
+        "message"
+      ],
+      "properties": {
+        "application": {
+          "$ref": "#/$defs/dec"
+        },
+        "message": {
+          "$ref": "#/$defs/dec"
+        }
+      },
+      "additionalProperties": false
+    },
+    "data.capture.start": {
+      "type": "object",
+      "required": [
+        "implementation",
+        "config",
+        "plugins",
+        "source_sha256",
+        "provenance_binding",
+        "reconstruction_scope"
+      ],
+      "properties": {
+        "implementation": {
+          "type": "string"
+        },
+        "config": {
+          "$ref": "#/$defs/stream_config"
+        },
+        "plugins": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "source_sha256": {
+          "type": "null"
+        },
+        "provenance_binding": {
+          "const": "run_id_until_successful_EOF"
+        },
+        "reconstruction_scope": {
+          "const": "bounded_active_windows_not_full_history"
+        }
+      },
+      "additionalProperties": false,
+      "patternProperties": {
+        "^(depth|product)_": {
+          "$ref": "#/$defs/data"
+        }
+      }
+    },
+    "data.capture.complete": {
+      "type": "object",
+      "required": [
+        "source_bytes",
+        "source_sha256",
+        "records",
+        "packets",
+        "events",
+        "degraded_events",
+        "windows",
+        "peak_active_keys",
+        "peak_retained_tcp_payload",
+        "complete_container_read",
+        "complete_protocol_history"
+      ],
+      "properties": {
+        "source_bytes": {
+          "$ref": "#/$defs/dec"
+        },
+        "source_sha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "records": {
+          "$ref": "#/$defs/dec"
+        },
+        "packets": {
+          "$ref": "#/$defs/dec"
+        },
+        "events": {
+          "$ref": "#/$defs/dec"
+        },
+        "degraded_events": {
+          "$ref": "#/$defs/dec"
+        },
+        "windows": {
+          "$ref": "#/$defs/dec"
+        },
+        "peak_active_keys": {
+          "$ref": "#/$defs/dec"
+        },
+        "peak_retained_tcp_payload": {
+          "$ref": "#/$defs/dec"
+        },
+        "complete_container_read": {
+          "const": true
+        },
+        "complete_protocol_history": {
+          "const": false
+        }
+      },
+      "additionalProperties": false,
+      "patternProperties": {
+        "^(depth|product)_": {
+          "$ref": "#/$defs/data"
+        }
+      }
+    },
+    "data.capture.aborted": {
+      "type": "object",
+      "required": [
+        "error",
+        "consumed_bytes",
+        "consumed_prefix_sha256",
+        "complete_source_binding"
+      ],
+      "properties": {
+        "error": {
+          "$ref": "#/$defs/error"
+        },
+        "consumed_bytes": {
+          "$ref": "#/$defs/dec"
+        },
+        "consumed_prefix_sha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "complete_source_binding": {
+          "const": false
+        }
+      },
+      "additionalProperties": false,
+      "patternProperties": {
+        "^(depth|product)_": {
+          "$ref": "#/$defs/data"
+        }
+      }
+    },
+    "data.capture.metadata": {
+      "type": "object",
+      "required": [
+        "record_offset",
+        "record_length",
+        "kind",
+        "record_sha256",
+        "secrets_redacted"
+      ],
+      "properties": {
+        "record_offset": {
+          "$ref": "#/$defs/dec"
+        },
+        "record_length": {
+          "$ref": "#/$defs/dec"
+        },
+        "kind": {
+          "enum": [
+            "pcap_header",
+            "section",
+            "interface",
+            "packet",
+            "names",
+            "statistics",
+            "secrets_redacted",
+            "custom",
+            "unknown"
+          ]
+        },
+        "record_sha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "secrets_redacted": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false,
+      "patternProperties": {
+        "^(depth|product)_": {
+          "$ref": "#/$defs/data"
+        }
+      }
+    },
+    "data.packet.observed": {
+      "type": "object",
+      "required": [
+        "frame",
+        "record_offset",
+        "data_offset",
+        "captured_length",
+        "original_length",
+        "link_type",
+        "section",
+        "interface",
+        "timestamp",
+        "packet_sha256",
+        "warnings",
+        "snaplen_truncated"
+      ],
+      "properties": {
+        "frame": {
+          "$ref": "#/$defs/dec"
+        },
+        "record_offset": {
+          "$ref": "#/$defs/dec"
+        },
+        "data_offset": {
+          "$ref": "#/$defs/dec"
+        },
+        "captured_length": {
+          "$ref": "#/$defs/u32"
+        },
+        "original_length": {
+          "$ref": "#/$defs/u32"
+        },
+        "link_type": {
+          "$ref": "#/$defs/u32"
+        },
+        "section": {
+          "$ref": "#/$defs/u32"
+        },
+        "interface": {
+          "$ref": "#/$defs/u32"
+        },
+        "timestamp": {
+          "$ref": "#/$defs/timestamp"
+        },
+        "packet_sha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "warnings": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "snaplen_truncated": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false,
+      "patternProperties": {
+        "^(depth|product)_": {
+          "$ref": "#/$defs/data"
+        }
+      }
+    },
+    "data.network.reassembled": {
+      "type": "object",
+      "required": [
+        "ip_protocol",
+        "tunnel_path"
+      ],
+      "properties": {
+        "ip_protocol": {
+          "$ref": "#/$defs/u8"
+        },
+        "tunnel_path": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "patternProperties": {
+        "^(depth|product)_": {
+          "$ref": "#/$defs/data"
+        }
+      }
+    },
+    "data.flow.start": {
+      "type": "object",
+      "required": [
+        "key",
+        "window_id",
+        "identity_basis",
+        "new_physical_connection_claimed",
+        "cross_window_history_retained"
+      ],
+      "properties": {
+        "key": {
+          "$ref": "#/$defs/flow_key"
+        },
+        "window_id": {
+          "$ref": "#/$defs/dec"
+        },
+        "identity_basis": {
+          "type": "string"
+        },
+        "new_physical_connection_claimed": {
+          "const": false
+        },
+        "cross_window_history_retained": {
+          "const": false
+        }
+      },
+      "additionalProperties": false,
+      "patternProperties": {
+        "^(depth|product)_": {
+          "$ref": "#/$defs/data"
+        }
+      }
+    },
+    "data.flow.end": {
+      "anyOf": [
+        {
+          "type": "object",
+          "required": [
+            "reason",
+            "closed_observed",
+            "midstream",
+            "window_id",
+            "local_generation",
+            "first_timestamp_ns",
+            "last_timestamp_ns"
+          ],
+          "properties": {
+            "reason": {
+              "type": "string"
+            },
+            "closed_observed": {
+              "type": "boolean"
+            },
+            "midstream": {
+              "type": "boolean"
+            },
+            "window_id": {
+              "$ref": "#/$defs/dec"
+            },
+            "local_generation": {
+              "$ref": "#/$defs/dec"
+            },
+            "first_timestamp_ns": {
+              "anyOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "$ref": "#/$defs/dec"
+                }
+              ]
+            },
+            "last_timestamp_ns": {
+              "anyOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "$ref": "#/$defs/dec"
+                }
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "patternProperties": {
+            "^(depth|product)_": {
+              "$ref": "#/$defs/data"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "reason",
+            "window_id",
+            "transport"
+          ],
+          "properties": {
+            "reason": {
+              "type": "string"
+            },
+            "window_id": {
+              "$ref": "#/$defs/dec"
+            },
+            "transport": {
+              "const": "udp"
+            }
+          },
+          "additionalProperties": false,
+          "patternProperties": {
+            "^(depth|product)_": {
+              "$ref": "#/$defs/data"
+            }
+          }
+        }
+      ]
+    },
+    "data.stream.chunk": {
+      "type": "object",
+      "required": [
+        "base_sequence",
+        "anchored_by_observed_syn",
+        "payload_hex"
+      ],
+      "properties": {
+        "base_sequence": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/u32"
+            }
+          ]
+        },
+        "anchored_by_observed_syn": {
+          "type": "boolean"
+        },
+        "payload_hex": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/hex"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "patternProperties": {
+        "^(depth|product)_": {
+          "$ref": "#/$defs/data"
+        }
+      }
+    },
+    "data.stream.gap": {
+      "type": "object",
+      "required": [
+        "reason"
+      ],
+      "properties": {
+        "reason": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "patternProperties": {
+        "^(depth|product)_": {
+          "$ref": "#/$defs/data"
+        }
+      }
+    },
+    "data.stream.conflict": {
+      "type": "object",
+      "required": [
+        "policy"
+      ],
+      "properties": {
+        "policy": {
+          "enum": [
+            "reject_conflict",
+            "first_observed",
+            "last_observed"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "patternProperties": {
+        "^(depth|product)_": {
+          "$ref": "#/$defs/data"
+        }
+      }
+    },
+    "data.protocol.detection": {
+      "type": "object",
+      "required": [
+        "results",
+        "selected",
+        "configured_port_fallback",
+        "every_match_retained"
+      ],
+      "properties": {
+        "results": {
+          "type": "array",
+          "items": {
+            "oneOf": [
+              {
+                "type": "object",
+                "required": [
+                  "detector",
+                  "result"
+                ],
+                "properties": {
+                  "detector": {
+                    "type": "string"
+                  },
+                  "result": {
+                    "const": "no_match"
+                  }
+                },
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "required": [
+                  "detector",
+                  "result",
+                  "minimum_total",
+                  "probe_budget_exceeded"
+                ],
+                "properties": {
+                  "detector": {
+                    "type": "string"
+                  },
+                  "result": {
+                    "const": "need_more"
+                  },
+                  "minimum_total": {
+                    "$ref": "#/$defs/dec"
+                  },
+                  "probe_budget_exceeded": {
+                    "type": "boolean"
+                  }
+                },
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "required": [
+                  "detector",
+                  "result",
+                  "strength",
+                  "examined_bytes",
+                  "reason"
+                ],
+                "properties": {
+                  "detector": {
+                    "type": "string"
+                  },
+                  "result": {
+                    "const": "match"
+                  },
+                  "strength": {
+                    "enum": [
+                      "header_structure",
+                      "complete_frame_checksums"
+                    ]
+                  },
+                  "examined_bytes": {
+                    "$ref": "#/$defs/dec"
+                  },
+                  "reason": {
+                    "type": "string"
+                  }
+                },
+                "additionalProperties": false
+              }
+            ]
+          }
+        },
+        "selected": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "configured_port_fallback": {
+          "type": "boolean"
+        },
+        "every_match_retained": {
+          "const": true
+        }
+      },
+      "additionalProperties": false,
+      "patternProperties": {
+        "^(depth|product)_": {
+          "$ref": "#/$defs/data"
+        }
+      }
+    },
+    "data.transaction.candidate": {
+      "type": "object",
+      "required": [
+        "reason",
+        "correlation_key",
+        "requests",
+        "responses",
+        "scope"
+      ],
+      "properties": {
+        "reason": {
+          "type": "string"
+        },
+        "correlation_key": {
+          "type": "string"
+        },
+        "requests": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/dec"
+          }
+        },
+        "responses": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/dec"
+          }
+        },
+        "scope": {
+          "const": "bounded_analysis_window"
+        },
+        "unclassified_messages": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/dec"
+          }
+        },
+        "read_mapping": {
+          "$ref": "#/$defs/read_mapping"
+        },
+        "disagreeing_fields": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "patternProperties": {
+        "^(depth|product)_": {
+          "$ref": "#/$defs/data"
+        }
+      }
+    },
+    "data.dnp3.confirmation_candidate": {
+      "type": "object",
+      "required": [
+        "projection",
+        "reason",
+        "scope",
+        "confirms",
+        "targets",
+        "excluded_targets",
+        "unverified_fragments",
+        "generic_transaction_untouched",
+        "source_binding"
+      ],
+      "properties": {
+        "projection": {
+          "const": "dnp3_confirmation_candidate"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "scope": {
+          "const": "one_analysis_window_one_stream_session_one_tcp_generation"
+        },
+        "confirms": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/participant"
+          }
+        },
+        "targets": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/participant"
+          }
+        },
+        "excluded_targets": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "reason",
+              "participant"
+            ],
+            "properties": {
+              "reason": {
+                "type": "string"
+              },
+              "participant": {
+                "$ref": "#/$defs/participant"
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "unverified_fragments": {
+          "$ref": "#/$defs/dec"
+        },
+        "generic_transaction_untouched": {
+          "const": true
+        },
+        "source_binding": {
+          "const": "capture_complete_required"
+        }
+      },
+      "additionalProperties": false,
+      "patternProperties": {
+        "^(depth|product)_": {
+          "$ref": "#/$defs/data"
+        }
+      }
+    },
+    "data.diagnostic": {
+      "anyOf": [
+        {
+          "type": "object",
+          "required": [
+            "reason",
+            "error"
+          ],
+          "properties": {
+            "reason": {
+              "type": "string"
+            },
+            "error": {
+              "anyOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "$ref": "#/$defs/error"
+                }
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "patternProperties": {
+            "^(depth|product)_": {
+              "$ref": "#/$defs/data"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "reason",
+            "error",
+            "layer"
+          ],
+          "properties": {
+            "reason": {
+              "type": "string"
+            },
+            "error": {
+              "anyOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "$ref": "#/$defs/error"
+                }
+              ]
+            },
+            "layer": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "patternProperties": {
+            "^(depth|product)_": {
+              "$ref": "#/$defs/data"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "reason",
+            "error",
+            "window",
+            "generation"
+          ],
+          "properties": {
+            "reason": {
+              "type": "string"
+            },
+            "error": {
+              "anyOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "$ref": "#/$defs/error"
+                }
+              ]
+            },
+            "window": {
+              "$ref": "#/$defs/dec"
+            },
+            "generation": {
+              "$ref": "#/$defs/dec"
+            }
+          },
+          "additionalProperties": false,
+          "patternProperties": {
+            "^(depth|product)_": {
+              "$ref": "#/$defs/data"
+            }
+          }
+        }
+      ]
+    },
+    "data.coverage.boundary": {
+      "type": "object",
+      "required": [
+        "reason",
+        "window_id",
+        "last_frame",
+        "cross_window_protocol_state_retained",
+        "cross_window_retransmission_history_retained",
+        "physical_connection_may_continue"
+      ],
+      "properties": {
+        "reason": {
+          "type": "string"
+        },
+        "window_id": {
+          "$ref": "#/$defs/dec"
+        },
+        "last_frame": {
+          "$ref": "#/$defs/dec"
+        },
+        "cross_window_protocol_state_retained": {
+          "const": false
+        },
+        "cross_window_retransmission_history_retained": {
+          "const": false
+        },
+        "physical_connection_may_continue": {
+          "const": true
+        }
+      },
+      "additionalProperties": false,
+      "patternProperties": {
+        "^(depth|product)_": {
+          "$ref": "#/$defs/data"
+        }
+      }
+    },
+    "data.network.observed": {
+      "$comment": "A link frame as its link decoder projected it (core's layer walk or a product decoder, see product-framing.v2), a tunnel hop, ICMP/SCTP metadata, or a TCP/UDP arrival.",
+      "allOf": [
+        {
+          "$ref": "#/$defs/data"
+        },
+        {
+          "type": "object"
+        }
+      ]
+    },
+    "data.protocol.message": {
+      "$comment": "A protocol plugin's message projection.",
+      "allOf": [
+        {
+          "$ref": "#/$defs/data"
+        },
+        {
+          "type": "object"
+        }
+      ]
+    },
+    "data.protocol.issue": {
+      "$comment": "A reason and the fields the plugin added.",
+      "allOf": [
+        {
+          "$ref": "#/$defs/data"
+        },
+        {
+          "type": "object"
+        }
+      ]
+    }
+  }
+}

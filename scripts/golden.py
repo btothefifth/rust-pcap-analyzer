@@ -196,6 +196,24 @@ def collect() -> dict[str, dict]:
             "pcap-evidence", ["analyze", str(confirmations)], scrub
         )
 
+        # The snapshot's packet index: build it, verify it, read one packet through it.
+        for capture in core:
+            if capture.name not in {"ethernet_udp_le_us.pcap", "mixed_sections.pcapng"}:
+                continue
+            name = case_name(capture)
+            index = scratch / f"{name}.pcidx"
+            cases[f"snapshot/index/{name}"] = run(
+                "pcap-evidence", ["index", rel(capture), "-o", str(index)], scrub
+            )
+            cases[f"snapshot/verify-index/{name}"] = run(
+                "pcap-evidence", ["verify-index", rel(capture), "--index", str(index)], scrub
+            )
+            cases[f"snapshot/packet/{name}"] = run(
+                "pcap-evidence",
+                ["packet", rel(capture), "--index", str(index), "--frame", "1"],
+                scrub,
+            )
+
         # The snapshot's optional tunnel decoding, over the tunnel fixtures.
         for capture in core + history:
             if "gre" in capture.name:

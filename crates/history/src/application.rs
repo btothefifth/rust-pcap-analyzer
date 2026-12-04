@@ -91,7 +91,7 @@ pub fn analyze<W: Write>(
             .checked_add(1)
             .ok_or_else(|| Error::limit("history_app_sequence"))?;
         let body = Json::object([
-            ("schema", "pcap-evidence.history-app.v1".into()),
+            ("schema", "pcap-evidence.history-app.v2".into()),
             ("sequence", next_seq.to_string().into()),
             ("kind", kind.into()),
             ("capture_sha256", sha256::hex(&capture_sha256).into()),
@@ -101,7 +101,7 @@ pub fn analyze<W: Write>(
         ]);
         let raw = body.encode_bounded(l.output_bytes)?;
         let mut h = sha256::Sha256::new();
-        h.update(b"pcap-evidence/history-app/v1\0");
+        h.update(b"pcap-evidence/history-app/v2\0");
         h.update(&chain);
         h.update(raw.as_bytes());
         let next = h.finalize();
@@ -260,8 +260,7 @@ pub fn analyze<W: Write>(
             let _ = emit(
                 "analysis.aborted",
                 Json::object([
-                    ("error", e.code.as_str().into()),
-                    ("field", e.field.into()),
+                    ("error", e.json()),
                     ("consumed_until", completed_until.to_string().into()),
                 ]),
             );

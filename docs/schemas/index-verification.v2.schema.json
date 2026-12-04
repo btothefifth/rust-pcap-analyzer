@@ -1,0 +1,39 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:pcap-evidence.index-verification.v2",
+  "title": "Index verification, v2",
+  "$comment": "The `pcap-evidence verify-index` report (crates/snapshot/src/main.rs). Integer rule: a value typed 32 bits or narrower is a JSON number; a 64-bit or wider value (u64, i64, usize, i128) is a decimal string. Structural only: hashes, span arithmetic, cross-references and source binding are checked by code, not by this schema.",
+  "type": "object",
+  "required": [
+    "schema",
+    "verified",
+    "capture_sha256",
+    "packets"
+  ],
+  "properties": {
+    "schema": {
+      "const": "pcap-evidence.index-verification.v2"
+    },
+    "verified": {
+      "const": true
+    },
+    "capture_sha256": {
+      "$ref": "#/$defs/sha256"
+    },
+    "packets": {
+      "$ref": "#/$defs/dec"
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "dec": {
+      "$comment": "A 64-bit or wider integer (u64, i64, usize, i128): a decimal string.",
+      "type": "string",
+      "pattern": "^-?[0-9]+$"
+    },
+    "sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    }
+  }
+}

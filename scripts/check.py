@@ -242,6 +242,7 @@ GATES: tuple[Gate, ...] = (
         ["node", "--test", "desktop/web/model.test.mjs", "desktop/web/app.test.mjs"])),
     Gate("golden", "quick", lambda c: ok([PYTHON, "scripts/golden.py", "--check"]),
          needs=("test",)),
+    Gate("schemas", "quick", lambda c: ok(script("check_schemas")), needs=("test",)),
     Gate("doctest", "full", lambda c: ok(cargo("test", "--workspace", "--doc", *CARGO_FLAGS))),
     Gate("doc", "full", lambda c: ok(cargo("doc", "--workspace", "--no-deps", *CARGO_FLAGS)),
          env=(("RUSTDOCFLAGS", "-D warnings"),)),

@@ -1,15 +1,8 @@
 # Development-only Python packages. The applications and the Rust workspace need none of
-# them. Install into a virtual environment, for example:
+# them; JSON Schema validation is tools/schemas.py, standard library only. Install into a
+# virtual environment, for example:
 #   python3 -m venv .local-tooling/venv
 #   .local-tooling/venv/bin/python -m pip install -r scripts/requirements-dev.txt
 
 # Formatter and linter, configured in pyproject.toml.
 ruff==0.17.6
-
-# Schema oracle used by the Python schema and vector tests under tools/tests.
-jsonschema==4.19.2
-attrs==25.4.0
-jsonschema-specifications==2023.12.1
-referencing==0.36.2
-rpds-py==0.27.1
-typing_extensions==4.15.0 ; python_version < "3.13"

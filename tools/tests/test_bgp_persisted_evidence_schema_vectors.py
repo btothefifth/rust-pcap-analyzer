@@ -4,12 +4,11 @@ import copy
 import json
 import unittest
 
-import jsonschema
-
+from tools.schemas import ValidationError, validate
 from tools.tests import ROOT
 from tools.tests import test_bgp_persisted_schema_vectors as legacy
 
-SCHEMA = json.loads((ROOT / "docs/product/bgp-association-evidence.schema.json").read_text())
+SCHEMA = json.loads((ROOT / "docs/schemas/bgp.association.v3.schema.json").read_text())
 
 
 def full_report():
@@ -29,35 +28,35 @@ def full_report():
 class EvidenceVersions(unittest.TestCase):
     def test_v3_and_route_free_shape_are_admitted(self):
         value = full_report()
-        jsonschema.validate(value, SCHEMA)
+        validate(value, SCHEMA)
         value["internal_evidence"] = []
         value["associations"][0]["internal"] = None
-        jsonschema.validate(value, SCHEMA)
+        validate(value, SCHEMA)
 
     def test_new_members_under_legacy_and_legacy_under_new_are_denied(self):
         value = full_report()
-        with self.assertRaises(jsonschema.ValidationError):
-            jsonschema.validate(value, legacy.SCHEMA)
-        with self.assertRaises(jsonschema.ValidationError):
-            jsonschema.validate(legacy.report(2, 2, "route_evidence"), SCHEMA)
+        with self.assertRaises(ValidationError):
+            validate(value, legacy.SCHEMA)
+        with self.assertRaises(ValidationError):
+            validate(legacy.report(2, 2, "route_evidence"), SCHEMA)
         for key in ("semantic_relation",):
             changed = copy.deepcopy(value)
             del changed["associations"][0][key]
-            with self.assertRaises(jsonschema.ValidationError):
-                jsonschema.validate(changed, SCHEMA)
+            with self.assertRaises(ValidationError):
+                validate(changed, SCHEMA)
         for relation in ("incomparable", None, True):
             changed = copy.deepcopy(value)
             changed["associations"][0]["semantic_relation"] = relation
-            with self.assertRaises(jsonschema.ValidationError):
-                jsonschema.validate(changed, SCHEMA)
+            with self.assertRaises(ValidationError):
+                validate(changed, SCHEMA)
         changed = copy.deepcopy(value)
         changed["selection_notes"][0]["source_event_kind"] = "withdraw"
-        with self.assertRaises(jsonschema.ValidationError):
-            jsonschema.validate(changed, SCHEMA)
+        with self.assertRaises(ValidationError):
+            validate(changed, SCHEMA)
 
 
 OCCURRENCE_SCHEMA = json.loads(
-    (ROOT / "docs/product/bgp-route-occurrence-reference.schema.json").read_text()
+    (ROOT / "docs/schemas/bgp.route-occurrence-reference.schema.json").read_text()
 )
 
 
@@ -115,7 +114,7 @@ def occurrence(version):
 class OccurrenceVersions(unittest.TestCase):
     def test_explicit_versions_admit_exact_shapes(self):
         for version in (1, 2):
-            jsonschema.validate(occurrence(version), OCCURRENCE_SCHEMA)
+            validate(occurrence(version), OCCURRENCE_SCHEMA)
 
     def test_origin_requires_v2_and_v2_requires_complete_origin(self):
         value = occurrence(2)
@@ -131,10 +130,10 @@ class OccurrenceVersions(unittest.TestCase):
                 bad["native_origin"]["event_index"] = True
             if change == "uppercase":
                 bad["native_origin"]["observation_sha256"] = "AB" * 32
-            with self.assertRaises(jsonschema.ValidationError):
-                jsonschema.validate(bad, OCCURRENCE_SCHEMA)
+            with self.assertRaises(ValidationError):
+                validate(bad, OCCURRENCE_SCHEMA)
         for version in (1, 2):
             bad = occurrence(version)
             bad["unrecognized"] = None
-            with self.assertRaises(jsonschema.ValidationError):
-                jsonschema.validate(bad, OCCURRENCE_SCHEMA)
+            with self.assertRaises(ValidationError):
+                validate(bad, OCCURRENCE_SCHEMA)

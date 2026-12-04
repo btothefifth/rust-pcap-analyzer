@@ -81,7 +81,7 @@ been executed by the authoring worker; prior association acceptance is historica
 seam over normalized BGP observations and independently produced internal flow
 or security records. Its output schema is `pcap-evidence.bgp.association.v1`;
 its evidence wrapper is `pcap-evidence.association-input.v1`. A structural output
-schema is supplied in `bgp-association.schema.json`. Neither schema verifies a
+schema is supplied in `docs/schemas/bgp.association.schema.json`. Neither schema verifies a
 producer, a packet, an internal event, or a correlation policy.
 
 **Locally native-accepted on Windows; not production-qualified.** The authoring

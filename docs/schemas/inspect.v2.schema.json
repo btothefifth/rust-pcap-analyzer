@@ -1,0 +1,442 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:pcap-evidence.inspect.v2",
+  "title": "Container inspection, v2",
+  "$comment": "The `pcap-evidence inspect` report: every container record in order (crates/snapshot/src/report.rs). Integer rule: a value typed 32 bits or narrower is a JSON number; a 64-bit or wider value (u64, i64, usize, i128) is a decimal string. Structural only: hashes, span arithmetic, cross-references and source binding are checked by code, not by this schema.",
+  "type": "object",
+  "required": [
+    "schema",
+    "capture_sha256",
+    "capture_bytes",
+    "records"
+  ],
+  "properties": {
+    "schema": {
+      "const": "pcap-evidence.inspect.v2"
+    },
+    "capture_sha256": {
+      "$ref": "#/$defs/sha256"
+    },
+    "capture_bytes": {
+      "$ref": "#/$defs/dec"
+    },
+    "records": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "offset",
+          "length",
+          "endian",
+          "body",
+          "options",
+          "warnings"
+        ],
+        "properties": {
+          "offset": {
+            "$ref": "#/$defs/dec"
+          },
+          "length": {
+            "$ref": "#/$defs/dec"
+          },
+          "endian": {
+            "enum": [
+              "little",
+              "big"
+            ]
+          },
+          "body": {
+            "$ref": "#/$defs/body"
+          },
+          "options": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "code",
+                "length"
+              ],
+              "properties": {
+                "code": {
+                  "$ref": "#/$defs/u16"
+                },
+                "length": {
+                  "$ref": "#/$defs/dec"
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "code",
+                "offset"
+              ],
+              "properties": {
+                "code": {
+                  "type": "string"
+                },
+                "offset": {
+                  "$ref": "#/$defs/dec"
+                }
+              },
+              "additionalProperties": false
+            }
+          }
+        },
+        "additionalProperties": false
+      }
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "dec": {
+      "$comment": "A 64-bit or wider integer (u64, i64, usize, i128): a decimal string.",
+      "type": "string",
+      "pattern": "^-?[0-9]+$"
+    },
+    "u8": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 255
+    },
+    "u16": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 65535
+    },
+    "u32": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 4294967295
+    },
+    "sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "hex": {
+      "type": "string",
+      "pattern": "^([0-9a-f]{2})*$"
+    },
+    "timestamp": {
+      "$comment": "unix_ns is null when the clock has no exact nanosecond projection; raw is null when the record has no timestamp.",
+      "type": "object",
+      "required": [
+        "unix_ns",
+        "raw"
+      ],
+      "properties": {
+        "unix_ns": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/dec"
+            }
+          ]
+        },
+        "raw": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "object",
+              "required": [
+                "ticks",
+                "resolution_code",
+                "offset_seconds"
+              ],
+              "properties": {
+                "ticks": {
+                  "$ref": "#/$defs/dec"
+                },
+                "resolution_code": {
+                  "anyOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "$ref": "#/$defs/u8"
+                    }
+                  ]
+                },
+                "offset_seconds": {
+                  "$ref": "#/$defs/dec"
+                }
+              },
+              "additionalProperties": false
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "body": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "kind",
+            "snaplen",
+            "link_word",
+            "nanoseconds"
+          ],
+          "properties": {
+            "kind": {
+              "const": "pcap_header"
+            },
+            "snaplen": {
+              "$ref": "#/$defs/u32"
+            },
+            "link_word": {
+              "$ref": "#/$defs/u32"
+            },
+            "nanoseconds": {
+              "type": "boolean"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "kind",
+            "id",
+            "declared_length"
+          ],
+          "properties": {
+            "kind": {
+              "const": "section"
+            },
+            "id": {
+              "$ref": "#/$defs/u32"
+            },
+            "declared_length": {
+              "anyOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "$ref": "#/$defs/dec"
+                }
+              ]
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "kind",
+            "section",
+            "id",
+            "link_type",
+            "snaplen",
+            "clock"
+          ],
+          "properties": {
+            "kind": {
+              "const": "interface"
+            },
+            "section": {
+              "$ref": "#/$defs/u32"
+            },
+            "id": {
+              "$ref": "#/$defs/u32"
+            },
+            "link_type": {
+              "$ref": "#/$defs/u32"
+            },
+            "snaplen": {
+              "$ref": "#/$defs/u32"
+            },
+            "clock": {
+              "type": "object",
+              "required": [
+                "resolution_code",
+                "offset_seconds"
+              ],
+              "properties": {
+                "resolution_code": {
+                  "anyOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "$ref": "#/$defs/u8"
+                    }
+                  ]
+                },
+                "offset_seconds": {
+                  "$ref": "#/$defs/dec"
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "kind",
+            "metadata",
+            "packet_sha256"
+          ],
+          "properties": {
+            "kind": {
+              "const": "packet"
+            },
+            "metadata": {
+              "$ref": "#/$defs/metadata"
+            },
+            "packet_sha256": {
+              "$ref": "#/$defs/sha256"
+            },
+            "packet_hex": {
+              "$ref": "#/$defs/hex"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "kind",
+            "name_records"
+          ],
+          "properties": {
+            "kind": {
+              "const": "names"
+            },
+            "name_records": {
+              "$ref": "#/$defs/dec"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "kind",
+            "interface",
+            "timestamp"
+          ],
+          "properties": {
+            "kind": {
+              "const": "statistics"
+            },
+            "interface": {
+              "$ref": "#/$defs/u32"
+            },
+            "timestamp": {
+              "$ref": "#/$defs/timestamp"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "kind",
+            "secrets_type",
+            "length"
+          ],
+          "properties": {
+            "kind": {
+              "const": "secrets_redacted"
+            },
+            "secrets_type": {
+              "$ref": "#/$defs/u32"
+            },
+            "length": {
+              "$ref": "#/$defs/u32"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "kind",
+            "pen",
+            "copy_on_edit"
+          ],
+          "properties": {
+            "kind": {
+              "const": "custom"
+            },
+            "pen": {
+              "$ref": "#/$defs/u32"
+            },
+            "copy_on_edit": {
+              "type": "boolean"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "kind",
+            "block_type"
+          ],
+          "properties": {
+            "kind": {
+              "const": "unknown"
+            },
+            "block_type": {
+              "$ref": "#/$defs/u32"
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "metadata": {
+      "type": "object",
+      "required": [
+        "frame",
+        "section",
+        "interface",
+        "link_type",
+        "captured_len",
+        "original_len",
+        "data_offset_in_record",
+        "timestamp"
+      ],
+      "properties": {
+        "frame": {
+          "$ref": "#/$defs/dec"
+        },
+        "section": {
+          "$ref": "#/$defs/u32"
+        },
+        "interface": {
+          "$ref": "#/$defs/u32"
+        },
+        "link_type": {
+          "$ref": "#/$defs/u32"
+        },
+        "captured_len": {
+          "$ref": "#/$defs/u32"
+        },
+        "original_len": {
+          "$ref": "#/$defs/u32"
+        },
+        "data_offset_in_record": {
+          "$ref": "#/$defs/dec"
+        },
+        "timestamp": {
+          "$ref": "#/$defs/timestamp"
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

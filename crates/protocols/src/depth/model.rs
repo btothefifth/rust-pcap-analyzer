@@ -3,7 +3,7 @@ use std::ops::Range;
 
 pub use pcap_evidence_core::depth::{bad, be16, be32, need, truncated, Limits};
 
-pub const VERSION: &str = "pcap-evidence.depth.v1";
+pub const VERSION: &str = "pcap-evidence.depth.v2";
 #[derive(Clone, Debug, Default)]
 pub struct Context {
     pub function: u8,

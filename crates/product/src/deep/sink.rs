@@ -256,9 +256,7 @@ fn outcome(result: Result<Report>) -> Json {
                     }
                     .into(),
                 ),
-                ("code", e.code.as_str().into()),
-                ("field", e.field.into()),
-                ("offset", e.offset.to_string().into()),
+                ("error", e.json()),
             ],
             claims::DEPTH_OUTCOME,
         ),

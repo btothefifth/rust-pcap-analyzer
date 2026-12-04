@@ -1,0 +1,2122 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:pcap-evidence.analysis.v2",
+  "title": "Snapshot analysis report, v2",
+  "$comment": "The `pcap-evidence analyze` report (crates/snapshot/src/report.rs). Integer rule: a value typed 32 bits or narrower is a JSON number; a 64-bit or wider value (u64, i64, usize, i128) is a decimal string. Structural only: hashes, span arithmetic, cross-references and source binding are checked by code, not by this schema.",
+  "type": "object",
+  "required": [
+    "schema",
+    "implementation_version",
+    "capture_sha256",
+    "capture_bytes",
+    "labels_sha256",
+    "status",
+    "attack_verdict",
+    "config",
+    "records",
+    "metadata_records",
+    "secret_blocks_redacted",
+    "packets",
+    "flows",
+    "applications",
+    "udp_applications",
+    "fragment_notices",
+    "transaction_candidates",
+    "correlation_error",
+    "dnp3_confirmation_candidates",
+    "dnp3_confirmation_error",
+    "attempt_label_matches",
+    "protocol_detection"
+  ],
+  "properties": {
+    "schema": {
+      "const": "pcap-evidence.analysis.v2"
+    },
+    "implementation_version": {
+      "type": "string"
+    },
+    "capture_sha256": {
+      "$ref": "#/$defs/sha256"
+    },
+    "capture_bytes": {
+      "$ref": "#/$defs/dec"
+    },
+    "labels_sha256": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "$ref": "#/$defs/sha256"
+        }
+      ]
+    },
+    "status": {
+      "enum": [
+        "analysis_with_diagnostics",
+        "no_diagnostics_in_supported_path"
+      ]
+    },
+    "attack_verdict": {
+      "const": "not_performed_external_labels_are_claims"
+    },
+    "config": {
+      "type": "object",
+      "required": [
+        "parse_mode",
+        "overlap_policy",
+        "checksum_policy",
+        "idle_timeout_ns",
+        "dnp3_ports",
+        "modbus_ports",
+        "limits"
+      ],
+      "properties": {
+        "parse_mode": {
+          "enum": [
+            "strict",
+            "evidence"
+          ]
+        },
+        "overlap_policy": {
+          "enum": [
+            "reject_conflict",
+            "first_observed",
+            "last_observed"
+          ]
+        },
+        "checksum_policy": {
+          "enum": [
+            "observe",
+            "require_valid"
+          ]
+        },
+        "idle_timeout_ns": {
+          "$ref": "#/$defs/dec"
+        },
+        "dnp3_ports": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/u16"
+          }
+        },
+        "modbus_ports": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/u16"
+          }
+        },
+        "limits": {
+          "type": "object",
+          "required": [
+            "input_bytes",
+            "block_bytes",
+            "packet_bytes",
+            "records",
+            "interfaces",
+            "options",
+            "flows",
+            "segments_per_flow",
+            "stream_span",
+            "retained_payload",
+            "fragment_sets",
+            "fragments_per_set",
+            "fragment_frame_lifetime",
+            "protocol_messages",
+            "application_bytes",
+            "labels",
+            "correlation_checks"
+          ],
+          "properties": {
+            "input_bytes": {
+              "$ref": "#/$defs/dec"
+            },
+            "block_bytes": {
+              "$ref": "#/$defs/dec"
+            },
+            "packet_bytes": {
+              "$ref": "#/$defs/dec"
+            },
+            "records": {
+              "$ref": "#/$defs/dec"
+            },
+            "interfaces": {
+              "$ref": "#/$defs/dec"
+            },
+            "options": {
+              "$ref": "#/$defs/dec"
+            },
+            "flows": {
+              "$ref": "#/$defs/dec"
+            },
+            "segments_per_flow": {
+              "$ref": "#/$defs/dec"
+            },
+            "stream_span": {
+              "$ref": "#/$defs/dec"
+            },
+            "retained_payload": {
+              "$ref": "#/$defs/dec"
+            },
+            "fragment_sets": {
+              "$ref": "#/$defs/dec"
+            },
+            "fragments_per_set": {
+              "$ref": "#/$defs/dec"
+            },
+            "fragment_frame_lifetime": {
+              "$ref": "#/$defs/dec"
+            },
+            "protocol_messages": {
+              "$ref": "#/$defs/dec"
+            },
+            "application_bytes": {
+              "$ref": "#/$defs/dec"
+            },
+            "labels": {
+              "$ref": "#/$defs/dec"
+            },
+            "correlation_checks": {
+              "$ref": "#/$defs/dec"
+            }
+          },
+          "additionalProperties": false
+        },
+        "tunnels": {
+          "type": "object",
+          "required": [
+            "max_depth",
+            "max_contexts"
+          ],
+          "properties": {
+            "max_depth": {
+              "$ref": "#/$defs/dec"
+            },
+            "max_contexts": {
+              "$ref": "#/$defs/dec"
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "records": {
+      "$ref": "#/$defs/dec"
+    },
+    "metadata_records": {
+      "$ref": "#/$defs/dec"
+    },
+    "secret_blocks_redacted": {
+      "$ref": "#/$defs/dec"
+    },
+    "packets": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/packet"
+      }
+    },
+    "flows": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/flow"
+      }
+    },
+    "applications": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "flow",
+          "direction",
+          "protocol",
+          "data"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "#/$defs/dec"
+          },
+          "flow": {
+            "$ref": "#/$defs/dec"
+          },
+          "direction": {
+            "$ref": "#/$defs/u8"
+          },
+          "protocol": {
+            "type": "string"
+          },
+          "data": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/dnp3_data"
+              },
+              {
+                "$ref": "#/$defs/modbus_data"
+              },
+              {
+                "$ref": "#/$defs/failed"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "udp_applications": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "transport",
+          "protocol",
+          "selection",
+          "reconstruction_scope",
+          "scope",
+          "source",
+          "destination",
+          "packets",
+          "payload",
+          "data"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "#/$defs/dec"
+          },
+          "transport": {
+            "const": "udp"
+          },
+          "protocol": {
+            "const": "dnp3"
+          },
+          "selection": {
+            "const": "configured_port"
+          },
+          "reconstruction_scope": {
+            "const": "single_udp_datagram_no_cross_datagram_state"
+          },
+          "scope": {
+            "$ref": "#/$defs/scope"
+          },
+          "source": {
+            "$ref": "#/$defs/endpoint"
+          },
+          "destination": {
+            "$ref": "#/$defs/endpoint"
+          },
+          "packets": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/packet_ref"
+            }
+          },
+          "payload": {
+            "$ref": "#/$defs/evidence"
+          },
+          "data": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/dnp3_data"
+              },
+              {
+                "$ref": "#/$defs/failed"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "fragment_notices": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "code",
+          "packets"
+        ],
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "packets": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/packet_ref"
+            }
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "transaction_candidates": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/transaction"
+      }
+    },
+    "correlation_error": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "$ref": "#/$defs/error"
+        }
+      ]
+    },
+    "dnp3_confirmation_candidates": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/confirmation_candidate"
+      }
+    },
+    "dnp3_confirmation_error": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "$ref": "#/$defs/error"
+        }
+      ]
+    },
+    "attempt_label_matches": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "attempt_id",
+          "status",
+          "matched_packets",
+          "unresolved_time_packets",
+          "flows",
+          "messages"
+        ],
+        "properties": {
+          "attempt_id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "matched_packets": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/packet_ref"
+            }
+          },
+          "unresolved_time_packets": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/packet_ref"
+            }
+          },
+          "flows": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/dec"
+            }
+          },
+          "messages": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/reference"
+            }
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "protocol_detection": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "flow",
+          "basis",
+          "matches",
+          "ambiguous"
+        ],
+        "properties": {
+          "flow": {
+            "$ref": "#/$defs/dec"
+          },
+          "basis": {
+            "type": "string"
+          },
+          "matches": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "ambiguous": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      }
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "dec": {
+      "$comment": "A 64-bit or wider integer (u64, i64, usize, i128): a decimal string.",
+      "type": "string",
+      "pattern": "^-?[0-9]+$"
+    },
+    "u8": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 255
+    },
+    "u16": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 65535
+    },
+    "u32": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 4294967295
+    },
+    "sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "hex": {
+      "type": "string",
+      "pattern": "^([0-9a-f]{2})*$"
+    },
+    "status": {
+      "enum": [
+        "observed",
+        "candidate",
+        "ambiguous",
+        "incomplete",
+        "unsupported",
+        "rejected"
+      ]
+    },
+    "error": {
+      "$comment": "Every error in a v2 output: the ErrorCode table and the stable field label.",
+      "type": "object",
+      "required": [
+        "code",
+        "field"
+      ],
+      "properties": {
+        "code": {
+          "enum": [
+            "io",
+            "usage",
+            "bad_magic",
+            "unsupported_version",
+            "truncated",
+            "invalid_length",
+            "length_mismatch",
+            "invalid_option",
+            "missing_interface",
+            "invalid_timestamp",
+            "inexact_timestamp",
+            "limit_exceeded",
+            "unsupported_link",
+            "unsupported_network",
+            "unsupported_transport",
+            "malformed_packet",
+            "checksum",
+            "sequence_ambiguous",
+            "protocol_framing",
+            "invalid_index",
+            "source_mismatch",
+            "invalid_label",
+            "output_exists",
+            "invariant"
+          ]
+        },
+        "field": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "packet_ref": {
+      "type": "object",
+      "required": [
+        "frame",
+        "record_offset"
+      ],
+      "properties": {
+        "frame": {
+          "$ref": "#/$defs/dec"
+        },
+        "record_offset": {
+          "$ref": "#/$defs/dec"
+        }
+      },
+      "additionalProperties": false
+    },
+    "span": {
+      "$comment": "Reconstructed bytes start..end came from the captured packet's bytes from packet_start.",
+      "type": "object",
+      "required": [
+        "frame",
+        "record_offset",
+        "packet_start",
+        "start",
+        "end"
+      ],
+      "properties": {
+        "frame": {
+          "$ref": "#/$defs/dec"
+        },
+        "record_offset": {
+          "$ref": "#/$defs/dec"
+        },
+        "packet_start": {
+          "$ref": "#/$defs/dec"
+        },
+        "start": {
+          "$ref": "#/$defs/dec"
+        },
+        "end": {
+          "$ref": "#/$defs/dec"
+        }
+      },
+      "additionalProperties": false
+    },
+    "evidence": {
+      "$comment": "Core Evidence; the snapshot adds hex when the payload is included.",
+      "type": "object",
+      "required": [
+        "byte_length",
+        "reconstructed_sha256",
+        "packets",
+        "spans"
+      ],
+      "properties": {
+        "byte_length": {
+          "$ref": "#/$defs/dec"
+        },
+        "reconstructed_sha256": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/sha256"
+            }
+          ]
+        },
+        "packets": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/packet_ref"
+          }
+        },
+        "spans": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/span"
+          }
+        },
+        "hex": {
+          "$ref": "#/$defs/hex"
+        }
+      },
+      "additionalProperties": false
+    },
+    "timestamp": {
+      "$comment": "unix_ns is null when the clock has no exact nanosecond projection; raw is null when the record has no timestamp.",
+      "type": "object",
+      "required": [
+        "unix_ns",
+        "raw"
+      ],
+      "properties": {
+        "unix_ns": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/dec"
+            }
+          ]
+        },
+        "raw": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "object",
+              "required": [
+                "ticks",
+                "resolution_code",
+                "offset_seconds"
+              ],
+              "properties": {
+                "ticks": {
+                  "$ref": "#/$defs/dec"
+                },
+                "resolution_code": {
+                  "anyOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "$ref": "#/$defs/u8"
+                    }
+                  ]
+                },
+                "offset_seconds": {
+                  "$ref": "#/$defs/dec"
+                }
+              },
+              "additionalProperties": false
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "data": {
+      "$comment": "Open data carried as its producer rendered it: any JSON value whose integers fit 32 bits; wider integers are decimal strings.",
+      "anyOf": [
+        {
+          "type": [
+            "null",
+            "boolean",
+            "string"
+          ]
+        },
+        {
+          "type": "integer",
+          "minimum": -2147483648,
+          "maximum": 4294967295
+        },
+        {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/data"
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/data"
+          }
+        }
+      ]
+    },
+    "nested": {
+      "$comment": "An object with its own schema id; it is validated against that id's schema file.",
+      "type": "object",
+      "required": [
+        "schema"
+      ],
+      "properties": {
+        "schema": {
+          "type": "string",
+          "pattern": "^pcap-evidence\\."
+        }
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/data"
+      }
+    },
+    "endpoint": {
+      "type": "object",
+      "required": [
+        "address",
+        "port"
+      ],
+      "properties": {
+        "address": {
+          "type": "string"
+        },
+        "port": {
+          "$ref": "#/$defs/u16"
+        }
+      },
+      "additionalProperties": false
+    },
+    "scope": {
+      "type": "object",
+      "required": [
+        "section",
+        "interface",
+        "link_interface",
+        "vlans"
+      ],
+      "properties": {
+        "section": {
+          "$ref": "#/$defs/u32"
+        },
+        "interface": {
+          "$ref": "#/$defs/u32"
+        },
+        "link_interface": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/u32"
+            }
+          ]
+        },
+        "vlans": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/u16"
+          }
+        },
+        "tunnel_path": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "reference": {
+      "type": "object",
+      "required": [
+        "application",
+        "message"
+      ],
+      "properties": {
+        "application": {
+          "$ref": "#/$defs/dec"
+        },
+        "message": {
+          "$ref": "#/$defs/dec"
+        }
+      },
+      "additionalProperties": false
+    },
+    "metadata": {
+      "type": "object",
+      "required": [
+        "frame",
+        "section",
+        "interface",
+        "link_type",
+        "captured_len",
+        "original_len",
+        "data_offset_in_record",
+        "timestamp"
+      ],
+      "properties": {
+        "frame": {
+          "$ref": "#/$defs/dec"
+        },
+        "section": {
+          "$ref": "#/$defs/u32"
+        },
+        "interface": {
+          "$ref": "#/$defs/u32"
+        },
+        "link_type": {
+          "$ref": "#/$defs/u32"
+        },
+        "captured_len": {
+          "$ref": "#/$defs/u32"
+        },
+        "original_len": {
+          "$ref": "#/$defs/u32"
+        },
+        "data_offset_in_record": {
+          "$ref": "#/$defs/dec"
+        },
+        "timestamp": {
+          "$ref": "#/$defs/timestamp"
+        }
+      },
+      "additionalProperties": false
+    },
+    "packet": {
+      "type": "object",
+      "required": [
+        "id",
+        "metadata",
+        "packet_sha256",
+        "source",
+        "destination",
+        "transport",
+        "disposition",
+        "assignment",
+        "warnings"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/packet_ref"
+        },
+        "metadata": {
+          "$ref": "#/$defs/metadata"
+        },
+        "packet_sha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "source": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/endpoint"
+            }
+          ]
+        },
+        "destination": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/endpoint"
+            }
+          ]
+        },
+        "transport": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string"
+            }
+          ]
+        },
+        "disposition": {
+          "type": "string"
+        },
+        "assignment": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "object",
+              "required": [
+                "flow",
+                "direction"
+              ],
+              "properties": {
+                "flow": {
+                  "$ref": "#/$defs/dec"
+                },
+                "direction": {
+                  "$ref": "#/$defs/u8"
+                }
+              },
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "required": [
+                "reason",
+                "error"
+              ],
+              "properties": {
+                "reason": {
+                  "type": "string"
+                },
+                "error": {
+                  "anyOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "$ref": "#/$defs/error"
+                    }
+                  ]
+                }
+              },
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "required": [
+                "reason"
+              ],
+              "properties": {
+                "reason": {
+                  "type": "string"
+                }
+              },
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "required": [
+                "candidate_flows"
+              ],
+              "properties": {
+                "candidate_flows": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/dec"
+                  }
+                }
+              },
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "required": [
+                "protocol",
+                "supported"
+              ],
+              "properties": {
+                "protocol": {
+                  "type": "string"
+                },
+                "supported": {
+                  "type": "boolean"
+                }
+              },
+              "additionalProperties": false
+            }
+          ]
+        },
+        "warnings": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "tunnel_path": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "tunnel_rejection": {
+          "$ref": "#/$defs/error"
+        }
+      },
+      "additionalProperties": false
+    },
+    "stream": {
+      "type": "object",
+      "required": [
+        "base_sequence",
+        "anchored_by_syn",
+        "duplicate_observed_bytes",
+        "chunks",
+        "gaps",
+        "conflicts"
+      ],
+      "properties": {
+        "base_sequence": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/u32"
+            }
+          ]
+        },
+        "anchored_by_syn": {
+          "type": "boolean"
+        },
+        "duplicate_observed_bytes": {
+          "$ref": "#/$defs/dec"
+        },
+        "chunks": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "offset",
+              "evidence"
+            ],
+            "properties": {
+              "offset": {
+                "$ref": "#/$defs/dec"
+              },
+              "evidence": {
+                "$ref": "#/$defs/evidence"
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "gaps": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "start",
+              "end",
+              "reason"
+            ],
+            "properties": {
+              "start": {
+                "$ref": "#/$defs/dec"
+              },
+              "end": {
+                "$ref": "#/$defs/dec"
+              },
+              "reason": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "conflicts": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "start",
+              "end",
+              "packets"
+            ],
+            "properties": {
+              "start": {
+                "$ref": "#/$defs/dec"
+              },
+              "end": {
+                "$ref": "#/$defs/dec"
+              },
+              "packets": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/packet_ref"
+                }
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "flow": {
+      "type": "object",
+      "required": [
+        "id",
+        "generation",
+        "scope",
+        "endpoint_a",
+        "endpoint_b",
+        "syn_sequences",
+        "closed",
+        "midstream",
+        "first_unix_ns",
+        "last_unix_ns",
+        "packets",
+        "anomalies",
+        "uncertain_payload_packet",
+        "reconstruction_errors",
+        "streams"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/dec"
+        },
+        "generation": {
+          "$ref": "#/$defs/dec"
+        },
+        "scope": {
+          "$ref": "#/$defs/scope"
+        },
+        "endpoint_a": {
+          "$ref": "#/$defs/endpoint"
+        },
+        "endpoint_b": {
+          "$ref": "#/$defs/endpoint"
+        },
+        "syn_sequences": {
+          "type": "array",
+          "items": {
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/$defs/u32"
+              }
+            ]
+          }
+        },
+        "closed": {
+          "type": "boolean"
+        },
+        "midstream": {
+          "type": "boolean"
+        },
+        "first_unix_ns": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/dec"
+            }
+          ]
+        },
+        "last_unix_ns": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/dec"
+            }
+          ]
+        },
+        "packets": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/packet_ref"
+          }
+        },
+        "anomalies": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "uncertain_payload_packet": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/packet_ref"
+            }
+          ]
+        },
+        "reconstruction_errors": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/error"
+          }
+        },
+        "streams": {
+          "type": "array",
+          "items": {
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/$defs/stream"
+              }
+            ]
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "issues": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "code",
+          "stream_offset",
+          "packets"
+        ],
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "stream_offset": {
+            "$ref": "#/$defs/dec"
+          },
+          "packets": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/packet_ref"
+            }
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "dnp3_data": {
+      "type": "object",
+      "required": [
+        "object_semantics",
+        "issues",
+        "rejected_link_ranges",
+        "link_frames",
+        "application_fragments",
+        "messages"
+      ],
+      "properties": {
+        "object_semantics": {
+          "const": "bounded_source_bound_non_secure_subset"
+        },
+        "issues": {
+          "$ref": "#/$defs/issues"
+        },
+        "rejected_link_ranges": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "stream_offset",
+              "captured_length",
+              "declared_length",
+              "status",
+              "reason",
+              "raw"
+            ],
+            "properties": {
+              "stream_offset": {
+                "$ref": "#/$defs/dec"
+              },
+              "captured_length": {
+                "$ref": "#/$defs/dec"
+              },
+              "declared_length": {
+                "anyOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/$defs/dec"
+                  }
+                ]
+              },
+              "status": {
+                "enum": [
+                  "incomplete",
+                  "rejected"
+                ]
+              },
+              "reason": {
+                "type": "string"
+              },
+              "raw": {
+                "$ref": "#/$defs/evidence"
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "link_frames": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "stream_offset",
+              "control",
+              "control_semantics",
+              "source",
+              "destination",
+              "broadcast",
+              "destination_address_kind",
+              "broadcast_confirm_policy",
+              "link_workflow",
+              "raw",
+              "user_data"
+            ],
+            "properties": {
+              "stream_offset": {
+                "$ref": "#/$defs/dec"
+              },
+              "control": {
+                "$ref": "#/$defs/u8"
+              },
+              "control_semantics": {
+                "type": "object",
+                "required": [
+                  "direction_bit",
+                  "primary",
+                  "fcb",
+                  "fcv",
+                  "dfc",
+                  "reserved",
+                  "function",
+                  "function_name"
+                ],
+                "properties": {
+                  "direction_bit": {
+                    "type": "boolean"
+                  },
+                  "primary": {
+                    "type": "boolean"
+                  },
+                  "fcb": {
+                    "anyOf": [
+                      {
+                        "type": "null"
+                      },
+                      {
+                        "type": "boolean"
+                      }
+                    ]
+                  },
+                  "fcv": {
+                    "anyOf": [
+                      {
+                        "type": "null"
+                      },
+                      {
+                        "type": "boolean"
+                      }
+                    ]
+                  },
+                  "dfc": {
+                    "anyOf": [
+                      {
+                        "type": "null"
+                      },
+                      {
+                        "type": "boolean"
+                      }
+                    ]
+                  },
+                  "reserved": {
+                    "anyOf": [
+                      {
+                        "type": "null"
+                      },
+                      {
+                        "type": "boolean"
+                      }
+                    ]
+                  },
+                  "function": {
+                    "$ref": "#/$defs/u8"
+                  },
+                  "function_name": {
+                    "type": "string"
+                  }
+                },
+                "additionalProperties": false
+              },
+              "source": {
+                "$ref": "#/$defs/u16"
+              },
+              "destination": {
+                "$ref": "#/$defs/u16"
+              },
+              "broadcast": {
+                "type": "boolean"
+              },
+              "destination_address_kind": {
+                "type": "string"
+              },
+              "broadcast_confirm_policy": {
+                "anyOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "type": "string"
+                  }
+                ]
+              },
+              "link_workflow": {
+                "allOf": [
+                  {
+                    "$ref": "#/$defs/nested"
+                  },
+                  {
+                    "properties": {
+                      "schema": {
+                        "enum": [
+                          "pcap-evidence.semantic-subset.v2"
+                        ]
+                      }
+                    }
+                  }
+                ]
+              },
+              "raw": {
+                "$ref": "#/$defs/evidence"
+              },
+              "user_data": {
+                "$ref": "#/$defs/evidence"
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "application_fragments": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "control",
+              "function",
+              "function_name",
+              "sequence",
+              "class",
+              "iin",
+              "first",
+              "final",
+              "confirmation_requested",
+              "link_frames",
+              "raw",
+              "application_workflow",
+              "message_object_semantic_subset"
+            ],
+            "properties": {
+              "control": {
+                "$ref": "#/$defs/u8"
+              },
+              "function": {
+                "$ref": "#/$defs/u8"
+              },
+              "function_name": {
+                "type": "string"
+              },
+              "sequence": {
+                "$ref": "#/$defs/u8"
+              },
+              "class": {
+                "type": "string"
+              },
+              "iin": {
+                "anyOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/$defs/u16"
+                  }
+                ]
+              },
+              "first": {
+                "type": "boolean"
+              },
+              "final": {
+                "type": "boolean"
+              },
+              "confirmation_requested": {
+                "type": "boolean"
+              },
+              "link_frames": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/dec"
+                }
+              },
+              "raw": {
+                "$ref": "#/$defs/evidence"
+              },
+              "application_workflow": {
+                "allOf": [
+                  {
+                    "$ref": "#/$defs/nested"
+                  },
+                  {
+                    "properties": {
+                      "schema": {
+                        "enum": [
+                          "pcap-evidence.semantic-subset.v2"
+                        ]
+                      }
+                    }
+                  }
+                ]
+              },
+              "message_object_semantic_subset": {
+                "allOf": [
+                  {
+                    "$ref": "#/$defs/nested"
+                  },
+                  {
+                    "properties": {
+                      "schema": {
+                        "enum": [
+                          "pcap-evidence.semantic-subset.v2"
+                        ]
+                      }
+                    }
+                  }
+                ]
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "messages": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/dnp3_message"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "dnp3_message": {
+      "type": "object",
+      "required": [
+        "source",
+        "destination",
+        "function",
+        "function_name",
+        "first_sequence",
+        "class",
+        "complete",
+        "fragments",
+        "packets",
+        "objects",
+        "object_semantic_subset"
+      ],
+      "properties": {
+        "source": {
+          "$ref": "#/$defs/u16"
+        },
+        "destination": {
+          "$ref": "#/$defs/u16"
+        },
+        "function": {
+          "$ref": "#/$defs/u8"
+        },
+        "function_name": {
+          "type": "string"
+        },
+        "first_sequence": {
+          "$ref": "#/$defs/u8"
+        },
+        "class": {
+          "type": "string"
+        },
+        "complete": {
+          "type": "boolean"
+        },
+        "fragments": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/dec"
+          }
+        },
+        "packets": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/packet_ref"
+          }
+        },
+        "objects": {
+          "$ref": "#/$defs/evidence"
+        },
+        "object_semantic_subset": {
+          "allOf": [
+            {
+              "$ref": "#/$defs/nested"
+            },
+            {
+              "properties": {
+                "schema": {
+                  "enum": [
+                    "pcap-evidence.semantic-subset.v2"
+                  ]
+                }
+              }
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "modbus_data": {
+      "type": "object",
+      "required": [
+        "issues",
+        "messages"
+      ],
+      "properties": {
+        "issues": {
+          "$ref": "#/$defs/issues"
+        },
+        "messages": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "stream_offset",
+              "transaction",
+              "unit",
+              "function",
+              "role",
+              "shape_valid",
+              "semantics_supported",
+              "boundary_verified",
+              "raw",
+              "semantic_subset"
+            ],
+            "properties": {
+              "stream_offset": {
+                "$ref": "#/$defs/dec"
+              },
+              "transaction": {
+                "$ref": "#/$defs/u16"
+              },
+              "unit": {
+                "$ref": "#/$defs/u8"
+              },
+              "function": {
+                "$ref": "#/$defs/u8"
+              },
+              "role": {
+                "type": "string"
+              },
+              "shape_valid": {
+                "type": "boolean"
+              },
+              "semantics_supported": {
+                "type": "boolean"
+              },
+              "boundary_verified": {
+                "type": "boolean"
+              },
+              "raw": {
+                "$ref": "#/$defs/evidence"
+              },
+              "semantic_subset": {
+                "anyOf": [
+                  {
+                    "allOf": [
+                      {
+                        "$ref": "#/$defs/nested"
+                      },
+                      {
+                        "properties": {
+                          "schema": {
+                            "enum": [
+                              "pcap-evidence.semantic-subset.v2"
+                            ]
+                          }
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "allOf": [
+                      {
+                        "$ref": "#/$defs/nested"
+                      },
+                      {
+                        "properties": {
+                          "schema": {
+                            "enum": [
+                              "pcap-evidence.modbus-alternatives.v2"
+                            ]
+                          }
+                        }
+                      }
+                    ]
+                  }
+                ]
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "failed": {
+      "type": "object",
+      "required": [
+        "error"
+      ],
+      "properties": {
+        "error": {
+          "$ref": "#/$defs/error"
+        }
+      },
+      "additionalProperties": false
+    },
+    "confirmation_fragment": {
+      "type": "object",
+      "required": [
+        "reference",
+        "captured_direction",
+        "source",
+        "destination",
+        "link_dir",
+        "raw_control",
+        "function",
+        "sequence",
+        "con",
+        "uns",
+        "fir",
+        "fin",
+        "header",
+        "packets",
+        "link_witnesses"
+      ],
+      "properties": {
+        "reference": {
+          "type": "object",
+          "required": [
+            "application",
+            "fragment"
+          ],
+          "properties": {
+            "application": {
+              "$ref": "#/$defs/dec"
+            },
+            "fragment": {
+              "$ref": "#/$defs/dec"
+            }
+          },
+          "additionalProperties": false
+        },
+        "captured_direction": {
+          "$ref": "#/$defs/u8"
+        },
+        "source": {
+          "$ref": "#/$defs/u16"
+        },
+        "destination": {
+          "$ref": "#/$defs/u16"
+        },
+        "link_dir": {
+          "type": "boolean"
+        },
+        "raw_control": {
+          "$ref": "#/$defs/u8"
+        },
+        "function": {
+          "$ref": "#/$defs/u8"
+        },
+        "sequence": {
+          "$ref": "#/$defs/u8"
+        },
+        "con": {
+          "type": "boolean"
+        },
+        "uns": {
+          "type": "boolean"
+        },
+        "fir": {
+          "type": "boolean"
+        },
+        "fin": {
+          "type": "boolean"
+        },
+        "header": {
+          "$ref": "#/$defs/evidence"
+        },
+        "packets": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/packet_ref"
+          }
+        },
+        "link_witnesses": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "frame",
+              "raw_control",
+              "header",
+              "transport_control",
+              "transport_header",
+              "frame_length",
+              "frame_sha256"
+            ],
+            "properties": {
+              "frame": {
+                "$ref": "#/$defs/dec"
+              },
+              "raw_control": {
+                "$ref": "#/$defs/u8"
+              },
+              "header": {
+                "$ref": "#/$defs/evidence"
+              },
+              "transport_control": {
+                "$ref": "#/$defs/u8"
+              },
+              "transport_header": {
+                "$ref": "#/$defs/evidence"
+              },
+              "frame_length": {
+                "$ref": "#/$defs/dec"
+              },
+              "frame_sha256": {
+                "$ref": "#/$defs/sha256"
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "confirmation_candidate": {
+      "type": "object",
+      "required": [
+        "flow",
+        "status",
+        "reason",
+        "interpretation",
+        "device_effect_established",
+        "acceptance_established",
+        "normative_conformance_certified",
+        "confirms",
+        "targets",
+        "excluded_targets",
+        "unclassified_fragments",
+        "error"
+      ],
+      "properties": {
+        "flow": {
+          "$ref": "#/$defs/dec"
+        },
+        "status": {
+          "$ref": "#/$defs/status"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "interpretation": {
+          "const": "fragment_identifiers_not_receipt_or_causality"
+        },
+        "device_effect_established": {
+          "const": false
+        },
+        "acceptance_established": {
+          "const": false
+        },
+        "normative_conformance_certified": {
+          "const": false
+        },
+        "confirms": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/confirmation_fragment"
+          }
+        },
+        "targets": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/confirmation_fragment"
+          }
+        },
+        "excluded_targets": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "reason",
+              "fragment"
+            ],
+            "properties": {
+              "reason": {
+                "type": "string"
+              },
+              "fragment": {
+                "$ref": "#/$defs/confirmation_fragment"
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "unclassified_fragments": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "application",
+              "fragment"
+            ],
+            "properties": {
+              "application": {
+                "$ref": "#/$defs/dec"
+              },
+              "fragment": {
+                "$ref": "#/$defs/dec"
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "error": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/error"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "read_mapping": {
+      "type": "object",
+      "required": [
+        "status",
+        "reason",
+        "request",
+        "response",
+        "starting_address_zero_based",
+        "quantity",
+        "request_address_adu_offset",
+        "request_quantity_adu_offset",
+        "response_values_adu_offset",
+        "value_layout",
+        "address_rule",
+        "padding_checked"
+      ],
+      "properties": {
+        "status": {
+          "$ref": "#/$defs/status"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "request": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/reference"
+            },
+            {
+              "$ref": "#/$defs/dec"
+            }
+          ]
+        },
+        "response": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/reference"
+            },
+            {
+              "$ref": "#/$defs/dec"
+            }
+          ]
+        },
+        "starting_address_zero_based": {
+          "$ref": "#/$defs/u16"
+        },
+        "quantity": {
+          "$ref": "#/$defs/u16"
+        },
+        "request_address_adu_offset": {
+          "$ref": "#/$defs/u32"
+        },
+        "request_quantity_adu_offset": {
+          "$ref": "#/$defs/u32"
+        },
+        "response_values_adu_offset": {
+          "$ref": "#/$defs/u32"
+        },
+        "value_layout": {
+          "type": "string"
+        },
+        "address_rule": {
+          "type": "string"
+        },
+        "padding_checked": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "transaction": {
+      "type": "object",
+      "required": [
+        "protocol",
+        "flow",
+        "requests",
+        "responses",
+        "status",
+        "reason"
+      ],
+      "properties": {
+        "protocol": {
+          "type": "string"
+        },
+        "flow": {
+          "$ref": "#/$defs/dec"
+        },
+        "requests": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/reference"
+          }
+        },
+        "responses": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/reference"
+          }
+        },
+        "status": {
+          "$ref": "#/$defs/status"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "unclassified_messages": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/reference"
+          }
+        },
+        "competing_observations": {
+          "type": "array",
+          "items": {
+            "anyOf": [
+              {
+                "type": "object",
+                "required": [
+                  "application",
+                  "message"
+                ],
+                "properties": {
+                  "application": {
+                    "$ref": "#/$defs/dec"
+                  },
+                  "message": {
+                    "$ref": "#/$defs/dec"
+                  }
+                },
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "required": [
+                  "application",
+                  "issue"
+                ],
+                "properties": {
+                  "application": {
+                    "$ref": "#/$defs/dec"
+                  },
+                  "issue": {
+                    "$ref": "#/$defs/dec"
+                  }
+                },
+                "additionalProperties": false
+              }
+            ]
+          }
+        },
+        "disagreeing_fields": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "read_mapping": {
+          "$ref": "#/$defs/read_mapping"
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

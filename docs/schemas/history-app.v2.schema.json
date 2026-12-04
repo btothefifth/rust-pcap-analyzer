@@ -1,0 +1,400 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:pcap-evidence.history-app.v2",
+  "title": "History application event, v2",
+  "$comment": "One event of `pcap-evidence-history-app` (crates/history/src/application.rs). The root describes the event object; $defs/line is the NDJSON line around it, hash-chained under the domain pcap-evidence/history-app/v2. Reports are depth.v2 objects. Integer rule: a value typed 32 bits or narrower is a JSON number; a 64-bit or wider value (u64, i64, usize, i128) is a decimal string. Structural only: hashes, span arithmetic, cross-references and source binding are checked by code, not by this schema.",
+  "type": "object",
+  "required": [
+    "schema",
+    "sequence",
+    "kind",
+    "capture_sha256",
+    "generation",
+    "direction",
+    "data"
+  ],
+  "properties": {
+    "schema": {
+      "const": "pcap-evidence.history-app.v2"
+    },
+    "sequence": {
+      "$ref": "#/$defs/dec"
+    },
+    "kind": {
+      "enum": [
+        "analysis.start",
+        "application.boundary",
+        "protocol.message",
+        "application.incomplete",
+        "analysis.complete",
+        "analysis.aborted"
+      ]
+    },
+    "capture_sha256": {
+      "$ref": "#/$defs/sha256"
+    },
+    "generation": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "direction": {
+      "$ref": "#/$defs/u8"
+    },
+    "data": {
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "analysis.start"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "$ref": "#/$defs/data.analysis.start"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "application.boundary"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "$ref": "#/$defs/data.application.boundary"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "protocol.message"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "$ref": "#/$defs/data.protocol.message"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "application.incomplete"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "$ref": "#/$defs/data.application.incomplete"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "analysis.complete"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "$ref": "#/$defs/data.analysis.complete"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "analysis.aborted"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "$ref": "#/$defs/data.analysis.aborted"
+          }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "dec": {
+      "$comment": "A 64-bit or wider integer (u64, i64, usize, i128): a decimal string.",
+      "type": "string",
+      "pattern": "^-?[0-9]+$"
+    },
+    "u8": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 255
+    },
+    "sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "error": {
+      "$comment": "Every error in a v2 output: the ErrorCode table and the stable field label.",
+      "type": "object",
+      "required": [
+        "code",
+        "field"
+      ],
+      "properties": {
+        "code": {
+          "enum": [
+            "io",
+            "usage",
+            "bad_magic",
+            "unsupported_version",
+            "truncated",
+            "invalid_length",
+            "length_mismatch",
+            "invalid_option",
+            "missing_interface",
+            "invalid_timestamp",
+            "inexact_timestamp",
+            "limit_exceeded",
+            "unsupported_link",
+            "unsupported_network",
+            "unsupported_transport",
+            "malformed_packet",
+            "checksum",
+            "sequence_ambiguous",
+            "protocol_framing",
+            "invalid_index",
+            "source_mismatch",
+            "invalid_label",
+            "output_exists",
+            "invariant"
+          ]
+        },
+        "field": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "data": {
+      "$comment": "Open data carried as its producer rendered it: any JSON value whose integers fit 32 bits; wider integers are decimal strings.",
+      "anyOf": [
+        {
+          "type": [
+            "null",
+            "boolean",
+            "string"
+          ]
+        },
+        {
+          "type": "integer",
+          "minimum": -2147483648,
+          "maximum": 4294967295
+        },
+        {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/data"
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/data"
+          }
+        }
+      ]
+    },
+    "nested": {
+      "$comment": "An object with its own schema id; it is validated against that id's schema file.",
+      "type": "object",
+      "required": [
+        "schema"
+      ],
+      "properties": {
+        "schema": {
+          "type": "string",
+          "pattern": "^pcap-evidence\\."
+        }
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/data"
+      }
+    },
+    "line": {
+      "type": "object",
+      "required": [
+        "event",
+        "previous_sha256",
+        "event_sha256"
+      ],
+      "properties": {
+        "event": {
+          "$ref": "#"
+        },
+        "previous_sha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "event_sha256": {
+          "$ref": "#/$defs/sha256"
+        }
+      },
+      "additionalProperties": false
+    },
+    "depth": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/nested"
+        },
+        {
+          "properties": {
+            "schema": {
+              "enum": [
+                "pcap-evidence.depth.v2"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "data.analysis.start": {
+      "type": "object",
+      "required": [
+        "source_range_start",
+        "source_range_end",
+        "protocol_hypothesis",
+        "input",
+        "semantic_replay_verified",
+        "page_boundaries_reset_protocol"
+      ],
+      "properties": {
+        "source_range_start": {
+          "$ref": "#/$defs/dec"
+        },
+        "source_range_end": {
+          "$ref": "#/$defs/dec"
+        },
+        "protocol_hypothesis": {
+          "type": "string"
+        },
+        "input": {
+          "const": "sealed_integrity_checked_history"
+        },
+        "semantic_replay_verified": {
+          "const": false
+        },
+        "page_boundaries_reset_protocol": {
+          "const": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "data.application.boundary": {
+      "type": "object",
+      "required": [
+        "start",
+        "end",
+        "transport_status",
+        "report"
+      ],
+      "properties": {
+        "start": {
+          "$ref": "#/$defs/dec"
+        },
+        "end": {
+          "$ref": "#/$defs/dec"
+        },
+        "transport_status": {
+          "type": "string"
+        },
+        "report": {
+          "$ref": "#/$defs/depth"
+        }
+      },
+      "additionalProperties": false
+    },
+    "data.protocol.message": {
+      "type": "object",
+      "required": [
+        "available_at_frame",
+        "last_input_stream_start",
+        "last_input_stream_end",
+        "report"
+      ],
+      "properties": {
+        "available_at_frame": {
+          "$ref": "#/$defs/dec"
+        },
+        "last_input_stream_start": {
+          "$ref": "#/$defs/dec"
+        },
+        "last_input_stream_end": {
+          "$ref": "#/$defs/dec"
+        },
+        "report": {
+          "$ref": "#/$defs/depth"
+        }
+      },
+      "additionalProperties": false
+    },
+    "data.application.incomplete": {
+      "$ref": "#/$defs/depth"
+    },
+    "data.analysis.complete": {
+      "type": "object",
+      "required": [
+        "selected_range_consumed",
+        "complete_endpoint_history_claimed"
+      ],
+      "properties": {
+        "selected_range_consumed": {
+          "const": true
+        },
+        "complete_endpoint_history_claimed": {
+          "const": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "data.analysis.aborted": {
+      "type": "object",
+      "required": [
+        "error",
+        "consumed_until"
+      ],
+      "properties": {
+        "error": {
+          "$ref": "#/$defs/error"
+        },
+        "consumed_until": {
+          "$ref": "#/$defs/dec"
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

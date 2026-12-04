@@ -82,9 +82,9 @@ normalized observations alone carry the verified BGP message kind.
 Migration owners are `bgp_persisted.rs` for wrappers and route projections,
 `bgp_association.rs` for report fields and semantic relation,
 `bgp_store.rs` and the imported source stores for typed source event retention,
-`bgp-association-evidence.schema.json` for v3 exact report key sets, the existing
-`bgp-association.schema.json` for unchanged v1/v2 reports, and
-`bgp-route-occurrence-reference.schema.json` for explicit v1/v2 occurrence and native-origin exact key sets, and `bgp_persisted_evidence_schema_vectors.py` for old/new key/version cross-product
+`docs/schemas/bgp.association.v3.schema.json` for v3 exact report key sets, the existing
+`docs/schemas/bgp.association.schema.json` for unchanged v1/v2 reports, and
+`docs/schemas/bgp.route-occurrence-reference.schema.json` for explicit v1/v2 occurrence and native-origin exact key sets, and `bgp_persisted_evidence_schema_vectors.py` for old/new key/version cross-product
 rejection. `bgp_persisted_evidence.rs` owns finite sealed-replay status, occurrence,
 semantic-relation, route-free/boundary, imported-range and output-budget witnesses.
 The query child and CLI own selector specification, selector uncertainty,
@@ -101,7 +101,7 @@ ordinal, record digest, byte extent, capture lifecycle, metadata and packet
 mappings remain attached. The versioned event adds `decoded_continuity` only for
 a typed decision; events without one retain the exact v1 shape. See
 [BGP_CAPTURED_CONTINUITY.md](BGP_CAPTURED_CONTINUITY.md) and
-[bgp-captured-source-event-v2.schema.json](bgp-captured-source-event-v2.schema.json).
+[bgp.captured-source-event.v2.schema.json](../schemas/bgp.captured-source-event.v2.schema.json).
 The effect is integrity/provenance evidence, not source authentication, and its
 scope comes from the native reducer rather than a route key, peer label,
 reported direction alone, or output JSON.
