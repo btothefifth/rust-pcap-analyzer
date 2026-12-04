@@ -955,15 +955,7 @@ fn mrt_record(seconds: u32, record_type: u16, subtype: u16, body: &[u8]) -> Vec<
 }
 
 fn bgp_message(message_type: u8, payload: &[u8]) -> Vec<u8> {
-    let mut bytes = vec![0xff; 16];
-    bytes.extend_from_slice(
-        &u16::try_from(19 + payload.len())
-            .expect("synthetic BGP message fits")
-            .to_be_bytes(),
-    );
-    bytes.push(message_type);
-    bytes.extend_from_slice(payload);
-    bytes
+    pcap_evidence_testkit::bgp::message(message_type, payload)
 }
 
 fn open(asn: u16, identifier: [u8; 4]) -> Vec<u8> {

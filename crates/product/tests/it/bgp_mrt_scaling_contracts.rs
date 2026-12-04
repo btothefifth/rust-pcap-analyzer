@@ -11,6 +11,9 @@ use pcap_evidence_bgp::{
     store::mrt_blob as bgp_mrt_store,
 };
 use pcap_evidence_core::depth::Limits;
+use pcap_evidence_testkit::bgp::{
+    self, as_path_segment, attribute, mrt, prefix, AS_PATH, AS_SEQUENCE, NEXT_HOP, ORIGIN,
+};
 use pcap_evidence_testkit::scratch;
 use std::{
     fs,
@@ -43,36 +46,26 @@ fn source() -> MrtSource {
     }
 }
 fn record(seconds: u32, kind: u16, subtype: u16, body: &[u8]) -> Vec<u8> {
-    let mut out = Vec::new();
-    out.extend_from_slice(&seconds.to_be_bytes());
-    out.extend_from_slice(&kind.to_be_bytes());
-    out.extend_from_slice(&subtype.to_be_bytes());
-    out.extend_from_slice(&(body.len() as u32).to_be_bytes());
-    out.extend_from_slice(body);
-    out
+    mrt::record(seconds, kind, subtype, body)
 }
 fn table() -> Vec<u8> {
     // Collector ID; UTF-8 view name; one IPv4, four-octet-ASN peer.
-    let mut body = vec![
-        192, 0, 2, 1, 0, 1, b'v', 0, 1, 2, 192, 0, 2, 2, 203, 0, 113, 9,
-    ];
-    body.extend_from_slice(&65551u32.to_be_bytes());
-    record(11, 13, 1, &body)
+    let peer = mrt::peer_entry(mrt::PEER_AS4, [192, 0, 2, 2], &[203, 0, 113, 9], 65551);
+    let body = mrt::peer_index_table([192, 0, 2, 1], b"v", &[peer]);
+    record(11, mrt::TABLE_DUMP_V2, mrt::PEER_INDEX_TABLE, &body)
 }
 fn rib(index: usize) -> Vec<u8> {
     // ORIGIN=IGP, AS_SEQUENCE=[65551], NEXT_HOP=192.0.2.9.
-    let mut attrs = vec![0x40, 1, 1, 0, 0x40, 2, 6, 2, 1];
-    attrs.extend_from_slice(&65551u32.to_be_bytes());
-    attrs.extend_from_slice(&[0x40, 3, 4, 192, 0, 2, 9]);
-    let mut body = Vec::new();
-    body.extend_from_slice(&(index as u32).to_be_bytes());
-    body.extend_from_slice(&[32, 198, 18, (index >> 8) as u8, index as u8]);
-    body.extend_from_slice(&1u16.to_be_bytes());
-    body.extend_from_slice(&0u16.to_be_bytes());
-    body.extend_from_slice(&(10 + index as u32).to_be_bytes());
-    body.extend_from_slice(&(attrs.len() as u16).to_be_bytes());
-    body.extend_from_slice(&attrs);
-    record(12, 13, 2, &body)
+    let attrs = [
+        attribute(0x40, ORIGIN, &[0]),
+        attribute(0x40, AS_PATH, &as_path_segment(AS_SEQUENCE, true, &[65551])),
+        attribute(0x40, NEXT_HOP, &[192, 0, 2, 9]),
+    ]
+    .concat();
+    let address = [198, 18, (index >> 8) as u8, index as u8];
+    let entry = mrt::rib_entry(0, 10 + index as u32, &attrs);
+    let body = mrt::rib(index as u32, &prefix(32, &address), &[entry]);
+    record(12, mrt::TABLE_DUMP_V2, mrt::RIB_IPV4_UNICAST, &body)
 }
 fn mrt(count: usize, many_tables: bool) -> Vec<u8> {
     let mut out = table();
@@ -787,29 +780,31 @@ fn output_io_errors_are_not_reported_as_success() {
 
 fn bgp4mp(subtype: u16, extended: bool, ipv6: bool) -> Vec<u8> {
     let four = matches!(subtype, 4 | 7 | 9 | 11);
-    let mut body = Vec::new();
+    let header = if ipv6 {
+        let mut peer = [0; 16];
+        peer[..4].copy_from_slice(&[0x20, 1, 0x0d, 0xb8]);
+        let mut local = peer;
+        peer[15] = 1;
+        local[15] = 2;
+        mrt::Bgp4mp::ipv6(65001, 65002, peer, local)
+    } else {
+        mrt::Bgp4mp::ipv4(65001, 65002, [203, 0, 113, 9], [192, 0, 2, 1])
+    };
+    let header = if four {
+        mrt::Bgp4mp {
+            peer_as: 65551,
+            local_as: 65552,
+            ..header.as4()
+        }
+    } else {
+        header
+    };
+    let body = header.interface(2).message(&bgp::keepalive());
     if extended {
-        body.extend_from_slice(&123_456u32.to_be_bytes());
-    }
-    if four {
-        body.extend_from_slice(&65551u32.to_be_bytes());
-        body.extend_from_slice(&65552u32.to_be_bytes());
+        mrt::record_et(21, 123_456, mrt::BGP4MP_ET, subtype, &body)
     } else {
-        body.extend_from_slice(&65001u16.to_be_bytes());
-        body.extend_from_slice(&65002u16.to_be_bytes());
+        record(21, mrt::BGP4MP, subtype, &body)
     }
-    body.extend_from_slice(&2u16.to_be_bytes());
-    body.extend_from_slice(&(if ipv6 { 2u16 } else { 1u16 }).to_be_bytes());
-    if ipv6 {
-        body.extend_from_slice(&[0x20, 1, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]);
-        body.extend_from_slice(&[0x20, 1, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2]);
-    } else {
-        body.extend_from_slice(&[203, 0, 113, 9, 192, 0, 2, 1]);
-    }
-    body.extend_from_slice(&[0xff; 16]);
-    body.extend_from_slice(&19u16.to_be_bytes());
-    body.push(4);
-    record(21, if extended { 17 } else { 16 }, subtype, &body)
 }
 
 #[test]
@@ -911,11 +906,8 @@ fn unsupported_attributes_and_bgp4mp_remain_distinct_non_authoritative_evidence(
     );
 }
 
-fn cli(args: &[&std::ffi::OsStr]) -> std::process::Output {
-    std::process::Command::new(env!("CARGO_BIN_EXE_pcap-depth"))
-        .args(args)
-        .output()
-        .expect("execute fresh pcap-depth process")
+fn cli(args: &[&std::ffi::OsStr]) -> pcap_evidence_testkit::cli::Run {
+    pcap_evidence_testkit::cli::run(env!("CARGO_BIN_EXE_pcap-depth"), args)
 }
 
 #[test]
@@ -939,7 +931,7 @@ fn fresh_cli_import_state_query_export_and_failed_publication_contracts() {
         "1048576".as_ref(),
     ]);
     assert!(
-        imported.status.success(),
+        imported.success(),
         "{}",
         String::from_utf8_lossy(&imported.stderr)
     );
@@ -965,7 +957,7 @@ fn fresh_cli_import_state_query_export_and_failed_publication_contracts() {
         }
         let result = cli(&args);
         assert!(
-            result.status.success(),
+            result.success(),
             "{command}: {}",
             String::from_utf8_lossy(&result.stderr)
         );
@@ -1007,7 +999,7 @@ fn fresh_cli_import_state_query_export_and_failed_publication_contracts() {
         "--max-output-bytes".as_ref(),
         "1".as_ref(),
     ]);
-    assert!(!result.status.success());
+    assert!(!result.success());
     assert!(!failed_output.exists());
     let occupied = temp.file("occupied.json");
     fs::write(&occupied, b"do-not-replace").unwrap();
@@ -1018,7 +1010,7 @@ fn fresh_cli_import_state_query_export_and_failed_publication_contracts() {
         "--output".as_ref(),
         occupied.as_os_str(),
     ]);
-    assert!(!result.status.success());
+    assert!(!result.success());
     assert_eq!(fs::read(&occupied).unwrap(), b"do-not-replace");
 }
 

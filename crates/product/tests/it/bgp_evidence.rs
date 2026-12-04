@@ -84,11 +84,7 @@ fn rib(time: u32, originated: u32, segment_kind: u8, asn: u32) -> Vec<u8> {
     record(time, 13, 2, &body)
 }
 fn bgp_message(kind: u8, payload: &[u8]) -> Vec<u8> {
-    let mut bytes = vec![0xff; 16];
-    bytes.extend(((payload.len() + 19) as u16).to_be_bytes());
-    bytes.push(kind);
-    bytes.extend(payload);
-    bytes
+    pcap_evidence_testkit::bgp::message(kind, payload)
 }
 fn bgp4mp_body(payload: &[u8]) -> Vec<u8> {
     let mut body = 64512u16.to_be_bytes().to_vec();

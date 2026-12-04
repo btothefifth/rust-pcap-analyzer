@@ -138,11 +138,7 @@ fn relationship_source(format: &str) -> Vec<u8> {
 
 fn relationship_source_with_rejections(format: &str, rejection_count: usize) -> Vec<u8> {
     fn bgp(kind: u8, body: &[u8]) -> Vec<u8> {
-        let mut v = vec![255; 16];
-        v.extend_from_slice(&((19 + body.len()) as u16).to_be_bytes());
-        v.push(kind);
-        v.extend_from_slice(body);
-        v
+        pcap_evidence_testkit::bgp::message(kind, body)
     }
     fn open(asn: u16, id: u8) -> Vec<u8> {
         let mut v = vec![4];
@@ -2311,11 +2307,7 @@ fn lowered_consumer_limits_admit_complete_rows_before_projection_copies() {
 #[test]
 fn bmp_pre_and_post_policy_native_scopes_remain_separate_decisions() {
     fn bgp(kind: u8, body: &[u8]) -> Vec<u8> {
-        let mut v = vec![255; 16];
-        v.extend_from_slice(&((19 + body.len()) as u16).to_be_bytes());
-        v.push(kind);
-        v.extend_from_slice(body);
-        v
+        pcap_evidence_testkit::bgp::message(kind, body)
     }
     fn bmp(kind: u8, body: &[u8]) -> Vec<u8> {
         let mut v = vec![3];

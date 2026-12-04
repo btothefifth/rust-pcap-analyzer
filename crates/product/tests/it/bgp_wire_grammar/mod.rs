@@ -41,11 +41,7 @@ fn metadata(direction: Option<u8>, frame: u64) -> PcapMetadata {
     }
 }
 fn message(kind: u8, body: &[u8]) -> Vec<u8> {
-    let mut out = vec![255; 16];
-    out.extend_from_slice(&u16::try_from(19 + body.len()).unwrap().to_be_bytes());
-    out.push(kind);
-    out.extend_from_slice(body);
-    out
+    pcap_evidence_testkit::bgp::message(kind, body)
 }
 fn capability(code: u8, value: &[u8]) -> Vec<u8> {
     let mut out = vec![code, u8::try_from(value.len()).unwrap()];

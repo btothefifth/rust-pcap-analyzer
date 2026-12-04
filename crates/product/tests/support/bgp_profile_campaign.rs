@@ -19,6 +19,7 @@ use pcap_evidence_bgp::{
     wire::PcapMetadata,
 };
 use pcap_evidence_product::deep::Limits;
+use pcap_evidence_testkit::bgp;
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -64,30 +65,25 @@ fn evidence(bytes: &[u8], frame: u64) -> EvidenceBytes {
         54,
     )
 }
-fn message(kind: u8, body: &[u8]) -> Vec<u8> {
-    let mut out = vec![255; 16];
-    out.extend_from_slice(&(19u16 + u16::try_from(body.len()).unwrap()).to_be_bytes());
-    out.push(kind);
-    out.extend_from_slice(body);
-    out
-}
 fn open(asn: u16) -> Vec<u8> {
-    // RFC 4271 section 4.2 plus RFC 6793 capability 65: independent byte arithmetic.
-    let mut body = vec![4];
-    body.extend_from_slice(&asn.to_be_bytes());
-    body.extend_from_slice(&[0, 90, 192, 0, 2, 1, 8, 2, 6, 65, 4]);
-    body.extend_from_slice(&u32::from(asn).to_be_bytes());
-    message(1, &body)
+    // RFC 4271 section 4.2 plus RFC 6793 capability 65.
+    bgp::Open::new(asn, [192, 0, 2, 1])
+        .capabilities(&bgp::four_octet_as_capability(u32::from(asn)))
+        .message()
 }
 fn update(octet: u8) -> Vec<u8> {
     // ORIGIN IGP; AS_SEQUENCE [65000] in negotiated four-octet grammar; NEXT_HOP.
-    message(
-        2,
-        &[
-            0, 0, 0, 20, 0x40, 1, 1, 0, 0x40, 2, 6, 2, 1, 0, 0, 0xfd, 0xe8, 0x40, 3, 4, 192, 0, 2,
-            9, 24, 203, octet, 113,
-        ],
-    )
+    let attributes = [
+        bgp::attribute(0x40, bgp::ORIGIN, &[0]),
+        bgp::attribute(
+            0x40,
+            bgp::AS_PATH,
+            &bgp::as_path_segment(bgp::AS_SEQUENCE, true, &[65000]),
+        ),
+        bgp::attribute(0x40, bgp::NEXT_HOP, &[192, 0, 2, 9]),
+    ]
+    .concat();
+    bgp::update(&[], &attributes, &bgp::prefix(24, &[203, octet, 113]))
 }
 fn establish(p: &mut CapturedSessionPipeline) {
     for (frame, direction, asn) in [(1, 0, 65000), (2, 1, 65001)] {

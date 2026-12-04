@@ -19,11 +19,7 @@ use pcap_evidence_testkit::{
 };
 use std::fs;
 fn message(kind: u8, body: &[u8]) -> Vec<u8> {
-    let mut v = vec![255; 16];
-    v.extend_from_slice(&((19 + body.len()) as u16).to_be_bytes());
-    v.push(kind);
-    v.extend_from_slice(body);
-    v
+    pcap_evidence_testkit::bgp::message(kind, body)
 }
 fn update(med: u32, partial: bool) -> Vec<u8> {
     let mut a = vec![

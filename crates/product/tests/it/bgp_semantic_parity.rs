@@ -64,11 +64,7 @@ fn array(value: &Json) -> &[Json] {
     values
 }
 fn message(kind: u8, body: &[u8]) -> Vec<u8> {
-    let mut bytes = vec![255; 16];
-    bytes.extend(u16::try_from(19 + body.len()).unwrap().to_be_bytes());
-    bytes.push(kind);
-    bytes.extend(body);
-    bytes
+    pcap_evidence_testkit::bgp::message(kind, body)
 }
 fn attribute(flags: u8, code: u8, value: &[u8]) -> Vec<u8> {
     let mut bytes = vec![flags, code];

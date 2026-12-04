@@ -405,11 +405,7 @@ fn actual_pit_offsets_and_digests_survive_opaque_addpath_series() {
     .unwrap();
 }
 fn bgp(kind: u8, payload: &[u8]) -> Vec<u8> {
-    let mut b = vec![255; 16];
-    b.extend(((19 + payload.len()) as u16).to_be_bytes());
-    b.push(kind);
-    b.extend(payload);
-    b
+    pcap_evidence_testkit::bgp::message(kind, payload)
 }
 fn outer(subtype: u16, payload: &[u8], peer: u16) -> Vec<u8> {
     let mut b = peer.to_be_bytes().to_vec();

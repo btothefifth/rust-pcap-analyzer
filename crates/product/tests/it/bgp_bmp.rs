@@ -16,6 +16,10 @@ use pcap_evidence_bgp::{
     wire::PcapMetadata,
 };
 use pcap_evidence_core::depth::Limits;
+use pcap_evidence_testkit::bgp::{
+    self, as_path_segment, attribute, bmp, prefix, Open, AS_PATH, AS_SEQUENCE, MP_UNREACH_NLRI,
+    NEXT_HOP, ORIGIN,
+};
 use pcap_evidence_testkit::scratch;
 use std::{fs, path::PathBuf, process::Command};
 struct Scratch(pcap_evidence_testkit::scratch::Scratch);
@@ -34,65 +38,50 @@ fn source(label: &str) -> BmpSource {
     }
 }
 fn message(kind: u8, body: &[u8]) -> Vec<u8> {
-    let mut out = vec![3];
-    out.extend_from_slice(&((6 + body.len()) as u32).to_be_bytes());
-    out.push(kind);
-    out.extend_from_slice(body);
-    out
+    bmp::message(kind, body)
 }
 fn bgp(kind: u8, body: &[u8]) -> Vec<u8> {
-    let mut out = vec![255; 16];
-    out.extend_from_slice(&((19 + body.len()) as u16).to_be_bytes());
-    out.push(kind);
-    out.extend_from_slice(body);
-    out
+    bgp::message(kind, body)
 }
 fn open(asn: u16, id: u8) -> Vec<u8> {
-    let mut body = vec![4];
-    body.extend_from_slice(&asn.to_be_bytes());
-    body.extend_from_slice(&90u16.to_be_bytes());
-    body.extend_from_slice(&[10, 0, 0, id]);
-    body.push(0);
-    bgp(1, &body)
+    Open::new(asn, [10, 0, 0, id]).message()
+}
+/// Peer `192.0.2.<peer>`, AS 65001, BGP ID `10.0.0.<peer>`, `seconds`.7 µs.
+fn peer_header(peer: u8, flags: u8, seconds: u32) -> bmp::PeerHeader {
+    bmp::PeerHeader::ipv4([192, 0, 2, peer], 65001, [10, 0, 0, peer])
+        .flags(flags)
+        .time(seconds, 7)
 }
 fn peer(peer: u8, flags: u8, seconds: u32) -> Vec<u8> {
-    let mut out = vec![0, flags];
-    out.extend_from_slice(&[0; 8]);
-    out.extend_from_slice(&[0; 12]);
-    out.extend_from_slice(&[192, 0, 2, peer]);
-    out.extend_from_slice(&65001u32.to_be_bytes());
-    out.extend_from_slice(&[10, 0, 0, peer]);
-    out.extend_from_slice(&seconds.to_be_bytes());
-    out.extend_from_slice(&7u32.to_be_bytes());
-    assert_eq!(out.len(), 42);
-    out
+    peer_header(peer, flags, seconds).bytes()
 }
 fn up(peer_id: u8) -> Vec<u8> {
-    let mut body = peer(peer_id, 0, 100);
-    body.extend_from_slice(&[0; 12]);
-    body.extend_from_slice(&[192, 0, 2, 254]);
-    body.extend_from_slice(&179u16.to_be_bytes());
-    body.extend_from_slice(&40000u16.to_be_bytes());
-    body.extend_from_slice(&open(65000, 254));
-    body.extend_from_slice(&open(65001, peer_id));
-    message(3, &body)
+    bmp::PeerUp {
+        local_address: bmp::mapped([192, 0, 2, 254]),
+        local_port: 179,
+        remote_port: 40000,
+        sent_open: open(65000, 254),
+        received_open: open(65001, peer_id),
+        information: Vec::new(),
+    }
+    .message(&peer_header(peer_id, 0, 100))
 }
 fn update(width: u8, announce: bool) -> Vec<u8> {
+    let nlri = prefix(24, &[198, 51, 100]);
     if !announce {
-        return bgp(2, &[0, 4, 24, 198, 51, 100, 0, 0]);
+        return bgp::update(&nlri, &[], &[]);
     }
-    let mut attrs = vec![0x40, 1, 1, 0, 0x40, 2, 2 + width, 2, 1];
-    if width == 2 {
-        attrs.extend_from_slice(&65001u16.to_be_bytes());
-    } else {
-        attrs.extend_from_slice(&65001u32.to_be_bytes());
-    }
-    attrs.extend_from_slice(&[0x40, 3, 4, 192, 0, 2, 1]);
-    let mut body = vec![0, 0];
-    body.extend_from_slice(&(attrs.len() as u16).to_be_bytes());
-    body.extend_from_slice(&attrs);
-    body.extend_from_slice(&[24, 198, 51, 100]);
-    bgp(2, &body)
+    let attrs = [
+        attribute(0x40, ORIGIN, &[0]),
+        attribute(
+            0x40,
+            AS_PATH,
+            &as_path_segment(AS_SEQUENCE, width != 2, &[65001]),
+        ),
+        attribute(0x40, NEXT_HOP, &[192, 0, 2, 1]),
+    ]
+    .concat();
+    bgp::update(&[], &attrs, &nlri)
 }
 fn captured_update(message: &[u8]) -> Json {
     let mut session = SessionState::default();
@@ -126,14 +115,14 @@ fn captured_update(message: &[u8]) -> Json {
     decode(message, 3, 0, &mut session)
 }
 fn rm(peer_id: u8, flags: u8, seconds: u32, announcement: bool) -> Vec<u8> {
-    let mut body = peer(peer_id, flags, seconds);
-    body.extend_from_slice(&update(if flags & 0x20 != 0 { 2 } else { 4 }, announcement));
-    message(0, &body)
+    let width = if flags & 0x20 != 0 { 2 } else { 4 };
+    bmp::route_monitoring(
+        &peer_header(peer_id, flags, seconds),
+        &update(width, announcement),
+    )
 }
 fn down(peer_id: u8, reason: u8) -> Vec<u8> {
-    let mut body = peer(peer_id, 0, 10);
-    body.push(reason);
-    message(2, &body)
+    bmp::peer_down(&peer_header(peer_id, 0, 10), reason, &[])
 }
 fn append(parts: &[Vec<u8>]) -> Vec<u8> {
     parts.iter().flatten().copied().collect()
@@ -161,14 +150,14 @@ fn field<'a>(value: &'a Json, key: &str) -> &'a Json {
 // Literal MP_UNREACH-only EOR for AFI 25 / SAFI 70. This family is outside
 // the native RIB profile, while the complete UPDATE remains journal evidence.
 fn unsupported_family_eor(peer_id: u8, flags: u8) -> Vec<u8> {
-    let mut body = peer(peer_id, flags, 1);
-    body.extend_from_slice(&bgp(2, &[0, 0, 0, 6, 0x80, 15, 3, 0, 25, 70]));
-    message(0, &body)
+    let unreach = attribute(0x80, MP_UNREACH_NLRI, &[0, 25, 70]);
+    bmp::route_monitoring(
+        &peer_header(peer_id, flags, 1),
+        &bgp::update(&[], &unreach, &[]),
+    )
 }
 fn supported_eor(peer_id: u8) -> Vec<u8> {
-    let mut body = peer(peer_id, 0, 1);
-    body.extend_from_slice(&bgp(2, &[0, 0, 0, 0]));
-    message(0, &body)
+    bmp::route_monitoring(&peer_header(peer_id, 0, 1), &bgp::update(&[], &[], &[]))
 }
 fn assert_fresh_bmp_replay(scratch: &Scratch, archive: &bgp_bmp_store::BmpReplayArchive) {
     let path = scratch.file("bgp.bmp");

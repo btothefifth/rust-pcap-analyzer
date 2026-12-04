@@ -28,11 +28,7 @@ impl Scratch {
     }
 }
 fn envelope(kind: u8, body: &[u8]) -> Vec<u8> {
-    let mut bytes = vec![255; 16];
-    bytes.extend_from_slice(&((19 + body.len()) as u16).to_be_bytes());
-    bytes.push(kind);
-    bytes.extend_from_slice(body);
-    bytes
+    pcap_evidence_testkit::bgp::message(kind, body)
 }
 fn update(asn: u16, community: u16, large: [u32; 3], next_hop: [u8; 4]) -> Vec<u8> {
     let mut attributes = vec![0x40, 1, 1, 0, 0x40, 2, 4, 2, 1];
