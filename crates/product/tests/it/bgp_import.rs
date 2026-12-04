@@ -821,6 +821,7 @@ fn deterministic_output_keeps_context_and_all_non_authority_flags() {
             .unwrap();
     }
     assert_eq!(a.encode(), b.encode());
+    let encoded = pcap_evidence_testkit::json::document(a.encode());
     for k in [
         "endpoint_state_established",
         "rib_established",
@@ -829,7 +830,7 @@ fn deterministic_output_keeps_context_and_all_non_authority_flags() {
         "reachability_established",
         "source_authority_established",
     ] {
-        assert!(a.encode().contains(&format!("\"{k}\":false")));
+        assert!(encoded.any_member(k, &false), "{k}");
     }
     assert!(a.encode().contains("checkpoint-a"));
     assert!(a.encode().contains(HASH_A));

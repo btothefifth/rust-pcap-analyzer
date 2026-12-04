@@ -793,7 +793,9 @@ fn mixed_next_hop_diagnostic_cannot_erase_unresolved_mp_reach_continuity() {
         &Limits::default(),
     )
     .unwrap();
-    assert!(decoded.encode().contains("\"opaque_nlri\":[]"));
+    assert!(json::document(decoded.encode())
+        .array_at("message_detail.opaque_nlri")
+        .is_empty());
     known
         .apply_message(&evidence(&wire, 4), metadata(Some(0), 4))
         .unwrap();

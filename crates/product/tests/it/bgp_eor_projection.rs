@@ -8,8 +8,8 @@ use pcap_evidence_core::{
 };
 
 fn normalized_update() -> Json {
-    let mut raw = vec![255; 16];
-    raw.extend_from_slice(&[0, 23, 2, 0, 0, 0, 0]);
+    // An IPv4 unicast End-of-RIB: an UPDATE with nothing in it.
+    let raw = pcap_evidence_testkit::bgp::update(&[], &[], &[]);
     let bytes = EvidenceBytes::from_packet(
         &raw,
         PacketId {

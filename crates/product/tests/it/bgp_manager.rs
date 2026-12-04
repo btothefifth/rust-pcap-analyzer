@@ -13,11 +13,8 @@ fn capture() -> [u8; 32] {
 }
 
 fn keepalive(frame: u64) -> EvidenceBytes {
-    let mut bytes = vec![255; 16];
-    bytes.extend_from_slice(&19u16.to_be_bytes());
-    bytes.push(4);
     EvidenceBytes::from_packet(
-        &bytes,
+        &pcap_evidence_testkit::bgp::keepalive(),
         PacketId {
             capture: capture(),
             frame,
