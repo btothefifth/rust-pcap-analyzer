@@ -300,8 +300,6 @@ fn add_path_identifiers_are_part_of_the_candidate_and_withdrawal_key() {
     crate::bgp_replay::pin_library_sample("candidate-state-add-path.json", state.encode());
 }
 
-/// The depth sink's receipts the goldens do not show whole: unscoped and
-/// rejected records, and accepted and rejected transport boundaries.
 #[test]
 fn pipeline_receipts_match_their_pinned_samples() {
     use pcap_evidence_bgp::pipeline::{self, captured::BoundaryReceipt};

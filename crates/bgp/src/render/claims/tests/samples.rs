@@ -60,8 +60,6 @@ pub(in crate::render::claims) fn render() -> Samples {
     samples
 }
 
-/// The depth sink's boundary receipts, accepted and rejected, and its
-/// unscoped and rejected record receipts.
 fn pipeline(samples: &mut Samples) {
     use crate::model::status::ApplyStatus;
     use crate::pipeline::captured::BoundaryReceipt;

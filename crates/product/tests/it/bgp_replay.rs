@@ -1577,8 +1577,6 @@ pub(crate) fn pin_library_sample(name: &str, output: &str) {
     );
 }
 
-/// The library-only documents (feed, receipts, the caller boundary) are
-/// pinned so `scripts/check_schemas.py` validates them against their files.
 #[test]
 fn library_outputs_match_their_pinned_samples() {
     let c = declaration();

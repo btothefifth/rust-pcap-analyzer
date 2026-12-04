@@ -9,6 +9,7 @@ use super::{
 use crate::budget::tree_budget;
 use crate::model::source::{GenerationBoundary, ImportContext};
 use crate::render::claims;
+use crate::render::import::IMPORTED_ATTRIBUTE_OCCURRENCES_SCHEMA;
 use crate::util::{
     array, byte, canonical_json as canonical, checked_add as add, member, number, object,
     optional_direction, optional_text, require_sha256_hex, text, wide,
@@ -460,8 +461,7 @@ fn parse_route(
             && optional_member(inventory, "message_suffix_hex")?.is_none();
         if (fields.len() != names.len() && !legacy_carrier)
             || fields.iter().any(|(name, _)| !names.contains(name))
-            || text(member(inventory, "schema")?)?
-                != "pcap-evidence.bgp.imported-attribute-occurrences.v2"
+            || text(member(inventory, "schema")?)? != IMPORTED_ATTRIBUTE_OCCURRENCES_SCHEMA
             || text(member(inventory, "coordinate_system")?)? != "bgp-message-relative"
         {
             return Err(identity_attribute_mismatch(

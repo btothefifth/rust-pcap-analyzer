@@ -2,6 +2,7 @@
 //! query as trees and as borrowed streams with the same bytes, and the lines
 //! of an export.
 use crate::import::bmp::container::{self as bgp_bmp, BmpRecord};
+use crate::model::status::PeerRelationshipBasis;
 use crate::render::claims;
 use crate::render::store::rib::project_rib;
 use crate::rib::legacy::candidate_state::Observation;
@@ -45,12 +46,9 @@ impl BmpReplayArchive {
             ),
             (
                 "bmp_peer_relationship_basis",
-                if self.peer_relationship.is_some() {
-                    "explicit_configuration"
-                } else {
-                    "default_unknown"
-                }
-                .into(),
+                PeerRelationshipBasis::from_configured(self.peer_relationship.is_some())
+                    .as_str()
+                    .into(),
             ),
             (
                 "bmp_peer_relationship_scope",
@@ -116,11 +114,9 @@ impl BmpReplayArchive {
                 .map_or("unknown", PeerRelationship::as_str),
         )?;
         out.field("bmp_peer_relationship_basis", false)?;
-        out.text(if self.peer_relationship.is_some() {
-            "explicit_configuration"
-        } else {
-            "default_unknown"
-        })?;
+        out.text(
+            PeerRelationshipBasis::from_configured(self.peer_relationship.is_some()).as_str(),
+        )?;
         out.field("bmp_peer_relationship_scope", false)?;
         out.text("all_sessions_in_this_replay")?;
         out.field("candidate_state", false)?;

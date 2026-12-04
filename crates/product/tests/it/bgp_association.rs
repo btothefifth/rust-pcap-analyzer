@@ -1259,8 +1259,6 @@ fn fixed_independent_time_vectors_reach_the_native_association_seam() {
     assert_eq!(count, 9);
 }
 
-/// A flow-input association report (`bgp.association.v5`), which no CLI
-/// command writes: the schema gate validates this pinned sample.
 #[test]
 fn flow_report_matches_its_pinned_sample() {
     let r = run(vec![route("r")], vec![internal("i")], policy());
@@ -1322,8 +1320,6 @@ fn caller_boundary_notes_match_their_pinned_samples() {
     );
 }
 
-/// A batch named by its id alone (no digest, no length) is admitted; the
-/// candidate state's import partitions then carry a null digest.
 #[test]
 fn batch_without_digest_matches_its_pinned_sample() {
     let mut c = import_context();

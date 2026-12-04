@@ -226,7 +226,6 @@ fn int_at(value: &Value, path: &str) -> i128 {
     int(value.at(path))
 }
 
-/// The MRT record time's seconds: a u32, so a JSON number.
 #[track_caller]
 fn seconds_at(row: &Value) -> i128 {
     let value = row.at("mrt_record_time.seconds");

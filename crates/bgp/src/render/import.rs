@@ -9,6 +9,7 @@ use crate::model::attrs::AttributeRange;
 use crate::model::source::{
     optional, optional_number, ImportContext, SourceBatch, SourceRange, CONTEXT_SCHEMA,
 };
+use crate::model::status::PeerRelationshipBasis;
 use crate::render::claims;
 use crate::render::route_evidence_v2::attribute_range;
 use crate::store::bmp_blob::BmpReplayArchive;
@@ -213,6 +214,9 @@ pub(crate) fn imported_attribute_occurrence(range: &AttributeRange, value_hex: S
     occurrence
 }
 
+pub(crate) const IMPORTED_ATTRIBUTE_OCCURRENCES_SCHEMA: &str =
+    "pcap-evidence.bgp.imported-attribute-occurrences.v2";
+
 /// The `pcap-evidence.bgp.imported-attribute-occurrences.v2` inventory of an
 /// imported UPDATE message.
 pub(crate) fn imported_attribute_occurrences(
@@ -223,10 +227,7 @@ pub(crate) fn imported_attribute_occurrences(
     suffix_hex: String,
 ) -> Json {
     Json::object([
-        (
-            "schema",
-            "pcap-evidence.bgp.imported-attribute-occurrences.v2".into(),
-        ),
+        ("schema", IMPORTED_ATTRIBUTE_OCCURRENCES_SCHEMA.into()),
         ("coordinate_system", "bgp-message-relative".into()),
         ("message_length", message_length.json()),
         ("message_sha256", message_sha256.into()),
@@ -322,12 +323,9 @@ pub(crate) fn mrt_import_receipt(
         ),
         (
             "bgp4mp_peer_relationship_basis",
-            if peer_relationship.is_some() {
-                "explicit_configuration"
-            } else {
-                "default_unknown"
-            }
-            .into(),
+            PeerRelationshipBasis::from_configured(peer_relationship.is_some())
+                .as_str()
+                .into(),
         ),
         (
             "unsupported_rib_entries",

@@ -10,6 +10,7 @@ use crate::budget::{total, walk, JsonCharges};
 use crate::import::bmp::container as bgp_bmp;
 use crate::import::mrt::container::MrtLimits;
 use crate::model::source::ObservationClock;
+use crate::model::status::PeerRelationshipBasis;
 use crate::render::claims;
 use crate::render::persisted::{self as render, occurrence_reference};
 use crate::rib::adj_rib_in::{RouteKey, RouteStatus, VersionDisposition};
@@ -1018,12 +1019,9 @@ impl VerifiedStore {
             ),
             (
                 "peer_relationship_basis",
-                if self.peer_relationship().is_some() {
-                    "explicit_configuration"
-                } else {
-                    "default_unknown"
-                }
-                .into(),
+                PeerRelationshipBasis::from_configured(self.peer_relationship().is_some())
+                    .as_str()
+                    .into(),
             ),
             ..claims::STORE_REFERENCE,
         ])

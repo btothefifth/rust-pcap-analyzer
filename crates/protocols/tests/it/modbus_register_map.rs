@@ -161,8 +161,6 @@ fn modelled_registers_need_an_operator_map_for_the_same_unit() {
     assert_eq!(invalid.field, "register_model");
 }
 
-/// The register model a caller supplies is pinned so `scripts/check_schemas.py`
-/// validates it against `register-model.v1.schema.json`.
 #[test]
 fn register_model_matches_its_pinned_sample() {
     let scalars = [

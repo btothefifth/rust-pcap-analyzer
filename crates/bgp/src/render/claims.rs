@@ -154,7 +154,7 @@ claims!(
     ["width_established"]
 );
 
-// pcap-evidence.bgp.producer-context.v2 (`session::layout`).
+// pcap-evidence.bgp.producer-context.v2 (`render::session`).
 claims!(
     PRODUCER_CONTEXT,
     ["pcap-evidence.bgp.producer-context.v2"],
@@ -197,7 +197,7 @@ claims!(
     ["ordering_established"]
 );
 
-// Captured session manager (`pipeline::manager`).
+// Captured session manager (`render::pipeline`, `pipeline::manager`).
 claims!(
     SESSION_SUMMARY,
     ["pcap-evidence.bgp.session-summary.v2"],
@@ -228,7 +228,7 @@ claims!(
     ["endpoint_rib_claimed"]
 );
 
-// Captured source journal (`store::captured`, `store::open`).
+// Captured source journal (`render::store::captured`, `render::store::open`).
 claims!(
     SOURCE_JOURNAL,
     ["pcap-evidence.bgp.source-journal.v1"],
@@ -257,7 +257,7 @@ claims!(
     ["endpoint_state_claimed"]
 );
 
-// pcap-evidence.bgp.adj-rib-in-candidate.v1 (`store::rib_support`, `store::mrt_blob::output`).
+// pcap-evidence.bgp.adj-rib-in-candidate.v1 (`render::store::rib`).
 claims!(
     ADJ_RIB_IN,
     ["pcap-evidence.bgp.adj-rib-in-candidate.v1"],
@@ -270,7 +270,8 @@ claims!(
     ]
 );
 
-// MRT (`store::mrt_blob`, `store::mrt_stream`, `import::mrt`, `cli::import_mrt`).
+// MRT (`render::store::mrt`, `render::store::mrt_stream`, `render::import`,
+// `import::mrt`).
 claims!(
     MRT_SOURCE_STORE,
     ["pcap-evidence.bgp.mrt-source-store.v1"],
@@ -345,7 +346,7 @@ claims!(
     ["source_authenticated", "endpoint_state_claimed"]
 );
 
-// BMP (`store::bmp_blob`, `import::bmp`, `cli::import_bmp`).
+// BMP (`render::store::bmp`, `render::import`, `import::bmp`).
 claims!(
     BMP_SOURCE_STORE,
     ["pcap-evidence.bgp.bmp-source-store.v2"],
@@ -395,7 +396,7 @@ claims!(
     ["source_authenticated", "endpoint_state_claimed"]
 );
 
-// Persisted stores (`persisted`).
+// Persisted stores (`persisted`, `render::persisted`).
 claims!(
     /// A verified store's reference, embedded in every persisted result.
     STORE_REFERENCE,
@@ -441,7 +442,7 @@ claims!(
     "observation match",
     ["native_version_claimed"]
 );
-// pcap-evidence.bgp.policy-result.v2 (`analysis::policy`): two tables, since
+// pcap-evidence.bgp.policy-result.v2 (`render::analysis::policy`): two tables, since
 // the document's members are in key order and these claims are not adjacent.
 claims!(
     POLICY_RESULT_ENDPOINT,
@@ -521,7 +522,7 @@ claims!(
     ]
 );
 
-// Offline analysis (`analysis::replay`, `analysis::association`).
+// Offline analysis (`render::analysis`, `analysis::replay`, `analysis::association`).
 claims!(
     REPLAY_RECEIPT,
     ["pcap-evidence.bgp.replay-receipt.v2"],

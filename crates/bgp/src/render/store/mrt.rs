@@ -2,6 +2,7 @@
 //! candidates, record summaries, and the streamed replay and imported-session
 //! query projections.
 use crate::import::mrt::container::{Bgp4mpPayload, MrtBody, MrtRecord, Rib};
+use crate::model::status::PeerRelationshipBasis;
 use crate::render::claims;
 use crate::render::store::rib::project_rib;
 use crate::rib::legacy::candidate_state::PathId;
@@ -129,12 +130,9 @@ impl MrtReplayArchive {
             ),
             (
                 "bgp4mp_peer_relationship_basis",
-                if self.peer_relationship.is_some() {
-                    "explicit_configuration"
-                } else {
-                    "default_unknown"
-                }
-                .into(),
+                PeerRelationshipBasis::from_configured(self.peer_relationship.is_some())
+                    .as_str()
+                    .into(),
             ),
             (
                 "bgp4mp_peer_relationship_scope",
@@ -318,12 +316,9 @@ impl MrtReplayArchive {
         )?;
         out.field("bgp4mp_peer_relationship_basis", false)?;
         out.value(
-            if self.peer_relationship.is_some() {
-                "explicit_configuration"
-            } else {
-                "default_unknown"
-            }
-            .into(),
+            PeerRelationshipBasis::from_configured(self.peer_relationship.is_some())
+                .as_str()
+                .into(),
         )?;
         out.field("bgp4mp_peer_relationship_scope", false)?;
         out.value("all_sessions_in_this_replay".into())?;
