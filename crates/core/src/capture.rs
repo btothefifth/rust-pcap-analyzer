@@ -12,19 +12,22 @@ pub enum Endian {
     Big,
 }
 impl Endian {
-    pub(crate) fn u16(self, b: &[u8]) -> u16 {
+    /// Panics if `b` is shorter than two bytes; callers check the length first.
+    pub fn u16(self, b: &[u8]) -> u16 {
         match self {
             Self::Little => u16::from_le_bytes([b[0], b[1]]),
             Self::Big => u16::from_be_bytes([b[0], b[1]]),
         }
     }
-    pub(crate) fn u32(self, b: &[u8]) -> u32 {
+    /// Panics if `b` is shorter than four bytes; callers check the length first.
+    pub fn u32(self, b: &[u8]) -> u32 {
         match self {
             Self::Little => u32::from_le_bytes([b[0], b[1], b[2], b[3]]),
             Self::Big => u32::from_be_bytes([b[0], b[1], b[2], b[3]]),
         }
     }
-    pub(crate) fn u64(self, b: &[u8]) -> u64 {
+    /// Panics if `b` is shorter than eight bytes; callers check the length first.
+    pub fn u64(self, b: &[u8]) -> u64 {
         let a = [b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]];
         match self {
             Self::Little => u64::from_le_bytes(a),

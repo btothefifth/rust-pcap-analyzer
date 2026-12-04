@@ -6,7 +6,7 @@
 use super::bgp::PcapMetadata;
 use super::bgp_manager::{CapturedSessionManager, SessionSnapshot};
 use super::model::{bad, Limits};
-use pcap_evidence::{
+use pcap_evidence_core::{
     json::Json,
     provenance::{EvidenceBytes, PacketId, SourceSpan},
     sha256, Error, ErrorCode, Result,

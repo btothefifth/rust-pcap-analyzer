@@ -5,6 +5,13 @@ version = 4
 [[package]]
 name = "pcap-evidence"
 version = "0.2.0"
+dependencies = [
+ "pcap-evidence-core",
+]
+
+[[package]]
+name = "pcap-evidence-core"
+version = "0.1.0"
 
 [[package]]
 name = "pcap-evidence-ffi"
@@ -18,7 +25,7 @@ name = "pcap-evidence-history"
 version = "0.1.0"
 dependencies = [
  "pcap-evidence",
- "pcap-evidence-stream",
+ "pcap-evidence-core",
 ]
 
 [[package]]
@@ -26,6 +33,7 @@ name = "pcap-evidence-history-app"
 version = "0.1.0"
 dependencies = [
  "pcap-evidence",
+ "pcap-evidence-core",
  "pcap-evidence-history",
  "pcap-evidence-product",
 ]
@@ -35,6 +43,7 @@ name = "pcap-evidence-product"
 version = "0.2.0"
 dependencies = [
  "pcap-evidence",
+ "pcap-evidence-core",
  "pcap-evidence-stream",
 ]
 
@@ -43,4 +52,5 @@ name = "pcap-evidence-stream"
 version = "0.1.0"
 dependencies = [
  "pcap-evidence",
+ "pcap-evidence-core",
 ]

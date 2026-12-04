@@ -2,7 +2,7 @@
 //! Object bytes are scoped to ONE application fragment. Application fragments
 //! keep their own object headers; their raw object regions are never concatenated.
 use super::model::*;
-use pcap_evidence::{json::Json, provenance::EvidenceBytes, Error, Result};
+use pcap_evidence_core::{json::Json, provenance::EvidenceBytes, Error, Result};
 
 #[derive(Clone, Copy)]
 struct Shape {
@@ -387,7 +387,7 @@ pub fn objects(bytes: &EvidenceBytes, function: u8, l: &Limits) -> Result<Report
             if g == 110 || g == 111 {
                 fields.push((
                     "octet_string_sha256",
-                    pcap_evidence::sha256::hex(&pcap_evidence::sha256::digest(
+                    pcap_evidence_core::sha256::hex(&pcap_evidence_core::sha256::digest(
                         &b[at..at + s.width],
                     ))
                     .into(),
@@ -469,7 +469,10 @@ fn file(r: &mut Report, _g: u8, v: u8, b: &[u8], base: usize, i: usize, _l: &Lim
                 ("request_id", le16(b, 24)?.into()),
                 (
                     "filename_sha256",
-                    pcap_evidence::sha256::hex(&pcap_evidence::sha256::digest(&b[at..end])).into(),
+                    pcap_evidence_core::sha256::hex(&pcap_evidence_core::sha256::digest(
+                        &b[at..end],
+                    ))
+                    .into(),
                 ),
             ]);
         }
@@ -485,7 +488,8 @@ fn file(r: &mut Report, _g: u8, v: u8, b: &[u8], base: usize, i: usize, _l: &Lim
             if b.len() > 13 {
                 fields.push((
                     "status_text_sha256",
-                    pcap_evidence::sha256::hex(&pcap_evidence::sha256::digest(&b[13..])).into(),
+                    pcap_evidence_core::sha256::hex(&pcap_evidence_core::sha256::digest(&b[13..]))
+                        .into(),
                 ));
                 fields.push(("status_text_bytes", (b.len() - 13).to_string().into()));
             }
@@ -499,7 +503,8 @@ fn file(r: &mut Report, _g: u8, v: u8, b: &[u8], base: usize, i: usize, _l: &Lim
             if v == 5 {
                 fields.push((
                     "content_sha256",
-                    pcap_evidence::sha256::hex(&pcap_evidence::sha256::digest(&b[8..])).into(),
+                    pcap_evidence_core::sha256::hex(&pcap_evidence_core::sha256::digest(&b[8..]))
+                        .into(),
                 ));
                 fields.push(("content_bytes", (b.len() - 8).to_string().into()));
             } else {
@@ -507,7 +512,10 @@ fn file(r: &mut Report, _g: u8, v: u8, b: &[u8], base: usize, i: usize, _l: &Lim
                 if b.len() > 9 {
                     fields.push((
                         "status_text_sha256",
-                        pcap_evidence::sha256::hex(&pcap_evidence::sha256::digest(&b[9..])).into(),
+                        pcap_evidence_core::sha256::hex(&pcap_evidence_core::sha256::digest(
+                            &b[9..],
+                        ))
+                        .into(),
                     ));
                     fields.push(("status_text_bytes", (b.len() - 9).to_string().into()));
                 }
@@ -536,7 +544,10 @@ fn file(r: &mut Report, _g: u8, v: u8, b: &[u8], base: usize, i: usize, _l: &Lim
                 ("request_id", le16(b, 18)?.into()),
                 (
                     "filename_sha256",
-                    pcap_evidence::sha256::hex(&pcap_evidence::sha256::digest(&b[at..end])).into(),
+                    pcap_evidence_core::sha256::hex(&pcap_evidence_core::sha256::digest(
+                        &b[at..end],
+                    ))
+                    .into(),
                 ),
             ]);
         }
@@ -545,7 +556,7 @@ fn file(r: &mut Report, _g: u8, v: u8, b: &[u8], base: usize, i: usize, _l: &Lim
                 ("file_specification_bytes", b.len().to_string().into()),
                 (
                     "file_specification_sha256",
-                    pcap_evidence::sha256::hex(&pcap_evidence::sha256::digest(b)).into(),
+                    pcap_evidence_core::sha256::hex(&pcap_evidence_core::sha256::digest(b)).into(),
                 ),
             ]);
         }

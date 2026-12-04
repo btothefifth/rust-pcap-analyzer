@@ -1,7 +1,7 @@
 //! Integration with the existing typed event pipeline. A disk-backed packet map
 //! permits late message witnesses without a capture-sized RAM hash map.
 use super::{model::*, Context, Limits};
-use pcap_evidence::{
+use pcap_evidence_core::{
     json::Json,
     provenance::{EvidenceBytes, PacketId},
     sha256, Error, ErrorCode, Result,
@@ -168,7 +168,7 @@ impl PacketMap {
     }
     pub fn materialize(
         &mut self,
-        e: &pcap_evidence_stream::events::Evidence,
+        e: &pcap_evidence_core::provenance::Evidence,
         l: &Limits,
     ) -> Result<EvidenceBytes> {
         self.materialize_json(&e.json(), l)
@@ -958,8 +958,8 @@ impl EventSink for DeepSink<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pcap_evidence::provenance::PacketId;
-    use pcap_evidence_stream::{events::Evidence, EvidenceStatus};
+    use pcap_evidence_core::provenance::{Evidence, PacketId};
+    use pcap_evidence_stream::EvidenceStatus;
     use std::time::{SystemTime, UNIX_EPOCH};
 
     #[derive(Default)]

@@ -6,7 +6,7 @@ use super::bgp_rib::{AdjRibIn, RibEvent, RibEventKind, RibScope};
 use super::bgp_session::SourcePartition;
 use super::bgp_state::{CandidateState, Observation};
 use super::model::{bad, Limits};
-use pcap_evidence::{json::Json, sha256, Error, ErrorCode, Result};
+use pcap_evidence_core::{json::Json, sha256, Error, ErrorCode, Result};
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
 use std::path::Path;
@@ -1011,7 +1011,7 @@ mod typed_source_charge_tests {
                 admit_imported_event(borrowed, 0, 1, 2, 17, 19, &l)
                     .unwrap_err()
                     .code,
-                pcap_evidence::ErrorCode::LimitExceeded
+                pcap_evidence_core::ErrorCode::LimitExceeded
             );
         }
         assert!(admit_imported_event(borrowed, 1, 1, 2, 17, 19, &limits).is_err());

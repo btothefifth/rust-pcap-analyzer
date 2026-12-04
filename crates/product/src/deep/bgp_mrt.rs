@@ -10,7 +10,7 @@ use super::bgp_import::{
     self, ClockPolicy, ImportContext, ObservationClock, SourceBatch, SourceRange,
 };
 use super::model::bad;
-use pcap_evidence::{json::Json, sha256, Error, ErrorCode, Result};
+use pcap_evidence_core::{json::Json, sha256, Error, ErrorCode, Result};
 use std::collections::BTreeSet;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 

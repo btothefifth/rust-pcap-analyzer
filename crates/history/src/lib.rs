@@ -11,7 +11,7 @@ pub mod query;
 pub mod state;
 
 pub use model::{Config, EpochPolicy, Key, SourceIdentity, TcpInput, Witness};
-pub use pcap_evidence::{Error, ErrorCode, Result};
+pub use pcap_evidence_core::{Error, ErrorCode, Result};
 pub use pipeline::{analyze_file, recover_file, verify_file, Cancellation, Summary};
 
 pub(crate) fn bad(field: &'static str, detail: impl Into<String>) -> Error {

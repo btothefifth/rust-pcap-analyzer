@@ -1,5 +1,5 @@
 //! Strict parsing for the additive persisted selector interface.
-use pcap_evidence::{Error, ErrorCode, Result};
+use pcap_evidence_core::{Error, ErrorCode, Result};
 use pcap_evidence_product::deep::{
     bgp_import::ClockPolicy,
     bgp_persisted::{

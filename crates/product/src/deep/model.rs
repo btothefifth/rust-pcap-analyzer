@@ -1,4 +1,4 @@
-use pcap_evidence::{json::Json, provenance::EvidenceBytes, sha256, Error, ErrorCode, Result};
+use pcap_evidence_core::{json::Json, provenance::EvidenceBytes, sha256, Error, ErrorCode, Result};
 use std::ops::Range;
 
 pub const VERSION: &str = "pcap-evidence.depth.v1";
@@ -207,7 +207,7 @@ impl Report {
             ("normative_conformance_certified", false.into()),
             (
                 "evidence",
-                pcap_evidence_stream::events::Evidence::bytes(&self.evidence).json(),
+                pcap_evidence_core::provenance::Evidence::bytes(&self.evidence).json(),
             ),
             (
                 "fields",

@@ -4,15 +4,15 @@
 use crate::{
     config::StreamConfig,
     events::{Event, EventKind, EventSink, Evidence, EvidenceStatus},
-    network::{self, Decoded},
     plugin::{Context, Dnp3StreamingConfirmationRecord, MessageRecord, Registry, RegistryOutput},
     Error, Result,
 };
-use pcap_evidence::{
+use pcap_evidence::protocol::ProbeTransport;
+use pcap_evidence_core::{
     capture::{CaptureReader, PacketMeta, RecordKind},
     fragment::{FragmentNotice, FragmentOutcome, FragmentReassembler},
     json::Json,
-    protocol::ProbeTransport,
+    layers::{self as network, Decoded},
     provenance::{EvidenceBytes, PacketId},
     sha256::{self, Sha256},
     tcp::{Assignment, FlowResult, HeaderDisposition, TcpTracker},
@@ -212,7 +212,7 @@ impl PrefixVerdict {
             &mut next,
         ) {
             Ok(Some(header)) => return (next, Self::Pending(header)),
-            Err(e) if e.code == pcap_evidence::ErrorCode::Truncated => {
+            Err(e) if e.code == pcap_evidence_core::ErrorCode::Truncated => {
                 return (Some(datagram.payload.len() + 1), Self::Unidentified)
             }
             _ => {}
@@ -221,7 +221,7 @@ impl PrefixVerdict {
         // checksum policy. A permissive walk is only for retiring existing evidence.
         match network::agreed_tcp_header(datagram, path.to_vec(), max_depth) {
             Ok(Some(header)) => (None, Self::Rejected(header)),
-            Err(e) if e.code == pcap_evidence::ErrorCode::Truncated => {
+            Err(e) if e.code == pcap_evidence_core::ErrorCode::Truncated => {
                 (Some(datagram.payload.len() + 1), Self::Unidentified)
             }
             _ => (None, Self::Unidentified),
@@ -470,7 +470,7 @@ impl<'a> State<'a> {
         path: &[String],
         frame: u64,
         ancestors: &[PacketId],
-        inspect: &mut pcap_evidence::fragment::CachedPrefixObserver<'_, PrefixVerdict>,
+        inspect: &mut pcap_evidence_core::fragment::CachedPrefixObserver<'_, PrefixVerdict>,
         mut inspect_disputed: impl FnMut(&wire::Datagram) -> Option<usize>,
     ) -> Result<LayerReassembly> {
         if !self.fragments.contains_key(path) {
@@ -795,7 +795,7 @@ impl<'a> State<'a> {
                     agreed_header = observation.map(|h| h.path);
                     None
                 }
-                Err(e) => (e.code == pcap_evidence::ErrorCode::Truncated)
+                Err(e) => (e.code == pcap_evidence_core::ErrorCode::Truncated)
                     .then(|| prefix.payload.len() + 1),
             }
         })?;

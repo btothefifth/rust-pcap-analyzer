@@ -16,6 +16,9 @@ path = "src/lib.rs"
 name = "pcap-evidence"
 path = "src/main.rs"
 
+[dependencies]
+pcap-evidence-core = { path = "../core" }
+
 [[test]]
 name = "it"
 path = "tests/it/main.rs"

@@ -11,7 +11,7 @@ use super::bgp_session::{
 };
 use super::bgp_state::{self, Observation, ObservationKind, RoutePathId};
 use super::model::{bad, Limits};
-use pcap_evidence::{json::Json, provenance::EvidenceBytes, sha256, Error, Result};
+use pcap_evidence_core::{json::Json, provenance::EvidenceBytes, sha256, Error, Result};
 use std::collections::{BTreeMap, HashMap};
 
 /// Result of one message applied atomically to all three owned projections.
@@ -1055,7 +1055,7 @@ mod decoded_continuity_admission_tests {
         ] {
             assert_eq!(
                 admit_continuity(charge, retained, &l).unwrap_err().code,
-                pcap_evidence::ErrorCode::LimitExceeded
+                pcap_evidence_core::ErrorCode::LimitExceeded
             );
         }
     }

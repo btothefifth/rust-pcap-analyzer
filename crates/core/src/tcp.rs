@@ -382,7 +382,9 @@ pub struct FlowResult {
     pub outside_syn_span: Vec<PacketId>,
 }
 impl FlowResult {
-    pub(crate) fn has_transport_loss(&self) -> bool {
+    /// True when any direction has a gap, a conflict, a reconstruction error or an
+    /// unattributed payload.
+    pub fn has_transport_loss(&self) -> bool {
         self.uncertain_payload.is_some()
             || !self.reconstruction_errors.is_empty()
             || self

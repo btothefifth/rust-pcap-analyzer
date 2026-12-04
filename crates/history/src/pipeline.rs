@@ -8,7 +8,8 @@ use crate::{
     state::{Decision, Store},
     Error, ErrorCode, Result,
 };
-use pcap_evidence::{
+use pcap_evidence_core::layers::{self as network, Decoded};
+use pcap_evidence_core::{
     capture::{CaptureReader, ParseMode},
     fragment::{FragmentOutcome, FragmentReassembler},
     provenance::EvidenceBytes,
@@ -16,7 +17,6 @@ use pcap_evidence::{
     wire::{self, ChecksumPolicy, Scope, Transport},
     Limits,
 };
-use pcap_evidence_stream::network::{self, Decoded};
 use std::{
     collections::BTreeMap,
     fs::{File, OpenOptions},
@@ -55,8 +55,8 @@ pub struct Summary {
     pub sealed: bool,
 }
 impl Summary {
-    pub fn json(&self) -> pcap_evidence::json::Json {
-        use pcap_evidence::json::Json;
+    pub fn json(&self) -> pcap_evidence_core::json::Json {
+        use pcap_evidence_core::json::Json;
         Json::object([
             ("schema", "pcap-evidence.history-summary.v1".into()),
             ("source_sha256", sha256::hex(&self.source.sha256).into()),
@@ -542,7 +542,7 @@ pub fn analyze_file(
                 q.borrow_mut().charge(encoded.len() as u64)?;
                 p.table.seek(SeekFrom::End(0))?;
                 p.table.write_all(&encoded)?;
-                let mut body = Encoder(encoded);
+                let mut body = Encoder::from_bytes(encoded);
                 body.u64(record.raw().len() as u64);
                 body.hash(&sha256::digest(record.raw()));
                 if let Some(t) = meta.timestamp {
@@ -557,7 +557,7 @@ pub fn analyze_file(
                 p.summary.packets += 1;
                 let raw = EvidenceBytes::from_packet(
                     data,
-                    pcap_evidence::provenance::PacketId {
+                    pcap_evidence_core::provenance::PacketId {
                         capture: identity.sha256,
                         frame: meta.frame,
                         record_offset: record.offset(),

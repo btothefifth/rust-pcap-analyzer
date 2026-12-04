@@ -7,7 +7,7 @@ use super::bgp::{RouteAction, SourceKind, SCHEMA as ROUTE_SCHEMA};
 use super::bgp_import::{GenerationBoundary, ImportContext, ImportPartition};
 use super::bgp_session::Family;
 use super::model::{bad, Limits};
-use pcap_evidence::{json::Json, sha256, Error, Result};
+use pcap_evidence_core::{json::Json, sha256, Error, Result};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::net::{Ipv4Addr, Ipv6Addr};
 
@@ -2492,7 +2492,9 @@ fn validate_imported_occurrence_values(
                     for add_path in [false, true] {
                         match super::bgp::source_mp_value(&value, code, add_path, limits) {
                             Ok(source) => matched |= canonical(&source) == canonical(decoded),
-                            Err(error) if error.code == pcap_evidence::ErrorCode::LimitExceeded => {
+                            Err(error)
+                                if error.code == pcap_evidence_core::ErrorCode::LimitExceeded =>
+                            {
                                 return Err(error)
                             }
                             Err(_) => {}

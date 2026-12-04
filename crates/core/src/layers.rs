@@ -1,12 +1,16 @@
 //! Bounded link/tunnel extensions. Inner payloads are sliced from EvidenceBytes,
 //! never copied into a fabricated packet identity. Tunnel paths isolate namespaces.
-use crate::{malformed, Error, Result};
-use pcap_evidence::{
+use crate::{
     json::Json,
     provenance::EvidenceBytes,
     wire::{self, Datagram, Scope},
+    Error, ErrorCode, Result,
 };
 use std::net::IpAddr;
+
+fn malformed(field: &'static str, detail: impl Into<String>) -> Error {
+    Error::new(ErrorCode::ProtocolFraming, 0, field, detail)
+}
 
 pub enum Decoded {
     Ip(Datagram, Vec<String>),
@@ -26,7 +30,7 @@ fn need_extent(b: &[u8], n: usize, field: &'static str, partial: bool) -> Result
     }
     if partial {
         Err(Error::new(
-            pcap_evidence::ErrorCode::Truncated,
+            crate::ErrorCode::Truncated,
             0,
             field,
             "truncated header or payload",
@@ -42,7 +46,7 @@ fn u32be(b: &[u8], p: usize) -> u32 {
     u32::from_be_bytes([b[p], b[p + 1], b[p + 2], b[p + 3]])
 }
 fn hex(b: &[u8]) -> String {
-    pcap_evidence::sha256::hex(b)
+    crate::sha256::hex(b)
 }
 
 pub fn decode(link: u32, raw: &EvidenceBytes, scope: Scope) -> Result<Decoded> {
@@ -525,7 +529,7 @@ pub fn transport_metadata(d: &Datagram) -> Result<Option<(&'static str, Json)>> 
             } else if d.checksum_context == wire::ChecksumContext::Unsupported {
                 Json::Null
             } else {
-                let mut c = pcap_evidence::checksum::InternetChecksum::new();
+                let mut c = crate::checksum::InternetChecksum::new();
                 match (d.source, d.destination) {
                     (IpAddr::V6(a), IpAddr::V6(z)) => {
                         c.update(&a.octets());
@@ -625,7 +629,7 @@ pub fn transport_metadata(d: &Datagram) -> Result<Option<(&'static str, Json)>> 
 
 /// Recover the path and TCP header for loss attribution. A checksum can be
 /// adjudicated when its entire covered extent is captured.
-pub(crate) fn snapped_tcp(
+pub fn snapped_tcp(
     link: u32,
     raw: &EvidenceBytes,
     scope: Scope,
@@ -635,7 +639,7 @@ pub(crate) fn snapped_tcp(
     Scope,
     Vec<String>,
     wire::TcpHeader,
-    pcap_evidence::provenance::PacketId,
+    crate::provenance::PacketId,
 )> {
     let Decoded::Ip(datagram, context) = decode_extent(link, raw, scope, true).ok()? else {
         return None;
@@ -644,7 +648,7 @@ pub(crate) fn snapped_tcp(
 }
 
 #[derive(Clone, Copy)]
-pub(crate) enum HeaderUse {
+pub enum HeaderUse {
     Loss(wire::ChecksumPolicy),
     Pending(wire::ChecksumPolicy),
     Resolve,
@@ -659,16 +663,16 @@ impl HeaderUse {
     }
 }
 
-pub(crate) type TcpPath = (
+pub type TcpPath = (
     Scope,
     Vec<String>,
     wire::TcpHeader,
-    pcap_evidence::provenance::PacketId,
+    crate::provenance::PacketId,
 );
 
 /// TCP identity from a classified fragment set and its position in that set.
 #[derive(Clone)]
-pub(crate) struct PrefixHeader {
+pub struct PrefixHeader {
     pub path: TcpPath,
     offset: usize,
 }
@@ -688,7 +692,7 @@ impl PrefixHeader {
     }
 }
 
-pub(crate) fn tcp_prefix_path(
+pub fn tcp_prefix_path(
     first: &Datagram,
     path: Vec<String>,
     max_depth: usize,
@@ -701,7 +705,7 @@ pub(crate) fn tcp_prefix_path(
 
 /// Identify a new loss witness from agreed bytes. Checksums can depend on
 /// disputed bytes outside the prefix; declared tunnel lengths still apply.
-pub(crate) fn agreed_tcp_header(
+pub fn agreed_tcp_header(
     d: &Datagram,
     path: Vec<String>,
     max_depth: usize,
@@ -715,7 +719,7 @@ pub(crate) fn agreed_tcp_header(
     )
 }
 
-pub(crate) fn inspect_tcp_path(
+pub fn inspect_tcp_path(
     first: &Datagram,
     path: Vec<String>,
     max_depth: usize,
@@ -725,7 +729,7 @@ pub(crate) fn inspect_tcp_path(
         .map(|found| found.map(|h| h.path))
 }
 
-pub(crate) fn inspect_scheduled_tcp_path(
+pub fn inspect_scheduled_tcp_path(
     first: &Datagram,
     mut path: Vec<String>,
     max_depth: usize,
@@ -778,7 +782,7 @@ pub(crate) fn inspect_scheduled_tcp_path(
                 })
                 .ok_or_else(|| {
                     Error::new(
-                        pcap_evidence::ErrorCode::Invariant,
+                        crate::ErrorCode::Invariant,
                         0,
                         "tcp_prefix",
                         "TCP header lost its source span",
@@ -869,7 +873,7 @@ mod tiny_capture;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pcap_evidence::{
+    use crate::{
         fragment::{FragmentOutcome, FragmentReassembler},
         provenance::PacketId,
         wire::{Checksum, ChecksumContext, FragmentInfo},

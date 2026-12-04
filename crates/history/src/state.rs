@@ -6,7 +6,7 @@ use crate::{
     model::{Config, EpochPolicy, Key, SourceIdentity, TcpInput, MODULUS},
     Error, Result,
 };
-use pcap_evidence::sha256;
+use pcap_evidence_core::sha256;
 use std::{
     collections::BTreeMap,
     fs,

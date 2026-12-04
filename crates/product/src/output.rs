@@ -1,11 +1,11 @@
 //! Product sink owns only supplementary observations, not core reinterpretation.
 use crate::{layer, Error, ErrorCode, Result};
-use pcap_evidence::{
+use pcap_evidence_core::{
     json::Json,
-    provenance::{EvidenceBytes, PacketId},
+    provenance::{Evidence, EvidenceBytes, PacketId},
     sha256,
 };
-use pcap_evidence_stream::{events::Evidence, Event, EventKind, EventSink, EvidenceStatus};
+use pcap_evidence_stream::{Event, EventKind, EventSink, EvidenceStatus};
 use std::{
     fs::File,
     io::{Read, Seek, SeekFrom, Write},

@@ -3,7 +3,7 @@
 use super::*;
 use crate::deep::bgp::{ImportedRouteObservation, PathAttributes, Prefix, RouteAction};
 use crate::deep::bgp_import::{self, ClockPolicy, ObservationClock, SourceBatch, SourceRange};
-use pcap_evidence::ErrorCode;
+use pcap_evidence_core::ErrorCode;
 
 fn declaration() -> ImportContext {
     ImportContext {

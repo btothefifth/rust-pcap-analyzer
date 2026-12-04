@@ -6,11 +6,10 @@ use crate::{
     Error, Result,
 };
 use pcap_evidence::{
-    json::Json,
     protocol::ProbeTransport,
-    provenance::EvidenceBytes,
     semantics::{self, dnp3_workflow as workflow},
 };
+use pcap_evidence_core::{json::Json, provenance::EvidenceBytes};
 
 pub(super) fn decode(
     raw: &EvidenceBytes,
@@ -141,7 +140,7 @@ pub(super) fn decode(
                         dnp3::function_code(fragment.function).as_str(),
                     )?;
                 }
-                Err(error) if error.code == pcap_evidence::ErrorCode::LimitExceeded => {
+                Err(error) if error.code == pcap_evidence_core::ErrorCode::LimitExceeded => {
                     return Err(error);
                 }
                 Err(error) => {
@@ -170,7 +169,7 @@ pub(super) fn decode(
             workflow::verified_message_direction(&d, message, &native, &mut verification_work);
         if verified
             .as_ref()
-            .is_err_and(|e| e.code == pcap_evidence::ErrorCode::LimitExceeded)
+            .is_err_and(|e| e.code == pcap_evidence_core::ErrorCode::LimitExceeded)
         {
             return Err(Error::limit("dnp3_correlation_work"));
         }
@@ -327,7 +326,7 @@ mod tests {
     };
     use super::*;
     use crate::events::EventSink;
-    use pcap_evidence::{provenance::PacketId, wire::Endpoint};
+    use pcap_evidence_core::{provenance::PacketId, wire::Endpoint};
     use std::net::{IpAddr, Ipv4Addr};
 
     const VECTORS: &str = include_str!("../../../snapshot/tests/fixtures/dnp3_workflows.hex");
@@ -402,7 +401,7 @@ mod tests {
             modbus_ports: Vec::new(),
         };
         let mut remaining = 1000;
-        let native = pcap_evidence::Limits::default();
+        let native = pcap_evidence_core::Limits::default();
         let mut out = Output {
             context: &context,
             sink,

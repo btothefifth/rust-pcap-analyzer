@@ -2,7 +2,7 @@
 //! Absence of a message, elapsed time, and peer labels never establish a transition.
 use super::bgp_import::ImportContext;
 use super::model::{bad, Limits};
-use pcap_evidence::{sha256, Error, Result};
+use pcap_evidence_core::{sha256, Error, Result};
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 

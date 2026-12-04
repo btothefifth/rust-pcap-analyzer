@@ -1,7 +1,7 @@
 //! Bounded application segmentation. Scope is a caller-justified transport
 //! generation + direction + service identity, never a bare reused transaction ID.
 use super::model::*;
-use pcap_evidence::{json::Json, provenance::EvidenceBytes, sha256, Error, Result};
+use pcap_evidence_core::{json::Json, provenance::EvidenceBytes, sha256, Error, Result};
 use std::collections::BTreeMap;
 
 #[derive(Clone, Debug)]
@@ -34,7 +34,7 @@ impl Outcome {
             (
                 "evidence",
                 self.completed.as_ref().map_or(Json::Null, |b| {
-                    pcap_evidence_stream::events::Evidence::bytes(b).json()
+                    pcap_evidence_core::provenance::Evidence::bytes(b).json()
                 }),
             ),
         ])
@@ -66,7 +66,7 @@ impl Chain {
                         ("ordinal", n.to_string().into()),
                         (
                             "evidence",
-                            pcap_evidence_stream::events::Evidence::bytes(b).json(),
+                            pcap_evidence_core::provenance::Evidence::bytes(b).json(),
                         ),
                     ])
                 })),
@@ -81,7 +81,7 @@ impl Chain {
                         ("final", v.final_segment.into()),
                         (
                             "evidence",
-                            pcap_evidence_stream::events::Evidence::bytes(&v.bytes).json(),
+                            pcap_evidence_core::provenance::Evidence::bytes(&v.bytes).json(),
                         ),
                     ])
                 })),

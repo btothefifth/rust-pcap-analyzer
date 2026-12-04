@@ -5,7 +5,7 @@ use super::bgp_state::{
     self, array, member, number, optional_direction, optional_text, text, tree_budget,
 };
 use super::model::{bad, Limits};
-use pcap_evidence::{json::Json, Error, Result};
+use pcap_evidence_core::{json::Json, Error, Result};
 
 pub const CONTEXT_SCHEMA: &str = "pcap-evidence.bgp.import-context.v1";
 

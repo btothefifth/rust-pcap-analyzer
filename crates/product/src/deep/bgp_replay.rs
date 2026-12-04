@@ -8,7 +8,7 @@ use super::bgp_association::{Coverage, RouteBatch, RouteContext};
 use super::bgp_import::ImportContext;
 use super::bgp_state::{CandidateState, Observation, ObservationKind};
 use super::model::{bad, Limits};
-use pcap_evidence::{json::Json, sha256, Error, Result};
+use pcap_evidence_core::{json::Json, sha256, Error, Result};
 use std::collections::BTreeSet;
 
 pub const FEED_SCHEMA: &str = "pcap-evidence.bgp.replay-feed.v1";

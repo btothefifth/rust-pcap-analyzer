@@ -3,7 +3,7 @@ use crate::{
     codec::{Decoder, Encoder},
     Error, Result,
 };
-use pcap_evidence::{sha256, wire::Endpoint};
+use pcap_evidence_core::{sha256, wire::Endpoint};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 pub const ENGINE: &str = "pcap-evidence-history/2;state-policy/1";

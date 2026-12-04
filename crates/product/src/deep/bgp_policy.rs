@@ -3,7 +3,7 @@
 use super::bgp_rib::{validate_route_key, RouteKey, RouteStatus};
 use super::bgp_session::{PartitionKind, StaleKind};
 use super::model::{bad, Limits};
-use pcap_evidence::{json::Json, sha256, Error, Result};
+use pcap_evidence_core::{json::Json, sha256, Error, Result};
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::mem::size_of;

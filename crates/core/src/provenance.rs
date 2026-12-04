@@ -1,4 +1,4 @@
-use crate::{Error, ErrorCode, Result};
+use crate::{json::Json, sha256, Error, ErrorCode, Result};
 use std::ops::Range;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
@@ -192,7 +192,7 @@ impl EvidenceBytes {
         Ok(())
     }
     /// Capture identity shared by every contributing byte, if established.
-    pub(crate) fn capture_scope(&self) -> Option<[u8; 32]> {
+    pub fn capture_scope(&self) -> Option<[u8; 32]> {
         let capture = self.spans.first()?.packet.capture;
         (self.validate() && self.spans.iter().all(|s| s.packet.capture == capture))
             .then_some(capture)
@@ -229,4 +229,118 @@ impl EvidenceBytes {
 }
 fn invalid(detail: &str) -> Error {
     Error::new(ErrorCode::Invariant, 0, "provenance", detail)
+}
+/// Source evidence carried by an event: the selected bytes' spans, every
+/// contributing packet, and the hash and length of the reconstructed bytes.
+#[derive(Clone, Debug, Default)]
+pub struct Evidence {
+    /// Exact selected source-byte mapping; not alternative retransmission truth.
+    pub spans: Vec<SourceSpan>,
+    /// Includes contributors with no selected payload (e.g. an ACK or duplicate).
+    pub packets: Vec<PacketId>,
+    pub reconstructed_sha256: Option<[u8; 32]>,
+    pub byte_length: usize,
+}
+impl Evidence {
+    pub fn bytes(bytes: &EvidenceBytes) -> Self {
+        Self {
+            spans: bytes.spans().to_vec(),
+            packets: bytes.packets(),
+            reconstructed_sha256: Some(sha256::digest(bytes.data())),
+            byte_length: bytes.len(),
+        }
+    }
+    pub fn packets(mut packets: Vec<PacketId>) -> Self {
+        packets.sort();
+        packets.dedup();
+        Self {
+            packets,
+            ..Self::default()
+        }
+    }
+    pub fn json(&self) -> Json {
+        Json::object([
+            ("byte_length", self.byte_length.to_string().into()),
+            (
+                "reconstructed_sha256",
+                self.reconstructed_sha256
+                    .map_or(Json::Null, |h| sha256::hex(&h).into()),
+            ),
+            ("packets", Json::array(self.packets.iter().map(packet_ref))),
+            (
+                "spans",
+                Json::array(self.spans.iter().map(|s| {
+                    Json::object([
+                        ("frame", s.packet.frame.to_string().into()),
+                        ("record_offset", s.packet.record_offset.to_string().into()),
+                        ("packet_start", s.packet_start.to_string().into()),
+                        ("start", s.start.to_string().into()),
+                        ("end", s.end.to_string().into()),
+                    ])
+                })),
+            ),
+        ])
+    }
+}
+pub fn packet_ref(p: &PacketId) -> Json {
+    // PacketId.capture is a provisional namespace internally, never a source hash.
+    Json::object([
+        ("frame", p.frame.to_string().into()),
+        ("record_offset", p.record_offset.to_string().into()),
+    ])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn id(frame: u64) -> PacketId {
+        PacketId {
+            capture: [7; 32],
+            frame,
+            record_offset: frame * 100,
+        }
+    }
+
+    #[test]
+    fn evidence_projection_carries_spans_packets_hash_and_length() {
+        let mut bytes = EvidenceBytes::from_packet(b"abc", id(2), 10);
+        bytes
+            .append(&EvidenceBytes::from_packet(b"de", id(1), 4), 16)
+            .unwrap();
+        let evidence = Evidence::bytes(&bytes);
+        assert_eq!(evidence.byte_length, 5);
+        assert_eq!(evidence.packets, vec![id(1), id(2)]);
+        assert_eq!(
+            evidence.reconstructed_sha256,
+            Some(sha256::digest(b"abcde"))
+        );
+        assert_eq!(
+            evidence.json().encode(),
+            format!(
+                concat!(
+                    r#"{{"byte_length":"5","reconstructed_sha256":"{}","#,
+                    r#""packets":[{{"frame":"1","record_offset":"100"}},"#,
+                    r#"{{"frame":"2","record_offset":"200"}}],"#,
+                    r#""spans":[{{"frame":"2","record_offset":"200","packet_start":"10","start":"0","end":"3"}},"#,
+                    r#"{{"frame":"1","record_offset":"100","packet_start":"4","start":"3","end":"5"}}]}}"#
+                ),
+                sha256::hex(&sha256::digest(b"abcde"))
+            )
+        );
+    }
+
+    #[test]
+    fn packet_only_evidence_is_sorted_deduplicated_and_has_no_bytes() {
+        let evidence = Evidence::packets(vec![id(3), id(1), id(3)]);
+        assert_eq!(evidence.packets, vec![id(1), id(3)]);
+        assert_eq!(
+            evidence.json().encode(),
+            concat!(
+                r#"{"byte_length":"0","reconstructed_sha256":null,"#,
+                r#""packets":[{"frame":"1","record_offset":"100"},{"frame":"3","record_offset":"300"}],"#,
+                r#""spans":[]}"#
+            )
+        );
+    }
 }

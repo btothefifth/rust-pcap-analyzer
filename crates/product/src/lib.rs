@@ -8,4 +8,4 @@ pub mod protocols;
 pub mod registry;
 #[cfg(feature = "binary")]
 pub mod tlv;
-pub use pcap_evidence::{Error, ErrorCode, Result};
+pub use pcap_evidence_core::{Error, ErrorCode, Result};

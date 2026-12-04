@@ -5,7 +5,7 @@ pub struct EvidencePiece {
     pub start:i64,
     pub end:i64,
     pub status:String,
-    pub bytes:Option<pcap_evidence::provenance::EvidenceBytes>,
+    pub bytes:Option<pcap_evidence_core::provenance::EvidenceBytes>,
 }
 #[derive(Clone,Debug)]
 pub struct EvidenceRange {pub pieces:Vec<EvidencePiece>,pub research:Json}
@@ -32,7 +32,7 @@ impl History{
                 let header=typed_u(typed_field(observation,"tcp_header_bytes")?)?;
                 let raw_start=header.checked_add(u64::try_from(a-origin).map_err(|_|bad("typed_range","negative offset"))?).ok_or_else(||Error::limit("typed_offset"))?;
                 let raw_end=raw_start.checked_add(u64::try_from(b-a).map_err(|_|bad("typed_range","negative extent"))?).ok_or_else(||Error::limit("typed_offset"))?;
-                let mut out=pcap_evidence::provenance::EvidenceBytes::default();
+                let mut out=pcap_evidence_core::provenance::EvidenceBytes::default();
                 for w in typed_array(typed_field(observation,"witnesses")?)?{
                     let lo=typed_u(typed_field(w,"raw_start")?)?.max(raw_start);let hi=typed_u(typed_field(w,"raw_end")?)?.min(raw_end);if hi<=lo{continue;}
                     let delta=lo-typed_u(typed_field(w,"raw_start")?)?;
@@ -42,7 +42,7 @@ impl History{
                     if packet.data_offset.checked_add(packet_start)!=Some(offset)||packet_start.checked_add(hi-lo).is_none_or(|n|n>u64::from(packet.cap)){return Err(bad("typed_range","witness outside packet"));}
                     let n=usize::try_from(hi-lo).map_err(|_|Error::limit("typed_range"))?;copied=copied.checked_add(n).filter(|n|*n<=self.config.max_query_bytes).ok_or_else(||Error::limit("typed_range_bytes"))?;
                     let mut raw=vec![0;n];self.source.seek(SeekFrom::Start(offset))?;self.source.read_exact(&mut raw)?;
-                    let part=pcap_evidence::provenance::EvidenceBytes::from_packet(&raw,pcap_evidence::provenance::PacketId{capture:self.identity.sha256,frame,record_offset:packet.record_offset},usize::try_from(packet_start).map_err(|_|Error::limit("typed_packet_start"))?);
+                    let part=pcap_evidence_core::provenance::EvidenceBytes::from_packet(&raw,pcap_evidence_core::provenance::PacketId{capture:self.identity.sha256,frame,record_offset:packet.record_offset},usize::try_from(packet_start).map_err(|_|Error::limit("typed_packet_start"))?);
                     out.append(&part,self.config.max_query_bytes)?;
                 }
                 if out.len()!=usize::try_from(b-a).map_err(|_|Error::limit("typed_extent"))?||typed_field(p,"bytes_hex")?!=&Json::String(sha256::hex(out.data())){return Err(bad("typed_range","typed witnesses disagree with verified range bytes"));}

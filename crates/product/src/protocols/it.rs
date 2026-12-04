@@ -1,6 +1,6 @@
 use super::common::*;
 use super::{Decoded, Protocol};
-use pcap_evidence::{Error, Result};
+use pcap_evidence_core::{Error, Result};
 
 pub fn bgp(b: &[u8]) -> Result<Decoded> {
     need(b, 19, "bgp_header")?;

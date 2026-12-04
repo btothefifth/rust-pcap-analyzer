@@ -7,14 +7,15 @@
 #![forbid(unsafe_code)]
 pub mod config;
 pub mod events;
-pub mod network;
 pub mod plugin;
 pub mod protocols;
 pub mod runner;
 
 pub use config::StreamConfig;
 pub use events::{Event, EventKind, EventSink, EvidenceStatus, NdjsonSink};
-pub use pcap_evidence::{Error, ErrorCode, Result};
+/// The link and tunnel layer decoder now lives in the kernel as `core::layers`.
+pub use pcap_evidence_core::layers as network;
+pub use pcap_evidence_core::{Error, ErrorCode, Result};
 pub use plugin::{
     DatagramAnalyzer, ProtocolDetector, Registry, StreamAnalyzer, TransactionCorrelator,
 };

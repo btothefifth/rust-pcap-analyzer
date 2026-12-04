@@ -8,7 +8,7 @@ use super::bgp_pipeline::{ApplyReceipt, BoundaryReceipt, CapturedSessionPipeline
 use super::bgp_rib::{PathId, RouteStatus, VersionDisposition};
 use super::bgp_session::{CapabilityContext, PartitionKind, StaleKind};
 use super::model::Limits;
-use pcap_evidence::{json::Json, provenance::EvidenceBytes, Error, Result};
+use pcap_evidence_core::{json::Json, provenance::EvidenceBytes, Error, Result};
 use std::collections::BTreeMap;
 
 #[derive(Clone, Debug, Eq, PartialEq)]

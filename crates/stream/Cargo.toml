@@ -17,6 +17,7 @@ path = "src/main.rs"
 
 [dependencies]
 pcap-evidence = { path = "../snapshot" }
+pcap-evidence-core = { path = "../core" }
 
 [[test]]
 name = "it"

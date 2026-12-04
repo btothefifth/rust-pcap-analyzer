@@ -1,0 +1,15 @@
+[package]
+name = "pcap-evidence-core"
+version = "0.1.0"
+description = "Dependency-free kernel: bytes, provenance, capture containers, transport and publication primitives"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "pcap_evidence_core"
+path = "src/lib.rs"
+
+[lints]
+workspace = true

@@ -1,6 +1,6 @@
 //! Output-only binary typed tree. Lengths BE, scalar encodings canonical, bounded.
 //! Envelope: magic(8), repeated length:u32 + sequence:u64 + prev:32 + hash:32 + tree.
-use pcap_evidence::{
+use pcap_evidence_core::{
     json::Json,
     sha256::{self, Sha256},
     Error, Result,

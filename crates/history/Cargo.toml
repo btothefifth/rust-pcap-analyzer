@@ -12,8 +12,11 @@ name = "pcap-history"
 path = "src/main.rs"
 
 [dependencies]
+pcap-evidence-core = { path = "../core" }
+
+# Only the integration tests still name the snapshot crate.
+[dev-dependencies]
 pcap-evidence = { path = "../snapshot" }
-pcap-evidence-stream = { path = "../stream" }
 
 [[test]]
 name = "it"

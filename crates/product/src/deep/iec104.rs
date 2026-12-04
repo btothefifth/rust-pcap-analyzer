@@ -1,7 +1,7 @@
 //! IEC 60870-5-104 APCI and a bounded ASDU information-object subset.
 //! Sequence and command observations are not proof that a controlled process moved.
 use super::model::*;
-use pcap_evidence::{json::Json, provenance::EvidenceBytes, Error, Result};
+use pcap_evidence_core::{json::Json, provenance::EvidenceBytes, Error, Result};
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Control {
     I { send: u16, receive: u16 },

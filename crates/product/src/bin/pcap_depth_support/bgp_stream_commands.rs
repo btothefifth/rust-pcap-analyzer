@@ -1,6 +1,6 @@
 //! Incremental source/evidence commands for the opt-in depth executable.
 use super::{parse_peer_relationship, usage};
-use pcap_evidence::{json::Json, Error, Result};
+use pcap_evidence_core::{json::Json, Error, Result};
 use pcap_evidence_product::deep::{self, bgp_mrt_stream_store::MrtStreamLimits, Limits};
 use std::{
     collections::BTreeSet,

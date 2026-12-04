@@ -2,7 +2,7 @@
 //! A real gap/conflict resets state; a page boundary does not. Use after final
 //! history adjudication so a late TCP conflict cannot invalidate earlier output.
 use super::{model::*, reassembly::StreamBuffer, Context};
-use pcap_evidence::{json::Json, provenance::EvidenceBytes, Error, Result};
+use pcap_evidence_core::{json::Json, provenance::EvidenceBytes, Error, Result};
 use std::collections::BTreeMap;
 
 struct DnpTransport {
@@ -248,10 +248,10 @@ impl Parser {
                         let mut rejected = Report::new("dnp3.rejected", &raw, &self.limits)?;
                         rejected.note(
                             match e.code {
-                                pcap_evidence::ErrorCode::LimitExceeded => Status::Limited,
-                                pcap_evidence::ErrorCode::Truncated => Status::Incomplete,
-                                pcap_evidence::ErrorCode::UnsupportedTransport
-                                | pcap_evidence::ErrorCode::UnsupportedVersion => {
+                                pcap_evidence_core::ErrorCode::LimitExceeded => Status::Limited,
+                                pcap_evidence_core::ErrorCode::Truncated => Status::Incomplete,
+                                pcap_evidence_core::ErrorCode::UnsupportedTransport
+                                | pcap_evidence_core::ErrorCode::UnsupportedVersion => {
                                     Status::Unsupported
                                 }
                                 _ => Status::Rejected,
@@ -311,7 +311,7 @@ impl Parser {
                     frame.destination,
                     frame.user_data.len(),
                 ) {
-                    return Err(pcap_evidence::Error::new(
+                    return Err(pcap_evidence_core::Error::new(
                         code,
                         0,
                         field,
@@ -488,13 +488,13 @@ impl Parser {
                 )?;
                 report.add(
                     "application_evidence",
-                    pcap_evidence_stream::events::Evidence::bytes(&state.pending).json(),
+                    pcap_evidence_core::provenance::Evidence::bytes(&state.pending).json(),
                     0..0,
                     "exact_transport_reassembled_apdu_including_header",
                 )?;
                 report.add(
                     "link_frame_evidence",
-                    pcap_evidence_stream::events::Evidence::bytes(&state.wire).json(),
+                    pcap_evidence_core::provenance::Evidence::bytes(&state.wire).json(),
                     0..0,
                     "crc_validated_link_frames_including_duplicate_witnesses",
                 )?;
@@ -507,7 +507,7 @@ impl Parser {
                         ("function", function.into()),
                         (
                             "header_evidence",
-                            pcap_evidence_stream::events::Evidence::bytes(
+                            pcap_evidence_core::provenance::Evidence::bytes(
                                 &state.pending.slice(0..header)?,
                             )
                             .json(),
@@ -693,14 +693,14 @@ impl Parser {
         let mut r = Report::new("application.boundary", &pending, &self.limits)?;
         let mut states = Vec::new();
         if let Some(pending) = cotp {
-            states.push(pcap_evidence_stream::events::Evidence::bytes(&pending).json());
+            states.push(pcap_evidence_core::provenance::Evidence::bytes(&pending).json());
         }
         for s in dnp.into_values() {
-            states.push(pcap_evidence_stream::events::Evidence::bytes(&s.pending).json());
-            states.push(pcap_evidence_stream::events::Evidence::bytes(&s.wire).json());
+            states.push(pcap_evidence_core::provenance::Evidence::bytes(&s.pending).json());
+            states.push(pcap_evidence_core::provenance::Evidence::bytes(&s.wire).json());
         }
         for s in ua.into_values() {
-            states.push(pcap_evidence_stream::events::Evidence::bytes(&s.pending).json());
+            states.push(pcap_evidence_core::provenance::Evidence::bytes(&s.pending).json());
         }
         r.add(
             "discarded_state_evidence",

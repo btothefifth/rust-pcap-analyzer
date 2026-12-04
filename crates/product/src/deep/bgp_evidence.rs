@@ -10,7 +10,7 @@ use super::{
     bgp_state::{Observation, ObservationKind, RoutePathId},
     model::{bad, Limits},
 };
-use pcap_evidence::{json::Json, sha256, Error, Result};
+use pcap_evidence_core::{json::Json, sha256, Error, Result};
 use std::{fs::File, io::Write, path::PathBuf};
 
 pub const SEQUENCE_SCHEMA: &str = "pcap-evidence.bgp.source-sequence.v1";

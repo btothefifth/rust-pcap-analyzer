@@ -6,13 +6,14 @@ use crate::{
     malformed, protocols, Error, Result,
 };
 use pcap_evidence::{
-    dnp3,
-    json::Json,
-    modbus,
+    dnp3, modbus,
     protocol::{
         Dnp3Probe, ModbusProbe, ProbeInput, ProbeResult, ProbeStrength, ProbeTransport,
         ProtocolProbe,
     },
+};
+use pcap_evidence_core::{
+    json::Json,
     provenance::EvidenceBytes,
     tcp::{StreamChunk, StreamResult},
     wire::Endpoint,

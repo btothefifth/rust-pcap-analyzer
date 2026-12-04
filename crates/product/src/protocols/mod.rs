@@ -5,7 +5,7 @@ mod industrial;
 mod it;
 mod semantic_fields;
 pub use common::{ber, BerElement};
-use pcap_evidence::{json::Json, Error, ErrorCode, Result};
+use pcap_evidence_core::{json::Json, Error, ErrorCode, Result};
 
 pub const MAX_FRAME: usize = 65536;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
