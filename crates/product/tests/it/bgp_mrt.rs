@@ -12,10 +12,16 @@ use pcap_evidence_core::{
     provenance::{EvidenceBytes, PacketId},
     sha256,
 };
+use pcap_evidence_testkit::bgp::{
+    self, as_path_segment, attribute, mrt, prefix, Open, AS_PATH, AS_SEQUENCE, AS_TRANS,
+    ATOMIC_AGGREGATE, COMMUNITIES, FLAG_OPTIONAL, FLAG_PARTIAL, FLAG_TRANSITIVE, LARGE_COMMUNITY,
+    NEXT_HOP, ORIGIN,
+};
 
 fn record(seconds: u32, kind: u16, subtype: u16, body: &[u8]) -> Vec<u8> {
-    pcap_evidence_testkit::bgp::mrt::record(seconds, kind, subtype, body)
+    mrt::record(seconds, kind, subtype, body)
 }
+
 fn source() -> MrtSource {
     MrtSource {
         source_id: "collector-a".into(),
@@ -25,91 +31,134 @@ fn source() -> MrtSource {
 fn parse(bytes: &[u8]) -> MrtBatch {
     MrtBatch::parse(bytes, source(), &MrtLimits::default()).unwrap()
 }
+/// A PEER_INDEX_TABLE record at second 11 from collector 192.0.2.1 with view `view` and
+/// one four-octet IPv4 peer per `(bgp_id, address, asn)`.
+fn peer_table(view: &[u8], peers: &[([u8; 4], [u8; 4], u32)]) -> Vec<u8> {
+    let entries: Vec<Vec<u8>> = peers
+        .iter()
+        .map(|(bgp_id, address, asn)| mrt::peer_entry(mrt::PEER_AS4, *bgp_id, address, *asn))
+        .collect();
+    record(
+        11,
+        mrt::TABLE_DUMP_V2,
+        mrt::PEER_INDEX_TABLE,
+        &mrt::peer_index_table([192, 0, 2, 1], view, &entries),
+    )
+}
+const PEER_0: ([u8; 4], [u8; 4], u32) = ([192, 0, 2, 2], [203, 0, 113, 9], 65_551);
+const PEER_1: ([u8; 4], [u8; 4], u32) = ([192, 0, 2, 3], [203, 0, 113, 10], 65_552);
 fn table() -> Vec<u8> {
-    let mut b = vec![
-        192, 0, 2, 1, 0, 1, b'v', 0, 1, 2, 192, 0, 2, 2, 203, 0, 113, 9,
-    ];
-    b.extend(65551u32.to_be_bytes());
-    record(11, 13, 1, &b)
+    peer_table(b"v", &[PEER_0])
 }
 fn table_two() -> Vec<u8> {
-    let first = table();
-    let mut body = first[12..].to_vec();
-    body[7..9].copy_from_slice(&2u16.to_be_bytes());
-    body.extend([2, 192, 0, 2, 3, 203, 0, 113, 10]);
-    body.extend(65552u32.to_be_bytes());
-    record(11, 13, 1, &body)
+    peer_table(b"v", &[PEER_0, PEER_1])
+}
+/// ORIGIN IGP, AS_SEQUENCE `[asn]` in four octets, NEXT_HOP `next_hop`.
+fn attrs_with(asn: u32, next_hop: [u8; 4]) -> Vec<u8> {
+    [
+        attribute(FLAG_TRANSITIVE, ORIGIN, &[0]),
+        attribute(
+            FLAG_TRANSITIVE,
+            AS_PATH,
+            &as_path_segment(AS_SEQUENCE, true, &[asn]),
+        ),
+        attribute(FLAG_TRANSITIVE, NEXT_HOP, &next_hop),
+    ]
+    .concat()
 }
 fn attrs() -> Vec<u8> {
-    let mut a = vec![0x40, 1, 1, 0, 0x40, 2, 6, 2, 1];
-    a.extend(65551u32.to_be_bytes());
-    a.extend([0x40, 3, 4, 192, 0, 2, 9]);
-    a
+    attrs_with(65_551, [192, 0, 2, 9])
 }
 fn rib_v4() -> Vec<u8> {
     rib_v4_with_attributes(&attrs())
 }
 fn rib_v4_with_attributes(a: &[u8]) -> Vec<u8> {
-    let mut b = vec![0, 0, 0, 7, 8, 10, 0, 1, 0, 0];
-    b.extend(10u32.to_be_bytes());
-    b.extend((a.len() as u16).to_be_bytes());
-    b.extend(a);
-    record(12, 13, 2, &b)
+    rib_v4_record(12, 0, a)
+}
+/// A RIB_IPV4_UNICAST record: sequence 7, 10.0.0.0/8, one entry from `peer_index`
+/// originated at 10 with attributes `a` as given.
+fn rib_v4_record(seconds: u32, peer_index: u16, a: &[u8]) -> Vec<u8> {
+    record(
+        seconds,
+        mrt::TABLE_DUMP_V2,
+        mrt::RIB_IPV4_UNICAST,
+        &mrt::rib(7, &prefix(8, &[10]), &[mrt::rib_entry(peer_index, 10, a)]),
+    )
 }
 fn rib_two() -> Vec<u8> {
     let a = attrs();
-    let mut b = vec![0, 0, 0, 7, 16, 10, 1, 0, 2];
-    for peer in 0..2u16 {
-        b.extend(peer.to_be_bytes());
-        b.extend(10u32.to_be_bytes());
-        b.extend((a.len() as u16).to_be_bytes());
-        b.extend(&a);
-    }
-    record(12, 13, 2, &b)
+    record(
+        12,
+        mrt::TABLE_DUMP_V2,
+        mrt::RIB_IPV4_UNICAST,
+        &mrt::rib(
+            7,
+            &prefix(16, &[10, 1]),
+            &[mrt::rib_entry(0, 10, &a), mrt::rib_entry(1, 10, &a)],
+        ),
+    )
 }
+const DOCUMENTATION_V6: [u8; 4] = [0x20, 0x01, 0x0d, 0xb8];
 fn rib_v6_generic() -> Vec<u8> {
-    let mut b = vec![0, 0, 0, 8, 0, 2, 1, 32, 0x20, 0x01, 0x0d, 0xb8, 0, 1, 0, 0];
-    b.extend(10u32.to_be_bytes());
-    b.extend(0u16.to_be_bytes());
-    record(13, 13, 6, &b)
+    record(
+        13,
+        mrt::TABLE_DUMP_V2,
+        mrt::RIB_GENERIC,
+        &mrt::rib_generic(
+            8,
+            2,
+            1,
+            &prefix(32, &DOCUMENTATION_V6),
+            &[mrt::rib_entry(0, 10, &[])],
+        ),
+    )
 }
 
 // RFC 8050 sections 4.1/4.2 and 5.2, encoded independently of the parser.
 // Specific ADD-PATH RIBs carry Path Identifier in each RIB entry. Generic
 // ADD-PATH carries it in NLRI and preserves the ordinary RIB entry layout.
 fn opaque_addpath_rib(subtype: u16) -> Vec<u8> {
-    let mut body = 901u32.to_be_bytes().to_vec();
-    if subtype == 12 {
-        body.extend(2u16.to_be_bytes());
-        body.push(1);
-        body.extend(0x1020_3040u32.to_be_bytes());
-        body.extend([32, 0x20, 0x01, 0x0d, 0xb8]);
-    } else if matches!(subtype, 8 | 9) {
-        body.extend([24, 198, 51, 100]);
-    } else {
-        assert!(matches!(subtype, 10 | 11));
-        body.extend([32, 0x20, 0x01, 0x0d, 0xb8]);
-    }
-    body.extend(1u16.to_be_bytes());
-    body.extend(0u16.to_be_bytes());
-    body.extend(9u32.to_be_bytes());
-    if subtype != 12 {
-        body.extend(0x1020_3040u32.to_be_bytes());
-    }
+    const PATH_ID: u32 = 0x1020_3040;
     let attributes = attrs();
-    body.extend((attributes.len() as u16).to_be_bytes());
-    body.extend(attributes);
-    record(17, 13, subtype, &body)
+    let body = match subtype {
+        mrt::RIB_GENERIC_ADDPATH => mrt::rib_generic(
+            901,
+            2,
+            1,
+            &[
+                PATH_ID.to_be_bytes().to_vec(),
+                prefix(32, &DOCUMENTATION_V6),
+            ]
+            .concat(),
+            &[mrt::rib_entry(0, 9, &attributes)],
+        ),
+        _ => {
+            let nlri = match subtype {
+                8 | 9 => prefix(24, &[198, 51, 100]),
+                10 | 11 => prefix(32, &DOCUMENTATION_V6),
+                _ => panic!("ADD-PATH RIB subtype {subtype}"),
+            };
+            mrt::rib(
+                901,
+                &nlri,
+                &[mrt::rib_entry_addpath(0, 9, PATH_ID, &attributes)],
+            )
+        }
+    };
+    record(17, mrt::TABLE_DUMP_V2, subtype, &body)
 }
 
 fn ordinary_v6_rib() -> Vec<u8> {
-    let mut body = 902u32.to_be_bytes().to_vec();
-    body.extend([32, 0x20, 0x01, 0x0d, 0xb8]);
-    body.extend(1u16.to_be_bytes());
-    body.extend(0u16.to_be_bytes());
-    body.extend(8u32.to_be_bytes());
-    body.extend(0u16.to_be_bytes());
-    record(16, 13, 4, &body)
+    record(
+        16,
+        mrt::TABLE_DUMP_V2,
+        mrt::RIB_IPV6_UNICAST,
+        &mrt::rib(
+            902,
+            &prefix(32, &DOCUMENTATION_V6),
+            &[mrt::rib_entry(0, 8, &[])],
+        ),
+    )
 }
 
 #[test]
@@ -249,10 +298,7 @@ fn table_dump_v2_series_boundaries_cannot_launder_a_prior_peer_table() {
 fn table_dump_v2_peer_table_replacement_and_malformed_records_are_atomic() {
     let old_table = table_two();
     let addpath = opaque_addpath_rib(10);
-    let mut fresh_table = table();
-    let end = fresh_table.len();
-    fresh_table[end - 8..end - 4].copy_from_slice(&[203, 0, 113, 42]);
-    fresh_table[end - 4..].copy_from_slice(&65_599u32.to_be_bytes());
+    let fresh_table = peer_table(b"v", &[([192, 0, 2, 2], [203, 0, 113, 42], 65_599)]);
     let prefix = [old_table, addpath, fresh_table.clone()].concat();
     let batch = parse(&[prefix.clone(), rib_v4()].concat());
     let MrtBody::Rib(rib) = &batch.records[3].body else {
@@ -274,8 +320,7 @@ fn table_dump_v2_peer_table_replacement_and_malformed_records_are_atomic() {
         get(&normalized, "peer"),
         &Json::from(format!("{}:0:203.0.113.42:65599", rib.peer_table_sha256))
     );
-    let mut invalid_index = rib_v4();
-    invalid_index[20..22].copy_from_slice(&1u16.to_be_bytes());
+    let invalid_index = rib_v4_record(12, 1, &attrs());
     let error = MrtBatch::parse(
         &[prefix, invalid_index].concat(),
         source(),
@@ -286,8 +331,8 @@ fn table_dump_v2_peer_table_replacement_and_malformed_records_are_atomic() {
         error.field, "mrt_peer_index",
         "old two-peer table must not survive its one-peer replacement"
     );
-    let mut malformed_table = table();
-    malformed_table[18] = 0xff;
+    // The view name is not UTF-8.
+    let malformed_table = peer_table(&[0xff], &[PEER_0]);
     for bad_record in [malformed_table, record(12, 13, 2, &[0])] {
         assert!(MrtBatch::parse(
             &[table(), opaque_addpath_rib(8), bad_record, rib_v4()].concat(),
@@ -298,43 +343,58 @@ fn table_dump_v2_peer_table_replacement_and_malformed_records_are_atomic() {
     }
 }
 fn bgp_message() -> Vec<u8> {
-    let mut b = vec![0xff; 16];
-    b.extend(19u16.to_be_bytes());
-    b.push(4);
-    b
+    bgp::keepalive()
+}
+/// The BGP4MP common fields for `subtype`: peer 203.0.113.9 (AS 64512 or 65551), local
+/// 192.0.2.1 (AS 64513 or 65552), interface 2; two-octet AS numbers for the subtypes
+/// that have them.
+fn bgp4mp_container(subtype: u16) -> mrt::Bgp4mp {
+    if matches!(subtype, 0 | 1 | 6 | 8 | 10) {
+        mrt::Bgp4mp::ipv4(64_512, 64_513, [203, 0, 113, 9], [192, 0, 2, 1]).interface(2)
+    } else {
+        mrt::Bgp4mp::ipv4(65_551, 65_552, [203, 0, 113, 9], [192, 0, 2, 1])
+            .as4()
+            .interface(2)
+    }
 }
 fn bgp4mp(subtype: u16, et: bool, state: bool) -> Vec<u8> {
-    let mut b = Vec::new();
-    if et {
-        b.extend(345_678u32.to_be_bytes());
-    }
-    if subtype == 0 || subtype == 1 || subtype == 6 || subtype == 8 || subtype == 10 {
-        b.extend(64512u16.to_be_bytes());
-        b.extend(64513u16.to_be_bytes());
+    bgp4mp_record(
+        &bgp4mp_container(subtype),
+        subtype,
+        et.then_some(345_678),
+        state,
+    )
+}
+/// A BGP4MP record at second 21 (BGP4MP_ET when `microseconds` is set) holding a
+/// STATE_CHANGE from 1 to 6 or a KEEPALIVE.
+fn bgp4mp_record(
+    container: &mrt::Bgp4mp,
+    subtype: u16,
+    microseconds: Option<u32>,
+    state: bool,
+) -> Vec<u8> {
+    let body = if state {
+        container.state_change(1, 6)
     } else {
-        b.extend(65551u32.to_be_bytes());
-        b.extend(65552u32.to_be_bytes());
+        container.message(&bgp_message())
+    };
+    match microseconds {
+        Some(microseconds) => mrt::record_et(21, microseconds, mrt::BGP4MP_ET, subtype, &body),
+        None => record(21, mrt::BGP4MP, subtype, &body),
     }
-    b.extend(2u16.to_be_bytes());
-    b.extend(1u16.to_be_bytes());
-    b.extend([203, 0, 113, 9, 192, 0, 2, 1]);
-    if state {
-        b.extend([0, 1, 0, 6]);
-    } else {
-        b.extend(bgp_message());
-    }
-    record(21, if et { 17 } else { 16 }, subtype, &b)
 }
 fn bgp4mp_v6_state() -> Vec<u8> {
-    let mut body = Vec::new();
-    body.extend(65551u32.to_be_bytes());
-    body.extend(65552u32.to_be_bytes());
-    body.extend(2u16.to_be_bytes());
-    body.extend(2u16.to_be_bytes());
-    body.extend([0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]);
-    body.extend([0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2]);
-    body.extend([0, 1, 0, 6]);
-    record(22, 16, 5, &body)
+    let address = |last: u8| {
+        let mut address = [0; 16];
+        address[..4].copy_from_slice(&DOCUMENTATION_V6);
+        address[15] = last;
+        address
+    };
+    let body = mrt::Bgp4mp::ipv6(65_551, 65_552, address(1), address(2))
+        .as4()
+        .interface(2)
+        .state_change(1, 6);
+    record(22, mrt::BGP4MP, mrt::STATE_CHANGE_AS4, &body)
 }
 fn get<'a>(v: &'a Json, key: &str) -> &'a Json {
     let Json::Object(fields) = v else {
@@ -351,9 +411,26 @@ fn get_mut<'a>(v: &'a mut Json, key: &str) -> &'a mut Json {
 }
 
 fn attr(flags: u8, code: u8, value: &[u8]) -> Vec<u8> {
-    let mut out = vec![flags, code, u8::try_from(value.len()).unwrap()];
-    out.extend(value);
-    out
+    assert_eq!(
+        flags & bgp::FLAG_EXTENDED_LENGTH,
+        0,
+        "one-byte attribute length"
+    );
+    attribute(flags, code, value)
+}
+
+/// An OPEN from AS_TRANS with the four-octet AS capability for 65551 + `direction`.
+fn capture_open(direction: u8) -> Vec<u8> {
+    Open::new(AS_TRANS, [192, 0, 2, 1 + direction])
+        .capabilities(&bgp::four_octet_as_capability(
+            65_551 + u32::from(direction),
+        ))
+        .message()
+}
+
+/// An UPDATE announcing 10.0.0.0/8, matching the MRT fixture, with `attributes`.
+fn capture_update_message(attributes: &[u8]) -> Vec<u8> {
+    bgp::update(&[], attributes, &prefix(8, &[10]))
 }
 
 fn capture_update(attributes: &[u8]) -> Json {
@@ -361,17 +438,7 @@ fn capture_update(attributes: &[u8]) -> Json {
     // from independently constructed bilateral OPEN evidence first.
     let mut state = SessionState::default();
     for direction in [0u8, 1] {
-        let asn = 65_551u32 + u32::from(direction);
-        let mut open_body = vec![4];
-        open_body.extend(23_456u16.to_be_bytes());
-        open_body.extend(90u16.to_be_bytes());
-        open_body.extend([192, 0, 2, 1 + direction]);
-        open_body.extend([8, 2, 6, 65, 4]);
-        open_body.extend(asn.to_be_bytes());
-        let mut open = vec![0xff; 16];
-        open.extend(u16::try_from(19 + open_body.len()).unwrap().to_be_bytes());
-        open.push(1);
-        open.extend(open_body);
+        let open = capture_open(direction);
         pcap_evidence_bgp::session::decode::decode_pcap(
             &EvidenceBytes::from_packet(
                 &open,
@@ -396,14 +463,7 @@ fn capture_update(attributes: &[u8]) -> Json {
         )
         .unwrap();
     }
-    let mut body = vec![0, 0];
-    body.extend(u16::try_from(attributes.len()).unwrap().to_be_bytes());
-    body.extend(attributes);
-    body.extend([8, 10]); // 10.0.0.0/8, matching the MRT fixture.
-    let mut message = vec![0xff; 16];
-    message.extend(u16::try_from(19 + body.len()).unwrap().to_be_bytes());
-    message.push(2);
-    message.extend(body);
+    let message = capture_update_message(attributes);
     let packet_id = PacketId {
         capture: sha256::digest(b"semantic-identity-capture-fixture"),
         frame: 37,
@@ -507,8 +567,7 @@ fn capture_and_mrt_share_semantic_identity_without_merging_evidence_partitions()
     mrt_attributes.extend(attr(0xc0, 32, &encode_large(&[large_a, large_b])));
     let mut capture_attributes = attr(0xc0, 32, &encode_large(&[large_b, large_a, large_a]));
     capture_attributes.extend(attr(0x40, 3, &[192, 0, 2, 9]));
-    let mut as_path = vec![2, 1];
-    as_path.extend(65_551u32.to_be_bytes());
+    let as_path = as_path_segment(AS_SEQUENCE, true, &[65_551]);
     capture_attributes.extend(attr(0x40, 2, &as_path));
     capture_attributes.extend(attr(0x40, 1, &[0]));
 
@@ -615,7 +674,7 @@ fn mrt_identity_obeys_flag_duplicate_and_nonempty_set_rules() {
     );
 
     let mut duplicate_attributes = attrs();
-    duplicate_attributes.extend([0x40, 1, 1, 2]);
+    duplicate_attributes.extend(attribute(FLAG_TRANSITIVE, ORIGIN, &[2]));
     let duplicate = parse(&[table(), rib_v4_with_attributes(&duplicate_attributes)].concat());
     let duplicate_route = duplicate
         .normalize_rib_entry(1, 0, &Limits::default())
@@ -628,8 +687,11 @@ fn mrt_identity_obeys_flag_duplicate_and_nonempty_set_rules() {
     );
 
     let mut partial_attributes = attrs();
-    partial_attributes.extend([0xe0, 32, 12]);
-    partial_attributes.extend([0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 3]);
+    partial_attributes.extend(attribute(
+        FLAG_OPTIONAL | FLAG_TRANSITIVE | FLAG_PARTIAL,
+        LARGE_COMMUNITY,
+        &[0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 3],
+    ));
     let partial = parse(&[table(), rib_v4_with_attributes(&partial_attributes)].concat());
     let partial_route = partial
         .normalize_rib_entry(1, 0, &Limits::default())
@@ -644,7 +706,11 @@ fn mrt_identity_obeys_flag_duplicate_and_nonempty_set_rules() {
         &Json::Null
     );
 
-    for empty_set_attribute in [[0xc0, 8, 0], [0x80, 10, 0]] {
+    // Empty COMMUNITIES and CLUSTER_LIST (10).
+    for empty_set_attribute in [
+        attribute(FLAG_OPTIONAL | FLAG_TRANSITIVE, COMMUNITIES, &[]),
+        attribute(FLAG_OPTIONAL, 10, &[]),
+    ] {
         let mut attributes = attrs();
         attributes.extend(empty_set_attribute);
         let parsed = parse(&[table(), rib_v4_with_attributes(&attributes)].concat());
@@ -748,8 +814,17 @@ fn identical_route_bytes_from_distinct_collectors_keep_distinct_partitions() {
 }
 #[test]
 fn rfc_padding_bits_are_ignored_semantically_but_record_bytes_remain_identified() {
-    let padded = record(12, 13, 2, &[0, 0, 0, 9, 9, 10, 0xff, 0, 0]);
-    let canonical = record(12, 13, 2, &[0, 0, 0, 9, 9, 10, 0x80, 0, 0]);
+    // A /9 whose second octet has the eight host bits set or clear, and no entries.
+    let rib_of = |address: [u8; 2]| {
+        record(
+            12,
+            mrt::TABLE_DUMP_V2,
+            mrt::RIB_IPV4_UNICAST,
+            &mrt::rib(9, &prefix(9, &address), &[]),
+        )
+    };
+    let padded = rib_of([10, 0xff]);
+    let canonical = rib_of([10, 0x80]);
     let a = parse(&[table(), padded].concat());
     let b = parse(&[table(), canonical].concat());
     let MrtBody::Rib(ar) = &a.records[1].body else {
@@ -799,8 +874,15 @@ fn unknown_types_families_and_attribute_semantics_remain_source_bound() {
             ..
         }
     ));
-    let mut unknown_afi = bgp4mp(4, false, false);
-    unknown_afi[12 + 8 + 2..12 + 8 + 4].copy_from_slice(&25u16.to_be_bytes());
+    let unknown_afi = bgp4mp_record(
+        &mrt::Bgp4mp {
+            afi: 25,
+            ..bgp4mp_container(4)
+        },
+        4,
+        None,
+        false,
+    );
     let b = parse(&unknown_afi);
     assert!(matches!(
         &b.records[0].body,
@@ -809,23 +891,16 @@ fn unknown_types_families_and_attribute_semantics_remain_source_bound() {
             ..
         }
     ));
-    let mut r = vec![0, 0, 0, 7, 8, 10, 0, 1, 0, 0];
-    r.extend(10u32.to_be_bytes());
-    r.extend(3u16.to_be_bytes());
-    r.extend([0x80, 99, 0]);
-    let b = parse(&[table(), record(2, 13, 2, &r)].concat());
+    let r = rib_v4_record(2, 0, &attribute(FLAG_OPTIONAL, 99, &[]));
+    let b = parse(&[table(), r].concat());
     assert!(b
         .normalize_rib_entry(1, 0, &Limits::default())
         .unwrap()
         .is_none());
     assert!(matches!(b.records[1].body, MrtBody::Rib(_)));
-    let mut atomic = vec![0, 0, 0, 7, 8, 10, 0, 1, 0, 0];
-    atomic.extend(10u32.to_be_bytes());
     let mut atomic_attributes = attrs();
-    atomic_attributes.extend([0x40, 6, 0]);
-    atomic.extend((atomic_attributes.len() as u16).to_be_bytes());
-    atomic.extend(&atomic_attributes);
-    let b = parse(&[table(), record(2, 13, 2, &atomic)].concat());
+    atomic_attributes.extend(attribute(FLAG_TRANSITIVE, ATOMIC_AGGREGATE, &[]));
+    let b = parse(&[table(), rib_v4_record(2, 0, &atomic_attributes)].concat());
     let normalized = b
         .normalize_rib_entry(1, 0, &Limits::default())
         .unwrap()
@@ -841,7 +916,7 @@ fn unknown_types_families_and_attribute_semantics_remain_source_bound() {
         get(get(&routes[0], "attributes"), "atomic_aggregate"),
         &Json::Bool(true)
     );
-    atomic_attributes.extend([0x80, 99, 0]);
+    atomic_attributes.extend(attribute(FLAG_OPTIONAL, 99, &[]));
     let neighbor = parse(&[table(), rib_v4_with_attributes(&atomic_attributes)].concat());
     assert!(neighbor
         .normalize_rib_entry(1, 0, &Limits::default())
@@ -917,16 +992,13 @@ fn every_partial_record_boundary_and_invalid_index_fail_atomically() {
             "rib cut {cut}"
         );
     }
-    let mut invalid = r;
-    // Header 12 + seq 4 + prefix length 1 + prefix octet 1 + count 2 = 20.
-    invalid[20] = 0;
-    invalid[21] = 1;
+    // The only entry names peer index 1 of a one-peer table.
+    let invalid = rib_v4_record(12, 1, &attrs());
     assert!(MrtBatch::parse(&[t, invalid].concat(), source(), &MrtLimits::default()).is_err());
 }
 #[test]
 fn peer_table_view_is_utf8_and_context_does_not_cross_unrelated_records() {
-    let mut invalid_view = table();
-    invalid_view[18] = 0xff;
+    let invalid_view = peer_table(&[0xff], &[PEER_0]);
     assert!(MrtBatch::parse(&invalid_view, source(), &MrtLimits::default()).is_err());
 
     let unrelated = record(12, 999, 1, &[1, 2, 3]);
@@ -945,28 +1017,21 @@ fn contradictory_lengths_et_and_malformed_attributes_are_rejected() {
     let malformed = MrtBatch::parse(&b, source(), &MrtLimits::default())
         .expect("complete MRT container retains malformed embedded frame");
     assert!(matches!(malformed.records[0].body, MrtBody::Bgp4mp(_)));
-    let mut b = bgp4mp(7, true, false);
-    b[12..16].copy_from_slice(&1_000_000u32.to_be_bytes());
+    let et = |microseconds| bgp4mp_record(&bgp4mp_container(7), 7, Some(microseconds), false);
+    let b = et(1_000_000);
     let parsed = MrtBatch::parse(&b, source(), &MrtLimits::default())
         .expect("BGP4MP_ET microsecond offsets are full-width u32 values");
     assert_eq!(parsed.records[0].time.microseconds, Some(1_000_000));
-    b[12..16].copy_from_slice(&u32::MAX.to_be_bytes());
+    let b = et(u32::MAX);
     let parsed = MrtBatch::parse(&b, source(), &MrtLimits::default())
         .expect("maximum BGP4MP_ET microsecond offset is preserved");
     assert_eq!(parsed.records[0].time.microseconds, Some(u32::MAX));
     let mut r = rib_v4();
     r[8..12].copy_from_slice(&u32::MAX.to_be_bytes());
     assert!(MrtBatch::parse(&[table(), r].concat(), source(), &MrtLimits::default()).is_err());
-    let mut r = vec![0, 0, 0, 7, 8, 10, 0, 1, 0, 0];
-    r.extend(10u32.to_be_bytes());
-    r.extend(3u16.to_be_bytes());
-    r.extend([0x40, 1, 4]);
-    assert!(MrtBatch::parse(
-        &[table(), record(2, 13, 2, &r)].concat(),
-        source(),
-        &MrtLimits::default()
-    )
-    .is_err());
+    // ORIGIN declares four value bytes and has none.
+    let r = rib_v4_record(2, 0, &[0x40, 1, 4]);
+    assert!(MrtBatch::parse(&[table(), r].concat(), source(), &MrtLimits::default()).is_err());
 }
 #[test]
 fn exact_and_one_below_budgets_cover_all_amplification_axes() {
@@ -1020,9 +1085,9 @@ fn contextual_conversion_preflights_its_own_attribute_limit() {
 
 #[test]
 fn malformed_known_rib_values_preserve_raw_evidence_and_valid_neighbor() {
-    for (start, value) in [(9, [0; 4]), (16, [224, 0, 0, 1])] {
-        let mut invalid = attrs();
-        invalid[start..start + 4].copy_from_slice(&value);
+    // AS number 0 in the AS_PATH, or a multicast NEXT_HOP.
+    for (asn, next_hop) in [(0, [192, 0, 2, 9]), (65_551, [224, 0, 0, 1])] {
+        let invalid = attrs_with(asn, next_hop);
         let bytes = [table(), rib_v4_with_attributes(&invalid), rib_v4()].concat();
         let batch = parse(&bytes);
         assert!(batch
