@@ -764,9 +764,10 @@ const STORE: sealed::Format = sealed::Format {
 
 fn bounds(bmp_limits: &BmpLimits) -> sealed::Bounds {
     sealed::Bounds {
+        // Same printable rule as the MRT store and the BMP adapter.
         label: LabelPolicy {
             max_bytes: 1024,
-            printable: false,
+            printable: true,
         },
         source_bytes: bmp_limits.input_bytes,
     }
@@ -860,6 +861,64 @@ pub fn read_source(path: &Path, maximum: u64) -> Result<Vec<u8>> {
         &mut file,
         usize::try_from(metadata.len()).map_err(|_| Error::limit("bmp_input"))?,
     )
+}
+
+#[cfg(test)]
+mod label_tests {
+    use super::*;
+
+    /// A v1 store sealed by hand, as a tool other than `create` could write it.
+    fn store(source_id: &str, checkpoint_id: &str, source: &[u8]) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(MAGIC);
+        bytes.extend_from_slice(&VERSION.to_le_bytes());
+        for label in [source_id, checkpoint_id] {
+            bytes.extend_from_slice(&(label.len() as u32).to_le_bytes());
+            bytes.extend_from_slice(label.as_bytes());
+        }
+        bytes.extend_from_slice(&(source.len() as u64).to_le_bytes());
+        bytes.extend_from_slice(&sha256::digest(source));
+        bytes.extend_from_slice(source);
+        let mut seal = sha256::Sha256::new();
+        seal.update(SEAL_DOMAIN);
+        seal.update(&bytes);
+        bytes.extend_from_slice(&seal.finalize());
+        bytes
+    }
+
+    fn replay_bytes(name: &str, bytes: &[u8]) -> Error {
+        let path = std::env::temp_dir().join(format!(
+            "pcap-bgp-bmp-store-{name}-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_file(&path);
+        std::fs::write(&path, bytes).unwrap();
+        let result = replay(&path, 1 << 20, BmpLimits::default(), Limits::default());
+        std::fs::remove_file(&path).unwrap();
+        result.err().expect("store must be rejected")
+    }
+
+    /// Named fix: the BMP store reader applies the same printable-label rule
+    /// as the MRT store reader. A sealed store whose label carries a control
+    /// character, or only spaces, is rejected at the label (`bmp_label`)
+    /// before the source is hashed or parsed; it used to pass the store
+    /// reader and fail later in the BMP adapter (`bmp_source`).
+    #[test]
+    fn store_reader_rejects_control_and_blank_labels() {
+        for (name, source_id, checkpoint_id) in [
+            ("control-source", "collector\u{7}", "cp"),
+            ("control-checkpoint", "collector", "c\np"),
+            ("blank-source", "   ", "cp"),
+        ] {
+            let error = replay_bytes(name, &store(source_id, checkpoint_id, b"bmp"));
+            assert_eq!(error.field, "bmp_label", "{name}");
+            assert_eq!(error.code, ErrorCode::ProtocolFraming, "{name}");
+        }
+        // Printable labels still reach the source parser.
+        let error = replay_bytes("printable", &store("collector", "cp", b"bmp"));
+        assert_ne!(error.field, "bmp_label");
+    }
 }
 
 #[cfg(test)]
