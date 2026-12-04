@@ -21,25 +21,26 @@ use std::{
 fn outcome_json(result: Result<Json>) -> Json {
     match result {
         Ok(value) => value,
-        Err(e) => Json::object([
-            ("schema", wire::SCHEMA.into()),
-            (
-                "status",
-                if e.code == ErrorCode::LimitExceeded {
-                    "limited"
-                } else if e.code == ErrorCode::Truncated {
-                    "incomplete"
-                } else {
-                    "rejected"
-                }
-                .into(),
-            ),
-            ("code", e.code.as_str().into()),
-            ("field", e.field.into()),
-            ("offset", e.offset.to_string().into()),
-            ("endpoint_state_established", false.into()),
-            ("causality_established", false.into()),
-        ]),
+        Err(e) => super::claims::object(
+            [
+                ("schema", wire::SCHEMA.into()),
+                (
+                    "status",
+                    if e.code == ErrorCode::LimitExceeded {
+                        "limited"
+                    } else if e.code == ErrorCode::Truncated {
+                        "incomplete"
+                    } else {
+                        "rejected"
+                    }
+                    .into(),
+                ),
+                ("code", e.code.as_str().into()),
+                ("field", e.field.into()),
+                ("offset", e.offset.to_string().into()),
+            ],
+            super::claims::BGP_OUTCOME,
+        ),
     }
 }
 
@@ -78,32 +79,14 @@ fn flow_endpoints(data: &Payload) -> Option<(IpAddr, IpAddr)> {
 }
 
 fn apply_json(record_id: &str, receipt: &ApplyReceipt, summary: &SessionSummary) -> Json {
-    Json::object([
-        ("schema", "pcap-evidence.bgp.pipeline-receipt.v1".into()),
-        ("record_id", record_id.into()),
-        (
-            "observation_sha256",
-            sha256::hex(&receipt.observation_sha256).into(),
-        ),
-        ("session_status", receipt.session_status.as_str().into()),
-        (
-            "rib_status",
-            receipt
-                .rib_status
-                .map_or(Json::Null, |status| status.as_str().into()),
-        ),
-        ("protocol_reset", receipt.protocol_reset.into()),
-        ("replayed", receipt.replayed.into()),
-        ("state", summary.json()),
-        ("endpoint_state_claimed", false.into()),
-    ])
-}
-
-fn boundary_json(record_id: &str, result: Result<BoundaryReceipt>) -> Json {
-    match result {
-        Ok(receipt) => Json::object([
-            ("schema", "pcap-evidence.bgp.pipeline-boundary.v1".into()),
+    super::claims::object(
+        [
+            ("schema", "pcap-evidence.bgp.pipeline-receipt.v1".into()),
             ("record_id", record_id.into()),
+            (
+                "observation_sha256",
+                sha256::hex(&receipt.observation_sha256).into(),
+            ),
             ("session_status", receipt.session_status.as_str().into()),
             (
                 "rib_status",
@@ -111,20 +94,44 @@ fn boundary_json(record_id: &str, result: Result<BoundaryReceipt>) -> Json {
                     .rib_status
                     .map_or(Json::Null, |status| status.as_str().into()),
             ),
-            ("previous_generation", receipt.previous_generation.into()),
-            ("generation", receipt.generation.into()),
+            ("protocol_reset", receipt.protocol_reset.into()),
             ("replayed", receipt.replayed.into()),
-            ("endpoint_state_claimed", false.into()),
-        ]),
-        Err(error) => Json::object([
-            ("schema", "pcap-evidence.bgp.pipeline-boundary.v1".into()),
-            ("record_id", record_id.into()),
-            ("status", "rejected".into()),
-            ("code", error.code.as_str().into()),
-            ("field", error.field.into()),
-            ("offset", error.offset.to_string().into()),
-            ("endpoint_state_claimed", false.into()),
-        ]),
+            ("state", summary.json()),
+        ],
+        super::claims::PIPELINE_RECEIPT,
+    )
+}
+
+fn boundary_json(record_id: &str, result: Result<BoundaryReceipt>) -> Json {
+    match result {
+        Ok(receipt) => super::claims::object(
+            [
+                ("schema", "pcap-evidence.bgp.pipeline-boundary.v1".into()),
+                ("record_id", record_id.into()),
+                ("session_status", receipt.session_status.as_str().into()),
+                (
+                    "rib_status",
+                    receipt
+                        .rib_status
+                        .map_or(Json::Null, |status| status.as_str().into()),
+                ),
+                ("previous_generation", receipt.previous_generation.into()),
+                ("generation", receipt.generation.into()),
+                ("replayed", receipt.replayed.into()),
+            ],
+            super::claims::PIPELINE_RECEIPT,
+        ),
+        Err(error) => super::claims::object(
+            [
+                ("schema", "pcap-evidence.bgp.pipeline-boundary.v1".into()),
+                ("record_id", record_id.into()),
+                ("status", "rejected".into()),
+                ("code", error.code.as_str().into()),
+                ("field", error.field.into()),
+                ("offset", error.offset.to_string().into()),
+            ],
+            super::claims::PIPELINE_RECEIPT,
+        ),
     }
 }
 
@@ -358,13 +365,15 @@ impl Bgp {
             return super::set(
                 own,
                 "depth_bgp_pipeline",
-                Json::object([
-                    ("schema", "pcap-evidence.bgp.pipeline-receipt.v1".into()),
-                    ("record_id", record_id.into()),
-                    ("status", "unscoped".into()),
-                    ("session", Json::Null),
-                    ("endpoint_state_claimed", false.into()),
-                ]),
+                super::claims::object(
+                    [
+                        ("schema", "pcap-evidence.bgp.pipeline-receipt.v1".into()),
+                        ("record_id", record_id.into()),
+                        ("status", "unscoped".into()),
+                        ("session", Json::Null),
+                    ],
+                    super::claims::PIPELINE_RECEIPT,
+                ),
             );
         };
         let first_bgp_message = self.seen.insert(id);
@@ -412,15 +421,17 @@ impl Bgp {
                 super::set(
                     own,
                     "depth_bgp_pipeline",
-                    Json::object([
-                        ("schema", "pcap-evidence.bgp.pipeline-receipt.v1".into()),
-                        ("record_id", record_id.into()),
-                        ("status", "rejected".into()),
-                        ("code", error.code.as_str().into()),
-                        ("field", error.field.into()),
-                        ("offset", error.offset.to_string().into()),
-                        ("endpoint_state_claimed", false.into()),
-                    ]),
+                    super::claims::object(
+                        [
+                            ("schema", "pcap-evidence.bgp.pipeline-receipt.v1".into()),
+                            ("record_id", record_id.into()),
+                            ("status", "rejected".into()),
+                            ("code", error.code.as_str().into()),
+                            ("field", error.field.into()),
+                            ("offset", error.offset.to_string().into()),
+                        ],
+                        super::claims::PIPELINE_RECEIPT,
+                    ),
                 )?;
             }
         }

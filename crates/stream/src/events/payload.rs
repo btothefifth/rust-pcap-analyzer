@@ -492,15 +492,24 @@ pub struct FlowStart {
     pub window_id: u64,
     pub identity_basis: &'static str,
 }
+/// The fixed claims of `flow.start`, after its identity basis: a window's flow
+/// is not claimed to be a new physical connection. Every value is `false`.
+pub const FLOW_START_CLAIMS: &[(&str, bool)] = &[("new_physical_connection_claimed", false)];
 impl FlowStart {
     pub fn json(&self) -> Json {
-        Json::object([
+        let mut fields = vec![
             ("key", self.key.json()),
             ("window_id", decimal(self.window_id)),
             ("identity_basis", self.identity_basis.into()),
-            ("new_physical_connection_claimed", false.into()),
-            ("cross_window_history_retained", false.into()),
-        ])
+        ];
+        fields.extend(
+            FLOW_START_CLAIMS
+                .iter()
+                .map(|&(key, value)| (key, Json::Bool(value))),
+        );
+        // An operational fact, not a claim: windows keep no earlier history.
+        fields.push(("cross_window_history_retained", false.into()));
+        Json::object(fields)
     }
 }
 

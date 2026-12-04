@@ -30,6 +30,7 @@ use std::{
 };
 
 mod bgp;
+mod claims;
 
 // Private scratch format: original byte identity plus exact capture time.
 const ROW: usize = 65;
@@ -241,24 +242,26 @@ fn set(e: &mut Event, key: &'static str, data: Json) -> Result<()> {
 fn outcome(result: Result<Report>) -> Json {
     match result {
         Ok(r) => r.json(),
-        Err(e) => Json::object([
-            ("schema", VERSION.into()),
-            (
-                "status",
-                if e.code == ErrorCode::LimitExceeded {
-                    "limited"
-                } else if e.code == ErrorCode::Truncated {
-                    "incomplete"
-                } else {
-                    "rejected"
-                }
-                .into(),
-            ),
-            ("code", e.code.as_str().into()),
-            ("field", e.field.into()),
-            ("offset", e.offset.to_string().into()),
-            ("device_effect_established", false.into()),
-        ]),
+        Err(e) => claims::object(
+            [
+                ("schema", VERSION.into()),
+                (
+                    "status",
+                    if e.code == ErrorCode::LimitExceeded {
+                        "limited"
+                    } else if e.code == ErrorCode::Truncated {
+                        "incomplete"
+                    } else {
+                        "rejected"
+                    }
+                    .into(),
+                ),
+                ("code", e.code.as_str().into()),
+                ("field", e.field.into()),
+                ("offset", e.offset.to_string().into()),
+            ],
+            claims::DEPTH_OUTCOME,
+        ),
     }
 }
 
