@@ -15,6 +15,68 @@ mod tests {
     use crate::wire::{Checksum, ChecksumContext, Datagram, FragmentInfo, Scope};
     use crate::Limits;
 
+    fn fragment(id: u32, offset: usize, data: &[u8], frame: u64) -> Datagram {
+        let packet = PacketId {
+            capture: [0; 32],
+            frame,
+            record_offset: frame * 32,
+        };
+        Datagram {
+            scope: Scope {
+                section: 0,
+                interface: 0,
+                link_interface: None,
+                vlans: vec![],
+                tunnel: Default::default(),
+            },
+            source: [192, 0, 2, 1].into(),
+            destination: [192, 0, 2, 2].into(),
+            protocol: 17,
+            ipv6: false,
+            network_header_len: 20,
+            fragment: Some(FragmentInfo {
+                id,
+                offset,
+                more: true,
+            }),
+            payload: EvidenceBytes::from_packet(data, packet, 0),
+            declared_payload_len: data.len(),
+            ip_checksum: Checksum::Valid,
+            checksum_context: ChecksumContext::BaseAddresses,
+        }
+    }
+
+    /// Without a prefix inspector nothing is scheduled, so a quarantined set
+    /// whose offset zero never arrived retains no further bytes: they cannot
+    /// exhaust the budget of an unrelated set.
+    #[test]
+    fn uninspected_quarantine_retains_no_further_bytes() {
+        let mut sets = FragmentReassembler::new(Limits {
+            max_retained_payload: 24,
+            ..Limits::default()
+        });
+        let pending = |result: crate::Result<FragmentOutcome>| {
+            assert!(matches!(result.unwrap(), FragmentOutcome::Pending));
+        };
+        let rejected = |result: crate::Result<FragmentOutcome>, code: &str| {
+            let FragmentOutcome::Rejected(notice) = result.unwrap() else {
+                panic!("expected a quarantine notice");
+            };
+            assert_eq!(notice.code, code);
+        };
+        pending(sets.push(fragment(2, 16, b"BBBBBBBB", 1), 1));
+        rejected(
+            sets.push(fragment(2, 16, b"bbbbbbbb", 2), 2),
+            "conflicting_fragment_bytes",
+        );
+        rejected(
+            sets.push(fragment(2, 8, b"xxxxxxxx", 3), 3),
+            "fragment_set_quarantined",
+        );
+        // 8 retained bytes from set 2 plus 16 here fill the budget exactly.
+        pending(sets.push(fragment(1, 0, &[0x41; 16], 4), 4));
+    }
+
     #[test]
     fn plain_quarantine_keeps_notices_without_comparing_payload_again() {
         let mut sets = FragmentReassembler::new(Limits {

@@ -18,6 +18,13 @@ pub trait PrefixInspector<V> {
     /// Classify the agreed prefix of a quarantined set, for loss attribution
     /// only. Return the next useful prefix length, or None when settled.
     fn inspect_disputed(&mut self, agreed: &Datagram, packets: &[PacketId]) -> Option<usize>;
+
+    /// Whether this inspector classifies anything. An inactive inspector
+    /// schedules no inspection, so a quarantined set retains no further
+    /// bytes for it and a refused arrival is not previewed.
+    fn active(&self) -> bool {
+        true
+    }
 }
 
 /// An inspector that classifies nothing: every prefix is settled at once.
@@ -29,6 +36,9 @@ impl<V> PrefixInspector<V> for NoInspection {
     }
     fn inspect_disputed(&mut self, _: &Datagram, _: &[PacketId]) -> Option<usize> {
         None
+    }
+    fn active(&self) -> bool {
+        false
     }
 }
 

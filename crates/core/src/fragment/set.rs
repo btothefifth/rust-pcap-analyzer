@@ -285,7 +285,7 @@ impl<V> FragmentReassembler<V> {
             }));
         }
         if let Some(reason) = refusal {
-            if let Some(set) = existing {
+            if let Some(set) = existing.filter(|_| inspector.active()) {
                 if set.reusable_verdict(&datagram, &info).is_none() {
                     set.inspect_refused(datagram, &info, end, &admitted_packets, inspector)?;
                 }
@@ -315,7 +315,7 @@ impl<V> FragmentReassembler<V> {
                     first_frame: frame,
                     packets: Vec::new(),
                     disputed_at: None,
-                    next_inspection_len: Some(1),
+                    next_inspection_len: inspector.active().then_some(1),
                     verdict: None,
                 },
             );
