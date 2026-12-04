@@ -4,7 +4,7 @@ use crate::{Error, ErrorCode, Result};
 /// The evidence record and its JSON projection live in the kernel so that sinks
 /// which only project bytes do not need this crate.
 pub use pcap_evidence_core::provenance::{packet_ref, Evidence};
-use pcap_evidence_core::{json::Json, sha256};
+use pcap_evidence_core::{json::Json, provenance::PacketId, sha256};
 use std::io::Write;
 
 pub const SCHEMA: &str = "pcap-evidence.event.v1";
@@ -145,6 +145,31 @@ impl Event {
 pub trait EventSink {
     fn run_id(&self) -> &str;
     fn emit(&mut self, event: &Event) -> Result<u64>;
+    /// Emits a `Packet` event together with the captured bytes it describes,
+    /// as the stream read them. The stream calls this, never `emit`, for every
+    /// packet event, before any other event about that packet. A sink that
+    /// decodes packet bytes overrides it and works from `packet` instead of
+    /// reading the source again; a wrapping sink forwards it to its inner sink
+    /// so the bytes reach every layer. The default emits the event.
+    fn emit_packet(&mut self, event: &Event, _packet: &CapturedPacket<'_>) -> Result<u64> {
+        self.emit(event)
+    }
+}
+
+/// The captured bytes behind one `Packet` event. Borrowed for the call only.
+#[derive(Clone, Copy, Debug)]
+pub struct CapturedPacket<'a> {
+    /// The packet's identity, as its event's evidence names it.
+    pub id: PacketId,
+    pub link_type: u32,
+    /// Absolute source offset of `data`.
+    pub data_offset: u64,
+    /// Exact Unix nanoseconds, when the timestamp has them.
+    pub time: Option<i128>,
+    /// The captured bytes, `captured_length` of them.
+    pub data: &'a [u8],
+    /// SHA-256 of `data`; the event carries it as `packet_sha256`.
+    pub sha256: [u8; 32],
 }
 /// Exact-byte hash chaining detects corruption, not authorship or authenticity.
 /// A source-bound replay is required to trust an index derived from this log.

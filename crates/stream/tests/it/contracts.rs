@@ -11,8 +11,8 @@ use pcap_evidence_stream::plugin::{
     StreamAnalyzer,
 };
 use pcap_evidence_stream::{
-    analyze_reader, Event, EventKind, EventSink, EvidenceStatus, NdjsonSink, Registry, Result,
-    StreamConfig,
+    analyze_reader, CapturedPacket, Event, EventKind, EventSink, EvidenceStatus, NdjsonSink,
+    Registry, Result, StreamConfig,
 };
 use pcap_evidence_stream::{network, protocols};
 use pcap_evidence_testkit::capture::{Pcap, LINKTYPE_ETHERNET};
@@ -544,4 +544,94 @@ fn tls_oversized_session_id_is_rejected() {
     b.extend_from_slice(&[0; 33]);
     b.extend_from_slice(&[0, 2, 0x13, 1, 1, 0, 0, 0]);
     assert!(protocols::tls_client_hello(&b).is_err());
+}
+
+/// What one `emit_packet` call handed over.
+struct Tapped {
+    event: u64,
+    id: PacketId,
+    link_type: u32,
+    data_offset: u64,
+    time: Option<i128>,
+    data: Vec<u8>,
+    sha256: [u8; 32],
+}
+/// Records the bytes each packet event carries, and refuses a packet event
+/// that arrives without them.
+#[derive(Default)]
+struct PacketTap {
+    events: Vec<Event>,
+    packets: Vec<Tapped>,
+}
+impl EventSink for PacketTap {
+    fn run_id(&self) -> &str {
+        "packet-tap"
+    }
+    fn emit(&mut self, e: &Event) -> Result<u64> {
+        assert_ne!(e.kind, EventKind::Packet, "packet events carry their bytes");
+        self.events.push(e.clone());
+        Ok(self.events.len() as u64)
+    }
+    fn emit_packet(&mut self, e: &Event, p: &CapturedPacket<'_>) -> Result<u64> {
+        assert_eq!(e.kind, EventKind::Packet);
+        self.events.push(e.clone());
+        let event = self.events.len() as u64;
+        self.packets.push(Tapped {
+            event,
+            id: p.id,
+            link_type: p.link_type,
+            data_offset: p.data_offset,
+            time: p.time,
+            data: p.data.to_vec(),
+            sha256: p.sha256,
+        });
+        Ok(event)
+    }
+}
+
+#[test]
+fn packet_events_carry_the_bytes_the_stream_read() {
+    let frames = vec![
+        udp(&dns(), 5353, 53),
+        // A link frame without an IP datagram is a packet like any other.
+        Ethernet::new(0x88b8).frame(&[0, 1, 0, 8, 0, 0, 0, 0]),
+        udp(b"x", 1, 2),
+    ];
+    let source = capture(&frames);
+    let c = StreamConfig::default();
+    let registry = Registry::builtins(&c).unwrap();
+    let mut tap = PacketTap::default();
+    analyze_reader(&source[..], c, &registry, &mut tap).unwrap();
+    assert_eq!(tap.packets.len(), frames.len());
+    let namespace = sha256::digest(b"pcap-evidence/unbound-run/v1:packet-tap");
+    for (index, p) in tap.packets.iter().enumerate() {
+        let event = &tap.events[p.event as usize - 1];
+        let projected = json::document(event.json("packet-tap", p.event).encode());
+        let at = usize::try_from(p.data_offset).unwrap();
+        // The bytes are the capture's own, at the offset the event names,
+        // and the digest is the one the event carries.
+        assert_eq!(p.data, frames[index]);
+        assert_eq!(&source[at..at + p.data.len()], &p.data[..]);
+        assert_eq!(p.sha256, sha256::digest(&p.data));
+        assert_eq!(
+            projected.str_at("data.packet_sha256"),
+            sha256::hex(&p.sha256)
+        );
+        assert_eq!(
+            projected.str_at("data.data_offset"),
+            p.data_offset.to_string()
+        );
+        assert_eq!(
+            projected.u64_at("data.captured_length"),
+            p.data.len() as u64
+        );
+        assert_eq!(projected.u64_at("data.link_type"), u64::from(p.link_type));
+        assert_eq!(
+            projected.str_at("data.timestamp_ns"),
+            p.time.unwrap().to_string()
+        );
+        assert_eq!(p.id.capture, namespace);
+        assert_eq!(p.id.frame, index as u64 + 1);
+        assert_eq!(event.evidence.packets, vec![p.id]);
+    }
 }

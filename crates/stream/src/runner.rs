@@ -3,7 +3,7 @@
 //! are emitted; the engine never silently stitches across discarded history.
 use crate::{
     config::StreamConfig,
-    events::{Event, EventKind, EventSink, Evidence, EvidenceStatus},
+    events::{CapturedPacket, Event, EventKind, EventSink, Evidence, EvidenceStatus},
     plugin::{Context, MessageRecord, Registry, RegistryOutput, Retained},
     Error, Result,
 };
@@ -70,6 +70,19 @@ impl EventSink for Meter<'_> {
     }
     fn emit(&mut self, e: &Event) -> Result<u64> {
         let id = self.inner.emit(e)?;
+        self.count(e)?;
+        Ok(id)
+    }
+    fn emit_packet(&mut self, e: &Event, packet: &CapturedPacket<'_>) -> Result<u64> {
+        let id = self.inner.emit_packet(e, packet)?;
+        self.count(e)?;
+        Ok(id)
+    }
+}
+impl Meter<'_> {
+    /// Counts one event the inner sink accepted. Events a sink adds below
+    /// this meter are not counted.
+    fn count(&mut self, e: &Event) -> Result<()> {
         self.events = self
             .events
             .checked_add(1)
@@ -86,7 +99,7 @@ impl EventSink for Meter<'_> {
                 .checked_add(1)
                 .ok_or_else(|| Error::limit("diagnostics"))?;
         }
-        Ok(id)
+        Ok(())
     }
 }
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
@@ -602,6 +615,7 @@ impl PacketObserver for Emitter<'_> {
         let data_offset = record_offset
             .checked_add(meta.data_offset as u64)
             .ok_or_else(|| Error::limit("packet_offset"))?;
+        let digest = sha256::digest(start.packet.data);
         let mut p = Event::new(
             EventKind::Packet,
             EvidenceStatus::Observed,
@@ -619,10 +633,7 @@ impl PacketObserver for Emitter<'_> {
                     exact.map_or(Json::Null, |n| n.to_string().into()),
                 ),
                 ("raw_timestamp", raw_time),
-                (
-                    "packet_sha256",
-                    sha256::hex(&sha256::digest(start.packet.data)).into(),
-                ),
+                ("packet_sha256", sha256::hex(&digest).into()),
                 (
                     "warnings",
                     Json::array(
@@ -637,7 +648,17 @@ impl PacketObserver for Emitter<'_> {
             ]),
         );
         p.evidence = Evidence::packets(vec![id]);
-        self.sink.emit(&p)?;
+        self.sink.emit_packet(
+            &p,
+            &CapturedPacket {
+                id,
+                link_type: meta.link_type,
+                data_offset,
+                time: exact,
+                data: start.packet.data,
+                sha256: digest,
+            },
+        )?;
         if let Some(kind) = start.timestamp_diagnostic() {
             self.report(kind, vec![id])?;
         }

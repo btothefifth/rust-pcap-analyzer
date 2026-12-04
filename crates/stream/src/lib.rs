@@ -12,7 +12,7 @@ pub mod protocols;
 pub mod runner;
 
 pub use config::StreamConfig;
-pub use events::{Event, EventKind, EventSink, EvidenceStatus, NdjsonSink};
+pub use events::{CapturedPacket, Event, EventKind, EventSink, EvidenceStatus, NdjsonSink};
 /// The link and tunnel layer decoder now lives in the kernel as `core::layers`.
 pub use pcap_evidence_core::layers as network;
 pub use pcap_evidence_core::{Error, ErrorCode, Result};
