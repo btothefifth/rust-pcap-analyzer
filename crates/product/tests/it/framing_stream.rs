@@ -89,6 +89,15 @@ impl StreamAnalyzer for SplitAnalyzer {
     }
 }
 fn run(raw: &[u8], piece: usize, profile: bool, buffer: usize, p: Protocol) -> Vec<Event> {
+    try_run(raw, piece, profile, buffer, p).unwrap()
+}
+fn try_run(
+    raw: &[u8],
+    piece: usize,
+    profile: bool,
+    buffer: usize,
+    p: Protocol,
+) -> pcap_evidence_core::Result<Vec<Event>> {
     let config = StreamConfig {
         max_plugin_bytes: buffer,
         max_detectors: 64,
@@ -135,6 +144,7 @@ fn run(raw: &[u8], piece: usize, profile: bool, buffer: usize, p: Protocol) -> V
         transport: ProbeTransport::Tcp,
         ambiguous: false,
         ambiguous_beyond_loss: false,
+        competing_analyzers: false,
         transport_loss: false,
         boundary_verified: true,
     };
@@ -150,20 +160,18 @@ fn run(raw: &[u8], piece: usize, profile: bool, buffer: usize, p: Protocol) -> V
         r
     };
     let mut events = Events::default();
-    registry
-        .stream(
-            &context,
-            &stream,
-            &config,
-            &mut RegistryOutput {
-                sink: &mut events,
-                records: &mut vec![],
-                retained: &mut vec![],
-                remaining: &mut 10000,
-            },
-        )
-        .unwrap();
-    events.0
+    registry.stream(
+        &context,
+        &stream,
+        &config,
+        &mut RegistryOutput {
+            sink: &mut events,
+            records: &mut vec![],
+            retained: &mut vec![],
+            remaining: &mut 10000,
+        },
+    )?;
+    Ok(events.0)
 }
 #[test]
 fn coalesced_bgp_frames_preserve_offsets_and_packet_witnesses() {
@@ -192,10 +200,14 @@ fn coalesced_bgp_frames_preserve_offsets_and_packet_witnesses() {
             .iter()
             .any(|e| e.data_json().encode().contains("plugin_work")));
     }
-    let limited = run(&raw, raw.len(), false, 1024, Protocol::Bgp);
-    assert!(limited
-        .iter()
-        .any(|e| e.data_json().encode().contains("plugin_work")));
+    // An exhausted plugin work budget fails the stream call; it is not an
+    // issue event.
+    assert_eq!(
+        try_run(&raw, raw.len(), false, 1024, Protocol::Bgp)
+            .unwrap_err()
+            .field,
+        "plugin_work"
+    );
 }
 #[test]
 fn coalesced_imap_numeric_reply_keeps_tagged_completion() {

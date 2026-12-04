@@ -49,7 +49,7 @@ pub(super) fn event_record_id(
     run_id: &str,
     limits: &super::Limits,
 ) -> Result<String> {
-    let encoded = event.json(run_id, 0).encode_bounded(limits.output_bytes)?;
+    let encoded = event.json(run_id, 0)?.encode_bounded(limits.output_bytes)?;
     Ok(format!(
         "event-sha256:{}",
         sha256::hex(&sha256::digest(encoded.as_bytes()))
@@ -58,13 +58,29 @@ pub(super) fn event_record_id(
 
 /// The boundary's kind and the stream's reason for it.
 fn event_boundary_reason(event: &Event) -> String {
-    let detail = match &event.data {
-        Payload::StreamGap(gap) => gap.reason,
-        Payload::StreamConflict(conflict) => conflict.policy.as_str(),
-        Payload::ProtocolIssue(issue) => issue.reason.as_str(),
-        _ => "unspecified",
-    };
-    format!("{}:{detail}", event.kind().as_str())
+    let kind = event.kind().as_str();
+    match &event.data {
+        Payload::StreamGap(gap) => format!("{kind}:{}", gap.reason),
+        Payload::StreamConflict(conflict) => format!("{kind}:{}", conflict.policy.as_str()),
+        Payload::ProtocolIssue(issue) => format!("{kind}:{}", issue.reason),
+        // Plugin-built (open) data: its rendered `reason`, else `policy`.
+        _ => {
+            let data = event.data_json();
+            let Json::Object(fields) = &data else {
+                return format!("{kind}:unspecified");
+            };
+            let detail = ["reason", "policy"]
+                .into_iter()
+                .find_map(|key| {
+                    fields.iter().find_map(|(name, value)| match value {
+                        Json::String(value) if *name == key => Some(value.as_str()),
+                        _ => None,
+                    })
+                })
+                .unwrap_or("unspecified");
+            format!("{kind}:{detail}")
+        }
+    }
 }
 
 // The stream producer names canonical endpoint a as source and b as
@@ -468,5 +484,50 @@ impl Family for Bgp {
             self.message(e, own, shared)?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pcap_evidence_stream::{
+        events::{IssueDetail, ProtocolIssue, StreamGap},
+        EvidenceStatus,
+    };
+
+    /// A boundary's journalled reason is the data's own, typed or open.
+    #[test]
+    fn boundary_reasons_come_from_typed_and_open_data() {
+        let typed = Event::new(
+            EvidenceStatus::Incomplete,
+            ProtocolIssue {
+                reason: "typed_reason".into(),
+                detail: IssueDetail::Fields(Vec::new()),
+            },
+        );
+        assert_eq!(event_boundary_reason(&typed), "protocol.issue:typed_reason");
+        let gap = Event::new(EvidenceStatus::Incomplete, StreamGap { reason: "missing" });
+        assert_eq!(event_boundary_reason(&gap), "stream.gap:missing");
+        let open = Event::open(
+            EventKind::ProtocolIssue,
+            EvidenceStatus::Incomplete,
+            Json::object([("reason", "custom_bgp_framing_reason".into())]),
+        );
+        assert_eq!(
+            event_boundary_reason(&open),
+            "protocol.issue:custom_bgp_framing_reason"
+        );
+        let policy = Event::open(
+            EventKind::StreamConflict,
+            EvidenceStatus::Incomplete,
+            Json::object([("policy", "first".into())]),
+        );
+        assert_eq!(event_boundary_reason(&policy), "stream.conflict:first");
+        let bare = Event::open(
+            EventKind::ProtocolIssue,
+            EvidenceStatus::Incomplete,
+            Json::Null,
+        );
+        assert_eq!(event_boundary_reason(&bare), "protocol.issue:unspecified");
     }
 }

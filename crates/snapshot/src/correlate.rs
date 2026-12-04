@@ -6,39 +6,55 @@ pub use dnp3_confirmations::{
 };
 use pcap_evidence_protocols::dnp3::confirm as dnp3_confirmations;
 
+/// Where the stream-boundary evidence of DNP3 confirmation inputs comes from.
+#[derive(Clone, Copy, Debug)]
+pub enum BoundaryEvidence<'a> {
+    /// Each application's reconstructed flow, by its `flow` index. An
+    /// application without its flow has an unverified boundary and an
+    /// ambiguous context, as one whose flow lost transport bytes.
+    Flows(&'a [pcap_evidence_core::tcp::FlowResult]),
+    /// The caller attests that every application starts at a verified stream
+    /// boundary and that no flow lost transport bytes.
+    AttestedByCaller,
+}
+
 /// Bounded, non-secure DNP3 confirmation candidates within caller-established
 /// flows; see [`dnp3_confirmations::confirmation_candidates`] for the rules.
-/// Without flows, stream boundaries are not checked.
+///
+/// The confirmation context rule, shared with the stream engine: an input is
+/// ambiguous when its flow lost transport bytes in either direction (a gap,
+/// conflict, uncertain payload or reconstruction error), since a target or a
+/// confirmer may lie in the lost bytes. Competing analyzer selections never
+/// reach DNP3 decoding here. Capture timestamps and clock anomalies are not
+/// confirmation inputs.
 pub fn dnp3_confirmation_candidates(
     applications: &[ApplicationAnalysis],
     limits: &Limits,
-) -> Result<Vec<Dnp3ConfirmationCandidate>> {
-    dnp3_confirmation_candidates_with_flows(applications, limits, &[])
-}
-
-/// As [`dnp3_confirmation_candidates`], with each application's start
-/// boundary checked against its reconstructed flow.
-pub(crate) fn dnp3_confirmation_candidates_with_flows(
-    applications: &[ApplicationAnalysis],
-    limits: &Limits,
-    flows: &[pcap_evidence_core::tcp::FlowResult],
+    boundaries: BoundaryEvidence<'_>,
 ) -> Result<Vec<Dnp3ConfirmationCandidate>> {
     let inputs: Vec<_> = applications
         .iter()
-        .map(|application| ConfirmationInput {
-            flow: application.flow,
-            direction: application.direction,
-            protocol: application.protocol,
-            dnp3: match &application.data {
-                ApplicationData::Dnp3(result) => Some(result),
-                _ => None,
-            },
-            // Competing selections never reach DNP3 decoding, and the snapshot
-            // engine's blocking rules for gaps and unverified fragments are the
-            // scope rules of the correlator itself. Capture timestamps are not
-            // confirmation matching inputs, so a clock reversal is not either.
-            ambiguous: false,
-            boundary_verified: boundary_verified(application, flows),
+        .map(|application| {
+            let (ambiguous, boundary_verified) = match boundaries {
+                BoundaryEvidence::Flows(flows) => (
+                    flows
+                        .get(application.flow)
+                        .is_none_or(pcap_evidence_core::tcp::FlowResult::has_transport_loss),
+                    boundary_verified(application, flows),
+                ),
+                BoundaryEvidence::AttestedByCaller => (false, true),
+            };
+            ConfirmationInput {
+                flow: application.flow,
+                direction: application.direction,
+                protocol: application.protocol,
+                dnp3: match &application.data {
+                    ApplicationData::Dnp3(result) => Some(result),
+                    _ => None,
+                },
+                ambiguous,
+                boundary_verified,
+            }
         })
         .collect();
     pcap_evidence_protocols::Correlator::correlate(
@@ -89,13 +105,15 @@ pub(crate) struct ModbusPair {
     pub summaries: [pcap_evidence_protocols::modbus::transaction::Summary; 2],
 }
 /// Group application observations by capture and caller-assigned flow. Reused
-/// identifiers remain ambiguous. Use `engine::analyze` for snapshot mappings
-/// checked against transport generations, gaps and conflicts.
+/// identifiers remain ambiguous. `engine::analyze` passes the reconstructed
+/// flows; see [`BoundaryEvidence`] for what an application without its flow
+/// is.
 pub fn transactions(
     applications: &[ApplicationAnalysis],
     limits: &Limits,
+    boundaries: BoundaryEvidence<'_>,
 ) -> Result<Vec<Transaction>> {
-    transactions_with_flows(applications, limits, &[])
+    transactions_with_flows(applications, limits, boundaries)
 }
 
 /// A competing observation: an application and the index of an issue or a
@@ -179,7 +197,8 @@ fn boundary_verified(
     application: &ApplicationAnalysis,
     flows: &[pcap_evidence_core::tcp::FlowResult],
 ) -> bool {
-    flows.get(application.flow).is_none_or(|flow| {
+    // A missing flow is not evidence of a verified boundary.
+    flows.get(application.flow).is_some_and(|flow| {
         flow.reconstruction_errors.is_empty()
             && flow
                 .streams
@@ -210,16 +229,25 @@ fn flow_anomalous(
 pub(crate) fn transactions_with_flows(
     applications: &[ApplicationAnalysis],
     limits: &Limits,
-    flows: &[pcap_evidence_core::tcp::FlowResult],
+    boundaries: BoundaryEvidence<'_>,
 ) -> Result<Vec<Transaction>> {
     let mut dnp3 = Vec::new();
     let mut modbus = Vec::new();
     let mut competitors = Vec::new();
     for (ai, application) in applications.iter().enumerate() {
-        let flow = flows.get(application.flow);
-        let boundary_verified = boundary_verified(application, flows);
-        let loss = flow.is_some_and(pcap_evidence_core::tcp::FlowResult::has_transport_loss);
-        let anomalous = flow_anomalous(application, flows);
+        let (boundary_verified, loss, anomalous) = match boundaries {
+            BoundaryEvidence::Flows(flows) => match flows.get(application.flow) {
+                Some(flow) => (
+                    boundary_verified(application, flows),
+                    flow.has_transport_loss(),
+                    flow_anomalous(application, flows),
+                ),
+                // Without its flow, nothing about the transport is known: the
+                // context is ambiguous and no boundary is verified.
+                None => (false, false, true),
+            },
+            BoundaryEvidence::AttestedByCaller => (true, false, false),
+        };
         let context = |protocol: ProtocolId, transport_loss: bool| Context {
             flow: application.flow,
             // A protocol label that disagrees with the data leaves the direction unknown.
@@ -317,8 +345,17 @@ pub(crate) fn transactions_with_flows(
                 Verdict::Pair | Verdict::PairUnverifiedBoundary | Verdict::Inconsistent,
                 [request],
                 [response],
-            ) => modbus_pair(applications, flows, transaction.flow, *request, *response)
-                .map(|pair| (status, reason, pair)),
+            ) => modbus_pair(
+                applications,
+                match boundaries {
+                    BoundaryEvidence::Flows(flows) => flows,
+                    BoundaryEvidence::AttestedByCaller => &[],
+                },
+                transaction.flow,
+                *request,
+                *response,
+            )
+            .map(|pair| (status, reason, pair)),
             _ => None,
         };
         let output = Transaction {

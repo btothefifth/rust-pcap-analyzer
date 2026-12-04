@@ -42,9 +42,12 @@ struct Decoded {
     window: u64,
     generation: Option<usize>,
     direction: u8,
-    ambiguous: bool,
-    /// `ambiguous` for a reason other than transport loss.
+    /// The context's ambiguity for a reason other than transport loss.
     ambiguous_beyond_loss: bool,
+    /// The confirmation context rule, shared with the snapshot engine: the
+    /// flow lost transport bytes in either direction, or more than one
+    /// analyzer was selected. Clock anomalies are not confirmation inputs.
+    confirmation_ambiguous: bool,
     boundary_verified: bool,
     transport_loss: bool,
     result: dnp3::Dnp3Result,
@@ -133,7 +136,7 @@ pub(super) fn close_window(
             direction: usize::from(d.direction),
             protocol: "dnp3",
             dnp3: Some(&d.result),
-            ambiguous: d.ambiguous,
+            ambiguous: d.confirmation_ambiguous,
             boundary_verified: d.boundary_verified,
         })
         .collect();
@@ -238,7 +241,7 @@ fn confirmation_event(
                 unsolicited_namespace: header.unsolicited(),
                 confirmation_requested: header.confirm_requested(),
                 link_direction: f.witness.link_direction(),
-                ambiguous_context: d.ambiguous,
+                ambiguous_context: d.confirmation_ambiguous,
                 boundary_verified: d.boundary_verified,
                 evidence: Evidence::bytes(raw),
             },
@@ -560,8 +563,8 @@ pub(super) fn decode(
             window: out.context.window,
             generation: out.context.generation,
             direction: out.context.direction,
-            ambiguous: out.context.ambiguous,
             ambiguous_beyond_loss: out.context.ambiguous_beyond_loss,
+            confirmation_ambiguous: out.context.transport_loss || out.context.competing_analyzers,
             boundary_verified: out.context.boundary_verified,
             transport_loss: out.context.transport_loss,
             result: d,
@@ -650,6 +653,7 @@ mod tests {
             transport: ProbeTransport::Tcp,
             ambiguous: false,
             ambiguous_beyond_loss: false,
+            competing_analyzers: false,
             transport_loss: false,
             boundary_verified: true,
         };
@@ -1098,7 +1102,7 @@ mod tests {
 
         let ambiguous_target = [
             copy(&retained[0], |_| {}),
-            copy(&retained[1], |d| d.ambiguous = true),
+            copy(&retained[1], |d| d.confirmation_ambiguous = true),
         ];
         let (status, data) = verdict(&ambiguous_target);
         assert_eq!(status, EvidenceStatus::Ambiguous);

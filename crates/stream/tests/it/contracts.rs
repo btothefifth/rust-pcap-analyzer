@@ -291,8 +291,10 @@ fn ndjson_is_incremental_and_has_a_completion_binding() {
 #[test]
 fn json_counter_above_2_pow_53_is_a_string() {
     let e = Event::open(EventKind::Diagnostic, EvidenceStatus::Observed, Json::Null);
-    assert!(json::document(e.json("x", (1u64 << 53) + 1).encode())
-        .any_member("sequence", "9007199254740993"));
+    assert!(
+        json::document(e.json("x", (1u64 << 53) + 1).unwrap().encode())
+            .any_member("sequence", "9007199254740993")
+    );
 }
 #[test]
 fn ndjson_partial_write_poisoning() {
@@ -567,6 +569,7 @@ struct Tapped {
     id: PacketId,
     link_type: u32,
     data_offset: u64,
+    timestamp: Option<pcap_evidence_core::time::Timestamp>,
     time: Option<i128>,
     data: Vec<u8>,
     sha256: [u8; 32],
@@ -601,6 +604,7 @@ impl EventSink for PacketTap {
             id: p.id(),
             link_type: p.link_type(),
             data_offset: p.data_offset(),
+            timestamp: p.timestamp(),
             time: p.time(),
             data: p.data().to_vec(),
             sha256: *p.sha256(),
@@ -626,7 +630,7 @@ fn packet_events_carry_the_bytes_the_stream_read() {
     let namespace = sha256::digest(b"pcap-evidence/unbound-run/v1:packet-tap");
     for (index, p) in tap.packets.iter().enumerate() {
         let event = &tap.events[p.event as usize - 1];
-        let projected = json::document(event.json("packet-tap", p.event).encode());
+        let projected = json::document(event.json("packet-tap", p.event).unwrap().encode());
         let at = usize::try_from(p.data_offset).unwrap();
         // The bytes are the capture's own, at the offset the event names,
         // and the digest is the one the event carries.
@@ -657,16 +661,17 @@ fn packet_events_carry_the_bytes_the_stream_read() {
         // not pass as this event's packet.
         let mut other = p.data.clone();
         other[0] ^= 1;
-        let forged = CapturedPacket::new(p.id, p.link_type, p.data_offset, p.time, &other);
+        let forged = CapturedPacket::new(p.id, p.link_type, p.data_offset, p.timestamp, &other);
         let refused = forged.check(event).unwrap_err();
         assert_eq!(refused.code, pcap_evidence_core::ErrorCode::SourceMismatch);
         let elsewhere = pcap_evidence_core::provenance::PacketId {
             frame: p.id.frame + 1,
             ..p.id
         };
-        let moved = CapturedPacket::new(elsewhere, p.link_type, p.data_offset, p.time, &p.data);
+        let moved =
+            CapturedPacket::new(elsewhere, p.link_type, p.data_offset, p.timestamp, &p.data);
         assert!(moved.check(event).is_err());
-        CapturedPacket::new(p.id, p.link_type, p.data_offset, p.time, &p.data)
+        CapturedPacket::new(p.id, p.link_type, p.data_offset, p.timestamp, &p.data)
             .check(event)
             .unwrap();
     }

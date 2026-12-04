@@ -982,11 +982,41 @@ fn extensions_follow_the_data_and_never_shadow_it() {
     );
     assert_eq!(scalar.data_json(), Json::Null);
     assert_eq!(
-        scalar.json("run", 1).encode(),
+        scalar.json("run", 1).unwrap().encode(),
         Event::open(EventKind::Diagnostic, EvidenceStatus::Observed, Json::Null)
             .json("run", 1)
+            .unwrap()
             .encode()
     );
+    // A link frame's data is open-ended too.
+    let mut link = Event::new(
+        EvidenceStatus::Candidate,
+        Network::Link(Json::object([("depth_meta", false.into())])),
+    );
+    assert_eq!(
+        link.extend("depth_meta", true.into()),
+        Err(ExtensionRefusal::Duplicate)
+    );
+    let mut null_link = Event::new(EvidenceStatus::Candidate, Network::Link(Json::Null));
+    assert_eq!(
+        null_link.extend("depth_meta", true.into()),
+        Err(ExtensionRefusal::NotAnObject)
+    );
+    // Data replaced after an extension is checked again when rendered.
+    let mut replaced = Event::open(
+        EventKind::Message,
+        EvidenceStatus::Candidate,
+        Json::object([("a", Json::Null)]),
+    );
+    replaced.extend("depth_x", Json::Null).unwrap();
+    replaced.json("run", 1).unwrap();
+    replaced.data = Payload::Open(EventKind::Message, Json::object([("depth_x", Json::Null)]));
+    assert_eq!(
+        replaced.json("run", 1).unwrap_err().code,
+        pcap_evidence_core::ErrorCode::Invariant
+    );
+    replaced.data = Payload::Open(EventKind::Message, Json::Null);
+    assert!(replaced.json("run", 1).is_err());
 }
 
 #[test]
@@ -997,7 +1027,13 @@ fn a_captured_packet_is_bound_to_each_typed_field_of_its_event() {
         frame: 3,
         record_offset: 300,
     };
-    let packet = CapturedPacket::new(id, 1, 316, Some(42), bytes);
+    let timestamp = Timestamp {
+        ticks: 42,
+        resolution: Resolution::Decimal(9),
+        offset_seconds: 0,
+    };
+    let packet = CapturedPacket::new(id, 1, 316, Some(timestamp), bytes);
+    assert_eq!(packet.time(), Some(42));
     let payload = PacketObserved {
         frame: 3,
         record_offset: 300,
@@ -1008,7 +1044,7 @@ fn a_captured_packet_is_bound_to_each_typed_field_of_its_event() {
         section: 0,
         interface: 0,
         timestamp_ns: Some(42),
-        raw_timestamp: None,
+        raw_timestamp: Some(timestamp),
         packet_sha256: sha256::digest(bytes),
         warnings: Vec::new(),
         snaplen_truncated: false,
@@ -1019,12 +1055,16 @@ fn a_captured_packet_is_bound_to_each_typed_field_of_its_event() {
         e
     };
     packet.check(&event(payload.clone())).unwrap();
-    let changes: [fn(&mut PacketObserved); 7] = [
+    let changes: [fn(&mut PacketObserved); 10] = [
         |p| p.frame += 1,
         |p| p.record_offset += 1,
         |p| p.data_offset += 1,
         |p| p.link_type = 101,
         |p| p.timestamp_ns = None,
+        // The raw clock is bound too, not only its projection.
+        |p| p.raw_timestamp.as_mut().unwrap().ticks += 1,
+        |p| p.raw_timestamp.as_mut().unwrap().resolution = Resolution::Decimal(6),
+        |p| p.raw_timestamp = None,
         |p| p.packet_sha256[0] ^= 1,
         |p| p.captured_length -= 1,
     ];

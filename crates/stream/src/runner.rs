@@ -418,6 +418,7 @@ impl<'a> Emitter<'a> {
                 transport: ProbeTransport::Tcp,
                 ambiguous: flow_ambiguous,
                 ambiguous_beyond_loss: !flow.anomalies.is_empty(),
+                competing_analyzers: false,
                 boundary_verified: stream.anchored_by_syn
                     && stream.gaps.is_empty()
                     && stream.conflicts.is_empty()
@@ -518,7 +519,13 @@ impl PacketObserver for Emitter<'_> {
         let data_offset = record_offset
             .checked_add(meta.data_offset as u64)
             .ok_or_else(|| Error::limit("packet_offset"))?;
-        let packet = CapturedPacket::new(id, meta.link_type, data_offset, exact, start.packet.data);
+        let packet = CapturedPacket::new(
+            id,
+            meta.link_type,
+            data_offset,
+            meta.timestamp,
+            start.packet.data,
+        );
         let mut p = Event::new(
             EvidenceStatus::Observed,
             PacketObserved {
@@ -1103,6 +1110,7 @@ impl<'a> Windows<'a> {
                         transport: ProbeTransport::Udp,
                         ambiguous: false,
                         ambiguous_beyond_loss: false,
+                        competing_analyzers: false,
                         boundary_verified: true,
                         transport_loss: false,
                     };

@@ -172,8 +172,12 @@ fn all_broadcast_addresses_are_explicit_and_not_pairable() {
         assert_eq!(d.frames()[0].destination(), address);
         assert_eq!(workflow::broadcast_confirm_policy(address), Some(policy));
         assert_eq!(workflow::address_kind(address), "broadcast");
-        let transactions =
-            correlate::transactions(&[application(&[name], 0)], &Limits::default()).unwrap();
+        let transactions = correlate::transactions(
+            &[application(&[name], 0)],
+            &Limits::default(),
+            correlate::BoundaryEvidence::AttestedByCaller,
+        )
+        .unwrap();
         assert_eq!(transactions[0].status, "unclassified");
         assert_eq!(
             transactions[0].reason,
@@ -370,14 +374,24 @@ fn request_response_pairs_require_addresses_sequence_function_and_directions() {
         application(&["class_scan_15", "delay_measure"], 0),
         application(&["event_response_15", "delay_response"], 1),
     ];
-    let t = correlate::transactions(&a, &Limits::default()).unwrap();
+    let t = correlate::transactions(
+        &a,
+        &Limits::default(),
+        correlate::BoundaryEvidence::AttestedByCaller,
+    )
+    .unwrap();
     assert_eq!(t.len(), 2);
     assert!(t.iter().all(|t| t.status == "candidate_pair"));
     let same_direction = [
         application(&["class_scan_15"], 0),
         application(&["event_response_15"], 0),
     ];
-    let t = correlate::transactions(&same_direction, &Limits::default()).unwrap();
+    let t = correlate::transactions(
+        &same_direction,
+        &Limits::default(),
+        correlate::BoundaryEvidence::AttestedByCaller,
+    )
+    .unwrap();
     assert_eq!(t[0].status, "ambiguous");
     assert_eq!(
         t[0].reason,
@@ -391,7 +405,12 @@ fn multiple_outstations_do_not_share_sequence_namespaces() {
         application(&["class_scan_15", "class_scan_outstation11"], 0),
         application(&["event_response_15", "empty_response_outstation11"], 1),
     ];
-    let t = correlate::transactions(&a, &Limits::default()).unwrap();
+    let t = correlate::transactions(
+        &a,
+        &Limits::default(),
+        correlate::BoundaryEvidence::AttestedByCaller,
+    )
+    .unwrap();
     assert_eq!(t.len(), 2);
     assert!(t.iter().all(|t| t.status == "candidate_pair"));
 }
@@ -402,13 +421,23 @@ fn sequence_rollover_is_valid_but_reuse_stays_ambiguous() {
         application(&["class_scan_15", "event_scan_0"], 0),
         application(&["event_response_15", "empty_response_0"], 1),
     ];
-    let t = correlate::transactions(&a, &Limits::default()).unwrap();
+    let t = correlate::transactions(
+        &a,
+        &Limits::default(),
+        correlate::BoundaryEvidence::AttestedByCaller,
+    )
+    .unwrap();
     assert_eq!(t.iter().filter(|t| t.status == "candidate_pair").count(), 2);
     let a = [
         application(&["class_scan_15", "event_scan_0", "class_scan_15"], 0),
         application(&["event_response_15", "empty_response_0"], 1),
     ];
-    let t = correlate::transactions(&a, &Limits::default()).unwrap();
+    let t = correlate::transactions(
+        &a,
+        &Limits::default(),
+        correlate::BoundaryEvidence::AttestedByCaller,
+    )
+    .unwrap();
     assert_eq!(t.iter().filter(|t| t.status == "candidate_pair").count(), 1);
     assert_eq!(t.iter().filter(|t| t.status == "ambiguous").count(), 1);
 }
@@ -422,8 +451,12 @@ fn unmatched_no_response_confirm_and_unsolicited_are_not_fabricated_pairs() {
         ("confirm_unsolicited", 0, "confirmation"),
         ("unsolicited_event", 1, "unsolicited"),
     ] {
-        let t = correlate::transactions(&[application(&[name], direction)], &Limits::default())
-            .unwrap();
+        let t = correlate::transactions(
+            &[application(&[name], direction)],
+            &Limits::default(),
+            correlate::BoundaryEvidence::AttestedByCaller,
+        )
+        .unwrap();
         assert_eq!(t.len(), 1);
         assert_eq!(t[0].status, expected, "{name}");
     }
@@ -445,6 +478,7 @@ fn forged_metadata_or_link_direction_cannot_authorize_pairing() {
     let t = correlate::transactions(
         &[application(&["class_scan_15"], 0), response],
         &Limits::default(),
+        correlate::BoundaryEvidence::AttestedByCaller,
     )
     .unwrap();
     assert!(t.iter().all(|t| t.status != "candidate_pair"));
@@ -618,9 +652,13 @@ fn truncation_and_limits_remain_explicit_not_success() {
         ..Limits::default()
     };
     assert_eq!(
-        correlate::transactions(&[application(&["class_scan_15"], 0)], &limits)
-            .unwrap_err()
-            .code,
+        correlate::transactions(
+            &[application(&["class_scan_15"], 0)],
+            &limits,
+            correlate::BoundaryEvidence::AttestedByCaller
+        )
+        .unwrap_err()
+        .code,
         ErrorCode::LimitExceeded
     );
     let limits = Limits {
@@ -672,7 +710,12 @@ fn complete_message_pairing_preserves_in_assembly_transport_retransmissions() {
     assert_eq!(result.messages()[0].packets().len(), 4);
     let mut work = 0;
     assert!(!workflow::message_direction(result, 0, &Limits::default(), &mut work).unwrap());
-    let rows = correlate::transactions(&[response], &Limits::default()).unwrap();
+    let rows = correlate::transactions(
+        &[response],
+        &Limits::default(),
+        correlate::BoundaryEvidence::AttestedByCaller,
+    )
+    .unwrap();
     assert_eq!(rows[0].status, "orphan_response");
 }
 
@@ -714,14 +757,18 @@ fn transaction_keys_separate_capture_hashes_even_with_identical_numeric_flows() 
     let response_a = application_from_capture(&["event_response_15"], 1, [7; 32]);
     let request_b = application_from_capture(&["class_scan_15"], 0, [8; 32]);
     let response_b = application_from_capture(&["event_response_15"], 1, [8; 32]);
-    let mismatch =
-        correlate::transactions(&[request_a.clone(), response_b.clone()], &Limits::default())
-            .unwrap();
+    let mismatch = correlate::transactions(
+        &[request_a.clone(), response_b.clone()],
+        &Limits::default(),
+        correlate::BoundaryEvidence::AttestedByCaller,
+    )
+    .unwrap();
     assert_eq!(mismatch.len(), 2);
     assert!(mismatch.iter().all(|row| row.status != "candidate_pair"));
     let complete = correlate::transactions(
         &[request_a, response_a, request_b, response_b],
         &Limits::default(),
+        correlate::BoundaryEvidence::AttestedByCaller,
     )
     .unwrap();
     assert_eq!(complete.len(), 2);
@@ -752,4 +799,43 @@ fn one_complete_message_cannot_merge_fragments_from_different_captures() {
     assert_eq!(result.messages().len(), 1);
     let mut work = 0;
     assert!(workflow::message_direction(&result, 0, &Limits::default(), &mut work).is_err());
+}
+
+#[test]
+fn a_dnp3_message_without_a_request_or_response_role_is_unclassified() {
+    let a = [application(&["secure_auth_request"], 0)];
+    let t = correlate::transactions(
+        &a,
+        &Limits::default(),
+        correlate::BoundaryEvidence::AttestedByCaller,
+    )
+    .unwrap();
+    assert_eq!(t.len(), 1);
+    assert!(t[0].requests.is_empty() && t[0].responses.is_empty());
+    assert_eq!(t[0].unclassified.len(), 1);
+}
+
+#[test]
+fn without_its_flow_an_application_has_no_verified_boundary() {
+    let a = [
+        application(&["class_scan_15"], 0),
+        application(&["event_response_15"], 1),
+    ];
+    let attested = correlate::transactions(
+        &a,
+        &Limits::default(),
+        correlate::BoundaryEvidence::AttestedByCaller,
+    )
+    .unwrap();
+    assert_eq!(attested[0].status, "candidate_pair");
+    let missing = correlate::transactions(
+        &a,
+        &Limits::default(),
+        correlate::BoundaryEvidence::Flows(&[]),
+    )
+    .unwrap();
+    assert!(
+        missing.iter().all(|t| t.status != "candidate_pair"),
+        "{missing:?}"
+    );
 }

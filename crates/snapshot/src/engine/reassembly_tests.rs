@@ -132,7 +132,12 @@ fn pending_checksum_verdict_keeps_its_capture_witness_until_retirement() {
         assert_eq!(flows[0].uncertain_payload, disputed.then_some(witness));
         assert_eq!(flows[1].uncertain_payload, None);
         let mut snapshot = clean.clone();
-        snapshot.transactions = transactions_with_flows(&apps, &config.limits, &flows).unwrap();
+        snapshot.transactions = transactions_with_flows(
+            &apps,
+            &config.limits,
+            crate::correlate::BoundaryEvidence::Flows(&flows),
+        )
+        .unwrap();
         snapshot.flows = flows;
         snapshot.applications.clone_from(&apps);
         let pairs: Vec<_> = snapshot

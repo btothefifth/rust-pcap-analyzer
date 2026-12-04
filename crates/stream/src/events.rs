@@ -4,6 +4,7 @@ use crate::{Error, ErrorCode, Result};
 /// The evidence record and its JSON projection live in the kernel so that sinks
 /// which only project bytes do not need this crate.
 pub use pcap_evidence_core::provenance::{packet_ref, Evidence};
+use pcap_evidence_core::time::Timestamp;
 use pcap_evidence_core::{json::Json, provenance::PacketId, sha256};
 use std::io::Write;
 
@@ -168,6 +169,8 @@ impl Event {
         &self.extensions
     }
     /// The v1 `data` member: the payload's rendering, then the extensions.
+    /// Unchecked, for inspection; [`Event::json`] refuses an event whose
+    /// extensions no longer fit its data.
     pub fn data_json(&self) -> Json {
         let mut data = self.data.json();
         if !self.extensions.is_empty() {
@@ -178,8 +181,36 @@ impl Event {
         }
         data
     }
-    pub fn json(&self, run_id: &str, sequence: u64) -> Json {
-        Json::object([
+    /// Refuses with `Invariant` unless every extension still has a name the
+    /// data's rendering does not use, on data that renders an object. `extend`
+    /// checks this when a field is added; this catches data replaced since.
+    pub fn check_extensions(&self) -> Result<()> {
+        if self.extensions.is_empty() {
+            return Ok(());
+        }
+        let fits = match self.data.json() {
+            Json::Object(fields) => self
+                .extensions
+                .iter()
+                .all(|(name, _)| fields.iter().all(|(field, _)| field != name)),
+            _ => false,
+        };
+        if fits {
+            Ok(())
+        } else {
+            Err(Error::new(
+                ErrorCode::Invariant,
+                0,
+                "event_extension",
+                "an extension collides with the event's data or the data is not an object",
+            ))
+        }
+    }
+    /// The v1 event: refuses an event whose extensions no longer fit its
+    /// data ([`Event::check_extensions`]).
+    pub fn json(&self, run_id: &str, sequence: u64) -> Result<Json> {
+        self.check_extensions()?;
+        Ok(Json::object([
             ("schema", SCHEMA.into()),
             ("run_id", run_id.into()),
             ("sequence", sequence.to_string().into()),
@@ -210,7 +241,7 @@ impl Event {
             ),
             ("evidence", self.evidence.json()),
             ("data", self.data_json()),
-        ])
+        ]))
     }
 }
 /// A synchronous callback is intentional: a slow consumer applies backpressure.
@@ -224,7 +255,8 @@ pub trait EventSink {
     /// decodes packet bytes overrides it and works from `packet` instead of
     /// reading the source again; a wrapping sink forwards it to its inner sink
     /// so the bytes reach every layer. The default emits the event.
-    fn emit_packet(&mut self, event: &Event, _packet: &CapturedPacket<'_>) -> Result<u64> {
+    fn emit_packet(&mut self, event: &Event, packet: &CapturedPacket<'_>) -> Result<u64> {
+        packet.check(event)?;
         self.emit(event)
     }
 }
@@ -237,24 +269,27 @@ pub struct CapturedPacket<'a> {
     id: PacketId,
     link_type: u32,
     data_offset: u64,
+    timestamp: Option<Timestamp>,
     time: Option<i128>,
     data: &'a [u8],
     sha256: [u8; 32],
 }
 impl<'a> CapturedPacket<'a> {
-    /// The packet `id` with its captured `data`, read at `data_offset`.
+    /// The packet `id` with its captured `data`, read at `data_offset`, and
+    /// its raw capture `timestamp`; the exact time is derived from it.
     pub fn new(
         id: PacketId,
         link_type: u32,
         data_offset: u64,
-        time: Option<i128>,
+        timestamp: Option<Timestamp>,
         data: &'a [u8],
     ) -> Self {
         Self {
             id,
             link_type,
             data_offset,
-            time,
+            timestamp,
+            time: timestamp.and_then(|t| t.unix_nanos().ok()),
             data,
             sha256: sha256::digest(data),
         }
@@ -270,6 +305,10 @@ impl<'a> CapturedPacket<'a> {
     pub fn data_offset(&self) -> u64 {
         self.data_offset
     }
+    /// The raw capture timestamp.
+    pub fn timestamp(&self) -> Option<Timestamp> {
+        self.timestamp
+    }
     /// Exact Unix nanoseconds, when the timestamp has them.
     pub fn time(&self) -> Option<i128> {
         self.time
@@ -284,7 +323,8 @@ impl<'a> CapturedPacket<'a> {
     }
     /// Refuses with `SourceMismatch` unless `event` is this packet's `Packet`
     /// event: its evidence names exactly this packet, and its typed payload's
-    /// frame, record offset, data offset, link type, time, `packet_sha256`
+    /// frame, record offset, data offset, link type, raw timestamp, time,
+    /// `packet_sha256`
     /// and `captured_length` are this packet's. A sink that decodes the bytes
     /// checks this first, so no wrapping sink can pair an event with other
     /// bytes.
@@ -296,6 +336,7 @@ impl<'a> CapturedPacket<'a> {
                         && p.record_offset == self.id.record_offset
                         && p.data_offset == self.data_offset
                         && p.link_type == self.link_type
+                        && p.raw_timestamp == self.timestamp
                         && p.timestamp_ns == self.time
                         && p.packet_sha256 == self.sha256
                         && usize::try_from(p.captured_length).is_ok_and(|n| n == self.data.len())
@@ -378,7 +419,7 @@ impl<W: Write> EventSink for NdjsonSink<W> {
             .sequence
             .checked_add(1)
             .ok_or_else(|| Error::limit("event_sequence"))?;
-        let body = event.json(&self.run_id, seq);
+        let body = event.json(&self.run_id, seq)?;
         let encoded = body.encode_bounded(self.limit)?;
         let mut hash = sha256::Sha256::new();
         hash.update(HASH_DOMAIN);

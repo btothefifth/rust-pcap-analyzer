@@ -52,14 +52,18 @@ fn modbus_transaction_candidates_separate_capture_identity_from_flow_numbers() {
     let response_a = application(Role::Response, [7; 32]);
     let request_b = application(Role::Request, [8; 32]);
     let response_b = application(Role::Response, [8; 32]);
-    let cross =
-        correlate::transactions(&[request_a.clone(), response_b.clone()], &Limits::default())
-            .unwrap();
+    let cross = correlate::transactions(
+        &[request_a.clone(), response_b.clone()],
+        &Limits::default(),
+        correlate::BoundaryEvidence::AttestedByCaller,
+    )
+    .unwrap();
     assert_eq!(cross.len(), 2);
     assert!(cross.iter().all(|row| row.status != "candidate_pair"));
     let same = correlate::transactions(
         &[request_a, response_a, request_b, response_b],
         &Limits::default(),
+        correlate::BoundaryEvidence::AttestedByCaller,
     )
     .unwrap();
     assert_eq!(same.len(), 2);
@@ -83,6 +87,7 @@ fn mixed_or_absent_modbus_capture_scope_is_unclassified() {
         let rows = correlate::transactions(
             &[request, application(Role::Response, [7; 32])],
             &Limits::default(),
+            correlate::BoundaryEvidence::AttestedByCaller,
         )
         .unwrap();
         assert!(rows.iter().all(|row| row.status != "candidate_pair"));
@@ -101,12 +106,20 @@ fn modbus_pairing_requires_consistent_application_metadata() {
         let mut response = response.clone();
         request.direction = direction;
         response.direction = 1 - direction;
-        let valid =
-            correlate::transactions(&[request.clone(), response.clone()], &Limits::default())
-                .unwrap();
+        let valid = correlate::transactions(
+            &[request.clone(), response.clone()],
+            &Limits::default(),
+            correlate::BoundaryEvidence::AttestedByCaller,
+        )
+        .unwrap();
         assert_eq!(valid[0].status, "candidate_pair");
         response.direction = direction;
-        let same = correlate::transactions(&[request, response], &Limits::default()).unwrap();
+        let same = correlate::transactions(
+            &[request, response],
+            &Limits::default(),
+            correlate::BoundaryEvidence::AttestedByCaller,
+        )
+        .unwrap();
         assert_eq!(same[0].status, "ambiguous");
         assert_eq!(
             same[0].reason,
@@ -122,7 +135,12 @@ fn modbus_pairing_requires_consistent_application_metadata() {
             } else {
                 invalid.direction = 2;
             }
-            let rows = correlate::transactions(&pair, &Limits::default()).unwrap();
+            let rows = correlate::transactions(
+                &pair,
+                &Limits::default(),
+                correlate::BoundaryEvidence::AttestedByCaller,
+            )
+            .unwrap();
             assert!(rows.iter().all(|row| row.status != "candidate_pair"));
             assert!(rows.iter().any(|row| row.status == "unclassified"));
         }

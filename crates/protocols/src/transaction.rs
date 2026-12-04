@@ -51,6 +51,26 @@ pub enum Single {
     AmbiguousContext,
 }
 
+impl Single {
+    /// Whether a message kept out of pairing for this reason could still be
+    /// the missing side of a group with its key: it was observed with that
+    /// role, but its bytes, direction or context could not be relied on.
+    /// Messages the protocol itself takes out of the request/response model
+    /// (no response expected, unsolicited, confirmations, unsupported or
+    /// unpairable shapes) cannot.
+    pub fn could_be_the_counterpart(self) -> bool {
+        matches!(
+            self,
+            Self::Incomplete
+                | Self::Unverified(_)
+                | Self::TransportDiscontinuity
+                | Self::CaptureScopeInvalid
+                | Self::MetadataMismatch
+                | Self::AmbiguousContext
+        )
+    }
+}
+
 /// Why a group of messages under one key is ambiguous.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Ambiguity {
@@ -330,6 +350,7 @@ pub fn correlate<P: Pairing, R: Clone, W: Copy>(
     budget: &mut Budget<'_>,
 ) -> Result<Vec<Transaction<P::Key, R, W>>> {
     type Groups<'a, K, S, R> = BTreeMap<([u8; 32], usize, K), Vec<Member<'a, S, R>>>;
+    type KeptOut<K, W> = BTreeMap<(usize, K), Vec<(Side, W)>>;
     let mut evidence: BTreeMap<([u8; 32], usize), Evidence<W>> = BTreeMap::new();
     let mut blocked = BTreeSet::new();
     for competitor in competitors {
@@ -347,6 +368,10 @@ pub fn correlate<P: Pairing, R: Clone, W: Copy>(
         }
     }
     let mut groups: Groups<'_, P::Key, P::Summary, R> = BTreeMap::new();
+    // Messages with a known role and key that were kept out of pairing, per
+    // (flow, key), whatever their capture: a group missing that side has no
+    // support for the absence.
+    let mut held: KeptOut<P::Key, W> = BTreeMap::new();
     let mut output = Vec::new();
     for input in inputs {
         budget.message()?;
@@ -374,6 +399,11 @@ pub fn correlate<P: Pairing, R: Clone, W: Copy>(
             // A message whose role is unknown never pairs.
             (single, side) => {
                 let reason = single.err().unwrap_or(Single::UnpairableShapeOrRole);
+                if let (Some(side), true) = (side, reason.could_be_the_counterpart()) {
+                    held.entry((context.flow, admission.key.clone()))
+                        .or_default()
+                        .push((side, witness(&input.reference)));
+                }
                 if let Some((capture, prefix)) = pairing.competing_prefix(&input.message) {
                     evidence
                         .entry((capture, context.flow))
@@ -409,12 +439,27 @@ pub fn correlate<P: Pairing, R: Clone, W: Copy>(
         let requests: Vec<_> = group.iter().filter(|m| m.side == Side::Request).collect();
         let responses: Vec<_> = group.iter().filter(|m| m.side == Side::Response).collect();
         let summaries: Vec<_> = responses.iter().map(|m| &m.summary).collect();
-        let competing = pairing.competing(
+        let mut competing = pairing.competing(
             evidence.get(&(capture, flow)).unwrap_or(&empty),
             &key,
             &summaries,
             &mut remaining,
         )?;
+        let missing = match (requests.is_empty(), responses.is_empty()) {
+            (true, false) => Some(Side::Request),
+            (false, true) => Some(Side::Response),
+            _ => None,
+        };
+        if let (Some(missing), Some(kept_out)) = (missing, held.get(&(flow, key.clone()))) {
+            for (side, witness) in kept_out {
+                if *side == missing {
+                    remaining = remaining
+                        .checked_sub(1)
+                        .ok_or_else(|| Error::limit("correlation_checks"))?;
+                    competing.push(*witness);
+                }
+            }
+        }
         let verdict = verdict(
             pairing,
             &requests,
@@ -812,6 +857,87 @@ mod tests {
             Verdict::Ambiguous(Ambiguity::CompetingObservation)
         );
         assert_eq!(transactions[1].requests, [0]);
+    }
+
+    #[test]
+    fn a_kept_out_counterpart_blocks_the_absence_it_could_fill() {
+        // A response with the request's key, kept out of pairing for a reason
+        // that leaves it a possible counterpart, and without competing
+        // evidence of its own.
+        let kept_out = |reason| Message {
+            admitted: Err(reason),
+            competes: false,
+            ..message(1, Side::Response)
+        };
+        for reason in [
+            Single::AmbiguousContext,
+            Single::Incomplete,
+            Single::Unverified("direction"),
+            Single::TransportDiscontinuity,
+        ] {
+            let transactions = run_with(
+                &TOY,
+                &[
+                    (message(1, Side::Request), context(0)),
+                    (kept_out(reason), context(1)),
+                ],
+                &[],
+                &Limits::default(),
+            )
+            .unwrap();
+            assert_eq!(transactions[0].verdict, Verdict::Single(reason));
+            assert_eq!(
+                transactions[1].verdict,
+                Verdict::Ambiguous(Ambiguity::CompetingObservation),
+                "{reason:?}"
+            );
+            assert_eq!(transactions[1].competing, [1]);
+        }
+        // A message the protocol takes out of the model is no counterpart,
+        // and a kept-out message of the side present is not the missing one.
+        for (reason, side) in [
+            (Single::Unsolicited, Side::Response),
+            (Single::AmbiguousContext, Side::Request),
+        ] {
+            let mut other = kept_out(reason);
+            other.side = Some(side);
+            let verdicts: Vec<_> = run_with(
+                &TOY,
+                &[(message(1, Side::Request), context(0)), (other, context(1))],
+                &[],
+                &Limits::default(),
+            )
+            .unwrap()
+            .iter()
+            .map(|t| t.verdict)
+            .collect();
+            assert_eq!(verdicts, [Verdict::Single(reason), Verdict::Unanswered]);
+        }
+        // Another key or flow is not blocked.
+        let transactions = run_with(
+            &TOY,
+            &[
+                (message(1, Side::Request), context(0)),
+                (
+                    Message {
+                        key: 2,
+                        ..kept_out(Single::AmbiguousContext)
+                    },
+                    context(1),
+                ),
+                (
+                    kept_out(Single::AmbiguousContext),
+                    Context {
+                        flow: 1,
+                        ..context(1)
+                    },
+                ),
+            ],
+            &[],
+            &Limits::default(),
+        )
+        .unwrap();
+        assert_eq!(transactions.last().unwrap().verdict, Verdict::Unanswered);
     }
 
     #[test]

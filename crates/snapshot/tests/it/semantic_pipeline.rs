@@ -132,19 +132,27 @@ fn modbus_decoder_failure_applies_only_to_its_capture_and_generation() {
     };
     let mut observations = analysis.applications().to_vec();
     observations.push(failure.clone());
-    assert!(transactions(&observations, &Limits::default())
-        .unwrap()
-        .iter()
-        .any(|tx| tx.status == "candidate_pair"));
+    assert!(transactions(
+        &observations,
+        &Limits::default(),
+        pcap_evidence::correlate::BoundaryEvidence::AttestedByCaller
+    )
+    .unwrap()
+    .iter()
+    .any(|tx| tx.status == "candidate_pair"));
     failure.data = engine::ApplicationData::ModbusFailed {
         capture: analysis.capture_sha256,
         error: Error::limit("test"),
     };
     observations.push(failure);
-    assert!(!transactions(&observations, &Limits::default())
-        .unwrap()
-        .iter()
-        .any(|tx| tx.status == "candidate_pair"));
+    assert!(!transactions(
+        &observations,
+        &Limits::default(),
+        pcap_evidence::correlate::BoundaryEvidence::AttestedByCaller
+    )
+    .unwrap()
+    .iter()
+    .any(|tx| tx.status == "candidate_pair"));
 }
 
 #[test]
@@ -215,7 +223,12 @@ fn partial_mbap_requires_one_capture_to_compete_with_a_pair() {
             data: engine::ApplicationData::Modbus(result),
             ..app.clone()
         });
-        let groups = correlate::transactions(&apps, &Limits::default()).unwrap();
+        let groups = correlate::transactions(
+            &apps,
+            &Limits::default(),
+            correlate::BoundaryEvidence::AttestedByCaller,
+        )
+        .unwrap();
         assert_eq!(
             groups.iter().any(|t| t.status == "candidate_pair"),
             expect_pair
@@ -334,7 +347,12 @@ fn edited_mbap_fields_compete_under_the_observed_key() {
                     data: ApplicationData::Modbus(result),
                 });
             }
-            let rows = transactions(&apps, &Limits::default()).unwrap();
+            let rows = transactions(
+                &apps,
+                &Limits::default(),
+                pcap_evidence::correlate::BoundaryEvidence::AttestedByCaller,
+            )
+            .unwrap();
             let at = |application, message| MessageRef {
                 application,
                 message,
@@ -426,7 +444,12 @@ fn edited_pdu_shape_is_classified_like_a_fresh_observation() {
                         data: ApplicationData::Modbus(result),
                     });
                 }
-                let rows = transactions(&apps, &Limits::default()).unwrap();
+                let rows = transactions(
+                    &apps,
+                    &Limits::default(),
+                    pcap_evidence::correlate::BoundaryEvidence::AttestedByCaller,
+                )
+                .unwrap();
                 let statuses: Vec<_> = rows.iter().map(|r| r.status).collect();
                 assert_eq!(statuses.iter().filter(|&&s| s == "unclassified").count(), 1);
                 assert_eq!(

@@ -321,13 +321,16 @@ pub fn visit_verified<R: Read + Seek, F: FnMut(StreamEvent<'_>) -> Result<()>>(
                         cuts.push(gap);
                     }
                     budget.work.charge(cut_work as u64)?;
+                    // Render and drop the typed record: the budget charges
+                    // what the row retains, which is the rendering only.
+                    let observation = replay.observation.map(ImportedUpdate::into_json);
                     let row = Row {
                         receipt: &verified,
                         ordinal,
                         record,
                         entry: None,
                         event: replay.event.json(),
-                        observation: replay.observation.as_ref().map(ImportedUpdate::json),
+                        observation: observation.as_ref(),
                         continuity_cuts: &cuts,
                     };
                     budget.emit(row, &state, &effective, &mut visitor)?;

@@ -9,7 +9,8 @@ open and are not inferred from Windows results.
 
 ### Public seam and report contract
 
-`correlate::dnp3_confirmation_candidates(&[ApplicationAnalysis], &Limits)` returns
+`correlate::dnp3_confirmation_candidates(&[ApplicationAnalysis], &Limits, BoundaryEvidence)`
+(the reconstructed flows, or the caller's attestation of verified boundaries) returns
 `Result<Vec<Dnp3ConfirmationCandidate>>`. The root engine stores the successful
 list separately in `Analysis::dnp3_confirmation_candidates`; a typed failure is
 stored in `Analysis::dnp3_confirmation_error`, makes `has_diagnostics()` true, and

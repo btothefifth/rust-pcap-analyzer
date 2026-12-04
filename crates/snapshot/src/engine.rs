@@ -494,16 +494,19 @@ pub fn analyze(input: &[u8], config: Config) -> Result<Analysis> {
         }
         selections.push(selection);
     }
-    let (transactions, correlation_error) =
-        match crate::correlate::transactions_with_flows(&applications, &config.limits, &flows) {
-            Ok(t) => (t, None),
-            Err(e) => (Vec::new(), Some(e)),
-        };
+    let (transactions, correlation_error) = match crate::correlate::transactions(
+        &applications,
+        &config.limits,
+        crate::correlate::BoundaryEvidence::Flows(&flows),
+    ) {
+        Ok(t) => (t, None),
+        Err(e) => (Vec::new(), Some(e)),
+    };
     let (dnp3_confirmation_candidates, dnp3_confirmation_error) =
-        match crate::correlate::dnp3_confirmation_candidates_with_flows(
+        match crate::correlate::dnp3_confirmation_candidates(
             &applications,
             &config.limits,
-            &flows,
+            crate::correlate::BoundaryEvidence::Flows(&flows),
         ) {
             Ok(candidates) => (candidates, None),
             Err(error) => (Vec::new(), Some(error)),

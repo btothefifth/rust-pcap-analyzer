@@ -653,6 +653,9 @@ impl EventSink for DeepSink<'_> {
         self.inner.emit(&own)
     }
     fn emit_packet(&mut self, event: &Event, packet: &CapturedPacket<'_>) -> Result<u64> {
+        // The pair is checked before anything is recorded or forwarded,
+        // whatever the event's kind.
+        packet.check(event)?;
         let own = self.augment_packet(event, packet)?;
         self.inner.emit_packet(&own, packet)
     }
@@ -846,6 +849,14 @@ mod tests {
         bytes: &[u8],
         time: Option<i128>,
     ) -> (Event, CapturedPacket<'_>) {
+        // Nanosecond ticks over a whole-second offset represent any test time
+        // exactly, negative ones included.
+        let timestamp = time.map(|ns| pcap_evidence_core::time::Timestamp {
+            ticks: u64::try_from(ns.rem_euclid(1_000_000_000)).unwrap(),
+            resolution: pcap_evidence_core::time::Resolution::Decimal(9),
+            offset_seconds: i64::try_from(ns.div_euclid(1_000_000_000)).unwrap(),
+        });
+        assert_eq!(timestamp.map(|t| t.unix_nanos().unwrap()), time);
         let id = PacketId {
             capture: [3; 32],
             frame,
@@ -863,14 +874,14 @@ mod tests {
                 section: 0,
                 interface: 0,
                 timestamp_ns: time,
-                raw_timestamp: None,
+                raw_timestamp: timestamp,
                 packet_sha256: sha256::digest(bytes),
                 warnings: Vec::new(),
                 snaplen_truncated: false,
             },
         );
         event.evidence = Evidence::packets(vec![id]);
-        let packet = CapturedPacket::new(id, link, offset as u64, time, bytes);
+        let packet = CapturedPacket::new(id, link, offset as u64, timestamp, bytes);
         (event, packet)
     }
     fn record_packet(
@@ -1576,6 +1587,19 @@ mod tests {
             assert_eq!(error.code, ErrorCode::Invariant);
             assert_eq!(error.field, "depth_packet");
             assert_eq!(sink.shared.map.rows, 0);
+        });
+    }
+
+    #[test]
+    fn packet_bytes_with_another_event_are_refused_before_anything_is_recorded() {
+        with_test_sink(Limits::default(), b"abc", |sink, _| {
+            let (event, packet) = captured_packet(1, 0, b"abc", None);
+            for kind in [EventKind::CaptureComplete, EventKind::Diagnostic] {
+                let other = retyped(&event, kind);
+                let error = EventSink::emit_packet(sink, &other, &packet).unwrap_err();
+                assert_eq!(error.code, ErrorCode::SourceMismatch);
+                assert_eq!(sink.shared.map.rows, 0);
+            }
         });
     }
 

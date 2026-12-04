@@ -80,12 +80,15 @@ impl ProductSink<'_> {
                 "pcap-evidence-product/0.2.0".into(),
             )?;
         }
-        if let Payload::CaptureComplete(complete) = &mut own.data {
-            // The run's events include the supplementary ones.
-            complete.events = self
-                .emitted
-                .checked_add(1)
-                .ok_or_else(|| Error::limit("product_event_count"))?;
+        if own.kind() == EventKind::CaptureComplete {
+            // The run's events include the supplementary ones. A plugin-built
+            // (open) completion keeps its own count.
+            if let Payload::CaptureComplete(complete) = &mut own.data {
+                complete.events = self
+                    .emitted
+                    .checked_add(1)
+                    .ok_or_else(|| Error::limit("product_event_count"))?;
+            }
             extend(&mut own, "product_supplementary_events", true.into())?;
         }
         Ok(own)
@@ -150,5 +153,47 @@ impl EventSink for ProductSink<'_> {
         self.count()?;
         self.link(id, packet)?;
         Ok(id)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Default)]
+    struct Keep(Vec<Event>);
+    impl EventSink for Keep {
+        fn run_id(&self) -> &str {
+            "keep"
+        }
+        fn emit(&mut self, e: &Event) -> Result<u64> {
+            self.0.push(e.clone());
+            Ok(self.0.len() as u64)
+        }
+    }
+
+    /// Every completion object carries the supplementary-events flag; only
+    /// the typed completion's count is the product's.
+    #[test]
+    fn an_open_completion_keeps_its_count_and_gets_the_flag() {
+        let mut keep = Keep::default();
+        let mut sink = ProductSink {
+            inner: &mut keep,
+            packets: 0,
+            maximum: 10,
+            profile: "it-light".into(),
+            emitted: 0,
+        };
+        let open = Event::open(
+            EventKind::CaptureComplete,
+            EvidenceStatus::Observed,
+            Json::object([("events", "7".into())]),
+        );
+        sink.emit(&open).unwrap();
+        let out = &keep.0[0];
+        assert_eq!(
+            out.data_json().encode(),
+            r#"{"events":"7","product_supplementary_events":true}"#
+        );
     }
 }

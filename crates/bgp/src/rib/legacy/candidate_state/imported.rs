@@ -57,6 +57,10 @@ impl ImportedUpdate {
     pub(crate) fn json(&self) -> &Json {
         &self.rendered
     }
+    /// The envelope alone, dropping the typed parts.
+    pub(crate) fn into_json(self) -> Json {
+        self.rendered
+    }
 }
 
 /// An observation a replay step produced: a replayed UPDATE, or a generation

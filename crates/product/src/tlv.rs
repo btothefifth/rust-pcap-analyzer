@@ -114,7 +114,7 @@ impl<W: Write> EventSink for TlvSink<W> {
             .seq
             .checked_add(1)
             .ok_or_else(|| Error::limit("event_sequence"))?;
-        let body = encode(&e.json(&self.run, seq), self.max.saturating_sub(76))?;
+        let body = encode(&e.json(&self.run, seq)?, self.max.saturating_sub(76))?;
         let size = u32::try_from(72 + body.len()).map_err(|_| Error::limit("tlv_record"))?;
         let mut h = Sha256::new();
         h.update(DOMAIN);

@@ -105,7 +105,7 @@ open.
 
 The DNP3 workflow and additive fragment-confirmation source candidate are
 specified in [DNP3_WORKFLOWS.md](DNP3_WORKFLOWS.md). The new public seam is
-`correlate::dnp3_confirmation_candidates(&applications, &limits)`, backed by
+`correlate::dnp3_confirmation_candidates(&applications, &limits, boundaries)`, backed by
 `semantics::dnp3_workflow::verified_fragment_witness`. It returns separate,
 non-causal fragment-identifier observations, not request/response transactions.
 

@@ -99,6 +99,8 @@ pub struct Context {
     /// [`Context::ambiguous`] for a reason other than transport loss: a flow
     /// anomaly or more than one selected analyzer.
     pub ambiguous_beyond_loss: bool,
+    /// More than one analyzer was selected for these bytes.
+    pub competing_analyzers: bool,
     pub boundary_verified: bool,
     /// The flow lost or rejected transport bytes in this window: a gap, a
     /// rejected overlap, uncertain payload or a reconstruction error.
@@ -191,7 +193,7 @@ impl EventSink for BufferedSink {
         let sequence = u64::try_from(self.events.len() + 1)
             .map_err(|_| Error::limit("buffered_plugin_events"))?;
         let encoded = event
-            .json(&self.run_id, sequence)
+            .json(&self.run_id, sequence)?
             .encode_bounded(self.per_event_limit)?;
         self.retained_bytes = self
             .retained_bytes
@@ -654,6 +656,7 @@ impl Registry {
                 let mut context = ctx.clone();
                 context.ambiguous = ctx.ambiguous || indices.len() > 1;
                 context.ambiguous_beyond_loss = ctx.ambiguous_beyond_loss || indices.len() > 1;
+                context.competing_analyzers = ctx.competing_analyzers || indices.len() > 1;
                 // The runner has already evaluated the complete flow's gaps,
                 // conflicts and SYN anchor. Preserve that verdict for every
                 // event produced from this contiguous chunk.
@@ -713,7 +716,9 @@ impl Registry {
                         )
                         .and_then(|_| analyzer.finish(&mut out));
                     if let Err(error) = result {
-                        if out.fatal {
+                        // A budget failure is never a protocol finding: the
+                        // window's correlators would judge partial messages.
+                        if out.fatal || error.code == pcap_evidence_core::ErrorCode::LimitExceeded {
                             return Err(error);
                         }
                         out.issue(factory.protocol(), error.to_string(), &chunk.bytes)?;
@@ -867,6 +872,7 @@ impl Registry {
         let mut context = ctx.clone();
         context.ambiguous = ctx.ambiguous || indices.len() > 1;
         context.ambiguous_beyond_loss = ctx.ambiguous_beyond_loss || indices.len() > 1;
+        context.competing_analyzers = ctx.competing_analyzers || indices.len() > 1;
         context.boundary_verified = true;
         for index in indices {
             let factory = self.plugin(index);
@@ -888,7 +894,7 @@ impl Registry {
                 fatal: false,
             };
             if let Err(e) = analyzer.analyze(&DatagramInput { bytes }, &mut out) {
-                if out.fatal {
+                if out.fatal || e.code == pcap_evidence_core::ErrorCode::LimitExceeded {
                     return Err(e);
                 }
                 out.issue(factory.protocol(), e.to_string(), bytes)?;

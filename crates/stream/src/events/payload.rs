@@ -110,7 +110,9 @@ impl Payload {
             _ => None,
         };
         match self {
-            Self::Open(_, data) | Self::Message(Message::Plugin(data)) => keys(data),
+            Self::Open(_, data)
+            | Self::Message(Message::Plugin(data))
+            | Self::Network(Network::Link(data)) => keys(data),
             Self::ProtocolIssue(ProtocolIssue {
                 detail: IssueDetail::Fields(fields),
                 ..

@@ -135,7 +135,14 @@ cannot be verified blocks every group of the flow (`ambiguous`; the event's
 or without a verified start boundary is excluded, and a confirmation without a
 verified boundary makes its group `ambiguous`, also when no target matches. Both
 engines verify a start boundary the same way: a SYN anchor and no gap, conflict or
-reconstruction error in that direction. Work and fragment budgets are the
+reconstruction error in that direction. Both engines apply one context rule: a
+fragment's context is ambiguous when its flow lost transport bytes in either
+direction (a target or a confirmer may lie in the lost bytes), or, in the stream
+engine, when more than one analyzer was selected. Capture timestamps and clock
+anomalies are not confirmation inputs. The snapshot crate's public helpers take
+the boundary evidence explicitly (`correlate::BoundaryEvidence`): an application
+without its reconstructed flow has no verified boundary and an ambiguous
+context; only a caller that attests otherwise gets a verified one. Work and fragment budgets are the
 configured `max_correlation_checks` and `max_protocol_messages`; the DNP3 decoder
 also starts from the configured limits. The verdict uses the streaming status
 vocabulary: the snapshot's `candidate_confirmation` is `candidate` with reason
@@ -164,6 +171,18 @@ rendered `transaction:unit:function` text.
   unknown and the message does not pair; its one-message transaction lists it under
   `unclassified_messages`, not as a request or a response.
 - A message that cannot enter pairing is a one-message transaction with a typed reason.
+  When it was observed with a role and a key but kept out for a reason that leaves it a
+  possible counterpart (incomplete, unverified, transport discontinuity, capture scope or
+  metadata mismatch, ambiguous context), it competes with the group of that key in its
+  flow: that group cannot be `unanswered`, `orphan_response` or missing a side in
+  transport loss for the side the message could fill; it is `ambiguous`
+  (`competing_observation`) and lists the message as competing.
+- A DNP3 message whose function is outside the request/response model (class unknown,
+  such as Secure Authentication) has no role and is listed under `unclassified_messages`.
+- An analyzer that exhausts a budget (a `LimitExceeded` error) aborts the capture. A
+  budget failure is never a protocol issue, because the window's correlators would then
+  judge the messages that decoded before it. Other analyzer errors remain protocol
+  issues.
 - Modbus on a flow with transport loss (a gap, a rejected overlap, uncertain payload or a
   reconstruction error) never pairs; each message is `modbus_transport_discontinuity`.
 - DNP3 pairs across transport loss, including uncertain payload ownership elsewhere in

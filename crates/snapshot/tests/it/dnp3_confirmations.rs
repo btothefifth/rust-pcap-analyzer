@@ -18,6 +18,10 @@ use pcap_evidence_protocols::dnp3::{self, Dnp3Result};
 use pcap_evidence_protocols::report as semantics;
 use pcap_evidence_testkit::{cli, hex, json, scratch};
 
+/// The synthetic applications have no reconstructed flows; their fixtures
+/// start at a verified boundary without transport loss.
+const ATTESTED: correlate::BoundaryEvidence<'static> =
+    correlate::BoundaryEvidence::AttestedByCaller;
 const WIRES: &str = include_str!("../fixtures/dnp3_confirmations.hex");
 fn wire(name: &str) -> Vec<u8> {
     hex::decode(
@@ -80,7 +84,7 @@ fn pair() -> Vec<ApplicationAnalysis> {
     ]
 }
 fn candidates(apps: &[ApplicationAnalysis]) -> Vec<Dnp3ConfirmationCandidate> {
-    correlate::dnp3_confirmation_candidates(apps, &Limits::default()).unwrap()
+    correlate::dnp3_confirmation_candidates(apps, &Limits::default(), ATTESTED).unwrap()
 }
 fn no_candidate(rows: &[Dnp3ConfirmationCandidate]) {
     assert!(rows.iter().all(|r| r.status != "candidate_confirmation"));
@@ -217,7 +221,12 @@ fn unmatched_confirm_is_retained_and_legacy_transaction_output_is_unchanged() {
     assert_eq!(rows[0].status, "unmatched_confirmation");
     assert_eq!(rows[0].confirms.len(), 1);
     assert!(rows[0].targets.is_empty());
-    let old = correlate::transactions(&apps, &Limits::default()).unwrap();
+    let old = correlate::transactions(
+        &apps,
+        &Limits::default(),
+        correlate::BoundaryEvidence::AttestedByCaller,
+    )
+    .unwrap();
     assert_eq!(old.len(), 1);
     assert_eq!(old[0].status, "confirmation");
     assert_eq!(
@@ -671,7 +680,7 @@ fn budget_exhaustion_is_typed_and_never_returns_partial_candidates() {
         },
     ] {
         assert_eq!(
-            correlate::dnp3_confirmation_candidates(&pair(), &limits)
+            correlate::dnp3_confirmation_candidates(&pair(), &limits, ATTESTED)
                 .unwrap_err()
                 .code,
             ErrorCode::LimitExceeded
@@ -697,7 +706,7 @@ fn all_budget_values_below_the_first_success_are_explicit_limits() {
                 max_correlation_checks: n,
                 ..Limits::default()
             };
-            match correlate::dnp3_confirmation_candidates(&apps, &limits) {
+            match correlate::dnp3_confirmation_candidates(&apps, &limits, ATTESTED) {
                 Ok(rows) => {
                     assert_eq!(rows[0].status, "candidate_confirmation");
                     true
@@ -930,4 +939,17 @@ fn invalid_fragment_with_unknown_capture_scope_is_explicit_and_conservative() {
     assert!(rows
         .iter()
         .any(|row| row.status == "unclassified" && row.error.is_some()));
+}
+
+#[test]
+fn without_its_flow_a_confirmation_context_is_ambiguous() {
+    let rows = correlate::dnp3_confirmation_candidates(
+        &pair(),
+        &Limits::default(),
+        correlate::BoundaryEvidence::Flows(&[]),
+    )
+    .unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].status, "ambiguous");
+    no_candidate(&rows);
 }

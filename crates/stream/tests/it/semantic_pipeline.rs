@@ -2825,13 +2825,97 @@ fn the_dnp3_decoder_keeps_the_configured_message_limit() {
         let text: Vec<String> = out.events.iter().map(|e| e.data_json().encode()).collect();
         (result.map(|_| ()), text.join("\n"))
     };
-    let (result, events) = run(2);
+    // The link-frame semantics draw on the same message budget, so the
+    // passing run needs more than the two frames.
+    let (result, events) = run(64);
     result.unwrap();
     assert!(!events.contains("dnp3_frames"), "{events}");
-    let (result, events) = run(1);
-    let limited = match result {
-        Err(error) => error.field == "dnp3_frames",
-        Ok(()) => events.contains("dnp3_frames"),
-    };
-    assert!(limited, "{events}");
+    // A budget failure aborts the run; it is never an issue event that
+    // leaves the window's correlators judging partial messages.
+    for messages in [1, 2] {
+        let (result, _) = run(messages);
+        let error = result.unwrap_err();
+        assert_eq!(error.code, pcap_evidence_core::ErrorCode::LimitExceeded);
+        assert!(
+            ["dnp3_frames", "dnp3_link_semantics"].contains(&error.field),
+            "{error:?}"
+        );
+    }
+}
+
+/// The confirmation context rule is shared: transport loss in either
+/// direction makes the context ambiguous, and capture clocks are not
+/// confirmation inputs. Both engines reach the same verdict on the same bytes.
+#[test]
+fn both_engines_apply_one_confirmation_context_rule() {
+    let original = confirmation_capture();
+    // Record 3 (offset 234, 16 + 71 bytes) is the outstation's response.
+    let without_response = [&original[..234], &original[321..]].concat();
+    let mut clocks_reversed = original.clone();
+    clocks_reversed[234..238].copy_from_slice(&9u32.to_le_bytes());
+    clocks_reversed[321..325].copy_from_slice(&1u32.to_le_bytes());
+    let mut seen = Vec::new();
+    for (name, input) in [
+        ("original", &original),
+        ("without_response", &without_response),
+        ("clocks_reversed", &clocks_reversed),
+    ] {
+        let snapshot =
+            pcap_evidence::engine::analyze(input, pcap_evidence::engine::Config::default())
+                .unwrap();
+        let [candidate] = &snapshot.dnp3_confirmation_candidates[..] else {
+            panic!("{name}: one snapshot confirmation group");
+        };
+        let stream = run(input, StreamConfig::default());
+        let event = stream
+            .events
+            .iter()
+            .find(|e| e.kind() == EventKind::Dnp3Confirmation)
+            .unwrap_or_else(|| panic!("{name}: a stream confirmation event"));
+        let expected = match candidate.status {
+            "candidate_confirmation" => EvidenceStatus::Candidate,
+            "unmatched_confirmation" => EvidenceStatus::Incomplete,
+            "ambiguous" => EvidenceStatus::Ambiguous,
+            other => panic!("{name}: {other}"),
+        };
+        assert_eq!(event.status, expected, "{name}");
+        if candidate.status != "candidate_confirmation" {
+            assert!(
+                event
+                    .data
+                    .encode()
+                    .contains(&format!("\"reason\":\"{}\"", candidate.reason)),
+                "{name}: {}",
+                candidate.reason
+            );
+        }
+        seen.push(candidate.status);
+    }
+    assert_eq!(
+        seen,
+        [
+            "candidate_confirmation",
+            "ambiguous",
+            "candidate_confirmation"
+        ]
+    );
+}
+
+/// A DNP3 decoder budget failure aborts the run instead of leaving the
+/// window's correlator a request without its response.
+#[test]
+fn a_dnp3_decoder_budget_failure_aborts_instead_of_judging_the_request() {
+    let b = capture("dnp3_split_valid.pcap");
+    let mut c = StreamConfig::default();
+    c.base.limits.max_application_bytes = 20;
+    c.base.limits.max_protocol_messages = 100;
+    let registry = Registry::builtins(&c).unwrap();
+    let mut out = Collect::default();
+    let error = analyze_reader(&b[..], c, &registry, &mut out).unwrap_err();
+    assert_eq!(error.code, pcap_evidence_core::ErrorCode::LimitExceeded);
+    assert!(!out
+        .events
+        .iter()
+        .any(|e| e.kind() == EventKind::Transaction));
+    assert_eq!(out.events.last().unwrap().kind(), EventKind::CaptureAborted);
 }

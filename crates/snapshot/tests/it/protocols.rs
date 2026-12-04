@@ -399,7 +399,13 @@ fn modbus_pairing_checks_response_size_not_just_transaction_id() {
         },
     ];
     assert_eq!(
-        correlate::transactions(&apps, &Limits::default()).unwrap()[0].status,
+        correlate::transactions(
+            &apps,
+            &Limits::default(),
+            correlate::BoundaryEvidence::AttestedByCaller
+        )
+        .unwrap()[0]
+            .status,
         "inconsistent_response"
     );
 }
@@ -418,7 +424,12 @@ fn invalid_modbus_request_does_not_become_a_response_reference() {
         protocol: "modbus",
         data: ApplicationData::Modbus(parsed),
     }];
-    let transactions = correlate::transactions(&apps, &Limits::default()).unwrap();
+    let transactions = correlate::transactions(
+        &apps,
+        &Limits::default(),
+        correlate::BoundaryEvidence::AttestedByCaller,
+    )
+    .unwrap();
     assert_eq!(transactions[0].requests.len(), 1);
     assert!(transactions[0].responses.is_empty());
 }
