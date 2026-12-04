@@ -18,9 +18,11 @@ pub mod layers;
 pub mod limits;
 pub mod provenance;
 pub mod publish;
+pub mod reassembly;
 pub mod sha256;
 pub mod tcp;
 pub mod time;
+pub mod tunnel;
 pub mod wire;
 pub mod writer;
 

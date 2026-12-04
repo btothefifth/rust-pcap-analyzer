@@ -13,6 +13,7 @@ fuzz_target!(|data: &[u8]| {
         interface: 0,
         link_interface: None,
         vlans: Vec::new(),
+        tunnel: Default::default(),
     };
     if let Ok(network) = wire::decode_packet(
         links[usize::from(data[0]) % links.len()],

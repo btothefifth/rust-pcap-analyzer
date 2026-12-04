@@ -1,4 +1,5 @@
-//! Bounded IP fragment reconstruction. Missing bytes are never synthesized.
+//! Fragment sets: admission, contiguous prefixes, completion and expiry.
+use super::prefix::{set_prefix_extent, NoInspection, PrefixInspector};
 use crate::provenance::{EvidenceBytes, PacketId, SourceSpan};
 use crate::wire::{Checksum, ChecksumContext, Datagram, FragmentInfo, Scope};
 use crate::{Error, Limits, Result};
@@ -6,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::net::IpAddr;
 
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
-struct Key {
+pub(super) struct Key {
     scope: Scope,
     source: IpAddr,
     destination: IpAddr,
@@ -15,7 +16,7 @@ struct Key {
     ipv6: bool,
 }
 impl Key {
-    fn new(d: &Datagram, info: &FragmentInfo) -> Self {
+    pub(super) fn new(d: &Datagram, info: &FragmentInfo) -> Self {
         Self {
             scope: d.scope.clone(),
             source: d.source,
@@ -26,42 +27,36 @@ impl Key {
         }
     }
 }
-struct Part {
-    start: usize,
-    end: usize,
-    more: bool,
+pub(super) struct Part {
+    pub(super) start: usize,
+    pub(super) end: usize,
+    pub(super) more: bool,
     // Dropped once the contiguous prefix owns these bytes.
-    pending: Option<EvidenceBytes>,
+    pub(super) pending: Option<EvidenceBytes>,
     // A lower-offset fragment can arrive after a higher-offset one has
     // supplied identical bytes. Its source spans win at final reconstruction.
-    preferred_spans: Vec<SourceSpan>,
+    pub(super) preferred_spans: Vec<SourceSpan>,
 }
 impl Part {
-    fn data<'a>(&'a self, prefix: &'a EvidenceBytes) -> &'a [u8] {
+    pub(super) fn data<'a>(&'a self, prefix: &'a EvidenceBytes) -> &'a [u8] {
         match &self.pending {
             Some(bytes) => bytes.data(),
             None => &prefix.data()[self.start..self.end],
         }
     }
 }
-struct Quarantine {
-    code: &'static str,
-    bound: usize,
-    // Only these arriving bytes would be stored on admission.
-    piece_len: usize,
-}
-struct Assembly<V> {
-    verdict: Option<V>,
-    prefix: Datagram,
-    parts: Vec<Part>,
-    end: Option<usize>,
-    first_frame: u64,
-    packets: Vec<PacketId>,
+pub(super) struct Assembly<V> {
+    pub(super) verdict: Option<V>,
+    pub(super) prefix: Datagram,
+    pub(super) parts: Vec<Part>,
+    pub(super) end: Option<usize>,
+    pub(super) first_frame: u64,
+    pub(super) packets: Vec<PacketId>,
     // Earliest disputed byte or terminal boundary. Quarantined sets only expose
     // evidence before this offset and never complete.
-    disputed_at: Option<usize>,
+    pub(super) disputed_at: Option<usize>,
     // None once additional bytes cannot change the classification.
-    next_inspection_len: Option<usize>,
+    pub(super) next_inspection_len: Option<usize>,
 }
 #[derive(Clone, Debug)]
 pub struct FragmentNotice {
@@ -73,19 +68,47 @@ pub enum FragmentOutcome {
     Complete(Datagram, Vec<PacketId>),
     Rejected(FragmentNotice),
 }
-/// The observed datagram prefix and all packets contributing to its fragment set.
-pub type PrefixObserver<'a> = dyn FnMut(&Datagram, &[PacketId]) -> bool + 'a;
 
-/// Returns the next contiguous length worth inspecting and an optional verdict
-/// to reuse for identical offset-zero fragments.
-pub type CachedPrefixObserver<'a, V> =
-    dyn FnMut(&Datagram, &[PacketId]) -> (Option<usize>, Option<V>) + 'a;
+/// Whether a consumer classifies fragment prefixes. A caller uses one mode for
+/// the whole life of a fragment set.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Mode {
+    /// No prefix consumer. Capacity refusals are reported before the arrival
+    /// is classified (the v1 history journal ordering), and a quarantined set
+    /// schedules no further inspection.
+    Replay,
+    /// A [`PrefixInspector`] classifies contiguous prefixes for loss attribution.
+    Observing,
+}
+
+/// A fragment set entered, or stayed in, quarantine during one push.
+pub struct Disputed<V> {
+    /// The prefix verdict this dispute withdrew; present the first time only.
+    pub retracted: Option<V>,
+    /// Every packet the disputed set holds.
+    pub packets: Vec<PacketId>,
+}
+
+/// The result of admitting one datagram. A dispute is reported even when the
+/// outcome is an error, because the withdrawn verdict must still be retired.
+pub struct Pushed<V> {
+    pub outcome: Result<FragmentOutcome>,
+    pub disputed: Option<Disputed<V>>,
+}
+
+/// Work counters a caller can read; they never affect results.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct ReassemblyStats {
+    /// Byte comparisons between an arriving fragment and a retained part.
+    pub overlap_comparisons: u64,
+}
 
 pub struct FragmentReassembler<V = ()> {
-    sets: BTreeMap<Key, Assembly<V>>,
-    deadlines: BTreeSet<(u64, Key)>,
-    retained: usize,
-    limits: Limits,
+    pub(super) sets: BTreeMap<Key, Assembly<V>>,
+    pub(super) deadlines: BTreeSet<(u64, Key)>,
+    pub(super) retained: usize,
+    pub(super) limits: Limits,
+    pub(super) stats: ReassemblyStats,
 }
 impl FragmentReassembler {
     pub fn new(limits: Limits) -> Self {
@@ -102,30 +125,11 @@ impl FragmentReassembler {
         frame: u64,
         ancestors: &[PacketId],
     ) -> Result<FragmentOutcome> {
-        self.push_observing_prefix(datagram, frame, ancestors, None)
-    }
-    /// Inspect a contiguous prefix for loss attribution. Return true when
-    /// additional bytes cannot change its classification. A fragment refused
-    /// at the capacity limit may supply header evidence to the observer. Only
-    /// a successful Complete outcome delivers a datagram to the caller.
-    pub fn push_observing_prefix(
-        &mut self,
-        datagram: Datagram,
-        frame: u64,
-        ancestors: &[PacketId],
-        observer: Option<&mut PrefixObserver<'_>>,
-    ) -> Result<FragmentOutcome> {
-        match observer {
-            Some(inspect) => self.push_caching_prefix(
-                datagram,
-                frame,
-                ancestors,
-                Some(&mut |p, ids| ((!inspect(p, ids)).then(|| p.payload.len() + 1), None)),
-            ),
-            None => self.push_caching_prefix(datagram, frame, ancestors, None),
-        }
+        self.admit(datagram, frame, ancestors, Mode::Replay, &mut NoInspection)
+            .outcome
     }
 }
+
 impl<V> FragmentReassembler<V> {
     pub fn with_prefix_cache(limits: Limits) -> Self {
         Self {
@@ -133,7 +137,11 @@ impl<V> FragmentReassembler<V> {
             deadlines: BTreeSet::new(),
             retained: 0,
             limits,
+            stats: ReassemblyStats::default(),
         }
+    }
+    pub fn stats(&self) -> ReassemblyStats {
+        self.stats
     }
     pub fn expire(&mut self, frame: u64) -> Vec<FragmentNotice> {
         self.expire_with(frame, |notice, _| notice)
@@ -179,47 +187,38 @@ impl<V> FragmentReassembler<V> {
         self.retained -= size;
         Some(a)
     }
-    /// Last classification for this set. It describes previously inspected bytes.
-    pub fn last_prefix_verdict(&self, datagram: &Datagram) -> Option<&V> {
-        let info = datagram.fragment.as_ref()?;
-        self.sets.get(&Key::new(datagram, info))?.verdict.as_ref()
-    }
-    /// Return the verdict for an identical offset-zero prefix in this set.
-    /// The caller still submits the fragment for admission and accounting.
-    pub fn cached_prefix(&self, datagram: &Datagram) -> Option<&V> {
-        let info = datagram.fragment.as_ref()?;
-        if info.offset != 0 || !info.more || datagram.ipv6 {
-            return None;
-        }
-        self.sets
-            .get(&Key::new(datagram, info))?
-            .reusable_verdict(datagram, info)
-    }
 
-    /// Inspect at the scheduled prefix length or when header metadata changes.
-    /// An unchanged duplicate reuses the cached classifier result. The caller
-    /// must use the same classifier and policy throughout a fragment set.
-    pub fn push_caching_prefix(
+    /// Admit one datagram. While observing, the inspector classifies the
+    /// contiguous prefix at the scheduled length or when header metadata
+    /// changes; an unchanged duplicate reuses the cached verdict. The caller
+    /// must use the same inspector and policy throughout a fragment set.
+    ///
+    /// When the arriving fragment belongs to a quarantined set the result
+    /// carries a [`Disputed`] report, whose first instance returns any cached
+    /// verdict to retract. When the agreed prefix grows, the inspector sees it
+    /// for loss attribution only.
+    pub fn admit(
         &mut self,
         datagram: Datagram,
         frame: u64,
         ancestors: &[PacketId],
-        observer: Option<&mut CachedPrefixObserver<'_, V>>,
-    ) -> Result<FragmentOutcome> {
-        self.push_with_invalidation(datagram, frame, ancestors, observer, |_, _, _| None)
+        mode: Mode,
+        inspector: &mut dyn PrefixInspector<V>,
+    ) -> Pushed<V> {
+        let mut disputed = None;
+        let outcome =
+            self.admit_datagram(datagram, frame, ancestors, mode, inspector, &mut disputed);
+        Pushed { outcome, disputed }
     }
 
-    /// Notify the consumer whenever the arriving fragment belongs to a quarantined
-    /// set. The first notification returns any cached verdict to retract. When
-    /// the agreed prefix grows, it is available for loss attribution only.
-    /// Return the next useful prefix length, or None when identity is settled.
-    pub fn push_with_invalidation(
+    fn admit_datagram(
         &mut self,
         mut datagram: Datagram,
         frame: u64,
         ancestors: &[PacketId],
-        observer: Option<&mut CachedPrefixObserver<'_, V>>,
-        mut invalidate: impl FnMut(Option<&Datagram>, Option<V>, &[PacketId]) -> Option<usize>,
+        mode: Mode,
+        inspector: &mut dyn PrefixInspector<V>,
+        disputed: &mut Option<Disputed<V>>,
     ) -> Result<FragmentOutcome> {
         self.limits.validate()?;
         datagram.require_complete()?;
@@ -270,7 +269,7 @@ impl<V> FragmentReassembler<V> {
             || existing.is_some_and(|set| set.parts.len() >= self.limits.max_fragments_per_set);
         // Plain replay journals capacity refusals before it classifies the
         // arrival. Keep that v1 ordering when no prefix consumer is attached.
-        if observer.is_none() && existing.is_none_or(|set| set.verdict.is_none()) {
+        if mode == Mode::Replay && existing.is_none_or(|set| set.verdict.is_none()) {
             if too_many {
                 return Err(Error::limit("fragments_per_set"));
             }
@@ -280,8 +279,8 @@ impl<V> FragmentReassembler<V> {
                 return Err(Error::limit("fragment_payload"));
             }
         }
-        let quarantine =
-            existing.and_then(|set| set.quarantine_plan(&datagram, &info, end, observer.is_some()));
+        let quarantine = existing
+            .and_then(|set| set.quarantine_plan(&datagram, &info, end, mode, &mut self.stats));
         let charge = quarantine
             .as_ref()
             .map_or(datagram.payload.len(), |plan| plan.piece_len);
@@ -301,13 +300,14 @@ impl<V> FragmentReassembler<V> {
             let set = self.sets.get_mut(&key).expect("disputed set exists");
             let code = plan.code;
             let packets = refusal.is_none().then_some(admitted_packets);
-            set.inspect_quarantine(datagram, &info, plan, packets, &mut invalidate)?;
+            *disputed =
+                Some(set.inspect_quarantine(datagram, &info, plan, packets, mode, inspector)?);
             if let Some(reason) = refusal {
                 return Err(Error::limit(reason));
             }
             // Replay still records contributors, but has no prefix inspection
             // to schedule after this set has entered quarantine.
-            if observer.is_none() {
+            if mode == Mode::Replay {
                 set.next_inspection_len = None;
             }
             self.retained = total;
@@ -317,9 +317,9 @@ impl<V> FragmentReassembler<V> {
             }));
         }
         if let Some(reason) = refusal {
-            if let (Some(set), Some(inspect)) = (existing, observer) {
+            if let (Some(set), Mode::Observing) = (existing, mode) {
                 if set.reusable_verdict(&datagram, &info).is_none() {
-                    set.inspect_refused(datagram, &info, end, &admitted_packets, inspect)?;
+                    set.inspect_refused(datagram, &info, end, &admitted_packets, inspector)?;
                 }
             }
             return Err(Error::limit(reason));
@@ -392,7 +392,10 @@ impl<V> FragmentReassembler<V> {
             );
             if let Err(error) = set.extend_prefix(index) {
                 set.disputed_at = Some(0);
-                invalidate(None, set.verdict.take(), &set.packets);
+                *disputed = Some(Disputed {
+                    retracted: set.verdict.take(),
+                    packets: set.packets.clone(),
+                });
                 return Err(error);
             }
             let contiguous = set.prefix.payload.len();
@@ -406,7 +409,10 @@ impl<V> FragmentReassembler<V> {
                     };
                     if total + overhead > 65_535 {
                         set.disputed_at = Some(0);
-                        invalidate(None, set.verdict.take(), &set.packets);
+                        *disputed = Some(Disputed {
+                            retracted: set.verdict.take(),
+                            packets: set.packets.clone(),
+                        });
                         return Ok(FragmentOutcome::Rejected(FragmentNotice {
                             code: "reassembled_ip_length_overflow",
                             packets: set.packets.clone(),
@@ -424,10 +430,10 @@ impl<V> FragmentReassembler<V> {
                 && contiguous > 0
                 && (new_prefix || learned_end || checksum_changed || (info.offset == 0 && !repeat))
             {
-                if let Some(inspect) = observer {
+                if mode == Mode::Observing {
                     let prefix = &mut set.prefix;
                     set_prefix_extent(prefix, set.end);
-                    let (next, verdict) = inspect(prefix, &set.packets);
+                    let (next, verdict) = inspector.inspect(prefix, &set.packets);
                     set.next_inspection_len = next.map(|n| n.max(contiguous + 1));
                     set.verdict = verdict;
                 } else {
@@ -472,198 +478,6 @@ impl<V> FragmentReassembler<V> {
 }
 
 impl<V> Assembly<V> {
-    fn quarantine_plan(
-        &self,
-        arrival: &Datagram,
-        info: &FragmentInfo,
-        end: usize,
-        observing: bool,
-    ) -> Option<Quarantine> {
-        let conflict = self.conflict(arrival, info, end);
-        let (code, bound) = match self.disputed_at {
-            Some(old) => (
-                "fragment_set_quarantined",
-                conflict.map_or(old, |(_, new)| old.min(new)),
-            ),
-            None => conflict?,
-        };
-        let stop = end.min(bound);
-        let piece_len = if observing
-            && self.next_inspection_len.is_some_and(|next| next <= bound)
-            && stop > self.prefix.payload.len()
-        {
-            stop.saturating_sub(info.offset)
-        } else {
-            0
-        };
-        Some(Quarantine {
-            code,
-            bound,
-            piece_len,
-        })
-    }
-
-    fn inspect_quarantine(
-        &mut self,
-        arrival: Datagram,
-        info: &FragmentInfo,
-        plan: Quarantine,
-        admitted_packets: Option<Vec<PacketId>>,
-        invalidate: &mut impl FnMut(Option<&Datagram>, Option<V>, &[PacketId]) -> Option<usize>,
-    ) -> Result<()> {
-        let retained = admitted_packets.is_some();
-        let start = self.prefix.payload.len();
-        let mut preview = None;
-        if plan.piece_len > 0 && (retained || info.offset <= start) {
-            let index = self.parts.partition_point(|part| part.start <= info.offset);
-            let part = Part {
-                start: info.offset,
-                end: info.offset + plan.piece_len,
-                more: info.more,
-                pending: Some(arrival.payload.slice(0..plan.piece_len)?),
-                preferred_spans: Vec::new(),
-            };
-            // Build just the newly contiguous suffix. A failed slice, reserve,
-            // or append leaves the retained pieces and their charges intact.
-            let mut suffix = EvidenceBytes::default();
-            append_pending(
-                &mut suffix,
-                start,
-                std::iter::once(&part).chain(&self.parts[index..]),
-                plan.bound,
-            )?;
-            if retained {
-                self.parts
-                    .try_reserve(1)
-                    .map_err(|_| Error::limit("fragment_state"))?;
-                self.prefix.payload.append(&suffix, 65_535)?;
-                self.parts.insert(index, part);
-                for part in &mut self.parts[index..] {
-                    if part.start >= self.prefix.payload.len() {
-                        break;
-                    }
-                    if part.end <= self.prefix.payload.len() {
-                        part.pending = None;
-                    }
-                }
-                update_metadata(&mut self.prefix, &arrival, info);
-            } else if !suffix.is_empty() {
-                let mut candidate = self.prefix.clone();
-                candidate.payload.append(&suffix, 65_535)?;
-                update_metadata(&mut candidate, &arrival, info);
-                preview = Some(candidate);
-            }
-        }
-        self.disputed_at = Some(plan.bound);
-        if let Some(packets) = admitted_packets {
-            self.packets = packets;
-        }
-        let previous = self.verdict.take();
-        let prefix = preview.as_mut().unwrap_or(&mut self.prefix);
-        let length = prefix.payload.len();
-        if length > start && self.next_inspection_len.is_some_and(|next| length >= next) {
-            prefix.fragment = Some(FragmentInfo {
-                id: info.id,
-                offset: 0,
-                more: true,
-            });
-            prefix.declared_payload_len = length + 1;
-            let next = invalidate(Some(prefix), previous, &self.packets);
-            if retained {
-                self.next_inspection_len = next.map(|n| n.max(length + 1));
-            }
-        } else {
-            invalidate(None, previous, &self.packets);
-        }
-        Ok(())
-    }
-
-    fn reusable_metadata(&self, d: &Datagram, info: &FragmentInfo) -> bool {
-        self.verdict.is_some()
-            && self.disputed_at.is_none()
-            && !d.ipv6
-            && info.offset == 0
-            && info.more
-            && d.protocol == self.prefix.protocol
-            && d.network_header_len == self.prefix.network_header_len
-            && d.ip_checksum == self.prefix.ip_checksum
-            && d.checksum_context == self.prefix.checksum_context
-            && self.end.is_none_or(|total| d.payload.len() < total)
-            && d.payload.len() <= self.prefix.payload.len()
-    }
-
-    fn reusable_verdict(&self, d: &Datagram, info: &FragmentInfo) -> Option<&V> {
-        if self.reusable_metadata(d, info)
-            && self.prefix.payload.data().starts_with(d.payload.data())
-        {
-            self.verdict.as_ref()
-        } else {
-            None
-        }
-    }
-
-    fn conflict(
-        &self,
-        datagram: &Datagram,
-        info: &FragmentInfo,
-        end: usize,
-    ) -> Option<(&'static str, usize)> {
-        if self
-            .disputed_at
-            .is_some_and(|bound| self.next_inspection_len.is_none_or(|next| next > bound))
-        {
-            return None;
-        }
-        // A fragment can violate more than one rule. V1 history records the
-        // overlap verdict first, then a range violation, then a disputed end.
-        let boundary = self
-            .end
-            .unwrap_or(65_535)
-            .min(if info.more { 65_535 } else { end });
-        let mut disagreement = None;
-        for part in &self.parts {
-            let start = info.offset.max(part.start);
-            let stop = end.min(part.end).min(disagreement.unwrap_or(end));
-            if start < stop {
-                if datagram.ipv6 {
-                    return Some(("ipv6_overlapping_fragments", start.min(boundary)));
-                }
-                let incoming = &datagram.payload.data()[start - info.offset..stop - info.offset];
-                let retained =
-                    &part.data(&self.prefix.payload)[start - part.start..stop - part.start];
-                #[cfg(test)]
-                tests::OVERLAP_COMPARISONS.set(tests::OVERLAP_COMPARISONS.get() + 1);
-                if incoming != retained {
-                    let first = incoming
-                        .iter()
-                        .zip(retained)
-                        .position(|(a, b)| a != b)
-                        .unwrap();
-                    disagreement = Some(start + first);
-                }
-            }
-        }
-        if let Some(first) = disagreement {
-            return Some(("conflicting_fragment_bytes", first.min(boundary)));
-        }
-        let terminal = if info.more { self.end } else { Some(end) };
-        if let Some(total) = terminal {
-            if end > total
-                || (info.more && end == total)
-                || self
-                    .parts
-                    .iter()
-                    .any(|p| p.end > total || (p.more && p.end == total))
-            {
-                return Some(("fragment_outside_terminal_length", boundary));
-            }
-        }
-        if !info.more && self.end.is_some_and(|total| total != end) {
-            return Some(("conflicting_fragment_terminal_length", boundary));
-        }
-        None
-    }
-
     fn restore_overlap_sources(&mut self) -> Result<()> {
         if !self.parts.iter().any(|p| !p.preferred_spans.is_empty()) {
             return Ok(());
@@ -708,39 +522,6 @@ impl<V> Assembly<V> {
         }
         Ok(())
     }
-
-    /// A rejected arrival may close the gap inside a transport header. Inspect
-    /// the available prefix once without retaining the arrival or delivering it.
-    fn inspect_refused(
-        &self,
-        mut arrival: Datagram,
-        info: &FragmentInfo,
-        end: usize,
-        packets: &[PacketId],
-        inspect: &mut CachedPrefixObserver<'_, V>,
-    ) -> Result<()> {
-        let contiguous = self.prefix.payload.len();
-        let extends = info.offset <= contiguous && end > contiguous;
-        if !extends && info.more && info.offset != 0 {
-            return Ok(());
-        }
-        let mut prefix = self.prefix.clone();
-        update_metadata(&mut prefix, &arrival, info);
-        if extends {
-            append_contiguous(
-                &mut prefix.payload,
-                info.offset,
-                std::mem::take(&mut arrival.payload),
-            )?;
-        }
-        append_pending(&mut prefix.payload, 0, &self.parts, 65_535)?;
-        if prefix.payload.is_empty() {
-            return Ok(());
-        }
-        set_prefix_extent(&mut prefix, self.end.or((!info.more).then_some(end)));
-        inspect(&prefix, packets);
-        Ok(())
-    }
 }
 
 fn with_payload(template: &Datagram, payload: EvidenceBytes) -> Datagram {
@@ -752,7 +533,7 @@ fn with_payload(template: &Datagram, payload: EvidenceBytes) -> Datagram {
     }
 }
 
-fn append_pending<'a>(
+pub(super) fn append_pending<'a>(
     prefix: &mut EvidenceBytes,
     base: usize,
     parts: impl IntoIterator<Item = &'a Part>,
@@ -773,7 +554,11 @@ fn append_pending<'a>(
     Ok(())
 }
 
-fn append_contiguous(prefix: &mut EvidenceBytes, start: usize, bytes: EvidenceBytes) -> Result<()> {
+pub(super) fn append_contiguous(
+    prefix: &mut EvidenceBytes,
+    start: usize,
+    bytes: EvidenceBytes,
+) -> Result<()> {
     if prefix.is_empty() {
         *prefix = bytes;
     } else if start == prefix.len() {
@@ -784,7 +569,7 @@ fn append_contiguous(prefix: &mut EvidenceBytes, start: usize, bytes: EvidenceBy
     Ok(())
 }
 
-fn update_metadata(prefix: &mut Datagram, arrival: &Datagram, info: &FragmentInfo) {
+pub(super) fn update_metadata(prefix: &mut Datagram, arrival: &Datagram, info: &FragmentInfo) {
     if info.offset == 0 {
         // RFC 8200 §4.5 gives the offset-zero fragment authority over Next Header.
         prefix.fragment = Some(info.clone());
@@ -796,94 +581,5 @@ fn update_metadata(prefix: &mut Datagram, arrival: &Datagram, info: &FragmentInf
     }
     if arrival.checksum_context == ChecksumContext::Unsupported {
         prefix.checksum_context = ChecksumContext::Unsupported;
-    }
-}
-
-fn set_prefix_extent(prefix: &mut Datagram, end: Option<usize>) {
-    if let Some(total) = end {
-        prefix.fragment = None;
-        prefix.declared_payload_len = total;
-    } else {
-        // At least one byte follows the contiguous part of an unfinished datagram.
-        prefix.declared_payload_len = prefix.payload.len() + 1;
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::cell::Cell;
-    thread_local! { pub(super) static OVERLAP_COMPARISONS: Cell<usize> = const { Cell::new(0) }; }
-
-    #[test]
-    fn plain_quarantine_keeps_notices_without_comparing_payload_again() {
-        let mut sets = FragmentReassembler::new(Limits {
-            max_fragments_per_set: 4,
-            max_retained_payload: 16,
-            ..Limits::default()
-        });
-        let mut packets = Vec::new();
-        OVERLAP_COMPARISONS.set(0);
-        for frame in 1..=5 {
-            let packet = PacketId {
-                capture: [0; 32],
-                frame,
-                record_offset: frame * 32,
-            };
-            let data = if frame == 1 { b"abcdefgh" } else { b"abcdefgH" };
-            let d = Datagram {
-                scope: Scope {
-                    section: 0,
-                    interface: 0,
-                    link_interface: None,
-                    vlans: vec![],
-                },
-                source: [192, 0, 2, 1].into(),
-                destination: [192, 0, 2, 2].into(),
-                protocol: 17,
-                ipv6: false,
-                network_header_len: 20,
-                fragment: Some(FragmentInfo {
-                    id: 1,
-                    offset: 0,
-                    more: true,
-                }),
-                payload: EvidenceBytes::from_packet(data, packet, 0),
-                declared_payload_len: data.len(),
-                ip_checksum: Checksum::Valid,
-                checksum_context: ChecksumContext::BaseAddresses,
-            };
-            let result = sets.push(d, frame);
-            if frame == 5 {
-                assert!(matches!(result, Err(e) if e.field == "fragments_per_set"));
-            } else {
-                packets.push(packet);
-                if frame == 1 {
-                    assert!(matches!(result.unwrap(), FragmentOutcome::Pending));
-                } else {
-                    let FragmentOutcome::Rejected(notice) = result.unwrap() else {
-                        panic!("expected quarantine notice");
-                    };
-                    assert_eq!(
-                        notice.code,
-                        if frame == 2 {
-                            "conflicting_fragment_bytes"
-                        } else {
-                            "fragment_set_quarantined"
-                        }
-                    );
-                    assert_eq!(notice.packets, packets);
-                }
-            }
-            assert_eq!(
-                OVERLAP_COMPARISONS.get(),
-                usize::from(frame >= 2),
-                "frame {frame}"
-            );
-        }
-        let notices = sets.finish();
-        assert_eq!(notices.len(), 1);
-        assert_eq!(notices[0].code, "fragment_quarantine_at_eof");
-        assert_eq!(notices[0].packets, packets);
     }
 }

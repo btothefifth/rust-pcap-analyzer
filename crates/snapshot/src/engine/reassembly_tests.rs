@@ -1,13 +1,12 @@
 use super::*;
-use crate::capture::CaptureIter;
 use crate::correlate::transactions_with_flows;
-use crate::engine::{analyze, Config};
 use crate::provenance::EvidenceBytes;
-use crate::wire::{ChecksumContext, FragmentInfo, Transport};
+use crate::wire::{ChecksumContext, FragmentInfo};
+use pcap_evidence_core::reassembly::PrefixVerdict;
 
 #[test]
 fn pending_checksum_verdict_keeps_its_capture_witness_until_retirement() {
-    let input = include_bytes!("../../../../../fixtures/semantics/modbus_fc23_split.pcap");
+    let input = include_bytes!("../../../../fixtures/semantics/modbus_fc23_split.pcap");
     let config = Config {
         checksum_policy: ChecksumPolicy::RequireValid,
         ..Config::default()
@@ -21,7 +20,10 @@ fn pending_checksum_verdict_keeps_its_capture_witness_until_retirement() {
     }));
     for (disputed, expire) in [(false, false), (true, false), (false, true)] {
         let mut tracker = TcpTracker::new(config.limits.clone(), config.idle_timeout_ns).unwrap();
-        let mut fragments = SnapshotFragments::new(config.limits.clone(), config.checksum_policy);
+        let mut fragments = Reassembly::new(config.limits.clone());
+        let classifier = DirectTcp {
+            policy: config.checksum_policy,
+        };
         let mut request = None;
         for record in CaptureIter::new(input, config.limits.clone(), config.parse_mode).unwrap() {
             let record = record.unwrap();
@@ -39,6 +41,7 @@ fn pending_checksum_verdict_keeps_its_capture_witness_until_retirement() {
                     interface,
                     link_interface: None,
                     vlans: vec![],
+                    tunnel: Default::default(),
                 };
                 let datagram =
                     wire::decode_packet(meta.link_type, bytes, id, scope.clone()).unwrap();
@@ -81,22 +84,34 @@ fn pending_checksum_verdict_keeps_its_capture_witness_until_retirement() {
             d.payload = EvidenceBytes::from_packet(d.payload.data(), id, 0);
             assert!(matches!(
                 fragments
-                    .push(d.clone(), id.frame, None, &mut tracker)
+                    .push(d.clone(), id.frame, &[], &classifier)
+                    .apply(&mut tracker, None)
                     .unwrap(),
                 FragmentOutcome::Pending
             ));
             packets.push(id);
         }
         let retained = fragments
-            .sets
-            .last_prefix_verdict(&d)
+            .prefix_verdict(&d)
             .expect("pending rejection must remain reversible");
-        assert!(retained.disposition == HeaderDisposition::RejectedPrefix);
+        let PrefixVerdict::Rejected(prefix) = retained else {
+            panic!("the retained verdict must be a rejected prefix");
+        };
+        let header = prefix.witness.header;
         if disputed {
-            retained.invalidate(&mut tracker, &packets);
+            retained
+                .retraction(&packets)
+                .expect("a rejected prefix is reversible")
+                .apply(&mut tracker, None)
+                .unwrap();
         } else if expire {
-            let header = retained.header;
-            assert_eq!(fragments.expire(u64::MAX, &mut tracker).len(), 1);
+            let notices = fragments
+                .expire(u64::MAX)
+                .into_iter()
+                .map(|retired| retire(retired, &mut tracker))
+                .collect::<Result<Vec<_>>>()
+                .unwrap();
+            assert_eq!(notices.len(), 1);
             assert_eq!(tracker.provisional_count(d.scope, header, &packets), 0);
         }
         let flows = tracker.finish(config.overlap_policy).unwrap();

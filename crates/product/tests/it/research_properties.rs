@@ -108,6 +108,7 @@ fn all_layer_adversarial_inputs() {
                 interface: 0,
                 link_interface: None,
                 vlans: Vec::new(),
+                tunnel: Default::default(),
             };
             let a = network::decode(link, &input, scope.clone());
             let b = network::decode(link, &input, scope);

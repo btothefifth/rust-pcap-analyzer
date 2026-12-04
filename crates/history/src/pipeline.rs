@@ -14,6 +14,7 @@ use pcap_evidence_core::{
     fragment::{FragmentOutcome, FragmentReassembler},
     provenance::EvidenceBytes,
     sha256::{self, Sha256},
+    tunnel::TunnelPath,
     wire::{self, ChecksumPolicy, Scope, Transport},
     Limits,
 };
@@ -172,7 +173,7 @@ struct Pipeline<'a> {
     table: File,
     placements: File,
     states: Option<Store>,
-    fragments: BTreeMap<Vec<String>, FragmentReassembler>,
+    fragments: BTreeMap<TunnelPath, FragmentReassembler>,
     config: Config,
     quota: Quota,
     cancel: &'a Cancellation,
@@ -225,14 +226,13 @@ impl Pipeline<'_> {
     fn layers(
         &mut self,
         decoded: Decoded,
-        mut path: Vec<String>,
         frame: u64,
         when: Option<i128>,
         depth: usize,
     ) -> Result<()> {
         self.cancel.check()?;
-        let (mut d, extra) = match decoded {
-            Decoded::Ip(d, p) => (d, p),
+        let mut d = match decoded {
+            Decoded::Ip(d) => d,
             Decoded::Metadata { protocol, .. } => {
                 self.notice(&format!("outside_tcp_history:{protocol}"), &[frame])?;
                 return Ok(());
@@ -241,7 +241,8 @@ impl Pipeline<'_> {
         if d.ip_checksum == wire::Checksum::Invalid {
             self.notice("invalid_ip_checksum_observed_not_repaired", &[frame])?;
         }
-        path.extend(extra);
+        // The scope carries every tunnel, wireless and MPLS hop so far.
+        let path = d.scope.tunnel.clone();
         if path.len() > 16 {
             return self.notice("tunnel_scope_limit", &[frame]);
         }
@@ -304,14 +305,14 @@ impl Pipeline<'_> {
             }
         }
         match network::peel(&d) {
-            Ok(Some((inner, hop))) => {
+            Ok(Some((inner, _))) => {
                 if depth >= 4 {
                     return self.notice("tunnel_depth_limit", &[frame]);
                 }
                 // peel() already binds the tunnel identity to canonical outer
-                // endpoints. Reintroducing direction here splits one conversation.
-                path.push(hop);
-                return self.layers(inner, path, frame, when, depth + 1);
+                // endpoints and adds it to the inner scope. Reintroducing
+                // direction here splits one conversation.
+                return self.layers(inner, frame, when, depth + 1);
             }
             Err(e) => {
                 return self.notice(&format!("tunnel_interpretation_unavailable:{e}"), &[frame])
@@ -339,7 +340,8 @@ impl Pipeline<'_> {
             interface: d.scope.interface,
             link_interface: d.scope.link_interface,
             vlans: d.scope.vlans.clone(),
-            tunnels: path,
+            // The journal stores the version 1 rendering of the tunnel path.
+            tunnels: path.v1_labels(),
             a,
             b,
         };
@@ -569,11 +571,11 @@ pub fn analyze_file(
                     interface: meta.interface,
                     link_interface: None,
                     vlans: Vec::new(),
+                    tunnel: Default::default(),
                 };
                 match network::decode(meta.link_type, &raw, scope) {
                     Ok(d) => p.layers(
                         d,
-                        Vec::new(),
                         meta.frame,
                         meta.timestamp.and_then(|t| t.unix_nanos().ok()),
                         0,

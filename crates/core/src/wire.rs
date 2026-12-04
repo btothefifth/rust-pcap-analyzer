@@ -1,6 +1,7 @@
 //! Link/network/transport parsing. Never assumes every link type is Ethernet.
 use crate::error::require;
 use crate::provenance::{EvidenceBytes, PacketId};
+use crate::tunnel::TunnelPath;
 use crate::{Error, ErrorCode, Result};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
@@ -12,6 +13,9 @@ pub struct Scope {
     /// This namespace is distinct from the capture container's interface ID.
     pub link_interface: Option<u32>,
     pub vlans: Vec<u16>,
+    /// Encapsulation layers between the capture link and this datagram. It is
+    /// the last field so that scopes without tunnels order as before.
+    pub tunnel: TunnelPath,
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub struct Endpoint {

@@ -1,0 +1,289 @@
+//! Sequence-space reconstruction of one TCP direction under an explicit
+//! overlap policy.
+use crate::provenance::{EvidenceBytes, PacketId};
+use crate::{Error, ErrorCode, Limits, Result};
+use std::collections::{BTreeMap, BTreeSet};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum OverlapPolicy {
+    RejectConflict,
+    FirstObserved,
+    LastObserved,
+}
+impl OverlapPolicy {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::RejectConflict => "reject_conflict",
+            Self::FirstObserved => "first_observed",
+            Self::LastObserved => "last_observed",
+        }
+    }
+}
+#[derive(Clone, Debug)]
+pub struct StreamChunk {
+    pub offset: i64,
+    pub bytes: EvidenceBytes,
+}
+#[derive(Clone, Debug)]
+pub struct StreamGap {
+    pub start: i64,
+    pub end: i64,
+    pub reason: &'static str,
+}
+#[derive(Clone, Debug)]
+pub struct Conflict {
+    pub start: i64,
+    pub end: i64,
+    pub packets: Vec<PacketId>,
+}
+#[derive(Clone, Debug)]
+pub struct StreamResult {
+    pub base_sequence: Option<u32>,
+    pub anchored_by_syn: bool,
+    pub chunks: Vec<StreamChunk>,
+    pub gaps: Vec<StreamGap>,
+    pub conflicts: Vec<Conflict>,
+    pub duplicate_observed_bytes: usize,
+}
+struct Segment {
+    start: i64,
+    bytes: EvidenceBytes,
+}
+pub struct StreamAssembler {
+    base: Option<u32>,
+    anchored_by_syn: bool,
+    segments: Vec<Segment>,
+    min: i64,
+    max: i64,
+    fin: Option<i64>,
+    retained: usize,
+    limits: Limits,
+}
+
+/// Map a wrapping u32 sequence into a bounded signed interval around an anchor.
+pub fn sequence_delta(sequence: u32, anchor: u32) -> Result<i64> {
+    let delta = sequence.wrapping_sub(anchor);
+    if delta == 0x8000_0000 {
+        return Err(Error::new(
+            ErrorCode::SequenceAmbiguous,
+            0,
+            "sequence",
+            "exact half-space difference has no unique ordering",
+        ));
+    }
+    Ok(i64::from(delta as i32))
+}
+impl StreamAssembler {
+    pub fn new(syn: Option<u32>, limits: Limits) -> Self {
+        Self {
+            base: syn.map(|n| n.wrapping_add(1)),
+            anchored_by_syn: syn.is_some(),
+            segments: Vec::new(),
+            min: 0,
+            max: 0,
+            fin: None,
+            retained: 0,
+            limits,
+        }
+    }
+    pub fn push(&mut self, sequence: u32, bytes: EvidenceBytes) -> Result<()> {
+        self.limits.validate()?;
+        if bytes.is_empty() {
+            return Ok(());
+        }
+        if !bytes.validate() {
+            return Err(Error::new(
+                ErrorCode::Invariant,
+                0,
+                "provenance",
+                "invalid source-span layout",
+            ));
+        }
+        let retained = self
+            .retained
+            .checked_add(bytes.len())
+            .ok_or_else(|| Error::limit("stream_retained_payload"))?;
+        if retained > self.limits.max_retained_payload {
+            return Err(Error::limit("stream_retained_payload"));
+        }
+        if self.segments.len() >= self.limits.max_segments_per_flow {
+            return Err(Error::limit("stream_segments"));
+        }
+        let base = self.base.unwrap_or(sequence);
+        let start = sequence_delta(sequence, base)?;
+        let end = start
+            .checked_add(bytes.len() as i64)
+            .ok_or_else(|| Error::limit("stream_span"))?;
+        let min = self.min.min(start);
+        let max = self.max.max(end);
+        if max - min > self.limits.max_stream_span as i64 {
+            return Err(Error::limit("stream_span"));
+        }
+        if self.anchored_by_syn && start < 0 {
+            return Err(Error::new(
+                ErrorCode::SequenceAmbiguous,
+                0,
+                "sequence",
+                "payload precedes observed SYN",
+            ));
+        }
+        self.base.get_or_insert(sequence);
+        self.retained = retained;
+        self.min = min;
+        self.max = max;
+        self.segments.push(Segment { start, bytes });
+        Ok(())
+    }
+    pub fn end_at(&mut self, sequence_after_payload: u32) -> Result<()> {
+        self.limits.validate()?;
+        // Even a FIN observed before any payload is evidence of an end position.
+        // A subsequent earlier segment can have a negative unanchored offset.
+        let base = self.base.unwrap_or(sequence_after_payload);
+        let end = sequence_delta(sequence_after_payload, base)?;
+        if end < self.min || end - self.min > self.limits.max_stream_span as i64 {
+            return Err(Error::limit("fin_sequence"));
+        }
+        if self.fin.is_some_and(|old| old != end) {
+            return Err(Error::new(
+                ErrorCode::SequenceAmbiguous,
+                0,
+                "fin_sequence",
+                "conflicting FIN positions",
+            ));
+        }
+        self.base.get_or_insert(sequence_after_payload);
+        self.fin = Some(end);
+        Ok(())
+    }
+    pub fn finish(self, policy: OverlapPolicy) -> Result<StreamResult> {
+        self.limits.validate()?;
+        let mut result = StreamResult {
+            base_sequence: self.base,
+            anchored_by_syn: self.anchored_by_syn,
+            chunks: Vec::new(),
+            gaps: Vec::new(),
+            conflicts: Vec::new(),
+            duplicate_observed_bytes: 0,
+        };
+        if self.segments.is_empty() {
+            if self.anchored_by_syn {
+                if let Some(end) = self.fin {
+                    if end > 0 {
+                        result.gaps.push(StreamGap {
+                            start: 0,
+                            end,
+                            reason: "missing_capture_bytes",
+                        });
+                    }
+                }
+            }
+            return Ok(result);
+        }
+        if self.fin.is_some_and(|fin| self.max > fin) {
+            return Err(Error::new(
+                ErrorCode::SequenceAmbiguous,
+                0,
+                "fin_sequence",
+                "observed payload extends beyond FIN",
+            ));
+        }
+        // Sweep segment boundary events. Comparisons cover only captured overlaps,
+        // so total byte comparison work is bounded by retained segment bytes.
+        let mut events: BTreeMap<i64, (Vec<usize>, Vec<usize>)> = BTreeMap::new();
+        for (i, segment) in self.segments.iter().enumerate() {
+            events.entry(segment.start).or_default().0.push(i);
+            events
+                .entry(segment.start + segment.bytes.len() as i64)
+                .or_default()
+                .1
+                .push(i);
+        }
+        if self.anchored_by_syn {
+            events.entry(0).or_default();
+        }
+        if let Some(fin) = self.fin {
+            events.entry(fin).or_default();
+        }
+        let boundaries: Vec<_> = events.keys().copied().collect();
+        let mut active = BTreeSet::new();
+        for pair in boundaries.windows(2) {
+            let a = pair[0];
+            let b = pair[1];
+            let (starts, ends) = &events[&a];
+            for index in ends {
+                active.remove(index);
+            }
+            for index in starts {
+                active.insert(*index);
+            }
+            if active.is_empty() {
+                result.gaps.push(StreamGap {
+                    start: a,
+                    end: b,
+                    reason: "missing_capture_bytes",
+                });
+                continue;
+            }
+            let chosen = if policy == OverlapPolicy::LastObserved {
+                *active
+                    .iter()
+                    .next_back()
+                    .ok_or_else(|| Error::limit("sweep"))?
+            } else {
+                *active.iter().next().ok_or_else(|| Error::limit("sweep"))?
+            };
+            let segment = &self.segments[chosen];
+            let start = (a - segment.start) as usize;
+            let end = (b - segment.start) as usize;
+            let selected = &segment.bytes.data()[start..end];
+            let mut conflict = false;
+            let mut packets = Vec::new();
+            for i in &active {
+                let other = &self.segments[*i];
+                let x = (a - other.start) as usize;
+                let y = (b - other.start) as usize;
+                let raw = &other.bytes.data()[x..y];
+                if raw != selected {
+                    conflict = true;
+                }
+                if *i != chosen && raw == selected {
+                    result.duplicate_observed_bytes += raw.len();
+                }
+                let spans = other.bytes.spans();
+                let first = spans.partition_point(|span| span.end <= x);
+                packets.extend(
+                    spans[first..]
+                        .iter()
+                        .take_while(|span| span.start < y)
+                        .map(|span| span.packet),
+                );
+            }
+            if conflict {
+                packets.sort();
+                packets.dedup();
+                result.conflicts.push(Conflict {
+                    start: a,
+                    end: b,
+                    packets,
+                });
+                if policy == OverlapPolicy::RejectConflict {
+                    result.gaps.push(StreamGap {
+                        start: a,
+                        end: b,
+                        reason: "conflicting_capture_bytes",
+                    });
+                    continue;
+                }
+            }
+            let bytes = segment.bytes.slice(start..end)?;
+            if let Some(previous) = result.chunks.last_mut() {
+                if previous.offset + previous.bytes.len() as i64 == a {
+                    previous.bytes.append(&bytes, self.limits.max_stream_span)?;
+                    continue;
+                }
+            }
+            result.chunks.push(StreamChunk { offset: a, bytes });
+        }
+        Ok(result)
+    }
+}

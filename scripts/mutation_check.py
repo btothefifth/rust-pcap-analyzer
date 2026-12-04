@@ -23,7 +23,7 @@ MUTANTS = [
         "section_endianness_interface_reset_and_signed_offset",
     ),
     (
-        "crates/core/src/tcp.rs",
+        "crates/core/src/tcp/assembler.rs",
         "if policy == OverlapPolicy::RejectConflict {",
         "if false && policy == OverlapPolicy::RejectConflict {",
         "reconstruction",

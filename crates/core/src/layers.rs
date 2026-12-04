@@ -2,8 +2,9 @@
 //! never copied into a fabricated packet identity. Tunnel paths isolate namespaces.
 use crate::{
     json::Json,
-    provenance::EvidenceBytes,
-    wire::{self, Datagram, Scope},
+    provenance::{EvidenceBytes, PacketId},
+    tunnel::{TunnelEndpoints, TunnelHop},
+    wire::{self, Datagram, Scope, TcpHeader},
     Error, ErrorCode, Result,
 };
 use std::net::IpAddr;
@@ -12,8 +13,10 @@ fn malformed(field: &'static str, detail: impl Into<String>) -> Error {
     Error::new(ErrorCode::ProtocolFraming, 0, field, detail)
 }
 
+/// A decoded link frame. An IP datagram's scope carries the tunnel path that
+/// led to it, including wireless and MPLS layers.
 pub enum Decoded {
-    Ip(Datagram, Vec<String>),
+    Ip(Datagram),
     Metadata {
         protocol: &'static str,
         data: Json,
@@ -94,10 +97,7 @@ fn decode_extent(link: u32, raw: &EvidenceBytes, scope: Scope, partial: bool) ->
             return mpls(&raw.slice(p..raw.len())?, scoped, partial);
         }
     }
-    Ok(Decoded::Ip(
-        decode_ip(link, raw, scope, partial)?,
-        Vec::new(),
-    ))
+    Ok(Decoded::Ip(decode_ip(link, raw, scope, partial)?))
 }
 fn decode_ip(link: u32, raw: &EvidenceBytes, scope: Scope, partial: bool) -> Result<Datagram> {
     if partial {
@@ -153,7 +153,7 @@ fn arp(b: &[u8]) -> Result<Decoded> {
         ]),
     })
 }
-fn mpls(raw: &EvidenceBytes, scope: Scope, partial: bool) -> Result<Decoded> {
+fn mpls(raw: &EvidenceBytes, mut scope: Scope, partial: bool) -> Result<Decoded> {
     let b = raw.data();
     let mut labels = Vec::new();
     let mut p = 0;
@@ -184,13 +184,15 @@ fn mpls(raw: &EvidenceBytes, scope: Scope, partial: bool) -> Result<Decoded> {
             })
         }
     };
-    let path = format!("mpls:{labels:?}");
-    Ok(Decoded::Ip(
-        decode_ip(link, &raw.slice(p..raw.len())?, scope, partial)?,
-        vec![path],
-    ))
+    scope.tunnel.push(TunnelHop::Mpls { labels });
+    Ok(Decoded::Ip(decode_ip(
+        link,
+        &raw.slice(p..raw.len())?,
+        scope,
+        partial,
+    )?))
 }
-fn wireless(link: u32, raw: &EvidenceBytes, scope: Scope, partial: bool) -> Result<Decoded> {
+fn wireless(link: u32, raw: &EvidenceBytes, mut scope: Scope, partial: bool) -> Result<Decoded> {
     let b = raw.data();
     let mut start = 0usize;
     let mut end = b.len();
@@ -289,23 +291,22 @@ fn wireless(link: u32, raw: &EvidenceBytes, scope: Scope, partial: bool) -> Resu
         return unsupported("non_snap_payload");
     }
     let ty = u16be(b, p + 6);
-    let mut out = ethertype(ty, &raw.slice(p + 8..end)?, scope, partial)?;
-    if let Decoded::Ip(_, path) = &mut out {
-        // Preserve capture-layer namespace instead of merging all WLAN traffic.
-        let bssid = match fc & 0x0300 {
-            0 => &b[start + 16..start + 22],
-            0x0100 => &b[start + 4..start + 10],
-            0x0200 => &b[start + 10..start + 16],
-            _ => &b[start + 4..start + 10],
-        };
-        path.insert(0, format!("wlan:{}", hex(bssid)));
-    }
-    Ok(out)
+    // Preserve capture-layer namespace instead of merging all WLAN traffic.
+    let bssid = match fc & 0x0300 {
+        0 => start + 16,
+        0x0100 => start + 4,
+        0x0200 => start + 10,
+        _ => start + 4,
+    };
+    let mut address = [0; 6];
+    address.copy_from_slice(&b[bssid..bssid + 6]);
+    scope.tunnel.push(TunnelHop::Wlan { bssid: address });
+    ethertype(ty, &raw.slice(p + 8..end)?, scope, partial)
 }
 fn ethertype(ty: u16, raw: &EvidenceBytes, scope: Scope, partial: bool) -> Result<Decoded> {
     match ty {
-        0x0800 => Ok(Decoded::Ip(decode_ip(228, raw, scope, partial)?, vec![])),
-        0x86dd => Ok(Decoded::Ip(decode_ip(229, raw, scope, partial)?, vec![])),
+        0x0800 => Ok(Decoded::Ip(decode_ip(228, raw, scope, partial)?)),
+        0x86dd => Ok(Decoded::Ip(decode_ip(229, raw, scope, partial)?)),
         0x6558 => decode_extent(1, raw, scope, partial),
         0x8847 | 0x8848 => mpls(raw, scope, partial),
         0x0806 => arp(raw.data()),
@@ -367,7 +368,8 @@ pub fn normalize(mut d: Datagram) -> Result<Datagram> {
 /// An optional validated encapsulation. Port hints select VXLAN/Geneve framing;
 /// conflicting hints, unknown critical options, GRE routing/version extensions,
 /// and encrypted tunnels never authorize inner decoding.
-pub fn peel(d: &Datagram) -> Result<Option<(Decoded, String)>> {
+/// The inner datagram's scope already includes the returned hop.
+pub fn peel(d: &Datagram) -> Result<Option<(Decoded, TunnelHop)>> {
     d.require_complete()?;
     peel_extent(d, TunnelExtent::Complete)
 }
@@ -379,7 +381,7 @@ enum TunnelExtent {
     Resolve,
 }
 
-fn peel_extent(d: &Datagram, extent: TunnelExtent) -> Result<Option<(Decoded, String)>> {
+fn peel_extent(d: &Datagram, extent: TunnelExtent) -> Result<Option<(Decoded, TunnelHop)>> {
     let partial = !matches!(extent, TunnelExtent::Complete);
     let ip_end = match extent {
         TunnelExtent::Complete
@@ -388,10 +390,13 @@ fn peel_extent(d: &Datagram, extent: TunnelExtent) -> Result<Option<(Decoded, St
         } => Some(d.declared_payload_len),
         _ => None,
     };
-    let decode_child = |ty, start, captured_end, declared_end: Option<usize>| {
+    let outer = TunnelEndpoints::canonical(d.source, d.destination);
+    let decode_child = |ty, start, captured_end, declared_end: Option<usize>, hop: TunnelHop| {
         let payload = d.payload.slice(start..captured_end)?;
-        let child = ethertype(ty, &payload, d.scope.clone(), partial)?;
-        if let (Decoded::Ip(inner, _), Some(end)) = (&child, declared_end) {
+        let mut scope = d.scope.clone();
+        scope.tunnel.push(hop.clone());
+        let child = ethertype(ty, &payload, scope, partial)?;
+        if let (Decoded::Ip(inner), Some(end)) = (&child, declared_end) {
             let missing = inner
                 .declared_payload_len
                 .saturating_sub(inner.payload.len());
@@ -402,10 +407,10 @@ fn peel_extent(d: &Datagram, extent: TunnelExtent) -> Result<Option<(Decoded, St
                 ));
             }
         }
-        Ok(child)
+        Ok((child, hop))
     };
     let b = d.payload.data();
-    let (ty, start, label) = if d.protocol == 47 {
+    let (ty, start, hop) = if d.protocol == 47 {
         need_extent(b, 4, "gre", partial)?;
         let f = u16be(b, 0);
         let ty = u16be(b, 2);
@@ -437,7 +442,7 @@ fn peel_extent(d: &Datagram, extent: TunnelExtent) -> Result<Option<(Decoded, St
             need_extent(b, p + 4, "gre_sequence", partial)?;
             p += 4;
         }
-        (ty, p, format!("gre:{key:?}"))
+        (ty, p, TunnelHop::Gre { key, outer })
     } else if d.protocol == 17 {
         need_extent(b, 8, "udp_tunnel", partial)?;
         let src = u16be(b, 0);
@@ -464,10 +469,13 @@ fn peel_extent(d: &Datagram, extent: TunnelExtent) -> Result<Option<(Decoded, St
                 return Err(malformed("vxlan", "unsupported flags/reserved bits"));
             }
             // Honor UDP length rather than accidentally decoding trailing IP bytes.
-            return Ok(Some((
-                decode_child(0x6558, 16, n, udp_end)?,
-                tunnel_key(d, &format!("vxlan:{vni}")),
-            )));
+            return Ok(Some(decode_child(
+                0x6558,
+                16,
+                n,
+                udp_end,
+                TunnelHop::Vxlan { vni, outer },
+            )?));
         }
         if t[0] >> 6 != 0 || t[1] & 0x3f != 0 || t[7] != 0 {
             return Err(malformed("geneve", "unsupported version/reserved bits"));
@@ -498,25 +506,17 @@ fn peel_extent(d: &Datagram, extent: TunnelExtent) -> Result<Option<(Decoded, St
                 "OAM payload not treated as user traffic",
             ));
         }
-        return Ok(Some((
-            decode_child(u16be(t, 2), 16 + options, n, udp_end)?,
-            tunnel_key(d, &format!("geneve:{vni}")),
-        )));
+        return Ok(Some(decode_child(
+            u16be(t, 2),
+            16 + options,
+            n,
+            udp_end,
+            TunnelHop::Geneve { vni, outer },
+        )?));
     } else {
         return Ok(None);
     };
-    Ok(Some((
-        decode_child(ty, start, d.payload.len(), ip_end)?,
-        tunnel_key(d, &label),
-    )))
-}
-fn tunnel_key(d: &Datagram, label: &str) -> String {
-    let (a, b) = if d.source <= d.destination {
-        (d.source, d.destination)
-    } else {
-        (d.destination, d.source)
-    };
-    format!("{label}@{a},{b}")
+    Ok(Some(decode_child(ty, start, d.payload.len(), ip_end, hop)?))
 }
 /// ICMP and SCTP metadata, not ICMP sessions or SCTP association reassembly.
 pub fn transport_metadata(d: &Datagram) -> Result<Option<(&'static str, Json)>> {
@@ -635,16 +635,11 @@ pub fn snapped_tcp(
     scope: Scope,
     max_depth: usize,
     policy: wire::ChecksumPolicy,
-) -> Option<(
-    Scope,
-    Vec<String>,
-    wire::TcpHeader,
-    crate::provenance::PacketId,
-)> {
-    let Decoded::Ip(datagram, context) = decode_extent(link, raw, scope, true).ok()? else {
+) -> Option<TcpWitness> {
+    let Decoded::Ip(datagram) = decode_extent(link, raw, scope, true).ok()? else {
         return None;
     };
-    tcp_prefix_path(&datagram, context, max_depth, HeaderUse::Loss(policy))
+    tcp_prefix_path(&datagram, max_depth, HeaderUse::Loss(policy))
 }
 
 #[derive(Clone, Copy)]
@@ -663,56 +658,72 @@ impl HeaderUse {
     }
 }
 
-pub type TcpPath = (
-    Scope,
-    Vec<String>,
-    wire::TcpHeader,
-    crate::provenance::PacketId,
-);
+/// A TCP header observed in one packet. The scope, including its tunnel path,
+/// selects the flow namespace; the packet is the loss witness.
+#[derive(Clone, Debug)]
+pub struct TcpWitness {
+    pub scope: Scope,
+    pub header: TcpHeader,
+    pub packet: PacketId,
+}
 
 /// TCP identity from a classified fragment set and its position in that set.
 #[derive(Clone)]
 pub struct PrefixHeader {
-    pub path: TcpPath,
+    pub witness: TcpWitness,
     offset: usize,
 }
 
 impl PrefixHeader {
-    pub fn witness_for(&self, incoming: &Datagram) -> TcpPath {
-        let mut path = self.path.clone();
+    /// The header `observation` found directly in `datagram`, without a tunnel walk.
+    pub fn direct(datagram: &Datagram, observation: &wire::TcpHeaderObservation) -> Self {
+        Self {
+            witness: TcpWitness {
+                scope: datagram.scope.clone(),
+                header: observation.header,
+                packet: observation.packet,
+            },
+            // The observation was read from this datagram's own spans.
+            offset: prefix_offset(datagram, observation).unwrap_or(0),
+        }
+    }
+
+    pub fn witness_for(&self, incoming: &Datagram) -> TcpWitness {
+        let mut witness = self.witness.clone();
         // A shorter duplicate may not independently identify the header.
         // In that case the original source remains the witness.
         if incoming.payload.len().saturating_sub(self.offset) >= wire::TCP_IDENTITY_BYTES {
             let spans = incoming.payload.spans();
             if let Some(span) = spans.get(spans.partition_point(|s| s.end <= self.offset)) {
-                path.3 = span.packet;
+                witness.packet = span.packet;
             }
         }
-        path
+        witness
     }
+}
+
+/// Where the observed TCP header starts within `first`'s payload. A tunnel walk
+/// preserves packet coordinates across payload slices.
+fn prefix_offset(first: &Datagram, observation: &wire::TcpHeaderObservation) -> Option<usize> {
+    first.payload.spans().iter().find_map(|s| {
+        let within = observation.packet_start.checked_sub(s.packet_start)?;
+        (s.packet == observation.packet && within < s.end - s.start).then(|| s.start + within)
+    })
 }
 
 pub fn tcp_prefix_path(
     first: &Datagram,
-    path: Vec<String>,
     max_depth: usize,
     purpose: HeaderUse,
-) -> Option<TcpPath> {
-    inspect_tcp_path(first, path, max_depth, purpose)
-        .ok()
-        .flatten()
+) -> Option<TcpWitness> {
+    inspect_tcp_path(first, max_depth, purpose).ok().flatten()
 }
 
 /// Identify a new loss witness from agreed bytes. Checksums can depend on
 /// disputed bytes outside the prefix; declared tunnel lengths still apply.
-pub fn agreed_tcp_header(
-    d: &Datagram,
-    path: Vec<String>,
-    max_depth: usize,
-) -> Result<Option<PrefixHeader>> {
+pub fn agreed_tcp_header(d: &Datagram, max_depth: usize) -> Result<Option<PrefixHeader>> {
     inspect_scheduled_tcp_path(
         d,
-        path,
         max_depth,
         HeaderUse::Pending(wire::ChecksumPolicy::Observe),
         &mut None,
@@ -721,17 +732,17 @@ pub fn agreed_tcp_header(
 
 pub fn inspect_tcp_path(
     first: &Datagram,
-    path: Vec<String>,
     max_depth: usize,
     purpose: HeaderUse,
-) -> Result<Option<TcpPath>> {
-    inspect_scheduled_tcp_path(first, path, max_depth, purpose, &mut None)
-        .map(|found| found.map(|h| h.path))
+) -> Result<Option<TcpWitness>> {
+    inspect_scheduled_tcp_path(first, max_depth, purpose, &mut None)
+        .map(|found| found.map(|h| h.witness))
 }
 
+/// Walk tunnels from `first` to a TCP header. The result's scope is the
+/// innermost datagram's, so it carries every hop of the path.
 pub fn inspect_scheduled_tcp_path(
     first: &Datagram,
-    mut path: Vec<String>,
     max_depth: usize,
     purpose: HeaderUse,
     next_check: &mut Option<usize>,
@@ -770,26 +781,20 @@ pub fn inspect_scheduled_tcp_path(
             let Some(header) = header else {
                 return Ok(None);
             };
-            // A tunnel walk preserves packet coordinates across payload slices.
-            let offset = first
-                .payload
-                .spans()
-                .iter()
-                .find_map(|s| {
-                    let within = observation.packet_start.checked_sub(s.packet_start)?;
-                    (s.packet == observation.packet && within < s.end - s.start)
-                        .then(|| s.start + within)
-                })
-                .ok_or_else(|| {
-                    Error::new(
-                        crate::ErrorCode::Invariant,
-                        0,
-                        "tcp_prefix",
-                        "TCP header lost its source span",
-                    )
-                })?;
+            let offset = prefix_offset(first, &observation).ok_or_else(|| {
+                Error::new(
+                    crate::ErrorCode::Invariant,
+                    0,
+                    "tcp_prefix",
+                    "TCP header lost its source span",
+                )
+            })?;
             return Ok(Some(PrefixHeader {
-                path: (datagram.scope.clone(), path, header, observation.packet),
+                witness: TcpWitness {
+                    scope: datagram.scope.clone(),
+                    header,
+                    packet: observation.packet,
+                },
                 offset,
             }));
         }
@@ -852,14 +857,9 @@ pub fn inspect_scheduled_tcp_path(
                     .saturating_sub(outer.payload.len()),
             );
         }
-        let Some((inner, hop)) = peel_extent(outer, extent)? else {
+        let Some((Decoded::Ip(inner), _)) = peel_extent(outer, extent)? else {
             return Ok(None);
         };
-        let Decoded::Ip(inner, context) = inner else {
-            return Ok(None);
-        };
-        path.push(hop);
-        path.extend(context);
         next = inner;
         datagram = &next;
     }
@@ -870,12 +870,25 @@ pub fn inspect_scheduled_tcp_path(
 mod tests {
     use super::*;
     use crate::{
-        fragment::{FragmentOutcome, FragmentReassembler},
+        fragment::{FragmentOutcome, FragmentReassembler, Mode, PrefixInspector},
         provenance::PacketId,
         wire::{Checksum, ChecksumContext, FragmentInfo},
         Limits,
     };
     use pcap_evidence_testkit::tiny_capture;
+
+    /// A prefix inspector made of one classifier closure; disputes never occur here.
+    struct Classify<F>(F);
+    impl<V, F: FnMut(&Datagram, &[PacketId]) -> (Option<usize>, Option<V>)> PrefixInspector<V>
+        for Classify<F>
+    {
+        fn inspect(&mut self, prefix: &Datagram, ids: &[PacketId]) -> (Option<usize>, Option<V>) {
+            (self.0)(prefix, ids)
+        }
+        fn inspect_disputed(&mut self, _: &Datagram, _: &[PacketId]) -> Option<usize> {
+            None
+        }
+    }
 
     fn fragment_input(
         frame: &[u8],
@@ -894,6 +907,7 @@ mod tests {
             interface: 0,
             link_interface: None,
             vlans: vec![],
+            tunnel: Default::default(),
         };
         wire::decode_packet(1, &bytes, id, scope).unwrap()
     }
@@ -906,9 +920,9 @@ mod tests {
         for udp_bytes in [length, length - 1] {
             frame[38..40].copy_from_slice(&udp_bytes.to_be_bytes());
             let prefix = fragment_input(&frame, 0..72, true, 1);
-            let header = agreed_tcp_header(&prefix, vec![], 4);
+            let header = agreed_tcp_header(&prefix, 4);
             if udp_bytes == length {
-                assert_eq!(header.unwrap().unwrap().path.3.frame, 1);
+                assert_eq!(header.unwrap().unwrap().witness.packet.frame, 1);
             } else {
                 assert!(matches!(header, Err(e) if e.field == "tunnel"));
             }
@@ -930,7 +944,6 @@ mod tests {
             let mut next = None;
             let found = inspect_scheduled_tcp_path(
                 prefix,
-                vec![],
                 4,
                 HeaderUse::Loss(wire::ChecksumPolicy::RequireValid),
                 &mut next,
@@ -948,7 +961,14 @@ mod tests {
             let d = fragment_input(&frame, range, true, sequence);
             assert!(matches!(
                 reassembler
-                    .push_caching_prefix(d, sequence, &[], Some(&mut inspect))
+                    .admit(
+                        d,
+                        sequence,
+                        &[],
+                        Mode::Observing,
+                        &mut Classify(&mut inspect)
+                    )
+                    .outcome
                     .unwrap(),
                 FragmentOutcome::Pending
             ));
@@ -999,31 +1019,33 @@ mod tests {
                         if let Some(h) = cached {
                             // Only the 48-byte duplicate stops before the TCP identity.
                             assert_eq!(
-                                h.witness_for(&d).3.frame,
+                                h.witness_for(&d).packet.frame,
                                 if i == 3 { 1 } else { sequence }
                             );
                         }
                     } else {
                         assert!(ip.cached_prefix(&d).is_none());
                     }
-                    let result = ip.push_caching_prefix(
-                        d,
-                        sequence,
-                        &[],
-                        Some(&mut |prefix, ids| {
-                            let mut next = None;
-                            let header = inspect_scheduled_tcp_path(
-                                prefix,
-                                vec![],
-                                4,
-                                HeaderUse::Loss(wire::ChecksumPolicy::RequireValid),
-                                &mut next,
-                            )
-                            .unwrap();
-                            calls.push((sequence, header.is_some(), ids.len()));
-                            (next, Some(header))
-                        }),
-                    );
+                    let result = ip
+                        .admit(
+                            d,
+                            sequence,
+                            &[],
+                            Mode::Observing,
+                            &mut Classify(|prefix: &Datagram, ids: &[PacketId]| {
+                                let mut next = None;
+                                let header = inspect_scheduled_tcp_path(
+                                    prefix,
+                                    4,
+                                    HeaderUse::Loss(wire::ChecksumPolicy::RequireValid),
+                                    &mut next,
+                                )
+                                .unwrap();
+                                calls.push((sequence, header.is_some(), ids.len()));
+                                (next, Some(header))
+                            }),
+                        )
+                        .outcome;
                     if i == cap {
                         assert_eq!(result.err().unwrap().field, "fragments_per_set");
                         break;
@@ -1055,12 +1077,13 @@ mod tests {
         for fragments in [16, 32, 64] {
             let mut ip = FragmentReassembler::new(Limits::default());
             let mut inspected = Vec::new();
-            let mut inspect = |prefix: &Datagram, _: &[PacketId]| {
-                assert!(inspect_tcp_path(prefix, vec![], 4, HeaderUse::Resolve)
+            // Settled at once: additional bytes cannot change the classification.
+            let mut inspect = |prefix: &Datagram, _: &[PacketId]| -> (Option<usize>, Option<()>) {
+                assert!(inspect_tcp_path(prefix, 4, HeaderUse::Resolve)
                     .unwrap()
                     .is_none());
                 inspected.push(prefix.payload.len());
-                true
+                (None, None)
             };
             for i in 0..fragments {
                 let mut bytes = [0; 64];
@@ -1080,6 +1103,7 @@ mod tests {
                         interface: 0,
                         link_interface: None,
                         vlans: vec![],
+                        tunnel: Default::default(),
                     },
                     source: [192, 0, 2, 1].into(),
                     destination: [192, 0, 2, 2].into(),
@@ -1097,8 +1121,15 @@ mod tests {
                     checksum_context: ChecksumContext::BaseAddresses,
                 };
                 assert!(matches!(
-                    ip.push_observing_prefix(datagram, frame, &[], Some(&mut inspect))
-                        .unwrap(),
+                    ip.admit(
+                        datagram,
+                        frame,
+                        &[],
+                        Mode::Observing,
+                        &mut Classify(&mut inspect)
+                    )
+                    .outcome
+                    .unwrap(),
                     FragmentOutcome::Pending
                 ));
             }

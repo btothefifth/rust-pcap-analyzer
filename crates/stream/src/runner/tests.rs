@@ -1,4 +1,5 @@
 use super::*;
+use pcap_evidence_core::reassembly::PrefixVerdict;
 
 #[derive(Default)]
 struct Events(Vec<Event>);
@@ -51,61 +52,67 @@ fn provisional_rejection_and_quarantine_keep_the_original_transaction_witness() 
                     interface: meta.interface,
                     link_interface: None,
                     vlans: Vec::new(),
+                    tunnel: Default::default(),
                 };
                 let raw = EvidenceBytes::from_packet(bytes, id, 0);
-                let Decoded::Ip(datagram, path) =
-                    network::decode(meta.link_type, &raw, scope).unwrap()
+                let Decoded::Ip(datagram) = network::decode(meta.link_type, &raw, scope).unwrap()
                 else {
                     panic!("expected IP")
                 };
-                let (_, verdict) = PrefixVerdict::inspect(
+                let classifier = TunnelledTcp {
+                    policy: ChecksumPolicy::Observe,
+                    max_depth: 0,
+                };
+                let (_, verdict) = classifier.walk(
                     &datagram,
-                    &path,
-                    0,
                     network::HeaderUse::Pending(ChecksumPolicy::Observe),
                 );
                 let PrefixVerdict::Pending(header) = verdict else {
                     panic!("expected a TCP header")
                 };
-                let (scope, path, segment, _) = &header.path;
-                let (key, _) = Key::new(
-                    scope.clone(),
-                    path.clone(),
-                    6,
-                    segment.source,
-                    segment.destination,
-                );
+                let TcpWitness {
+                    scope,
+                    header: segment,
+                    ..
+                } = &header.witness;
+                let (key, _) = Key::new(scope.clone(), 6, segment.source, segment.destination);
                 original_session = state.active[&key].flow_ids.get(&0).copied();
                 observed = Some(header);
             }
         }
         let header = observed.unwrap();
-        let id = header.path.3;
+        let id = header.witness.packet;
         let packets = [id];
         state
             .observe_tcp_header(
-                header.path.clone(),
+                header.witness.clone(),
                 id.frame,
                 None,
                 HeaderDisposition::AwaitingReassembly,
             )
             .unwrap();
         let verdict = if rejected {
-            state
-                .apply_pending_header(
-                    header.path.clone(),
-                    HeaderDisposition::RejectedPrefix,
-                    &packets,
-                    9,
-                    None,
-                )
-                .unwrap();
+            let refine = ReassemblyEvent::Refine {
+                scope: header.witness.scope.clone(),
+                header: header.witness.header,
+                packets: packets.to_vec(),
+                rejected: true,
+            };
+            let observe = ReassemblyEvent::Observe {
+                witness: header.witness.clone(),
+                disposition: HeaderDisposition::RejectedPrefix,
+            };
+            for event in [refine, observe] {
+                state.reassembly_event(event, 9, None).unwrap();
+            }
             PrefixVerdict::Rejected(header)
         } else {
             PrefixVerdict::Pending(header)
         };
         if quarantined {
-            verdict.invalidate(&mut state.active, &packets);
+            if let Some(retraction) = verdict.retraction(&packets) {
+                state.reassembly_event(retraction, 9, None).unwrap();
+            }
         }
         state.finish().unwrap();
         let session = original_session.unwrap();

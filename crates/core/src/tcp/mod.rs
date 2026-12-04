@@ -1,0 +1,11 @@
+//! Offline TCP generations and sequence-space reconstruction. These policies are
+//! explicit interpretations; none claims to emulate every endpoint OS TCP stack.
+mod assembler;
+mod generation;
+mod loss;
+
+pub use assembler::{
+    sequence_delta, Conflict, OverlapPolicy, StreamAssembler, StreamChunk, StreamGap, StreamResult,
+};
+pub use generation::{Assignment, FlowKey, FlowResult, TcpTracker};
+pub use loss::HeaderDisposition;

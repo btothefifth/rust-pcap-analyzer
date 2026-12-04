@@ -18,6 +18,7 @@ fn scope() -> Scope {
         interface: 9,
         link_interface: None,
         vlans: vec![],
+        tunnel: Default::default(),
     }
 }
 fn id(frame: u64) -> PacketId {
@@ -100,8 +101,7 @@ fn sll2_scope_survives_direct_and_mpls_decode_and_real_stream_keys() {
         payload.extend_from_slice(&ip);
         let ty = if mpls { 0x8847 } else { 0x0800 };
         let first = sll2(ty, 2, &payload);
-        let network::Decoded::Ip(decoded, _) =
-            network::decode(276, &raw(&first, 1), scope()).unwrap()
+        let network::Decoded::Ip(decoded) = network::decode(276, &raw(&first, 1), scope()).unwrap()
         else {
             panic!("IP expected")
         };
