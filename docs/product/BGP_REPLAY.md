@@ -97,7 +97,7 @@ schema/optional version, immutable batch ID/hash/optional byte length, checkpoin
 session, peer/local, clock policy/ID/uncertainty and declaration provenance must
 stay identical across pages. Per-record contexts retain their own generation,
 direction and ordered source ranges. Record partition and full clock declaration
-must match the feed. The full clock is fixed in this bounded slice; varying a
+must match the feed. The full clock is fixed in this bounded implementation; varying a
 clock or its uncertainty within a feed is rejected, not normalized away.
 
 Another checkpoint, batch, hash, schema/version, session or declaration requires

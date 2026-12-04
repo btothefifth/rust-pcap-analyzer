@@ -12,7 +12,7 @@ This document owns the dependency order, acceptance criteria, and qualification
 boundary for completing BGP support in the offline PCAP evidence platform. The
 existing producer, import, candidate-state, replay, and association contracts
 remain the code-driving leaves for their respective APIs. Where an older leaf
-describes a problem already repaired in a later accepted slice, this contract
+describes a problem already repaired in a later accepted change, this contract
 and current code/tests govern current status. Treat any conflicting older leaf as
 historical until its owning contract and code have been reconciled.
 
@@ -347,7 +347,7 @@ cannot compensate for a stale fixture rejected by an earlier valid guard.
 
 ## Evidence and history boundary
 
-Earlier objective, slice and receipt narratives are in the
+Earlier objective, implementation and receipt narratives are in the
 [archive](../archive/2026/) with their original bytes; each result there is bound
 to the source and environment it names. Current results come from running the
 local gates on the current tree, not from an earlier generation's receipt.

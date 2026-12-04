@@ -320,7 +320,7 @@ Multi-checkpoint chronology, crash-resume indexing, broad
 real-corpus/scale evidence, and sustained fuzzing remain completion gates.
 Full protocol-FSM reproduction—including TCP connection identity/collisions,
 timer events, and deciding whether missing state-change records may be inferred
-from messages—also remains out of scope for this slice.
+from messages—also remains out of scope for the store.
 
 `MrtBatch::bgp4mp_message_source_range` locates the exact embedded BGP message
 bytes for BGP4MP/BGP4MP_ET message subtypes 1, 4, and 6–11 (including AS4,

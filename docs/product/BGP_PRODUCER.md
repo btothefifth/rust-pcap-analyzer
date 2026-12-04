@@ -95,7 +95,7 @@ grammar; the depth producer applies the retained receiver context. Expanded-
 message PCAP depth behavior still needs a dedicated real-capture qualification
 test.
 The framing adapter's fixed attribute-count ceiling remains independently bounded;
-this slice does not silently replace it with a larger depth limit. Attribute and
+the producer does not silently replace it with a larger depth limit. Attribute and
 capability header reads cannot cross their enclosing declared block even when
 neighboring message bytes would make a whole-buffer read possible.
 

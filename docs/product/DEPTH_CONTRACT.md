@@ -5,7 +5,7 @@ This is the controlling contract for protocol depth (`pcap-depth`, the
 It does not replace the capture, streaming, provenance or history contracts.
 BGP route state is specified in [BGP_STATE.md](BGP_STATE.md) and the BGP
 documents next to it; DNP3 workflows, confirmations and Group 70 file objects
-in [DNP3_WORKFLOWS.md](../DNP3_WORKFLOWS.md). Earlier slice and handoff notes
+in [DNP3_WORKFLOWS.md](../DNP3_WORKFLOWS.md). Earlier implementation and handoff notes
 are in the [archive](../archive/2026/product/).
 
 The depth layer is a bounded observer of captured bytes. It is not an endpoint
@@ -216,7 +216,7 @@ The following remain open and are not implied by these passes:
   certificate/endpoint identity validation;
 - a complete TCP endpoint emulator or bug-free replay claim.
 
-The next smallest valuable slices are independent protocol-specific valid/
+The next smallest valuable steps are independent protocol-specific valid/
 malformed/ambiguous fixture families, full-history stress cases for tuple reuse,
 wraps, late conflicts and timestamp reversals, and a measured source-bound
 performance matrix. Each must update this contract and its receipt rather than

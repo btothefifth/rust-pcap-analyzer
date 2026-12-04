@@ -280,7 +280,7 @@ digits. Source ranges must be nonempty, ordered individually and inside a known
 batch extent; repeated or reordered ranges are retained as witnesses.
 Malformed known dimensions, duplicate JSON keys, unsupported authority claims,
 overlong metadata and exhausted budgets produce typed errors. Unknown dimensions
-are not mislabeled as malformed simply because this slice cannot interpret them.
+are not mislabeled as malformed simply because this implementation cannot interpret them.
 
 The operation is read-only and returns no callbacks or partial iterator. Inputs,
 staged trees and encoded results can coexist within finite logical bounds; no
@@ -307,7 +307,7 @@ reviewed. This was not a clean review or a complete protocol certification:
 4. The inherited normalized-state identity helper accepts whitespace-only labels
    and its authority guard does not include an attack-claim key. The association
    boundary rejects whitespace-only identities and recursively rejects positive
-   authority/attack claims. The upstream APIs are not changed by this slice.
+   authority/attack claims. The upstream APIs are not changed by association.
 5. At this association-review checkpoint, direct captured producer budget parity
    and staged OPEN mutation had been repaired, while arbitrary captured direction
    validation, full capability/session adjudication and standards-specific

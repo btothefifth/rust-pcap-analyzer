@@ -1,4 +1,4 @@
-# Offline BGP session, Adj-RIB-In candidate, and policy slice
+# Offline BGP session, Adj-RIB-In candidate, and policy
 
 This is the directly owning contract for the offline session observer,
 Adj-RIB-In reducer, and policy evaluator. Their source identities and caller

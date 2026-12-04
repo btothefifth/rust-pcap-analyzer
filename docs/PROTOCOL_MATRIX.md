@@ -73,5 +73,5 @@ registries disagree, and rewrites it with `UPDATE_PROTOCOL_MATRIX=1`.
 What each framer decodes, and where it stops, is in
 [product/PROTOCOLS.md](product/PROTOCOLS.md); the deeper opt-in subset and its
 history semantics are in [product/DEPTH_CONTRACT.md](product/DEPTH_CONTRACT.md).
-The [Modbus/TCP profile](product/NEXT_PARSER_SLICE.md) lists supported
+The [Modbus/TCP profile](product/MODBUS_TCP.md) lists supported
 functions, fields and transaction scope.

@@ -70,9 +70,9 @@ edition-specific acceptance contract before promotion.
 | IPFIX | Roadmap scope adjacent to NetFlow | Its own framing, template and enterprise-field contract |
 
 After Modbus, prioritize BACnet confirmed services, CIP connections and
-ISO association/application services in separate slices. Keep BGP and DNP3
-qualification work visible while these parser families advance. Reorder a
-later slice when actual use, independent fixtures or a reproduced defect makes
+ISO association/application services, each as its own parser. Keep BGP and DNP3
+qualification work visible while these parser families advance. Reorder that
+list when actual use, independent fixtures or a reproduced defect makes
 another family more valuable.
 
 ## Continuation measurements

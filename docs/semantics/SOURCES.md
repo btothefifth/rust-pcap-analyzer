@@ -2,7 +2,7 @@
 
 Retrieved September 19, 2026. Source references are research inputs, never runtime
 parsers, network dependencies, copied implementation code, or consensus voters.
-No private design document or third-party capture is included in this slice.
+No private design document or third-party capture is included in this repository.
 
 ## Modbus: normative source
 

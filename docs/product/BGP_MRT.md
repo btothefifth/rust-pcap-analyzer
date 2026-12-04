@@ -1,7 +1,7 @@
 # MRT adapter v1
 
 Owner: `crates/bgp/src/import/mrt/`. This is the Phase 4 MRT container
-slice under [BGP_COMPLETION.md](BGP_COMPLETION.md), criterion BGP-C08.
+part of [BGP_COMPLETION.md](BGP_COMPLETION.md), criterion BGP-C08.
 The primary byte layouts are [RFC 6396 sections 2–4](https://www.rfc-editor.org/rfc/rfc6396.html)
 and [RFC 8050 sections 4 and 5](https://www.rfc-editor.org/rfc/rfc8050.html)
 for ADD-PATH RIB records. The adapter takes an already available byte slice.

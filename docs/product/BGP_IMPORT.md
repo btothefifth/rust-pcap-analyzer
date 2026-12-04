@@ -204,7 +204,7 @@ normalized journal and is never relabeled as wire `evidence`.
 This was not a clean review. The prior consumer's imported namespace lacked batch,
 checkpoint, source schema/version and clock context; legacy normalization emitted
 a placeholder generation and did not bound the direct imported API consistently.
-This slice fills those gaps without changing captured route semantics. The
+Import fills those gaps without changing captured route semantics. The
 consumer also rejects optional top-level RIB, best-path, reachability, source-
 authority or normative claims unless absent or false; its previous guard checked
 only endpoint state and causality. Tests add

@@ -163,7 +163,7 @@ include truncated and adjacent-child vectors. Reject undersized children
 without panic, cross-child reads, or fields whose source spans escape the child. The
 public [DNP Users Group validation bulletin](https://www.dnp.org/Portals/0/Public%20Documents/DNP3%20AN2013-004b%20Validation%20of%20Incoming%20DNP3%20Data.pdf)
 is a useful primary implementation reference for these object widths; it is a
-technical bulletin, not a claim that this bounded slice implements or is
+technical bulletin, not a claim that this bounded implementation implements or is
 certified against the complete/current IEEE 1815 standard.
 
 ### Additional semantic and source-scope guards
@@ -254,7 +254,7 @@ bounded generic attribute envelope: typed scalar widths, known boolean
 variations, hash-only string/octet/bit values, and even-length list entries;
 unknown/private semantics remain opaque and secure attributes remain non-secret
 evidence only. The legacy opt-in deep file subset remains separate and is not
-promoted to root or normative support by this slice.
+promoted to root or normative support by this implementation.
 
 ## Correlation
 

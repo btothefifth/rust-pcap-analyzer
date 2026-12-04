@@ -1,6 +1,6 @@
 # Tier-A semantic subset v1
 
-This is an additive parser-library slice. It does not replace capture, TCP,
+This is an additive parser library. It does not replace capture, TCP,
 fragment, message-framing, correlation, history, or product ownership. It adds
 bounded native field reports over existing `EvidenceBytes` and integrates their
 JSON projection into snapshot reports and streaming/product messages. The product
@@ -142,7 +142,7 @@ Legacy framing fields, `complete`, parent event statuses, and the legacy global
 and lack of full device/object semantics. The new nested subset status is separate.
 `--require-clean` continues to describe the pre-existing pipeline diagnostics;
 consumers must also inspect the additive semantic statuses. A future versioned
-aggregate diagnostic policy may incorporate them; this slice does not silently
+aggregate diagnostic policy may incorporate them; this library does not silently
 change that contract.
 
 ## Compatibility and outputs

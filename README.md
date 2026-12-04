@@ -66,7 +66,7 @@ member of one Cargo workspace with no external dependencies, so the tools
 build and run offline. Python is used for the local gate
 (`python3 scripts/check.py`) and fixture tooling, not by the Rust applications.
 
-- [Modbus/TCP parser profile](docs/product/NEXT_PARSER_SLICE.md)
+- [Modbus/TCP parser profile](docs/product/MODBUS_TCP.md)
 - [Library API](docs/API.md) and [file formats](docs/FORMAT.md)
 - [Architecture](ARCHITECTURE.md): crates, pipeline and rules
 - [Status](docs/STATUS.md), [contributing and local checks](CONTRIBUTING.md) and the

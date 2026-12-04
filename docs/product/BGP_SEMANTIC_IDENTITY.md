@@ -211,7 +211,7 @@ the expected result.
 Capture, TABLE_DUMP_V2, and native BGP4MP emit the same versioned identity for the
 locally tested supported subset; the replay also exposes unsupported RIB entries as
 opaque-only evidence without admitting candidates. This is a local
-implementation slice, not full BGP-C08 qualification: complete profile
+implementation, not full BGP-C08 qualification: complete profile
 coverage, cross-source join/query/export, complete BGP4MP profile parity, executable
 coverage of every row, exact-commit cross-platform CI, fuzzing, real-corpus
 parity, and scale remain separate gates. A normalized complete identity is
