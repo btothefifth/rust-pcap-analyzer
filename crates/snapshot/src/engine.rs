@@ -162,7 +162,9 @@ pub struct PacketObservation {
     pub destination: Option<Endpoint>,
     pub transport: Option<&'static str>,
     pub disposition: Disposition,
-    pub warnings: Vec<&'static str>,
+    /// Warning codes, and for a rejected tunnel candidate whose datagram was
+    /// still delivered as UDP, the rejection with its reason.
+    pub warnings: Vec<std::borrow::Cow<'static, str>>,
     /// The tunnel hops decapsulated from this packet, outermost first, as
     /// `TunnelHop::v1_label`. Empty without tunnel decoding.
     pub tunnel_path: Vec<String>,

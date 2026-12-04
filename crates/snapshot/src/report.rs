@@ -20,6 +20,9 @@ fn ids(packets: &[PacketId]) -> P<'_> {
 fn strings<'a>(values: &'a [&'static str]) -> P<'a> {
     P::array(values.iter().map(|s| J::from(*s)))
 }
+fn texts<'a>(values: &'a [std::borrow::Cow<'static, str>]) -> P<'a> {
+    P::array(values.iter().map(|s| J::from(s.as_ref())))
+}
 fn labels(values: &[String]) -> P<'_> {
     P::array(values.iter().map(|s| J::from(s.as_str())))
 }
@@ -427,7 +430,7 @@ fn snapshot_fields(
                     ),
                     ("disposition", packet.disposition.as_str().into()),
                     ("assignment", assignment),
-                    ("warnings", strings(&packet.warnings)),
+                    ("warnings", texts(&packet.warnings)),
                 ];
                 // Only with tunnel decoding (`config.tunnels`).
                 if !packet.tunnel_path.is_empty() {

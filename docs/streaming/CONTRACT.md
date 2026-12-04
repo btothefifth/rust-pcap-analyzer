@@ -232,6 +232,15 @@ payload evidence. The snapshot report keeps a datagram's payload only when a por
 configured DNP3 port, the one UDP protocol it decodes; other datagrams appear there only
 as packet observations.
 
+Tunnels: the stream engine always decodes link extensions and up to `max_tunnel_depth`
+tunnels, with the fragment and retained-payload budgets shared by `max_tunnel_contexts`
+reassembly contexts. The snapshot decodes the capture link straight to IP unless
+`Config::tunnels` (`--tunnel-depth N`) is set, because those shared budgets would give an
+untunnelled capture's one context a fraction of the snapshot's default budget. With it set,
+the snapshot walk is the stream's (the parity harness runs it that way). A UDP datagram
+whose tunnel candidate was rejected is still delivered as UDP by both; the snapshot keeps
+the rejection as a packet warning `tunnel_candidate_rejected:<reason>`.
+
 The complete example `streaming/examples/custom_plugin.rs` registers an independent
 UDP marker protocol without editing `runner.rs`. It is included in `--all-targets`
 build/test gates. It demonstrates registration and provenance, not a production

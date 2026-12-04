@@ -566,3 +566,24 @@ fn tunnel_options_are_bounded_like_the_stream_engine() {
         );
     }
 }
+
+#[test]
+fn a_rejected_udp_tunnel_candidate_stays_on_the_delivered_packet() {
+    use pcap_evidence::engine::{analyze, Disposition};
+    use pcap_evidence_testkit::packet::{Ethernet, Ipv4, Udp};
+    // UDP to the VXLAN port whose VXLAN flags are not 0x08: the candidate is
+    // rejected and the datagram is still delivered as UDP.
+    let (source, destination) = ([10, 0, 0, 1], [10, 0, 0, 2]);
+    let udp = Udp::new(40000, 4789).datagram_ipv4(source, destination, &[0; 16]);
+    let frame = Ethernet::new(0x0800).frame(&Ipv4::new(source, destination, 17).packet(&udp));
+    let capture = capture_packets(1, &[frame]);
+    let direct = analyze(&capture, Default::default()).unwrap();
+    assert!(matches!(direct.packets[0].disposition, Disposition::Udp));
+    assert!(direct.packets[0].warnings.is_empty());
+    let layered = analyze(&capture, tunnel_config()).unwrap();
+    let packet = &layered.packets[0];
+    assert!(matches!(packet.disposition, Disposition::Udp), "{packet:?}");
+    assert_eq!(packet.warnings.len(), 1, "{packet:?}");
+    assert!(packet.warnings[0].starts_with("tunnel_candidate_rejected:"));
+    assert!(packet.warnings[0].contains("vxlan"), "{packet:?}");
+}

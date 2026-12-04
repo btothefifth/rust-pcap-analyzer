@@ -178,7 +178,7 @@ fn packets(facts: &mut Facts, analysis: &Analysis) {
             }),
         );
         for warning in &packet.warnings {
-            observe(facts, frame, Observation::Diagnostic((*warning).to_owned()));
+            observe(facts, frame, Observation::Diagnostic(warning.to_string()));
         }
         for hop in &packet.tunnel_path {
             observe(facts, frame, Observation::Tunnel(hop.clone()));

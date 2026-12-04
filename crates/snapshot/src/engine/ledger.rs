@@ -14,6 +14,7 @@ use pcap_evidence_core::tunnel::TunnelHop;
 use pcap_evidence_core::wire::Datagram;
 use pcap_evidence_core::wire::UdpDatagram;
 use pcap_evidence_core::{Error, ErrorCode, Result};
+use std::borrow::Cow;
 
 /// How the snapshot reports a diagnostic kind.
 enum Rendering {
@@ -72,7 +73,7 @@ fn render(diagnostic: &Diagnostic) -> Result<Rendering> {
             detail: "tunnel_depth_limit".into(),
         },
         K::TunnelRejected => Rendering::Rejected {
-            code: "tunnel_candidate_rejected",
+            code: TUNNEL_REJECTED,
             detail: format!(
                 "tunnel_candidate_rejected:{}",
                 diagnostic
@@ -96,6 +97,8 @@ fn render(diagnostic: &Diagnostic) -> Result<Rendering> {
         | K::TransportNotTcp => return Err(diagnostic.kind.unexpected()),
     })
 }
+
+const TUNNEL_REJECTED: &str = "tunnel_candidate_rejected";
 
 fn warning(kind: DiagnosticKind) -> Result<&'static str> {
     let diagnostic = Diagnostic {
@@ -163,12 +166,17 @@ impl PacketObserver for Ledger<'_> {
                 "noncontiguous packet numbering",
             ));
         }
-        let mut warnings: Vec<_> = start.packet.warnings.iter().map(|w| w.code).collect();
+        let mut warnings: Vec<Cow<'static, str>> = start
+            .packet
+            .warnings
+            .iter()
+            .map(|w| Cow::Borrowed(w.code))
+            .collect();
         if start.snaplen_truncated() {
-            warnings.push(warning(DiagnosticKind::SnaplenTruncated)?);
+            warnings.push(Cow::Borrowed(warning(DiagnosticKind::SnaplenTruncated)?));
         }
         if let Some(kind) = start.timestamp_diagnostic() {
-            warnings.push(warning(kind)?);
+            warnings.push(Cow::Borrowed(warning(kind)?));
         }
         self.packets.push(PacketObservation {
             id: start.id,
@@ -199,7 +207,7 @@ impl PacketObserver for Ledger<'_> {
     fn diagnostic(&mut self, diagnostic: Diagnostic) -> Result<()> {
         match render(&diagnostic)? {
             Rendering::Warning(name) => each_packet(&mut self.packets, &diagnostic.packets, |p| {
-                p.warnings.push(name);
+                p.warnings.push(Cow::Borrowed(name));
             }),
             Rendering::Rejected { code, detail } => {
                 each_packet(&mut self.packets, &diagnostic.packets, |p| {
@@ -292,7 +300,15 @@ impl PacketObserver for Ledger<'_> {
             p.source = Some(datagram.source);
             p.destination = Some(datagram.destination);
             p.transport = Some("udp");
-            p.disposition = Disposition::Udp;
+            // A layered walk still delivers a UDP datagram whose tunnel
+            // candidate it rejected; the rejection stays on the packet.
+            if let Disposition::Rejected {
+                code: TUNNEL_REJECTED,
+                detail,
+            } = std::mem::replace(&mut p.disposition, Disposition::Udp)
+            {
+                p.warnings.push(Cow::Owned(detail));
+            }
         })?;
         // Parity row "UDP payload evidence": only a datagram on a configured
         // DNP3 port keeps its bytes.
