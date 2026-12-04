@@ -17,6 +17,7 @@ use pcap_evidence_stream::{
     },
     Event, EventKind, EventSink, Registry, StreamConfig,
 };
+use pcap_evidence_testkit::bgp::keepalive;
 #[derive(Default)]
 struct Events(Vec<Event>);
 impl EventSink for Events {
@@ -163,7 +164,7 @@ fn run(raw: &[u8], piece: usize, profile: bool, buffer: usize, p: Protocol) -> V
 }
 #[test]
 fn coalesced_bgp_frames_preserve_offsets_and_packet_witnesses() {
-    let raw = [vec![255; 16], vec![0, 19, 4]].concat().repeat(2000);
+    let raw = keepalive().repeat(2000);
     for (piece, profile) in [(raw.len(), false), (7, false), (raw.len(), true)] {
         let events = run(&raw, piece, profile, 1024 * 1024, Protocol::Bgp);
         let messages: Vec<_> = events
@@ -218,7 +219,7 @@ fn initial_telnet_detection_requires_command_evidence() {
         destination_port: 179,
         prefix: bytes,
     };
-    let bgp = [vec![255; 16], vec![0, 19, 4]].concat();
+    let bgp = keepalive();
     assert!(!matches!(
         FramingPlugin(Protocol::Telnet).detect(&probe(&bgp)),
         ProbeResult::Match { .. }
@@ -232,7 +233,7 @@ fn initial_telnet_detection_requires_command_evidence() {
 
 #[test]
 fn coalesced_frame_keeps_partial_and_malformed_tail_diagnostics() {
-    let valid = [vec![255; 16], vec![0, 19, 4]].concat();
+    let valid = keepalive();
     for tail in [vec![255; 18], vec![0; 19]] {
         let raw = [valid.clone(), tail.clone()].concat();
         let events = run(&raw, raw.len(), false, 65536, Protocol::Bgp);

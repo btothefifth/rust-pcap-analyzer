@@ -1353,15 +1353,14 @@ fn mixed_base_and_multiprotocol_next_hops_cannot_overwrite_each_other() {
     let mut attributes = vec![0x40, 3, 4, 192, 0, 2, 1, 0x80, 14, mp.len() as u8];
     attributes.extend(mp);
     let raw = changed_update(&attributes, &[24, 203, 0, 113]);
+    // An OPEN with the IPv6 unicast multiprotocol capability.
     let mp_open = |asn: u16, identifier: [u8; 4]| {
-        let mut raw = vec![255; 16];
-        raw.extend_from_slice(&37u16.to_be_bytes());
-        raw.extend_from_slice(&[1, 4]);
-        raw.extend_from_slice(&asn.to_be_bytes());
-        raw.extend_from_slice(&90u16.to_be_bytes());
-        raw.extend_from_slice(&identifier);
-        raw.extend_from_slice(&[8, 2, 6, 1, 4, 0, 2, 0, 1]);
-        raw
+        Open::new(asn, identifier)
+            .capabilities(&bgp::capability(
+                bgp::CAPABILITY_MULTIPROTOCOL,
+                &[0, 2, 0, 1],
+            ))
+            .message()
     };
     let mut state = SessionState::default();
     pcap_evidence_bgp::session::decode::decode_pcap(
