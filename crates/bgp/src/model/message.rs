@@ -7,6 +7,7 @@ use crate::model::status::{
     OpaqueNlriKind, PeerRelationship, PeerRelationshipBasis, RouteAction, SourceKind, UpdateAction,
     UpdateDisposition,
 };
+use pcap_evidence_core::json::Json;
 
 /// One route action decoded from an UPDATE (or supplied by an importer),
 /// with the attribute occurrences that apply to it.
@@ -180,5 +181,97 @@ impl MessageSource {
     }
     pub fn direction(&self) -> Option<u8> {
         self.direction
+    }
+}
+
+/// One capability occurrence of an OPEN: its code and value digest.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CapabilityOccurrence {
+    pub(crate) code: u8,
+    pub(crate) sha256: String,
+}
+impl CapabilityOccurrence {
+    pub fn code(&self) -> u8 {
+        self.code
+    }
+    pub fn sha256(&self) -> &str {
+        &self.sha256
+    }
+}
+
+/// What one OPEN advertised, in wire order. Never negotiated state.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct OpenDetail {
+    pub(crate) ambiguous: bool,
+    pub(crate) capabilities: Vec<CapabilityOccurrence>,
+}
+impl OpenDetail {
+    /// The OPEN cannot select one capability interpretation.
+    pub fn ambiguous(&self) -> bool {
+        self.ambiguous
+    }
+    pub fn capabilities(&self) -> &[CapabilityOccurrence] {
+        &self.capabilities
+    }
+}
+
+/// Typed content of one decoded BGP message, by message type.
+#[derive(Clone, Debug)]
+pub enum MessageDetail {
+    Open(OpenDetail),
+    Update(Box<DecodedUpdate>),
+    Notification { code: u8, subcode: u8 },
+    Keepalive,
+    RouteRefresh { afi: u16, subtype: u8, safi: u8 },
+}
+
+/// One decoded captured BGP message. In-process consumers read the typed
+/// detail; `route_evidence_v1` is the pinned projection that is printed,
+/// journalled and hashed (`observation_sha256`).
+#[derive(Clone, Debug)]
+pub struct Message {
+    pub(crate) source: MessageSource,
+    pub(crate) generation: Option<u64>,
+    pub(crate) issues: Vec<&'static str>,
+    pub(crate) detail: MessageDetail,
+    pub(crate) route_evidence_v1: Json,
+}
+impl Message {
+    pub fn source(&self) -> &MessageSource {
+        &self.source
+    }
+    /// The caller-scoped generation stamped on the message; `None` when the
+    /// message had no session scope.
+    pub fn generation(&self) -> Option<u64> {
+        self.generation
+    }
+    pub fn issues(&self) -> &[&'static str] {
+        &self.issues
+    }
+    pub fn detail(&self) -> &MessageDetail {
+        &self.detail
+    }
+    pub fn message_type(&self) -> u8 {
+        match self.detail {
+            MessageDetail::Open(_) => 1,
+            MessageDetail::Update(_) => 2,
+            MessageDetail::Notification { .. } => 3,
+            MessageDetail::Keepalive => 4,
+            MessageDetail::RouteRefresh { .. } => 5,
+        }
+    }
+    /// Route actions of an UPDATE; empty for every other message type.
+    pub fn routes(&self) -> &[RouteRecord] {
+        match &self.detail {
+            MessageDetail::Update(update) => &update.records,
+            _ => &[],
+        }
+    }
+    /// The canonical `pcap-evidence.bgp.route-evidence.v1` projection.
+    pub fn route_evidence_v1(&self) -> &Json {
+        &self.route_evidence_v1
+    }
+    pub fn into_route_evidence_v1(self) -> Json {
+        self.route_evidence_v1
     }
 }

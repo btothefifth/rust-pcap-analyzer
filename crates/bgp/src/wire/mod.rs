@@ -16,7 +16,10 @@ pub use crate::model::attrs::{
     MalformedAttributeEnvelope, PathAttributes,
 };
 pub(crate) use crate::model::message::MessageSource as Source;
-pub use crate::model::message::{DecodedUpdate, OpaqueNlri, RouteRecord, SuppressedRoute};
+pub use crate::model::message::{
+    CapabilityOccurrence, DecodedUpdate, Message, MessageDetail, OpaqueNlri, OpenDetail,
+    RouteRecord, SuppressedRoute,
+};
 pub(crate) use crate::model::prefix::canonical;
 pub use crate::model::prefix::Prefix;
 pub use crate::model::status::{
@@ -100,6 +103,8 @@ pub(crate) struct OpenState {
     pub(crate) capabilities: producer::CapabilitySet,
     pub(crate) capability_issues: Vec<&'static str>,
     pub(crate) ambiguous: bool,
+    /// Code and value digest of every capability occurrence, in wire order.
+    pub(crate) capability_occurrences: Vec<CapabilityOccurrence>,
     pub(crate) witness: producer::OpenWitness,
 }
 
@@ -147,7 +152,7 @@ pub(crate) fn normalize_imported_raw(
         },
         0,
         0,
-        vec![record],
+        &[record],
         vec!["imported_observation_not_wire_verified"],
         EnvelopeDetails {
             message_detail: None,

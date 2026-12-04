@@ -13,28 +13,32 @@ use crate::wire::producer::{
 };
 use crate::wire::{
     envelope, notification_detail, parse_update, pcap_evidence, route_refresh_detail,
-    EnvelopeDetails, PcapMetadata, Source, SourceKind,
+    EnvelopeDetails, Message, MessageDetail, OpenDetail, PcapMetadata, Source, SourceKind,
 };
 use pcap_evidence_core::depth::{bad, need, Limits};
 use pcap_evidence_core::json::Json;
 use pcap_evidence_core::provenance::EvidenceBytes;
 use pcap_evidence_core::Result;
 
+/// Decode one captured message and render its `route-evidence.v1` JSON.
 pub fn decode_pcap(
     bytes: &EvidenceBytes,
     metadata: PcapMetadata,
     state: &mut SessionState,
     limits: &Limits,
 ) -> Result<Json> {
-    decode(bytes, metadata, state, limits)
+    decode_message(bytes, metadata, state, limits).map(Message::into_route_evidence_v1)
 }
 
-fn decode(
+/// Decode one captured message against its session's layout state. The
+/// state advances only when the whole message, including its rendered
+/// projection, fits the limits.
+pub fn decode_message(
     bytes: &EvidenceBytes,
     metadata: PcapMetadata,
     state: &mut SessionState,
     limits: &Limits,
-) -> Result<Json> {
+) -> Result<Message> {
     limits.validate()?;
     let mut budget = Budget::new(limits);
     cap(bytes.len(), limits.input_bytes, "bgp_producer_input")?;
@@ -115,14 +119,17 @@ fn decode(
     if metadata.session.is_none() {
         issues.push("session_missing_state_not_updated");
     }
-    let mut records = Vec::new();
     let mut message_detail = None;
     let mut reset_after = false;
-    match b[18] {
+    let detail = match b[18] {
         1 => {
             let open = parse_open(bytes, &metadata, limits, &mut budget)?;
             issues.extend(open.capability_issues.iter().copied());
             message_detail = value_at(&open.witness.value, "open").cloned();
+            let detail = OpenDetail {
+                ambiguous: open.ambiguous,
+                capabilities: open.capability_occurrences.clone(),
+            };
             if scoped {
                 let direction = metadata
                     .direction
@@ -154,6 +161,7 @@ fn decode(
                     next.opens.entry(direction).or_default().push(open);
                 }
             }
+            MessageDetail::Open(detail)
         }
         2 => {
             let (layout, basis) = layout_evidence(&next, scoped);
@@ -190,13 +198,13 @@ fn decode(
                     }
                 }
             }
-            records = std::mem::take(&mut parsed.records);
-            issues.extend(std::mem::take(&mut parsed.issues));
+            issues.extend(parsed.issues.iter().copied());
             message_detail = Some(render::captured_update_detail(&parsed));
             if parsed.known_disposition == UpdateAction::SessionReset && metadata.session.is_some()
             {
                 reset_after = true;
             }
+            MessageDetail::Update(Box::new(parsed))
         }
         3 => {
             need(b, 21, "bgp_notification")?;
@@ -212,11 +220,16 @@ fn decode(
             );
             message_detail = Some(detail);
             reset_after = metadata.session.is_some();
+            MessageDetail::Notification {
+                code: b[19],
+                subcode: b[20],
+            }
         }
         4 => {
             if b.len() != 19 {
                 return Err(bad("bgp_keepalive", 16, "KEEPALIVE must be 19 bytes"));
             }
+            MessageDetail::Keepalive
         }
         5 => {
             if b.len() != 23 {
@@ -250,9 +263,18 @@ fn decode(
                 issues.push("unknown_route_refresh_subtype_retained");
             }
             message_detail = Some(detail);
+            MessageDetail::RouteRefresh {
+                afi: u16::from_be_bytes([b[19], b[20]]),
+                subtype: b[21],
+                safi: b[22],
+            }
         }
         _ => return Err(bad("bgp_type", 18, "unsupported BGP message type")),
-    }
+    };
+    let records = match &detail {
+        MessageDetail::Update(update) => update.records.as_slice(),
+        _ => &[],
+    };
     cap(records.len(), limits.elements, "bgp_producer_routes")?;
     cap(
         add(issues.len(), 2)?,
@@ -273,6 +295,8 @@ fn decode(
         local: metadata.local,
     };
     let generation_known = source.session.is_some();
+    let message_source = source.clone();
+    let message_issues = issues.clone();
     let mut output = envelope(
         source,
         generation,
@@ -315,7 +339,13 @@ fn decode(
     budget.charge(mul(encoded.len(), 2)?)?;
     let output = canonical_json(&output);
     *state = next;
-    Ok(output)
+    Ok(Message {
+        source: message_source,
+        generation: generation_known.then_some(generation),
+        issues: message_issues,
+        detail,
+        route_evidence_v1: output,
+    })
 }
 
 fn set(value: &mut Json, key: &'static str, replacement: Json) {
@@ -362,7 +392,7 @@ mod tests {
         };
         let before = state.clone();
         assert_eq!(
-            decode(&bytes, meta, &mut state, &Limits::default())
+            decode_message(&bytes, meta, &mut state, &Limits::default())
                 .unwrap_err()
                 .code,
             ErrorCode::LimitExceeded
@@ -370,5 +400,107 @@ mod tests {
         assert_eq!(state, before);
         assert_eq!(state.reset().unwrap_err().code, ErrorCode::LimitExceeded);
         assert_eq!(state, before);
+    }
+
+    fn evidence(data: &[u8]) -> EvidenceBytes {
+        EvidenceBytes::from_packet(
+            data,
+            PacketId {
+                capture: [9; 32],
+                frame: 1,
+                record_offset: 0,
+            },
+            0,
+        )
+    }
+
+    fn metadata(record: &str) -> PcapMetadata {
+        PcapMetadata {
+            source_id: "source".into(),
+            record_id: record.into(),
+            session: Some(1),
+            direction: Some(0),
+            observed_at_ns: None,
+            peer: None,
+            local: None,
+        }
+    }
+
+    fn member<'a>(value: &'a Json, path: &[&str]) -> &'a Json {
+        path.iter().fold(value, |value, key| {
+            value_at(value, key).unwrap_or_else(|| panic!("missing {key}"))
+        })
+    }
+
+    #[test]
+    fn typed_message_agrees_with_its_route_evidence_projection() {
+        let mut state = SessionState::default();
+        // UPDATE: one withdrawn /8, ORIGIN, AS_PATH, NEXT_HOP, one /24.
+        let mut update = vec![0xff; 16];
+        update.extend_from_slice(&[0, 0, 2]);
+        update.extend_from_slice(&[
+            0, 2, 8, 10, 0, 18, 0x40, 1, 1, 0, 0x40, 2, 4, 2, 1, 0, 100, 0x40, 3, 4, 192, 0, 2, 1,
+            24, 203, 0, 113,
+        ]);
+        let length = u16::try_from(update.len()).unwrap();
+        update[16..18].copy_from_slice(&length.to_be_bytes());
+        let message = decode_message(
+            &evidence(&update),
+            metadata("u"),
+            &mut state,
+            &Limits::default(),
+        )
+        .unwrap();
+        let json = message.route_evidence_v1();
+        let MessageDetail::Update(decoded) = message.detail() else {
+            panic!("expected UPDATE detail");
+        };
+        assert_eq!(message.message_type(), 2);
+        assert_eq!(member(json, &["message_type"]), &Json::from(2u8));
+        let Json::Array(routes) = member(json, &["routes"]) else {
+            panic!("routes must be an array");
+        };
+        assert_eq!(routes.len(), message.routes().len());
+        assert_eq!(routes.len(), 2);
+        for (typed, rendered) in message.routes().iter().zip(routes) {
+            assert_eq!(
+                member(rendered, &["action"]),
+                &Json::from(typed.action().as_str())
+            );
+        }
+        assert_eq!(
+            member(json, &["message_detail", "update_disposition"]),
+            &Json::from(decoded.disposition().as_str())
+        );
+        assert_eq!(
+            member(json, &["message_detail", "as4_reconstruction", "status"]),
+            &Json::from(decoded.as4_reconstruction().status().as_str())
+        );
+        assert_eq!(
+            member(json, &["message_detail", "opaque_nlri"]),
+            &Json::Array(Vec::new())
+        );
+        assert!(decoded.opaque_nlri().is_empty());
+        assert_eq!(member(json, &["generation"]), &Json::from(0u8));
+        assert_eq!(message.generation(), Some(0));
+
+        // ROUTE-REFRESH for IPv6 unicast with a reserved subtype.
+        let mut refresh = vec![0xff; 16];
+        refresh.extend_from_slice(&[0, 23, 5, 0, 2, 7, 1]);
+        let message = decode_message(
+            &evidence(&refresh),
+            metadata("r"),
+            &mut state,
+            &Limits::default(),
+        )
+        .unwrap();
+        let MessageDetail::RouteRefresh { afi, subtype, safi } = *message.detail() else {
+            panic!("expected ROUTE-REFRESH detail");
+        };
+        let detail = member(message.route_evidence_v1(), &["message_detail"]);
+        assert_eq!(member(detail, &["afi"]), &Json::from(afi));
+        assert_eq!(member(detail, &["reserved"]), &Json::from(subtype));
+        assert_eq!(member(detail, &["safi"]), &Json::from(safi));
+        assert_eq!((afi, subtype, safi), (2, 7, 1));
     }
 }

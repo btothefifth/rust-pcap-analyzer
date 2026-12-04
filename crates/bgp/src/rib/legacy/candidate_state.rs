@@ -365,6 +365,14 @@ impl Observation {
         Ok(observation)
     }
 
+    /// The observation of a message decoded in this process. It is built from
+    /// the message's pinned v1 projection with the same validation as a
+    /// journalled record, so a decoded message and its stored copy reduce to
+    /// the same observation and the same `observation_sha256`.
+    pub fn from_message(message: &crate::wire::Message, limits: &Limits) -> Result<Self> {
+        Self::from_normalized(message.route_evidence_v1(), None, limits)
+    }
+
     /// Establish a new caller-assigned generation, with an explicit reason and
     /// source record. This is not a synthetic wire NOTIFICATION. The generation
     /// must advance to affect existing state; counters never wrap or saturate.

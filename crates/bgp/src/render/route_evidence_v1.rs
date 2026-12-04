@@ -273,7 +273,7 @@ pub(crate) fn envelope(
     source: MessageSource,
     generation: u64,
     message_type: u8,
-    records: Vec<RouteRecord>,
+    records: &[RouteRecord],
     mut issues: Vec<&'static str>,
     details: EnvelopeDetails,
     limits: &Limits,

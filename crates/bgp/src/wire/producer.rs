@@ -4,6 +4,7 @@ use super::{
     parse_as_path, payload_sha256, pcap_evidence, AsPathSegment, AttributeRange, OpenState,
     PathAttributes, PcapMetadata, Prefix,
 };
+use crate::model::message::CapabilityOccurrence;
 use crate::model::status::Repetition;
 use crate::render::route_evidence_v1 as render;
 use pcap_evidence_core::depth::{bad, be16, be32, need, Limits};
@@ -442,6 +443,7 @@ fn parse_open_body(
     let mut capabilities = Vec::new();
     let mut parameters = Vec::new();
     let mut occurrences = Vec::new();
+    let mut capability_occurrences = Vec::new();
     let mut seen: BTreeMap<u8, BTreeSet<String>> = BTreeMap::new();
     let mut four = None;
     let mut ambiguous = false;
@@ -585,6 +587,10 @@ fn parse_open_body(
                     }
                 }
                 capabilities.push(code);
+                capability_occurrences.push(CapabilityOccurrence {
+                    code,
+                    sha256: hash.clone(),
+                });
                 occurrences.push(Json::object([
                     ("code", code.into()),
                     ("length", length.into()),
@@ -708,6 +714,7 @@ fn parse_open_body(
         capabilities: capability_set,
         ambiguous,
         capability_issues: issues,
+        capability_occurrences,
         witness: OpenWitness {
             value,
             encoded_bytes: encoded.len(),

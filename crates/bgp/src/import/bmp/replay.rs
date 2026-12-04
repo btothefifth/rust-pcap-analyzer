@@ -378,7 +378,7 @@ pub(crate) fn replay_record(
                                             // Source-neutral imported route carrier; embedded UPDATE
                                             // type 2 remains bound by the exact original message range.
                                             0,
-                                            routes,
+                                            &routes,
                                             parsed.issues,
                                             EnvelopeDetails {
                                                 message_detail: Some(details.clone()),

@@ -310,6 +310,7 @@ mod tests {
             },
             capability_issues: Vec::new(),
             ambiguous: false,
+            capability_occurrences: Vec::new(),
             witness: OpenWitness {
                 value: Json::Null,
                 encoded_bytes: 0,

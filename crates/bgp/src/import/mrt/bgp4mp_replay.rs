@@ -1236,7 +1236,7 @@ pub(crate) fn replay_message_record(
                 },
                 generation,
                 0,
-                imported_records,
+                &imported_records,
                 issues,
                 EnvelopeDetails {
                     message_detail: Some(details),
