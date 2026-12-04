@@ -1,30 +1,13 @@
 # Bounded BGP candidate route state
 
-## Captured BGP producer parity — source candidate
+## Captured observations
 
-The captured producer extension in [BGP_PRODUCER.md](BGP_PRODUCER.md) stages
-`decode_pcap` state until complete budget and output checks succeed. It binds
-source/session/capture context, retains both OPEN directions and repeated
-advertisements, exposes exact capability and path-attribute occurrences, and
-uses the first ordinary path-attribute occurrence as the only semantic candidate
-(subject to its own validation) while retaining later occurrences with explicit
-discard dispositions. Repeated
-MP_REACH_NLRI or MP_UNREACH_NLRI requires session reset. Repeated OPENs
-no longer infer a new generation. A missing session produces unknown generation,
-not another session's state. Negotiation and all authority claims remain false.
-
-Imported normalizer bytes and import/state/replay partition, clock, checkpoint
-and boundary contracts remain unchanged. The new occurrence value coordinates
-are validated by state admission and excluded from state/association path
-identity, while their evidence is retained. Captured output gains additive fields;
-strict consumers and event hashes must account for the documented migration.
-
-This worker has not executed Rust. New native tests are authored, not passing
-receipts. Earlier Windows evidence is historical; complete-checkout application,
-native workspace matrices, cross-platform/runtime, live, scale, fuzz, secure and
-normative qualification remain open. External source verification and adapters
-are outside this producer. Review findings and exact remaining boundaries are
-recorded in the producer contract and returned handoff.
+Captured observations come from the producer specified in
+[BGP_PRODUCER.md](BGP_PRODUCER.md). The capability and path-attribute
+occurrence coordinates it adds are validated by state admission and excluded
+from state and association path identity; their evidence is retained. Imported
+normalizer bytes and the import, state and replay partition, clock, checkpoint
+and boundary contracts are unchanged by it.
 
 ## Atomic ordered replay wrapper
 
@@ -43,7 +26,7 @@ of the replay wrapper is a separate outstanding acceptance gate.
 ## Read-only downstream association seam
 
 [BGP_ASSOCIATION.md](BGP_ASSOCIATION.md) describes the separate opt-in
-`deep::bgp_association` API. `RouteBatch::from_candidate_state` borrows a snapshot,
+`analysis::association` API. `RouteBatch::from_candidate_state` borrows a snapshot,
 preserves active and inactive journal witnesses and boundary notes, and records
 the exact snapshot hash. It neither applies nor changes a route observation.
 Inactive, quarantined and conflicting records cannot become a unique current
@@ -53,15 +36,10 @@ replay, generation, withdrawal and quarantine contracts below are unchanged.
 Association is caller-policy compatibility only, not RIB, best-path,
 reachability, attack, causality or source authority. Batch/checkpoint partitions
 remain visible and never merge; the union of candidates is not an endpoint RIB.
-The worker did not have Rust tooling and therefore did not run the new native
-tests. The integrator ran them, plus the complete product/workspace gates, in
-the local Windows checkout; historical state/import receipts do not replace
-that fresh evidence.
 
 ## Imported-context extension
 
-[BGP_IMPORT.md](BGP_IMPORT.md) is the controlling extension for contextual imports
-based on `1de3c4f4b30a67eea8ee752144b39867995bb51a`. Contextual namespaces add
+[BGP_IMPORT.md](BGP_IMPORT.md) is the controlling extension for contextual imports. Contextual namespaces add
 source schema/version, immutable batch/hash/length, checkpoint and peer/local
 identity. Explicit successor boundaries are required after the first generation.
 A changed batch/checkpoint is a distinct view, not continuation of an old RIB.
@@ -74,20 +52,12 @@ unchanged; the namespace and implicit higher-generation policy there apply only
 to those legacy/captured paths. New legacy normalizer output uses null generation,
 not the historic zero placeholder (which remains accepted as unknown on input).
 See BGP_IMPORT.md for bounds, migration and exact boundary/replay behavior.
-The worker could not run native Rust checks; the integrator subsequently ran
-the native checks for this extension in the complete local Windows checkout.
-
-Base reviewed: `9522078ffaa698602f664fbf3365e00733ad6951`.
-
-This is an **opt-in source candidate** with local Windows native acceptance for
-the reviewed tree. Earlier Windows receipts describe the accepted baseline;
-the fresh extension-specific evidence is recorded in `VALIDATION.md`.
 
 ## Ownership and non-authority
 
-`pcap_evidence_product::deep::bgp_state` consumes the existing normalized
-`pcap-evidence.bgp.route-evidence.v1` value returned by `deep::bgp::decode_pcap`
-or `deep::bgp::normalize_imported`. It does not parse another BGP wire format,
+`pcap_evidence_bgp::rib::legacy::candidate_state` consumes the existing normalized
+`pcap-evidence.bgp.route-evidence.v1` value returned by `session::decode::decode_pcap`
+or `import::context::normalize_imported`. It does not parse another BGP wire format,
 reimplement a session decoder, select a best path, reconstruct an endpoint RIB,
 or authenticate a source. There is no external service, adapter, cross-source
 join, new dependency, new CLI switch, or automatic change to existing event,
@@ -163,25 +133,27 @@ those reconstructed attributes remains open work.
 
 ### Connecting captured decoding without partial decoder-state commits
 
-Use one `bgp::SessionState` for each caller-established source/session. The
+Use one `SessionState` for each caller-established source/session. The
 candidate consumer is independent and can contain several isolated sessions.
 This wrapper stages the existing decoder's mutation until candidate admission
 succeeds; it does not alter either decoder's public output:
 
 ```rust
-use pcap_evidence_core::{provenance::EvidenceBytes, Result};
-use pcap_evidence_product::deep::{bgp, bgp_state, Limits};
+use pcap_evidence_bgp::rib::legacy::candidate_state::{ApplyOutcome, CandidateState, Observation};
+use pcap_evidence_bgp::session::{decode::decode_pcap, layout::SessionState};
+use pcap_evidence_bgp::wire::PcapMetadata;
+use pcap_evidence_core::{depth::Limits, provenance::EvidenceBytes, Result};
 
 fn apply_captured(
     bytes: &EvidenceBytes,
-    metadata: bgp::PcapMetadata,
-    decoder: &mut bgp::SessionState,
-    candidates: &mut bgp_state::CandidateState,
+    metadata: PcapMetadata,
+    decoder: &mut SessionState,
+    candidates: &mut CandidateState,
     limits: &Limits,
-) -> Result<bgp_state::ApplyOutcome> {
+) -> Result<ApplyOutcome> {
     let mut next_decoder = decoder.clone();
-    let normalized = bgp::decode_pcap(bytes, metadata, &mut next_decoder, limits)?;
-    let observation = bgp_state::Observation::from_normalized(&normalized, None, limits)?;
+    let normalized = decode_pcap(bytes, metadata, &mut next_decoder, limits)?;
+    let observation = Observation::from_normalized(&normalized, None, limits)?;
     let result = candidates.apply(observation)?;
     *decoder = next_decoder;
     Ok(result)
@@ -269,12 +241,12 @@ and no active winner is shown. This is deliberately conservative; a suspect
 withdrawal or reset cannot retroactively authorize a selection. This ambiguity
 does not affect other sources/sessions. It is not silently cleared by reusing a
 new generation label. Re-establish a genuinely distinct caller scope for recovery.
-Earlier receipts are historical; consumers must use the latest snapshot and its
+Consumers must use the latest snapshot and its
 reclassified outcomes, not cache a prior candidate as permanent truth.
 
 ## Limits and failure boundaries
 
-The existing `deep::Limits` are reused without a new configuration file:
+The existing `pcap_evidence_core::depth::Limits` are reused without a new configuration file:
 
 | Limit | Consumer meaning |
 |---|---|
@@ -347,7 +319,7 @@ forwards every source/window/generation boundary. Do not infer it from this API.
 
 ## Test vectors and current evidence
 
-`product/tests/fixtures/bgp_state.hex` contains five manually laid-out wire
+`crates/product/tests/fixtures/bgp_state.hex` contains five manually laid-out wire
 messages. The UPDATE announcement is 45 bytes: 19-byte header, two zero withdrawal
 length bytes, two attribute-length bytes, 18 attribute bytes, four prefix bytes.
 The attribute extents are `[23,27)`, `[27,34)`, `[34,41)` and the prefix is
@@ -356,9 +328,8 @@ The attribute extents are `[23,27)`, `[27,34)`, `[34,41)` and the prefix is
 with code/subcode 6/2 and two data bytes. KEEPALIVE is 19 bytes. The duplicate
 ORIGIN UPDATE is 49 bytes and deliberately retains both attribute witnesses.
 These are synthetic byte vectors, not captured endpoint behavior.
-`python product/tests/bgp_state_vectors.py -v` runs six independent Python
-fixture-arithmetic checks. They passed in the worker and locally; they do not
-execute the Rust normalizer or the new consumer.
+`tools/tests/test_bgp_state_vectors.py` checks the fixture arithmetic
+independently; it does not execute the Rust normalizer or the consumer.
 
 The native suite includes direction/source/session/AFI/SAFI isolation, absent
 withdrawals, generation/notification/reset behavior, replay after reset,

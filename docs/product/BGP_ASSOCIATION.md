@@ -34,31 +34,14 @@ The new v2 surface is implemented and has focused synthetic native evidence only
 when accompanied by the current execution receipt; historical acceptance below
 does not qualify this new schema or imply external-source authenticity.
 
-## Captured BGP producer parity — source candidate
+## Captured observations
 
-The captured producer extension in [BGP_PRODUCER.md](BGP_PRODUCER.md) stages
-`decode_pcap` state until complete budget and output checks succeed. It binds
-source/session/capture context, retains both OPEN directions and repeated
-advertisements, exposes exact capability and path-attribute occurrences, and
-uses the first ordinary path-attribute occurrence as the only semantic candidate
-(subject to its own validation) while retaining later occurrences with explicit
-discard dispositions. Repeated
-MP_REACH_NLRI or MP_UNREACH_NLRI requires session reset. Repeated OPENs
-no longer infer a new generation. A missing session produces unknown generation,
-not another session's state. Negotiation and all authority claims remain false.
-
-Imported normalizer bytes and import/state/replay partition, clock, checkpoint
-and boundary contracts remain unchanged. The new occurrence value coordinates
-are validated by state admission and excluded from state/association path
-identity, while their evidence is retained. Captured output gains additive fields;
-strict consumers and event hashes must account for the documented migration.
-
-This worker has not executed Rust. New native tests are authored, not passing
-receipts. Earlier Windows evidence is historical; complete-checkout application,
-native workspace matrices, cross-platform/runtime, live, scale, fuzz, secure and
-normative qualification remain open. External source verification and adapters
-are outside this producer. Review findings and exact remaining boundaries are
-recorded in the producer contract and returned handoff.
+Captured observations come from the producer specified in
+[BGP_PRODUCER.md](BGP_PRODUCER.md). The capability and path-attribute
+occurrence coordinates it adds are validated by state admission and excluded
+from state and association path identity; their evidence is retained. Imported
+normalizer bytes and the import, state and replay partition, clock, checkpoint
+and boundary contracts are unchanged by it.
 
 ## Replay-aware receipts and coverage
 
@@ -74,23 +57,17 @@ generation, clock labels, provenance and the candidate snapshot hash. Pass its
 `routes()` to `associate` and keep its `encode()` beside the association result.
 Namespace/flow context and policy remain explicit caller inputs. This does not
 change association matching, infer clock or namespace equivalence, authenticate
-external data or wire a production join. The new wrapper's native tests have not
-been executed by the authoring worker; prior association acceptance is historical.
+external data or wire a production join.
 
-`pcap_evidence_product::deep::bgp_association` is an opt-in, read-only association
+`pcap_evidence_bgp::analysis::association` is an opt-in, read-only association
 seam over normalized BGP observations and independently produced internal flow
 or security records. Its output schema is `pcap-evidence.bgp.association.v1`;
 its evidence wrapper is `pcap-evidence.association-input.v1`. A structural output
 schema is supplied in `docs/schemas/bgp.association.schema.json`. Neither schema verifies a
 producer, a packet, an internal event, or a correlation policy.
 
-**Locally native-accepted on Windows; not production-qualified.** The authoring
-worker executed eight independent Python vector tests but had no Cargo, rustc,
-rustfmt or Clippy. The integrator then applied the complete patch in an isolated
-checkout and ran the 40 Rust association tests, workspace and product checks,
-release product coverage, Clippy, the Python vectors and the repository
-validators. Linux/macOS runtime, live, scale, fuzz, security and normative
-qualification remain open.
+Not production-qualified: Linux/macOS runtime, live, scale, fuzz, security and
+normative qualification remain open.
 
 ## Scope and authority
 
@@ -116,7 +93,7 @@ caller data, never synthesized packet evidence.
 ## Typed input APIs
 
 - `RouteEvidence::from_normalized(&Json, route_index, &RouteContext, &Limits)`
-  first uses the existing `bgp_state::Observation` validation seam. The
+  first uses the existing `candidate_state::Observation` validation seam. The
   `from_observation` alternative accepts a previously constructed observation
   and rechecks the new consumer's limits. Each route keeps its full normalized
   envelope, original route index, attributes, packet/source ranges, hashes,
@@ -154,11 +131,12 @@ source ID, IP address, port, path attribute, timestamp or similar spelling.
 For example, connect an existing candidate snapshot without mutating it:
 
 ```rust
-use pcap_evidence_core::Result;
-use pcap_evidence_product::deep::{bgp_association as association, bgp_state, Limits};
+use pcap_evidence_bgp::analysis::association;
+use pcap_evidence_bgp::rib::legacy::candidate_state::CandidateState;
+use pcap_evidence_core::{depth::Limits, Result};
 
 fn inspect_snapshot(
-    state: &bgp_state::CandidateState,
+    state: &CandidateState,
     context: &association::RouteContext,
     internal: &[association::InternalEvidence],
     policy: &association::Policy,
@@ -169,7 +147,7 @@ fn inspect_snapshot(
 }
 ```
 
-A normalized `bgp::decode_pcap` result can instead pass directly through
+A normalized `session::decode::decode_pcap` result can instead pass directly through
 `RouteEvidence::from_normalized`. This path describes an observation, not an
 assertion that its route remains active. For active-state context use the snapshot
 adapter. Do not share captured decoder state across unrelated sessions; the
@@ -278,7 +256,7 @@ with identical entries produces identical output. This is not a claim that
 reordering `CandidateState::apply` operations would leave its state unchanged.
 Duplicate occurrence counts are evidence of the supplied input, not votes.
 
-All entry points take existing `deep::Limits`:
+All entry points take `pcap_evidence_core::depth::Limits`:
 
 | Limit | Association meaning |
 |---|---|
@@ -357,18 +335,11 @@ intervals, signed extremes, input permutations, duplicates/conflicts, retained
 provenance, malformed/unsupported dimensions, false authority flags and atomic
 limits. It also consumes the fixed time TSV vectors.
 
-`python product/tests/bgp_association_vectors.py -v` executes eight independent
-Python checks over nine hand-calculated time cases and seven prefix cases. These
-checks passed in the worker and locally; they remain a separate arithmetic
-oracle and do not replace the native tests.
+`tools/tests/test_bgp_association_vectors.py` checks hand-calculated time and
+prefix cases. It is a separate arithmetic oracle and does not replace the Rust
+tests in `crates/product/tests/it/bgp_association.rs`.
 
-The complete isolated patch application, native association tests, workspace
-and product matrices, release product coverage, Clippy, root validator and
-portable product validator passed in the local Windows checkout. No existing
-tests, APIs, dependencies or event contracts were removed or loosened.
-Platform/runtime, live/scale/fuzz/security and normative qualification remain
-open before any automatic consumer or
-production integration. External ingestion is not part of this module.
+External ingestion is not part of this module.
 
 The persisted route adapter supplies native action/current disposition on both
 sides through typed APIs. The report retains `native_disposition` on adapted route

@@ -3,7 +3,7 @@
 This document defines the incremental MRT source-evidence surface in the
 [BGP completion contract](BGP_COMPLETION.md) and preserves the MRT, BMP, and
 captured-store contracts. The support matrix declares it as
-[BGP-S013](bgp-support-matrix.json). Optional per-field comparison has a native
+[BGP-S013](BGP_COMPLETION.md#support-matrix). Optional per-field comparison has a native
 producer, CLI field, and Python conversion path. Its owning sources are
 `product/src/deep/bgp_evidence.rs`,
 `product/src/bin/pcap_depth_support/bgp_stream_commands.rs`, and

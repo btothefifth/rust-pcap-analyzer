@@ -1,55 +1,12 @@
 # Protocol-depth and history contract
 
-## BGP candidate route-state consumer — additive source candidate
-
-The separate `deep::bgp_state` API is specified in [BGP_STATE.md](BGP_STATE.md). It consumes
-normalized captured/imported observations with exact inherited provenance,
-source/session/generation/direction isolation, explicit replay and withdrawal
-outcomes, conflict alternatives and fail-closed identity quarantine. Candidate
-state is not an endpoint RIB, best path, causal proof or authoritative source.
-There is no automatic change to existing decoder/event/CLI output, no cross-source
-join and no new dependency.
-
-This is a historical route-state acceptance receipt, not current validation.
-That review repaired payload digest computation, missing-direction state
-mutation and attribute-local MP bounds. Later producer work also added direct
-budget/state staging and RFC 7606 duplicate dispositions. Broader
-capability/session semantics and Linux/runtime, live, scale, fuzz and normative
-qualification remain open; see the current implementation pointer for the
-latest local validation evidence.
-
-## DNP3 workflow candidate — native gates run locally
-
-The additive worker slice based on
-`fcbfddbf5565b25e46d9849aef39698c47713bbc` is specified in
-[../DNP3_WORKFLOWS.md](../DNP3_WORKFLOWS.md). It preserves the reviewed root layouts
-and adds bounded link admissibility, source-bound confirm/unsolicited/class/event/
-time observations, stricter witness-verified candidate pairing, duplicate/conflict
-boundaries, rejected-link ranges, and incomplete-safe root/streaming/deep projections.
-Root complete-message object completion is retained; bounded Group 0 attribute
-envelopes and root Group 70 free-format file-object variations 3--8 are now
-supported as exact, hash-safe evidence; bounded opt-in multi-APDU candidate
-reconciliation is now available, while endpoint-authoritative completion, Group 70
-authentication variation 2 and secure semantics remain open. A separate
-TCP-only streaming confirmation projection is now integrated on top of verified
-fragment witnesses; generic transactions and UDP datagram boundaries remain
-unchanged.
-
-The worker environment lacked Rust and returned only reference-vector/package
-receipts; those receipts are not native proof. This isolated Windows integration
-has now passed fresh root format/build/test/clippy, product debug/release and
-feature-matrix gates, streaming debug/release and clippy gates, and the focused
-DNP3 workflow suites. Those results validate this candidate slice, not complete
-protocol or release qualification. Full platform/live, scale, fuzz, external
-corpus, secure and normative gates remain open. The next smallest semantic slice
-is an independent DNP3 endpoint-authoritative file-transfer/reconciliation or secure-semantics
-package with an explicit review of the recent Group 70 integration, streaming
-integration, and other relevant implemented pieces.
-
-This document is the controlling contract for the additive protocol-depth
-implementation introduced after the product baseline. It extends
-[IMPLEMENTATION_HANDOFF.md](IMPLEMENTATION_HANDOFF.md); it does not replace the
-core capture, streaming, provenance, or history contracts.
+This is the controlling contract for protocol depth (`pcap-depth`, the
+`depth_*` event extensions and `depth.v2` reports) and its history continuation.
+It does not replace the capture, streaming, provenance or history contracts.
+BGP route state is specified in [BGP_STATE.md](BGP_STATE.md) and the BGP
+documents next to it; DNP3 workflows, confirmations and Group 70 file objects
+in [DNP3_WORKFLOWS.md](../DNP3_WORKFLOWS.md). Earlier slice and handoff notes
+are in the [archive](../archive/2026/product/).
 
 The depth layer is a bounded observer of captured bytes. It is not an endpoint
 emulator, a packet repairer, an attack detector, a device controller, or a

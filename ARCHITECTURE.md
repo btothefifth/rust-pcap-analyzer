@@ -102,5 +102,5 @@ mirrors the entrypoint and is not the acceptance signal; acceptance is a local
 - [docs/streaming/CONTRACT.md](docs/streaming/CONTRACT.md): the streaming
   event contract, including transactions and confirmations.
 - [docs/API.md](docs/API.md): the library API and the JSON representation.
-- [docs/implementation/ARCHITECTURE_PLAN.md](docs/implementation/ARCHITECTURE_PLAN.md):
-  the refactor that produced this layout, with its progress table.
+- [docs/archive/2026/implementation/ARCHITECTURE_PLAN.md](docs/archive/2026/implementation/ARCHITECTURE_PLAN.md):
+  the refactor that produced this layout, with its progress table (archived).

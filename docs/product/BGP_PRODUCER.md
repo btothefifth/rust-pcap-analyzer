@@ -1,17 +1,17 @@
 # Bounded captured BGP producer contract
 
-Source candidate against `9a90973d395305442f0aee435b224c31b9c31ae1`.
-This extension governs direct captured decoding in `deep::bgp::decode_pcap`.
+This contract governs direct captured decoding in
+`pcap_evidence_bgp::session::decode::decode_pcap`.
 It does not replace [BGP_IMPORT.md](BGP_IMPORT.md), [BGP_STATE.md](BGP_STATE.md),
 [BGP_REPLAY.md](BGP_REPLAY.md), or [BGP_ASSOCIATION.md](BGP_ASSOCIATION.md).
-Native acceptance is **not established by the authoring worker**. See
-[VALIDATION.md](VALIDATION.md); earlier receipts are historical evidence only.
+Acceptance is the local gates (`python3 scripts/check.py full`); see
+[STATUS](../STATUS.md). Earlier receipts in the archive are historical evidence only.
 
 ## Ownership and entry points
 
 `decode_pcap(&EvidenceBytes, PcapMetadata, &mut SessionState, &Limits)` retains its
 signature and returns the existing `pcap-evidence.bgp.route-evidence.v1` envelope.
-The private `bgp::producer` module owns captured admission, resource accounting,
+The private `wire::producer` module owns captured admission, resource accounting,
 OPEN evidence retention and transactional publication. No dependency, I/O,
 source adapter, event type, CLI switch, socket, persistence, or external service
 is introduced. Existing captured framing and imported normalization stay separate.
@@ -56,7 +56,7 @@ OPEN whose output budget is exhausted, and a NOTIFICATION whose generation would
 overflow. There is no partial iterator, callback, hidden eviction, weaker retry,
 or assertion that a rejected message was clean.
 
-The existing `deep::Limits` are reused:
+`pcap_evidence_core::depth::Limits` is reused:
 
 | Limit | Captured producer boundary |
 |---|---|
@@ -329,13 +329,7 @@ The typed ASN4 OPEN occurrence also passes through a generated, handshake-bearin
 PCAP into `pcap-depth` output; larger extended UPDATEs have a framer/direct-decoder
 test but no equivalent PCAP receipt yet.
 
-Required native runs include the new producer target, existing BGP import/state/
-replay/association and producer unit tests, real `pcap-depth` regression, root,
-product and streaming fmt/check/build/test/Clippy, release and feature matrices.
-The authoring worker lacked the Rust toolchain, so its Python/static/patch checks
-were not native proof. The integrator then repaired one default-depth compatibility
-issue and six Clippy test-fixture issues in an isolated Windows checkout. Fresh
-native format, workspace check/test/Clippy, product release test/Clippy, vector,
-root validation and portable product gates now pass for this slice. No new Linux
-runtime, live, scale, fuzz, secure, external-source verification, adapter or
-normative qualification is claimed.
+The local gates run the producer tests, the BGP import, state, replay and
+association tests, the `pcap-depth` regressions, and the release and feature
+matrices. No Linux runtime, live, scale, fuzz, secure, external-source
+verification, adapter or normative qualification is claimed.

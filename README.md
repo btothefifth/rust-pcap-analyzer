@@ -70,6 +70,6 @@ build and run offline. Python is used for the local gate
 - [Library API](docs/API.md) and [file formats](docs/FORMAT.md)
 - [Architecture](ARCHITECTURE.md): crates, pipeline and rules
 - [Status](docs/STATUS.md), [contributing and local checks](CONTRIBUTING.md) and the
-  [architecture plan](docs/implementation/ARCHITECTURE_PLAN.md)
+  archived [architecture plan](docs/archive/2026/implementation/ARCHITECTURE_PLAN.md)
 - [Architecture decisions](docs/adr/README.md), including the [evidence policy](docs/adr/0001-evidence-policy.md), and [source references](docs/SOURCES.md)
 - [MIT license](LICENSE)

@@ -28,17 +28,30 @@ Checked by `python3 scripts/check.py full` on the current tree (see
   [PROTOCOL_MATRIX](PROTOCOL_MATRIX.md) and [product/PROTOCOLS](product/PROTOCOLS.md).
 - **C ABI** (`pcap-evidence-ffi`) over snapshot analysis, with a linked C test.
 
-## In progress
+## Open work
 
-The architecture refactor in
-[`implementation/ARCHITECTURE_PLAN.md`](implementation/ARCHITECTURE_PLAN.md).
-Done: one Cargo workspace under `crates/`, one integration-test binary per
-crate, one gate script, one fuzz crate, a dependency-free kernel crate
-(`crates/core`), shared test support (`crates/testkit`), and a parity test that
-pins every difference between the snapshot and streaming engines
-(`crates/stream/tests/it/parity/`). The remaining phases remove the duplicated
-transport and protocol implementations and split BGP into its own crate. Until
-they land, expect the same behaviour to be implemented in more than one crate.
+The architecture refactor is complete as planned: one Cargo workspace under
+`crates/` with a dependency-free kernel (`core`), one protocol crate
+(`protocols`), BGP in its own crate, shared test support (`testkit`), v2 output
+schemas validated by the `schemas` gate, and a parity test that pins every
+remaining difference between the snapshot and streaming engines
+(`crates/stream/tests/it/parity/`). Its plan, with a progress table that lists
+each deviation, is archived at
+[`archive/2026/implementation/ARCHITECTURE_PLAN.md`](archive/2026/implementation/ARCHITECTURE_PLAN.md).
+Left open there:
+
+- Protocols: Modbus messages still have public fields; DNP3 Group 70 file
+  objects are read by three decoders with different accepted layouts; in the
+  stream engine a non-budget analyzer error mid-window is a protocol issue, and
+  the messages it prevented from decoding are unknown to the correlator.
+- Correlation: an unfinished DNP3 transport reassembly (a first segment with no
+  final one) is not a competing observation.
+- BGP: the module split is mostly done; some files keep several concerns (see
+  the P6 row). BGP and history store outputs keep their v1 encodings: 64-bit
+  values are numbers, and BGP keeps its own span and packet shapes.
+- Schemas: the BGP import, replay and query outputs, the history store outputs
+  and `depth-run.v1` have no schema file; open protocol data is checked only
+  for the integer rule.
 
 ## Backlog
 
@@ -48,8 +61,6 @@ allowlist row so it cannot change silently.
 - The streaming HTTP/1 detector selects SIP traffic as HTTP and then reports a
   framing error (`crates/product/tests/fixtures/sip.pcap`). Documented in
   `docs/streaming/CONTRACT.md` (Plugins); the detector itself is unchanged.
-- Streaming merges "timestamp absent" and "timestamp not exact in nanoseconds"
-  into one diagnostic name (P8).
 - Snapshot decodes tunnels only with `--tunnel-depth` (`Config::tunnels`);
   its default walk still reports GRE as an unsupported transport.
 

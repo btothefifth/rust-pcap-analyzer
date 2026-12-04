@@ -1,38 +1,31 @@
 # Additional protocol framing matrix
 
-Current BGP scope, evidence links, and qualification state are maintained in
-[`bgp-support-matrix.json`](bgp-support-matrix.json) under the controlling
-[BGP completion contract](BGP_COMPLETION.md). The older slice notes below are
-historical implementation receipts, not a claim of complete BGP support.
+BGP scope, evidence links and qualification state are in the
+[BGP support matrix](BGP_COMPLETION.md#support-matrix) of the
+[BGP completion contract](BGP_COMPLETION.md); the BGP library modules are listed
+in [API.md](../API.md#bgp-modules).
 
-## BGP candidate route-state consumer — additive source candidate
+## BGP candidate route state
 
-The separate `deep::bgp_state` API is specified in [BGP_STATE.md](BGP_STATE.md). It consumes
-normalized captured/imported observations with exact inherited provenance,
-source/session/generation/direction isolation, explicit replay and withdrawal
-outcomes, conflict alternatives and fail-closed identity quarantine. Candidate
-state is not an endpoint RIB, best path, causal proof or authoritative source.
-There is no automatic change to existing decoder/event/CLI output, no cross-source
-join and no new dependency.
+`pcap_evidence_bgp::rib::legacy::candidate_state`, specified in
+[BGP_STATE.md](BGP_STATE.md), consumes normalized captured and imported
+observations with their inherited provenance, keeps sources, sessions,
+generations and directions apart, reports replay and withdrawal outcomes and
+conflicting alternatives, and quarantines identities it cannot verify. Candidate
+state is not an endpoint RIB, a best path, causal proof or an authoritative
+source, and it joins nothing across sources. Producer budget parity, broader
+capability and session semantics, live, scale, fuzz and normative qualification
+remain open.
 
-The worker authored 31 native tests; the candidate was then reviewed and passed
-the local Windows native product/workspace gates. The accepted review repaired
-payload digest computation, missing-direction state mutation and attribute-local
-MP bounds. Direct producer budget parity, broader capability/session semantics,
-Linux/runtime, live, scale, fuzz and normative qualification remain open.
+## DNP3 fragment and streaming confirmation candidates
 
-## DNP3 fragment and streaming confirmation candidates — Windows native acceptance
-
-Accepted root/streaming base: `d9f7c4fbb80c5355643b241fafb9c7687091a1b5`.
-The root and streaming implementations maintain separate output seams; neither
-changes the generic transaction path. See DNP3 workflow coverage for current
-behavior and explicit limits.
-The root slice provides `correlate::dnp3_confirmation_candidates`, a reusable
-CRC-checked fragment witness verifier, and separate analysis/JSON fields
-`dnp3_confirmation_candidates` and `dnp3_confirmation_error`. The streaming
-slice adds a separate `dnp3.confirmation_candidate` event projection for
-verified TCP fragments, bounded by capture/session/window/generation and exact
-participant evidence. It does not replace or change `transaction_candidates`.
+The snapshot path provides `correlate::dnp3_confirmation_candidates`, a
+CRC-checked fragment witness verifier, and the analysis fields
+`dnp3_confirmation_candidates` and `dnp3_confirmation_error`. The streaming path
+adds a `dnp3.confirmation_candidate` event for verified TCP fragments, bounded by
+capture, session, window, generation and exact participant evidence. Neither
+replaces or changes `transaction_candidates`; see
+[DNP3_WORKFLOWS.md](../DNP3_WORKFLOWS.md) for behavior and limits.
 
 One verified CONFIRM and one eligible response fragment in a flow can produce
 `candidate_confirmation` only with reversed individual addresses, opposite
@@ -43,29 +36,17 @@ transport-complete fragment need not belong to a complete application message;
 this does not decode or complete its object body. Header bytes, source spans,
 link CRC dependencies and all packet witnesses remain explicit.
 
-**This worker has not executed Rust.** Cargo, rustc, rustfmt and Clippy were absent
-in the Debian Linux worker. Native command attempts are BLOCKED, not PASS. The
-38 new Rust tests are authored coverage only. Independent Python checks passed
-for 33 fixed link vectors, 15 header-relation cases and an eight-packet capture's
-lengths, CRCs, hashes, IPv4/TCP checksums, header offsets and timestamp integers.
-Those checks do not execute the Rust verifier, grouping, JSON or CLI. See
-[../DNP3_WORKFLOWS.md](../DNP3_WORKFLOWS.md) and the returned validation receipts.
-
-The worker receipt is historical evidence of its unavailable Rust toolchain. The
-exact patched worktree has since passed fresh Windows native format, debug/release,
-build, warnings-denied Clippy, product, and streaming gates. Linux/macOS runner
-receipts remain open and are not inferred from Windows. Secure authentication,
-endpoint acceptance/effects, causality and normative conformance are not claimed.
-The streaming projection is TCP-only and does not pair separate UDP datagrams;
-the generic transaction path remains untouched. Cross-platform CI/runtime
-evidence, endpoint-authoritative cross-APDU file-transfer/reconciliation, Group 70 authentication and
-secure file semantics, platform/live, scale, fuzz and external-corpus
-qualification remain open.
+The streaming projection is TCP-only and does not pair separate UDP datagrams.
+Secure authentication, endpoint acceptance and effects, causality,
+endpoint-authoritative cross-APDU file transfer, Group 70 authentication and
+secure file semantics, live, scale, fuzz, external-corpus and normative
+qualification are not claimed.
 
 Entries below are **metadata-only source implementations, not native-qualified
 full protocol implementations**. Each is independent of external parser
-libraries. Sources are in product/src/protocols/; supplemental L2 admission is
-in product/src/layer.rs. Runtime recognition can remain ambiguous. A separate,
+libraries. The decoders are in `crates/protocols/src/`, dispatched from
+`crates/product/src/protocols/`; supplemental L2 admission is in
+`crates/product/src/layer.rs`. Runtime recognition can remain ambiguous. A separate,
 deeper observer is documented in
 [DEPTH_CONTRACT.md](DEPTH_CONTRACT.md) and is opt-in; it does not upgrade these
 rows to full protocol support.

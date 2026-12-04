@@ -32,12 +32,20 @@ pub struct Parser {
     last_frame: u64,
     requires_cut: bool,
 }
+/// The stream framers a [`Parser`] continues across a stored history range.
+pub const PROTOCOLS: [&str; 7] = [
+    "modbus",
+    "dnp3",
+    "iso_cotp",
+    "s7",
+    "iec104",
+    "enip_cip",
+    "opcua_tcp",
+];
+
 impl Parser {
     pub fn new(protocol: &str, limits: Limits, context: Context) -> Result<Self> {
-        if !matches!(
-            protocol,
-            "modbus" | "dnp3" | "iso_cotp" | "s7" | "iec104" | "enip_cip" | "opcua_tcp"
-        ) {
+        if !PROTOCOLS.contains(&protocol) {
             return Err(bad("continuation_protocol", 0, "unsupported stream framer"));
         }
         limits.validate()?;

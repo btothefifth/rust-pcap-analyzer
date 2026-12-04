@@ -34,8 +34,10 @@ that the applications enforce an aggregate storage budget.
 
 ## Review and continuation
 
-Start with `docs/implementation/ARCHITECTURE_PLAN.md`. It lists the
-architectural findings, the target crate layout and the ordered work packages.
+Start with `ARCHITECTURE.md` (the crates, the pipeline and where each concern
+lives) and `docs/STATUS.md` (what works, what is open). The architecture refactor
+plan that produced this layout is archived in
+`docs/archive/2026/implementation/ARCHITECTURE_PLAN.md`.
 Validate locally; hosted CI is a mirror and never the acceptance signal.
 Keep local checks, hosted CI, normative qualification, scale evidence, and
 endpoint/source authority distinct.

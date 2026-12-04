@@ -1,6 +1,6 @@
 # Restartable captured BGP source journal
 
-`deep::bgp_store` is the Phase 5 persistence boundary for captured BGP evidence.
+`pcap_evidence_bgp::store::captured` is the Phase 5 persistence boundary for captured BGP evidence.
 It persists source records, not trusted derived state. The format has no runtime
 dependencies and uses explicit little-endian fields so the same bytes are
 readable on Windows and Linux.
@@ -25,7 +25,7 @@ authentication statement, or proof that the capture is complete.
 
 ## Replay and query
 
-`bgp_store::replay` creates a new `CapturedSessionManager` and feeds every exact
+`store::captured::replay` creates a new `CapturedSessionManager` and feeds every exact
 source record through the normal wire decoder, session observer, and Adj-RIB-In
 candidate reducer. It never loads a serialized state projection as authority.
 Rejected message/boundary records remain counted; successful and ended session

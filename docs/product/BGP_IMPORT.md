@@ -1,30 +1,13 @@
 # Bounded imported BGP evidence context
 
-## Captured BGP producer parity — source candidate
+## Captured observations
 
-The captured producer extension in [BGP_PRODUCER.md](BGP_PRODUCER.md) stages
-`decode_pcap` state until complete budget and output checks succeed. It binds
-source/session/capture context, retains both OPEN directions and repeated
-advertisements, exposes exact capability and path-attribute occurrences, and
-uses the first ordinary path-attribute occurrence as the only semantic candidate
-(subject to its own validation) while retaining later occurrences with explicit
-discard dispositions. Repeated
-MP_REACH_NLRI or MP_UNREACH_NLRI requires session reset. Repeated OPENs
-no longer infer a new generation. A missing session produces unknown generation,
-not another session's state. Negotiation and all authority claims remain false.
-
-Imported normalizer bytes and import/state/replay partition, clock, checkpoint
-and boundary contracts remain unchanged. The new occurrence value coordinates
-are validated by state admission and excluded from state/association path
-identity, while their evidence is retained. Captured output gains additive fields;
-strict consumers and event hashes must account for the documented migration.
-
-This worker has not executed Rust. New native tests are authored, not passing
-receipts. Earlier Windows evidence is historical; complete-checkout application,
-native workspace matrices, cross-platform/runtime, live, scale, fuzz, secure and
-normative qualification remain open. External source verification and adapters
-are outside this producer. Review findings and exact remaining boundaries are
-recorded in the producer contract and returned handoff.
+Captured observations come from the producer specified in
+[BGP_PRODUCER.md](BGP_PRODUCER.md). The capability and path-attribute
+occurrence coordinates it adds are validated by state admission and excluded
+from state and association path identity; their evidence is retained. Imported
+normalizer bytes and the import, state and replay partition, clock, checkpoint
+and boundary contracts are unchanged by it.
 
 ## Typed feed replay consumer
 
@@ -53,19 +36,10 @@ The association namespace and comparison policy are explicit caller assertions,
 not a source-specific adapter or an automatic cross-source join. Neither imported
 nor captured evidence is preferred. Time labels and reported uncertainty never
 establish packet order, clock accuracy, reachability, attack or causality.
-The worker's unrun checks are documented separately in VALIDATION.md; the
-integrator subsequently ran the complete association and product/workspace
-native gates in the local Windows checkout.
-
-Source candidate based on `1de3c4f4b30a67eea8ee752144b39867995bb51a`.
-The worker host lacked Cargo/rustc/rustfmt/Clippy, but this exact reviewed tree
-has since passed the local Windows native product/workspace gates listed in
-`VALIDATION.md`. No live, cross-platform runtime, scale, fuzz, secure or
-normative claim is made.
 
 ## Ownership and API
 
-`pcap_evidence_product::deep::bgp_import` is an opt-in normalization seam, not a
+`pcap_evidence_bgp::import::context` is an opt-in normalization seam, not a
 feed adapter. It performs no I/O, network lookup, credential handling, packet
 reconstruction, external-source preference, flow join or route selection.
 The normalized envelope remains `pcap-evidence.bgp.route-evidence.v1`.
@@ -99,12 +73,12 @@ The normalized envelope remains `pcap-evidence.bgp.route-evidence.v1`.
 
 Public context types are caller-owned data. Parsing/normalization methods bound
 that data before retaining or serializing it. A consumer obtains validated,
-immutable context through `bgp_state::Observation::import_context()` and its
+immutable context through `candidate_state::Observation::import_context()` and its
 boundary through `import_boundary()`; it cannot mutate a retained observation.
 
 ## Compatibility and output migration
 
-`bgp::normalize_imported` keeps its signature and observation struct. It now
+`import::context::normalize_imported` keeps its signature and observation struct. It now
 validates metadata, canonical IP-prefix input and bounded path collections
 before allocating its normalized tree. New legacy output sets `generation`,
 `direction`, `import_context`, `import_boundary` and wire `evidence` to null.
@@ -178,17 +152,20 @@ select a generation or expire routes. State application is caller order only.
 ## Connecting the APIs
 
 ```rust
-use pcap_evidence_core::Result;
-use pcap_evidence_product::deep::{bgp, bgp_import, bgp_state, Limits};
+use pcap_evidence_bgp::import::context::normalize_with_context;
+use pcap_evidence_bgp::model::source::ImportContext;
+use pcap_evidence_bgp::rib::legacy::candidate_state::{ApplyOutcome, CandidateState, Observation};
+use pcap_evidence_bgp::wire::ImportedRouteObservation;
+use pcap_evidence_core::{depth::Limits, Result};
 
 fn apply_import(
-    input: bgp::ImportedRouteObservation,
-    context: bgp_import::ImportContext,
-    state: &mut bgp_state::CandidateState,
+    input: ImportedRouteObservation,
+    context: ImportContext,
+    state: &mut CandidateState,
     limits: &Limits,
-) -> Result<bgp_state::ApplyOutcome> {
-    let normalized = bgp_import::normalize_with_context(input, context, limits)?;
-    let observation = bgp_state::Observation::from_normalized(&normalized, None, limits)?;
+) -> Result<ApplyOutcome> {
+    let normalized = normalize_with_context(input, context, limits)?;
+    let observation = Observation::from_normalized(&normalized, None, limits)?;
     state.apply(observation)
 }
 ```
@@ -196,12 +173,11 @@ fn apply_import(
 Pass the output of `normalize_boundary` through the same constructor/application
 seam before the next generation. Do not pass `ImportScope` alongside full context;
 that would create two competing scope authorities and is rejected, even if equal.
-These examples are API guidance; the focused native tests and the complete
-local Windows gates are recorded in `VALIDATION.md`.
+These examples are API guidance; the Rust tests are the checked usage.
 
 ## Bounds and atomic failure
 
-Existing `deep::Limits` own all bounds; there are no added quotas or dependencies.
+`pcap_evidence_core::depth::Limits` owns all bounds; there are no added quotas or dependencies.
 Identity strings are nonempty, not whitespace-only, control-free and at most
 `min(1024,input_bytes)` UTF-8 bytes. Hashes are exact lowercase SHA-256 text.
 Metadata totals and typed path collections are preflighted before JSON creation.
@@ -237,8 +213,7 @@ boundaries, clock uncertainty, provenance retention and atomic failure.
 
 The review preserves the accepted fixes for real payload digests, absent direction,
 checked generation increments, duplicate-attribute diagnostics and attribute-local
-multiprotocol parsing. It does not claim those previously accepted tests passed
-again in this worker. Existing producer and consumer tests are not removed.
+multiprotocol parsing.
 
 The producer now stages OPEN state and applies direct output/work/retention
 accounting atomically, so those two earlier findings are repaired. At this
@@ -255,10 +230,7 @@ successful parser return.
 
 ## Focused tests and qualification
 
-`product/tests/bgp_import.rs` contains 33 native tests. The independent
-`product/tests/bgp_import_vectors.py` checks eight synthetic identity/transition
-vectors; it does not execute Rust. The focused tests, the existing BGP state and
-producer tests, product release checks, workspace checks, release Clippy and
-the root/product validation drivers all passed on the local Windows checkout.
-That is native Windows acceptance for this reviewed tree, not platform/runtime,
+The Rust tests are in `crates/product/tests/it/bgp_import.rs`. The independent
+`tools/tests/test_bgp_import_vectors.py` checks synthetic identity and
+transition vectors; it does not execute Rust. Neither is platform/runtime,
 live, scale, sustained-fuzz, secure or normative proof.

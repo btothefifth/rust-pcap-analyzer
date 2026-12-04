@@ -1,145 +1,74 @@
 # API and command-line guide
 
-## Atomic captured BGP session pipeline
+## Library map
 
-`deep::bgp_pipeline::CapturedSessionPipeline` binds one capture namespace, source
-label, and TCP session, then applies each already-framed BGP message atomically
-to the wire decoder, offline session observer, and Adj-RIB-In candidate model.
-It exposes explicit EOR, protocol-reset, gap and transport-generation boundaries;
-ambiguous attributes cannot become active candidates, and a changed immutable
-record identity permanently taints the instance. See
-[product/BGP_PIPELINE.md](product/BGP_PIPELINE.md). `pcap-depth analyze` now
-persists `depth_bgp_pipeline` receipts on BGP message events and
-`depth_bgp_session_summary` on flow-end events. A successful run also publishes
-a sealed `bgp.journal`; `deep::bgp_store` verifies its hash chain and replays the
-exact message bytes, packet spans, and boundaries through a new manager in a
-fresh process. Stateful protocol messages from the
-two reconstructed TCP directions are emitted by completion-evidence order while
-each direction remains decoded in TCP sequence order.
+The workspace crates, from the bottom up ([ARCHITECTURE](../ARCHITECTURE.md)
+has the dependency graph and the pipeline):
 
-`deep::bgp_mrt_store` provides the corresponding source-first persistence path
-for external MRT. It seals exact MRT bytes plus source/checkpoint identity,
-reparses them in a fresh process, and sends safe TABLE_DUMP_V2 observations
-through the same normalized state admission. Collector entries remain
-directionless `collector_candidate` evidence rather than captured Adj-RIB-In.
-See [product/BGP_MRT_STORE.md](product/BGP_MRT_STORE.md).
+| Crate | Package | Holds |
+| --- | --- | --- |
+| `crates/core` | `pcap-evidence-core` | errors, limits, JSON, provenance (`EvidenceBytes`, `Evidence`), capture containers, link/IP/tunnel layers, fragments, TCP tracking and reassembly, publication |
+| `crates/protocols` | `pcap-evidence-protocols` | DNP3 and Modbus/TCP semantics, the transaction correlator, the DNP3 confirmation correlator, the depth decoders and the product framers |
+| `crates/snapshot` | `pcap-evidence` | `engine::analyze` over a whole capture, the JSON report, the packet index |
+| `crates/stream` | `pcap-evidence-stream` | the bounded streaming runner, plugins and the hash-chained event log |
+| `crates/history` | `pcap-evidence-history` | the on-disk TCP journal, range queries and history-app continuation |
+| `crates/bgp` | `pcap-evidence-bgp` | BGP wire decoding, sessions, RIB candidates, MRT/BMP import, sealed stores, replay, policy and association |
+| `crates/product` | `pcap-evidence-product` | `pcap-product` and `pcap-depth`: the protocol registry, the depth sink and the BGP glue |
+| `crates/ffi` | `pcap-evidence-ffi` | the C ABI over snapshot analysis |
 
-## Captured BGP producer parity — source candidate
+### BGP modules
 
-The captured producer extension in [product/BGP_PRODUCER.md](product/BGP_PRODUCER.md) stages
-`decode_pcap` state until complete budget and output checks succeed. It binds
-source/session/capture context, retains both OPEN directions and repeated
-advertisements, exposes exact capability and path-attribute occurrences, and
-leaves duplicate or unresolved scalar summaries unselected. Repeated OPENs
-no longer infer a new generation. A missing session produces unknown generation,
-not another session's state. Negotiation and all authority claims remain false.
+The BGP contracts in `product/` describe each surface; the code is in
+`pcap_evidence_bgp`:
 
-Imported normalizer bytes and import/state/replay partition, clock, checkpoint
-and boundary contracts remain unchanged. The new occurrence value coordinates
-are validated by state admission and excluded from state/association path
-identity, while their evidence is retained. Captured output gains additive fields;
-strict consumers and event hashes must account for the documented migration.
+- `wire` and `session::decode::decode_pcap`: one already-framed message under a
+  bounded `SessionState` ([BGP_PRODUCER](product/BGP_PRODUCER.md)).
+- `pipeline::captured::CapturedSessionPipeline`: one captured TCP session
+  applied atomically to the decoder, the session observer and the Adj-RIB-In
+  candidates, with explicit EOR, reset, gap and generation boundaries
+  ([BGP_PIPELINE](product/BGP_PIPELINE.md)).
+- `store::{captured, mrt_blob, bmp_blob, mrt_stream}`: sealed source journals
+  that replay exact bytes in a fresh process ([BGP_STORE](product/BGP_STORE.md),
+  [BGP_MRT_STORE](product/BGP_MRT_STORE.md), [BGP_BMP](product/BGP_BMP.md)).
+- `import`: MRT and BMP containers and imported context
+  (`import::context::{normalize_with_context, normalize_imported}`,
+  [BGP_IMPORT](product/BGP_IMPORT.md), [BGP_MRT](product/BGP_MRT.md)).
+- `rib`: Adj-RIB-In and the candidate state (`rib::legacy::candidate_state`,
+  [BGP_STATE](product/BGP_STATE.md)).
+- `analysis::{replay, policy, association}` and `persisted`: replay of
+  normalized feeds, explainable policy, evidence association and the persisted
+  consumers ([BGP_REPLAY](product/BGP_REPLAY.md),
+  [BGP_SESSION_RIB_POLICY](product/BGP_SESSION_RIB_POLICY.md),
+  [BGP_ASSOCIATION](product/BGP_ASSOCIATION.md),
+  [BGP_PERSISTED](product/BGP_PERSISTED.md)).
 
-The reviewed producer and pipeline pass local Windows debug/release,
-no-default-feature, formatting, warnings-denied Clippy, and independent-vector
-gates. Cross-platform/runtime, live, scale, fuzz, secure and normative
-qualification remain open. External source verification and adapters are outside
-this producer.
+No BGP output claims RIB installation, best-path selection, endpoint behavior,
+reachability, causality or complete conformance. Captured and imported
+observations share one normalized shape with explicit `captured` and `imported`
+source kinds; imported observations are not wire-verified. Malformed known
+attributes follow their offline discard, treat-as-withdraw or session-reset
+disposition. The [BGP completion contract](product/BGP_COMPLETION.md) holds the
+support matrix.
 
-## Generic normalized BGP replay — source candidate
+### DNP3 confirmation candidates
 
-The opt-in `deep::bgp_replay` API in [product/BGP_REPLAY.md](product/BGP_REPLAY.md) wraps existing contextual
-imported observations in a bounded, ordered feed envelope. It reuses source,
-batch/checkpoint, clock and generation metadata; exact replay is a no-op,
-changed ordered records quarantine the feed, and boundaries remain explicit.
-Pages are staged through the existing candidate reducer before receipt publication.
-
-Replay and association receipts preserve provenance and coverage. Partial or
-unknown feed coverage cannot be upgraded by a final marker or caller association
-context. External-source verification and the caller's adapter remain outside
-this I/O-free module. There is no new CLI/event integration, dependency, endpoint
-RIB, best-path, reachability, attack, causality or source-authority claim.
-
-This addition was not covered by its original worker receipt, but it has since
-passed the current local Windows native Rust and complete-checkout acceptance
-gates. Broader cross-platform, corpus, scale, fuzz, security, and normative
-qualification remains open. Existing BGP/DNP3 behavior is preserved.
-
-## Candidate BGP evidence association (opt-in source candidate)
-
-`deep::bgp_association` provides typed, bounded, read-only association between
-normalized BGP route observations (or a `bgp_state::CandidateState` snapshot)
-and caller-adapted internal flow/security records. An explicit `Policy` owns
-namespace/session/generation/flow/direction, prefix-or-endpoint and clock-window
-comparison. All compatible alternatives and unresolved witnesses are retained;
-no first/last/best-path choice, source preference or causal inference is made.
-
-See [product/BGP_ASSOCIATION.md](product/BGP_ASSOCIATION.md) for the public APIs,
-versioned `pcap-evidence.bgp.association.v1` schema, input and output limits,
-clock-uncertainty arithmetic, imported partition isolation, and atomic failures.
-This is not automatically wired into any existing command, event, transaction,
-producer, state reducer or history path. There is no new CLI flag or dependency.
-External ingestion, source verification and production correlation remain caller
-responsibilities. The worker could not run Rust, but the complete candidate has
-since passed the local Windows native association/product/workspace gates;
-Linux/macOS, live, scale, fuzz and normative qualification remain open.
-
-## Imported BGP context (source candidate)
-
-The opt-in `deep::bgp_import` API is specified in
-[product/BGP_IMPORT.md](product/BGP_IMPORT.md). It adds typed schema/version,
-clock-label uncertainty, immutable batch/hash, checkpoint, session/generation,
-peer/local and source-range context. `normalize_with_context` and
-`normalize_boundary` connect to `bgp_state::Observation::from_normalized` and
-`CandidateState::apply` without an adapter or network operation.
-
-`bgp::normalize_imported` keeps its signature and now emits explicit null
-compatibility context and generation. Older zero-placeholder imports remain
-readable. Captured/imported normalized envelopes gain null-or-typed
-`import_context` and `import_boundary` fields; strict consumers and event hashes
-must account for these additive fields. No automatic reducer, new CLI flag,
-generic transaction or streaming confirmation change is introduced. The worker
-lacked Rust tooling, but the new native tests and full local Windows validation
-now pass; Linux/macOS, live, scale, fuzz and normative qualification remain
-open.
-
-The DNP3 workflow and additive fragment-confirmation source candidate are
-specified in [DNP3_WORKFLOWS.md](DNP3_WORKFLOWS.md). The new public seam is
-`correlate::dnp3_confirmation_candidates(&applications, &limits, boundaries)`, backed by
-`semantics::dnp3_workflow::verified_fragment_witness`. It returns separate,
-non-causal fragment-identifier observations, not request/response transactions.
-
-Root `Analysis` and JSON gain `dnp3_confirmation_candidates` and
-`dnp3_confirmation_error`; the latter contains a typed failure and participates in
-`has_diagnostics()`. Existing transaction statuses/reasons and JSON are retained.
-Each verified side carries application/fragment references, addresses, captured
-direction, link DIR, raw application flags/function/sequence, exact header spans,
-all packet IDs and CRC-checked link-header dependencies. Unclassified references
-never invent trusted header values. Captured timestamps remain in packet records.
-
-No new flag is needed for root `analyze`. Headers are small non-secret evidence
-and include hex even when bulk payload is disabled. Candidate status does not
-establish receipt, causality, acceptance, device effects, authentication or
-normative conformance. Obtain an `Analysis` with `engine::analyze` and read the finalized application
-observations with `Analysis::applications()` and transport generations with
-`Analysis::flows()`. Read the producing configuration with `Analysis::config()`.
-The streaming crate adds a separate
-`dnp3.confirmation_candidate` event projection for verified TCP fragments. It is
-scoped by capture hash, session, flow window/generation, reversed individual
-addresses, sequence and UNS namespace, and carries exact participant witnesses.
-It never renames or mutates generic `transaction.candidate` events and never
-pairs separate UDP datagrams. Since P5.6 it is computed by the same correlator as
-`dnp3_confirmation_candidates` (`pcap_evidence_protocols::dnp3::confirm::Confirmations`,
-whose `ConfirmationInput` states each application's `ambiguous` and
-`boundary_verified` context), under the configured limits; the stream-only
-`correlate_dnp3_confirmations` and `Dnp3StreamingConfirmationRecord` are removed.
-See `streaming/CONTRACT.md` for the rules and the verdict vocabulary. The worker lacked Rust, but the implementation has
-been validated locally with the Windows native toolchain; Linux/macOS runner
-evidence and live/scale/fuzz qualification remain open.
+`correlate::dnp3_confirmation_candidates(&applications, &limits, boundaries)`
+in the snapshot crate, and the stream's `dnp3.confirmation_candidate` events,
+come from one correlator (`pcap_evidence_protocols::dnp3::confirm`). Each
+verified side carries application and fragment references, addresses, captured
+direction, link DIR, raw application flags, function and sequence, exact header
+spans, packet ids and CRC-checked link-header dependencies
+(`dnp3::workflow::fragment_witness`). A candidate is a fragment-identifier
+observation, not a request/response transaction, and does not establish
+receipt, causality, acceptance, device effect, authentication or conformance.
+`Analysis::dnp3_confirmation_candidates` and `dnp3_confirmation_error` hold the
+result; [DNP3_WORKFLOWS](DNP3_WORKFLOWS.md) and
+[streaming/CONTRACT](streaming/CONTRACT.md) have the rules and the verdict
+vocabulary.
 
 ### Bounded DNP3 Group 0 attributes
 
-`semantics::dnp3::decode` also accepts bounded Group 0 attribute object regions
+`pcap_evidence_protocols::dnp3::objects::decode` accepts bounded Group 0 attribute object regions
 when called with `Context::ResponseValues`. Each `attribute_value` record retains
 the exact envelope range and exposes `data_type`, the encoded `length`, and a
 source-bound `value`. Unsigned and signed integers use only 1/2/4-byte widths;
@@ -154,8 +83,8 @@ vendor meaning, security meaning, endpoint state, or write effect is inferred.
 
 ### Bounded DNP3 Group 70 file objects
 
-Under the `Context::ResponseValues` and `Context::FileValues` entry points, the
-root semantic decoder also accepts DNP3 Group 70 free-format
+Under `Context::ResponseValues` and `Context::FileValues`, the same decoder
+accepts DNP3 Group 70 free-format
 qualifier `0x5B` object envelopes for variations 3--8. Each `file_object` record
 retains its exact length-prefixed object span. Variations 3 and 4 expose bounded
 command metadata/status; variations 5 and 6 expose file handles and full-width
@@ -172,27 +101,9 @@ claims endpoint acceptance/write/close effects, or treats a candidate source
 coverage match as successful device behavior. Full endpoint-authoritative
 transfer semantics and secure authentication remain open.
 
-### Bounded BGP route evidence
-
-The opt-in product depth module exposes `deep::bgp::decode_pcap` for one
-already-framed BGP message and a bounded `SessionState`. OPEN capability context
-is retained by direction and generation; UPDATE messages emit source-bound route
-records for IPv4 and supported multiprotocol prefixes, withdrawals, path
-attributes, unknown-attribute hashes, and exact message-relative ranges. OPEN,
-NOTIFICATION, and ROUTE-REFRESH records also expose bounded message metadata;
-a valid NOTIFICATION advances the session generation so later route evidence
-cannot inherit the closed session's context. The
-normalized record has explicit `captured` versus `imported` source kinds so a
-caller-supplied route observation can use the same shape without becoming wire
-evidence. Imported observations are marked as not wire-verified. Neither form
-claims RIB installation, best-path selection, endpoint behavior, timing
-causality, or complete BGP conformance. Malformed known attributes follow their
-explicit offline discard, treat-as-withdraw, or session-reset disposition;
-coalesced/trailing bytes are rejected at the single-message decoder boundary.
-
-The examples below use the included API, not `pcap-parser` or libpcap APIs. They are
-covered by the local native validation gate described in `VALIDATION.md`; platform-
-specific and real-world qualification remain open.
+The examples below use the included API, not `pcap-parser` or libpcap APIs.
+They are not compiled by the gates; the crate tests and doctests are the
+checked usage.
 
 ## Borrowed container parsing
 

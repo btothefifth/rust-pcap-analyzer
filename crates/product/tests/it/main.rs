@@ -37,6 +37,7 @@ mod framing;
 mod framing_stream;
 mod link_hook;
 mod pcap_depth_cli;
+mod protocol_matrix;
 mod rendered_claims;
 mod research_properties;
 mod service_fields;

@@ -48,9 +48,9 @@ new replay receipt or reapply old effects. Finalization and conflict quarantine
 retain their existing meanings and coverage restrictions. No timestamp, source
 identity, batch/checkpoint, authority label, path or generation policy changes.
 
-### Focused evidence for this accounting repair
+### Tests
 
-`product/src/deep/bgp_replay/accounting_tests.rs` adds 16 native tests. They cover
+`crates/bgp/src/analysis/replay/accounting_tests.rs` covers
 fixed scalar work thresholds, cumulative reservations, every ASCII control escape,
 UTF-8, integer widths, nested canonical output, exact output caps, one-below caps,
 record application and replay, finalization, conflict quarantine, generation
@@ -59,83 +59,28 @@ rejected mutation trial checks state/journal/cursor/receipt bytes, including the
 historical candidate state in a quarantined instance. The tests retain the
 existing independently specified feed/prefix commitment vectors.
 
-`python3 -B product/tests/bgp_replay_accounting_vectors.py -v` adds seven independent
-standard-library arithmetic/encoding vectors. The existing nine replay-vector
-tests are unchanged. Both Python suites passed in the authoring environment;
-neither executes Rust. The 16 new Rust tests and existing native suites were
-**not run** because `cargo`, `rustc`, `rustfmt` and Clippy are unavailable here.
-Earlier integration receipts remain historical, not native proof for this change.
-Run in a complete checkout:
+`tools/tests/test_bgp_replay_accounting_vectors.py` checks the arithmetic and
+encoding vectors independently with the Python standard library; it does not
+execute the Rust code. Remaining open: native source verification, automatic
+sink forwarding, source-specific adapters, full capability and AS4 replacement
+semantics, and live, scale, fuzz, security and normative qualification.
 
-```sh
-cargo test --manifest-path product/Cargo.toml --locked --offline --lib deep::bgp_replay::accounting_tests
-cargo test --manifest-path product/Cargo.toml --locked --offline --test bgp_replay
-cargo test --manifest-path product/Cargo.toml --locked --offline --test bgp_import --test bgp_state --test bgp_association --test bgp_producer
-cargo fmt --manifest-path product/Cargo.toml --all -- --check
-cargo check --manifest-path product/Cargo.toml --locked --offline --all-targets
-cargo test --manifest-path product/Cargo.toml --locked --offline --all-targets
-cargo test --manifest-path product/Cargo.toml --locked --offline --release --all-targets
-cargo clippy --manifest-path product/Cargo.toml --locked --offline --all-targets --all-features -- -D warnings
-```
+## Captured observations
 
-Keep the existing root/streaming and product feature/release matrices. Complete-
-checkout application, native execution, external source verification, automatic
-sink forwarding, source-specific adapters, full capability/AS4 replacement
-semantics, live/scale/fuzz/security and normative qualification are not established
-by this repair. The producer contract's earlier replay-accounting follow-up is
-addressed only at this replay-owned boundary; all its unrelated deferred findings
-remain open. The return-package review lists inspected surfaces and dispositions.
+Captured observations come from the producer specified in
+[BGP_PRODUCER.md](BGP_PRODUCER.md). The capability and path-attribute
+occurrence coordinates it adds are validated by state admission and excluded
+from state and association path identity; their evidence is retained. Imported
+normalizer bytes and the import, state and replay partition, clock, checkpoint
+and boundary contracts are unchanged by it.
 
-### Local integrator validation
-
-The worker-side limitation above is not the final repository validation. On
-2026-09-21, a complete isolated Windows checkout at the pinned base passed the
-16 focused replay-accounting unit tests, all product debug all-target tests,
-product `cargo check`, product Clippy with `-D warnings`, all product release
-all-target tests, the focused BGP Python vectors, the portable product validator,
-and the repository `scripts/validate.py` receipt. The root crate's configured
-format/build/test/Clippy checks also passed. A repository-wide product
-`cargo fmt --check` still reports pre-existing formatting differences in
-untouched product files; the new accounting test module itself is rustfmt-clean.
-No external source, live traffic, fuzz, scale, or normative qualification claim
-is implied by these local gates.
-
-## Captured BGP producer parity — source candidate
-
-The captured producer extension in [BGP_PRODUCER.md](BGP_PRODUCER.md) stages
-`decode_pcap` state until complete budget and output checks succeed. It binds
-source/session/capture context, retains both OPEN directions and repeated
-advertisements, exposes exact capability and path-attribute occurrences, and
-uses the first ordinary path-attribute occurrence as the only semantic candidate
-(subject to its own validation) while retaining later occurrences with explicit
-discard dispositions. Repeated
-MP_REACH_NLRI or MP_UNREACH_NLRI requires session reset. Repeated OPENs
-no longer infer a new generation. A missing session produces unknown generation,
-not another session's state. Negotiation and all authority claims remain false.
-
-Imported normalizer bytes and import/state/replay partition, clock, checkpoint
-and boundary contracts remain unchanged. The new occurrence value coordinates
-are validated by state admission and excluded from state/association path
-identity, while their evidence is retained. Captured output gains additive fields;
-strict consumers and event hashes must account for the documented migration.
-
-This worker has not executed Rust. New native tests are authored, not passing
-receipts. Earlier Windows evidence is historical; complete-checkout application,
-native workspace matrices, cross-platform/runtime, live, scale, fuzz, secure and
-normative qualification remain open. External source verification and adapters
-are outside this producer. Review findings and exact remaining boundaries are
-recorded in the producer contract and returned handoff.
-
-`pcap_evidence_product::deep::bgp_replay` is an opt-in, I/O-free replay seam over
-caller-adapted normalized imported BGP evidence. It reuses `bgp_import::ImportContext`,
-`bgp_state::Observation`, `CandidateState`, and association `Coverage`. It does not
+`pcap_evidence_bgp::analysis::replay` is an opt-in, I/O-free replay seam over
+caller-adapted normalized imported BGP evidence. It reuses the import context
+(`import::context`), the candidate-state `Observation` and `CandidateState`
+(`rib::legacy::candidate_state`) and the association `Coverage`. It does not
 introduce another attribute parser, clock model, source adapter, or route selector.
-
-**Source candidate; native acceptance is not established by this worker.** The
-new Python vectors check independent identity arithmetic, not Rust behavior. The
-new native tests and the complete-checkout gates in `VALIDATION.md` must be run
-before accepting this addition. Earlier local Windows acceptance describes the
-published import/state/association baseline, not this replay extension.
+The Python vectors check independent identity arithmetic; the Rust tests check
+the behavior.
 
 ## Versions, ownership and declared scope
 
@@ -194,7 +139,7 @@ and operational ingestion all remain caller responsibilities.
 - `association_receipt(&RouteContext, &Limits)` returns an immutable
   `AssociationReceipt` containing the existing `RouteBatch` and a receipt binding
   it to the replay context, full ordered witnesses, coverage and snapshot hash.
-  Pass `routes()` to the existing `bgp_association::associate` with an explicit
+  Pass `routes()` to the existing `analysis::association::associate` with an explicit
   policy, and retain `encode()` alongside that result.
 
 There is no implicit association namespace, flow mapping, comparable clock,
@@ -250,7 +195,7 @@ no active route effect; unknown fields are not silently discarded.
 
 All initial route records must match the declaration's initial generation.
 Subsequent new records must match the current generation. A boundary is produced
-by the existing `bgp_import::normalize_boundary`: it names the current predecessor
+by the existing `import::context::normalize_boundary`: it names the current predecessor
 and its checked exact successor, with no direction and a reason. The existing
 reducer must also find that unambiguous predecessor in the same partition. No
 missing, reversed, skipped or overflowing generation transition is guessed.
@@ -315,7 +260,7 @@ remains exactly as supplied. There is no time ordering, expiry or causal claim.
 
 ## Bounds and atomicity
 
-All constructors and consumers take existing `deep::Limits`. The feed declaration
+All constructors and consumers take `pcap_evidence_core::depth::Limits`. The feed declaration
 uses the existing import identity/hash/range bounds. Records/pages are validated
 again under the replay instance's limits, even if constructed with larger ones.
 
@@ -343,31 +288,15 @@ own aggregate budgets across independently constructed instances. `Clone` is not
 an OS memory sandbox. Storage/load, arbitrary cursor resume and source-byte
 verification are outside this implementation.
 
-## Review and validation boundary
+## Tests and open boundaries
 
-The published import/state/association code and contracts were reviewed, including
-association coverage, inactive witnesses, immutable partitions, generation checks,
-JSON guards and native test sources. The review was not clean: no feed sequence/
-completion contract existed; a blanket caller coverage value could not express
-feed completeness; changed historical record conflicts required handling before
-current-generation checks. This wrapper fills those gaps, preserves stricter
-identity/authority guards at its boundary, and keeps quarantine receipts available
-without exposing the old candidate view. No accepted tests or rules are weakened.
+The focused tests are `crates/product/tests/it/bgp_replay.rs` and
+`crates/bgp/src/analysis/replay/accounting_tests.rs`.
+`tools/tests/test_bgp_replay_vectors.py` independently checks declaration and
+prefix hashes, record order, altered content and explicit-successor arithmetic;
+agreement with those vectors does not prove the Rust code ran.
 
-At this replay-integration checkpoint, deferred issues included direct captured-
-producer budget parity, decoder-state staging before later failures, arbitrary
-captured direction validation, full capability/session adjudication, duplicate
-scalar attribute semantics, actual source verification and reliable production
-boundary forwarding. Later producer work closes the direct budget/staging and
-ordinary/repeated-MP duplicate-disposition items. Direction validation, complete
-capability/session adjudication, source verification and reliable production
-boundary forwarding remain open; this replay wrapper does not supply them.
-See the job's `SUMMARY.md` and `REMAINING.md` for the exact review dispositions.
-
-The focused native suite is `product/tests/bgp_replay.rs`. Independent Python
-vectors in `product/tests/bgp_replay_vectors.py` check declaration/prefix hashes,
-record order, altered content and explicit-successor arithmetic. Neither vector
-agreement, patch application nor packaging integrity proves native execution.
-Run the focused tests, unchanged BGP suites, root/product/streaming gates and
-feature matrices before acceptance. Windows, Linux/macOS runtime, live, scale,
-fuzz, external-corpus, security and normative gates require their own evidence.
+The replay wrapper does not supply captured direction validation, complete
+capability/session adjudication, source verification or reliable production
+boundary forwarding; those remain open. Live, scale, fuzz, external-corpus,
+security and normative qualification need their own evidence.

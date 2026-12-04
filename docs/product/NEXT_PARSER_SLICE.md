@@ -28,24 +28,15 @@ struct construction and exhaustive enum matching. The checked single-frame
 constructor, stream decoder and correlator are the supported entry points.
 See the [source migration notes](../../CHANGELOG.md).
 
-## Project intent and current structure
+## Project intent
 
 The project turns offline capture bytes into inspectable evidence. Source hashes,
 record offsets, packet spans, exact timestamps, transport generations, uncertain
-boundaries and resource limits must survive every derived interpretation.
+boundaries and resource limits must survive every derived interpretation. The
+crates and the concerns each owns are described in
+[ARCHITECTURE.md](../../ARCHITECTURE.md).
 
-| Owner | Current responsibility | Relevant continuation work |
-| --- | --- | --- |
-| `src/capture*`, `wire`, `fragment`, `tcp`, `provenance` | Capture containers, packet decoding, reconstruction and exact source witnesses | Preserve the existing transport and evidence contracts |
-| `src/modbus.rs`, `src/semantics/modbus.rs`, `src/correlate.rs` | MBAP framing, typed PDUs, field projection and candidate pairing | Preserve source-bound transaction evidence |
-| `streaming/src/plugin.rs`, `protocols.rs` | Bounded streaming analyzers, per-window events and correlation | Consume typed parsed results with explicit role context |
-| `product/src/protocols`, `product/src/deep` | Broader metadata parsers and opt-in deeper semantics | Reuse core Modbus semantics and retain per-field source spans |
-| `history`, `history-app`, `deep::continuation` | Retained TCP generations, indexed replay and application continuation across pages | Page-invariant Modbus output and bounded buffer work |
-| `product/src/deep/bgp*` | Capture/MRT/BMP parsing, persisted replay, state, policy and comparison | Continue its existing qualification backlog separately |
-| `tools/research`, `tools/product`, `tools/desktop`, `desktop/web` | Comparison, bounded storage/jobs and evidence presentation | Show supported fields, alternatives and uncertainty through current schemas |
-| `product/ffi`, `product/live` | C interoperability and optional acquisition | Preserve the existing exported contracts |
-
-### Protocol coverage and sequencing
+## Protocol coverage and sequencing
 
 This is a planning inventory of current owners and meaningful gaps. The broad
 registry and opt-in depth implementations have different coverage. Tests and

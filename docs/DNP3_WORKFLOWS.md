@@ -1,11 +1,9 @@
-# DNP3 non-secure workflow slice
+# DNP3 non-secure workflows
 
-## Current DNP3 fragment and streaming confirmation source candidate
+## DNP3 fragment and streaming confirmation candidates
 
-Accepted root/streaming base: `d9f7c4fbb80c5355643b241fafb9c7687091a1b5`.
-The root API and streaming projection are separately bounded integrations.
-Windows native checks are recorded below; Linux and macOS runtime receipts remain
-open and are not inferred from Windows results.
+The snapshot API and the streaming projection are separately bounded
+integrations over one correlator.
 
 ### Public seam and report contract
 
@@ -124,28 +122,21 @@ by capture/session/window/generation and exact verified participant evidence;
 generic transaction events remain unchanged. UDP datagrams never pair across
 datagrams, and product-depth/history consumers do not consume this event yet.
 
-### Validation and next smallest slice
+### Tests
 
-`tests/dnp3_confirmations.rs` authors 38 native cases, including fixed solicited/
-unsolicited candidates, unmatched/conflicting/reused identifiers, multiple
-outstations, fragment-level sequence rollover, incomplete-message targets, public
-metadata/provenance mutations, all truncation prefixes, transport duplicate/gap/
-conflict cases, explicit budgets, JSON witnesses/timestamps and a real-CLI test.
-Authored test cases are not evidence of execution by themselves. The text fixtures contain
-33 independently constructed links plus an eight-packet PCAP encoded as hex.
-Executed independent Python arithmetic checks verify CRCs, hashes, packet lengths,
-checksums, 15 header-relation cases and exact expected source offsets. They do not
-execute Rust grouping, the witness verifier, root JSON or the CLI.
+`crates/snapshot/tests/it/dnp3_confirmations.rs` covers fixed solicited and
+unsolicited candidates, unmatched, conflicting and reused identifiers, multiple
+outstations, fragment-level sequence rollover, incomplete-message targets,
+metadata and provenance mutations, all truncation prefixes, transport duplicate,
+gap and conflict cases, explicit budgets, JSON witnesses and timestamps, supplied
+flows from another capture, and a real-CLI test. The text fixtures hold
+independently constructed links and a PCAP encoded as hex; independent Python
+arithmetic checks verify their CRCs, hashes, lengths, checksums, header relations
+and expected source offsets, without executing the Rust code. The streaming
+projection has unit, contract and semantic-pipeline coverage.
 
-The exact patched worktree has passed the required Windows native gates. Format,
-build, focused/all-target tests and warnings-denied Clippy are now locally green;
-the streaming projection additionally has focused unit, contract and semantic
-pipeline coverage. Fresh Linux and macOS runtime receipts remain open. The root
-decoder now also has a separately bounded Group 70 free-format file-object slice:
-variations 3--8 retain exact metadata/transport spans and hash filename,
-file-specification, authentication-key, and content bytes. Next, extend DNP3 only
-as separately bounded slices; do not expand this result into deep cross-APDU
-completion, late-state inference, or secure semantics.
+Extend DNP3 only as separately bounded additions; do not expand this result into
+deep cross-APDU completion, late-state inference, or secure semantics.
 Live/platform, scale, fuzz, real-corpus and normative gates remain open.
 
 ### Root-object shape regression coverage
@@ -197,16 +188,11 @@ share one capture; a Modbus ADU with absent or mixed capture spans is explicitly
 unclassified. This protects callers that concatenate independently decoded
 application lists, while ordinary single-capture engine input preserves its
 existing candidate behavior. The owning regressions are in
-`tests/dnp3_semantic_guards.rs`, `tests/dnp3_workflow.rs`,
-`tests/dnp3_confirmations.rs` and `tests/correlation_capture_scope.rs`.
-These authored cases carry no execution or broader conformance claim by themselves.
+`dnp3_semantic_guards.rs`, `dnp3_workflow.rs`, `dnp3_confirmations.rs` and
+`correlation_capture_scope.rs` under `crates/snapshot/tests/it/`. They carry no
+broader conformance claim.
 
-## Inherited workflow baseline
-
-The following describes the preceding integrated workflow slice, originally based
-on `fcbfddbf5565b25e46d9849aef39698c47713bbc`. Its Windows acceptance predates
-the confirmation-candidate changes and is historical baseline evidence, not a
-fresh result for those changes.
+## Workflow observations
 
 ## Scope and evidence authority
 
@@ -379,20 +365,18 @@ cargo run --manifest-path product/Cargo.toml --locked --offline --bin pcap-depth
 Use fresh output paths and preserve source capture/run identity. These examples
 are invocation documentation, not a receipt that any command ran.
 
-## Evidence and next slice
+## Evidence
 
-Fixed wire vectors are in `tests/fixtures/dnp3_workflows.hex`; its companion JSON
-records independently calculated CRC/length/hash expectations. Preserve these
-fixtures and assertions. Each code change requires fresh native qualification;
-do not reuse historical results as current receipts. See
-`product/VALIDATION.md` for the validation plan and latest recorded results.
+Fixed wire vectors are in `dnp3_workflows.hex` under the snapshot crate's test
+fixtures; its companion JSON records independently calculated CRC, length and
+hash expectations. Preserve these fixtures and assertions; each code change is
+checked by the local gates, not by earlier results.
 
-The fragment-confirmation addition above, bounded Group 0 attributes, bounded
-Group 70 free-format file-object projection, and a conservative opt-in
-cross-APDU file-transfer candidate reconciler are integrated and Windows-qualified.
-Root-to-streaming projection is also integrated. The next separate implementation
-slice is full endpoint-authoritative transfer semantics or secure semantics;
-endpoint state and normative conformance remain separate.
+The fragment confirmations above, bounded Group 0 attributes, the bounded
+Group 70 free-format file-object projection and a conservative opt-in cross-APDU
+file-transfer candidate reconciler are integrated, as is the streaming
+projection. Full endpoint-authoritative transfer semantics and secure semantics
+are not implemented; endpoint state and normative conformance remain separate.
 
 The CRC reference uses polynomial 0x3D65 in MSB-first orientation with reflected
 input/output and xor-out 0xFFFF; `123456789` yields 0xEA82. Fixed expected bytes are

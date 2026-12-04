@@ -1,6 +1,6 @@
 # Restartable MRT BGP source store
 
-`deep::bgp_mrt_store` is the persisted external-source boundary for bounded MRT
+`pcap_evidence_bgp::store::mrt_blob` is the persisted external-source boundary for bounded MRT
 evidence. It stores the original MRT bytes together with caller-assigned source
 and checkpoint labels. It does not persist a derived route projection as truth.
 The versioned, dependency-free format uses explicit little-endian container
@@ -28,7 +28,7 @@ not an atomic filesystem snapshot against concurrent same-size overwrites.
 The no-overwrite import command requires a new workspace:
 
     pcap-depth bgp import-mrt dump.mrt --workspace mrt-run \
-      --source-id collector-a --checkpoint dump-2026-09-22
+      --source-id collector-a --checkpoint dump-a
 
 It publishes `mrt-run/bgp.mrt` and `mrt-run/receipt.json`. The workspace is
 created only after the source has been parsed, replayed and sealed, so a
@@ -49,7 +49,7 @@ imported `bgp.mrt` stores by magic:
 
 Every fresh replay verifies the source store, reparses the MRT grammar,
 renormalizes safe RIB entries, replays BGP4MP messages, and admits route
-observations through `bgp_state::Observation::from_normalized` and one
+observations through `candidate_state::Observation::from_normalized` and one
 transactional `CandidateState::apply_batch` reduction. The replay output schema
 is `pcap-evidence.bgp.mrt-replay.v4`. Each collector candidate is a compact route
 summary with `observation_index` and `route_index` references into the retained

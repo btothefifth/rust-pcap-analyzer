@@ -1,7 +1,6 @@
 # Security and trust boundaries
 
-This source has passed the documented local Windows native build and test gates, but
-it has not undergone an independent security audit, fuzz campaign, or
+This source passes the local gates in `scripts/check.py`, but it has not undergone an independent security audit, fuzz campaign, or
 representative-corpus qualification. It is not a hardened service ready to accept
 arbitrary public uploads. Use resource-isolated local processing until those gates
 establish the intended deployment envelope.

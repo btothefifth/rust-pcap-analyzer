@@ -1,7 +1,8 @@
 # Contributing
 
-Start with `docs/implementation/ARCHITECTURE_PLAN.md` for the current work and
-`docs/adr/0001-evidence-policy.md` for the evidence policy every change honours.
+Start with `ARCHITECTURE.md` for the crates and the pipeline, `docs/STATUS.md`
+for what is open, and `docs/adr/0001-evidence-policy.md` for the evidence policy
+every change honours.
 
 Use the Rust toolchain pinned in `rust-toolchain.toml` and Python 3.11 or later.
 Keep changes focused, preserve source spans, and return typed errors for invalid
@@ -13,7 +14,7 @@ check that the nearest valid input still works.
 All crates are members of one Cargo workspace. Two commands cover everything:
 
 ```sh
-python3 scripts/check.py quick   # format, Clippy, debug tests, script tests, goldens
+python3 scripts/check.py quick   # format, Clippy, debug tests, script tests, goldens, schemas, docs
 python3 scripts/check.py full    # adds release tests, feature profiles, ABI, mutation checks
 ```
 
@@ -35,6 +36,12 @@ python3 -m venv .local-tooling/venv
 ```
 
 Format Python with `.local-tooling/venv/bin/ruff format .`.
+
+The `docs` gate (`scripts/check_docs.py`) checks that Markdown links resolve and
+that living documents name no date, pull request or commit; dated history goes
+in `CHANGELOG.md`, `docs/adr/` or `docs/archive/`. The protocol table in
+`docs/PROTOCOL_MATRIX.md` is generated from the protocol enums; after adding a
+protocol, run `UPDATE_PROTOCOL_MATRIX=1 cargo test -p pcap-evidence-product --test it protocol_matrix`.
 
 `golden/` pins the output of every command-line tool over the checked-in
 fixtures. If a change is meant to alter output, regenerate with

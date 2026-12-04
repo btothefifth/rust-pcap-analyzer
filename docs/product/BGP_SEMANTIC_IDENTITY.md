@@ -258,7 +258,6 @@ separate association workflow and does not imply semantic equality.
 
 ## Direct links
 
-- [Current implementation pointer](../implementation/CURRENT.md)
 - [BGP completion contract](BGP_COMPLETION.md)
-- Capture normalizer: `product/src/deep/bgp.rs` and `product/src/deep/bgp/producer.rs`
+- Capture normalizer: `crates/bgp/src/wire/mod.rs` and `crates/bgp/src/wire/producer.rs`
 - MRT normalizer: `product/src/deep/bgp_mrt.rs` and `product/src/deep/bgp/mrt.rs`

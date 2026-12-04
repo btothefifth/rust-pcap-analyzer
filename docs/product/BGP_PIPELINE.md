@@ -1,6 +1,6 @@
 # Atomic captured BGP session pipeline
 
-`deep::bgp_pipeline::CapturedSessionPipeline` is the first direct Phase 2 join
+`pcap_evidence_bgp::pipeline::captured::CapturedSessionPipeline` is the first direct Phase 2 join
 from one captured BGP message into the existing bounded wire decoder, offline
 session observer, and versioned Adj-RIB-In candidate reducer. It is bound at
 construction to one 32-byte capture namespace, source label, and caller-assigned
@@ -26,9 +26,7 @@ publication, so failed preparation leaves wire generation, observer journal,
 and RIB journal unchanged.
 
 Rare observer controls use a bounded precharged staged fallback. Explicit
-gap/reset methods retain bounded complete-pipeline clone transactions. The planned root-owned receipt will record exact-generation per-operation
-outcomes; see
-[CURRENT.md](../implementation/CURRENT.md) and
+gap/reset methods retain bounded complete-pipeline clone transactions; see
 [BGP_SESSION_RIB_POLICY.md](BGP_SESSION_RIB_POLICY.md).
 
 The returned `ApplyReceipt` retains the normalized evidence, its observation
@@ -88,7 +86,7 @@ policy truth.
 
 ## Current boundary
 
-`deep::bgp_manager::CapturedSessionManager` is the bounded multi-session owner.
+`pipeline::manager::CapturedSessionManager` is the bounded multi-session owner.
 It accepts caller-assigned TCP analysis-session IDs, refuses silent active-state
 eviction, isolates all pipeline state, and returns typed lifecycle summaries.
 It does not infer that a session ID proves a physical connection or endpoint.

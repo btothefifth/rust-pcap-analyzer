@@ -4,8 +4,7 @@ This contract covers original file bytes containing concatenated BMP v3 messages
 bounded container framing, reported Peer Up context, Route Monitoring candidates,
 and sealed fresh replay. The adapter does not open a BMP socket or act as a BGP
 speaker. It is an offline evidence adapter under
-[BGP completion](BGP_COMPLETION.md), criterion BGP-C08 and Package D of the
-[repository review](../implementation/REPOSITORY_REVIEW_2026-10-02.md).
+[BGP completion](BGP_COMPLETION.md), criterion BGP-C08.
 
 The primary layout authority is [RFC 7854 sections 4–5](https://www.rfc-editor.org/rfc/rfc7854.html).
 [RFC 8671](https://www.rfc-editor.org/rfc/rfc8671.html) defines the O flag for
@@ -14,15 +13,15 @@ defines the distinct Local-RIB peer type.
 [RFC 9736](https://www.rfc-editor.org/rfc/rfc9736.html) separates Peer Up
 and Initiation TLV namespaces. Codepoints were checked against the
 [IANA BMP registries](https://www.iana.org/assignments/bmp-parameters/)
-on 2026-10-03. These references establish syntax and reported meanings;
+when the adapter was written. These references establish syntax and reported meanings;
 they do not authenticate a supplied file or establish the actual router state.
 
 ## Versioned producer and consumer seams
 
-`deep::bgp_bmp` owns BMP framing (`pcap-evidence.bgp.bmp-container.v1`).
-`deep::bgp::bmp` supplies BMP-specific reported context to the existing shared
+`import::bmp::container` owns BMP framing (`pcap-evidence.bgp.bmp-container.v1`).
+`import::bmp::replay` supplies BMP-specific reported context to the existing shared
 OPEN parser, UPDATE parser, attribute semantics, AS4 reconstruction, and route
-envelope. It has no parallel BGP decoder. `deep::bgp_bmp_store` owns immutable
+envelope. It has no parallel BGP decoder. `store::bmp_blob` owns immutable
 raw-source publication (`pcap-evidence.bgp.bmp-source-store.v1`) and fresh
 replay (`pcap-evidence.bgp.bmp-replay.v1`). Every normalized route passes through
 the ordinary `Observation::from_normalized` consumer and one

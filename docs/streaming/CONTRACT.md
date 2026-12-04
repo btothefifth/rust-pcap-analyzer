@@ -1,8 +1,7 @@
 # Streaming evidence contract — candidate v2
 
-This is the written contract for the delivered source. The local Windows native
-gate for the current source passed; that is not a claim of API stability,
-cross-platform CI success, production qualification or real-world protocol
+This is the written contract for the streaming path. Passing the local gates is
+not a claim of API stability, production qualification or real-world protocol
 coverage. The remaining boundaries are recorded in `docs/STATUS.md`.
 
 ## Two analysis paths
