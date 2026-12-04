@@ -1259,7 +1259,8 @@ pub(crate) fn replay_message_record(
                             "observation_record_id",
                             record_id(record_index, record, &message_range).into(),
                         ),
-                        ("route_count", parsed_route_count(&normalized).into()),
+                        // `envelope` renders one route per record.
+                        ("route_count", imported_records.len().into()),
                     ])),
                     Some(message_range.clone()),
                 ),
@@ -1997,20 +1998,6 @@ fn import_context(
     // A source label may have unknown numeric time. Exact byte provenance and
     // checkpoint/session identity remain available independently of that clock.
     Ok(context)
-}
-
-fn parsed_route_count(value: &Json) -> usize {
-    match value {
-        Json::Object(fields) => fields
-            .iter()
-            .find(|(key, _)| *key == "routes")
-            .and_then(|(_, routes)| match routes {
-                Json::Array(items) => Some(items.len()),
-                _ => None,
-            })
-            .unwrap_or(0),
-        _ => 0,
-    }
 }
 
 fn source_json(
