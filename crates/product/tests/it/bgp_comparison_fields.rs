@@ -28,33 +28,47 @@ fn carrier(payload: &[u8]) -> Vec<u8> {
 fn source(case: &str) -> Vec<u8> {
     let open = |asn: u16, id: [u8; 4]| Open::new(asn, id).message();
     let state = |time, old: u16, new: u16| {
-        let mut bytes = old.to_be_bytes().to_vec();
-        bytes.extend(new.to_be_bytes());
-        record(time, 0, &carrier(&bytes))
+        let body = mrt::Bgp4mp::ipv4(64512, 64513, [198, 51, 100, 1], [198, 51, 100, 2])
+            .interface(7)
+            .state_change(old, new);
+        record(time, mrt::STATE_CHANGE, &body)
     };
-    let mut update = if case == "withdraw" || case == "hidden" {
-        vec![0, 4, 24, 198, 51, 100]
+    let withdrawn = if case == "withdraw" || case == "hidden" {
+        bgp::prefix(24, &[198, 51, 100])
     } else {
-        vec![0, 0]
+        Vec::new()
     };
     let mut attrs = if case == "withdraw" {
         Vec::new()
     } else {
-        vec![
-            0x40, 1, 1, 0, 0x40, 2, 4, 2, 1, 0xfc, 0x00, 0x40, 3, 4, 192, 0, 2, 9,
+        [
+            bgp::attribute(0x40, bgp::ORIGIN, &[0]),
+            bgp::attribute(
+                0x40,
+                bgp::AS_PATH,
+                &bgp::as_path_segment(bgp::AS_SEQUENCE, false, &[64512]),
+            ),
+            bgp::attribute(0x40, bgp::NEXT_HOP, &[192, 0, 2, 9]),
         ]
+        .concat()
     };
     if case == "incomplete" {
-        attrs.extend([0xc0, 99, 1, 7]);
+        attrs.extend(bgp::attribute(0xc0, 99, &[7]));
     }
     if case == "hidden" {
-        attrs.extend([0x80, 14, 13, 0, 99, 1, 4, 192, 0, 2, 9, 0, 24, 192, 0, 2]);
+        // MP_REACH_NLRI for AFI 99 / SAFI 1: next hop 192.0.2.9, 192.0.2.0/24.
+        attrs.extend(bgp::attribute(
+            0x80,
+            bgp::MP_REACH_NLRI,
+            &[0, 99, 1, 4, 192, 0, 2, 9, 0, 24, 192, 0, 2],
+        ));
     }
-    update.extend((attrs.len() as u16).to_be_bytes());
-    update.extend(attrs);
-    if case != "withdraw" {
-        update.extend([24, 203, 0, 113]);
-    }
+    let nlri = if case == "withdraw" {
+        Vec::new()
+    } else {
+        bgp::prefix(24, &[203, 0, 113])
+    };
+    let update = bgp::update_body(&withdrawn, &attrs, &nlri);
     [
         state(10, 3, 4),
         record(11, 1, &carrier(&open(64512, [198, 51, 100, 1]))),

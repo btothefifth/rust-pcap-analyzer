@@ -9,6 +9,9 @@ use pcap_evidence_bgp::{
     wire::PeerRelationship,
 };
 use pcap_evidence_core::depth::Limits;
+use pcap_evidence_testkit::bgp::{
+    self as wire, as_path_segment, attribute, bmp as bmp_wire, mrt as mrt_wire, Open,
+};
 use pcap_evidence_testkit::{
     cli as runner,
     json::{self, Value},
@@ -27,59 +30,50 @@ struct Fixture {
     path: PathBuf,
     store: VerifiedStore,
 }
-fn bgp(kind: u8, body: &[u8]) -> Vec<u8> {
-    pcap_evidence_testkit::bgp::message(kind, body)
-}
 fn open(asn: u16, id: u8) -> Vec<u8> {
-    bgp(
-        1,
-        &[4, (asn >> 8) as u8, asn as u8, 0, 90, 192, 0, 2, id, 0],
-    )
+    Open::new(asn, [192, 0, 2, id]).message()
 }
+/// ORIGIN, AS_PATH 65001 in `width` octets, NEXT_HOP 192.0.2.9, LOCAL_PREF 100;
+/// NLRI 203.0.113.0/24.
 fn update(width: usize) -> Vec<u8> {
-    let mut a = vec![0x40, 1, 1, 0, 0x40, 2, (width + 2) as u8, 2, 1];
-    if width == 2 {
-        a.extend(65001u16.to_be_bytes());
-    } else {
-        a.extend(65001u32.to_be_bytes());
-    }
-    a.extend([0x40, 3, 4, 192, 0, 2, 9, 0x40, 5, 4, 0, 0, 0, 100]);
-    let mut b = vec![0, 0];
-    b.extend((a.len() as u16).to_be_bytes());
-    b.extend(a);
-    b.extend([24, 203, 0, 113]);
-    bgp(2, &b)
+    let attributes = [
+        attribute(0x40, wire::ORIGIN, &[0]),
+        attribute(
+            0x40,
+            wire::AS_PATH,
+            &as_path_segment(wire::AS_SEQUENCE, width != 2, &[65001]),
+        ),
+        attribute(0x40, wire::NEXT_HOP, &[192, 0, 2, 9]),
+        attribute(0x40, wire::LOCAL_PREF, &100u32.to_be_bytes()),
+    ]
+    .concat();
+    wire::update(&[], &attributes, &wire::prefix(24, &[203, 0, 113]))
 }
 fn bmp(kind: u8, body: &[u8]) -> Vec<u8> {
-    let mut v = vec![3];
-    v.extend(((6 + body.len()) as u32).to_be_bytes());
-    v.push(kind);
-    v.extend(body);
-    v
+    bmp_wire::message(kind, body)
+}
+/// Peer 192.0.2.`id`, AS 65001, BGP ID 192.0.2.`id`, `flags`, 100.000000 s.
+fn peer_header(id: u8, flags: u8) -> bmp_wire::PeerHeader {
+    bmp_wire::PeerHeader::ipv4([192, 0, 2, id], 65001, [192, 0, 2, id])
+        .flags(flags)
+        .time(100, 0)
 }
 fn peer(id: u8, flags: u8) -> Vec<u8> {
-    let mut p = vec![0, flags];
-    p.extend([0; 20]);
-    p.extend([192, 0, 2, id]);
-    p.extend(65001u32.to_be_bytes());
-    p.extend([192, 0, 2, id]);
-    p.extend(100u32.to_be_bytes());
-    p.extend(0u32.to_be_bytes());
-    assert_eq!(p.len(), 42);
-    p
+    peer_header(id, flags).bytes()
 }
 fn up(id: u8) -> Vec<u8> {
-    let mut p = peer(id, 0);
-    p.extend([0; 12]);
-    p.extend([192, 0, 2, 254, 0, 179, 0x9c, 0x40]);
-    p.extend(open(65000, 254));
-    p.extend(open(65001, id));
-    bmp(3, &p)
+    bmp_wire::PeerUp {
+        local_address: bmp_wire::mapped([192, 0, 2, 254]),
+        local_port: 179,
+        remote_port: 40000,
+        sent_open: open(65000, 254),
+        received_open: open(65001, id),
+        information: Vec::new(),
+    }
+    .message(&peer_header(id, 0))
 }
 fn rm(id: u8, flags: u8) -> Vec<u8> {
-    let mut p = peer(id, flags);
-    p.extend(update(4));
-    bmp(0, &p)
+    bmp_wire::route_monitoring(&peer_header(id, flags), &update(4))
 }
 fn bmp_bytes(routes: bool, gap: bool, after: bool, recovery: bool) -> (Vec<u8>, usize, usize) {
     let mut b = up(1);
@@ -107,16 +101,12 @@ fn bmp_bytes(routes: bool, gap: bool, after: bool, recovery: bool) -> (Vec<u8>, 
     }
     (b, start, end)
 }
+/// A BGP4MP record at 100 s: peer AS 65001 at 192.0.2.1, local AS 65000 at 192.0.2.254,
+/// interface 7, then `payload` as given (FSM states or a BGP message).
 fn mrt(sub: u16, payload: &[u8]) -> Vec<u8> {
-    let mut b = vec![0xfd, 0xe9, 0xfd, 0xe8, 0, 7, 0, 1];
-    b.extend([192, 0, 2, 1, 192, 0, 2, 254]);
-    b.extend(payload);
-    let mut r = 100u32.to_be_bytes().to_vec();
-    r.extend(16u16.to_be_bytes());
-    r.extend(sub.to_be_bytes());
-    r.extend((b.len() as u32).to_be_bytes());
-    r.extend(b);
-    r
+    let header =
+        mrt_wire::Bgp4mp::ipv4(65001, 65000, [192, 0, 2, 1], [192, 0, 2, 254]).interface(7);
+    mrt_wire::record(100, mrt_wire::BGP4MP, sub, &header.message(payload))
 }
 fn mrt_bytes(gap: bool, reset: bool) -> Vec<u8> {
     let mut b = [
