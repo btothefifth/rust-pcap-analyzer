@@ -10,24 +10,17 @@ use pcap_evidence_bgp::{
     store::mrt_stream::{write_stream, MrtStreamLimits},
 };
 use pcap_evidence_core::depth::Limits;
+use pcap_evidence_testkit::scratch;
 use std::{
-    fs::{self, OpenOptions},
+    fs::OpenOptions,
     io::{self, Cursor, Read},
     path::PathBuf,
-    sync::atomic::{AtomicU64, Ordering},
 };
 
-static NEXT: AtomicU64 = AtomicU64::new(0);
-struct Scratch(PathBuf);
+struct Scratch(pcap_evidence_testkit::scratch::Scratch);
 impl Scratch {
     fn new() -> Self {
-        let path = std::env::temp_dir().join(format!(
-            "bgp-evidence-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        fs::create_dir(&path).unwrap();
-        Self(path)
+        Self(scratch!("bgp-evidence"))
     }
     fn store(&self, name: &str, source_id: &str, raw: &[u8], split: usize) -> PathBuf {
         let path = self.0.join(name);
@@ -54,11 +47,6 @@ impl Scratch {
         path
     }
 }
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        fs::remove_dir_all(&self.0).unwrap();
-    }
-}
 struct Split<'a> {
     inner: Cursor<&'a [u8]>,
     split: usize,
@@ -70,12 +58,7 @@ impl Read for Split<'_> {
     }
 }
 fn record(time: u32, kind: u16, subtype: u16, body: &[u8]) -> Vec<u8> {
-    let mut raw = time.to_be_bytes().to_vec();
-    raw.extend(kind.to_be_bytes());
-    raw.extend(subtype.to_be_bytes());
-    raw.extend((body.len() as u32).to_be_bytes());
-    raw.extend(body);
-    raw
+    pcap_evidence_testkit::bgp::mrt::record(time, kind, subtype, body)
 }
 fn table(time: u32) -> Vec<u8> {
     let mut body = vec![
@@ -96,11 +79,7 @@ fn rib(time: u32, originated: u32, segment_kind: u8, asn: u32) -> Vec<u8> {
     record(time, 13, 2, &body)
 }
 fn bgp_message(kind: u8, payload: &[u8]) -> Vec<u8> {
-    let mut bytes = vec![0xff; 16];
-    bytes.extend(((payload.len() + 19) as u16).to_be_bytes());
-    bytes.push(kind);
-    bytes.extend(payload);
-    bytes
+    pcap_evidence_testkit::bgp::message(kind, payload)
 }
 fn bgp4mp_body(payload: &[u8]) -> Vec<u8> {
     let mut body = 64512u16.to_be_bytes().to_vec();

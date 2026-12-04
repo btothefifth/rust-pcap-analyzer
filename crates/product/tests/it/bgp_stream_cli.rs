@@ -2,64 +2,40 @@
 //! processes. These controls own argv, sealed-input consumption, publication,
 //! and checkpoint/window joins; parser continuity and scale remain separate.
 use pcap_evidence::sha256;
+use pcap_evidence_testkit::bgp::{
+    self, as_path_segment, attribute, four_octet_as_capability, mrt, prefix, Open, AS_PATH,
+    AS_SEQUENCE, AS_SET, AS_TRANS, NEXT_HOP, ORIGIN,
+};
+use pcap_evidence_testkit::json::{self, Value};
+use pcap_evidence_testkit::scratch::Scratch;
+use pcap_evidence_testkit::{cli, scratch};
 use std::{
     ffi::OsString,
-    fs, io,
+    fs,
     path::{Path, PathBuf},
-    process::{Command, Output},
-    sync::atomic::{AtomicU64, Ordering},
 };
 
-static SERIAL: AtomicU64 = AtomicU64::new(0);
-
-struct Scratch(PathBuf);
-impl Scratch {
-    fn new() -> Self {
-        for _ in 0..1024 {
-            let path = std::env::temp_dir().join(format!(
-                "bgp-stream-cli-{}-{}",
-                std::process::id(),
-                SERIAL.fetch_add(1, Ordering::Relaxed)
-            ));
-            match fs::create_dir(&path) {
-                Ok(()) => return Self(path),
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
-                Err(error) => panic!("create owned CLI test workspace: {error}"),
-            }
-        }
-        panic!("CLI workspace namespace exhausted");
-    }
-    fn path(&self, name: &str) -> PathBuf {
-        self.0.join(name)
-    }
-}
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
-fn cli(args: Vec<OsString>) -> Output {
+fn cli(args: Vec<OsString>) -> cli::Run {
     // Root may select the retained baseline executable to record feature
     // absence before building the candidate. The ordinary default is Cargo's
     // actual executable, with no helper implementation of these commands.
     let binary = std::env::var_os("PCAP_DEPTH_TEST_BINARY")
         .unwrap_or_else(|| OsString::from(env!("CARGO_BIN_EXE_pcap-depth")));
-    Command::new(binary).args(args).output().unwrap()
+    cli::run(binary, args)
 }
 
-fn success(output: Output) {
+fn success(output: cli::Run) {
     assert!(
-        output.status.success(),
+        output.success(),
         "CLI failed ({:?}): {}",
-        output.status.code(),
+        output.code,
         String::from_utf8_lossy(&output.stderr)
     );
 }
 
-fn rejected(output: Output) {
+fn rejected(output: cli::Run) {
     assert!(
-        !output.status.success(),
+        !output.success(),
         "CLI unexpectedly succeeded: {}",
         String::from_utf8_lossy(&output.stdout)
     );
@@ -141,9 +117,8 @@ fn window_args(
 }
 
 fn import_source(root: &Scratch, name: &str, bytes: &[u8], source: &str) -> PathBuf {
-    let input = root.path(&format!("{name}.mrt"));
-    let workspace = root.path(name);
-    fs::write(&input, bytes).unwrap();
+    let input = root.write(&format!("{name}.mrt"), bytes);
+    let workspace = root.join(name);
     success(cli(import_args(&input, &workspace, source, name)));
     assert!(workspace.join("receipt.json").is_file());
     for artifact in ["receipt.json", "bgp.mrt-stream"] {
@@ -157,29 +132,30 @@ fn import_source(root: &Scratch, name: &str, bytes: &[u8], source: &str) -> Path
 }
 
 fn record(seconds: u32, kind: u16, subtype: u16, body: &[u8]) -> Vec<u8> {
-    let mut bytes = seconds.to_be_bytes().to_vec();
-    bytes.extend_from_slice(&kind.to_be_bytes());
-    bytes.extend_from_slice(&subtype.to_be_bytes());
-    bytes.extend_from_slice(&u32::try_from(body.len()).unwrap().to_be_bytes());
-    bytes.extend_from_slice(body);
-    bytes
+    mrt::record(seconds, kind, subtype, body)
 }
 
 fn peer_table(seconds: u32, peer_last: u8, asn: u32) -> Vec<u8> {
     // Collector BGP ID, empty view, one IPv4 peer, four-octet ASN.
-    let mut body = vec![
-        192, 0, 2, 1, 0, 0, 0, 1, 2, 192, 0, 2, 2, 203, 0, 113, peer_last,
-    ];
-    body.extend_from_slice(&asn.to_be_bytes());
-    record(seconds, 13, 1, &body)
+    let peer = mrt::peer_entry(
+        mrt::PEER_AS4,
+        [192, 0, 2, 2],
+        &[203, 0, 113, peer_last],
+        asn,
+    );
+    let body = mrt::peer_index_table([192, 0, 2, 1], b"", &[peer]);
+    record(seconds, mrt::TABLE_DUMP_V2, mrt::PEER_INDEX_TABLE, &body)
 }
 
 fn attributes(asn: u32, set: bool) -> Vec<u8> {
     // ORIGIN=IGP; one AS_SEQUENCE or AS_SET member; NEXT_HOP=192.0.2.9.
-    let mut bytes = vec![0x40, 1, 1, 0, 0x40, 2, 6, if set { 1 } else { 2 }, 1];
-    bytes.extend_from_slice(&asn.to_be_bytes());
-    bytes.extend_from_slice(&[0x40, 3, 4, 192, 0, 2, 9]);
-    bytes
+    let segment = as_path_segment(if set { AS_SET } else { AS_SEQUENCE }, true, &[asn]);
+    [
+        attribute(0x40, ORIGIN, &[0]),
+        attribute(0x40, AS_PATH, &segment),
+        attribute(0x40, NEXT_HOP, &[192, 0, 2, 9]),
+    ]
+    .concat()
 }
 
 fn rib(seconds: u32, originated: u32, sequence: u32, asn: u32, set: bool) -> Vec<u8> {
@@ -188,44 +164,31 @@ fn rib(seconds: u32, originated: u32, sequence: u32, asn: u32, set: bool) -> Vec
 }
 
 fn rib_with_attributes(seconds: u32, originated: u32, sequence: u32, attrs: &[u8]) -> Vec<u8> {
-    let mut body = sequence.to_be_bytes().to_vec();
-    body.extend_from_slice(&[24, 198, 51, 100, 0, 1, 0, 0]);
-    body.extend_from_slice(&originated.to_be_bytes());
-    body.extend_from_slice(&u16::try_from(attrs.len()).unwrap().to_be_bytes());
-    body.extend_from_slice(attrs);
-    record(seconds, 13, 2, &body)
+    let entry = mrt::rib_entry(0, originated, attrs);
+    let body = mrt::rib(sequence, &prefix(24, &[198, 51, 100]), &[entry]);
+    record(seconds, mrt::TABLE_DUMP_V2, mrt::RIB_IPV4_UNICAST, &body)
 }
 
 fn bgp(kind: u8, body: &[u8]) -> Vec<u8> {
-    let mut bytes = vec![255; 16];
-    bytes.extend_from_slice(&u16::try_from(19 + body.len()).unwrap().to_be_bytes());
-    bytes.push(kind);
-    bytes.extend_from_slice(body);
-    bytes
+    bgp::message(kind, body)
 }
 
 fn bgp4mp(seconds: u32, subtype: u16, payload: &[u8]) -> Vec<u8> {
-    let mut body = Vec::new();
-    body.extend_from_slice(&65551u32.to_be_bytes());
-    body.extend_from_slice(&65552u32.to_be_bytes());
-    body.extend_from_slice(&[0, 7, 0, 1, 198, 51, 100, 1, 198, 51, 100, 2]);
-    body.extend_from_slice(payload);
-    record(seconds, 16, subtype, &body)
+    let body = mrt::Bgp4mp::ipv4(65551, 65552, [198, 51, 100, 1], [198, 51, 100, 2])
+        .as4()
+        .interface(7)
+        .message(payload);
+    record(seconds, mrt::BGP4MP, subtype, &body)
 }
 
 fn open(asn: u32, router_last: u8) -> Vec<u8> {
-    let mut body = vec![4, 0x5b, 0xa0, 0, 90, 192, 0, 2, router_last, 8, 2, 6, 65, 4];
-    body.extend_from_slice(&asn.to_be_bytes());
-    bgp(1, &body)
+    Open::new(AS_TRANS, [192, 0, 2, router_last])
+        .capabilities(&four_octet_as_capability(asn))
+        .message()
 }
 
 fn update() -> Vec<u8> {
-    let attrs = attributes(65551, false);
-    let mut body = vec![0, 0];
-    body.extend_from_slice(&u16::try_from(attrs.len()).unwrap().to_be_bytes());
-    body.extend(attrs);
-    body.extend_from_slice(&[24, 198, 51, 100]);
-    bgp(2, &body)
+    bgp::update(&[], &attributes(65551, false), &[24, 198, 51, 100])
 }
 
 fn established_update() -> Vec<u8> {
@@ -240,85 +203,179 @@ fn established_update() -> Vec<u8> {
     .concat()
 }
 
-// Follow the existing CLI consumer pattern. Python reads real output artifacts
-// and independently computes raw-byte digests/coordinates; it does not invoke
-// a parser or evaluator to manufacture expected BGP results.
-fn check_json(root: &Scratch, script: &str) {
-    let python = std::env::var("PYTHON").unwrap_or_else(|_| {
-        if cfg!(windows) {
-            "python".into()
-        } else {
-            "python3".into()
-        }
-    });
-    let checked = Command::new(python)
-        .arg("-c")
-        .arg(format!("{JSON_HELPERS}\n{script}"))
-        .arg(&root.0)
-        .output()
-        .unwrap();
-    assert!(
-        checked.status.success(),
-        "JSON consumer failed: {}",
-        String::from_utf8_lossy(&checked.stderr)
-    );
+// Typed consumers of the real output artifacts. They recompute raw-byte digests and
+// coordinates independently (testkit SHA-256 and MRT framing); they do not invoke a
+// parser or evaluator to manufacture expected BGP results.
+
+fn load(root: &Path, path: &str) -> Value {
+    json::document(fs::read(root.join(path)).unwrap())
 }
 
-const JSON_HELPERS: &str = r#"
-import hashlib,json,pathlib,struct,sys
-root=pathlib.Path(sys.argv[1])
-def load(path): return json.loads((root/path).read_bytes())
-def read_rows(path): return [json.loads(line) for line in (root/path/'evidence.ndjson').read_bytes().splitlines()][:-1]
-def walk(value):
-    if isinstance(value,dict):
-        yield value
-        for child in value.values(): yield from walk(child)
-    elif isinstance(value,list):
-        for child in value: yield from walk(child)
-def validate_export(name):
-    data=(root/name/'evidence.ndjson').read_bytes()
-    assert data.endswith(b'\n'), name
-    lines=data.splitlines(keepends=True)
-    rows=read_rows(name); manifest=load(name/'manifest.json'); sequence=load(name/'sequence.json')
-    assert json.loads(lines[-1])==manifest, (name,'terminal manifest mismatch')
-    row_bytes=b''.join(lines[:-1])
-    assert manifest['schema']=='pcap-evidence.bgp.evidence-manifest.v1' and manifest['complete'] is True, manifest
-    assert int(manifest['rows'])==len(rows) and int(manifest['rows_bytes'])==len(row_bytes), manifest
-    assert manifest['rows_sha256']==hashlib.sha256(row_bytes).hexdigest(), manifest
-    assert manifest['source_authenticated'] is False and manifest['endpoint_state_claimed'] is False, manifest
-    assert sequence['schema']=='pcap-evidence.bgp.source-sequence.v1', sequence
-    assert manifest['sequence']==sequence and sequence['independent_checkpoints'] is True, sequence
-    assert all(row['schema']=='pcap-evidence.bgp.evidence-row.v1' and row['provisional'] is True for row in rows)
-    for leaf in ['evidence.ndjson','sequence.json','manifest.json']:
-        assert (root/name/(leaf+'.partial')).read_bytes()==(root/name/leaf).read_bytes(), (name,leaf,'retained publication bytes differ')
-    return rows,manifest,sequence
-def source_coordinates(input_name):
-    raw=(root/input_name).read_bytes(); records=[]; offset=0
-    while offset<len(raw):
-        seconds,kind,subtype,length=struct.unpack('>IHHI',raw[offset:offset+12])
-        size=12+length; record=raw[offset:offset+size]
-        assert len(record)==size
-        records.append((offset,size,seconds,hashlib.sha256(record).hexdigest()))
-        offset+=size
-    assert offset==len(raw)
-    return raw,records
-def validate_source(rows,input_name,source_id,checkpoint):
-    raw,records=source_coordinates(input_name)
-    assert rows, input_name
-    assert {int(row['record_ordinal']) for row in rows}==set(range(len(records))), rows
-    for row in rows:
-        offset,size,seconds,digest=records[int(row['record_ordinal'])]
-        assert row['source_id']==source_id and row['checkpoint_id']==checkpoint, row
-        assert row['source_sha256']==hashlib.sha256(raw).hexdigest() and int(row['full_source_bytes'])==len(raw), row
-        assert int(row['record_offset'])==offset and int(row['record_bytes'])==size and row['record_sha256']==digest, row
-        assert int(row['mrt_record_time']['seconds'])==seconds and row['mrt_record_time']['microseconds'] is None, row
-        assert int(row['mrt_record_time']['time_ns'])==seconds*1000000000, row
-    assert [int(row['record_ordinal']) for row in rows]==sorted(int(row['record_ordinal']) for row in rows), rows
-"#;
+/// A JSON integer or a decimal string holding one, as Python's `int()` reads both.
+#[track_caller]
+fn int(value: &Value) -> i128 {
+    value
+        .as_i64()
+        .map(i128::from)
+        .or_else(|| value.as_str().and_then(|text| text.parse().ok()))
+        .unwrap_or_else(|| panic!("not an integer: {value}"))
+}
+
+#[track_caller]
+fn int_at(value: &Value, path: &str) -> i128 {
+    int(value.at(path))
+}
+
+fn ordinal(row: &Value) -> i128 {
+    int_at(row, "record_ordinal")
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    pcap_evidence_testkit::sha256::hex(bytes)
+}
+
+/// Rows, manifest and sequence of one export, after checking that the manifest seals the
+/// rows and that every retained publication name holds the completed bytes.
+#[track_caller]
+fn validate_export(root: &Path, name: &str) -> (Vec<Value>, Value, Value) {
+    let directory = root.join(name);
+    let data = fs::read(directory.join("evidence.ndjson")).unwrap();
+    assert!(data.ends_with(b"\n"), "{name}");
+    let mut rows = json::lines(&data);
+    let terminal = rows.pop().unwrap();
+    let terminal_start = data[..data.len() - 1]
+        .iter()
+        .rposition(|byte| *byte == b'\n')
+        .map_or(0, |newline| newline + 1);
+    let row_bytes = &data[..terminal_start];
+    let manifest = load(&directory, "manifest.json");
+    let sequence = load(&directory, "sequence.json");
+    assert_eq!(terminal, manifest, "{name}: terminal manifest mismatch");
+    assert_eq!(
+        manifest.str_at("schema"),
+        "pcap-evidence.bgp.evidence-manifest.v1"
+    );
+    assert!(manifest.bool_at("complete"), "{manifest}");
+    assert_eq!(int_at(&manifest, "rows"), rows.len() as i128);
+    assert_eq!(int_at(&manifest, "rows_bytes"), row_bytes.len() as i128);
+    assert_eq!(manifest.str_at("rows_sha256"), sha256_hex(row_bytes));
+    assert!(!manifest.bool_at("source_authenticated"), "{manifest}");
+    assert!(!manifest.bool_at("endpoint_state_claimed"), "{manifest}");
+    assert_eq!(
+        sequence.str_at("schema"),
+        "pcap-evidence.bgp.source-sequence.v1"
+    );
+    assert_eq!(manifest.at("sequence"), &sequence);
+    assert!(sequence.bool_at("independent_checkpoints"), "{sequence}");
+    for row in &rows {
+        assert_eq!(row.str_at("schema"), "pcap-evidence.bgp.evidence-row.v1");
+        assert!(row.bool_at("provisional"), "{row}");
+    }
+    for leaf in ["evidence.ndjson", "sequence.json", "manifest.json"] {
+        assert_eq!(
+            fs::read(directory.join(format!("{leaf}.partial"))).unwrap(),
+            fs::read(directory.join(leaf)).unwrap(),
+            "{name}/{leaf}: retained publication bytes differ"
+        );
+    }
+    (rows, manifest, sequence)
+}
+
+/// One MRT record of a source file: offset, size, timestamp seconds and SHA-256.
+struct SourceRecord {
+    offset: usize,
+    size: usize,
+    seconds: u32,
+    sha256: String,
+}
+
+fn source_coordinates(root: &Path, input: &str) -> (Vec<u8>, Vec<SourceRecord>) {
+    let raw = fs::read(root.join(input)).unwrap();
+    let mut records = Vec::new();
+    let mut offset = 0;
+    while offset < raw.len() {
+        let header = &raw[offset..offset + 12];
+        let seconds = u32::from_be_bytes(header[..4].try_into().unwrap());
+        let length = u32::from_be_bytes(header[8..12].try_into().unwrap()) as usize;
+        let size = 12 + length;
+        records.push(SourceRecord {
+            offset,
+            size,
+            seconds,
+            sha256: sha256_hex(&raw[offset..offset + size]),
+        });
+        offset += size;
+    }
+    assert_eq!(offset, raw.len());
+    (raw, records)
+}
+
+#[track_caller]
+fn validate_source(root: &Path, rows: &[&Value], input: &str, source_id: &str, checkpoint: &str) {
+    let (raw, records) = source_coordinates(root, input);
+    assert!(!rows.is_empty(), "{input}");
+    let ordinals: std::collections::BTreeSet<i128> = rows.iter().map(|row| ordinal(row)).collect();
+    assert_eq!(
+        ordinals,
+        (0..records.len() as i128).collect(),
+        "{input}: record ordinals"
+    );
+    let source_sha256 = sha256_hex(&raw);
+    for row in rows {
+        let record = &records[ordinal(row) as usize];
+        assert_eq!(row.str_at("source_id"), source_id, "{row}");
+        assert_eq!(row.str_at("checkpoint_id"), checkpoint, "{row}");
+        assert_eq!(row.str_at("source_sha256"), source_sha256, "{row}");
+        assert_eq!(int_at(row, "full_source_bytes"), raw.len() as i128, "{row}");
+        assert_eq!(int_at(row, "record_offset"), record.offset as i128, "{row}");
+        assert_eq!(int_at(row, "record_bytes"), record.size as i128, "{row}");
+        assert_eq!(row.str_at("record_sha256"), record.sha256, "{row}");
+        let seconds = i128::from(record.seconds);
+        assert_eq!(int_at(row, "mrt_record_time.seconds"), seconds, "{row}");
+        assert!(row.at("mrt_record_time.microseconds").is_null(), "{row}");
+        assert_eq!(
+            int_at(row, "mrt_record_time.time_ns"),
+            seconds * 1_000_000_000,
+            "{row}"
+        );
+    }
+    let in_order: Vec<i128> = rows.iter().map(|row| ordinal(row)).collect();
+    let mut sorted = in_order.clone();
+    sorted.sort();
+    assert_eq!(in_order, sorted, "{input}: rows out of record order");
+}
+
+fn all(rows: &[Value]) -> Vec<&Value> {
+    rows.iter().collect()
+}
+
+fn from_source<'a>(rows: &'a [Value], source_id: &str) -> Vec<&'a Value> {
+    rows.iter()
+        .filter(|row| row.str_at("source_id") == source_id)
+        .collect()
+}
+
+/// Whether any object inside `value` has a member whose value is the string `text`.
+fn some_member_is(value: &Value, text: &str) -> bool {
+    value.descendants().iter().any(|item| {
+        item.as_object()
+            .is_some_and(|members| members.iter().any(|(_, member)| member == text))
+    })
+}
+
+/// The one row at record `wanted` that carries an observation.
+#[track_caller]
+fn observation_at<'a>(rows: impl Iterator<Item = &'a Value>, wanted: i128) -> &'a Value {
+    let found: Vec<&Value> = rows
+        .filter(|row| ordinal(row) == wanted && !row.at("observation").is_null())
+        .collect();
+    assert_eq!(found.len(), 1, "{found:?}");
+    found[0]
+}
 
 #[test]
 fn ordinary_rib_chronology_joins_native_comparison_without_admitting_incomplete_identity() {
-    let root = Scratch::new();
+    let root = scratch!("bgp-stream-cli");
     let mut partial = attributes(65551, false);
     // A supported partial COMMUNITY is decoded but cannot establish identity.
     partial.extend_from_slice(&[0xe0, 8, 4, 0, 0, 0, 1]);
@@ -336,70 +393,46 @@ fn ordinary_rib_chronology_joins_native_comparison_without_admitting_incomplete_
     success(cli(export_args(
         "chronology",
         &[&store],
-        &root.path("chronology"),
+        &root.join("chronology"),
     )));
-    let python = std::env::var("PYTHON").unwrap_or_else(|_| {
-        if cfg!(windows) {
-            "python".into()
+    // The native/research join over these rows (`tools.research.bgp_compare native` and
+    // `compare`) is tools/tests/test_product_native_compare.py.
+    let (rows, manifest, _) = validate_export(&root, "chronology");
+    validate_source(&root, &all(&rows), "source.mrt", "collector-a", "source");
+    assert_eq!(rows.len(), 5, "{rows:?}");
+    for (wanted, expected_kind) in [
+        (0, "peer_index"),
+        (1, "rib_entry"),
+        (2, "rib_entry"),
+        (3, "unsupported_rib_entry"),
+        (4, "opaque_record"),
+    ] {
+        let row = rows.iter().find(|row| ordinal(row) == wanted).unwrap();
+        assert_eq!(row.str_at("event.kind"), expected_kind, "{row}");
+        if wanted == 1 || wanted == 2 {
+            let parse_status = row.at("event").member("parse_status");
+            assert!(parse_status.is_none_or(Value::is_null), "{row}");
+            assert_eq!(row.at("observation.message_type"), &0u64, "{row}");
+            let completeness = if wanted == 1 {
+                "complete"
+            } else {
+                "incomplete"
+            };
+            assert_eq!(
+                row.str_at("observation.routes[0].semantic_identity.completeness"),
+                completeness,
+                "{row}"
+            );
         } else {
-            "python3".into()
+            assert!(row.at("observation").is_null(), "{row}");
         }
-    });
-    let repository = &Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let interpreted = Command::new(&python)
-        .current_dir(repository)
-        .env("PYTHONDONTWRITEBYTECODE", "1")
-        .args(["-m", "tools.research.bgp_compare", "native"])
-        .arg(root.path("chronology/evidence.ndjson"))
-        .output()
-        .unwrap();
-    fs::write(root.path("interpretation.json"), &interpreted.stdout).unwrap();
-    success(interpreted);
-    let compared = Command::new(&python)
-        .current_dir(repository)
-        .env("PYTHONDONTWRITEBYTECODE", "1")
-        .args(["-m", "tools.research.bgp_compare", "compare"])
-        .arg(root.path("interpretation.json"))
-        .arg(root.path("interpretation.json"))
-        .output()
-        .unwrap();
-    fs::write(root.path("comparison.json"), &compared.stdout).unwrap();
-    success(compared);
-    check_json(
-        &root,
-        r#"
-rows,manifest,_=validate_export(pathlib.Path('chronology'))
-validate_source(rows,'source.mrt','collector-a','source')
-document=load('interpretation.json'); comparison=load('comparison.json')
-assert document['source']['sha256']==hashlib.sha256((root/'source.mrt').read_bytes()).hexdigest(), document
-assert len(rows)==len(document['observations'])==5, document
-for ordinal, expected_kind, expected_disposition in [(0,'peer_index','unknown'),(1,'rib_entry','accepted'),(2,'rib_entry','accepted'),(3,'unsupported_rib_entry','unknown'),(4,'opaque_record','unknown')]:
-    row=next(row for row in rows if int(row['record_ordinal'])==ordinal)
-    observation=next(item for item in document['observations'] if item['record_offset']==row['record_offset'])
-    assert row['event']['kind']==expected_kind, row
-    assert observation['disposition']==expected_disposition, observation
-    if ordinal in (1,2):
-        assert row['event'].get('parse_status') is None and row['observation']['message_type']==0, row
-        assert observation['coverage']['disposition']=='complete', observation
-        completeness='complete' if ordinal==1 else 'incomplete'
-        assert row['observation']['routes'][0]['semantic_identity']['completeness']==completeness, row
-        for group in ('nlri','attributes'):
-            expected_status='observed' if ordinal==1 else 'incomplete'
-            assert all(field['status']==expected_status for field in observation['fields'][group].values()), observation
-            votes=[item for item in comparison['rows'] if item['record_offset']==row['record_offset'] and item['group']==group]
-            assert votes and all(item['result']==('agreement' if ordinal==1 else 'not_comparable') for item in votes), votes
-    else:
-        assert row['observation'] is None, row
-        assert observation['coverage']['disposition']=='partial', observation
-assert comparison['state_admission'] is False and comparison['semantic_correctness_proven'] is False, comparison
-assert int(manifest['coverage']['observations'])==2, manifest
-"#,
-    );
+    }
+    assert_eq!(int_at(&manifest, "coverage.observations"), 2);
 }
 
 #[test]
 fn ordinary_stream_import_and_fresh_chronology_preserve_reverse_clock_source_order() {
-    let root = Scratch::new();
+    let root = scratch!("bgp-stream-cli");
     let bytes = [
         peer_table(30, 9, 65551),
         rib(20, 19, 7, 65551, false),
@@ -409,37 +442,59 @@ fn ordinary_stream_import_and_fresh_chronology_preserve_reverse_clock_source_ord
     let store = import_source(&root, "source", &bytes, "collector-a");
     let sealed = fs::read(&store).unwrap();
     assert_eq!(&sealed[..8], b"PCBMRT02");
-    let output = root.path("chronology");
+    let output = root.join("chronology");
     success(cli(export_args("chronology", &[&store], &output)));
     assert_eq!(
         fs::read(&store).unwrap(),
         sealed,
         "fresh consumer changed sealed input"
     );
-    check_json(
-        &root,
-        r#"
-rows,manifest,sequence=validate_export(pathlib.Path('chronology'))
-validate_source(rows,'source.mrt','collector-a','source')
-assert [int(row['mrt_record_time']['seconds']) for row in rows]==[30,20,10], rows
-assert any(row['observation'] is not None and int(row['record_ordinal'])==1 for row in rows), rows
-assert any(row['event'] is not None and int(row['record_ordinal'])==2 for row in rows), rows
-assert all(row['window_disposition'] is None and row['asn_disposition'] is None for row in rows), rows
-entries=sequence['entries']; assert len(entries)==1 and int(entries[0]['ordinal'])==0, sequence
-assert any(value.get('source_sha256')==hashlib.sha256((root/'source.mrt').read_bytes()).hexdigest() for value in walk(entries[0])), entries
-receipt=load('source/receipt.json'); raw=(root/'source.mrt').read_bytes()
-assert receipt['schema']=='pcap-evidence.bgp.mrt-stream-receipt.v2', receipt
-assert receipt['source_sha256']==hashlib.sha256(raw).hexdigest() and int(receipt['source_bytes'])==len(raw), receipt
-assert int(receipt['record_count'])==3 and receipt['source_id']=='collector-a' and receipt['checkpoint_id']=='source', receipt
-assert receipt['seal']==entries[0]['store_seal'] and all(row['store_seal']==receipt['seal'] for row in rows), receipt
-assert int(manifest['coverage']['timestamp_regressions'])==2 and int(manifest['coverage']['opaque'])==1, manifest
-"#,
+    let (rows, manifest, sequence) = validate_export(&root, "chronology");
+    validate_source(&root, &all(&rows), "source.mrt", "collector-a", "source");
+    let seconds: Vec<i128> = rows
+        .iter()
+        .map(|row| int_at(row, "mrt_record_time.seconds"))
+        .collect();
+    assert_eq!(seconds, [30, 20, 10]);
+    assert!(rows
+        .iter()
+        .any(|row| !row.at("observation").is_null() && ordinal(row) == 1));
+    assert!(rows
+        .iter()
+        .any(|row| !row.at("event").is_null() && ordinal(row) == 2));
+    assert!(rows
+        .iter()
+        .all(|row| row.at("window_disposition").is_null() && row.at("asn_disposition").is_null()));
+    let entries = sequence.array_at("entries");
+    assert_eq!(entries.len(), 1, "{sequence}");
+    assert_eq!(int_at(&entries[0], "ordinal"), 0);
+    let raw = fs::read(root.join("source.mrt")).unwrap();
+    let source_sha256 = sha256_hex(&raw);
+    assert!(entries[0]
+        .descendants()
+        .iter()
+        .any(|value| value.member_is("source_sha256", source_sha256.as_str())));
+    let receipt = load(&root, "source/receipt.json");
+    assert_eq!(
+        receipt.str_at("schema"),
+        "pcap-evidence.bgp.mrt-stream-receipt.v2"
     );
+    assert_eq!(receipt.str_at("source_sha256"), source_sha256);
+    assert_eq!(int_at(&receipt, "source_bytes"), raw.len() as i128);
+    assert_eq!(int_at(&receipt, "record_count"), 3);
+    assert_eq!(receipt.str_at("source_id"), "collector-a");
+    assert_eq!(receipt.str_at("checkpoint_id"), "source");
+    assert_eq!(receipt.at("seal"), entries[0].at("store_seal"));
+    assert!(rows
+        .iter()
+        .all(|row| row.at("store_seal") == receipt.at("seal")));
+    assert_eq!(int_at(&manifest, "coverage.timestamp_regressions"), 2);
+    assert_eq!(int_at(&manifest, "coverage.opaque"), 1);
 }
 
 #[test]
 fn ordinary_checkpoint_sequence_replays_each_source_with_its_own_pit_and_open_context() {
-    let root = Scratch::new();
+    let root = scratch!("bgp-stream-cli");
     let a = [
         peer_table(30, 9, 65551),
         rib(31, 29, 1, 65551, false),
@@ -454,8 +509,8 @@ fn ordinary_checkpoint_sequence_replays_each_source_with_its_own_pit_and_open_co
     .concat();
     let first = import_source(&root, "first", &a, "collector-a");
     let second = import_source(&root, "second", &b, "collector-b");
-    let combined = root.path("combined");
-    let alone = root.path("alone");
+    let combined = root.join("combined");
+    let alone = root.join("alone");
     success(cli(export_args(
         "chronology",
         &[&first, &second],
@@ -463,37 +518,70 @@ fn ordinary_checkpoint_sequence_replays_each_source_with_its_own_pit_and_open_co
     )));
     success(cli(export_args("chronology", &[&second], &alone)));
     // A RIB without its own PIT cannot become an independent sealed source.
-    let orphan = root.path("orphan.mrt");
+    let orphan = root.join("orphan.mrt");
     fs::write(&orphan, rib(11, 9, 2, 65599, false)).unwrap();
-    let refused = root.path("orphan");
+    let refused = root.join("orphan");
     rejected(cli(import_args(&orphan, &refused, "collector-b", "orphan")));
     assert!(!refused.join("receipt.json").exists());
     assert!(!refused.join("bgp.mrt-stream").exists());
-    check_json(
-        &root,
-        r#"
-rows,_,sequence=validate_export(pathlib.Path('combined')); alone,_,_=validate_export(pathlib.Path('alone'))
-first=[row for row in rows if int(row['sequence_ordinal'])==0]
-second=[row for row in rows if int(row['sequence_ordinal'])==1]
-validate_source(first,'first.mrt','collector-a','first'); validate_source(second,'second.mrt','collector-b','second')
-assert [int(row['sequence_ordinal']) for row in rows]==sorted(int(row['sequence_ordinal']) for row in rows), rows
-assert [entry['checkpoint_id'] for entry in sequence['entries']]==['first','second'], sequence
-def without_sequence(row): return {key:value for key,value in row.items() if key!='sequence_ordinal'}
-assert [without_sequence(row) for row in second]==[without_sequence(row) for row in alone], (second,alone)
-assert any(row['observation'] is not None and int(row['record_ordinal'])==7 for row in first), first
-orphan=[row for row in second if int(row['record_ordinal'])==2]
-assert orphan and all(row['observation'] is None for row in orphan), orphan
-assert any(row['event'] and row['event'].get('parse_status')=='quarantined' for row in orphan), orphan
-rib_rows=[row for row in second if row['observation'] is not None]
-assert rib_rows and all('203.0.113.42' in json.dumps(row['observation']) for row in rib_rows), rib_rows
-assert all('203.0.113.9' not in json.dumps(row['observation']) for row in rib_rows), rib_rows
-"#,
-    );
+    let (rows, _, sequence) = validate_export(&root, "combined");
+    let (alone, _, _) = validate_export(&root, "alone");
+    let in_sequence = |wanted: i128| -> Vec<&Value> {
+        rows.iter()
+            .filter(|row| int_at(row, "sequence_ordinal") == wanted)
+            .collect()
+    };
+    let (first, second) = (in_sequence(0), in_sequence(1));
+    validate_source(&root, &first, "first.mrt", "collector-a", "first");
+    validate_source(&root, &second, "second.mrt", "collector-b", "second");
+    let order: Vec<i128> = rows
+        .iter()
+        .map(|row| int_at(row, "sequence_ordinal"))
+        .collect();
+    assert!(order.is_sorted(), "{order:?}");
+    let checkpoints: Vec<&str> = sequence
+        .array_at("entries")
+        .iter()
+        .map(|entry| entry.str_at("checkpoint_id"))
+        .collect();
+    assert_eq!(checkpoints, ["first", "second"]);
+    let without_sequence = |row: &Value| -> Value {
+        let members = row.as_object().unwrap();
+        Value::Object(
+            members
+                .iter()
+                .filter(|(name, _)| name != "sequence_ordinal")
+                .cloned()
+                .collect(),
+        )
+    };
+    let second_alone: Vec<Value> = second.iter().map(|row| without_sequence(row)).collect();
+    let alone: Vec<Value> = alone.iter().map(without_sequence).collect();
+    assert_eq!(second_alone, alone);
+    assert!(first
+        .iter()
+        .any(|row| !row.at("observation").is_null() && ordinal(row) == 7));
+    let orphan: Vec<&&Value> = second.iter().filter(|row| ordinal(row) == 2).collect();
+    assert!(!orphan.is_empty());
+    assert!(orphan.iter().all(|row| row.at("observation").is_null()));
+    assert!(orphan
+        .iter()
+        .any(|row| row.at("event").member_is("parse_status", "quarantined")));
+    let rib_rows: Vec<&&Value> = second
+        .iter()
+        .filter(|row| !row.at("observation").is_null())
+        .collect();
+    assert!(!rib_rows.is_empty());
+    for row in rib_rows {
+        let observation = row.at("observation").to_string();
+        assert!(observation.contains("203.0.113.42"), "{observation}");
+        assert!(!observation.contains("203.0.113.9"), "{observation}");
+    }
 }
 
 #[test]
 fn ordinary_window_keeps_half_open_boundaries_and_unknown_witnesses() {
-    let root = Scratch::new();
+    let root = scratch!("bgp-stream-cli");
     let bytes = [
         peer_table(10, 9, 65551),
         rib(20, 19, 1, 65551, false),
@@ -528,7 +616,7 @@ fn ordinary_window_keeps_half_open_boundaries_and_unknown_witnesses() {
     ] {
         success(cli(window_args(
             &store,
-            &root.path(name),
+            &root.join(name),
             basis,
             scope,
             start,
@@ -537,7 +625,7 @@ fn ordinary_window_keeps_half_open_boundaries_and_unknown_witnesses() {
     }
     // A scope absent from the verified sequence is a selector error. A scope
     // present in a two-source sequence leaves other sources outside that scope.
-    let unknown_scope = root.path("unknown-clock");
+    let unknown_scope = root.join("unknown-clock");
     let refusal = cli(window_args(
         &store,
         &unknown_scope,
@@ -546,7 +634,7 @@ fn ordinary_window_keeps_half_open_boundaries_and_unknown_witnesses() {
         20_000_000_000,
         30_000_000_000,
     ));
-    fs::write(root.path("unknown-clock-error.json"), &refusal.stderr).unwrap();
+    fs::write(root.join("unknown-clock-error.json"), &refusal.stderr).unwrap();
     rejected(refusal);
     for artifact in ["evidence.ndjson", "sequence.json", "manifest.json"] {
         assert!(!unknown_scope.join(artifact).exists());
@@ -554,7 +642,7 @@ fn ordinary_window_keeps_half_open_boundaries_and_unknown_witnesses() {
     let other_store = import_source(&root, "clock-source", &bytes, "collector-b");
     let mut other_clock = window_args(
         &store,
-        &root.path("other-clock"),
+        &root.join("other-clock"),
         "mrt-record",
         "collector-b",
         20_000_000_000,
@@ -564,7 +652,7 @@ fn ordinary_window_keeps_half_open_boundaries_and_unknown_witnesses() {
     success(cli(other_clock));
     let mut member = window_args(
         &store,
-        &root.path("member-window"),
+        &root.join("member-window"),
         "mrt-record",
         "all-source-clocks",
         20_000_000_000,
@@ -572,51 +660,77 @@ fn ordinary_window_keeps_half_open_boundaries_and_unknown_witnesses() {
     );
     replace_arg(&mut member, "--asn-role", "path-member");
     success(cli(member));
-    check_json(
+    let (record_rows, record_manifest, _) = validate_export(&root, "record-window");
+    let (rib_rows, rib_manifest, _) = validate_export(&root, "rib-window");
+    let (observation_rows, _, _) = validate_export(&root, "observation-window");
+    let (other_rows, _, _) = validate_export(&root, "other-clock");
+    let (member_rows, _, _) = validate_export(&root, "member-window");
+    for rows in [&record_rows, &rib_rows, &observation_rows, &member_rows] {
+        validate_source(&root, &all(rows), "source.mrt", "collector-a", "source");
+    }
+    let outside_scope = from_source(&other_rows, "collector-a");
+    let chosen_scope = from_source(&other_rows, "collector-b");
+    validate_source(&root, &outside_scope, "source.mrt", "collector-a", "source");
+    validate_source(
         &root,
-        r#"
-record_rows,record_manifest,_=validate_export(pathlib.Path('record-window'))
-rib_rows,rib_manifest,_=validate_export(pathlib.Path('rib-window'))
-observation_rows,_,_=validate_export(pathlib.Path('observation-window'))
-other_rows,_,_=validate_export(pathlib.Path('other-clock'))
-member_rows,_,_=validate_export(pathlib.Path('member-window'))
-for rows in [record_rows,rib_rows,observation_rows,member_rows]: validate_source(rows,'source.mrt','collector-a','source')
-outside_scope=[row for row in other_rows if row['source_id']=='collector-a']
-chosen_scope=[row for row in other_rows if row['source_id']=='collector-b']
-validate_source(outside_scope,'source.mrt','collector-a','source')
-validate_source(chosen_scope,'clock-source.mrt','collector-b','clock-source')
-scope_error=load('unknown-clock-error.json')
-assert scope_error['error']=='protocol_framing' and scope_error['field']=='bgp_evidence_clock_scope', scope_error
-def observation_at(rows,ordinal):
-    found=[row for row in rows if int(row['record_ordinal'])==ordinal and row['observation'] is not None]
-    assert len(found)==1, found
-    return found[0]
-for rows in [record_rows,rib_rows,observation_rows]:
-    start=observation_at(rows,1); end=observation_at(rows,2); ambiguous=observation_at(rows,3)
-    assert start['asn_disposition']=='matched' and start['window_disposition']=='inside_label_window' and start['selected'] is True, start
-    assert end['asn_disposition']=='matched' and end['window_disposition']=='outside_label_window' and end['selected'] is False, end
-    assert ambiguous['asn_disposition']=='unknown_asn' and ambiguous['selected'] is False, ambiguous
-assert all(row['window_disposition']=='outside_clock_scope' and row['selected'] is False for row in outside_scope), outside_scope
-assert observation_at(chosen_scope,1)['selected'] is True, chosen_scope
-assert any(int(row['record_ordinal'])==4 and row['window_disposition']=='unknown_time' and row['selected'] is False for row in rib_rows), rib_rows
-assert any(int(row['record_ordinal'])==4 and row['window_disposition']=='unknown_time' and row['selected'] is False for row in observation_rows), observation_rows
-assert any(value=='unknown_time' for obj in walk(rib_manifest) for value in obj.values() if isinstance(value,str)), rib_manifest
-assert any(value=='unknown_asn' for obj in walk(record_manifest) for value in obj.values() if isinstance(value,str)), record_manifest
-member=observation_at(member_rows,1)
-assert member['asn_disposition']=='matched' and member['selected'] is True, member
-"#,
+        &chosen_scope,
+        "clock-source.mrt",
+        "collector-b",
+        "clock-source",
     );
+    let scope_error = load(&root, "unknown-clock-error.json");
+    assert_eq!(scope_error.str_at("error"), "protocol_framing");
+    assert_eq!(scope_error.str_at("field"), "bgp_evidence_clock_scope");
+    for rows in [&record_rows, &rib_rows, &observation_rows] {
+        let start = observation_at(rows.iter(), 1);
+        let end = observation_at(rows.iter(), 2);
+        let ambiguous = observation_at(rows.iter(), 3);
+        assert_eq!(start.str_at("asn_disposition"), "matched", "{start}");
+        assert_eq!(
+            start.str_at("window_disposition"),
+            "inside_label_window",
+            "{start}"
+        );
+        assert!(start.bool_at("selected"), "{start}");
+        assert_eq!(end.str_at("asn_disposition"), "matched", "{end}");
+        assert_eq!(
+            end.str_at("window_disposition"),
+            "outside_label_window",
+            "{end}"
+        );
+        assert!(!end.bool_at("selected"), "{end}");
+        assert_eq!(
+            ambiguous.str_at("asn_disposition"),
+            "unknown_asn",
+            "{ambiguous}"
+        );
+        assert!(!ambiguous.bool_at("selected"), "{ambiguous}");
+    }
+    assert!(outside_scope.iter().all(|row| {
+        row.at("window_disposition") == "outside_clock_scope" && !row.bool_at("selected")
+    }));
+    assert!(observation_at(chosen_scope.iter().copied(), 1).bool_at("selected"));
+    for rows in [&rib_rows, &observation_rows] {
+        assert!(rows.iter().any(|row| ordinal(row) == 4
+            && row.at("window_disposition") == "unknown_time"
+            && !row.bool_at("selected")));
+    }
+    assert!(some_member_is(&rib_manifest, "unknown_time"));
+    assert!(some_member_is(&record_manifest, "unknown_asn"));
+    let member = observation_at(member_rows.iter(), 1);
+    assert_eq!(member.str_at("asn_disposition"), "matched", "{member}");
+    assert!(member.bool_at("selected"), "{member}");
 }
 
 #[test]
 fn ordinary_window_distinguishes_literal_all_source_clocks_from_all_clock_selection() {
-    let root = Scratch::new();
+    let root = scratch!("bgp-stream-cli");
     let bytes = [peer_table(10, 9, 65551), rib(20, 19, 1, 65551, false)].concat();
     let literal = import_source(&root, "literal", &bytes, "all-source-clocks");
     let other = import_source(&root, "other", &bytes, "collector-b");
     let mut exact = window_args(
         &literal,
-        &root.path("literal-window"),
+        &root.join("literal-window"),
         "mrt-record",
         "all-source-clocks",
         20_000_000_000,
@@ -629,7 +743,7 @@ fn ordinary_window_distinguishes_literal_all_source_clocks_from_all_clock_select
     // Preserve the existing deliberate all-clock CLI spelling.
     let mut all = window_args(
         &literal,
-        &root.path("all-window"),
+        &root.join("all-window"),
         "mrt-record",
         "all-source-clocks",
         20_000_000_000,
@@ -640,7 +754,7 @@ fn ordinary_window_distinguishes_literal_all_source_clocks_from_all_clock_select
     // Both syntaxes together are ambiguous and must fail before publication,
     // regardless of their order or whether their textual values agree.
     for (name, exact_first) in [("both-legacy-first", false), ("both-exact-first", true)] {
-        let output = root.path(name);
+        let output = root.join(name);
         let mut both = window_args(
             &literal,
             &output,
@@ -664,7 +778,7 @@ fn ordinary_window_distinguishes_literal_all_source_clocks_from_all_clock_select
     }
     // The exact literal must be present; the all-clock sentinel cannot bypass
     // ordinary source-reference admission when passed through --clock-source.
-    let absent = root.path("absent-literal");
+    let absent = root.join("absent-literal");
     let mut missing = window_args(
         &other,
         &absent,
@@ -679,36 +793,70 @@ fn ordinary_window_distinguishes_literal_all_source_clocks_from_all_clock_select
         .unwrap();
     missing[flag] = "--clock-source".into();
     let refusal = cli(missing);
-    fs::write(root.path("absent-literal-error.json"), &refusal.stderr).unwrap();
+    fs::write(root.join("absent-literal-error.json"), &refusal.stderr).unwrap();
     rejected(refusal);
     for artifact in ["evidence.ndjson", "sequence.json", "manifest.json"] {
         assert!(!absent.join(artifact).exists());
     }
-    check_json(
-        &root,
-        r#"
-exact,exact_manifest,_=validate_export(pathlib.Path('literal-window'))
-all_rows,all_manifest,_=validate_export(pathlib.Path('all-window'))
-for rows in [exact,all_rows]:
-    validate_source([row for row in rows if row['source_id']=='all-source-clocks'],'literal.mrt','all-source-clocks','literal')
-    validate_source([row for row in rows if row['source_id']=='collector-b'],'other.mrt','collector-b','other')
-    assert len(rows)==4, rows
-assert exact_manifest['window']['clock_scope']=='all-source-clocks', exact_manifest
-assert exact_manifest['window']['clock_scope_kind']=='source', exact_manifest
-assert all_manifest['window']['clock_scope']=='all-source-clocks', all_manifest
-assert all_manifest['window']['clock_scope_kind']=='all_source_clocks', all_manifest
-exact_selected=[row for row in exact if row['selected']]
-assert [(row['source_id'],int(row['record_ordinal'])) for row in exact_selected]==[('all-source-clocks',1)], exact_selected
-outside=[row for row in exact if row['source_id']=='collector-b']
-assert len(outside)==2 and all(row['window_disposition']=='outside_clock_scope' and row['selected'] is False for row in outside), outside
-all_selected=[row for row in all_rows if row['selected']]
-assert [(row['source_id'],int(row['record_ordinal'])) for row in all_selected]==[('all-source-clocks',1),('collector-b',1)], all_selected
-assert not any(row['window_disposition']=='outside_clock_scope' for row in all_rows), all_rows
-assert int(exact_manifest['coverage']['selected'])==1 and int(all_manifest['coverage']['selected'])==2
-error=load('absent-literal-error.json')
-assert error['error']=='protocol_framing' and error['field']=='bgp_evidence_clock_scope', error
-"#,
+    let (exact, exact_manifest, _) = validate_export(&root, "literal-window");
+    let (all_rows, all_manifest, _) = validate_export(&root, "all-window");
+    for rows in [&exact, &all_rows] {
+        validate_source(
+            &root,
+            &from_source(rows, "all-source-clocks"),
+            "literal.mrt",
+            "all-source-clocks",
+            "literal",
+        );
+        validate_source(
+            &root,
+            &from_source(rows, "collector-b"),
+            "other.mrt",
+            "collector-b",
+            "other",
+        );
+        assert_eq!(rows.len(), 4, "{rows:?}");
+    }
+    assert_eq!(
+        exact_manifest.str_at("window.clock_scope"),
+        "all-source-clocks"
     );
+    assert_eq!(exact_manifest.str_at("window.clock_scope_kind"), "source");
+    assert_eq!(
+        all_manifest.str_at("window.clock_scope"),
+        "all-source-clocks"
+    );
+    assert_eq!(
+        all_manifest.str_at("window.clock_scope_kind"),
+        "all_source_clocks"
+    );
+    let selected = |rows: &[Value]| -> Vec<(String, i128)> {
+        rows.iter()
+            .filter(|row| row.bool_at("selected"))
+            .map(|row| (row.str_at("source_id").to_string(), ordinal(row)))
+            .collect()
+    };
+    assert_eq!(selected(&exact), [("all-source-clocks".to_string(), 1)]);
+    let outside = from_source(&exact, "collector-b");
+    assert_eq!(outside.len(), 2);
+    assert!(outside.iter().all(|row| {
+        row.at("window_disposition") == "outside_clock_scope" && !row.bool_at("selected")
+    }));
+    assert_eq!(
+        selected(&all_rows),
+        [
+            ("all-source-clocks".to_string(), 1),
+            ("collector-b".to_string(), 1)
+        ]
+    );
+    assert!(!all_rows
+        .iter()
+        .any(|row| row.at("window_disposition") == "outside_clock_scope"));
+    assert_eq!(int_at(&exact_manifest, "coverage.selected"), 1);
+    assert_eq!(int_at(&all_manifest, "coverage.selected"), 2);
+    let error = load(&root, "absent-literal-error.json");
+    assert_eq!(error.str_at("error"), "protocol_framing");
+    assert_eq!(error.str_at("field"), "bgp_evidence_clock_scope");
 }
 
 fn tree_bytes(path: &Path) -> Vec<(PathBuf, Vec<u8>)> {
@@ -728,18 +876,18 @@ fn tree_bytes(path: &Path) -> Vec<(PathBuf, Vec<u8>)> {
 
 #[test]
 fn ordinary_import_chronology_and_window_never_overwrite_existing_workspace_bytes() {
-    let root = Scratch::new();
+    let root = scratch!("bgp-stream-cli");
     let bytes = [peer_table(10, 9, 65551), rib(20, 19, 1, 65551, false)].concat();
     let store = import_source(&root, "source", &bytes, "collector-a");
-    let source_tree = tree_bytes(&root.path("source"));
+    let source_tree = tree_bytes(&root.join("source"));
     rejected(cli(import_args(
-        &root.path("source.mrt"),
-        &root.path("source"),
+        &root.join("source.mrt"),
+        &root.join("source"),
         "changed",
         "changed",
     )));
-    assert_eq!(tree_bytes(&root.path("source")), source_tree);
-    let output = root.path("chronology");
+    assert_eq!(tree_bytes(&root.join("source")), source_tree);
+    let output = root.join("chronology");
     success(cli(export_args("chronology", &[&store], &output)));
     let before = tree_bytes(&output);
     rejected(cli(export_args("chronology", &[&store], &output)));
@@ -753,12 +901,12 @@ fn ordinary_import_chronology_and_window_never_overwrite_existing_workspace_byte
         30_000_000_000,
     )));
     assert_eq!(tree_bytes(&output), before);
-    assert_eq!(tree_bytes(&root.path("source")), source_tree);
+    assert_eq!(tree_bytes(&root.join("source")), source_tree);
 }
 
 #[test]
 fn ordinary_consumers_reject_corrupt_and_torn_seals_without_success_manifest() {
-    let root = Scratch::new();
+    let root = scratch!("bgp-stream-cli");
     let source = [peer_table(10, 9, 65551), rib(20, 19, 1, 65551, false)].concat();
     let store = import_source(&root, "source", &source, "collector-a");
     let bytes = fs::read(&store).unwrap();
@@ -770,10 +918,10 @@ fn ordinary_consumers_reject_corrupt_and_torn_seals_without_success_manifest() {
         }),
         ("torn", bytes[..bytes.len() - 1].to_vec()),
     ] {
-        let input = root.path(&format!("{name}.mrt-stream"));
+        let input = root.join(format!("{name}.mrt-stream"));
         fs::write(&input, &damaged).unwrap();
         for operation in ["chronology", "window"] {
-            let output = root.path(&format!("{name}-{operation}"));
+            let output = root.join(format!("{name}-{operation}"));
             let args = if operation == "window" {
                 window_args(
                     &input,
@@ -798,11 +946,11 @@ fn ordinary_consumers_reject_corrupt_and_torn_seals_without_success_manifest() {
 
 #[test]
 fn ordinary_import_applies_explicit_caps_and_retains_owned_partial_on_failure() {
-    let root = Scratch::new();
+    let root = scratch!("bgp-stream-cli");
     let bytes = [peer_table(10, 9, 65551), rib(20, 19, 1, 65551, false)].concat();
-    let input = root.path("source.mrt");
+    let input = root.join("source.mrt");
     fs::write(&input, &bytes).unwrap();
-    let mut exact = import_args(&input, &root.path("exact"), "collector-a", "exact");
+    let mut exact = import_args(&input, &root.join("exact"), "collector-a", "exact");
     replace_arg(&mut exact, "--max-source-bytes", bytes.len().to_string());
     success(cli(exact));
     for (name, flag, value) in [
@@ -816,7 +964,7 @@ fn ordinary_import_applies_explicit_caps_and_retains_owned_partial_on_failure() 
         ("count-cap", "--max-records", "1".into()),
         ("work-cap", "--max-work", "1".into()),
     ] {
-        let workspace = root.path(name);
+        let workspace = root.join(name);
         let mut args = import_args(&input, &workspace, "collector-a", name);
         replace_arg(&mut args, flag, value);
         rejected(cli(args));
@@ -833,19 +981,19 @@ fn ordinary_import_applies_explicit_caps_and_retains_owned_partial_on_failure() 
         }
         assert_eq!(fs::read(&input).unwrap(), bytes);
     }
-    let seal = fs::read(root.path("exact/bgp.mrt-stream")).unwrap();
+    let seal = fs::read(root.join("exact/bgp.mrt-stream")).unwrap();
     assert_eq!(&seal[..8], b"PCBMRT02");
     assert_ne!(sha256::digest(&seal), sha256::digest(&bytes));
 }
 
 #[test]
 fn ordinary_export_output_cap_retains_partial_and_does_not_publish_complete_manifest() {
-    let root = Scratch::new();
+    let root = scratch!("bgp-stream-cli");
     let bytes = [peer_table(10, 9, 65551), rib(20, 19, 1, 65551, false)].concat();
     let store = import_source(&root, "source", &bytes, "collector-a");
     let sealed = fs::read(&store).unwrap();
     for operation in ["chronology", "window"] {
-        let workspace = root.path(operation);
+        let workspace = root.join(operation);
         let mut args = if operation == "window" {
             window_args(
                 &store,

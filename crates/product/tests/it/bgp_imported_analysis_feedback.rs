@@ -9,29 +9,26 @@ use pcap_evidence_bgp::{
     wire::PeerRelationship,
 };
 use pcap_evidence_core::depth::Limits;
+use pcap_evidence_testkit::{
+    cli as runner,
+    json::{self, Value},
+    scratch,
+    scratch::Scratch,
+};
 use std::{
+    collections::BTreeSet,
     fs,
     path::PathBuf,
-    process::Command,
     sync::atomic::{AtomicU64, Ordering},
 };
 static NEXT: AtomicU64 = AtomicU64::new(0);
 struct Fixture {
-    root: PathBuf,
+    root: Scratch,
     path: PathBuf,
     store: VerifiedStore,
 }
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.root);
-    }
-}
 fn bgp(kind: u8, body: &[u8]) -> Vec<u8> {
-    let mut v = vec![255; 16];
-    v.extend_from_slice(&((19 + body.len()) as u16).to_be_bytes());
-    v.push(kind);
-    v.extend(body);
-    v
+    pcap_evidence_testkit::bgp::message(kind, body)
 }
 fn open(asn: u16, id: u8) -> Vec<u8> {
     bgp(
@@ -153,12 +150,7 @@ fn fixture_labeled_with_limits(
     checkpoint: &str,
     limits: Limits,
 ) -> Fixture {
-    let root = std::env::temp_dir().join(format!(
-        "bgp-imported-analysis-{}-{}",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    ));
-    fs::create_dir(&root).unwrap();
+    let root = scratch!("bgp-imported-analysis");
     let path = root.join("source.store");
     let options = MrtReplayOptions {
         peer_relationship: Some(PeerRelationship::Internal),
@@ -211,47 +203,81 @@ fn profile(store: &VerifiedStore, session: &str, prefix: &str, presence: &str) -
 fn changes(f: &Fixture, q: &Query) -> String {
     f.store.changes(q, &Limits::default()).unwrap()
 }
-fn assert_json(output: &str, predicate: &str, arguments: &[&str]) {
-    // Reuse the owner suite's independent Python stdlib JSON traversal.
-    let python = std::env::var("PYTHON").unwrap_or_else(|_| {
-        if cfg!(windows) {
-            "python".into()
-        } else {
-            "python3".into()
+/// Events whose `native_continuity` is truthy must exist exactly when `expected`,
+/// and every one stays within source-a/checkpoint-a and `peer`.
+fn assert_continuity_effects(output: &str, expected: bool, peer: &str) {
+    let d = json::document(output);
+    let effects: Vec<&Value> = d
+        .array_at("events")
+        .iter()
+        .filter(|e| e.member("native_continuity").is_some_and(Value::truthy))
+        .collect();
+    assert_eq!(!effects.is_empty(), expected, "{output}");
+    assert!(effects
+        .iter()
+        .all(|e| e.at("source_id") == "source-a" && e.at("checkpoint_id") == "checkpoint-a"));
+    assert!(effects
+        .iter()
+        .flat_map(|e| e.array_at("native_continuity"))
+        .all(|x| x.at("source_id") == "source-a" && x.at("peer") == peer));
+}
+/// Every value counts once toward `.0`; `.1` totals the arrays held by members
+/// called `spans`, `packets`, `provenance` or `ranges`, at any depth.
+fn census(value: &Value) -> (usize, usize) {
+    let mut nodes = 1;
+    let mut spans = 0;
+    let mut visit = |item: &Value, carried: usize| {
+        let (n, s) = census(item);
+        nodes += n;
+        spans += s + carried;
+    };
+    match value {
+        Value::Array(items) => items.iter().for_each(|item| visit(item, 0)),
+        Value::Object(members) => {
+            for (name, item) in members {
+                let carried = match item {
+                    Value::Array(items)
+                        if ["spans", "packets", "provenance", "ranges"]
+                            .contains(&name.as_str()) =>
+                    {
+                        items.len()
+                    }
+                    _ => 0,
+                };
+                visit(item, carried);
+            }
         }
-    });
-    let program = format!("import json,sys\nd=json.load(sys.stdin)\n{predicate}");
-    let mut child = Command::new(python)
-        .args(["-c", &program, "stdin"])
-        .args(arguments)
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .unwrap();
-    {
-        use std::io::Write;
-        child
-            .stdin
-            .take()
-            .unwrap()
-            .write_all(output.as_bytes())
-            .unwrap();
+        _ => {}
     }
-    let run = child.wait_with_output().unwrap();
-    assert!(
-        run.status.success(),
-        "{}\n{output}",
-        String::from_utf8_lossy(&run.stderr)
-    );
+    (nodes, spans)
 }
 fn expect(f: &Fixture, session: &str, prefix: &str, presence: &str, status: &str) {
     let text = profile(&f.store, session, prefix, presence);
     let p = ExpectationProfile::parse(text.as_bytes(), &Limits::default()).unwrap();
     let out = f.store.expectations(&p, &Limits::default()).unwrap();
-    assert_json(&out, "r=d['results']; assert len(r)==1; r=r[0]; assert r['id']=='row'; assert r['status']==sys.argv[2]; assert r['scope']['session']==sys.argv[3]; assert r['scope']['prefix']==sys.argv[4]; assert r['scope']['source_id']==sys.argv[5]; assert r['scope']['checkpoint_id']==sys.argv[6]; assert r['scope']['captured_lifecycle'] is None", &[status, session, prefix,
-        &f.store.observations().iter().find(|o| o.source().session.as_deref()==Some(session)).unwrap().import_context().unwrap().source_id,
-        &f.store.observations().iter().find(|o| o.source().session.as_deref()==Some(session)).unwrap().import_context().unwrap().checkpoint_id]);
+    let context = f
+        .store
+        .observations()
+        .iter()
+        .find(|o| o.source().session.as_deref() == Some(session))
+        .unwrap()
+        .import_context()
+        .unwrap();
+    let d = json::document(&out);
+    let r = d.array_at("results");
+    assert_eq!(r.len(), 1, "{out}");
+    let r = &r[0];
+    assert_eq!(r.at("id"), "row", "{out}");
+    assert_eq!(r.at("status"), status, "{out}");
+    assert_eq!(r.at("scope.session"), session, "{out}");
+    assert_eq!(r.at("scope.prefix"), prefix, "{out}");
+    assert_eq!(r.at("scope.source_id"), context.source_id.as_str(), "{out}");
+    assert_eq!(
+        r.at("scope.checkpoint_id"),
+        context.checkpoint_id.as_str(),
+        "{out}"
+    );
+    assert!(r.at("scope.captured_lifecycle").is_null(), "{out}");
 }
 fn cli(f: &Fixture, command: &str, extra: &[&str]) -> String {
     cli_with_relationship(f, command, extra, Some("internal"))
@@ -266,21 +292,13 @@ fn cli_with_relationship(
         "{command}-{}.json",
         NEXT.fetch_add(1, Ordering::Relaxed)
     ));
-    let mut invocation = Command::new(env!("CARGO_BIN_EXE_pcap-depth"));
-    invocation.args(["bgp", command, f.path.to_str().unwrap()]);
+    let mut args = vec!["bgp", command, f.path.to_str().unwrap()];
     if let Some(relationship) = relationship {
-        invocation.args(["--peer-relationship", relationship]);
+        args.extend(["--peer-relationship", relationship]);
     }
-    let result = invocation
-        .args(["--output", out.to_str().unwrap()])
-        .args(extra)
-        .output()
-        .unwrap();
-    assert!(
-        result.status.success(),
-        "{}",
-        String::from_utf8_lossy(&result.stderr)
-    );
+    args.extend(["--output", out.to_str().unwrap()]);
+    args.extend(extra);
+    runner::run(env!("CARGO_BIN_EXE_pcap-depth"), &args).expect_success();
     fs::read_to_string(out).unwrap()
 }
 #[test]
@@ -331,7 +349,32 @@ fn bmp_gap_then_update_cannot_bridge_predecessors_but_sibling_and_recovery_survi
         )
         .unwrap();
     // Only the unaffected sibling peer may retain its identical predecessor.
-    assert_json(&out, "events=[e for e in d['events'] if e['kind']=='announce']; repeated=[e for e in events if e['difference']=='unchanged_repeated_announcement']; assert len(repeated)==1; e=repeated[0]; assert e['native_scope']['session']=='bmp:1:pre'; assert e['before_reference']['observation']['observation_index']<e['reference']['observation_index']; assert e['native_scope']['source_id']=='source-a'; assert e['native_scope']['checkpoint_id']=='checkpoint-a'; assert all(e['before_reference'] is None for e in events if e['native_scope']['session'] in ('bmp:0:pre','bmp:0:post'))", &[]);
+    let d = json::document(&out);
+    let events: Vec<&Value> = d
+        .array_at("events")
+        .iter()
+        .filter(|e| e.at("kind") == "announce")
+        .collect();
+    let repeated: Vec<&&Value> = events
+        .iter()
+        .filter(|e| e.at("difference") == "unchanged_repeated_announcement")
+        .collect();
+    assert_eq!(repeated.len(), 1, "{out}");
+    let e = repeated[0];
+    assert_eq!(e.at("native_scope.session"), "bmp:1:pre");
+    assert!(
+        e.u64_at("before_reference.observation.observation_index")
+            < e.u64_at("reference.observation_index")
+    );
+    assert_eq!(e.at("native_scope.source_id"), "source-a");
+    assert_eq!(e.at("native_scope.checkpoint_id"), "checkpoint-a");
+    assert!(events
+        .iter()
+        .filter(|e| {
+            let session = e.at("native_scope.session");
+            session == "bmp:0:pre" || session == "bmp:0:post"
+        })
+        .all(|e| e.at("before_reference").is_null()));
     for session in ["bmp:0:pre", "bmp:0:post"] {
         expect(&f, session, "198.51.100.0/24", "absent", "unresolved");
     }
@@ -644,12 +687,7 @@ fn captured_v2_exact_optional_absence_remains_distinct_from_literal_labels() {
         sha256,
     };
     use pcap_evidence_bgp::{store::captured::JournalWriter, wire::PcapMetadata};
-    let root = std::env::temp_dir().join(format!(
-        "bgp-imported-analysis-capture-{}-{}",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    ));
-    fs::create_dir(&root).unwrap();
+    let root = scratch!("bgp-imported-analysis-capture");
     let path = root.join("source.store");
     let mut w = JournalWriter::create(
         &path,
@@ -801,13 +839,13 @@ fn imported_boundary_peer_filters_use_actual_peer_and_keep_omitted_filter_api_an
             ..Query::default()
         };
         let out = changes(&f, &q);
-        assert_json(&out, "effects=[e for e in d['events'] if e.get('native_continuity')]; assert bool(effects)==(sys.argv[2]=='true'); assert all(e['source_id']=='source-a' and e['checkpoint_id']=='checkpoint-a' for e in effects); assert all(x['source_id']=='source-a' and x['peer']==sys.argv[3] for e in effects for x in e['native_continuity'])", &[if peer != Some("unrelated-peer") { "true" } else { "false" }, &actual]);
+        assert_continuity_effects(&out, peer != Some("unrelated-peer"), &actual);
         let mut args = vec!["--session", "bmp:0:pre", "--direction", "0"];
         if let Some(peer) = peer {
             args.extend(["--peer", peer]);
         }
         let out = cli(&f, "changes", &args);
-        assert_json(&out, "effects=[e for e in d['events'] if e.get('native_continuity')]; assert bool(effects)==(sys.argv[2]=='true'); assert all(e['source_id']=='source-a' and e['checkpoint_id']=='checkpoint-a' for e in effects); assert all(x['source_id']=='source-a' and x['peer']==sys.argv[3] for e in effects for x in e['native_continuity'])", &[if peer != Some("unrelated-peer") { "true" } else { "false" }, &actual]);
+        assert_continuity_effects(&out, peer != Some("unrelated-peer"), &actual);
     }
     let base = v2_profile(&profile(&f.store, "bmp:0:pre", "203.0.114.0/24", "present"));
     for peer in ["none".to_string(), encode_optional_text("unrelated-peer")] {
@@ -998,20 +1036,8 @@ fn effectful_changes_output_admits_exact_and_one_below_all_owned_dimensions() {
     assert!(expected.contains("\"native_continuity\":[{"));
     // Independent JSON traversal checks the complete public projection rather
     // than reusing product node/span counters.
-    let python = std::env::var("PYTHON").unwrap_or_else(|_| {
-        if cfg!(windows) {
-            "python".into()
-        } else {
-            "python3".into()
-        }
-    });
-    let census = Command::new(python).args(["-c", "import json,sys\ndef walk(v):\n n=1; s=0\n if isinstance(v,list):\n  for x in v: a,b=walk(x); n+=a; s+=b\n if isinstance(v,dict):\n  for k,x in v.items():\n   a,b=walk(x); n+=a; s+=b\n   if k in ('spans','packets','provenance','ranges') and isinstance(x,list): s+=len(x)\n return n,s\nprint(*walk(json.loads(sys.argv[1])))", &expected]).output().unwrap();
-    assert!(census.status.success());
-    let counts = String::from_utf8(census.stdout)
-        .unwrap()
-        .split_whitespace()
-        .map(|n| n.parse::<usize>().unwrap())
-        .collect::<Vec<_>>();
+    let (nodes, spans) = census(&json::document(&expected));
+    let counts = [nodes, spans];
     // Locate each owning admission frontier without weakening any other cap.
     // This tests the complete effectful public document, not just its carrier.
     for dimension in ["bytes", "spans", "fields", "allocation", "work"] {
@@ -1215,24 +1241,44 @@ fn imported_change_classification_preserves_difference_and_exact_effect_witnesse
     ] {
         let f = fixture(format, &bytes, "checkpoint-a");
         for output in [changes(&f, &Query::default()), cli(&f, "changes", &[])] {
-            assert_json(
-                &output,
-                r#"
-rows=[e for e in d['events'] if 'native_effect_classification' in e]
-assert rows
-expected=sys.argv[2]
-assert any(e['native_effect_classification']==expected for e in rows)
-for e in rows:
- assert e['difference']=='source_metadata_or_boundary_no_route_action'
- assert e['source_id']=='source-a' and e['checkpoint_id']=='checkpoint-a'
- effects=e['native_continuity']
- kinds={x['kind'] for x in effects}
- classification='applied_native_reset_and_gap' if kinds=={'reset','gap'} else ('applied_native_reset' if kinds=={'reset'} else ('applied_native_gap' if kinds=={'gap'} else 'no_applied_native_effect'))
- assert e['native_effect_classification']==classification
- assert all(x['source_id']==e['source_id'] and x['partition_id'].startswith('import-context-v1:') and x['record_id'] and x['native_status'] in ('Applied','IdentityConflict','MissingScope') for x in effects)
-"#,
-                &[expected],
-            );
+            let d = json::document(&output);
+            let rows: Vec<&Value> = d
+                .array_at("events")
+                .iter()
+                .filter(|e| e.member("native_effect_classification").is_some())
+                .collect();
+            assert!(!rows.is_empty(), "{output}");
+            assert!(rows
+                .iter()
+                .any(|e| e.at("native_effect_classification") == expected));
+            for e in rows {
+                assert_eq!(
+                    e.at("difference"),
+                    "source_metadata_or_boundary_no_route_action"
+                );
+                assert!(e.at("source_id") == "source-a" && e.at("checkpoint_id") == "checkpoint-a");
+                let effects = e.array_at("native_continuity");
+                let kinds: BTreeSet<String> =
+                    effects.iter().map(|x| x.at("kind").to_string()).collect();
+                let has = |kind: &str| kinds.contains(&format!("{kind:?}"));
+                let classification = match (kinds.len(), has("reset"), has("gap")) {
+                    (2, true, true) => "applied_native_reset_and_gap",
+                    (1, true, false) => "applied_native_reset",
+                    (1, false, true) => "applied_native_gap",
+                    _ => "no_applied_native_effect",
+                };
+                assert_eq!(e.at("native_effect_classification"), classification, "{e}");
+                assert!(effects.iter().all(|x| {
+                    x.at("source_id") == e.at("source_id")
+                        && x.at("partition_id")
+                            .as_str()
+                            .is_some_and(|id| id.starts_with("import-context-v1:"))
+                        && x.at("record_id").truthy()
+                        && ["Applied", "IdentityConflict", "MissingScope"]
+                            .iter()
+                            .any(|status| x.at("native_status") == *status)
+                }));
+            }
         }
     }
 }
@@ -1319,7 +1365,20 @@ fn imported_scope_inventory_bounds_many_irrelevant_scope_scans_at_public_consume
     let elapsed = started.elapsed();
     eprintln!("scale_terminal_elapsed_ns={} output_sha256={} output_bytes={} modeled_old_observation_visits={}",
         elapsed.as_nanos(), pcap_evidence::sha256::hex(&pcap_evidence::sha256::digest(expected.as_bytes())), expected.len(), expectation_rows * 16 * 16);
-    assert_json(&expected, "assert len(d['results'])==int(sys.argv[2]); assert all(r['status']=='unresolved' and r['reason']=='no_observed_exact_scope' and r['scoped_observations']==0 and r['witnesses']==[] and r['imported_boundary_witnesses']==[] for r in d['results'])", &[&expectation_rows.to_string()]);
+    let results = json::document(&expected);
+    let results = results.array_at("results");
+    assert_eq!(results.len(), expectation_rows);
+    assert!(results.iter().all(|r| {
+        r.at("status") == "unresolved"
+            && r.at("reason") == "no_observed_exact_scope"
+            && *r.at("scoped_observations") == 0u64
+            && r.at("witnesses")
+                .as_array()
+                .is_some_and(<[Value]>::is_empty)
+            && r.at("imported_boundary_witnesses")
+                .as_array()
+                .is_some_and(<[Value]>::is_empty)
+    }));
     let mut low = 1usize;
     let mut upper = high.work;
     while low < upper {
@@ -1383,6 +1442,15 @@ fn imported_scope_inventory_bounds_many_irrelevant_scope_scans_at_public_consume
         "expectations",
         &["--profile", path.to_str().unwrap()],
     );
-    assert_json(&cli, "assert len(d['results'])==8; assert all(r['status']=='unresolved' and r['scoped_observations']==0 and r['imported_boundary_witnesses']==[] for r in d['results'])", &[]);
+    let results = json::document(&cli);
+    let results = results.array_at("results");
+    assert_eq!(results.len(), 8);
+    assert!(results.iter().all(|r| {
+        r.at("status") == "unresolved"
+            && *r.at("scoped_observations") == 0u64
+            && r.at("imported_boundary_witnesses")
+                .as_array()
+                .is_some_and(<[Value]>::is_empty)
+    }));
     assert_eq!(api.trim(), cli.trim());
 }

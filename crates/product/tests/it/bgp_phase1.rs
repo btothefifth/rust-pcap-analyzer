@@ -15,11 +15,9 @@ use pcap_evidence_core::depth::Limits;
 #[cfg(all(feature = "standard", feature = "binary"))]
 use pcap_evidence_product::protocols::Protocol;
 #[cfg(all(feature = "standard", feature = "binary"))]
-use std::{
-    fs,
-    process::Command,
-    time::{SystemTime, UNIX_EPOCH},
-};
+use pcap_evidence_testkit::{cli, scratch};
+#[cfg(all(feature = "standard", feature = "binary"))]
+use std::fs;
 
 fn packet(frame: u64) -> PacketId {
     PacketId {
@@ -43,11 +41,7 @@ fn metadata(direction: Option<u8>, frame: u64) -> PcapMetadata {
     }
 }
 fn message(kind: u8, body: &[u8]) -> Vec<u8> {
-    let mut out = vec![255; 16];
-    out.extend_from_slice(&u16::try_from(19 + body.len()).unwrap().to_be_bytes());
-    out.push(kind);
-    out.extend_from_slice(body);
-    out
+    pcap_evidence_testkit::bgp::message(kind, body)
 }
 fn capability(code: u8, value: &[u8]) -> Vec<u8> {
     let mut out = vec![code, u8::try_from(value.len()).unwrap()];
@@ -1201,36 +1195,26 @@ fn typed_open_capability_reaches_real_pcap_depth_output() {
     pcap.extend(record_header);
     pcap.extend(packet);
 
-    let nonce = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let root = std::env::temp_dir().join(format!("bgp-phase1-pcap-{}-{nonce}", std::process::id()));
-    fs::create_dir(&root).unwrap();
+    let root = scratch!("bgp-phase1-pcap");
     let input = root.join("input.pcap");
     let output = root.join("output");
     fs::write(&input, pcap).unwrap();
-    let result = Command::new(env!("CARGO_BIN_EXE_pcap-depth"))
-        .args([
+    cli::run(
+        env!("CARGO_BIN_EXE_pcap-depth"),
+        [
             "analyze",
             input.to_str().unwrap(),
             "--workspace",
             output.to_str().unwrap(),
             "--format",
             "ndjson",
-        ])
-        .output()
-        .unwrap();
-    assert!(
-        result.status.success(),
-        "{}",
-        String::from_utf8_lossy(&result.stderr)
-    );
+        ],
+    )
+    .expect_success();
     let events = fs::read_to_string(output.join("events.ndjson")).unwrap();
     assert!(events.contains("\"depth_bgp\""));
     assert!(events.contains("\"four_octet_asn\":70000"));
     assert!(events.contains("\"negotiation_established\":false"));
-    fs::remove_dir_all(root).unwrap();
 }
 
 #[test]

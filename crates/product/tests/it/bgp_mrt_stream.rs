@@ -15,12 +15,7 @@ fn source() -> MrtSource {
     }
 }
 fn record(t: u32, kind: u16, subtype: u16, b: &[u8]) -> Vec<u8> {
-    let mut v = t.to_be_bytes().to_vec();
-    v.extend(kind.to_be_bytes());
-    v.extend(subtype.to_be_bytes());
-    v.extend((b.len() as u32).to_be_bytes());
-    v.extend(b);
-    v
+    pcap_evidence_testkit::bgp::mrt::record(t, kind, subtype, b)
 }
 fn store(raw: &[u8]) -> Vec<u8> {
     let mut out = Vec::new();
@@ -405,11 +400,7 @@ fn actual_pit_offsets_and_digests_survive_opaque_addpath_series() {
     .unwrap();
 }
 fn bgp(kind: u8, payload: &[u8]) -> Vec<u8> {
-    let mut b = vec![255; 16];
-    b.extend(((19 + payload.len()) as u16).to_be_bytes());
-    b.push(kind);
-    b.extend(payload);
-    b
+    pcap_evidence_testkit::bgp::message(kind, payload)
 }
 fn outer(subtype: u16, payload: &[u8], peer: u16) -> Vec<u8> {
     let mut b = peer.to_be_bytes().to_vec();
@@ -497,7 +488,6 @@ fn bgp4mp_open_fsm_and_update_grammar_continues_across_records() {
 }
 #[test]
 fn invalid_et_update_keeps_unknown_observation_time_in_stream_and_v1_replay() {
-    static SERIAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let ordinary = established();
     let last = outer(1, &update(), 65001);
     for micros in [999_999u32, 1_000_000u32] {
@@ -527,12 +517,7 @@ fn invalid_et_update_keeps_unknown_observation_time_in_stream_and_v1_replay() {
         }
 
         // The existing whole-source store reaches the same canonical owner.
-        let directory = std::env::temp_dir().join(format!(
-            "pcap-mrt-et-clock-{}-{}",
-            std::process::id(),
-            SERIAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-        ));
-        std::fs::create_dir(&directory).unwrap();
+        let directory = pcap_evidence_testkit::scratch!("pcap-mrt-et-clock");
         let path = directory.join("source-v1.pcbmrt");
         let archive = pcap_evidence_bgp::store::mrt_blob::create(
             &path,
@@ -560,7 +545,7 @@ fn invalid_et_update_keeps_unknown_observation_time_in_stream_and_v1_replay() {
         assert_eq!(observation.normalized(), stream_observation.normalized());
         assert_eq!(observation.sha256(), stream_observation.sha256());
         std::fs::remove_file(path).unwrap();
-        std::fs::remove_dir(directory).unwrap();
+        std::fs::remove_dir(directory.path()).unwrap();
     }
 }
 

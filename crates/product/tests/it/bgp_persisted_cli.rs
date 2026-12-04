@@ -12,33 +12,16 @@ use pcap_evidence_bgp::{
     wire::PcapMetadata,
 };
 use pcap_evidence_core::depth::Limits;
+use pcap_evidence_testkit::{
+    cli::{self as runner, Run},
+    json::{self, Value},
+    scratch,
+    scratch::Scratch,
+};
 use std::{
     fs,
     path::{Path, PathBuf},
-    process::{Command, Output},
-    sync::atomic::{AtomicU64, Ordering},
 };
-static NEXT: AtomicU64 = AtomicU64::new(0);
-struct Scratch(PathBuf);
-impl Scratch {
-    fn new() -> Self {
-        let p = std::env::temp_dir().join(format!(
-            "bgp-persisted-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        fs::create_dir(&p).unwrap();
-        Self(p)
-    }
-    fn path(&self, name: &str) -> PathBuf {
-        self.0.join(name)
-    }
-}
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
 fn wire(med: u32, neighbor: u16) -> Vec<u8> {
     let mut attrs = vec![0x40, 1, 1, 0, 0x40, 2, 4, 2, 1];
     attrs.extend_from_slice(&neighbor.to_be_bytes());
@@ -132,29 +115,15 @@ fn profile(med: &str, age: &str, routers: bool) -> String {
     }
     s
 }
-fn cli(args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_pcap-depth"))
-        .args(args)
-        .output()
-        .unwrap()
+fn cli(args: &[&str]) -> Run {
+    runner::run(env!("CARGO_BIN_EXE_pcap-depth"), args)
 }
-fn assert_cli_usage(result: &Output) {
-    assert_eq!(result.status.code(), Some(4));
-    let python = std::env::var("PYTHON").unwrap_or_else(|_| {
-        if cfg!(windows) {
-            "python".into()
-        } else {
-            "python3".into()
-        }
-    });
-    let checked=Command::new(python).args([
-        "-c", "import json,sys; d=json.loads(sys.argv[1]); assert d['error']=='usage' and d['field']=='arguments',d",
-        std::str::from_utf8(&result.stderr).unwrap(),
-    ]).output().unwrap();
+fn assert_cli_usage(result: &Run) {
+    assert_eq!(result.code, Some(4));
+    let d = json::document(&result.stderr);
     assert!(
-        checked.status.success(),
-        "{}",
-        String::from_utf8_lossy(&checked.stderr)
+        d.at("error") == "usage" && d.at("field") == "arguments",
+        "{d}"
     );
 }
 fn text(path: &Path) -> &str {
@@ -169,11 +138,7 @@ fn relationship_source(format: &str) -> Vec<u8> {
 
 fn relationship_source_with_rejections(format: &str, rejection_count: usize) -> Vec<u8> {
     fn bgp(kind: u8, body: &[u8]) -> Vec<u8> {
-        let mut v = vec![255; 16];
-        v.extend_from_slice(&((19 + body.len()) as u16).to_be_bytes());
-        v.push(kind);
-        v.extend_from_slice(body);
-        v
+        pcap_evidence_testkit::bgp::message(kind, body)
     }
     fn open(asn: u16, id: u8) -> Vec<u8> {
         let mut v = vec![4];
@@ -331,8 +296,8 @@ fn captured_rejection_occurrences(
 #[test]
 fn captured_native_rejections_reach_fresh_query_policy_and_preserve_accepted_routes() {
     use pcap_evidence_bgp::{rib::adj_rib_in::RouteStatus, store::captured as bgp_store};
-    let scratch = Scratch::new();
-    let path = scratch.path("native-rejections.journal");
+    let scratch = scratch!("bgp-persisted");
+    let path = scratch.join("native-rejections.journal");
     let ns = [61; 32];
     let mut writer = JournalWriter::create(
         &path,
@@ -548,7 +513,7 @@ fn captured_native_rejections_reach_fresh_query_policy_and_preserve_accepted_rou
         assert!(replay(lo).is_ok());
         assert!(replay(lo - 1).is_err());
     }
-    let output = scratch.path("rejected.json");
+    let output = scratch.join("rejected.json");
     let queried = cli(&[
         "bgp",
         "query",
@@ -567,14 +532,14 @@ fn captured_native_rejections_reach_fresh_query_policy_and_preserve_accepted_rou
         text(&output),
     ]);
     assert!(
-        queried.status.success(),
+        queried.success(),
         "{}",
         String::from_utf8_lossy(&queried.stderr)
     );
     assert_eq!(fs::read_to_string(&output).unwrap().trim_end(), result);
-    let profile_path = scratch.path("policy.profile");
+    let profile_path = scratch.join("policy.profile");
     fs::write(&profile_path, profile("compare_all", "skip", true)).unwrap();
-    let output = scratch.path("policy.json");
+    let output = scratch.join("policy.json");
     let evaluated = cli(&[
         "bgp",
         "policy",
@@ -585,7 +550,7 @@ fn captured_native_rejections_reach_fresh_query_policy_and_preserve_accepted_rou
         text(&output),
     ]);
     assert!(
-        evaluated.status.success(),
+        evaluated.success(),
         "{}",
         String::from_utf8_lossy(&evaluated.stderr)
     );
@@ -595,8 +560,8 @@ fn captured_native_rejections_reach_fresh_query_policy_and_preserve_accepted_rou
 #[test]
 fn captured_native_rejections_keep_end_clear_and_reused_session_occurrences_historical() {
     use pcap_evidence_bgp::store::captured as bgp_store;
-    let scratch = Scratch::new();
-    let path = scratch.path("rejection-history.journal");
+    let scratch = scratch!("bgp-persisted");
+    let path = scratch.join("rejection-history.journal");
     let ns = [62; 32];
     let mut writer = JournalWriter::create(
         &path,
@@ -729,11 +694,11 @@ fn imported_rejections_reach_rich_query_and_policy_without_replacing_active_rout
         store::mrt_blob as bgp_mrt_store,
     };
     for format in ["mrt", "bmp"] {
-        let scratch = Scratch::new();
+        let scratch = scratch!("bgp-persisted");
         let raw = relationship_source_with_rejections(format, 2);
-        let input = scratch.path(&format!("input.{format}"));
+        let input = scratch.join(format!("input.{format}"));
         fs::write(&input, &raw).unwrap();
-        let workspace = scratch.path("import");
+        let workspace = scratch.join("import");
         let import_command = format!("import-{format}");
         let imported = cli(&[
             "bgp",
@@ -749,7 +714,7 @@ fn imported_rejections_reach_rich_query_and_policy_without_replacing_active_rout
             "internal",
         ]);
         assert!(
-            imported.status.success(),
+            imported.success(),
             "{}",
             String::from_utf8_lossy(&imported.stderr)
         );
@@ -913,7 +878,7 @@ fn imported_rejections_reach_rich_query_and_policy_without_replacing_active_rout
                 "{policy}"
             );
         }
-        let output = scratch.path("query.json");
+        let output = scratch.join("query.json");
         let queried = cli(&[
             "bgp",
             "query",
@@ -932,7 +897,7 @@ fn imported_rejections_reach_rich_query_and_policy_without_replacing_active_rout
             text(&output),
         ]);
         assert!(
-            queried.status.success(),
+            queried.success(),
             "{}",
             String::from_utf8_lossy(&queried.stderr)
         );
@@ -941,9 +906,9 @@ fn imported_rejections_reach_rich_query_and_policy_without_replacing_active_rout
 }
 
 fn relationship_store(s: &Scratch, format: &str, side: &str) -> PathBuf {
-    let input = s.path(&format!("{side}.{format}"));
+    let input = s.join(format!("{side}.{format}"));
     fs::write(&input, relationship_source(format)).unwrap();
-    let workspace = s.path(&format!("{side}-workspace"));
+    let workspace = s.join(format!("{side}-workspace"));
     let command = format!("import-{format}");
     let result = cli(&[
         "bgp",
@@ -957,7 +922,7 @@ fn relationship_store(s: &Scratch, format: &str, side: &str) -> PathBuf {
         side,
     ]);
     assert!(
-        result.status.success(),
+        result.success(),
         "{}",
         String::from_utf8_lossy(&result.stderr)
     );
@@ -971,69 +936,91 @@ fn association_relationship_oracle(
     left_format: &str,
     right_format: &str,
 ) {
-    let python = std::env::var("PYTHON").unwrap_or_else(|_| {
-        if cfg!(windows) {
-            "python".into()
+    let d = json::document(fs::read(path).unwrap());
+    let sides = [
+        (left, left_format, "route_evidence"),
+        (right, right_format, "internal_evidence"),
+    ];
+    for (n, (rel, format, key)) in sides.into_iter().enumerate() {
+        let reference = &d.array_at("stores")[n];
+        assert_eq!(reference.at("peer_relationship"), rel, "{n}: {reference}");
+        let basis = if rel == "unknown" {
+            "default_unknown"
         } else {
-            "python3".into()
+            "explicit_configuration"
+        };
+        assert_eq!(
+            reference.at("peer_relationship_basis"),
+            basis,
+            "{reference}"
+        );
+        let side = ["left", "right"][n];
+        assert_eq!(reference.at("sealed_store.source_id"), side, "{reference}");
+        assert_eq!(
+            reference.at("sealed_store.checkpoint_id"),
+            side,
+            "{reference}"
+        );
+        let source = path.parent().unwrap().join(format!("{side}.{format}"));
+        let digest = pcap_evidence_testkit::sha256::hex(&fs::read(source).unwrap());
+        assert_eq!(
+            reference.at("sealed_store.source_sha256"),
+            digest.as_str(),
+            "{reference}"
+        );
+        let rows = d.array_at(&format!("association_report.{key}"));
+        if rel == "unknown" {
+            // Unknown LOCAL_PREF quarantines the route action.
+            assert!(rows.is_empty(), "{rows:?}");
+            continue;
         }
-    });
-    let script = r#"
-import hashlib,json,sys
-from pathlib import Path
-d=json.loads(Path(sys.argv[1]).read_text())
-def walk(v):
-    if isinstance(v,dict):
-        yield v
-        for x in v.values(): yield from walk(x)
-    elif isinstance(v,list):
-        for x in v: yield from walk(x)
-for n,(rel,fmt,key) in enumerate(zip(sys.argv[2:4],sys.argv[4:6],['route_evidence','internal_evidence'])):
-    ref=d['stores'][n]
-    assert ref['peer_relationship']==rel,(n,ref)
-    assert ref['peer_relationship_basis']==('default_unknown' if rel=='unknown' else 'explicit_configuration'),ref
-    side=['left','right'][n]
-    assert ref['sealed_store']['source_id']==side,ref
-    assert ref['sealed_store']['checkpoint_id']==side,ref
-    source=Path(sys.argv[1]).parent/(side+'.'+fmt)
-    assert ref['sealed_store']['source_sha256']==hashlib.sha256(source.read_bytes()).hexdigest(),ref
-    rows=d['association_report'][key]
-    if rel=='unknown':
-        assert rows==[],rows # Unknown LOCAL_PREF quarantines the route action.
-        continue
-    assert len(rows)==1,rows
-    routes=[v for v in walk(rows) if 'attributes' in v and 'attribute_ranges' in v]
-    assert len(routes)==1,routes
-    route=routes[0]
-    assert route['action']=='announce',route
-    assert route['attributes']['local_preference']==(200 if rel=='internal' else None),route
-    assert route['attribute_ranges']==[],route # Imported spans use the source proof carrier.
-    lp=[v for v in route['imported_attribute_occurrences']['occurrences'] if v['type']==5]
-    assert len(lp)==1,lp
-    lp=lp[0]
-    assert lp['decoded']==200 and lp['flags']==64 and lp['value_hex']=='000000c8',lp
-    assert lp['peer_relationship']==rel and lp['peer_relationship_basis']=='explicit_configuration',lp
-    assert lp['peer_relationship_unresolved'] is False,lp
-    assert lp['validation']['flags_valid'] and lp['validation']['length_valid'],lp
-    assert lp['disposition']==('accept_evidence_only' if rel=='internal' else 'attribute_discard'),lp
-"#;
-    let result = Command::new(python)
-        .args([
-            "-c",
-            script,
-            text(path),
-            left,
-            right,
-            left_format,
-            right_format,
-        ])
-        .output()
-        .unwrap();
-    assert!(
-        result.status.success(),
-        "{}",
-        String::from_utf8_lossy(&result.stderr)
-    );
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        let routes: Vec<&Value> = rows
+            .iter()
+            .flat_map(Value::descendants)
+            .filter(|v| v.member("attributes").is_some() && v.member("attribute_ranges").is_some())
+            .collect();
+        assert_eq!(routes.len(), 1, "{routes:?}");
+        let route = routes[0];
+        assert_eq!(route.at("action"), "announce", "{route}");
+        let local_preference = route.at("attributes.local_preference");
+        if rel == "internal" {
+            assert_eq!(local_preference, &200u64, "{route}");
+        } else {
+            assert!(local_preference.is_null(), "{route}");
+        }
+        // Imported spans use the source proof carrier.
+        assert!(route.array_at("attribute_ranges").is_empty(), "{route}");
+        let lp: Vec<&Value> = route
+            .array_at("imported_attribute_occurrences.occurrences")
+            .iter()
+            .filter(|v| *v.at("type") == 5u64)
+            .collect();
+        assert_eq!(lp.len(), 1, "{lp:?}");
+        let lp = lp[0];
+        assert!(
+            *lp.at("decoded") == 200u64
+                && *lp.at("flags") == 64u64
+                && lp.at("value_hex") == "000000c8",
+            "{lp}"
+        );
+        assert!(
+            lp.at("peer_relationship") == rel
+                && lp.at("peer_relationship_basis") == "explicit_configuration",
+            "{lp}"
+        );
+        assert_eq!(lp.at("peer_relationship_unresolved"), &false, "{lp}");
+        assert!(
+            lp.at("validation.flags_valid").truthy() && lp.at("validation.length_valid").truthy(),
+            "{lp}"
+        );
+        let disposition = if rel == "internal" {
+            "accept_evidence_only"
+        } else {
+            "attribute_discard"
+        };
+        assert_eq!(lp.at("disposition"), disposition, "{lp}");
+    }
 }
 
 fn relationship_associate(
@@ -1043,7 +1030,7 @@ fn relationship_associate(
     name: &str,
     flags: &[&str],
 ) -> PathBuf {
-    let output = s.path(name);
+    let output = s.join(name);
     let mut args = vec![
         "bgp",
         "associate",
@@ -1062,7 +1049,7 @@ fn relationship_associate(
     args.extend_from_slice(flags);
     let result = cli(&args);
     assert!(
-        result.status.success(),
+        result.success(),
         "{}",
         String::from_utf8_lossy(&result.stderr)
     );
@@ -1071,7 +1058,7 @@ fn relationship_associate(
 
 #[test]
 fn association_left_relationship_does_not_configure_omitted_right() {
-    let s = Scratch::new();
+    let s = scratch!("bgp-persisted");
     let left = relationship_store(&s, "mrt", "left");
     let right = relationship_store(&s, "mrt", "right");
     let output = relationship_associate(
@@ -1092,7 +1079,7 @@ fn association_per_input_relationship_preserves_wire_usability_for_mrt_and_bmp()
         ("bmp", "mrt"),
         ("bmp", "bmp"),
     ] {
-        let s = Scratch::new();
+        let s = scratch!("bgp-persisted");
         let left = relationship_store(&s, left_format, "left");
         let right = relationship_store(&s, right_format, "right");
         for (name, left_rel, right_rel, flags) in [
@@ -1140,15 +1127,15 @@ fn association_per_input_relationship_preserves_wire_usability_for_mrt_and_bmp()
 
 #[test]
 fn other_relationship_flag_rejects_wrong_commands_and_malformed_values_without_output() {
-    let s = Scratch::new();
+    let s = scratch!("bgp-persisted");
     let input = relationship_store(&s, "mrt", "left");
-    let config = s.path("policy.txt");
+    let config = s.join("policy.txt");
     fs::write(&config, profile("skip", "skip", false)).unwrap();
     for (n, command) in ["query", "policy", "replay", "state", "export"]
         .iter()
         .enumerate()
     {
-        let output = s.path(&format!("wrong-{n}.json"));
+        let output = s.join(format!("wrong-{n}.json"));
         let mut args = vec![
             "bgp",
             command,
@@ -1162,14 +1149,14 @@ fn other_relationship_flag_rejects_wrong_commands_and_malformed_values_without_o
             args.extend(["--policy-profile", text(&config)]);
         }
         let result = cli(&args);
-        assert!(!result.status.success());
+        assert!(!result.success());
         assert_cli_usage(&result);
         assert!(!output.exists());
     }
     for format in ["mrt", "bmp"] {
-        let source = s.path(&format!("wrong-input.{format}"));
+        let source = s.join(format!("wrong-input.{format}"));
         fs::write(&source, relationship_source(format)).unwrap();
-        let workspace = s.path(&format!("denied-{format}-workspace"));
+        let workspace = s.join(format!("denied-{format}-workspace"));
         let command = format!("import-{format}");
         let result = cli(&[
             "bgp",
@@ -1184,14 +1171,14 @@ fn other_relationship_flag_rejects_wrong_commands_and_malformed_values_without_o
             "--other-peer-relationship",
             "internal",
         ]);
-        assert!(!result.status.success());
+        assert!(!result.success());
         assert_cli_usage(&result);
         assert!(!workspace.exists());
     }
-    let workspace = s.path("denied-workspace");
-    let unit = s.path("valid.bgp");
+    let workspace = s.join("denied-workspace");
+    let unit = s.join("valid.bgp");
     fs::write(&unit, wire(0, 65001)).unwrap();
-    let pcap = s.path("empty.pcap");
+    let pcap = s.join("empty.pcap");
     fs::write(
         &pcap,
         [
@@ -1218,13 +1205,13 @@ fn other_relationship_flag_rejects_wrong_commands_and_malformed_values_without_o
         ],
     ] {
         let result = cli(&args);
-        assert!(!result.status.success());
+        assert!(!result.success());
         assert_cli_usage(&result);
-        assert!(!s.path("denied-workspace").exists());
+        assert!(!s.join("denied-workspace").exists());
     }
-    let output = s.path("session-query.json");
+    let output = s.join("session-query.json");
     let session = "mrt-bgp4mp:4:left:4:left:1:9:192.0.2.1:11:192.0.2.254:65001:65000:7:0";
-    let control = s.path("valid-session-query.json");
+    let control = s.join("valid-session-query.json");
     assert!(cli(&[
         "bgp",
         "query",
@@ -1236,7 +1223,6 @@ fn other_relationship_flag_rejects_wrong_commands_and_malformed_values_without_o
         "--output",
         text(&control)
     ])
-    .status
     .success());
     let result = cli(&[
         "bgp",
@@ -1249,7 +1235,7 @@ fn other_relationship_flag_rejects_wrong_commands_and_malformed_values_without_o
         "--output",
         text(&output),
     ]);
-    assert!(!result.status.success());
+    assert!(!result.success());
     assert_cli_usage(&result);
     assert!(!output.exists());
     for (n, flags) in [
@@ -1265,7 +1251,7 @@ fn other_relationship_flag_rejects_wrong_commands_and_malformed_values_without_o
     .iter()
     .enumerate()
     {
-        let output = s.path(&format!("malformed-{n}.json"));
+        let output = s.join(format!("malformed-{n}.json"));
         let mut args = vec![
             "bgp",
             "associate",
@@ -1281,47 +1267,61 @@ fn other_relationship_flag_rejects_wrong_commands_and_malformed_values_without_o
         ];
         args.extend_from_slice(flags);
         let result = cli(&args);
-        assert!(!result.status.success());
+        assert!(!result.success());
         assert_cli_usage(&result);
         assert!(!output.exists());
     }
 }
 
+fn assert_single_input_relationship(path: &Path, rel: &str) {
+    let d = json::document(fs::read(path).unwrap());
+    let store = d.at("store");
+    assert_eq!(store.at("peer_relationship"), rel, "{store}");
+    let basis = if rel == "unknown" {
+        "default_unknown"
+    } else {
+        "explicit_configuration"
+    };
+    assert_eq!(store.at("peer_relationship_basis"), basis, "{store}");
+    let rows = d
+        .member("routes")
+        .or_else(|| d.member("alternatives"))
+        .and_then(Value::as_array)
+        .expect("routes or alternatives");
+    let policy_results = d.member("policy_results");
+    if rel == "unknown" {
+        assert!(rows.is_empty(), "{rows:?}");
+        if let Some(results) = policy_results {
+            assert_eq!(results.as_array(), Some(&[][..]), "{d}");
+        }
+    } else {
+        assert!(
+            rows.len() == 1 && rows[0].at("status") == "active",
+            "{rows:?}"
+        );
+        let attributes = rows[0].at("alternatives[0].attributes");
+        let local_preference = attributes.at("local_preference");
+        if rel == "internal" {
+            assert_eq!(local_preference, &200u64, "{attributes}");
+        } else {
+            assert!(local_preference.is_null(), "{attributes}");
+        }
+        if let Some(results) = policy_results {
+            assert_eq!(results.as_array().map(<[Value]>::len), Some(1), "{d}");
+        }
+    }
+}
+
 #[test]
 fn relationship_scope_single_input_query_policy_and_capture_override_boundaries() {
-    let python = std::env::var("PYTHON").unwrap_or_else(|_| {
-        if cfg!(windows) {
-            "python".into()
-        } else {
-            "python3".into()
-        }
-    });
-    let script = r#"
-import json,sys
-from pathlib import Path
-d=json.loads(Path(sys.argv[1]).read_text())
-rel=sys.argv[2]
-assert d['store']['peer_relationship']==rel,d['store']
-assert d['store']['peer_relationship_basis']==('default_unknown' if rel=='unknown' else 'explicit_configuration'),d['store']
-rows=d.get('routes',d.get('alternatives'))
-if rel=='unknown':
-    assert rows==[],rows
-    if 'policy_results' in d: assert d['policy_results']==[],d
-else:
-    assert len(rows)==1 and rows[0]['status']=='active',rows
-    attrs=rows[0]['alternatives'][0]['attributes']
-    assert attrs['local_preference']==(200 if rel=='internal' else None),attrs
-    if 'policy_results' in d:
-        assert len(d['policy_results'])==1,d
-"#;
     for format in ["mrt", "bmp"] {
-        let s = Scratch::new();
+        let s = scratch!("bgp-persisted");
         let store = relationship_store(&s, format, "left");
-        let config = s.path("profile.txt");
+        let config = s.join("profile.txt");
         fs::write(&config, profile("skip", "skip", false)).unwrap();
         for command in ["query", "policy"] {
             for rel in ["internal", "external", "unknown"] {
-                let output = s.path(&format!("{command}-{rel}.json"));
+                let output = s.join(format!("{command}-{rel}.json"));
                 let mut args = vec!["bgp", command, text(&store), "--output", text(&output)];
                 if command == "policy" {
                     args.extend(["--policy-profile", text(&config)]);
@@ -1331,22 +1331,14 @@ else:
                 }
                 let result = cli(&args);
                 assert!(
-                    result.status.success(),
+                    result.success(),
                     "{}",
                     String::from_utf8_lossy(&result.stderr)
                 );
-                let result = Command::new(&python)
-                    .args(["-c", script, text(&output), rel])
-                    .output()
-                    .unwrap();
-                assert!(
-                    result.status.success(),
-                    "{}",
-                    String::from_utf8_lossy(&result.stderr)
-                );
+                assert_single_input_relationship(&output, rel);
             }
         }
-        let captured = s.path("captured.journal");
+        let captured = s.join("captured.journal");
         capture(&captured, 201, [0, 0], [65001, 65001]);
         relationship_associate(
             &s,
@@ -1376,7 +1368,7 @@ else:
                 vec!["--peer-relationship", "internal"],
             ),
         ] {
-            let output = s.path(&format!("captured-override-{n}.json"));
+            let output = s.join(format!("captured-override-{n}.json"));
             let mut args = vec![
                 "bgp",
                 "associate",
@@ -1392,7 +1384,7 @@ else:
             ];
             args.extend(flags);
             let result = cli(&args);
-            assert!(!result.status.success());
+            assert!(!result.success());
             assert!(String::from_utf8_lossy(&result.stderr)
                 .contains("capture replay does not accept imported relationship override"));
             assert!(!output.exists());
@@ -1429,13 +1421,13 @@ fn strict_profile_rejects_unknown_duplicate_missing_malformed_and_limits() {
 }
 #[test]
 fn fresh_policy_query_filters_trace_missing_inputs_med_scope_and_tie() {
-    let s = Scratch::new();
-    let source = s.path("source.journal");
+    let s = scratch!("bgp-persisted");
+    let source = s.join("source.journal");
     capture(&source, 7, [100, 1], [65001, 65002]);
-    let config = s.path("profile.txt");
+    let config = s.join("profile.txt");
     fs::write(&config, profile("same_neighbor_as", "skip", true)).unwrap();
-    let a = s.path("policy-a.json");
-    let b = s.path("policy-b.json");
+    let a = s.join("policy-a.json");
+    let b = s.join("policy-b.json");
     for output in [&a, &b] {
         let result = cli(&[
             "bgp",
@@ -1447,7 +1439,7 @@ fn fresh_policy_query_filters_trace_missing_inputs_med_scope_and_tie() {
             text(output),
         ]);
         assert!(
-            result.status.success(),
+            result.success(),
             "{}",
             String::from_utf8_lossy(&result.stderr)
         );
@@ -1459,7 +1451,7 @@ fn fresh_policy_query_filters_trace_missing_inputs_med_scope_and_tie() {
     let mut lines: Vec<_> = original.lines().collect();
     lines.swap(6, 7);
     fs::write(&config, format!("{}\n", lines.join("\n"))).unwrap();
-    let permuted = s.path("permuted.json");
+    let permuted = s.join("permuted.json");
     assert!(cli(&[
         "bgp",
         "policy",
@@ -1469,7 +1461,6 @@ fn fresh_policy_query_filters_trace_missing_inputs_med_scope_and_tie() {
         "--output",
         text(&permuted)
     ])
-    .status
     .success());
     assert_eq!(fs::read(&a).unwrap(), fs::read(&permuted).unwrap());
     assert!(out.contains("\"selected\":\"rib:0\""), "{out}");
@@ -1478,7 +1469,7 @@ fn fresh_policy_query_filters_trace_missing_inputs_med_scope_and_tie() {
     assert!(out.contains("\"source_authenticated\":false"));
     assert!(out.contains("\"candidate_store_binding\":\"not_provided_by_policy_api\""));
     fs::write(&config, profile("compare_all", "skip", true)).unwrap();
-    let c = s.path("med.json");
+    let c = s.join("med.json");
     assert!(cli(&[
         "bgp",
         "policy",
@@ -1488,13 +1479,12 @@ fn fresh_policy_query_filters_trace_missing_inputs_med_scope_and_tie() {
         "--output",
         text(&c)
     ])
-    .status
     .success());
     assert!(fs::read_to_string(&c)
         .unwrap()
         .contains("\"selected\":\"rib:1\""));
     fs::write(&config, profile("unknown", "skip", true)).unwrap();
-    let d = s.path("unknown-med.json");
+    let d = s.join("unknown-med.json");
     assert!(cli(&[
         "bgp",
         "policy",
@@ -1504,13 +1494,12 @@ fn fresh_policy_query_filters_trace_missing_inputs_med_scope_and_tie() {
         "--output",
         text(&d)
     ])
-    .status
     .success());
     let unknown = fs::read_to_string(&d).unwrap();
     assert!(unknown.contains("med_policy_configuration_missing"));
     assert!(unknown.contains("\"selected\":null"));
     fs::write(&config, profile("skip", "skip", false)).unwrap();
-    let e = s.path("unknown-router.json");
+    let e = s.join("unknown-router.json");
     assert!(cli(&[
         "bgp",
         "policy",
@@ -1520,12 +1509,11 @@ fn fresh_policy_query_filters_trace_missing_inputs_med_scope_and_tie() {
         "--output",
         text(&e)
     ])
-    .status
     .success());
     let unknown = fs::read_to_string(&e).unwrap();
     assert!(unknown.contains("incomparable_at_locally_originated"));
     assert!(unknown.contains("\"selected\":null"));
-    let q = s.path("query.json");
+    let q = s.join("query.json");
     assert!(cli(&[
         "bgp",
         "query",
@@ -1545,13 +1533,12 @@ fn fresh_policy_query_filters_trace_missing_inputs_med_scope_and_tie() {
         "--output",
         text(&q)
     ])
-    .status
     .success());
     let query = fs::read_to_string(&q).unwrap();
     assert!(query.contains("\"id\":\"rib:1\""));
     assert!(!query.contains("\"id\":\"rib:0\""));
     assert!(query.contains("capture-namespace-sha256"));
-    let none = s.path("none.json");
+    let none = s.join("none.json");
     assert!(cli(&[
         "bgp",
         "query",
@@ -1561,22 +1548,19 @@ fn fresh_policy_query_filters_trace_missing_inputs_med_scope_and_tie() {
         "--output",
         text(&none)
     ])
-    .status
     .success());
     assert!(fs::read_to_string(&none).unwrap().contains("\"routes\":[]"));
 }
 #[test]
 fn canonical_exact_output_no_overwrite_projection_and_corruption() {
-    let s = Scratch::new();
-    let source = s.path("source.journal");
+    let s = scratch!("bgp-persisted");
+    let source = s.join("source.journal");
     capture(&source, 8, [0, 0], [65001, 65001]);
-    let a = s.path("query.json");
-    assert!(cli(&["bgp", "query", text(&source), "--output", text(&a)])
-        .status
-        .success());
+    let a = s.join("query.json");
+    assert!(cli(&["bgp", "query", text(&source), "--output", text(&a)]).success());
     let bytes = fs::read(&a).unwrap();
     let limit = bytes.len().to_string();
-    let exact = s.path("exact.json");
+    let exact = s.join("exact.json");
     assert!(cli(&[
         "bgp",
         "query",
@@ -1586,10 +1570,9 @@ fn canonical_exact_output_no_overwrite_projection_and_corruption() {
         "--max-output-bytes",
         &limit
     ])
-    .status
     .success());
     assert_eq!(bytes, fs::read(&exact).unwrap());
-    let small = s.path("small.json");
+    let small = s.join("small.json");
     assert!(!cli(&[
         "bgp",
         "query",
@@ -1599,43 +1582,32 @@ fn canonical_exact_output_no_overwrite_projection_and_corruption() {
         "--max-output-bytes",
         &(bytes.len() - 1).to_string()
     ])
-    .status
     .success());
     assert!(!small.exists());
-    assert!(!s.path("small.json.partial").exists());
-    assert!(!cli(&["bgp", "query", text(&source), "--output", text(&a)])
-        .status
-        .success());
+    assert!(!s.join("small.json.partial").exists());
+    assert!(!cli(&["bgp", "query", text(&source), "--output", text(&a)]).success());
     assert_eq!(bytes, fs::read(&a).unwrap());
-    let projection = s.path("projection.json");
+    let projection = s.join("projection.json");
     fs::write(&projection, &bytes).unwrap();
-    let denied = s.path("denied.json");
-    assert!(
-        !cli(&["bgp", "query", text(&projection), "--output", text(&denied)])
-            .status
-            .success()
-    );
+    let denied = s.join("denied.json");
+    assert!(!cli(&["bgp", "query", text(&projection), "--output", text(&denied)]).success());
     assert!(!denied.exists());
     let mut raw = fs::read(&source).unwrap();
     raw[100] ^= 1;
-    let corrupted = s.path("corrupt.journal");
+    let corrupted = s.join("corrupt.journal");
     fs::write(&corrupted, raw).unwrap();
-    let denied = s.path("corruption.json");
-    assert!(
-        !cli(&["bgp", "query", text(&corrupted), "--output", text(&denied)])
-            .status
-            .success()
-    );
+    let denied = s.join("corruption.json");
+    assert!(!cli(&["bgp", "query", text(&corrupted), "--output", text(&denied)]).success());
     assert!(!denied.exists());
 }
 #[test]
 fn multi_store_association_preserves_partitions_clock_unknown_and_occurrences() {
-    let s = Scratch::new();
-    let left = s.path("left.journal");
-    let right = s.path("right.journal");
+    let s = scratch!("bgp-persisted");
+    let left = s.join("left.journal");
+    let right = s.join("right.journal");
     capture(&left, 11, [0, 0], [65001, 65001]);
     capture(&right, 12, [0, 0], [65001, 65001]);
-    let a = s.path("same.json");
+    let a = s.join("same.json");
     let result = cli(&[
         "bgp",
         "associate",
@@ -1650,7 +1622,7 @@ fn multi_store_association_preserves_partitions_clock_unknown_and_occurrences() 
         text(&a),
     ]);
     assert!(
-        result.status.success(),
+        result.success(),
         "{}",
         String::from_utf8_lossy(&result.stderr)
     );
@@ -1663,7 +1635,7 @@ fn multi_store_association_preserves_partitions_clock_unknown_and_occurrences() 
     assert!(out.contains(&sha256::hex(&[12; 32])));
     assert!(out.contains("\"occurrences_merged\":false"));
     assert!(out.contains("insufficient_coverage"));
-    let invalid = s.path("invalid.json");
+    let invalid = s.join("invalid.json");
     assert!(!cli(&[
         "bgp",
         "associate",
@@ -1677,10 +1649,9 @@ fn multi_store_association_preserves_partitions_clock_unknown_and_occurrences() 
         "--output",
         text(&invalid)
     ])
-    .status
     .success());
     assert!(!invalid.exists());
-    let ignored = s.path("ignored.json");
+    let ignored = s.join("ignored.json");
     assert!(cli(&[
         "bgp",
         "associate",
@@ -1696,12 +1667,11 @@ fn multi_store_association_preserves_partitions_clock_unknown_and_occurrences() 
         "--output",
         text(&ignored)
     ])
-    .status
     .success());
     assert!(!fs::read_to_string(ignored)
         .unwrap()
         .contains("unknown_clock"));
-    assert_eq!(fs::read_dir(&s.0).unwrap().count(), 4);
+    assert_eq!(fs::read_dir(s.path()).unwrap().count(), 4);
     let store = VerifiedStore::load(
         &left,
         1024 * 1024,
@@ -1727,69 +1697,65 @@ fn assert_association_clock_report(
     status: &str,
     reason: &str,
 ) {
-    let python = std::env::var("PYTHON").unwrap_or_else(|_| {
-        if cfg!(windows) {
-            "python".into()
-        } else {
-            "python3".into()
+    let left = format!("capture:{}", sha256::hex(&[left_namespace; 32]));
+    let right = format!("capture:{}", sha256::hex(&[right_namespace; 32]));
+    let document = json::document(fs::read(path).unwrap());
+    let report = document.at("association_report");
+    let routes = report.array_at("route_evidence");
+    let internal = report.array_at("internal_evidence");
+    assert!(routes.len() == 2 && internal.len() == 2, "{report}");
+    for (entries, expected, is_route) in [(routes, &left, true), (internal, &right, false)] {
+        for entry in entries {
+            let evidence = entry.at("evidence");
+            let record = if is_route {
+                evidence.at("record")
+            } else {
+                evidence
+            };
+            assert_eq!(record.at("coverage"), "unknown", "{record}");
+            assert_eq!(record.at("time.observed_at_ns"), "100", "{record}");
+            let clock = record.at("time.clock");
+            assert!(
+                clock.at("policy") == "source_label" && clock.at("clock_id") == expected.as_str(),
+                "{clock}"
+            );
+            assert!(clock.at("reported_uncertainty_ns").is_null(), "{clock}");
+            assert_eq!(clock.at("accuracy_verified"), &false, "{clock}");
         }
-    });
-    let checked = Command::new(python)
-        .args([
-            "-c",
-            r#"import json,sys
-with open(sys.argv[1], encoding='utf-8') as source:
-    report=json.load(source)['association_report']
-left,right,status,reason=sys.argv[2:]
-routes=report['route_evidence']
-internal=report['internal_evidence']
-assert len(routes)==len(internal)==2, report
-for entries,expected,is_route in ((routes,left,True),(internal,right,False)):
-    for entry in entries:
-        evidence=entry['evidence']
-        record=evidence['record'] if is_route else evidence
-        assert record['coverage']=='unknown', record
-        assert record['time']['observed_at_ns']=='100', record
-        clock=record['time']['clock']
-        assert clock['policy']=='source_label' and clock['clock_id']==expected, clock
-        assert clock['reported_uncertainty_ns'] is None, clock
-        assert clock['accuracy_verified'] is False, clock
-pairs=report['associations']
-assert len(pairs)==4, pairs
-for pair in pairs:
-    assert pair['status']==status, pair
-    assert reason in pair['reasons'] and 'insufficient_coverage' in pair['reasons'], pair
-    assert 'unknown_clock' not in pair['reasons'], pair
-    assert pair['time']['label_distance_ns']==(None if status=='incompatible' else '0'), pair
-    assert pair['time']['minimum_distance_ns'] is None, pair
-    assert pair['time']['maximum_distance_ns'] is None, pair
-    assert pair['time']['uncertainty_used'] is False, pair
-    if status=='unresolved':
-        assert 'incompatible_clock' not in pair['reasons'], pair
-"#,
-            text(path),
-            &format!("capture:{}", sha256::hex(&[left_namespace; 32])),
-            &format!("capture:{}", sha256::hex(&[right_namespace; 32])),
-            status,
-            reason,
-        ])
-        .output()
-        .unwrap();
-    assert!(
-        checked.status.success(),
-        "{}",
-        String::from_utf8_lossy(&checked.stderr)
-    );
+    }
+    let pairs = report.array_at("associations");
+    assert_eq!(pairs.len(), 4, "{pairs:?}");
+    for pair in pairs {
+        let has_reason = |wanted: &str| pair.array_at("reasons").iter().any(|r| r == wanted);
+        assert_eq!(pair.at("status"), status, "{pair}");
+        assert!(
+            has_reason(reason) && has_reason("insufficient_coverage"),
+            "{pair}"
+        );
+        assert!(!has_reason("unknown_clock"), "{pair}");
+        let label = if status == "incompatible" {
+            Value::Null
+        } else {
+            Value::String("0".into())
+        };
+        assert_eq!(pair.at("time.label_distance_ns"), &label, "{pair}");
+        assert!(pair.at("time.minimum_distance_ns").is_null(), "{pair}");
+        assert!(pair.at("time.maximum_distance_ns").is_null(), "{pair}");
+        assert_eq!(pair.at("time.uncertainty_used"), &false, "{pair}");
+        if status == "unresolved" {
+            assert!(!has_reason("incompatible_clock"), "{pair}");
+        }
+    }
 }
 
 #[test]
 fn multi_store_association_same_capture_clock_keeps_unknown_uncertainty() {
-    let scratch = Scratch::new();
-    let left = scratch.path("left.journal");
-    let right = scratch.path("right.journal");
+    let scratch = scratch!("bgp-persisted");
+    let left = scratch.join("left.journal");
+    let right = scratch.join("right.journal");
     capture(&left, 11, [0, 0], [65001, 65001]);
     capture(&right, 11, [0, 0], [65001, 65001]);
-    let output = scratch.path("same-clock.json");
+    let output = scratch.join("same-clock.json");
     let result = cli(&[
         "bgp",
         "associate",
@@ -1804,7 +1770,7 @@ fn multi_store_association_same_capture_clock_keeps_unknown_uncertainty() {
         text(&output),
     ]);
     assert!(
-        result.status.success(),
+        result.success(),
         "{}",
         String::from_utf8_lossy(&result.stderr)
     );
@@ -1814,8 +1780,8 @@ fn multi_store_association_same_capture_clock_keeps_unknown_uncertainty() {
 #[test]
 fn captured_rejected_record_gaps_only_its_session_and_budget_failure_is_not_rejection() {
     use pcap_evidence_bgp::{rib::adj_rib_in::RouteStatus, store::captured as bgp_store};
-    let scratch = Scratch::new();
-    let path = scratch.path("gap.journal");
+    let scratch = scratch!("bgp-persisted");
+    let path = scratch.join("gap.journal");
     let namespace = [21; 32];
     let mut writer = JournalWriter::create(
         &path,
@@ -1899,8 +1865,8 @@ fn captured_rejected_record_gaps_only_its_session_and_budget_failure_is_not_reje
             .gaps,
         0
     );
-    let output = scratch.path("gap-policy.json");
-    let profile_path = scratch.path("profile.txt");
+    let output = scratch.join("gap-policy.json");
+    let profile_path = scratch.join("profile.txt");
     fs::write(&profile_path, profile("skip", "skip", true)).unwrap();
     assert!(cli(&[
         "bgp",
@@ -1911,7 +1877,6 @@ fn captured_rejected_record_gaps_only_its_session_and_budget_failure_is_not_reje
         "--output",
         text(&output)
     ])
-    .status
     .success());
     let policy = fs::read_to_string(output).unwrap();
     assert!(policy.contains("\"status\":\"unresolved\""));
@@ -1985,9 +1950,9 @@ fn imported_collector_equivalence_keeps_checkpoints_and_never_invents_active_win
         rib.extend_from_slice(&attributes);
     }
     let bytes = [record(11, 1, &peers), record(12, 2, &rib)].concat();
-    let scratch = Scratch::new();
-    let left = scratch.path("left.mrt");
-    let right = scratch.path("right.mrt");
+    let scratch = scratch!("bgp-persisted");
+    let left = scratch.join("left.mrt");
+    let right = scratch.join("right.mrt");
     let mut archives = Vec::new();
     for (path, checkpoint) in [(&left, "checkpoint-left"), (&right, "checkpoint-right")] {
         archives.push(
@@ -2015,9 +1980,9 @@ fn imported_collector_equivalence_keeps_checkpoints_and_never_invents_active_win
     );
     assert_eq!(archives[0].candidates.len(), 2);
     assert_eq!(archives[1].candidates.len(), 2);
-    let config = scratch.path("profile.txt");
+    let config = scratch.join("profile.txt");
     fs::write(&config, profile("skip", "skip", false)).unwrap();
-    let policy = scratch.path("policy.json");
+    let policy = scratch.join("policy.json");
     let outcome = cli(&[
         "bgp",
         "policy",
@@ -2028,7 +1993,7 @@ fn imported_collector_equivalence_keeps_checkpoints_and_never_invents_active_win
         text(&policy),
     ]);
     assert!(
-        outcome.status.success(),
+        outcome.success(),
         "{}",
         String::from_utf8_lossy(&outcome.stderr)
     );
@@ -2038,7 +2003,7 @@ fn imported_collector_equivalence_keeps_checkpoints_and_never_invents_active_win
     assert!(policy.contains("collector:1:0"));
     assert!(policy.contains("collector:1:1"));
     assert!(policy.contains("alternatives"));
-    let output = scratch.path("association.json");
+    let output = scratch.join("association.json");
     let outcome = cli(&[
         "bgp",
         "associate",
@@ -2053,7 +2018,7 @@ fn imported_collector_equivalence_keeps_checkpoints_and_never_invents_active_win
         text(&output),
     ]);
     assert!(
-        outcome.status.success(),
+        outcome.success(),
         "{}",
         String::from_utf8_lossy(&outcome.stderr)
     );
@@ -2100,9 +2065,9 @@ fn captured_end_clear_reuse_keeps_terminal_history_and_exact_occurrence_selectio
         )
         .unwrap();
     }
-    let scratch = Scratch::new();
-    let left = scratch.path("history.journal");
-    let right = scratch.path("current.journal");
+    let scratch = scratch!("bgp-persisted");
+    let left = scratch.join("history.journal");
+    let right = scratch.join("current.journal");
     let ns = [31; 32];
     let mut writer = JournalWriter::create(
         &left,
@@ -2216,8 +2181,8 @@ fn captured_end_clear_reuse_keeps_terminal_history_and_exact_occurrence_selectio
 
 #[test]
 fn lowered_consumer_limits_admit_complete_rows_before_projection_copies() {
-    let scratch = Scratch::new();
-    let path = scratch.path("two.journal");
+    let scratch = scratch!("bgp-persisted");
+    let path = scratch.join("two.journal");
     capture(&path, 41, [0, 0], [65001, 65001]);
     let store = VerifiedStore::load(
         &path,
@@ -2264,7 +2229,7 @@ fn lowered_consumer_limits_admit_complete_rows_before_projection_copies() {
     // A large supported attribute is admitted under ample replay limits, then
     // measured by the consumer by borrowing its stored subtree. Unknown
     // transitive semantics deliberately do not enter native candidate state.
-    let opaque = scratch.path("opaque.journal");
+    let opaque = scratch.join("opaque.journal");
     let ns = [42; 32];
     let mut writer = JournalWriter::create(
         &opaque,
@@ -2342,11 +2307,7 @@ fn lowered_consumer_limits_admit_complete_rows_before_projection_copies() {
 #[test]
 fn bmp_pre_and_post_policy_native_scopes_remain_separate_decisions() {
     fn bgp(kind: u8, body: &[u8]) -> Vec<u8> {
-        let mut v = vec![255; 16];
-        v.extend_from_slice(&((19 + body.len()) as u16).to_be_bytes());
-        v.push(kind);
-        v.extend_from_slice(body);
-        v
+        pcap_evidence_testkit::bgp::message(kind, body)
     }
     fn bmp(kind: u8, body: &[u8]) -> Vec<u8> {
         let mut v = vec![3];
@@ -2391,10 +2352,10 @@ fn bmp_pre_and_post_policy_native_scopes_remain_separate_decisions() {
         rm.extend(bgp(2, &body));
         input.extend(bmp(0, &rm));
     }
-    let scratch = Scratch::new();
-    let source = scratch.path("input.bmp");
+    let scratch = scratch!("bgp-persisted");
+    let source = scratch.join("input.bmp");
     fs::write(&source, input).unwrap();
-    let workspace = scratch.path("import");
+    let workspace = scratch.join("import");
     let result = cli(&[
         "bgp",
         "import-bmp",
@@ -2409,13 +2370,13 @@ fn bmp_pre_and_post_policy_native_scopes_remain_separate_decisions() {
         "internal",
     ]);
     assert!(
-        result.status.success(),
+        result.success(),
         "{}",
         String::from_utf8_lossy(&result.stderr)
     );
-    let config = scratch.path("policy.txt");
+    let config = scratch.join("policy.txt");
     fs::write(&config, profile("skip", "skip", false)).unwrap();
-    let output = scratch.path("policy.json");
+    let output = scratch.join("policy.json");
     let result = cli(&[
         "bgp",
         "policy",
@@ -2428,7 +2389,7 @@ fn bmp_pre_and_post_policy_native_scopes_remain_separate_decisions() {
         text(&output),
     ]);
     assert!(
-        result.status.success(),
+        result.success(),
         "{}",
         String::from_utf8_lossy(&result.stderr)
     );
@@ -2449,31 +2410,24 @@ fn bmp_pre_and_post_policy_native_scopes_remain_separate_decisions() {
 
 #[test]
 fn complete_empty_and_populated_outputs_obey_exact_structural_limits() {
-    use std::io::Write;
-    use std::process::Stdio;
+    /// (values, depth): every JSON value counts once; a scalar has depth 0 and a
+    /// container one more than its deepest child.
     fn structure(encoded: &str) -> (usize, usize) {
-        let python = std::env::var("PYTHON").unwrap_or_else(|_| {
-            if cfg!(windows) {
-                "python".into()
-            } else {
-                "python3".into()
-            }
-        });
-        let mut child=Command::new(python).args(["-c","import json,sys; v=json.load(sys.stdin); kids=lambda x:list(x.values()) if isinstance(x,dict) else x if isinstance(x,list) else []; count=lambda x:1+sum(count(y) for y in kids(x)); depth=lambda x:max([0]+[1+depth(y) for y in kids(x)]); print(count(v),depth(v))"]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
-        child
-            .stdin
-            .take()
-            .unwrap()
-            .write_all(encoded.as_bytes())
-            .unwrap();
-        let output = child.wait_with_output().unwrap();
-        assert!(output.status.success());
-        let text = String::from_utf8(output.stdout).unwrap();
-        let mut values = text.split_whitespace().map(|s| s.parse::<usize>().unwrap());
-        (values.next().unwrap(), values.next().unwrap())
+        fn walk(value: &Value) -> (usize, usize) {
+            let children: Vec<&Value> = match value {
+                Value::Array(items) => items.iter().collect(),
+                Value::Object(members) => members.iter().map(|(_, item)| item).collect(),
+                _ => Vec::new(),
+            };
+            children.into_iter().fold((1, 0), |(count, depth), child| {
+                let (child_count, child_depth) = walk(child);
+                (count + child_count, depth.max(child_depth + 1))
+            })
+        }
+        walk(&json::document(encoded))
     }
-    let scratch = Scratch::new();
-    let path = scratch.path("input.journal");
+    let scratch = scratch!("bgp-persisted");
+    let path = scratch.join("input.journal");
     capture(&path, 51, [0, 0], [65001, 65001]);
     let store = VerifiedStore::load(
         &path,

@@ -15,6 +15,8 @@ use pcap_evidence_bgp::{
     wire::PcapMetadata,
 };
 use pcap_evidence_core::depth::Limits;
+use pcap_evidence_testkit::bgp::{self, Open};
+use pcap_evidence_testkit::{json, scratch};
 
 const SESSION: u64 = 17;
 
@@ -47,43 +49,25 @@ fn metadata(direction: Option<u8>, frame: u64) -> PcapMetadata {
 }
 
 fn message(kind: u8, body: &[u8]) -> Vec<u8> {
-    let mut out = vec![255; 16];
-    out.extend_from_slice(&u16::try_from(19 + body.len()).unwrap().to_be_bytes());
-    out.push(kind);
-    out.extend_from_slice(body);
-    out
+    bgp::message(kind, body)
 }
 
 fn capability(code: u8, value: &[u8]) -> Vec<u8> {
-    let mut out = vec![code, u8::try_from(value.len()).unwrap()];
-    out.extend_from_slice(value);
-    out
+    bgp::capability(code, value)
 }
 
 fn opened(asn: u16, capabilities: &[Vec<u8>]) -> Vec<u8> {
-    let caps: Vec<u8> = capabilities.iter().flatten().copied().collect();
-    let mut body = vec![4];
-    body.extend_from_slice(&asn.to_be_bytes());
-    body.extend_from_slice(&90u16.to_be_bytes());
-    body.extend_from_slice(&[192, 0, 2, 1]);
-    body.push(u8::try_from(caps.len() + 2).unwrap());
-    body.extend_from_slice(&[2, u8::try_from(caps.len()).unwrap()]);
-    body.extend(caps);
-    message(1, &body)
+    Open::new(asn, [192, 0, 2, 1])
+        .capabilities(&capabilities.concat())
+        .message()
 }
 
 fn attribute(flags: u8, code: u8, payload: &[u8]) -> Vec<u8> {
-    let mut out = vec![flags, code, u8::try_from(payload.len()).unwrap()];
-    out.extend_from_slice(payload);
-    out
+    bgp::attribute(flags, code, payload)
 }
 
 fn update(attributes: &[u8], nlri: &[u8]) -> Vec<u8> {
-    let mut body = vec![0, 0];
-    body.extend_from_slice(&u16::try_from(attributes.len()).unwrap().to_be_bytes());
-    body.extend_from_slice(attributes);
-    body.extend_from_slice(nlri);
-    message(2, &body)
+    bgp::update(&[], attributes, nlri)
 }
 
 fn announcement() -> Vec<u8> {
@@ -445,11 +429,7 @@ fn opaque_mp_withdrawal_breaks_continuity_without_inventing_withdrawals() {
 #[test]
 fn unresolved_attribute_layout_is_rejected_not_promoted_to_active_state() {
     fn hex(value: &str) -> Vec<u8> {
-        value
-            .as_bytes()
-            .chunks_exact(2)
-            .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
-            .collect()
+        pcap_evidence_testkit::hex::decode(value)
     }
     let dual_width = hex(
         "ffffffffffffffffffffffffffffffff003302000000184001010040020a02020001020102010002400304c000020118cb0071",
@@ -1119,17 +1099,10 @@ fn open_contradiction_budget_failure_is_atomic() {
     assert!(!pipeline.tainted());
 }
 
-struct OpenGapJournal(std::path::PathBuf);
-impl Drop for OpenGapJournal {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
-    }
-}
-
 #[test]
 fn sealed_replay_preserves_open_gap_session_scope_and_policy_exclusion() {
-    let path = std::env::temp_dir().join(format!("bgp-open-gap-{}.journal", std::process::id()));
-    let cleanup = OpenGapJournal(path.clone());
+    let cleanup = scratch!("bgp-open-gap");
+    let path = cleanup.join("open-gap.journal");
     let limits = Limits::default();
     let mut writer = JournalWriter::create(
         &path,
@@ -1194,30 +1167,21 @@ fn sealed_replay_preserves_open_gap_session_scope_and_policy_exclusion() {
     let policy_output = store.policy(&query, &profile, &limits).unwrap();
     // Parse the actual persisted JSON at an independent consumer, as the
     // ordinary persisted CLI regressions do, rather than matching substrings.
-    let script = r#"import json, sys
-query = json.loads(sys.stdin.readline())
-policy = json.loads(sys.stdin.readline())
-assert len(query['routes']) == 1
-assert query['routes'][0]['status'] == 'unresolved'
-assert query['routes'][0]['native_current'] is False
-assert len(policy['policy_results']) == 1
-result = policy['policy_results'][0]
-assert result['selected'] is None
-assert len(result['excluded']) == 1
-assert result['excluded'][0]['status'] == 'unresolved'
-"#;
-    let mut child = std::process::Command::new("python3")
-        .args(["-B", "-c", script])
-        .stdin(std::process::Stdio::piped())
-        .spawn()
-        .unwrap();
-    {
-        use std::io::Write;
-        let mut input = child.stdin.take().unwrap();
-        writeln!(input, "{query_output}").unwrap();
-        writeln!(input, "{policy_output}").unwrap();
-    }
-    assert!(child.wait().unwrap().success());
+    // Each output is one line of the consumer's input.
+    assert!(!query_output.contains('\n') && !policy_output.contains('\n'));
+    let query = json::document(&query_output);
+    let policy = json::document(&policy_output);
+    let routes = query.array_at("routes");
+    assert_eq!(routes.len(), 1);
+    assert_eq!(routes[0].str_at("status"), "unresolved");
+    assert_eq!(routes[0].at("native_current"), &false);
+    let results = policy.array_at("policy_results");
+    assert_eq!(results.len(), 1);
+    let result = &results[0];
+    assert!(result.at("selected").is_null());
+    let excluded = result.array_at("excluded");
+    assert_eq!(excluded.len(), 1);
+    assert_eq!(excluded[0].str_at("status"), "unresolved");
     drop(cleanup);
 }
 

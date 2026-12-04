@@ -11,28 +11,12 @@ use pcap_evidence_bgp::{
     store::mrt_blob as bgp_mrt_store,
 };
 use pcap_evidence_core::depth::Limits;
-use std::{
-    fs,
-    path::PathBuf,
-    sync::atomic::{AtomicU64, Ordering},
-};
+use pcap_evidence_testkit::scratch;
 
-static SERIAL: AtomicU64 = AtomicU64::new(0);
-struct Scratch(PathBuf);
+struct Scratch(pcap_evidence_testkit::scratch::Scratch);
 impl Scratch {
     fn new() -> Self {
-        let path = std::env::temp_dir().join(format!(
-            "pcap-imported-refresh-{}-{}",
-            std::process::id(),
-            SERIAL.fetch_add(1, Ordering::Relaxed)
-        ));
-        fs::create_dir(&path).unwrap();
-        Self(path)
-    }
-}
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
+        Self(scratch!("pcap-imported-refresh"))
     }
 }
 
@@ -47,11 +31,7 @@ fn member<'a>(json: &'a Json, key: &str) -> &'a Json {
         .1
 }
 fn bgp(kind: u8, body: &[u8]) -> Vec<u8> {
-    let mut bytes = vec![255; 16];
-    bytes.extend_from_slice(&((19 + body.len()) as u16).to_be_bytes());
-    bytes.push(kind);
-    bytes.extend_from_slice(body);
-    bytes
+    pcap_evidence_testkit::bgp::message(kind, body)
 }
 fn open(local: bool, capabilities: &[u8]) -> Vec<u8> {
     let mut body = vec![4];

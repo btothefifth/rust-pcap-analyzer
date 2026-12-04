@@ -12,39 +12,23 @@ use pcap_evidence_bgp::{
     wire::PcapMetadata,
 };
 use pcap_evidence_core::depth::Limits;
+use pcap_evidence_testkit::scratch;
 use std::{
     fs,
     path::{Path, PathBuf},
     process::Command,
-    sync::atomic::{AtomicU64, Ordering},
 };
-static NEXT: AtomicU64 = AtomicU64::new(0);
-struct Scratch(PathBuf);
+struct Scratch(pcap_evidence_testkit::scratch::Scratch);
 impl Scratch {
     fn new() -> Self {
-        let path = std::env::temp_dir().join(format!(
-            "bgp-selectors-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        fs::create_dir(&path).unwrap();
-        Self(path)
+        Self(scratch!("bgp-selectors"))
     }
     fn path(&self, name: &str) -> PathBuf {
         self.0.join(name)
     }
 }
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        fs::remove_dir_all(&self.0).unwrap();
-    }
-}
 fn envelope(kind: u8, body: &[u8]) -> Vec<u8> {
-    let mut bytes = vec![255; 16];
-    bytes.extend_from_slice(&((19 + body.len()) as u16).to_be_bytes());
-    bytes.push(kind);
-    bytes.extend_from_slice(body);
-    bytes
+    pcap_evidence_testkit::bgp::message(kind, body)
 }
 fn update(asn: u16, community: u16, large: [u32; 3], next_hop: [u8; 4]) -> Vec<u8> {
     let mut attributes = vec![0x40, 1, 1, 0, 0x40, 2, 4, 2, 1];

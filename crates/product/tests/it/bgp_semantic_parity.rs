@@ -16,30 +16,15 @@ use pcap_evidence_bgp::{
     session::layout::SessionState, wire as bgp, wire::PcapMetadata, wire::PeerRelationship,
 };
 use pcap_evidence_core::depth::Limits;
-use std::{
-    fs,
-    path::PathBuf,
-    sync::atomic::{AtomicU64, Ordering},
-};
-static SERIAL: AtomicU64 = AtomicU64::new(0);
-struct Scratch(PathBuf);
+use pcap_evidence_testkit::scratch;
+use std::path::PathBuf;
+struct Scratch(pcap_evidence_testkit::scratch::Scratch);
 impl Scratch {
     fn new() -> Self {
-        let path = std::env::temp_dir().join(format!(
-            "bgp-semantic-parity-{}-{}",
-            std::process::id(),
-            SERIAL.fetch_add(1, Ordering::Relaxed)
-        ));
-        fs::create_dir(&path).unwrap();
-        Self(path)
+        Self(scratch!("bgp-semantic-parity"))
     }
     fn file(&self, name: &str) -> PathBuf {
         self.0.join(name)
-    }
-}
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
     }
 }
 fn field<'a>(value: &'a Json, name: &str) -> &'a Json {
@@ -79,11 +64,7 @@ fn array(value: &Json) -> &[Json] {
     values
 }
 fn message(kind: u8, body: &[u8]) -> Vec<u8> {
-    let mut bytes = vec![255; 16];
-    bytes.extend(u16::try_from(19 + body.len()).unwrap().to_be_bytes());
-    bytes.push(kind);
-    bytes.extend(body);
-    bytes
+    pcap_evidence_testkit::bgp::message(kind, body)
 }
 fn attribute(flags: u8, code: u8, value: &[u8]) -> Vec<u8> {
     let mut bytes = vec![flags, code];
@@ -254,12 +235,8 @@ fn fingerprint(value: &Json) -> &Json {
     field(identity(value), "fingerprint_sha256")
 }
 fn mrt_record(subtype: u16, seconds: u32, body: &[u8]) -> Vec<u8> {
-    let mut out = seconds.to_be_bytes().to_vec();
-    out.extend(16u16.to_be_bytes());
-    out.extend(subtype.to_be_bytes());
-    out.extend(u32::try_from(body.len()).unwrap().to_be_bytes());
-    out.extend(body);
-    out
+    use pcap_evidence_testkit::bgp::mrt;
+    mrt::record(seconds, mrt::BGP4MP, subtype, body)
 }
 fn mrt_body(four: bool) -> Vec<u8> {
     let mut body = Vec::new();
