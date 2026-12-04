@@ -52,7 +52,7 @@ pub(super) fn transaction_event(
 /// records of its protocol, session and key; equal or empty compatibility
 /// strings agree; transport loss keeps a record out of pairing.
 #[derive(Clone, Copy, Debug, Default)]
-pub struct RecordPairing;
+pub(super) struct RecordPairing;
 impl Pairing for RecordPairing {
     type Message<'m> = &'m MessageRecord;
     type Key = (&'static str, String);

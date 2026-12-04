@@ -16,7 +16,7 @@ mod old {
     use std::ops::Range;
 
     #[derive(Debug)]
-    pub struct BerElement {
+    pub(super) struct BerElement {
         pub tag: u8,
         pub start: usize,
         pub value_start: usize,
@@ -25,7 +25,7 @@ mod old {
     }
     /// Definite-length BER subset. Indefinite encoding is UNSUPPORTED, not malformed.
     /// Constructed data is walked with independent depth/node/work limits.
-    pub fn ber(b: &[u8]) -> Result<BerElement> {
+    pub(super) fn ber(b: &[u8]) -> Result<BerElement> {
         if b.len() > MAX_FRAME {
             return Err(Error::limit("ber_input"));
         }
@@ -106,7 +106,7 @@ mod old {
         let mut nodes = 0;
         element(b, 0, b.len(), 0, &mut nodes)
     }
-    pub fn ber_uint(b: &[u8], e: &BerElement) -> Result<u64> {
+    pub(super) fn ber_uint(b: &[u8], e: &BerElement) -> Result<u64> {
         let x = &b[e.value_start..e.end];
         if x.is_empty() || x.len() > 8 || x[0] & 0x80 != 0 {
             return Err(bad(
@@ -118,7 +118,7 @@ mod old {
     }
 
     #[derive(Debug)]
-    pub struct OldElement {
+    pub(super) struct OldElement {
         pub class: u8,
         pub tag: u32,
         pub constructed: bool,
@@ -131,7 +131,7 @@ mod old {
     fn bad3(field: &'static str, offset: usize, detail: &'static str) -> Error {
         depth_bad(field, offset, detail)
     }
-    pub fn parse(b: &[u8], limits: &Limits) -> Result<Vec<OldElement>> {
+    pub(super) fn parse(b: &[u8], limits: &Limits) -> Result<Vec<OldElement>> {
         limits.validate()?;
         if b.len() > limits.input_bytes {
             return Err(Error::limit("ber_input"));

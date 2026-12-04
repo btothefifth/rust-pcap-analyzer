@@ -26,10 +26,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub const DISK_CAP: u64 = 64 * 1024;
-pub const DEFAULT_SEED: u64 = 0x4271_7606_6793;
+pub(super) const DISK_CAP: u64 = 64 * 1024;
+pub(super) const DEFAULT_SEED: u64 = 0x4271_7606_6793;
 
-pub fn limits(input_bytes: usize, retained_bytes: usize) -> Limits {
+pub(super) fn limits(input_bytes: usize, retained_bytes: usize) -> Limits {
     Limits {
         input_bytes,
         retained_bytes,
@@ -104,7 +104,7 @@ fn snapshot(p: &CapturedSessionPipeline) -> String {
 
 /// Every truncation retains the complete declared length and reaches the wire
 /// boundary with matching provenance/scope. A valid route is already present.
-pub fn wire_property(value: u64, input: usize, retained: usize) -> usize {
+pub(super) fn wire_property(value: u64, input: usize, retained: usize) -> usize {
     let mut p =
         CapturedSessionPipeline::new(capture(), "profile".into(), 17, limits(input, retained))
             .unwrap();
@@ -182,7 +182,7 @@ fn announce(source: &str, generation: u64, id: &str, path: u32, value: u64) -> R
         }]),
     }
 }
-pub fn rib_property(value: u64, input: usize, retained: usize) {
+pub(super) fn rib_property(value: u64, input: usize, retained: usize) {
     let mut rib = AdjRibIn::new(limits(input, retained)).unwrap();
     let original = announce("a", 0, "first", value as u32, value);
     rib.apply(original.clone()).unwrap();
@@ -253,7 +253,11 @@ pub fn rib_property(value: u64, input: usize, retained: usize) {
     assert!(tiny.entries().is_empty() && tiny.events().is_empty());
     assert_eq!(rib.entries(), baseline.entries());
 }
-pub fn policy_property(value: u64, input: usize, retained: usize) -> bgp_policy::PolicyResult {
+pub(super) fn policy_property(
+    value: u64,
+    input: usize,
+    retained: usize,
+) -> bgp_policy::PolicyResult {
     let key = pcap_evidence_bgp::rib::adj_rib_in::RouteKey {
         scope: scope("a", 0),
         family: Family { afi: 1, safi: 1 },
@@ -308,7 +312,7 @@ pub fn policy_property(value: u64, input: usize, retained: usize) -> bgp_policy:
     assert_eq!(destination, b"survivor");
     first
 }
-pub fn assert_no_authority(result: &bgp_policy::PolicyResult) {
+pub(super) fn assert_no_authority(result: &bgp_policy::PolicyResult) {
     assert!(
         !result.endpoint_rib_established && !result.propagated_route_established,
         "offline policy invented endpoint authority"
@@ -316,14 +320,14 @@ pub fn assert_no_authority(result: &bgp_policy::PolicyResult) {
 }
 
 /// Scratch has one exact owner; only files created by this object are removed.
-pub struct Scratch(PathBuf);
+pub(super) struct Scratch(PathBuf);
 impl Scratch {
-    pub fn create(parent: &Path, seed: u64) -> Self {
+    pub(super) fn create(parent: &Path, seed: u64) -> Self {
         let path = parent.join(format!("bgp-profile-{}-{seed}", std::process::id()));
         fs::create_dir(&path).expect("unique campaign scratch must not exist");
         Self(path)
     }
-    pub fn path(&self) -> &Path {
+    pub(super) fn path(&self) -> &Path {
         &self.0
     }
 }
@@ -335,7 +339,7 @@ impl Drop for Scratch {
         let _ = fs::remove_dir(&self.0);
     }
 }
-pub fn store_property(root: &Path, value: u64, input: usize, retained: usize) -> u64 {
+pub(super) fn store_property(root: &Path, value: u64, input: usize, retained: usize) -> u64 {
     let path = root.join("source.journal");
     let tampered = root.join("tampered.journal");
     let l = limits(input, retained);
@@ -387,13 +391,13 @@ pub fn store_property(root: &Path, value: u64, input: usize, retained: usize) ->
 }
 
 #[derive(Debug)]
-pub struct Receipt {
+pub(super) struct Receipt {
     pub iterations: u64,
     pub negative_wire_cases: usize,
     pub disk_peak: u64,
     pub elapsed_ms: u128,
 }
-pub fn run(
+pub(super) fn run(
     seed: u64,
     iterations: u64,
     input: usize,

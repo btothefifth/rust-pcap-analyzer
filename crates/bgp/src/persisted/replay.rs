@@ -30,7 +30,7 @@ pub(super) struct ReplayInputs {
     pub captured_observation_evidence: Vec<bgp_store::CapturedObservationEvidence>,
 }
 impl ReplayInputs {
-    pub fn read(
+    pub(super) fn read(
         path: &Path,
         maximum: u64,
         mrt_limits: MrtLimits,

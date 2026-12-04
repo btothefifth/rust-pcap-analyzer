@@ -5,14 +5,14 @@ use std::collections::BTreeSet;
 /// One subject on which the engines disagree. `None` means the engine reported nothing
 /// for the subject.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Difference {
+pub(super) struct Difference {
     pub facet: Facet,
     pub subject: Subject,
     pub snapshot: Option<Value>,
     pub stream: Option<Value>,
 }
 
-pub struct Comparison {
+pub(super) struct Comparison {
     /// Subjects compared, including those that agreed.
     pub subjects: usize,
     pub differences: Vec<Difference>,
@@ -34,7 +34,7 @@ fn one_sided<T: Ord + Clone>(
     (keep(snapshot, stream), keep(stream, snapshot))
 }
 
-pub fn compare(snapshot: &Facts, stream: &Facts) -> Comparison {
+pub(super) fn compare(snapshot: &Facts, stream: &Facts) -> Comparison {
     let outcome = (Facet::Outcome, Subject::Capture);
     let accepted = Some(&Value::Outcome(Outcome::Accepted));
     let (left, right) = (snapshot.get(&outcome), stream.get(&outcome));

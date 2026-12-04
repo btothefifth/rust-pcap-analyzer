@@ -20,12 +20,12 @@ use super::view::*;
 use std::collections::BTreeSet;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Class {
+pub(super) enum Class {
     /// Stated by `docs/streaming/CONTRACT.md` at these lines.
     Documented(&'static str),
 }
 
-pub enum Expect {
+pub(super) enum Expect {
     /// The engine reports nothing for the subject.
     Absent,
     Is(Value),
@@ -53,9 +53,9 @@ impl std::fmt::Debug for Expect {
 }
 
 /// A description of some subjects and the test that recognises them.
-pub type SubjectTest = (&'static str, fn(&Subject) -> bool);
+pub(super) type SubjectTest = (&'static str, fn(&Subject) -> bool);
 
-pub struct Row {
+pub(super) struct Row {
     /// Paths relative to the repository root, or `["*"]` for every capture. A row with
     /// named captures must match in each of them.
     pub captures: &'static [&'static str],
@@ -124,7 +124,11 @@ fn cover<T: Ord + Clone>(
 }
 
 /// The rows that accept `difference`, or a description of why it is not accepted.
-pub fn explain(rows: &[Row], capture: &str, difference: &Difference) -> Result<Vec<usize>, String> {
+pub(super) fn explain(
+    rows: &[Row],
+    capture: &str,
+    difference: &Difference,
+) -> Result<Vec<usize>, String> {
     let whole: Vec<usize> = (0..rows.len())
         .filter(|index| {
             let row = &rows[*index];
@@ -177,7 +181,7 @@ fn names(names: &[&str]) -> Expect {
 /// The port `engine::Config::default()` treats as DNP3.
 const DNP3_PORT: u16 = 20000;
 
-pub fn rows() -> Vec<Row> {
+pub(super) fn rows() -> Vec<Row> {
     use Class::Documented;
     use Expect::{Absent, Is, Where};
     let rows = vec![

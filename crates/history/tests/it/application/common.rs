@@ -7,7 +7,7 @@ use pcap_evidence_testkit::tiny_capture::{capture, tcp};
 use pcap_evidence_testkit::{json, scratch};
 use std::sync::atomic::AtomicBool;
 
-pub fn consume(
+pub(super) fn consume(
     protocol: &str,
     payload: &[u8],
     retained_bytes: usize,
@@ -24,7 +24,7 @@ pub fn consume(
     )
 }
 
-pub fn consume_with_limits(
+pub(super) fn consume_with_limits(
     protocol: &str,
     payload: &[u8],
     page_bytes: usize,
@@ -33,7 +33,7 @@ pub fn consume_with_limits(
     consume_packets(protocol, &[payload], page_bytes, limits)
 }
 
-pub fn consume_packets(
+pub(super) fn consume_packets(
     protocol: &str,
     pieces: &[&[u8]],
     page_bytes: usize,
@@ -79,7 +79,7 @@ pub fn consume_packets(
 }
 
 /// Whether some event's `data` object has every one of `members`.
-pub fn some_event_data_has(events: &[json::Value], members: &[(&str, &str)]) -> bool {
+pub(super) fn some_event_data_has(events: &[json::Value], members: &[(&str, &str)]) -> bool {
     events.iter().any(|event| {
         let data = event.at("event.data");
         members
@@ -88,7 +88,7 @@ pub fn some_event_data_has(events: &[json::Value], members: &[(&str, &str)]) -> 
     })
 }
 
-pub fn history_with_gap(config: Config) -> (Scratch, History, GenerationId) {
+pub(super) fn history_with_gap(config: Config) -> (Scratch, History, GenerationId) {
     let temp = scratch!("history-app");
     let source = temp.write(
         "source.pcap",

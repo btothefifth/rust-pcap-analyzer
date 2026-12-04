@@ -435,7 +435,7 @@ pub(super) struct Applications {
 }
 
 impl Applications {
-    pub fn direction_changed(&self, key: (u16, u16), direction: bool) -> bool {
+    pub(super) fn direction_changed(&self, key: (u16, u16), direction: bool) -> bool {
         CLASSES.iter().any(|class| {
             self.pending
                 .get(&(key.0, key.1, *class))
@@ -445,7 +445,7 @@ impl Applications {
 
     /// A discontinuity in one addressed transport cannot authorize joining older
     /// application fragments to later ones. Other address pairs remain independent.
-    pub fn interrupt(
+    pub(super) fn interrupt(
         &mut self,
         out: &mut Dnp3Result,
         key: (u16, u16),
@@ -461,20 +461,20 @@ impl Applications {
     }
 
     /// Emit every pending message as incomplete.
-    pub fn interrupt_all(&mut self, out: &mut Dnp3Result, limits: &Limits) -> Result<()> {
+    pub(super) fn interrupt_all(&mut self, out: &mut Dnp3Result, limits: &Limits) -> Result<()> {
         for (_, pending) in std::mem::take(&mut self.pending) {
             emit(out, pending, false, limits)?;
         }
         Ok(())
     }
 
-    pub fn finish(mut self, out: &mut Dnp3Result, limits: &Limits) -> Result<()> {
+    pub(super) fn finish(mut self, out: &mut Dnp3Result, limits: &Limits) -> Result<()> {
         self.interrupt_all(out, limits)
     }
 
     /// Record one transport-complete fragment and continue, complete or
     /// interrupt the message it belongs to.
-    pub fn push(
+    pub(super) fn push(
         &mut self,
         out: &mut Dnp3Result,
         frag: ApplicationFragment,

@@ -8,12 +8,12 @@ use pcap_evidence_core::{provenance::EvidenceBytes, Error, Result};
 /// The TSDU being assembled. A non-final DT can have no payload and still
 /// leave a TSDU pending.
 #[derive(Default)]
-pub struct Tsdu {
+pub(crate) struct Tsdu {
     pending: Option<EvidenceBytes>,
 }
 impl Tsdu {
     /// One TPKT unit. `None` while the TSDU continues.
-    pub fn unit(&mut self, raw: &EvidenceBytes, l: &Limits) -> Result<Option<Report>> {
+    pub(crate) fn unit(&mut self, raw: &EvidenceBytes, l: &Limits) -> Result<Option<Report>> {
         let c = super::depth::cotp(raw.data())?;
         if matches!(c.kind, 0xe0 | 0xd0 | 0x80 | 0xc0) && self.pending.is_some() {
             return Err(bad(
@@ -48,14 +48,14 @@ impl Tsdu {
         };
         Ok(Some(report))
     }
-    pub fn retained(&self) -> usize {
+    pub(crate) fn retained(&self) -> usize {
         self.pending.as_ref().map_or(0, EvidenceBytes::len)
     }
-    pub fn is_pending(&self) -> bool {
+    pub(crate) fn is_pending(&self) -> bool {
         self.pending.is_some()
     }
     /// Drop the TSDU and return its evidence.
-    pub fn take(&mut self) -> Option<EvidenceBytes> {
+    pub(crate) fn take(&mut self) -> Option<EvidenceBytes> {
         self.pending.take()
     }
 }

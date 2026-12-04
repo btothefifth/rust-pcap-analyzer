@@ -15,12 +15,12 @@ struct Assembly {
 }
 /// Open transport assemblies keyed by (source, destination).
 #[derive(Default)]
-pub struct Transports {
+pub(crate) struct Transports {
     assemblies: BTreeMap<(u16, u16), Assembly>,
 }
 impl Transports {
     /// One CRC-checked link frame. `None` while a fragment continues.
-    pub fn unit(&mut self, raw: &EvidenceBytes, l: &Limits) -> Result<Option<Report>> {
+    pub(crate) fn unit(&mut self, raw: &EvidenceBytes, l: &Limits) -> Result<Option<Report>> {
         let (frame, _) = crate::dnp3::parse_link(raw, 0, 0)?;
         let key = (frame.source(), frame.destination());
         if let Some((code, field)) = crate::dnp3::workflow::link_issue(
@@ -224,11 +224,11 @@ impl Transports {
         self.assemblies.remove(&key);
         Ok(Some(report))
     }
-    pub fn is_empty(&self) -> bool {
+    pub(crate) fn is_empty(&self) -> bool {
         self.assemblies.is_empty()
     }
     /// Remove every assembly and return its application and wire evidence.
-    pub fn take_evidence(&mut self) -> Vec<EvidenceBytes> {
+    pub(crate) fn take_evidence(&mut self) -> Vec<EvidenceBytes> {
         std::mem::take(&mut self.assemblies)
             .into_values()
             .flat_map(|s| [s.pending, s.wire])

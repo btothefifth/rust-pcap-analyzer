@@ -8,13 +8,13 @@ use pcap_evidence_core::ErrorCode;
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::IpAddr;
 
-pub type Sha = [u8; 32];
-pub type Frames = BTreeSet<u64>;
-pub type Facts = BTreeMap<(Facet, Subject), Value>;
+pub(super) type Sha = [u8; 32];
+pub(super) type Frames = BTreeSet<u64>;
+pub(super) type Facts = BTreeMap<(Facet, Subject), Value>;
 
 /// One comparable kind of fact. `ALL` is the list the harness reports as "facets".
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Facet {
+pub(super) enum Facet {
     /// Accepted, or rejected with an error code and field.
     Outcome,
     /// Source length and SHA-256 the engine bound its result to.
@@ -67,7 +67,7 @@ pub enum Facet {
     ProtocolIssues,
 }
 impl Facet {
-    pub const ALL: [Facet; 25] = [
+    pub(super) const ALL: [Facet; 25] = [
         Facet::Outcome,
         Facet::Source,
         Facet::Counts,
@@ -97,7 +97,7 @@ impl Facet {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub struct Peer {
+pub(super) struct Peer {
     pub address: IpAddr,
     pub port: u16,
 }
@@ -105,7 +105,7 @@ pub struct Peer {
 /// One TCP generation. `tunnel_path` is always empty on the snapshot side: that engine
 /// does not decapsulate.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub struct FlowId {
+pub(super) struct FlowId {
     pub section: u32,
     pub interface: u32,
     pub link_interface: Option<u32>,
@@ -118,7 +118,7 @@ pub struct FlowId {
 
 /// Where application bytes came from.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Scope {
+pub(super) enum Scope {
     Tcp(FlowId, u8),
     Udp(Frames),
 }
@@ -126,14 +126,14 @@ pub enum Scope {
 /// A message named by a pair: capture direction, the frame and in-packet offset of its
 /// first byte, and the SHA-256 of the message bytes.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub struct MessageRef {
+pub(super) struct MessageRef {
     pub direction: u8,
     pub first_byte: Option<(u64, usize)>,
     pub sha256: Sha,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Subject {
+pub(super) enum Subject {
     Capture,
     Frame(u64),
     Flow(FlowId),
@@ -159,7 +159,7 @@ pub enum Subject {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Outcome {
+pub(super) enum Outcome {
     Accepted,
     Rejected {
         code: ErrorCode,
@@ -168,13 +168,13 @@ pub enum Outcome {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Source {
+pub(super) struct Source {
     pub bytes: u64,
     pub sha256: Sha,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Counts {
+pub(super) struct Counts {
     pub records: u64,
     pub packets: u64,
     pub metadata_records: u64,
@@ -182,7 +182,7 @@ pub struct Counts {
 
 /// `PacketId::capture` of the packets an engine names in its evidence.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PacketNamespace {
+pub(super) enum PacketNamespace {
     /// The SHA-256 of the capture.
     SourceSha256,
     /// One value for the whole run that is not the SHA-256 of the capture.
@@ -190,7 +190,7 @@ pub enum PacketNamespace {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Packet {
+pub(super) struct Packet {
     pub record_offset: u64,
     pub sha256: Sha,
 }
@@ -199,7 +199,7 @@ pub struct Packet {
 /// both engines render ([`pcap_evidence_core::pipeline::DiagnosticKind::as_str`]), so a
 /// renamed diagnostic shows up as a difference on that frame.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Observation {
+pub(super) enum Observation {
     Tcp {
         source: Peer,
         destination: Peer,
@@ -218,7 +218,7 @@ pub enum Observation {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct TcpFlow {
+pub(super) struct TcpFlow {
     pub closed: bool,
     pub midstream: bool,
     pub first_ns: Option<i128>,
@@ -227,7 +227,7 @@ pub struct TcpFlow {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Span {
+pub(super) struct Span {
     pub start: usize,
     pub end: usize,
     pub frame: u64,
@@ -235,7 +235,7 @@ pub struct Span {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Chunk {
+pub(super) struct Chunk {
     pub offset: i64,
     pub length: usize,
     pub sha256: Sha,
@@ -245,21 +245,21 @@ pub struct Chunk {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Gap {
+pub(super) struct Gap {
     pub start: i64,
     pub end: i64,
     pub reason: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Conflict {
+pub(super) struct Conflict {
     pub start: i64,
     pub end: i64,
     pub frames: Frames,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Datagram {
+pub(super) struct Datagram {
     pub source: Peer,
     pub destination: Peer,
     pub length: usize,
@@ -267,14 +267,14 @@ pub struct Datagram {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Role {
+pub(super) enum Role {
     Request,
     Response,
     Unknown,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ModbusMessage {
+pub(super) struct ModbusMessage {
     pub offset: i64,
     pub sha256: Sha,
     pub transaction: u16,
@@ -284,7 +284,7 @@ pub struct ModbusMessage {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Dnp3Link {
+pub(super) struct Dnp3Link {
     pub offset: i64,
     pub sha256: Sha,
     pub control: u8,
@@ -293,7 +293,7 @@ pub struct Dnp3Link {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Dnp3Message {
+pub(super) struct Dnp3Message {
     pub source: u16,
     pub destination: u16,
     pub function: u8,
@@ -306,13 +306,13 @@ pub struct Dnp3Message {
 /// A status and reason in the one verdict vocabulary both engines render
 /// (`Verdict::status`/`Verdict::reason` in `pcap_evidence_protocols`).
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Verdict {
+pub(super) struct Verdict {
     pub status: String,
     pub reason: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub struct Participant {
+pub(super) struct Participant {
     pub direction: u8,
     pub source: u16,
     pub destination: u16,
@@ -325,7 +325,7 @@ pub struct Participant {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Confirmation {
+pub(super) struct Confirmation {
     pub confirms: Vec<Participant>,
     pub targets: Vec<Participant>,
     pub excluded: Vec<(Participant, String)>,
@@ -334,7 +334,7 @@ pub struct Confirmation {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Value {
+pub(super) enum Value {
     Outcome(Outcome),
     Source(Source),
     Counts(Counts),
@@ -360,7 +360,7 @@ pub enum Value {
 }
 
 /// Add `name` to a set-valued fact, creating it when absent.
-pub fn add_name(facts: &mut Facts, facet: Facet, subject: Subject, name: impl Into<String>) {
+pub(super) fn add_name(facts: &mut Facts, facet: Facet, subject: Subject, name: impl Into<String>) {
     match facts
         .entry((facet, subject))
         .or_insert_with(|| Value::Names(BTreeSet::new()))
@@ -373,7 +373,7 @@ pub fn add_name(facts: &mut Facts, facet: Facet, subject: Subject, name: impl In
 }
 
 /// Add an observation to a frame.
-pub fn observe(facts: &mut Facts, frame: u64, observation: Observation) {
+pub(super) fn observe(facts: &mut Facts, frame: u64, observation: Observation) {
     match facts
         .entry((Facet::Frame, Subject::Frame(frame)))
         .or_insert_with(|| Value::Observations(BTreeSet::new()))
@@ -388,7 +388,7 @@ pub fn observe(facts: &mut Facts, frame: u64, observation: Observation) {
 /// A diagnostic or issue name: the engine's reason, then the error it carries as
 /// `code(field)`. Both engines render the same structured reason and error; neither
 /// is parsed from text.
-pub fn named(reason: &str, error: Option<(&str, &str)>) -> String {
+pub(super) fn named(reason: &str, error: Option<(&str, &str)>) -> String {
     match error {
         Some((code, field)) => format!("{reason}:{code}({field})"),
         None => reason.to_owned(),

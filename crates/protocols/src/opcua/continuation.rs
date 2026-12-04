@@ -11,13 +11,13 @@ struct Assembly {
 }
 /// Open chunk assemblies and the last sequence number per channel.
 #[derive(Default)]
-pub struct Channels {
+pub(crate) struct Channels {
     assemblies: BTreeMap<(u32, u32), Assembly>,
     last: BTreeMap<u32, u32>,
 }
 impl Channels {
     /// One MSG chunk. `None` while the message continues.
-    pub fn message(&mut self, raw: &EvidenceBytes, l: &Limits) -> Result<Option<Report>> {
+    pub(crate) fn message(&mut self, raw: &EvidenceBytes, l: &Limits) -> Result<Option<Report>> {
         let b = raw.data();
         need(b, 24, "ua_message")?;
         let key = (le32(b, 8)?, le32(b, 20)?);
@@ -60,7 +60,7 @@ impl Channels {
         Ok(Some(super::depth::service(&body.pending, l)?))
     }
     /// One OPN or CLO chunk.
-    pub fn control(&mut self, raw: &EvidenceBytes, l: &Limits) -> Result<Option<Report>> {
+    pub(crate) fn control(&mut self, raw: &EvidenceBytes, l: &Limits) -> Result<Option<Report>> {
         let b = raw.data();
         // OPN has three variable-length asymmetric header fields. Use
         // the same bounded Binary reader as the stateless decoder and
@@ -112,16 +112,16 @@ impl Channels {
             field,
         )
     }
-    pub fn is_empty(&self) -> bool {
+    pub(crate) fn is_empty(&self) -> bool {
         self.assemblies.is_empty()
     }
     /// Drop every assembly and the channel sequences.
-    pub fn clear(&mut self) {
+    pub(crate) fn clear(&mut self) {
         self.assemblies.clear();
         self.last.clear();
     }
     /// Drop every assembly and the channel sequences; return the assemblies' evidence.
-    pub fn take_evidence(&mut self) -> Vec<EvidenceBytes> {
+    pub(crate) fn take_evidence(&mut self) -> Vec<EvidenceBytes> {
         self.last.clear();
         std::mem::take(&mut self.assemblies)
             .into_values()

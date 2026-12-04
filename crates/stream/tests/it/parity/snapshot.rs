@@ -62,7 +62,7 @@ fn put(facts: &mut Facts, facet: Facet, subject: Subject, value: Value) {
     );
 }
 
-pub fn reduce(input: &[u8], config: &Config) -> Facts {
+pub(super) fn reduce(input: &[u8], config: &Config) -> Facts {
     let mut facts = Facts::new();
     let analysis = match engine::analyze(input, config.clone()) {
         Ok(analysis) => analysis,

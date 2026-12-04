@@ -218,7 +218,7 @@ macro_rules! push {
     };
 }
 
-pub fn reduce(input: &[u8], config: &StreamConfig) -> Facts {
+pub(super) fn reduce(input: &[u8], config: &StreamConfig) -> Facts {
     let registry = Registry::builtins(config).expect("built-in registry");
     let mut sink = Collect::default();
     let mut facts = Facts::new();

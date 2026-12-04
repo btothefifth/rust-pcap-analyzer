@@ -42,18 +42,18 @@ pub(super) struct Transport {
 }
 
 impl Transport {
-    pub fn direction_changed(&self, key: Key, direction: bool) -> bool {
+    pub(super) fn direction_changed(&self, key: Key, direction: bool) -> bool {
         self.assemblies
             .get(&key)
             .is_some_and(|p| p.direction != direction)
     }
 
-    pub fn remove(&mut self, key: Key) {
+    pub(super) fn remove(&mut self, key: Key) {
         self.assemblies.remove(&key);
     }
 
     /// Drop every partial fragment, reporting each with `code` at `at`.
-    pub fn interrupt_all(
+    pub(super) fn interrupt_all(
         &mut self,
         out: &mut Dnp3Result,
         code: &'static str,
@@ -67,7 +67,7 @@ impl Transport {
     }
 
     /// Partial fragments left when the contiguous bytes end.
-    pub fn finish(self, out: &mut Dnp3Result, at: i64, limits: &Limits) -> Result<()> {
+    pub(super) fn finish(self, out: &mut Dnp3Result, at: i64, limits: &Limits) -> Result<()> {
         for (_, pending) in self.assemblies {
             issue(
                 out,
@@ -84,7 +84,7 @@ impl Transport {
     /// segment breaks continuity for its key, after its issue is recorded, so
     /// the caller can drop dependent application state. Returns the fragment
     /// when this segment carries FIN.
-    pub fn push(
+    pub(super) fn push(
         &mut self,
         segment: Segment<'_>,
         out: &mut Dnp3Result,
