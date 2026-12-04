@@ -92,10 +92,7 @@ pub fn decode(bytes: &EvidenceBytes, l: &Limits) -> Result<Report> {
                 Json::object([
                     ("flags", b[p].into()),
                     ("regional_root_id", hex(&b[p + 1..p + 9])),
-                    (
-                        "internal_root_path_cost",
-                        be32(b, p + 9)?.to_string().into(),
-                    ),
+                    ("internal_root_path_cost", be32(b, p + 9)?.into()),
                     ("bridge_priority", b[p + 13].into()),
                     ("port_priority", b[p + 14].into()),
                     ("remaining_hops", b[p + 15].into()),

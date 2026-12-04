@@ -245,14 +245,17 @@ pub fn apply_register_map(
         }?;
         r.add(
             f.name.clone(),
-            Json::object([
-                ("raw_wire_hex", hex(&bytes.data()[at..at + n])),
-                ("ordered_bits", format!("{bits:016x}").into()),
-                ("interpretation", value),
-                ("unit", f.unit.clone().into()),
-                ("address", f.address.into()),
-                ("physical_effect_verified", false.into()),
-            ]),
+            Json::object(
+                [
+                    ("raw_wire_hex", hex(&bytes.data()[at..at + n])),
+                    ("ordered_bits", format!("{bits:016x}").into()),
+                    ("interpretation", value),
+                    ("unit", f.unit.clone().into()),
+                    ("address", f.address.into()),
+                ]
+                .into_iter()
+                .chain(crate::claims::members(crate::claims::PHYSICAL_EFFECT)),
+            ),
             at..at + n,
             "operator_model_not_wire_self_description",
         )?;

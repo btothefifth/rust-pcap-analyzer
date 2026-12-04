@@ -1,13 +1,14 @@
 //! Finalized disk history -> bounded stateful application interpretation.
 //! Does not assert complete endpoint execution or repair an ambiguous transport.
 use crate::generation::GenerationId;
-use crate::query::{History, PieceStatus};
-use pcap_evidence_core::{json::Json, sha256, Error, ErrorCode, Result};
+use crate::query::{History, Page, PieceStatus};
+use pcap_evidence_core::{json::Json, sha256, Error, Result};
 use pcap_evidence_protocols::depth::{continuation::Parser, Context, Limits, Report};
 use std::io::Write;
 /// The claims of the `analysis.complete` event's data, in output order: what
 /// a completed analysis does not establish. Every value is `false`.
-const COMPLETE_CLAIMS: &[(&str, bool)] = &[("complete_endpoint_history_claimed", false)];
+const COMPLETE_CLAIMS: pcap_evidence_core::claims::Claims =
+    &[("complete_endpoint_history_claimed", false)];
 
 #[derive(Clone, Debug)]
 pub struct Request {
@@ -40,18 +41,6 @@ impl Boundary {
             self.end,
         )
     }
-}
-
-fn page_limit(error: &Error) -> bool {
-    error.code == ErrorCode::LimitExceeded
-        && matches!(
-            error.field,
-            "query_work"
-                | "query_scan"
-                | "query_intervals"
-                | "query_evidence_references"
-                | "report_bytes"
-        )
 }
 
 pub fn analyze<W: Write>(
@@ -173,15 +162,15 @@ pub fn analyze<W: Write>(
                 at,
                 request.end,
                 width,
-            ) {
-                Ok(pieces) => pieces,
-                Err(error) if width > 1 && page_limit(&error) => {
+            )? {
+                Page::Read(pieces) => pieces,
+                Page::OverBudget(_) if width > 1 => {
                     // A refused read produced no pieces. Keep the smaller size
                     // for later reads so a selection only pays for each retry once.
                     page_bytes = width / 2;
                     continue;
                 }
-                Err(error) => return Err(error),
+                Page::OverBudget(error) => return Err(error),
             };
             for p in pieces {
                 check_cancelled()?;

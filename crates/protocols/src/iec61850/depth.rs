@@ -123,7 +123,7 @@ pub fn decode(protocol: &str, bytes: &EvidenceBytes, l: &Limits) -> Result<Repor
                         ));
                     }
                     Json::object([
-                        ("seconds", be32(raw, 0)?.to_string().into()),
+                        ("seconds", be32(raw, 0)?.into()),
                         ("fraction_24", uint(&raw[4..7], false)?.to_string().into()),
                         ("quality", raw[7].into()),
                         ("clock_synchronized", (raw[7] & 0x20 == 0).into()),

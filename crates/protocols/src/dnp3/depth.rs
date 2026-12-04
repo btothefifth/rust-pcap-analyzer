@@ -425,7 +425,7 @@ fn file(r: &mut Report, _g: u8, v: u8, b: &[u8], base: usize, i: usize, _l: &Lim
                 ),
                 ("permissions", le16(b, 10)?.into()),
                 ("authentication_key_present_not_extracted", true.into()),
-                ("file_size", le32(b, 16)?.to_string().into()),
+                ("file_size", le32(b, 16)?.into()),
                 ("mode", le16(b, 20)?.into()),
                 ("maximum_block", le16(b, 22)?.into()),
                 ("request_id", le16(b, 24)?.into()),
@@ -441,8 +441,8 @@ fn file(r: &mut Report, _g: u8, v: u8, b: &[u8], base: usize, i: usize, _l: &Lim
         4 => {
             need(b, 13, "file_status")?;
             fields.extend([
-                ("file_handle", le32(b, 0)?.to_string().into()),
-                ("file_size", le32(b, 4)?.to_string().into()),
+                ("file_handle", le32(b, 0)?.into()),
+                ("file_size", le32(b, 4)?.into()),
                 ("maximum_block", le16(b, 8)?.into()),
                 ("request_id", le16(b, 10)?.into()),
                 ("status", b[12].into()),
@@ -459,8 +459,8 @@ fn file(r: &mut Report, _g: u8, v: u8, b: &[u8], base: usize, i: usize, _l: &Lim
         5 | 6 => {
             need(b, if v == 5 { 8 } else { 9 }, "file_transport")?;
             fields.extend([
-                ("file_handle", le32(b, 0)?.to_string().into()),
-                ("block_number", le32(b, 4)?.to_string().into()),
+                ("file_handle", le32(b, 0)?.into()),
+                ("block_number", le32(b, 4)?.into()),
             ]);
             if v == 5 {
                 fields.push((
@@ -497,7 +497,7 @@ fn file(r: &mut Report, _g: u8, v: u8, b: &[u8], base: usize, i: usize, _l: &Lim
                 ("file_name_offset", at.to_string().into()),
                 ("file_name_length", n.to_string().into()),
                 ("file_type", le16(b, 4)?.into()),
-                ("file_size", le32(b, 6)?.to_string().into()),
+                ("file_size", le32(b, 6)?.into()),
                 (
                     "creation_time_ms48",
                     uint(&b[10..16], true)?.to_string().into(),

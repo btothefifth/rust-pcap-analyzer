@@ -541,3 +541,44 @@ fn a_failed_dnp3_direction_leaves_its_flow_without_verdicts() {
         }
     }
 }
+
+#[test]
+fn a_dnp3_budget_failure_leaves_no_absence_verdict() {
+    let mut config = Config::default();
+    let full = engine::analyze(&capture("dnp3_split_valid.pcap"), config.clone()).unwrap();
+    assert!(full
+        .transactions
+        .iter()
+        .any(|t| t.protocol == "dnp3" && t.verdict.status().as_str() == "candidate"));
+    // Seven application bytes: a direction's decoder fails on its budget.
+    config.limits.max_application_bytes = 7;
+    let cut = engine::analyze(&capture("dnp3_split_valid.pcap"), config).unwrap();
+    assert!(cut.applications().iter().any(|a| matches!(
+        &a.data,
+        engine::ApplicationData::DecodeFailed { error, .. }
+            if error.code == pcap_evidence_core::ErrorCode::LimitExceeded
+    )));
+    let dnp3: Vec<_> = cut
+        .transactions
+        .iter()
+        .filter(|t| t.protocol == "dnp3")
+        .collect();
+    // The surviving direction's request is still reported, as ambiguous.
+    assert!(dnp3
+        .iter()
+        .any(|t| t.verdict.reason() == "competing_observation"));
+    for t in dnp3 {
+        assert!(
+            !matches!(
+                t.verdict.reason(),
+                "response_not_observed" | "request_not_observed" | "orphan_response"
+            ),
+            "{}",
+            t.verdict.reason()
+        );
+    }
+    assert!(cut
+        .dnp3_confirmation_candidates
+        .iter()
+        .all(|c| c.verdict.status().as_str() != "candidate"));
+}

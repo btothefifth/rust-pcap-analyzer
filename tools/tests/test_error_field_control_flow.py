@@ -11,9 +11,11 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 
 # Comparing, matching or inspecting `.field` of an error value.
+# Whitespace includes line breaks: the pattern runs over whole production text.
 BRANCH = re.compile(
     r"\b(?:e|err|error|refused|rejected|failure)\.field\s*(?:==|!=)"
-    r"|\bmatch\s+(?:&?\s*)?(?:e|err|error)\.field\b"
+    r"|\bmatch\s+(?:&\s*)?(?:e|err|error|refused|rejected|failure)\.field\b"
+    r"|\bmatches!\s*\(\s*(?:&\s*)?(?:e|err|error|refused|rejected|failure)\.field\b"
     r"|\b(?:e|err|error)\.field\.(?:starts_with|ends_with|contains|as_str)\b"
 )
 TEST_ITEM = re.compile(r"^\s*#\[cfg\(test\)\]\s*$")
@@ -50,10 +52,21 @@ def violations(root: Path):
         relative = path.relative_to(root).as_posix()
         if path.name in {"tests.rs"} or path.name.endswith("_tests.rs") or "/tests/" in relative:
             continue
-        for number, line in production_lines(path.read_text(encoding="utf-8")):
-            if BRANCH.search(line):
-                found.append(f"{relative}:{number}: {line.strip()}")
+        found.extend(f"{relative}:{hit}" for hit in branches(path.read_text(encoding="utf-8")))
     return found
+
+
+def branches(text: str):
+    """`line: text` of every forbidden form in the production lines of `text`,
+    including forms split across lines."""
+    kept = list(production_lines(text))
+    joined = "\n".join(line for _, line in kept)
+    starts = [0]
+    for _, line in kept:
+        starts.append(starts[-1] + len(line) + 1)
+    for match in BRANCH.finditer(joined):
+        index = next(i for i in range(len(kept)) if starts[i + 1] > match.start())
+        yield f"{kept[index][0]}: {kept[index][1].strip()}"
 
 
 class ErrorFieldControlFlowTests(unittest.TestCase):
@@ -66,6 +79,8 @@ class ErrorFieldControlFlowTests(unittest.TestCase):
             "match e.field {",
             'err.field.starts_with("bgp_")',
             'refused.field != "y"',
+            'matches!(\n    error.field,\n    "flows" | "segments"\n)',
+            'matches!(&e.field, "x")',
         ]:
             self.assertTrue(BRANCH.search(line), line)
         for line in [

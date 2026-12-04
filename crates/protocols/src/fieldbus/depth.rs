@@ -40,18 +40,21 @@ fn ethercat(bytes: &EvidenceBytes, l: &Limits) -> Result<Report> {
         let end = datagram.end;
         r.add(
             format!("datagram[{count}]"),
-            Json::object([
-                ("command", cmd.into()),
-                ("index", b[p + 1].into()),
-                ("address_hex", hex(&b[p + 2..p + 6])),
-                ("logical_address", le32(b, p + 2)?.to_string().into()),
-                ("irq", le16(b, p + 8)?.into()),
-                ("circulating", (length & 0x4000 != 0).into()),
-                ("more", (length & 0x8000 != 0).into()),
-                ("payload_hex", hex(&b[p + 10..p + 10 + size])),
-                ("working_counter", le16(b, p + 10 + size)?.into()),
-                ("device_process_state_verified", false.into()),
-            ]),
+            Json::object(
+                [
+                    ("command", cmd.into()),
+                    ("index", b[p + 1].into()),
+                    ("address_hex", hex(&b[p + 2..p + 6])),
+                    ("logical_address", le32(b, p + 2)?.into()),
+                    ("irq", le16(b, p + 8)?.into()),
+                    ("circulating", (length & 0x4000 != 0).into()),
+                    ("more", (length & 0x8000 != 0).into()),
+                    ("payload_hex", hex(&b[p + 10..p + 10 + size])),
+                    ("working_counter", le16(b, p + 10 + size)?.into()),
+                ]
+                .into_iter()
+                .chain(crate::claims::members(crate::claims::PROCESS_STATE)),
+            ),
             p..end,
             "ethercat_datagram_and_working_counter",
         )?;

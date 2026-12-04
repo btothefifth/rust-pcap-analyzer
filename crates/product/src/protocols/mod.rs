@@ -8,6 +8,13 @@ use pcap_evidence_protocols::{
     bacnet, cip, fieldbus, iec104, iec61850, industrial, iso, opcua, stp,
 };
 
+/// The claims of a product framing object (`product-framing/2`): a frame is
+/// what the wire carried, not the endpoint's behavior or the payload's meaning.
+pub const FRAMING_CLAIMS: pcap_evidence_core::claims::Claims = &[
+    ("endpoint_behavior_established", false),
+    ("payload_semantics_complete", false),
+];
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Protocol {
     Netflow9,
@@ -67,32 +74,34 @@ impl Decoded {
         }
     }
     pub fn json(&self) -> Json {
-        Json::object([
-            ("protocol", self.protocol.name().into()),
-            ("decoder_version", "product-framing/2".into()),
-            ("support", self.support.into()),
-            ("consumed", self.consumed.to_string().into()),
-            (
-                "fields",
-                Json::object(self.fields.iter().map(|f| (f.name, f.value.clone()))),
-            ),
-            (
-                "field_ranges",
-                Json::array(self.fields.iter().map(|f| {
-                    Json::object([
-                        ("name", f.name.into()),
-                        ("start", f.start.to_string().into()),
-                        ("end", f.end.to_string().into()),
-                    ])
-                })),
-            ),
-            (
-                "issues",
-                Json::array(self.issues.iter().copied().map(Json::from)),
-            ),
-            ("endpoint_behavior_established", false.into()),
-            ("payload_semantics_complete", false.into()),
-        ])
+        Json::object(
+            [
+                ("protocol", self.protocol.name().into()),
+                ("decoder_version", "product-framing/2".into()),
+                ("support", self.support.into()),
+                ("consumed", self.consumed.to_string().into()),
+                (
+                    "fields",
+                    Json::object(self.fields.iter().map(|f| (f.name, f.value.clone()))),
+                ),
+                (
+                    "field_ranges",
+                    Json::array(self.fields.iter().map(|f| {
+                        Json::object([
+                            ("name", f.name.into()),
+                            ("start", f.start.to_string().into()),
+                            ("end", f.end.to_string().into()),
+                        ])
+                    })),
+                ),
+                (
+                    "issues",
+                    Json::array(self.issues.iter().copied().map(Json::from)),
+                ),
+            ]
+            .into_iter()
+            .chain(pcap_evidence_core::claims::members(FRAMING_CLAIMS)),
+        )
     }
 }
 impl Protocol {
@@ -279,5 +288,15 @@ impl Protocol {
             ));
         }
         Ok(Decoded::new(self, value))
+    }
+}
+
+#[cfg(test)]
+mod claims_tests {
+    #[test]
+    fn the_framing_claims_are_false_and_unique() {
+        assert!(pcap_evidence_core::claims::all_false_and_unique(&[
+            super::FRAMING_CLAIMS
+        ]));
     }
 }

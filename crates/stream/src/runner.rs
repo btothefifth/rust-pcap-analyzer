@@ -1020,21 +1020,15 @@ impl<'a> Windows<'a> {
                     .tracker
                     .as_mut()
                     .ok_or_else(|| Error::limit("tcp_tracker"))?
-                    .ingest_with_packets(scope.clone(), &packets, time, segment);
+                    .try_ingest_with_packets(scope.clone(), &packets, time, segment)?;
                 let assignment = match result {
                     Ok(x) => x,
                     // A window may roll over at a transport capacity limit.
-                    // If loss attribution itself failed, the window cannot
-                    // establish unique transactions from the remaining inputs.
-                    Err(error)
-                        if !matches!(
-                            error.field,
-                            "flows" | "segments_per_flow" | "tcp_retained_payload"
-                        ) =>
-                    {
-                        return Err(error)
-                    }
-                    Err(error) => {
+                    // Any other failure (loss attribution included) is final:
+                    // the window cannot establish unique transactions from the
+                    // remaining inputs.
+                    Err(full) => {
+                        let error = full.error();
                         em.diagnostic_data(
                             DiagnosticData::error(
                                 "tcp_window_reset",

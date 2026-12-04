@@ -2,11 +2,18 @@
 //! fixed: across every golden case, each claim key renders only as `false`, and
 //! each key renders somewhere. The keys are those of the claims tables
 //! (`pcap_evidence_core::claims`): the protocol renderings, the snapshot's DNP3
-//! confirmation candidate, the history pipeline summary, the depth sink and
-//! `flow.start`.
+//! confirmation candidate, the history pipeline summary, the depth sink,
+//! `flow.start`, `capture.complete`, product framing and history-app's
+//! `analysis.complete`.
 use std::path::Path;
 
-const KEYS: [&str; 9] = [
+const KEYS: [&str; 15] = [
+    "complete_protocol_history",
+    "endpoint_behavior_established",
+    "payload_semantics_complete",
+    "device_process_state_verified",
+    "endpoint_execution_verified",
+    "complete_endpoint_history_claimed",
     "device_effect_established",
     "normative_conformance_certified",
     "acceptance_established",
@@ -18,9 +25,13 @@ const KEYS: [&str; 9] = [
     "new_physical_connection_claimed",
 ];
 /// Claim keys no golden case reaches; each renders only as `false` wherever it
-/// appears, and its renderer's unit test shows it rendered
-/// (`dnp3::depth::tests` for a control relay output block).
-const UNREACHED_KEYS: [&str; 1] = ["physical_operation_verified"];
+/// appears. `dnp3::depth::tests` renders the control relay output block's; the
+/// Modbus register field and connected CIP message claims have no rendering test.
+const UNREACHED_KEYS: [&str; 3] = [
+    "physical_operation_verified",
+    "physical_effect_verified",
+    "connection_context_verified",
+];
 
 fn walk(dir: &Path, found: &mut Vec<std::path::PathBuf>) {
     for entry in std::fs::read_dir(dir).unwrap() {

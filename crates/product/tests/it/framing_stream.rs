@@ -295,3 +295,19 @@ fn a_framing_budget_failure_aborts_instead_of_becoming_an_issue() {
         (pcap_evidence_core::ErrorCode::LimitExceeded, "cpf_items")
     );
 }
+
+#[test]
+#[cfg(feature = "industrial-full")]
+fn an_oversized_opcua_chunk_aborts_instead_of_becoming_an_issue() {
+    // A valid acknowledge, then a message header declaring a 65,537-byte chunk.
+    let mut raw = b"ACKF".to_vec();
+    for word in [28u32, 0, 65536, 65536, 0, 0] {
+        raw.extend_from_slice(&word.to_le_bytes());
+    }
+    let valid = run(&raw, raw.len(), false, 65536, Protocol::OpcUa);
+    assert!(valid.iter().any(|e| e.kind() == EventKind::Message));
+    raw.extend_from_slice(b"MSGF");
+    raw.extend_from_slice(&65_537u32.to_le_bytes());
+    let refused = try_run(&raw, raw.len(), false, 65536, Protocol::OpcUa).unwrap_err();
+    assert_eq!(refused.code, pcap_evidence_core::ErrorCode::LimitExceeded);
+}

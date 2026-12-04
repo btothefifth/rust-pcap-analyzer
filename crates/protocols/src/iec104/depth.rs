@@ -304,11 +304,11 @@ impl Session {
         }
         r.add(
             "state_transition",
-            Json::object([
-                ("before", before),
-                ("after", self.json()),
-                ("endpoint_execution_verified", false.into()),
-            ]),
+            Json::object(
+                [("before", before), ("after", self.json())]
+                    .into_iter()
+                    .chain(crate::claims::members(crate::claims::EXECUTION)),
+            ),
             0..bytes.len(),
             "capture_order_state_observation",
         )?;

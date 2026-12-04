@@ -2,7 +2,11 @@
 //! chain at every page size, and the query work limit applied to the whole selection.
 use super::common::{history_with_gap, some_event_data_has};
 use pcap_evidence_history::application::{analyze, Request};
-use pcap_evidence_history::{analyze_file, query::History, Cancellation, Config};
+use pcap_evidence_history::{
+    analyze_file,
+    query::{History, Page},
+    Cancellation, Config,
+};
 use pcap_evidence_protocols::depth::Limits;
 use pcap_evidence_testkit::tiny_capture::{capture, tcp};
 use pcap_evidence_testkit::{json, scratch};
@@ -26,7 +30,9 @@ fn a_sparse_selection_obeys_the_same_work_limit_at_any_page_size() {
     // A one-byte query before the only placement skips to its start. A
     // one-byte query after it covers the rest of the selected gap in one page.
     for (start, end, gap_end) in [(-4090, 3, 0), (3, 4099, 4099)] {
-        let page = history.evidence_page(generation, 0, start, end, 1).unwrap();
+        let Page::Read(page) = history.evidence_page(generation, 0, start, end, 1).unwrap() else {
+            panic!("a one-byte page fits the query budget");
+        };
         assert_eq!(page.len(), 1);
         assert_eq!(
             (page[0].status.as_str(), page[0].start, page[0].end),

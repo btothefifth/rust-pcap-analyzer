@@ -87,17 +87,17 @@ impl<'a> Binary<'a> {
         let (kind, ns, value, id) = match encoding & 63 {
             0 => {
                 let n = u32::from(self.u8()?);
-                ("numeric", 0, n.to_string().into(), Some((0, n)))
+                ("numeric", 0, n.into(), Some((0, n)))
             }
             1 => {
                 let ns = u16::from(self.u8()?);
                 let n = u32::from(self.u16()?);
-                ("numeric", ns, n.to_string().into(), Some((ns, n)))
+                ("numeric", ns, n.into(), Some((ns, n)))
             }
             2 => {
                 let ns = self.u16()?;
                 let n = self.u32()?;
-                ("numeric", ns, n.to_string().into(), Some((ns, n)))
+                ("numeric", ns, n.into(), Some((ns, n)))
             }
             3 => {
                 let ns = self.u16()?;
@@ -119,7 +119,7 @@ impl<'a> Binary<'a> {
             Json::Null
         };
         let server = if encoding & 64 != 0 {
-            self.u32()?.to_string().into()
+            self.u32()?.into()
         } else {
             Json::Null
         };
@@ -205,7 +205,7 @@ impl<'a> Binary<'a> {
             fields.push(("additional_info", self.string(true)?));
         }
         if m & 32 != 0 {
-            fields.push(("inner_status", self.u32()?.to_string().into()));
+            fields.push(("inner_status", self.u32()?.into()));
         }
         if m & 64 != 0 {
             fields.push(("inner", self.diagnostic(depth + 1)?));
@@ -292,11 +292,11 @@ impl<'a> Binary<'a> {
         match ty {
             1 => Ok((self.u8()? != 0).into()),
             2 => Ok((self.u8()? as i8).to_string().into()),
-            3 => Ok(self.u8()?.to_string().into()),
+            3 => Ok(self.u8()?.into()),
             4 => Ok((self.u16()? as i16).to_string().into()),
-            5 => Ok(self.u16()?.to_string().into()),
+            5 => Ok(self.u16()?.into()),
             6 => Ok(self.i32()?.to_string().into()),
-            7 | 19 => Ok(self.u32()?.to_string().into()),
+            7 | 19 => Ok(self.u32()?.into()),
             8 | 13 => Ok(self.i64()?.to_string().into()),
             9 => Ok(uint(self.take(8)?, true)?.to_string().into()),
             10 => Ok(Json::object([("float32_bits_le", hex(self.take(4)?))])),
@@ -329,7 +329,7 @@ impl<'a> Binary<'a> {
             out.push(("value", self.variant(depth + 1)?));
         }
         if mask & 2 != 0 {
-            out.push(("status", self.u32()?.to_string().into()));
+            out.push(("status", self.u32()?.into()));
         }
         if mask & 4 != 0 {
             out.push((
@@ -390,7 +390,7 @@ impl<'a> Binary<'a> {
         Ok(Json::object([
             ("timestamp_100ns_since_1601", ts.to_string().into()),
             ("request_handle", handle.into()),
-            ("service_result", result.to_string().into()),
+            ("service_result", result.into()),
             ("diagnostic", diagnostic),
             ("string_table", Json::Array(strings)),
             ("additional_header", additional),

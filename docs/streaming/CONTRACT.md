@@ -157,7 +157,11 @@ engine, when more than one analyzer was selected. Capture timestamps and clock
 anomalies are not confirmation inputs. The snapshot crate's public helpers take
 the boundary evidence explicitly (`correlate::BoundaryEvidence`): an application
 without its reconstructed flow has no verified boundary and an ambiguous
-context; only a caller that attests otherwise gets a verified one. Work and fragment budgets are the
+context; only a caller that attests otherwise gets a verified one. A supplied
+flow is the application's own only when every packet its messages and fragments
+cite was reassembled into that flow's stream in the application's direction;
+another flow at the same index (another capture's, the other direction) counts
+as missing. Work and fragment budgets are the
 configured `max_correlation_checks` and `max_protocol_messages`; the DNP3 decoder
 also starts from the configured limits. Both engines render the typed verdict
 (`ConfirmationVerdict`) through one table: a candidate is `candidate` with reason

@@ -189,15 +189,20 @@ fn deep_continuation_group70_short_child_rejects_without_objects_and_valid_sibli
     );
     assert!(document.any_member("name", "file_object[0]"));
     assert!(document.any_member("name", "file_object[1]"));
+    // The depth root reads the handle at its wire width (u32, a number); the
+    // legacy semantic projection holds every unsigned value as u64 (a string).
     for value in [0x0102_0304u32, 0x0506_0708u32] {
         let handle = value.to_string();
+        let descendants = document.descendants();
+        let count = |matches: &dyn Fn(&json::Value) -> bool| {
+            descendants.iter().filter(|item| matches(item)).count()
+        };
         assert_eq!(
-            document
-                .descendants()
-                .into_iter()
-                .filter(|item| **item == *handle.as_str())
-                .count(),
-            2,
+            (
+                count(&|item| item.kind() == "number" && item.as_u64() == Some(value.into())),
+                count(&|item| item.as_str() == Some(handle.as_str())),
+            ),
+            (1, 1),
             "file handle {value} must appear in both root and legacy projections"
         );
     }

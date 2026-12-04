@@ -979,3 +979,43 @@ fn without_its_flow_a_confirmation_context_is_ambiguous() {
     assert_eq!(rows[0].verdict.status().as_str(), "ambiguous");
     no_candidate(&rows);
 }
+
+#[test]
+fn a_supplied_flow_counts_only_for_the_application_whose_bytes_it_carried() {
+    let analysis = engine::analyze(&capture(), Config::default()).unwrap();
+    let own = correlate::dnp3_confirmation_candidates(
+        analysis.applications(),
+        &Limits::default(),
+        correlate::BoundaryEvidence::Flows(analysis.flows()),
+    )
+    .unwrap();
+    assert_eq!(own[0].verdict.status().as_str(), "candidate");
+    // The same flow index from another capture (a SYN-anchored flow without
+    // loss) is no evidence about these applications' boundary or context.
+    let foreign = correlate::dnp3_confirmation_candidates(
+        &pair(),
+        &Limits::default(),
+        correlate::BoundaryEvidence::Flows(analysis.flows()),
+    )
+    .unwrap();
+    assert_eq!(foreign.len(), 1);
+    assert_eq!(foreign[0].verdict.status().as_str(), "ambiguous");
+    no_candidate(&foreign);
+    // Its own applications with the directions swapped are not bound either.
+    let swapped: Vec<_> = analysis
+        .applications()
+        .iter()
+        .cloned()
+        .map(|mut application| {
+            application.direction ^= 1;
+            application
+        })
+        .collect();
+    let rows = correlate::dnp3_confirmation_candidates(
+        &swapped,
+        &Limits::default(),
+        correlate::BoundaryEvidence::Flows(analysis.flows()),
+    )
+    .unwrap();
+    no_candidate(&rows);
+}

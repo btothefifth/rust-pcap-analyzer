@@ -202,22 +202,25 @@ pub struct CaptureComplete {
 }
 impl CaptureComplete {
     pub fn json(&self) -> Json {
-        Json::object([
-            ("source_bytes", Json::int(self.source_bytes)),
-            ("source_sha256", sha256::hex(&self.source_sha256).into()),
-            ("records", Json::int(self.records)),
-            ("packets", Json::int(self.packets)),
-            ("events", Json::int(self.events)),
-            ("degraded_events", Json::int(self.degraded_events)),
-            ("windows", Json::int(self.windows)),
-            ("peak_active_keys", Json::int(self.peak_active_keys)),
-            (
-                "peak_retained_tcp_payload",
-                Json::int(self.peak_retained_tcp_payload),
-            ),
-            ("complete_container_read", true.into()),
-            ("complete_protocol_history", false.into()),
-        ])
+        Json::object(
+            [
+                ("source_bytes", Json::int(self.source_bytes)),
+                ("source_sha256", sha256::hex(&self.source_sha256).into()),
+                ("records", Json::int(self.records)),
+                ("packets", Json::int(self.packets)),
+                ("events", Json::int(self.events)),
+                ("degraded_events", Json::int(self.degraded_events)),
+                ("windows", Json::int(self.windows)),
+                ("peak_active_keys", Json::int(self.peak_active_keys)),
+                (
+                    "peak_retained_tcp_payload",
+                    Json::int(self.peak_retained_tcp_payload),
+                ),
+                ("complete_container_read", true.into()),
+            ]
+            .into_iter()
+            .chain(pcap_evidence_core::claims::members(CAPTURE_COMPLETE_CLAIMS)),
+        )
     }
 }
 
@@ -495,6 +498,10 @@ pub struct FlowStart {
 }
 /// The fixed claims of `flow.start`, after its identity basis: a window's flow
 /// is not claimed to be a new physical connection. Every value is `false`.
+/// The claims of `capture.complete`: a complete container read is not a
+/// complete protocol history.
+pub const CAPTURE_COMPLETE_CLAIMS: pcap_evidence_core::claims::Claims =
+    &[("complete_protocol_history", false)];
 pub const FLOW_START_CLAIMS: pcap_evidence_core::claims::Claims =
     &[("new_physical_connection_claimed", false)];
 impl FlowStart {
@@ -919,5 +926,16 @@ impl Boundary {
             ("cross_window_retransmission_history_retained", false.into()),
             ("physical_connection_may_continue", true.into()),
         ])
+    }
+}
+
+#[cfg(test)]
+mod claims_tests {
+    #[test]
+    fn the_event_claims_are_false_and_unique() {
+        assert!(pcap_evidence_core::claims::all_false_and_unique(&[
+            super::CAPTURE_COMPLETE_CLAIMS,
+            super::FLOW_START_CLAIMS,
+        ]));
     }
 }

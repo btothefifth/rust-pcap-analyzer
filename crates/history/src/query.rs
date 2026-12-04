@@ -23,6 +23,43 @@ use std::{
     path::Path,
 };
 
+/// One page read by [`History::evidence_page`].
+#[derive(Debug)]
+pub enum Page {
+    Read(Vec<EvidencePiece>),
+    /// The page exceeded a query work budget (`query_work`, `query_scan`,
+    /// `query_intervals`, `query_evidence_references`) and read nothing; a
+    /// narrower page may fit.
+    OverBudget(Error),
+}
+
+/// A failed range read: a query work budget, which a narrower page may fit,
+/// or anything else, which is final.
+enum PageFailure {
+    Budget(Error),
+    Fatal(Error),
+}
+impl PageFailure {
+    fn budget(field: &'static str) -> Self {
+        Self::Budget(Error::limit(field))
+    }
+    fn error(self) -> Error {
+        match self {
+            Self::Budget(error) | Self::Fatal(error) => error,
+        }
+    }
+}
+impl From<Error> for PageFailure {
+    fn from(error: Error) -> Self {
+        Self::Fatal(error)
+    }
+}
+impl From<std::io::Error> for PageFailure {
+    fn from(error: std::io::Error) -> Self {
+        Self::Fatal(error.into())
+    }
+}
+
 pub struct History {
     source: File,
     journal: Reader,
@@ -93,7 +130,11 @@ impl History {
             identity,
         })
     }
-    fn source_witnesses(&mut self, input: &TcpInput, work: &mut u64) -> Result<()> {
+    fn source_witnesses(
+        &mut self,
+        input: &TcpInput,
+        work: &mut u64,
+    ) -> std::result::Result<(), PageFailure> {
         for w in input.witnesses() {
             let p = PacketRow::get(&mut self.packets, w.frame)?;
             let n = (w.end - w.start) as usize;
@@ -101,13 +142,13 @@ impl History {
                 || u64::from(w.packet_start) + n as u64 > u64::from(p.cap)
                 || p.data_offset.checked_add(u64::from(w.packet_start)) != Some(w.source_offset)
             {
-                return Err(bad("history_witness", "witness outside canonical packet"));
+                return Err(bad("history_witness", "witness outside canonical packet").into());
             }
             *work = work
                 .checked_add(n as u64)
-                .ok_or_else(|| Error::limit("query_work"))?;
+                .ok_or_else(|| PageFailure::budget("query_work"))?;
             if *work > self.config.max_query_work {
-                return Err(Error::limit("query_work"));
+                return Err(PageFailure::budget("query_work"));
             }
             let mut bytes = vec![0; n];
             self.source.seek(SeekFrom::Start(w.source_offset))?;
@@ -116,7 +157,8 @@ impl History {
                 return Err(bad(
                     "history_witness",
                     "stored transport bytes disagree with original source",
-                ));
+                )
+                .into());
             }
         }
         Ok(())
@@ -163,6 +205,7 @@ impl History {
     ) -> Result<RangeReport> {
         self.range_with_next_start(generation, direction, start, end)
             .map(|(report, _)| report)
+            .map_err(PageFailure::error)
     }
 
     fn range_with_next_start(
@@ -171,13 +214,13 @@ impl History {
         direction: u8,
         start: i64,
         end: i64,
-    ) -> Result<(RangeReport, Option<i64>)> {
+    ) -> std::result::Result<(RangeReport, Option<i64>), PageFailure> {
         let size = end
             .checked_sub(start)
             .filter(|n| *n > 0)
             .ok_or_else(|| bad("query_range", "positive ordered range required"))?;
         if direction > 1 || size as u64 > self.config.max_query_bytes as u64 {
-            return Err(Error::limit("query_bytes"));
+            return Err(Error::limit("query_bytes").into());
         }
         let low = start.saturating_sub(65535);
         let generation = generation.bytes();
@@ -191,13 +234,13 @@ impl History {
             // Charge the index scan before filtering: short intervals preceding
             // start are still reads, even though they produce no observation.
             if scanned >= self.config.max_query_intervals {
-                return Err(Error::limit("query_scan"));
+                return Err(PageFailure::budget("query_scan"));
             }
             scanned += 1;
             work = work
                 .checked_add(crate::index::WIDTH as u64)
                 .filter(|n| *n <= self.config.max_query_work)
-                .ok_or_else(|| Error::limit("query_work"))?;
+                .ok_or_else(|| PageFailure::budget("query_work"))?;
             let row = self.index.at(at)?;
             at += 1;
             if row.generation != generation || row.direction != direction {
@@ -211,17 +254,17 @@ impl History {
                 continue;
             }
             if observations.len() >= self.config.max_query_intervals {
-                return Err(Error::limit("query_intervals"));
+                return Err(PageFailure::budget("query_intervals"));
             }
             let record = self.journal.indexed(row.record_offset, row.record_digest)?;
             if record.kind != journal::TCP || record.sequence != row.ordinal {
-                return Err(bad("history_index", "index targets wrong record"));
+                return Err(bad("history_index", "index targets wrong record").into());
             }
             work = work
                 .checked_add(record.body.len() as u64)
-                .ok_or_else(|| Error::limit("query_work"))?;
+                .ok_or_else(|| PageFailure::budget("query_work"))?;
             if work > self.config.max_query_work {
-                return Err(Error::limit("query_work"));
+                return Err(PageFailure::budget("query_work"));
             }
             let (input, decision) = decode_tcp_record(&record.body, &self.config)?;
             if row.end - row.start != input.payload().len() as i64
@@ -235,7 +278,8 @@ impl History {
                 return Err(bad(
                     "history_index",
                     "index placement is not emitted by journal decision",
-                ));
+                )
+                .into());
             }
             self.source_witnesses(&input, &mut work)?;
             boundaries.insert(row.start.max(start));
@@ -258,18 +302,18 @@ impl History {
             for (i, o) in observations.iter().enumerate() {
                 work = work
                     .checked_add(1)
-                    .ok_or_else(|| Error::limit("query_work"))?;
+                    .ok_or_else(|| PageFailure::budget("query_work"))?;
                 if work > self.config.max_query_work {
-                    return Err(Error::limit("query_work"));
+                    return Err(PageFailure::budget("query_work"));
                 }
                 if o.row.start <= a && o.row.end >= b {
                     let raw =
                         &o.input.payload()[(a - o.row.start) as usize..(b - o.row.start) as usize];
                     work = work
                         .checked_add(raw.len() as u64)
-                        .ok_or_else(|| Error::limit("query_work"))?;
+                        .ok_or_else(|| PageFailure::budget("query_work"))?;
                     if work > self.config.max_query_work {
-                        return Err(Error::limit("query_work"));
+                        return Err(PageFailure::budget("query_work"));
                     }
                     if let Some(first) = selected {
                         if !conflicts.is_empty() || first != raw {
@@ -288,34 +332,35 @@ impl History {
             }
             // Placement is constant over this interval, but its observations
             // may agree on only part of the payload. Split at byte disagreements.
-            let mut emit = |lo: usize, hi: usize, conflict: bool| -> Result<()> {
-                references = references
-                    .checked_add(ids.len())
-                    .filter(|&n| n <= self.config.max_query_intervals.saturating_mul(4))
-                    .ok_or_else(|| Error::limit("query_evidence_references"))?;
-                let status = if conflict {
-                    PieceStatus::ConflictingBytes
-                } else if uncertain {
-                    PieceStatus::AmbiguousSequencePlacement
-                } else if selected.is_some() {
-                    PieceStatus::Candidate
-                } else {
-                    PieceStatus::Gap
-                };
-                let bytes = selected.filter(|_| !conflict && !uncertain);
-                pieces.push(RangePiece {
-                    start: a + lo as i64,
-                    end: a + hi as i64,
-                    status,
-                    observations: if hi == (b - a) as usize {
-                        std::mem::take(&mut ids)
+            let mut emit =
+                |lo: usize, hi: usize, conflict: bool| -> std::result::Result<(), PageFailure> {
+                    references = references
+                        .checked_add(ids.len())
+                        .filter(|&n| n <= self.config.max_query_intervals.saturating_mul(4))
+                        .ok_or_else(|| PageFailure::budget("query_evidence_references"))?;
+                    let status = if conflict {
+                        PieceStatus::ConflictingBytes
+                    } else if uncertain {
+                        PieceStatus::AmbiguousSequencePlacement
+                    } else if selected.is_some() {
+                        PieceStatus::Candidate
                     } else {
-                        ids.clone()
-                    },
-                    bytes: bytes.map(|raw| raw[lo..hi].to_vec()),
-                });
-                Ok(())
-            };
+                        PieceStatus::Gap
+                    };
+                    let bytes = selected.filter(|_| !conflict && !uncertain);
+                    pieces.push(RangePiece {
+                        start: a + lo as i64,
+                        end: a + hi as i64,
+                        status,
+                        observations: if hi == (b - a) as usize {
+                            std::mem::take(&mut ids)
+                        } else {
+                            ids.clone()
+                        },
+                        bytes: bytes.map(|raw| raw[lo..hi].to_vec()),
+                    });
+                    Ok(())
+                };
             if conflicts.is_empty() {
                 emit(0, (b - a) as usize, false)?;
             } else {
@@ -361,17 +406,22 @@ impl History {
         start: i64,
         end: i64,
         page_bytes: usize,
-    ) -> Result<Vec<EvidencePiece>> {
+    ) -> Result<Page> {
         if page_bytes == 0 || page_bytes > self.config.max_query_bytes {
             return Err(Error::limit("query_bytes"));
         }
         let page_end = start.saturating_add_unsigned(page_bytes as u64).min(end);
-        let (report, next) = self.range_with_next_start(generation, direction, start, page_end)?;
+        let (report, next) =
+            match self.range_with_next_start(generation, direction, start, page_end) {
+                Ok(read) => read,
+                Err(PageFailure::Budget(error)) => return Ok(Page::OverBudget(error)),
+                Err(PageFailure::Fatal(error)) => return Err(error),
+            };
         let mut pieces = self.evidence(&report)?;
         if let Some(gap) = pieces.last_mut().filter(|p| p.status == PieceStatus::Gap) {
             gap.end = next.unwrap_or(end).min(end);
         }
-        Ok(pieces)
+        Ok(Page::Read(pieces))
     }
 
     /// Address each candidate piece's bytes in the source through the first

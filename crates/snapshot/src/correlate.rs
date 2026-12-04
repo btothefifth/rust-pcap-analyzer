@@ -51,12 +51,13 @@ pub fn dnp3_confirmation_candidates(
         .iter()
         .map(|application| {
             let (ambiguous, boundary_verified) = match boundaries {
-                BoundaryEvidence::Flows(flows) => (
-                    flows
-                        .get(application.flow)
-                        .is_none_or(pcap_evidence_core::tcp::FlowResult::has_transport_loss),
-                    boundary_verified(application, flows),
-                ),
+                BoundaryEvidence::Flows(flows) => {
+                    let flow = bound_flow(application, flows);
+                    (
+                        flow.is_none_or(FlowResult::has_transport_loss),
+                        boundary_verified(application, flow),
+                    )
+                }
                 BoundaryEvidence::AttestedByCaller => (false, true),
             };
             ConfirmationInput {
@@ -80,6 +81,7 @@ pub fn dnp3_confirmation_candidates(
 
 use crate::engine::{Analysis, ApplicationAnalysis, ApplicationData};
 use pcap_evidence_core::provenance::PacketId;
+use pcap_evidence_core::tcp::FlowResult;
 use pcap_evidence_core::wire::Endpoint;
 use pcap_evidence_core::{Error, ErrorCode, Limits, Result};
 use pcap_evidence_protocols::dnp3::pairing::{Dnp3Pairing, MessageAt};
@@ -135,15 +137,53 @@ pub fn transactions(
 /// message in it.
 type Witness = (usize, &'static str, usize);
 
+/// The flow at `application.flow` when it is the application's own: every
+/// packet the application's messages and fragments cite was reassembled into
+/// that flow's stream in the application's direction. A flow supplied without
+/// that binding (another capture's, another direction's) is no evidence about
+/// the application, as a missing one is.
+fn bound_flow<'f>(
+    application: &ApplicationAnalysis,
+    flows: &'f [FlowResult],
+) -> Option<&'f FlowResult> {
+    let flow = flows.get(application.flow)?;
+    let stream = flow.streams.get(application.direction)?.as_ref()?;
+    let carried: BTreeSet<PacketId> = stream
+        .chunks
+        .iter()
+        .flat_map(|chunk| chunk.bytes.spans().iter().map(|span| span.packet))
+        .collect();
+    let cited: Vec<PacketId> = match &application.data {
+        ApplicationData::Dnp3(result) => result
+            .messages()
+            .iter()
+            .flat_map(|message| message.packets().iter().copied())
+            .chain(
+                result
+                    .fragments()
+                    .iter()
+                    .flat_map(|fragment| fragment.raw().packets()),
+            )
+            .collect(),
+        ApplicationData::Modbus(result) => result
+            .messages
+            .iter()
+            .flat_map(|message| message.raw.packets())
+            .collect(),
+        ApplicationData::Failed(_) | ApplicationData::DecodeFailed { .. } => Vec::new(),
+    };
+    cited
+        .iter()
+        .all(|packet| carried.contains(packet))
+        .then_some(flow)
+}
+
 /// The stream engine's rule for a verified start boundary: a SYN anchor and no
 /// gap, conflict or reconstruction error in the application's direction.
 /// Without flows (the public entry points) transport is not checked.
-fn boundary_verified(
-    application: &ApplicationAnalysis,
-    flows: &[pcap_evidence_core::tcp::FlowResult],
-) -> bool {
-    // A missing flow is not evidence of a verified boundary.
-    flows.get(application.flow).is_some_and(|flow| {
+fn boundary_verified(application: &ApplicationAnalysis, flow: Option<&FlowResult>) -> bool {
+    // A missing or unbound flow is not evidence of a verified boundary.
+    flow.is_some_and(|flow| {
         flow.reconstruction_errors.is_empty()
             && flow
                 .streams
@@ -153,17 +193,6 @@ fn boundary_verified(
                     stream.anchored_by_syn && stream.gaps.is_empty() && stream.conflicts.is_empty()
                 })
     })
-}
-
-/// Whether the application's flow has an anomaly (a capture clock reversal or
-/// an unavailable packet time).
-fn flow_anomalous(
-    application: &ApplicationAnalysis,
-    flows: &[pcap_evidence_core::tcp::FlowResult],
-) -> bool {
-    flows
-        .get(application.flow)
-        .is_some_and(|flow| !flow.anomalies.is_empty())
 }
 
 /// The transactions of a capture: the one correlator
@@ -180,16 +209,25 @@ pub(crate) fn transactions_with_flows(
     let mut modbus = Vec::new();
     let mut competitors = Vec::new();
     let mut dnp3_competitors = Vec::new();
+    // Each application's own flow, bound once.
+    let bound: Vec<Option<&FlowResult>> = match boundaries {
+        BoundaryEvidence::Flows(flows) => applications
+            .iter()
+            .map(|application| bound_flow(application, flows))
+            .collect(),
+        BoundaryEvidence::AttestedByCaller => vec![None; applications.len()],
+    };
     for (ai, application) in applications.iter().enumerate() {
         let (boundary_verified, loss, anomalous) = match boundaries {
-            BoundaryEvidence::Flows(flows) => match flows.get(application.flow) {
+            BoundaryEvidence::Flows(_) => match bound[ai] {
                 Some(flow) => (
-                    boundary_verified(application, flows),
+                    boundary_verified(application, Some(flow)),
                     flow.has_transport_loss(),
-                    flow_anomalous(application, flows),
+                    // A capture clock reversal or an unavailable packet time.
+                    !flow.anomalies.is_empty(),
                 ),
-                // Without its flow, nothing about the transport is known: the
-                // context is ambiguous and no boundary is verified.
+                // Without its own flow, nothing about the transport is known:
+                // the context is ambiguous and no boundary is verified.
                 None => (false, false, true),
             },
             BoundaryEvidence::AttestedByCaller => (true, false, false),
@@ -300,17 +338,8 @@ pub(crate) fn transactions_with_flows(
                 Verdict::Pair | Verdict::PairUnverifiedBoundary | Verdict::Inconsistent,
                 [request],
                 [response],
-            ) => modbus_pair(
-                applications,
-                match boundaries {
-                    BoundaryEvidence::Flows(flows) => flows,
-                    BoundaryEvidence::AttestedByCaller => &[],
-                },
-                transaction.flow,
-                *request,
-                *response,
-            )
-            .map(|pair| (transaction.verdict, pair)),
+            ) => modbus_pair(applications, &bound, transaction.flow, *request, *response)
+                .map(|pair| (transaction.verdict, pair)),
             _ => None,
         };
         let output = Transaction {
@@ -345,7 +374,7 @@ pub(crate) fn transactions_with_flows(
 /// The typed projection of a unique Modbus pair, when both PDUs have summaries.
 fn modbus_pair(
     applications: &[ApplicationAnalysis],
-    flows: &[pcap_evidence_core::tcp::FlowResult],
+    bound: &[Option<&FlowResult>],
     flow: usize,
     request: MessageRef,
     response: MessageRef,
@@ -363,7 +392,11 @@ fn modbus_pair(
     Some(ModbusPair {
         capture: a.messages[request.message].raw.capture_scope()?,
         flow,
-        generation: flows.get(flow).map(|f| (f.generation, f.key.clone())),
+        // Only a flow bound to both sides' bytes names their generation.
+        generation: bound[request.application]
+            .zip(bound[response.application])
+            .filter(|(a, b)| std::ptr::eq(*a, *b))
+            .map(|(f, _)| (f.generation, f.key.clone())),
         refs: [request, response],
         directions: [
             applications[request.application].direction,

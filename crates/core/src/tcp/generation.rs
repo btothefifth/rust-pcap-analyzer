@@ -112,6 +112,28 @@ impl FlowResult {
                 .any(|s| !s.gaps.is_empty() || !s.conflicts.is_empty())
     }
 }
+/// A tracker capacity that admitting a segment would exceed. The tracker is
+/// unchanged; a caller that windows its input may start a new window and
+/// offer the segment again. Every other ingest failure is final.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Capacity {
+    /// `max_flows` flows already exist.
+    Flows,
+    /// The owning flow already holds `max_segments_per_flow` inputs.
+    SegmentsPerFlow,
+    /// Retained payload would exceed `max_retained_payload`.
+    RetainedPayload,
+}
+impl Capacity {
+    /// The limit error this capacity reports.
+    pub fn error(self) -> Error {
+        Error::limit(match self {
+            Self::Flows => "flows",
+            Self::SegmentsPerFlow => "segments_per_flow",
+            Self::RetainedPayload => "tcp_retained_payload",
+        })
+    }
+}
 #[derive(Clone, Debug)]
 pub enum Assignment {
     Assigned { flow_id: usize, direction: usize },
@@ -290,9 +312,9 @@ impl TcpTracker {
             idle_ns,
         })
     }
-    fn create(&mut self, key: FlowKey, midstream: bool) -> Result<usize> {
+    fn create(&mut self, key: FlowKey, midstream: bool) -> std::result::Result<usize, Capacity> {
         if self.flows.len() >= self.limits.max_flows {
-            return Err(Error::limit("flows"));
+            return Err(Capacity::Flows);
         }
         let id = self.flows.len();
         let generation = self.keys.get(&key).map_or(1, |ids| ids.len() + 1);
@@ -375,6 +397,18 @@ impl TcpTracker {
         when: Option<i128>,
         segment: TcpSegment,
     ) -> Result<Assignment> {
+        self.try_ingest_with_packets(scope, packets, when, segment)?
+            .map_err(Capacity::error)
+    }
+    /// [`Self::ingest_with_packets`] with a full tracker as a typed outcome:
+    /// the inner `Err` names the capacity, and the tracker is unchanged.
+    pub fn try_ingest_with_packets(
+        &mut self,
+        scope: Scope,
+        packets: &[PacketId],
+        when: Option<i128>,
+        segment: TcpSegment,
+    ) -> Result<std::result::Result<Assignment, Capacity>> {
         if packets.is_empty() {
             return Err(Error::new(
                 ErrorCode::Invariant,
@@ -386,7 +420,10 @@ impl TcpTracker {
         let header = segment.header();
         let has_payload = !segment.payload.is_empty();
         let (key, direction) = FlowKey::new(scope, header.source, header.destination);
-        let assignment = self.assign(&key, direction, packets, when, segment)?;
+        let assignment = match self.assign(&key, direction, packets, when, segment)? {
+            Ok(assignment) => assignment,
+            Err(full) => return Ok(Err(full)),
+        };
         // The complete segment replaces all partial observations of its bytes,
         // including when a payload-free control has several possible owners.
         if has_payload && !matches!(assignment, Assignment::Assigned { .. }) {
@@ -399,7 +436,7 @@ impl TcpTracker {
             )?;
         }
         self.resolve_packets(&key, packets);
-        Ok(assignment)
+        Ok(Ok(assignment))
     }
     fn owner(
         &self,
@@ -447,9 +484,9 @@ impl TcpTracker {
         owner: &Owner,
         direction: usize,
         segment: &TcpSegment,
-    ) -> Result<usize> {
+    ) -> Option<usize> {
         let excluded = match owner {
-            Owner::Unresolved(_) => return Ok(self.retained),
+            Owner::Unresolved(_) => return Some(self.retained),
             Owner::Existing(id) if segment.syn() && self.flows[*id].syn[direction].is_none() => {
                 let first = segment.data_sequence();
                 self.flows[*id]
@@ -463,9 +500,7 @@ impl TcpTracker {
             }
             _ => 0,
         };
-        (self.retained - excluded)
-            .checked_add(segment.payload.len())
-            .ok_or_else(|| Error::limit("tcp_retained_payload"))
+        (self.retained - excluded).checked_add(segment.payload.len())
     }
     /// Retained bytes if this segment is admitted now, including the effect
     /// of a late handshake on previously assigned payload.
@@ -481,6 +516,7 @@ impl TcpTracker {
             direction,
             segment,
         )
+        .ok_or_else(|| Capacity::RetainedPayload.error())
     }
     fn assign(
         &mut self,
@@ -489,21 +525,24 @@ impl TcpTracker {
         packets: &[PacketId],
         when: Option<i128>,
         segment: TcpSegment,
-    ) -> Result<Assignment> {
+    ) -> Result<std::result::Result<Assignment, Capacity>> {
         let owner = self.owner(key, direction, when, &segment)?;
-        let retained = self.retained_after(&owner, direction, &segment)?;
-        if retained > self.limits.max_retained_payload {
-            return Err(Error::limit("tcp_retained_payload"));
-        }
+        let retained = match self.retained_after(&owner, direction, &segment) {
+            Some(retained) if retained <= self.limits.max_retained_payload => retained,
+            _ => return Ok(Err(Capacity::RetainedPayload)),
+        };
         let selected = match owner {
             Owner::Existing(id) => id,
-            Owner::New { midstream } => self.create(key.clone(), midstream)?,
-            Owner::Unresolved(assignment) => return Ok(assignment),
+            Owner::New { midstream } => match self.create(key.clone(), midstream) {
+                Ok(id) => id,
+                Err(full) => return Ok(Err(full)),
+            },
+            Owner::Unresolved(assignment) => return Ok(Ok(assignment)),
         };
 
         let flow = &self.flows[selected];
         if flow.inputs.len() >= self.limits.max_segments_per_flow {
-            return Err(Error::limit("segments_per_flow"));
+            return Ok(Err(Capacity::SegmentsPerFlow));
         }
         let reconcile = segment.syn() && flow.syn[direction].is_none();
         let displaced = if reconcile {
@@ -552,10 +591,10 @@ impl TcpTracker {
                 self.loss_count += usize::from(set.insert(header.packet, header).is_none());
             }
         }
-        Ok(Assignment::Assigned {
+        Ok(Ok(Assignment::Assigned {
             flow_id: selected,
             direction,
-        })
+        }))
     }
     pub fn finish(mut self, policy: OverlapPolicy) -> Result<Vec<FlowResult>> {
         let max_span = self.limits.max_stream_span as i64;

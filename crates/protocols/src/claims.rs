@@ -15,6 +15,14 @@ pub const REPORT: Claims = &[
 pub const DEVICE_EFFECT: Claims = &[("device_effect_established", false)];
 /// A DNP3 control relay output block: the command, not its physical result.
 pub const CONTROL_OPERATION: Claims = &[("physical_operation_verified", false)];
+/// An EtherCAT datagram: its working counter, not the devices' process state.
+pub const PROCESS_STATE: Claims = &[("device_process_state_verified", false)];
+/// An IEC 104 state transition in capture order: not the endpoint's execution.
+pub const EXECUTION: Claims = &[("endpoint_execution_verified", false)];
+/// A Modbus register field under an operator model: not its physical effect.
+pub const PHYSICAL_EFFECT: Claims = &[("physical_effect_verified", false)];
+/// A connected CIP message: its connection's context is not reconstructed.
+pub const CONNECTION_CONTEXT: Claims = &[("connection_context_verified", false)];
 
 #[cfg(test)]
 mod tests {
@@ -25,7 +33,11 @@ mod tests {
         assert!(pcap_evidence_core::claims::all_false_and_unique(&[
             REPORT,
             DEVICE_EFFECT,
-            CONTROL_OPERATION
+            CONTROL_OPERATION,
+            PROCESS_STATE,
+            EXECUTION,
+            PHYSICAL_EFFECT,
+            CONNECTION_CONTEXT,
         ]));
     }
 }

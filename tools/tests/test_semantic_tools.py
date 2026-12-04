@@ -107,7 +107,9 @@ class SemanticTools(unittest.TestCase):
                             "value": "4660",
                             "range": {"start": "0", "end": "2"},
                             "evidence": {
-                                "sha256": runner.sha(payload),
+                                "byte_length": "2",
+                                "reconstructed_sha256": runner.sha(payload),
+                                "packets": [{"frame": "1", "record_offset": "0"}],
                                 "spans": [
                                     {
                                         "frame": "1",

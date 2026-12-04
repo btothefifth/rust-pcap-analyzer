@@ -477,7 +477,10 @@ number; a 64-bit or wider value (`u64`, `i64`, `usize`, `i128`) is a decimal
 string, small `usize` indexes included; do not round them through JSON
 floating-point numbers. The rule follows the type, so a wire field that a decoder
 widens to `u64` (product framing numbers, depth `wire_unsigned` values, semantic
-`unsigned` values) is a string. Directions (0 or 1) are numbers. In Rust,
+`unsigned` values) is a string, while a decoder that reads a field at its wire
+width (a `u32` CIP connection id, a DNP3 file handle in a depth report) renders
+a number. A signed value of any width is a decimal string: `Json` numbers are
+unsigned. Directions (0 or 1) are numbers. In Rust,
 `Json` has no `From<u64>` or `From<usize>`: a wide value renders through `Json::int`
 (a decimal string). The BGP and history v1 store outputs predate the rule and keep
 their numeric bytes through the explicit `core::json::LegacyNumber::number`, which no

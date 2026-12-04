@@ -187,18 +187,18 @@ pub fn message(b: &[u8], base: usize, l: &Limits) -> Result<Json> {
         fields.push((
             "forward_open",
             Json::object([
-                ("ot_connection_id", le32(body, 2)?.to_string().into()),
-                ("to_connection_id", le32(body, 6)?.to_string().into()),
+                ("ot_connection_id", le32(body, 2)?.into()),
+                ("to_connection_id", le32(body, 6)?.into()),
                 ("connection_serial", le16(body, 10)?.into()),
                 ("originator_vendor", le16(body, 12)?.into()),
-                ("originator_serial", le32(body, 14)?.to_string().into()),
+                ("originator_serial", le32(body, 14)?.into()),
                 ("timeout_multiplier", body[18].into()),
-                ("ot_rpi_us", le32(body, 22)?.to_string().into()),
+                ("ot_rpi_us", le32(body, 22)?.into()),
                 (
                     "ot_parameters",
                     uint(&body[ot..ot + params], true)?.to_string().into(),
                 ),
-                ("to_rpi_us", le32(body, ot + params)?.to_string().into()),
+                ("to_rpi_us", le32(body, ot + params)?.into()),
                 (
                     "to_parameters",
                     uint(&body[to..to + params], true)?.to_string().into(),
@@ -215,13 +215,13 @@ pub fn message(b: &[u8], base: usize, l: &Limits) -> Result<Json> {
         fields.push((
             "forward_open_reply",
             Json::object([
-                ("ot_connection_id", le32(b, at)?.to_string().into()),
-                ("to_connection_id", le32(b, at + 4)?.to_string().into()),
+                ("ot_connection_id", le32(b, at)?.into()),
+                ("to_connection_id", le32(b, at + 4)?.into()),
                 ("connection_serial", le16(b, at + 8)?.into()),
                 ("originator_vendor", le16(b, at + 10)?.into()),
-                ("originator_serial", le32(b, at + 12)?.to_string().into()),
-                ("ot_api_us", le32(b, at + 16)?.to_string().into()),
-                ("to_api_us", le32(b, at + 20)?.to_string().into()),
+                ("originator_serial", le32(b, at + 12)?.into()),
+                ("ot_api_us", le32(b, at + 16)?.into()),
+                ("to_api_us", le32(b, at + 20)?.into()),
             ]),
         ));
     } else {
@@ -284,19 +284,22 @@ pub fn decode(bytes: &EvidenceBytes, l: &Limits) -> Result<Report> {
         let (ty, n) = (item.type_id, item.data.len());
         at = item.data.start;
         let v = match ty {
-            0xa1 if n == 4 => Json::object([("connection_id", le32(b, at)?.to_string().into())]),
+            0xa1 if n == 4 => Json::object([("connection_id", le32(b, at)?.into())]),
             0x8002 if n == 8 => Json::object([
-                ("connection_id", le32(b, at)?.to_string().into()),
-                ("sequence", le32(b, at + 4)?.to_string().into()),
+                ("connection_id", le32(b, at)?.into()),
+                ("sequence", le32(b, at + 4)?.into()),
             ]),
             0xb2 => message(&b[at..at + n], at, l)?,
             0xb1 => {
                 need(&b[..at + n], at + 2, "connected_sequence")?;
-                Json::object([
-                    ("connected_sequence", le16(b, at)?.into()),
-                    ("message", message(&b[at + 2..at + n], at + 2, l)?),
-                    ("connection_context_verified", false.into()),
-                ])
+                Json::object(
+                    [
+                        ("connected_sequence", le16(b, at)?.into()),
+                        ("message", message(&b[at + 2..at + n], at + 2, l)?),
+                    ]
+                    .into_iter()
+                    .chain(crate::claims::members(crate::claims::CONNECTION_CONTEXT)),
+                )
             }
             _ => Json::object([
                 ("opaque", true.into()),
