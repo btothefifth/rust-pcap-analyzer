@@ -2,18 +2,18 @@
  "exit": 0,
  "files": {
   "bgp.journal": {
-   "bytes": 2655,
-   "sha256": "767f3e34144be43fe153ac2a1b06b9e28c6bfb33127fa32b07ec55b6b775b4c3"
+   "bytes": 2727,
+   "sha256": "3d2d5cddf00d03b0c1c52b363ba962c20c5ae75787f17c0de438a270302286d1"
   },
   "events.ndjson": {
-   "bytes": 122714,
-   "sha256": "1c45b0948d13b15f6f5af837bd1e1a852faf7112aed1877b0f58683ace875586"
+   "bytes": 122687,
+   "sha256": "4833645d04bff979f9ca5a0d31196c2528a3f3c2bc5bea3afd51bb23c152aa25"
   },
   "packets.map": {
    "bytes": 1300,
    "sha256": "8b20dc64ee804e50dff218a6b1321fde07836ccddc6832b265aabd5ce22ee2d7"
   },
-  "receipt.json": "{\"schema\":\"pcap-evidence.depth-run.v1\",\"status\":\"complete_source_read\",\"all_protocol_gaps_closed\":false,\"source_binding\":\"requires_terminal_event_and_source_verification\",\"bgp_journal\":{\"schema\":\"pcap-evidence.bgp.source-journal.v1\",\"source_id\":\"depth\",\"capture_namespace_sha256\":\"27e8dd354012fde6286078cb69399a4208ae4bd18902dc923561aa66aa2e194a\",\"records\":\"10\",\"terminal_sha256\":\"7be504fe8125c1fed9a59915d337a05deaf40f8d62c58d10e58cdc536479a0ec\",\"sealed\":true,\"endpoint_state_claimed\":false}}"
+  "receipt.json": "{\"schema\":\"pcap-evidence.depth-run.v1\",\"status\":\"complete_source_read\",\"all_protocol_gaps_closed\":false,\"source_binding\":\"requires_terminal_event_and_source_verification\",\"bgp_journal\":{\"schema\":\"pcap-evidence.bgp.source-journal.v1\",\"source_id\":\"depth\",\"capture_namespace_sha256\":\"27e8dd354012fde6286078cb69399a4208ae4bd18902dc923561aa66aa2e194a\",\"records\":\"10\",\"terminal_sha256\":\"bd986ba78336e5d34859db06d7cee9ea9ff80f7420093039541920a3ccaae735\",\"sealed\":true,\"endpoint_state_claimed\":false}}"
  },
  "stderr": "",
  "stdout": ""

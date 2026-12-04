@@ -23,7 +23,7 @@ use pcap_evidence_stream::{
     CapturedPacket, Event, EventKind, EventSink,
 };
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs::{File, OpenOptions},
     io::{Read, Seek, SeekFrom, Write},
     path::Path,
@@ -295,6 +295,67 @@ struct Observed<'a> {
     event: &'a Event,
     /// A `Packet` event's packet: its link type and its recorded bytes.
     packet: Option<(u32, EvidenceBytes)>,
+    /// A `coverage.boundary`'s closed window.
+    closed: Option<Closed>,
+}
+
+/// What a closed window takes with it. A window is one flow's retained
+/// reconstruction history, so its boundary ends the state of the sessions
+/// that window started, and no other's.
+enum Closed {
+    /// The window's sessions, and whether any other window is still open.
+    Sessions {
+        sessions: BTreeSet<u64>,
+        others_open: bool,
+    },
+    /// Every session: the boundary names no window the sink tracked (open
+    /// data, or more windows than the sink retains).
+    All,
+}
+
+/// The sessions each open window started, from its `flow.start` events.
+#[derive(Default)]
+struct Windows {
+    open: BTreeMap<u64, BTreeSet<u64>>,
+    sessions: usize,
+    overflow: bool,
+}
+impl Windows {
+    fn start(&mut self, e: &Event, limits: &Limits) {
+        let (Payload::FlowStart(start), Some(session)) = (&e.data, e.session) else {
+            return;
+        };
+        if self.overflow {
+            return;
+        }
+        if self.sessions >= limits.elements {
+            self.overflow = true;
+            return;
+        }
+        if self
+            .open
+            .entry(start.window_id)
+            .or_default()
+            .insert(session)
+        {
+            self.sessions += 1;
+        }
+    }
+    fn close(&mut self, e: &Event) -> Closed {
+        let window = match &e.data {
+            Payload::Boundary(boundary) if !self.overflow => boundary.window_id,
+            _ => {
+                *self = Self::default();
+                return Closed::All;
+            }
+        };
+        let sessions = self.open.remove(&window).unwrap_or_default();
+        self.sessions -= sessions.len();
+        Closed::Sessions {
+            sessions,
+            others_open: !self.open.is_empty(),
+        }
+    }
 }
 impl Observed<'_> {
     fn kind(&self) -> EventKind {
@@ -327,9 +388,9 @@ impl Observed<'_> {
             .then_some(self.event.session)
             .flatten()
     }
-    /// A closed analysis window: no state crosses it.
-    fn window_closed(&self) -> bool {
-        self.kind() == EventKind::Boundary
+    /// A closed analysis window: no state of its sessions crosses it.
+    fn window_closed(&self) -> Option<&Closed> {
+        self.closed.as_ref()
     }
 }
 
@@ -402,8 +463,12 @@ impl Family for Iec104 {
                 s.gap();
             }
         }
-        if seen.window_closed() {
-            self.sessions.clear();
+        match seen.window_closed() {
+            Some(Closed::All) => self.sessions.clear(),
+            Some(Closed::Sessions { sessions, .. }) => {
+                self.sessions.retain(|id, _| !sessions.contains(id));
+            }
+            None => {}
         }
         if !seen.spans_of("iec104") {
             return Ok(());
@@ -427,15 +492,25 @@ impl Family for Iec104 {
     }
 }
 
-/// BACnet/IP: the depth decoder and segmented-message assembly, reset at
-/// every window boundary.
+/// BACnet/IP: the depth decoder and segmented-message assembly, whose
+/// sessions end with their window.
 struct Bacnet {
     session: bacnet::depth::Session,
 }
 impl Family for Bacnet {
     fn observe(&mut self, seen: &Observed<'_>, own: &mut Event, shared: &mut Shared) -> Result<()> {
-        if seen.window_closed() {
-            self.session = bacnet::depth::Session::new(shared.limits.clone())?;
+        match seen.window_closed() {
+            Some(Closed::All) => {
+                self.session = bacnet::depth::Session::new(shared.limits.clone())?;
+            }
+            Some(Closed::Sessions { sessions, .. }) => {
+                for id in sessions {
+                    for direction in 0..=1 {
+                        self.session.forget(&format!("{id}:{direction}"));
+                    }
+                }
+            }
+            None => {}
         }
         if !seen.spans_of("bacnet_ip") {
             return Ok(());
@@ -483,8 +558,14 @@ impl Family for Dnp3 {
         if let Some(id) = seen.transport_boundary().or(seen.flow_end()) {
             self.files.reset_session(id);
         }
-        if seen.window_closed() {
-            self.files.reset();
+        match seen.window_closed() {
+            Some(Closed::All) => self.files.reset(),
+            Some(Closed::Sessions { sessions, .. }) => {
+                for id in sessions {
+                    self.files.reset_session(*id);
+                }
+            }
+            None => {}
         }
         if !seen.unit_of("dnp3") {
             return Ok(());
@@ -545,6 +626,7 @@ pub struct DeepSink<'a> {
     bacnet: Bacnet,
     dnp3: Dnp3,
     bgp: bgp::Bgp,
+    windows: Windows,
 }
 impl<'a> DeepSink<'a> {
     pub fn new(
@@ -579,6 +661,7 @@ impl<'a> DeepSink<'a> {
                 files: dnp3::file::FileReconciler::new(),
             },
             bgp,
+            windows: Windows::default(),
         })
     }
 
@@ -627,9 +710,13 @@ impl<'a> DeepSink<'a> {
                 ]),
             )?;
         }
+        if e.kind() == EventKind::FlowStart {
+            self.windows.start(e, &self.shared.limits);
+        }
         let mut seen = Observed {
             event: e,
             packet: None,
+            closed: (e.kind() == EventKind::Boundary).then(|| self.windows.close(e)),
         };
         if e.kind() == EventKind::Packet {
             let packet = packet.ok_or_else(|| {
@@ -682,7 +769,7 @@ impl EventSink for DeepSink<'_> {
 mod tests {
     use super::*;
     use pcap_evidence_stream::{
-        events::{FlowKey, FlowStart, IssueDetail, PacketObserved, ProtocolIssue},
+        events::{Boundary, FlowKey, FlowStart, IssueDetail, PacketObserved, ProtocolIssue},
         EvidenceStatus,
     };
     use std::time::{SystemTime, UNIX_EPOCH};
@@ -1172,6 +1259,44 @@ mod tests {
             sink.augment(&flow_start(9, "invalid", "198.51.100.2"))
                 .unwrap();
             assert!(!sink.bgp.flow_endpoints.contains_key(&9));
+        });
+    }
+
+    #[test]
+    fn a_closed_window_ends_only_its_own_sessions() {
+        let mut keepalive = vec![255; 16];
+        keepalive.extend_from_slice(&[0, 19, 4]);
+        with_test_sink(Limits::default(), &keepalive, |sink, _| {
+            let message = map_message(sink, &keepalive);
+            let mut second = flow_start(11, "203.0.113.1", "203.0.113.2");
+            if let Payload::FlowStart(start) = &mut second.data {
+                start.window_id = 2;
+            }
+            sink.augment(&flow_start(9, "198.51.100.1", "198.51.100.2"))
+                .unwrap();
+            sink.augment(&second).unwrap();
+            let boundary = |window_id| {
+                Event::new(
+                    EvidenceStatus::Incomplete,
+                    Boundary {
+                        reason: "eof",
+                        window_id,
+                        last_frame: 1,
+                    },
+                )
+            };
+            let peer = |sink: &mut DeepSink<'_>, session| {
+                let mut event = message.clone();
+                event.session = Some(session);
+                event.direction = Some(0);
+                let output = sink.augment(&event).unwrap();
+                get(normalized(&output), "peer").cloned()
+            };
+            sink.augment(&boundary(1)).unwrap();
+            assert_eq!(peer(sink, 11), Some(Json::from("203.0.113.1")));
+            assert_eq!(peer(sink, 9), Some(Json::Null));
+            sink.augment(&boundary(2)).unwrap();
+            assert_eq!(peer(sink, 11), Some(Json::Null));
         });
     }
 

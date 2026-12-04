@@ -224,24 +224,54 @@ impl Bgp {
         Ok(())
     }
 
-    fn window_closed(&mut self, own: &mut Event) -> Result<()> {
-        self.flow_endpoints.clear();
-        self.pending_boundaries.clear();
-        self.pending_count = 0;
-        self.pending_overflow = false;
-        if self.manager.active_sessions() != 0 {
-            if let Some(journal) = self.journal.as_mut() {
-                journal.clear()?;
+    fn window_closed(&mut self, closed: &super::Closed, own: &mut Event) -> Result<()> {
+        let abandoned: Vec<_> = match closed {
+            super::Closed::All => {
+                self.flow_endpoints.clear();
+                self.pending_boundaries.clear();
+                self.pending_count = 0;
+                self.pending_overflow = false;
+                if self.manager.active_sessions() != 0 {
+                    if let Some(journal) = self.journal.as_mut() {
+                        journal.clear()?;
+                    }
+                }
+                let abandoned = self
+                    .manager
+                    .clear()
+                    .into_iter()
+                    .filter(|summary| self.seen.contains(&summary.session))
+                    .map(|summary| summary.json())
+                    .collect();
+                self.seen.clear();
+                abandoned
             }
-        }
-        let abandoned: Vec<_> = self
-            .manager
-            .clear()
-            .into_iter()
-            .filter(|summary| self.seen.contains(&summary.session))
-            .map(|summary| summary.json())
-            .collect();
-        self.seen.clear();
+            super::Closed::Sessions {
+                sessions,
+                others_open,
+            } => {
+                let mut abandoned = Vec::new();
+                for &id in sessions {
+                    self.flow_endpoints.remove(&id);
+                    self.remove_pending_session(id);
+                    let was_bgp = self.seen.remove(&id);
+                    if let Some(summary) = self.manager.end_session(id) {
+                        if was_bgp {
+                            if let Some(journal) = self.journal.as_mut() {
+                                journal.end_session(id)?;
+                            }
+                            abandoned.push(summary.json());
+                        }
+                    }
+                }
+                // A dropped preclassification boundary names no session, so
+                // it taints every session until no window it could be in is open.
+                if !others_open {
+                    self.pending_overflow = false;
+                }
+                abandoned
+            }
+        };
         if !abandoned.is_empty() {
             super::set(own, "depth_bgp_unclosed_sessions", Json::Array(abandoned))?;
         }
@@ -377,8 +407,8 @@ impl Family for Bgp {
         if let Some(id) = seen.flow_end() {
             self.flow_end(id, own)?;
         }
-        if seen.window_closed() {
-            self.window_closed(own)?;
+        if let Some(closed) = seen.window_closed() {
+            self.window_closed(closed, own)?;
         }
         if seen.spans_of("bgp") {
             self.message(e, own, shared)?;

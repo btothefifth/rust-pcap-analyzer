@@ -475,6 +475,13 @@ impl Session {
             segments: Segments::new(l)?,
         })
     }
+    /// Drops every segmented message assembled under `scope`.
+    pub fn forget(&mut self, scope: &str) {
+        self.segments.cut_prefix(&format!(
+            "{}:",
+            sha256::hex(&sha256::digest(scope.as_bytes()))
+        ));
+    }
     pub fn push(&mut self, scope: &str, bytes: &EvidenceBytes, frame: u64) -> Result<Outcome> {
         if scope.len() > 512 {
             return Err(Error::limit("bacnet_scope"));
