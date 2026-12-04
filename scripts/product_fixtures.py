@@ -64,6 +64,166 @@ def tcp_capture(payload):
     )
 
 
+def conversation(exchanges, server_port, close=True):
+    """One TCP flow: handshake, then each (from_client, payload) in order, then both FINs."""
+    client, server = 1001, 5001
+
+    def segment(payload, seq, ack, flags, reverse=False):
+        return packet(payload, "tcp", seq, ack, flags, reverse, dst_port=server_port)
+
+    packets = [
+        segment(b"", client - 1, 0, 0x02),
+        segment(b"", server - 1, client, 0x12, True),
+        segment(b"", client, server, 0x10),
+    ]
+    for from_client, payload in exchanges:
+        if from_client:
+            packets.append(segment(payload, client, server, 0x18))
+            client += len(payload)
+        else:
+            packets.append(segment(payload, server, client, 0x18, True))
+            server += len(payload)
+    if close:
+        packets += [
+            segment(b"", client, server, 0x11),
+            segment(b"", server, client + 1, 0x11, True),
+            segment(b"", client + 1, server + 1, 0x10),
+        ]
+    return pcap(packets)
+
+
+def enip_cip_connection():
+    """A class 3 CIP connection: Forward Open, its reply, and one connected exchange.
+
+    Layouts from CIP Vol 1 3-5.5.2 (Forward_Open request and successful reply)
+    and Vol 2 2-4.7/2-4.8 and 2-6 (SendRRData, SendUnitData, CPF items).
+    """
+    session = 0x00000101
+
+    def encapsulation(command, items):
+        cpf = struct.pack("<H", len(items))
+        for item_type, data in items:
+            cpf += struct.pack("<HH", item_type, len(data)) + data
+        # Interface handle 0 (CIP) and timeout 0 precede the CPF.
+        body = struct.pack("<IH", 0, 0) + cpf
+        return struct.pack("<HHII8sI", command, len(body), session, 0, bytes(8), 0) + body
+
+    # Forward_Open (0x54) to the Connection Manager, class 6 instance 1.
+    forward_open = bytes([0x54, 2, 0x20, 0x06, 0x24, 0x01])
+    forward_open += bytes([0x0A, 0x0E])  # priority/time tick, time-out ticks
+    forward_open += struct.pack("<II", 0x80000001, 0x00200001)  # O->T, T->O connection IDs
+    forward_open += struct.pack("<HHI", 0x0101, 0x0001, 0xC0FFEE01)  # serial, vendor, originator
+    forward_open += bytes([0, 0, 0, 0])  # time-out multiplier x4, three reserved octets
+    # O->T and T->O: RPI in microseconds, then point-to-point, low priority,
+    # variable size, 500 octets.
+    forward_open += struct.pack("<IHIH", 500000, 0x43F4, 1000000, 0x43F4)
+    # Server, application-object trigger, class 3; path to the Message Router.
+    forward_open += bytes([0xA3, 2, 0x20, 0x02, 0x24, 0x01])
+    # Successful reply: the target's O->T ID and the actual packet intervals.
+    reply = bytes([0xD4, 0, 0, 0])
+    reply += struct.pack("<IIHHI", 0x80FE0001, 0x00200001, 0x0101, 0x0001, 0xC0FFEE01)
+    reply += struct.pack("<II", 512000, 1024000) + bytes([0, 0])  # APIs, no application reply
+    # Get_Attribute_Single on the Identity object's vendor ID, over the
+    # connection, and its response.
+    request = struct.pack("<H", 1) + bytes([0x0E, 3, 0x20, 0x01, 0x24, 0x01, 0x30, 0x01])
+    response = struct.pack("<H", 1) + bytes([0x8E, 0, 0, 0, 0x01, 0x00])
+    null_address = (0x0000, b"")
+    connected_address = (0xA1, struct.pack("<I", 0x80FE0001))
+    # The sequenced address item (0x8002: connection ID, sequence number)
+    # belongs to class 0/1 UDP I/O; here it addresses the T->O reply so its two
+    # fields reach the depth decoder, which renders it wherever it appears.
+    sequenced_address = (0x8002, struct.pack("<II", 0x00200001, 7))
+    return conversation(
+        [
+            (True, encapsulation(0x6F, [null_address, (0xB2, forward_open)])),
+            (False, encapsulation(0x6F, [null_address, (0xB2, reply)])),
+            (True, encapsulation(0x70, [connected_address, (0xB1, request)])),
+            (False, encapsulation(0x70, [sequenced_address, (0xB1, response)])),
+        ],
+        44818,
+    )
+
+
+def dnp3_file_status():
+    """One outstation response carrying two Group 70 file-control status objects.
+
+    A file command status (g70v4: handle, file size) and a file transport
+    status (g70v6: handle, block number), layouts from IEEE 1815-2012, each
+    under qualifier 0x5B (one-octet count, two-octet object size). Outstation
+    1 to master 1024. One application message and no closing segments: each
+    DNP3 message adds some 25 KB of depth output, and golden.py inlines events
+    only up to 64 KiB.
+    """
+    handle, block = 0x89ABCDEF, 0x80000000  # block 0 with the last-block bit set
+
+    def free_format(variation, body):
+        return bytes([70, variation, 0x5B, 1]) + struct.pack("<H", len(body)) + body
+
+    # Handle, file size, maximum block size, request ID, status 0 (success).
+    objects = free_format(4, struct.pack("<IIHHB", handle, 4, 1024, 7, 0))
+    objects += free_format(6, struct.pack("<IIB", handle, block, 0))
+    # Transport FIR|FIN, application FIR|FIN, RESPONSE, empty IIN.
+    user = bytes([0xC0, 0xC0, 0x81, 0, 0]) + objects
+    return conversation([(False, build.dnp3_frame(user, 1, 1024, 0x44))], 20000, close=False)
+
+
+def opcua_read():
+    """An unsecured OPC UA Read and its response, each one final MSG chunk.
+
+    UA Binary per OPC 10000-6 5.2 (built-in types, NodeId, Variant, DataValue,
+    DiagnosticInfo) and 6.7 (chunks); service layouts per OPC 10000-4 5.11.2
+    and 7.28/7.29 (request and response headers).
+    """
+    timestamp = 134116992000000000  # 2026-01-01T00:00:00Z in 100 ns units since 1601
+    null_extension = bytes([0, 0, 0])
+
+    def numeric(namespace, identifier):
+        if namespace == 0 and identifier < 256:
+            return bytes([0, identifier])
+        if namespace < 256 and identifier < 65536:
+            return struct.pack("<BBH", 1, namespace, identifier)
+        return struct.pack("<BHI", 2, namespace, identifier)
+
+    def chunk(sequence, body):
+        size = 24 + len(body)
+        # Secure channel 7, token 1, then sequence number and request ID 4.
+        return b"MSGF" + struct.pack("<IIIII", size, 7, 1, sequence, 4) + body
+
+    nodes = [
+        numeric(0, 2267),  # Server ServiceLevel, Byte
+        numeric(0, 2735),  # ServerCapabilities MaxBrowseContinuationPoints, UInt16
+        numeric(0, 2992),  # ServerStatus SecondsTillShutdown, UInt32
+        numeric(2, 70000),  # a StatusCode variable in an application namespace
+        numeric(2, 70001),  # an unknown node
+    ]
+    # ReadRequest: token, timestamp, request handle 3, operation-level inner
+    # status code diagnostics (0x100), no audit entry, 10 s timeout hint.
+    read = numeric(0, 631) + numeric(1, 4096)  # encoding ID, server-assigned session token
+    read += struct.pack("<qII", timestamp, 3, 0x100) + struct.pack("<iI", -1, 10000)
+    read += null_extension
+    read += bytes(8) + struct.pack("<I", 3)  # max age 0.0, timestamps to return: neither
+    read += struct.pack("<i", len(nodes))
+    for node in nodes:
+        read += node + struct.pack("<IiHi", 13, -1, 0, -1)  # Value, no range, default encoding
+    # ReadResponse: service result Good, no service diagnostics, no string table.
+    results = [
+        bytes([0x01, 3, 200]),  # Byte
+        bytes([0x01, 5]) + struct.pack("<H", 1000),  # UInt16
+        bytes([0x01, 7]) + struct.pack("<I", 3000000000),  # UInt32
+        # StatusCode value BadUnexpectedError with DataValue status Uncertain.
+        bytes([0x03, 19]) + struct.pack("<II", 0x80010000, 0x40000000),
+        bytes([0x02]) + struct.pack("<I", 0x80340000),  # status only: BadNodeIdUnknown
+    ]
+    response = numeric(0, 634) + struct.pack("<qII", timestamp, 3, 0) + bytes([0])
+    response += struct.pack("<i", -1) + null_extension
+    response += struct.pack("<i", len(results)) + b"".join(results)
+    # One DiagnosticInfo per result; the last carries an inner status code
+    # (BadInternalError).
+    response += struct.pack("<i", len(results)) + bytes(len(results) - 1)
+    response += bytes([0x20]) + struct.pack("<I", 0x80020000)
+    return conversation([(True, chunk(52, read)), (False, chunk(61, response))], 4840)
+
+
 def ber(tag, value):
     n = len(value)
     if n < 128:
@@ -233,6 +393,14 @@ def generated():
     files["enip_cip_service.pcap"] = tcp_capture(
         struct.pack("<HHII8sI", 0x6F, len(data), 0, 0, bytes(8), 0) + data
     )
+    # Depth renderings of narrow wire integers no other capture reaches: a
+    # CIP Forward Open, its reply and connected address items; DNP3 Group 70
+    # file objects; OPC UA numeric NodeIds, Variants, DataValue status and
+    # DiagnosticInfo (decoded with --ua-security-none). Not protocols of their
+    # own: no inventory rows.
+    files["enip_cip_connection.pcap"] = enip_cip_connection()
+    files["dnp3_file_status.pcap"] = dnp3_file_status()
+    files["opcua_read.pcap"] = opcua_read()
     files["inventory.json"] = (json.dumps(inventory, indent=2) + "\n").encode()
     return files, inventory
 

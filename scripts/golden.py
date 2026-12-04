@@ -260,6 +260,17 @@ def collect() -> dict[str, dict]:
                 scrub,
                 workspace,
             )
+            # OPC UA service bodies are decoded only under an explicit
+            # SecurityPolicy#None context; without it they stay opaque.
+            if capture.name.startswith("opcua"):
+                workspace = scratch / "depth-ua-security-none" / name
+                workspace.parent.mkdir(parents=True, exist_ok=True)
+                cases[f"depth/analyze-ua-security-none/{name}"] = run(
+                    "pcap-depth",
+                    ["analyze", rel(capture), "--workspace", str(workspace), "--ua-security-none"],
+                    scrub,
+                    workspace,
+                )
         cases["product/registry"] = run("pcap-product", ["registry"], scrub)
 
         for capture in core + history:
