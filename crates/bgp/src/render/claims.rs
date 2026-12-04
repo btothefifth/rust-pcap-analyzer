@@ -421,6 +421,20 @@ claims!(
     "observation match",
     ["native_version_claimed"]
 );
+// pcap-evidence.bgp.policy-result.v2 (`analysis::policy`): two tables, since
+// the document's members are in key order and these claims are not adjacent.
+claims!(
+    POLICY_RESULT_ENDPOINT,
+    ["pcap-evidence.bgp.policy-result.v2"],
+    "document",
+    ["endpoint_rib_established"]
+);
+claims!(
+    POLICY_RESULT_PROPAGATION,
+    ["pcap-evidence.bgp.policy-result.v2"],
+    "document",
+    ["propagated_route_established"]
+);
 claims!(
     PERSISTED_POLICY_RESULT,
     [
@@ -588,6 +602,8 @@ pub(crate) static ALL: &[&Claims] = &[
     &ROUTE_ROW,
     &PERSISTED_QUERY,
     &OBSERVATION_MATCH,
+    &POLICY_RESULT_ENDPOINT,
+    &POLICY_RESULT_PROPAGATION,
     &PERSISTED_POLICY_RESULT,
     &PERSISTED_ASSOCIATION,
     &EVIDENCE_MANIFEST,

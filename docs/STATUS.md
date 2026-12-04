@@ -51,9 +51,6 @@ Left open:
   instead (`tools/research/bgp_compare.py` reads either form). Every other BGP
   and history output follows the rule.
 - BGP keeps its own span and packet shapes.
-- `PolicyResult.{endpoint_rib_established, propagated_route_established}` are
-  claims kept as data, outside the `render::claims` tables (a test sets one true
-  to reach the terminal oracle). The schema pins both to `false`.
 - Every id a command-line tool writes has a schema file, and a golden case
   produces it, except `bgp.pipeline-boundary.v2` and
   `bgp.captured-source-event.v4` (a decoded continuity gap), which pinned CLI

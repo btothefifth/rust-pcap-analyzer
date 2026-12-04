@@ -37,7 +37,13 @@ fn deterministic_campaign_has_positive_and_negative_controls() {
 #[test]
 #[should_panic(expected = "offline policy invented endpoint authority")]
 fn controlled_authority_mutant_reaches_the_terminal_oracle() {
-    let mut result = campaign::policy_property(42, 32768, 1024 * 1024);
-    result.endpoint_rib_established = true;
-    campaign::assert_no_authority(&result);
+    let mut result = campaign::policy_property(42, 32768, 1024 * 1024).to_json();
+    if let pcap_evidence_core::json::Json::Object(fields) = &mut result {
+        for (key, value) in fields.iter_mut() {
+            if *key == "endpoint_rib_established" {
+                *value = pcap_evidence_core::json::Json::Bool(true);
+            }
+        }
+    }
+    campaign::assert_no_authority_in(&result);
 }

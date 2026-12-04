@@ -1,5 +1,6 @@
 //! Configured offline ranking of Adj-RIB-In candidates. A selection is an
 //! explanation of supplied evidence, never an installed or propagated route.
+use crate::render::claims;
 use crate::rib::adj_rib_in::{validate_route_key, RouteKey, RouteStatus};
 use crate::session::observer::PartitionKind;
 use pcap_evidence_core::depth::{bad, Limits};
@@ -128,15 +129,13 @@ pub struct PolicyResult {
     pub config_fingerprint_sha256: String,
     /// SHA-256 of ID-sorted canonical candidates, including partition/session.
     pub candidate_set_fingerprint_sha256: String,
-    pub endpoint_rib_established: bool,
-    pub propagated_route_established: bool,
 }
 
 impl PolicyResult {
     /// Typed output projection for bounded outer carriers. This preserves the
     /// existing result schema and does not assert a candidate-store binding.
     pub fn to_json(&self) -> Json {
-        Json::object([
+        claims::object!([
             (
                 "candidate_set_fingerprint_sha256",
                 self.candidate_set_fingerprint_sha256.clone().into(),
@@ -151,10 +150,7 @@ impl PolicyResult {
                 self.config_fingerprint_sha256.clone().into(),
             ),
             ("config_provenance", self.config_provenance.clone().into()),
-            (
-                "endpoint_rib_established",
-                self.endpoint_rib_established.into(),
-            ),
+            ..claims::POLICY_RESULT_ENDPOINT,
             (
                 "excluded",
                 Json::array(self.excluded.iter().map(|(id, status)| {
@@ -162,10 +158,7 @@ impl PolicyResult {
                 })),
             ),
             ("identity_scope", "canonical_policy_inputs_only".into()),
-            (
-                "propagated_route_established",
-                self.propagated_route_established.into(),
-            ),
+            ..claims::POLICY_RESULT_PROPAGATION,
             ("schema", RESULT_SCHEMA.into()),
             (
                 "selected",
@@ -269,8 +262,6 @@ pub fn evaluate(
         config_provenance: config.provenance.clone(),
         config_fingerprint_sha256,
         candidate_set_fingerprint_sha256,
-        endpoint_rib_established: false,
-        propagated_route_established: false,
     };
     let mut active = Vec::new();
     for c in ordered.values().copied() {
@@ -723,14 +714,9 @@ fn render_canonical(
         "config_provenance",
         Json::string(result.config_provenance.clone()),
     )?;
-    write_member(
-        &mut output,
-        &mut used,
-        limit,
-        &mut first,
-        "endpoint_rib_established",
-        Json::from(result.endpoint_rib_established),
-    )?;
+    for (key, value) in claims::POLICY_RESULT_ENDPOINT.members() {
+        write_member(&mut output, &mut used, limit, &mut first, key, value)?;
+    }
     write_member_array(
         &mut output,
         &mut used,
@@ -752,14 +738,9 @@ fn render_canonical(
         "identity_scope",
         Json::string("canonical_policy_inputs_only"),
     )?;
-    write_member(
-        &mut output,
-        &mut used,
-        limit,
-        &mut first,
-        "propagated_route_established",
-        Json::from(result.propagated_route_established),
-    )?;
+    for (key, value) in claims::POLICY_RESULT_PROPAGATION.members() {
+        write_member(&mut output, &mut used, limit, &mut first, key, value)?;
+    }
     write_member(
         &mut output,
         &mut used,

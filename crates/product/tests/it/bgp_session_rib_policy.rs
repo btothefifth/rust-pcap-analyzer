@@ -918,7 +918,11 @@ fn policy_equal_through_last_tie_break_and_permutation_invariant() {
         first.comparisons[0].steps.last().unwrap().result,
         StepResult::Left
     );
-    assert!(!first.endpoint_rib_established && !first.propagated_route_established);
+    let rendered = first.to_json();
+    for key in ["endpoint_rib_established", "propagated_route_established"] {
+        assert!(matches!(&rendered, Json::Object(fields)
+            if fields.iter().any(|(k, v)| *k == key && *v == Json::Bool(false))));
+    }
 }
 
 #[test]

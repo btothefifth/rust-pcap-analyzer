@@ -313,8 +313,21 @@ pub(super) fn policy_property(
     first
 }
 pub(super) fn assert_no_authority(result: &bgp_policy::PolicyResult) {
+    assert_no_authority_in(&result.to_json());
+}
+/// The terminal oracle over a rendered policy result: both authority claims
+/// are present and false.
+pub(super) fn assert_no_authority_in(result: &Json) {
+    let claim = |key| match result {
+        Json::Object(fields) => fields
+            .iter()
+            .find(|(k, _)| *k == key)
+            .map(|(_, v)| v.clone()),
+        _ => None,
+    };
     assert!(
-        !result.endpoint_rib_established && !result.propagated_route_established,
+        claim("endpoint_rib_established") == Some(Json::Bool(false))
+            && claim("propagated_route_established") == Some(Json::Bool(false)),
         "offline policy invented endpoint authority"
     );
 }
