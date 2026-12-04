@@ -1,0 +1,106 @@
+# Architecture
+
+A layered Cargo workspace with one transport pipeline. A dependency-free kernel
+owns bytes, capture containers, transport reassembly and storage primitives. One
+protocol crate owns every dissector. Three drivers (snapshot, windowed stream,
+disk-backed history) run the same pipeline with different retention policies.
+Sinks and command-line tools sit on top. Cargo's dependency graph enforces the
+layers, and the `deps` gate of `scripts/check.py` holds the graph to the table
+below.
+
+## Crates
+
+```mermaid
+graph TD
+  core[pcap-evidence-core]
+  protocols[pcap-evidence-protocols] --> core
+  snapshot["pcap-evidence (snapshot engine, report, CLI)"] --> protocols
+  stream[pcap-evidence-stream] --> snapshot
+  stream --> protocols
+  history[pcap-evidence-history] --> protocols
+  bgp[pcap-evidence-bgp] --> core
+  product["pcap-evidence-product (sinks, pcap-product, pcap-depth)"] --> stream
+  product --> bgp
+  ffi[pcap-evidence-ffi] --> snapshot
+  testkit["pcap-evidence-testkit (dev-dependency only)"]
+```
+
+| Crate | Directory | Owns |
+| --- | --- | --- |
+| `pcap-evidence-core` | `crates/core` | Errors and limits, exact time, SHA-256, the output-only JSON encoder, provenance (`PacketId`, `EvidenceBytes`, spans), PCAP/PCAPNG readers and writer, link/tunnel/IP layers, IP fragment reassembly, TCP reassembly and loss attribution, the transport pipeline, binary codec, sealed-blob framing, no-clobber publication, the argument cursor for command-line tools. Depends on `std` only. |
+| `pcap-evidence-protocols` | `crates/protocols` | Every dissector, one module per family (DNP3, Modbus, IEC 104, ISO/S7, OPC UA, CIP, BACnet, fieldbus, STP, IEC 61850, Zigbee, IT protocols), each with probe, framer, decoder and, where it has one, session, correlator and projection; the protocol registry; the one request/response correlator (`transaction`); the depth model and continuation parser. |
+| `pcap-evidence` | `crates/snapshot` | The snapshot engine (whole capture in memory), its analysis report, the correlation adapters, the packet index (`PCIDX001`) and the `pcap-evidence` CLI. |
+| `pcap-evidence-stream` | `crates/stream` | The bounded-window streaming engine, typed events, the event sinks (NDJSON), the analyzer plugin registry and window-close correlators, and the `pcap-stream` CLI. Depends on the snapshot crate for shared engine configuration; the parity harness in its tests compares the two engines. |
+| `pcap-evidence-history` | `crates/history` | The disk-backed history journal and store, range queries, and the history application path (`pcap-history`, `pcap-evidence-history-app`). |
+| `pcap-evidence-bgp` | `crates/bgp` | BGP wire decoding, sessions, Adj-RIB-In candidate state, MRT and BMP import, the BGP stores, persisted analyses, renderers and claims tables. Depends on core only. |
+| `pcap-evidence-product` | `crates/product` | The product and depth sinks (`ProductSink`, `DeepSink`), the product plugin registry, TLV output, and the `pcap-product` and `pcap-depth` CLIs. |
+| `pcap-evidence-ffi` | `crates/ffi` | The C ABI over the snapshot engine; the only crate allowed `unsafe`. |
+| `pcap-evidence-testkit` | `crates/testkit` | Test builders (captures, packets, DNP3, Modbus, BGP, MRT, BMP), strict JSON reading with path lookups, scratch directories. Dev-dependency only; it uses no production encoder. |
+
+The fuzz targets live in `fuzz/` with their own lockfile.
+
+## Pipeline
+
+```text
+capture bytes
+  └─ core::capture        PCAP / PCAPNG records, metadata, secrets redaction
+      └─ core::pipeline   link → tunnel → IP → fragment → TCP/UDP, one walk
+          │                driver supplies a PacketObserver and an EvictionPolicy
+          ├─ snapshot      retains everything; report after the walk
+          ├─ stream        retains a bounded window; events as it goes
+          └─ history       spills to a sealed store; ranges replay later
+              └─ protocols registry: probe → framer → decoder → session
+                  └─ correlators (transaction, DNP3 confirmation) → projection
+                      └─ sinks: report JSON, NDJSON events, TLV, depth/product
+```
+
+Only `core::pipeline` walks the layers; a driver contains no header parsing.
+Each protocol is implemented once, in `protocols`; drivers and sinks are
+adapters that contain no protocol field offsets. Types that carry a validated
+claim keep their fields private and are built only by the decoder that
+validated them.
+
+## Rules
+
+- **Typed in, JSON out.** `Json` values are created by projection code and read
+  only by encoders. Stored or external JSON is read at one boundary module and
+  becomes typed values.
+- **Vocabulary is enums.** Statuses, reasons, issues and protocols are enums
+  with `as_str()`; code decides on the enum or on `ErrorCode`, never on an
+  error's label (`tools/tests/test_error_field_control_flow.py`). `Debug` and
+  `Display` text never reaches schema'd or persisted bytes.
+- **Compatibility lives at versioned boundaries:** container formats by magic
+  and version, output schemas by `name.vN`, the history engine identity. Golden
+  files (`scripts/golden.py`) pin each; changing bytes means a stated rule and
+  regenerated goldens in the same commit.
+- **Budgets.** Every limit has one default next to its struct; no byte budget
+  defaults above 1 GiB; a larger one is an explicit flag. Exhausting a budget
+  fails explicitly; it never truncates output silently and never lets a
+  correlator judge partial input.
+- **Claims.** Always-false claim fields (for example
+  `endpoint_state_established`) come from claims tables at render time, and the
+  golden tests prove every such key is present and false.
+- **Evidence semantics.** The policy decisions in
+  [docs/ENGINEERING.md](docs/ENGINEERING.md) hold: immutable source bytes, exact
+  time, no synthesized bytes, explicit gaps and conflicts, no overwrite,
+  explicit budget failure.
+- **No external runtime dependencies;** `unsafe` only in `pcap-evidence-ffi`.
+
+## Validation
+
+`python3 scripts/check.py quick|full` is the only entrypoint and holds the only
+gate table (`--list` prints it: formatting, dependency graph, clippy, tests,
+fixtures, Python lint and tests, web tests, goldens, doctests and rustdoc,
+release builds, feature sets, fuzz build, CLI, semantic cases, output parity,
+the linked ABI, live-capture denial, mutation, and the research tier). Receipts go to the ignored `out/check/` directory. Hosted CI
+mirrors the entrypoint and is not the acceptance signal; acceptance is a local
+`full` pass.
+
+## Where to read next
+
+- [docs/STATUS.md](docs/STATUS.md): what is supported now.
+- [docs/streaming/CONTRACT.md](docs/streaming/CONTRACT.md): the streaming
+  event contract, including transactions and confirmations.
+- [docs/API.md](docs/API.md): the library API and the JSON representation.
+- [docs/implementation/ARCHITECTURE_PLAN.md](docs/implementation/ARCHITECTURE_PLAN.md):
+  the refactor that produced this layout, with its progress table.

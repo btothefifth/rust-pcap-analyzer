@@ -68,6 +68,7 @@ build and run offline. Python is used for the local gate
 
 - [Modbus/TCP parser profile](docs/product/NEXT_PARSER_SLICE.md)
 - [Library API](docs/API.md) and [file formats](docs/FORMAT.md)
+- [Architecture](ARCHITECTURE.md): crates, pipeline and rules
 - [Status](docs/STATUS.md), [contributing and local checks](CONTRIBUTING.md) and the
   [architecture plan](docs/implementation/ARCHITECTURE_PLAN.md)
 - [Engineering contract](docs/ENGINEERING.md) and [source references](docs/SOURCES.md)
