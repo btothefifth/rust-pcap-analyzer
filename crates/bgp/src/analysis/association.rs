@@ -454,6 +454,58 @@ struct Frozen {
     spans: usize,
 }
 
+/// What a route input's `selection` field states about its observation.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Selection {
+    /// As admitted: a normalized observation, not an active-route claim.
+    NormalizedObservation,
+    /// A caller-verified native reducer selected it.
+    CurrentNativeCandidate,
+    /// A caller-verified native reducer did not select it (or could not).
+    InactiveNative,
+    /// The candidate-state replay selected it.
+    CurrentCandidate,
+    /// The candidate-state replay did not select it (or could not).
+    InactiveState,
+}
+impl Selection {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::NormalizedObservation => "normalized_observation_not_active_route_assertion",
+            Self::CurrentNativeCandidate => "current_native_candidate_witness",
+            Self::InactiveNative => "inactive_or_unresolved_native_observation",
+            Self::CurrentCandidate => "current_candidate_witness",
+            Self::InactiveState => "inactive_or_unresolved_state_observation",
+        }
+    }
+}
+
+impl Frozen {
+    /// A route input with its `selection` and `selection_snapshot_sha256`
+    /// fields set, frozen again. The fields are set in place in the frozen
+    /// document, so the re-freeze charges walk it in the same order.
+    fn reselect(self, selection: Selection, snapshot: &str, l: &Limits) -> Result<Self> {
+        let mut data = self.data;
+        if let Json::Object(fields) = &mut data {
+            for (key, value) in [
+                ("selection", Json::from(selection.as_str())),
+                ("selection_snapshot_sha256", Json::from(snapshot)),
+            ] {
+                if let Some((_, old)) = fields.iter_mut().find(|(k, _)| *k == key) {
+                    *old = value;
+                }
+            }
+        }
+        freeze(
+            data,
+            self.record_identity,
+            self.record_content,
+            self.spans,
+            l,
+        )
+    }
+}
+
 /// Validated, immutable route-side input. The normalized producer envelope is
 /// retained intact (except canonical object-key order) with its original ranges.
 #[derive(Clone, Debug)]
@@ -650,7 +702,7 @@ impl RouteEvidence {
             ("route_index", route.to_string().into()),
             (
                 "selection",
-                "normalized_observation_not_active_route_assertion".into(),
+                Selection::NormalizedObservation.as_str().into(),
             ),
             ("selection_snapshot_sha256", Json::Null),
         ]);
@@ -693,25 +745,12 @@ impl RouteEvidence {
             self.reasons.push(Reason::NotCurrentCandidate);
         }
         normalize_reasons(&mut self.reasons);
-        let mut data = self.frozen.data;
-        replace(
-            &mut data,
-            "selection",
-            if current {
-                "current_native_candidate_witness"
-            } else {
-                "inactive_or_unresolved_native_observation"
-            }
-            .into(),
-        );
-        replace(&mut data, "selection_snapshot_sha256", seal.into());
-        self.frozen = freeze(
-            data,
-            self.frozen.record_identity,
-            self.frozen.record_content,
-            self.frozen.spans,
-            l,
-        )?;
+        let selection = if current {
+            Selection::CurrentNativeCandidate
+        } else {
+            Selection::InactiveNative
+        };
+        self.frozen = self.frozen.reselect(selection, seal, l)?;
         Ok(self)
     }
     /// Qualify a retained source occurrence without rewriting original packet
@@ -1039,30 +1078,13 @@ impl RouteBatch {
                 if outcome.status == CandidateApplyStatus::MissingScope {
                     row.reasons.push(Reason::InsufficientCoverage);
                 }
-                let mut data = row.frozen.data.clone();
-                replace(
-                    &mut data,
-                    "selection",
-                    if active.contains_key(&(oi, ri)) {
-                        "current_candidate_witness"
-                    } else {
-                        "inactive_or_unresolved_state_observation"
-                    }
-                    .into(),
-                );
-                replace(
-                    &mut data,
-                    "selection_snapshot_sha256",
-                    digest.clone().into(),
-                );
+                let selection = if active.contains_key(&(oi, ri)) {
+                    Selection::CurrentCandidate
+                } else {
+                    Selection::InactiveState
+                };
                 normalize_reasons(&mut row.reasons);
-                row.frozen = freeze(
-                    data,
-                    row.frozen.record_identity,
-                    row.frozen.record_content,
-                    row.frozen.spans,
-                    l,
-                )?;
+                row.frozen = row.frozen.reselect(selection, &digest, l)?;
                 routes.push(row);
             }
         }
@@ -1123,6 +1145,8 @@ pub struct AssociationReport {
     policy: Policy,
     snapshot: Option<String>,
     evidence_profile: bool,
+    /// Whether an internal input is route evidence (`InternalKind::RouteEvidence`).
+    route_evidence_inputs: bool,
 }
 impl AssociationReport {
     /// Typed projection, constructed by the same report owner as encoding.
@@ -1134,7 +1158,7 @@ impl AssociationReport {
             &self.notes,
             policy_json(&self.policy),
             self.snapshot.as_deref(),
-            self.evidence_profile,
+            report_schema(self.evidence_profile, self.route_evidence_inputs),
         )
     }
     pub fn routes(&self) -> &[EvidenceEntry] {
@@ -1423,6 +1447,9 @@ fn associate_impl(
     if output_nodes > l.fields {
         return Err(Error::limit("bgp_association_output_nodes"));
     }
+    let route_evidence_inputs = internal
+        .iter()
+        .any(|i| i.input.kind == InternalKind::RouteEvidence);
     let data = report_json(
         &route_entries,
         &internal_entries,
@@ -1430,7 +1457,7 @@ fn associate_impl(
         &notes,
         policy_json,
         routes.snapshot.as_deref(),
-        evidence_profile,
+        report_schema(evidence_profile, route_evidence_inputs),
     );
     let output_work = inspect(&data, l)?;
     budget.charge(output_work)?;
@@ -1448,7 +1475,20 @@ fn associate_impl(
         policy: policy.clone(),
         snapshot: routes.snapshot.clone(),
         evidence_profile,
+        route_evidence_inputs,
     })
+}
+
+/// The report schema: the evidence profile's, else the route-evidence
+/// report's when an internal input is route evidence, else the flow report's.
+fn report_schema(evidence_profile: bool, route_evidence_inputs: bool) -> &'static str {
+    if evidence_profile {
+        EVIDENCE_REPORT_SCHEMA
+    } else if route_evidence_inputs {
+        ROUTE_REPORT_SCHEMA
+    } else {
+        SCHEMA
+    }
 }
 
 fn report_json(
@@ -1458,12 +1498,15 @@ fn report_json(
     notes: &[SelectionNote],
     policy_json: Json,
     snapshot: Option<&str>,
-    evidence_profile: bool,
+    schema: &'static str,
 ) -> Json {
     Json::object([
-        ("schema", if evidence_profile { EVIDENCE_REPORT_SCHEMA } else if internal_entries.iter().any(|entry| matches!(&entry.data, Json::Object(fields) if fields.iter().any(|(key,value)| *key == "side" && *value == Json::from("route_evidence")))) { ROUTE_REPORT_SCHEMA } else { SCHEMA }.into()),
+        ("schema", schema.into()),
         ("policy", policy_json),
-        ("candidate_snapshot_sha256", snapshot.map_or(Json::Null, Json::from)),
+        (
+            "candidate_snapshot_sha256",
+            snapshot.map_or(Json::Null, Json::from),
+        ),
         ("endpoint_state_established", false.into()),
         ("rib_established", false.into()),
         ("best_path_selected", false.into()),
@@ -1498,8 +1541,13 @@ fn report_json(
         (
             "selection_notes",
             Json::array(notes.iter().map(|n| {
-                let mut fields = vec![("reason", n.reason.name().into()), ("witness", n.witness.clone())];
-                if let Some(kind) = n.source_event_kind { fields.push(("source_event_kind", kind.name().into())); }
+                let mut fields = vec![
+                    ("reason", n.reason.name().into()),
+                    ("witness", n.witness.clone()),
+                ];
+                if let Some(kind) = n.source_event_kind {
+                    fields.push(("source_event_kind", kind.name().into()));
+                }
                 Json::Object(fields)
             })),
         ),
@@ -2107,13 +2155,6 @@ fn reference_count(v: &Json, l: &Limits) -> Result<usize> {
         return Err(Error::limit("bgp_association_spans"));
     }
     Ok(n)
-}
-fn replace(v: &mut Json, key: &'static str, value: Json) {
-    if let Json::Object(fields) = v {
-        if let Some((_, old)) = fields.iter_mut().find(|(k, _)| *k == key) {
-            *old = value;
-        }
-    }
 }
 fn optional(v: &Option<String>) -> Json {
     v.clone().map_or(Json::Null, Json::String)
