@@ -1,7 +1,9 @@
 //! Versioned, source-partitioned Adj-RIB-In *candidates*. No endpoint RIB is read.
 //! Input order is an explicit replay assertion; clocks and labels never order it.
 use crate::budget::tree_budget;
-use crate::rib::legacy::candidate_state::{CandidateState, PrefixIdentity, RoutePathId};
+use crate::model::path_id::RoutePathId;
+use crate::model::prefix::PrefixIdentity;
+use crate::rib::legacy::candidate_state::CandidateState;
 use crate::session::observer::{Family, PartitionKind, SessionKey, SourcePartition, StaleKind};
 use pcap_evidence_core::depth::{bad, Limits};
 use pcap_evidence_core::{json::Json, sha256, Error, Result};
@@ -9,14 +11,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::sync::Arc;
 
-pub const SCHEMA: &str = "pcap-evidence.bgp.adj-rib-in-candidate.v1";
+pub use crate::model::path_id::PathId;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
-pub enum PathId {
-    Absent,
-    Present(u32),
-    Unknown,
-}
+pub const SCHEMA: &str = "pcap-evidence.bgp.adj-rib-in-candidate.v1";
 
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub struct RibScope {

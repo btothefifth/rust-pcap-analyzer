@@ -12,58 +12,14 @@ use std::net::{Ipv4Addr, Ipv6Addr};
 
 pub(crate) mod producer;
 
+pub use crate::model::attrs::{AsPathSegment, PathAttributes};
+pub(crate) use crate::model::prefix::canonical;
+pub use crate::model::prefix::Prefix;
+pub use crate::model::status::{PeerRelationship, RouteAction, SourceKind};
+
 pub const SCHEMA: &str = "pcap-evidence.bgp.route-evidence.v1";
 pub const LEGACY_SEMANTIC_IDENTITY_SCHEMA: &str = "pcap-evidence.bgp.semantic-route-identity.v1";
 pub const SEMANTIC_IDENTITY_SCHEMA: &str = "pcap-evidence.bgp.semantic-route-identity.v2";
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum SourceKind {
-    Captured,
-    Imported,
-}
-impl SourceKind {
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::Captured => "captured",
-            Self::Imported => "imported",
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum RouteAction {
-    Announce,
-    Withdraw,
-}
-impl RouteAction {
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::Announce => "announce",
-            Self::Withdraw => "withdraw",
-        }
-    }
-}
-
-/// Explicit relationship between this parser's local speaker and its BGP peer.
-/// `Unknown` is the compatibility default and is never inferred from packet
-/// addresses, transport ports, or the order in which peers appear.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub enum PeerRelationship {
-    #[default]
-    Unknown,
-    Internal,
-    External,
-}
-
-impl PeerRelationship {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Unknown => "unknown",
-            Self::Internal => "internal",
-            Self::External => "external",
-        }
-    }
-}
 
 fn peer_relationship_basis(configured: bool) -> &'static str {
     if configured {
@@ -84,82 +40,6 @@ fn effective_update_disposition(
     } else {
         known_disposition
     }
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct Prefix {
-    pub afi: u16,
-    pub safi: u8,
-    pub length: u8,
-    pub address: Vec<u8>,
-}
-impl Prefix {
-    pub fn ipv4(address: [u8; 4], length: u8) -> Result<Self> {
-        if length > 32 {
-            return Err(bad("bgp_prefix", 0, "IPv4 prefix longer than 32"));
-        }
-        Ok(Self {
-            afi: 1,
-            safi: 1,
-            length,
-            address: canonical(address.to_vec(), length),
-        })
-    }
-    pub fn ipv6(address: [u8; 16], length: u8) -> Result<Self> {
-        if length > 128 {
-            return Err(bad("bgp_prefix", 0, "IPv6 prefix longer than 128"));
-        }
-        Ok(Self {
-            afi: 2,
-            safi: 1,
-            length,
-            address: canonical(address.to_vec(), length),
-        })
-    }
-    fn json(&self) -> Json {
-        let address = if self.afi == 1 && self.address.len() == 4 {
-            Ipv4Addr::new(
-                self.address[0],
-                self.address[1],
-                self.address[2],
-                self.address[3],
-            )
-            .to_string()
-        } else if self.afi == 2 && self.address.len() == 16 {
-            let mut octets = [0u8; 16];
-            octets.copy_from_slice(&self.address);
-            Ipv6Addr::from(octets).to_string()
-        } else {
-            sha256::hex(&self.address)
-        };
-        Json::object([
-            ("afi", self.afi.into()),
-            ("safi", self.safi.into()),
-            ("length", self.length.into()),
-            ("address", address.into()),
-        ])
-    }
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct AsPathSegment {
-    pub kind: u8,
-    pub values: Vec<u32>,
-}
-
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub struct PathAttributes {
-    pub origin: Option<u8>,
-    pub as_path: Vec<AsPathSegment>,
-    pub next_hop: Option<String>,
-    pub med: Option<u32>,
-    pub local_preference: Option<u32>,
-    pub aggregator: Option<String>,
-    pub communities: Vec<u32>,
-    pub originator_id: Option<String>,
-    pub cluster_list: Vec<String>,
-    pub mp_reach: Vec<Prefix>,
-    pub mp_unreach: Vec<Prefix>,
 }
 
 /// Produce a source-neutral, versioned identity for one route candidate.
@@ -905,20 +785,6 @@ fn route_refresh_detail(b: &[u8]) -> Result<Json> {
         ),
         ("safi", u64::from(b[22]).into()),
     ]))
-}
-
-fn canonical(mut address: Vec<u8>, length: u8) -> Vec<u8> {
-    let full = usize::from(length / 8);
-    let remainder = length % 8;
-    if full < address.len() {
-        if remainder != 0 {
-            address[full] &= 0xff << (8 - remainder);
-        }
-        for byte in address.iter_mut().skip(full + usize::from(remainder != 0)) {
-            *byte = 0;
-        }
-    }
-    address
 }
 
 fn prefix_list(

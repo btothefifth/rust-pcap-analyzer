@@ -17,6 +17,9 @@ use pcap_evidence_core::{json::Json, sha256, Error, Result};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::net::{Ipv4Addr, Ipv6Addr};
 
+pub use crate::model::path_id::RoutePathId;
+pub use crate::model::prefix::PrefixIdentity;
+
 pub const SCHEMA: &str = "pcap-evidence.bgp.candidate-state.v1";
 const BOUNDARY_SCHEMA: &str = "pcap-evidence.bgp.candidate-boundary.v1";
 
@@ -60,37 +63,6 @@ impl ObservationKind {
             Self::RouteRefresh => "route_refresh",
             Self::Reset => "caller_reset",
         }
-    }
-}
-
-/// The exact normalized prefix key. Noncanonical IP addresses are rejected, not
-/// silently masked. Other AFI/SAFI values survive as unsupported observations.
-#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
-pub struct PrefixIdentity {
-    pub afi: u16,
-    pub safi: u8,
-    pub length: u8,
-    pub address: String,
-}
-
-/// The path identifier is part of an ADD-PATH route key. `Absent` is the
-/// ordinary non-ADD-PATH layout; an unresolved layout never reaches this type.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
-pub enum RoutePathId {
-    Absent,
-    Present(u32),
-}
-impl PrefixIdentity {
-    fn supported(&self) -> bool {
-        matches!(self.afi, 1 | 2) && matches!(self.safi, 1 | 2)
-    }
-    fn json(&self) -> Json {
-        Json::object([
-            ("afi", self.afi.into()),
-            ("safi", self.safi.into()),
-            ("length", self.length.into()),
-            ("address", self.address.clone().into()),
-        ])
     }
 }
 
