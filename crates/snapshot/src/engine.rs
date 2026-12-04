@@ -2,14 +2,18 @@
 use crate::capture::{CaptureIter, PacketMeta, ParseMode, RecordKind};
 use crate::correlate::{AttemptMatch, Transaction};
 use crate::dnp3::{self, Dnp3Result};
-use crate::fragment::{FragmentNotice, FragmentOutcome};
+use crate::fragment::FragmentNotice;
 use crate::modbus::{self, ModbusResult, Role};
 use crate::provenance::PacketId;
 use crate::sha256;
-use crate::tcp::{Assignment, FlowResult, HeaderDisposition, OverlapPolicy, TcpTracker};
-use crate::wire::{self, Checksum, ChecksumPolicy, Endpoint, Scope, Transport};
+use crate::tcp::{FlowResult, OverlapPolicy};
+use crate::wire::{ChecksumPolicy, Endpoint};
 use crate::{Error, ErrorCode, Limits, Result};
-use pcap_evidence_core::reassembly::{DirectTcp, Reassembly, Retired};
+use pcap_evidence_core::pipeline::{
+    Contexts, Decoder, EvictionPolicy, LayerWalk, NeverEvict, OnError, Overflow, Packet, WalkConfig,
+};
+
+mod ledger;
 
 #[derive(Clone, Debug)]
 pub struct Config {
@@ -235,13 +239,6 @@ fn each_packet<F: FnMut(&mut PacketObservation)>(
     }
     Ok(())
 }
-/// Release an expired set's rejected header, then report the set.
-fn retire(retired: Retired, tracker: &mut TcpTracker) -> Result<FragmentNotice> {
-    if let Some(resolution) = retired.resolution() {
-        resolution.apply(tracker, None)?;
-    }
-    Ok(retired.notice)
-}
 fn fragment_notice(packets: &mut [PacketObservation], notice: &FragmentNotice) -> Result<()> {
     each_packet(packets, &notice.packets, |packet| {
         packet.disposition = Disposition::FragmentIncomplete {
@@ -249,237 +246,56 @@ fn fragment_notice(packets: &mut [PacketObservation], notice: &FragmentNotice) -
         };
     })
 }
+/// The snapshot walk: direct decoding without tunnels, one reassembly context
+/// whose failures abort the analysis, and TCP loss witnesses.
+fn walk_config(config: &Config, capture: [u8; 32]) -> WalkConfig {
+    WalkConfig {
+        capture,
+        checksum_policy: config.checksum_policy,
+        decoder: Decoder::Direct,
+        loss_witnesses: true,
+        contexts: Contexts {
+            limits: config.limits.clone(),
+            // A direct decode has no tunnel path, so there is one context.
+            max: usize::MAX,
+            overflow: Overflow::EvictOldest,
+            fragments_only: false,
+            on_error: OnError::Fail,
+        },
+    }
+}
+
 pub fn analyze(input: &[u8], config: Config) -> Result<Analysis> {
     config.validate()?;
     if input.len() > config.limits.max_input_bytes {
         return Err(Error::limit("input_bytes"));
     }
     let identity = sha256::digest(input);
-    let mut fragments = Reassembly::new(config.limits.clone());
-    let classifier = DirectTcp {
-        policy: config.checksum_policy,
-    };
-    let mut tracker = TcpTracker::new(config.limits.clone(), config.idle_timeout_ns)?;
-    let mut packets = Vec::new();
-    let mut notices = Vec::new();
-    let mut datagrams = Vec::new();
-    let mut udp_retained = 0usize;
+    let mut walk = LayerWalk::new(walk_config(&config, identity));
+    let mut policy = NeverEvict::new(
+        config.limits.clone(),
+        config.idle_timeout_ns,
+        config.overlap_policy,
+    )?;
+    let mut ledger = ledger::Ledger::new(&config);
     let mut records = 0;
     let mut metadata_records = 0;
     let mut secret_blocks = 0;
     for record in CaptureIter::new(input, config.limits.clone(), config.parse_mode)? {
         let record = record?;
         records += 1;
-        let (metadata, data) = match record.packet() {
-            Some(p) => p,
-            None => {
-                metadata_records += 1;
-                if matches!(record.kind(), RecordKind::Secrets { .. }) {
-                    secret_blocks += 1;
-                }
-                continue;
+        let Some(packet) = Packet::of(&record) else {
+            metadata_records += 1;
+            if matches!(record.kind(), RecordKind::Secrets { .. }) {
+                secret_blocks += 1;
             }
-        };
-        for retired in fragments.expire(metadata.frame) {
-            let notice = retire(retired, &mut tracker)?;
-            fragment_notice(&mut packets, &notice)?;
-            notices.push(notice);
-        }
-        let id = PacketId {
-            capture: identity,
-            frame: metadata.frame,
-            record_offset: record.offset(),
-        };
-        if metadata.frame != packets.len() as u64 + 1 {
-            return Err(Error::new(
-                ErrorCode::Invariant,
-                record.offset(),
-                "frame",
-                "noncontiguous packet numbering",
-            ));
-        }
-        let mut warnings: Vec<_> = record.warnings().iter().map(|w| w.code).collect();
-        if metadata.captured_len < metadata.original_len {
-            warnings.push("snaplen_truncated_packet");
-        }
-        if metadata.timestamp.is_none() {
-            warnings.push("capture_timestamp_absent");
-        }
-        let time = metadata.timestamp.and_then(|t| t.unix_nanos().ok());
-        if metadata.timestamp.is_some() && time.is_none() {
-            warnings.push("timestamp_not_exact_in_nanoseconds");
-        }
-        packets.push(PacketObservation {
-            id,
-            metadata: metadata.clone(),
-            packet_sha256: sha256::digest(data),
-            source: None,
-            destination: None,
-            transport: None,
-            disposition: Disposition::Pending,
-            warnings,
-        });
-        let at = packets.len() - 1;
-        let scope = Scope {
-            section: metadata.section,
-            interface: metadata.interface,
-            link_interface: None,
-            vlans: Vec::new(),
-            tunnel: Default::default(),
-        };
-        let network = match wire::decode_packet(metadata.link_type, data, id, scope.clone()) {
-            Ok(d) => d,
-            Err(e) => {
-                if metadata.captured_len < metadata.original_len {
-                    if let Some((scope, segment)) = wire::snapped_tcp_with_policy(
-                        metadata.link_type,
-                        data,
-                        id,
-                        scope,
-                        config.checksum_policy,
-                    ) {
-                        tracker.observe_header(
-                            scope,
-                            id,
-                            time,
-                            segment,
-                            HeaderDisposition::Omitted,
-                        )?;
-                    }
-                }
-                packets[at].disposition = Disposition::Rejected {
-                    code: e.code.as_str(),
-                    detail: e.to_string(),
-                };
-                continue;
-            }
-        };
-        if network.ip_checksum == Checksum::Invalid {
-            packets[at].warnings.push("invalid_ipv4_checksum_observed");
-        }
-        if config.checksum_policy == ChecksumPolicy::RequireValid
-            && network.ip_checksum == Checksum::Invalid
-        {
-            packets[at].disposition = Disposition::Rejected {
-                code: "checksum",
-                detail: "IPv4 checksum rejected by configured policy".into(),
-            };
             continue;
-        }
-        let (datagram, mut contributors) = match fragments
-            .push(network, metadata.frame, &[], &classifier)
-            .apply(&mut tracker, time)?
-        {
-            FragmentOutcome::Pending => {
-                packets[at].disposition = Disposition::FragmentPending;
-                continue;
-            }
-            FragmentOutcome::Rejected(notice) => {
-                fragment_notice(&mut packets, &notice)?;
-                notices.push(notice);
-                continue;
-            }
-            FragmentOutcome::Complete(d, ids) => (d, ids),
         };
-        if contributors.is_empty() {
-            contributors.push(id);
-        }
-        let transport = match wire::decode_transport(&datagram, config.checksum_policy) {
-            Ok(t) => t,
-            Err(e) => {
-                if let Some(observation) = wire::tcp_header_observation(&datagram) {
-                    tracker.resolve_reassembly(
-                        datagram.scope.clone(),
-                        observation.header,
-                        &contributors,
-                    );
-                }
-                each_packet(&mut packets, &contributors, |p| {
-                    p.disposition = Disposition::Rejected {
-                        code: e.code.as_str(),
-                        detail: e.to_string(),
-                    };
-                })?;
-                continue;
-            }
-        };
-        let datagram_scope = datagram.scope.clone();
-        match transport {
-            Transport::Tcp(segment) => {
-                let source = segment.source;
-                let destination = segment.destination;
-                let checksum = segment.checksum;
-                let assignment =
-                    tracker.ingest_with_packets(datagram.scope, &contributors, time, segment)?;
-                each_packet(&mut packets, &contributors, |p| {
-                    p.source = Some(source);
-                    p.destination = Some(destination);
-                    p.transport = Some("tcp");
-                    if checksum == Checksum::Invalid {
-                        p.warnings.push("invalid_tcp_checksum_observed");
-                    } else if checksum == Checksum::NotChecked {
-                        p.warnings.push("unsupported_tcp_checksum_operands");
-                    }
-                    p.disposition = match &assignment {
-                        Assignment::Assigned { flow_id, direction } => Disposition::Tcp {
-                            flow: *flow_id,
-                            direction: *direction,
-                        },
-                        Assignment::Ambiguous { candidate_flow_ids } => Disposition::Ambiguous {
-                            flows: candidate_flow_ids.clone(),
-                        },
-                        Assignment::Unassigned { reason } => Disposition::Rejected {
-                            code: reason,
-                            detail: "cannot safely assign a connection generation".into(),
-                        },
-                    };
-                })?;
-            }
-            Transport::Udp(datagram) => {
-                each_packet(&mut packets, &contributors, |p| {
-                    p.source = Some(datagram.source);
-                    p.destination = Some(datagram.destination);
-                    p.transport = Some("udp");
-                    p.disposition = Disposition::Udp;
-                    if datagram.checksum == Checksum::Invalid {
-                        p.warnings.push("invalid_udp_checksum_observed");
-                    } else if datagram.checksum == Checksum::NotChecked {
-                        p.warnings.push("unsupported_udp_checksum_operands");
-                    }
-                })?;
-                if !datagram.payload.is_empty()
-                    && (config.dnp3_ports.contains(&datagram.source.port)
-                        || config.dnp3_ports.contains(&datagram.destination.port))
-                {
-                    if datagrams.len() >= config.limits.max_protocol_messages {
-                        return Err(Error::limit("udp_applications"));
-                    }
-                    let retained = udp_retained
-                        .checked_add(datagram.payload.len())
-                        .ok_or_else(|| Error::limit("udp_retained_payload"))?;
-                    if retained > config.limits.max_retained_payload {
-                        return Err(Error::limit("udp_retained_payload"));
-                    }
-                    if let Some(application) = crate::datagram::analyze_udp(
-                        &datagram_scope,
-                        &datagram,
-                        &contributors,
-                        &config.dnp3_ports,
-                        &config.limits,
-                    )? {
-                        datagrams.push(application);
-                        udp_retained = retained;
-                    }
-                }
-            }
-        }
+        walk.packet(&packet, &mut ledger, &mut policy)?;
     }
     // The tracker finishes immediately afterwards and ignores rejected prefixes.
-    for Retired { notice, .. } in fragments.finish() {
-        fragment_notice(&mut packets, &notice)?;
-        notices.push(notice);
-    }
-    if packets.iter().any(|p| {
+    walk.finish(&mut ledger)?;
+    if ledger.packets.iter().any(|p| {
         matches!(
             p.disposition,
             Disposition::Pending | Disposition::FragmentPending
@@ -492,7 +308,14 @@ pub fn analyze(input: &[u8], config: Config) -> Result<Analysis> {
             "nonterminal packet disposition remains at EOF",
         ));
     }
-    let flows = tracker.finish(config.overlap_policy)?;
+    policy.finish(&mut ledger)?;
+    let ledger::Ledger {
+        mut packets,
+        notices,
+        datagrams,
+        flows,
+        ..
+    } = ledger;
     let mut applications = Vec::new();
     for flow in &flows {
         each_packet(&mut packets, &flow.outside_syn_span, |p| {

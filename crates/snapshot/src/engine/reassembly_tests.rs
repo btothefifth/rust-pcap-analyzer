@@ -1,8 +1,19 @@
 use super::*;
 use crate::correlate::transactions_with_flows;
+use crate::fragment::FragmentOutcome;
 use crate::provenance::EvidenceBytes;
-use crate::wire::{ChecksumContext, FragmentInfo};
-use pcap_evidence_core::reassembly::PrefixVerdict;
+use crate::tcp::TcpTracker;
+use crate::wire::{self, ChecksumContext, FragmentInfo, Scope, Transport};
+use pcap_evidence_core::reassembly::{DirectTcp, PrefixVerdict, Reassembly, Retired};
+
+/// Release an expired set's rejected header, then report the set, as the
+/// snapshot walk does.
+fn retire(retired: Retired, tracker: &mut TcpTracker) -> Result<FragmentNotice> {
+    if let Some(resolution) = retired.resolution() {
+        resolution.apply(tracker, None)?;
+    }
+    Ok(retired.notice)
+}
 
 #[test]
 fn pending_checksum_verdict_keeps_its_capture_witness_until_retirement() {
