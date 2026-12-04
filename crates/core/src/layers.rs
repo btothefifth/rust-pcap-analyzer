@@ -858,12 +858,25 @@ pub fn inspect_scheduled_tcp_path(
 mod tests {
     use super::*;
     use crate::{
-        fragment::{FragmentOutcome, FragmentReassembler},
+        fragment::{FragmentOutcome, FragmentReassembler, Mode, PrefixInspector},
         provenance::PacketId,
         wire::{Checksum, ChecksumContext, FragmentInfo},
         Limits,
     };
     use pcap_evidence_testkit::tiny_capture;
+
+    /// A prefix inspector made of one classifier closure; disputes never occur here.
+    struct Classify<F>(F);
+    impl<V, F: FnMut(&Datagram, &[PacketId]) -> (Option<usize>, Option<V>)> PrefixInspector<V>
+        for Classify<F>
+    {
+        fn inspect(&mut self, prefix: &Datagram, ids: &[PacketId]) -> (Option<usize>, Option<V>) {
+            (self.0)(prefix, ids)
+        }
+        fn inspect_disputed(&mut self, _: &Datagram, _: &[PacketId]) -> Option<usize> {
+            None
+        }
+    }
 
     fn fragment_input(
         frame: &[u8],
@@ -936,7 +949,14 @@ mod tests {
             let d = fragment_input(&frame, range, true, sequence);
             assert!(matches!(
                 reassembler
-                    .push_caching_prefix(d, sequence, &[], Some(&mut inspect))
+                    .admit(
+                        d,
+                        sequence,
+                        &[],
+                        Mode::Observing,
+                        &mut Classify(&mut inspect)
+                    )
+                    .outcome
                     .unwrap(),
                 FragmentOutcome::Pending
             ));
@@ -994,23 +1014,26 @@ mod tests {
                     } else {
                         assert!(ip.cached_prefix(&d).is_none());
                     }
-                    let result = ip.push_caching_prefix(
-                        d,
-                        sequence,
-                        &[],
-                        Some(&mut |prefix, ids| {
-                            let mut next = None;
-                            let header = inspect_scheduled_tcp_path(
-                                prefix,
-                                4,
-                                HeaderUse::Loss(wire::ChecksumPolicy::RequireValid),
-                                &mut next,
-                            )
-                            .unwrap();
-                            calls.push((sequence, header.is_some(), ids.len()));
-                            (next, Some(header))
-                        }),
-                    );
+                    let result = ip
+                        .admit(
+                            d,
+                            sequence,
+                            &[],
+                            Mode::Observing,
+                            &mut Classify(|prefix: &Datagram, ids: &[PacketId]| {
+                                let mut next = None;
+                                let header = inspect_scheduled_tcp_path(
+                                    prefix,
+                                    4,
+                                    HeaderUse::Loss(wire::ChecksumPolicy::RequireValid),
+                                    &mut next,
+                                )
+                                .unwrap();
+                                calls.push((sequence, header.is_some(), ids.len()));
+                                (next, Some(header))
+                            }),
+                        )
+                        .outcome;
                     if i == cap {
                         assert_eq!(result.err().unwrap().field, "fragments_per_set");
                         break;
@@ -1042,12 +1065,13 @@ mod tests {
         for fragments in [16, 32, 64] {
             let mut ip = FragmentReassembler::new(Limits::default());
             let mut inspected = Vec::new();
-            let mut inspect = |prefix: &Datagram, _: &[PacketId]| {
+            // Settled at once: additional bytes cannot change the classification.
+            let mut inspect = |prefix: &Datagram, _: &[PacketId]| -> (Option<usize>, Option<()>) {
                 assert!(inspect_tcp_path(prefix, 4, HeaderUse::Resolve)
                     .unwrap()
                     .is_none());
                 inspected.push(prefix.payload.len());
-                true
+                (None, None)
             };
             for i in 0..fragments {
                 let mut bytes = [0; 64];
@@ -1085,8 +1109,15 @@ mod tests {
                     checksum_context: ChecksumContext::BaseAddresses,
                 };
                 assert!(matches!(
-                    ip.push_observing_prefix(datagram, frame, &[], Some(&mut inspect))
-                        .unwrap(),
+                    ip.admit(
+                        datagram,
+                        frame,
+                        &[],
+                        Mode::Observing,
+                        &mut Classify(&mut inspect)
+                    )
+                    .outcome
+                    .unwrap(),
                     FragmentOutcome::Pending
                 ));
             }

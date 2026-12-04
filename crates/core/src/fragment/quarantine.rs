@@ -1,5 +1,8 @@
 //! Disputed fragment sets: conflicting bytes or lengths quarantine a set.
-use super::set::{append_pending, update_metadata, Assembly, Part};
+use super::prefix::PrefixInspector;
+use super::set::{
+    append_pending, update_metadata, Assembly, Disputed, Mode, Part, ReassemblyStats,
+};
 use crate::provenance::{EvidenceBytes, PacketId};
 use crate::wire::{Datagram, FragmentInfo};
 use crate::{Error, Result};
@@ -17,9 +20,10 @@ impl<V> Assembly<V> {
         arrival: &Datagram,
         info: &FragmentInfo,
         end: usize,
-        observing: bool,
+        mode: Mode,
+        stats: &mut ReassemblyStats,
     ) -> Option<Quarantine> {
-        let conflict = self.conflict(arrival, info, end);
+        let conflict = self.conflict(arrival, info, end, stats);
         let (code, bound) = match self.disputed_at {
             Some(old) => (
                 "fragment_set_quarantined",
@@ -28,7 +32,7 @@ impl<V> Assembly<V> {
             None => conflict?,
         };
         let stop = end.min(bound);
-        let piece_len = if observing
+        let piece_len = if mode == Mode::Observing
             && self.next_inspection_len.is_some_and(|next| next <= bound)
             && stop > self.prefix.payload.len()
         {
@@ -49,8 +53,9 @@ impl<V> Assembly<V> {
         info: &FragmentInfo,
         plan: Quarantine,
         admitted_packets: Option<Vec<PacketId>>,
-        invalidate: &mut impl FnMut(Option<&Datagram>, Option<V>, &[PacketId]) -> Option<usize>,
-    ) -> Result<()> {
+        mode: Mode,
+        inspector: &mut dyn PrefixInspector<V>,
+    ) -> Result<Disputed<V>> {
         let retained = admitted_packets.is_some();
         let start = self.prefix.payload.len();
         let mut preview = None;
@@ -108,14 +113,18 @@ impl<V> Assembly<V> {
                 more: true,
             });
             prefix.declared_payload_len = length + 1;
-            let next = invalidate(Some(prefix), previous, &self.packets);
+            let next = match mode {
+                Mode::Observing => inspector.inspect_disputed(prefix, &self.packets),
+                Mode::Replay => None,
+            };
             if retained {
                 self.next_inspection_len = next.map(|n| n.max(length + 1));
             }
-        } else {
-            invalidate(None, previous, &self.packets);
         }
-        Ok(())
+        Ok(Disputed {
+            retracted: previous,
+            packets: self.packets.clone(),
+        })
     }
 
     fn conflict(
@@ -123,6 +132,7 @@ impl<V> Assembly<V> {
         datagram: &Datagram,
         info: &FragmentInfo,
         end: usize,
+        stats: &mut ReassemblyStats,
     ) -> Option<(&'static str, usize)> {
         if self
             .disputed_at
@@ -147,8 +157,7 @@ impl<V> Assembly<V> {
                 let incoming = &datagram.payload.data()[start - info.offset..stop - info.offset];
                 let retained =
                     &part.data(&self.prefix.payload)[start - part.start..stop - part.start];
-                #[cfg(test)]
-                super::tests::OVERLAP_COMPARISONS.set(super::tests::OVERLAP_COMPARISONS.get() + 1);
+                stats.overlap_comparisons += 1;
                 if incoming != retained {
                     let first = incoming
                         .iter()

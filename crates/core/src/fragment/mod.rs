@@ -3,8 +3,10 @@ mod prefix;
 mod quarantine;
 mod set;
 
-pub use prefix::{CachedPrefixObserver, PrefixObserver};
-pub use set::{FragmentNotice, FragmentOutcome, FragmentReassembler};
+pub use prefix::{NoInspection, PrefixInspector};
+pub use set::{
+    Disputed, FragmentNotice, FragmentOutcome, FragmentReassembler, Mode, Pushed, ReassemblyStats,
+};
 
 #[cfg(test)]
 mod tests {
@@ -12,8 +14,6 @@ mod tests {
     use crate::provenance::{EvidenceBytes, PacketId};
     use crate::wire::{Checksum, ChecksumContext, Datagram, FragmentInfo, Scope};
     use crate::Limits;
-    use std::cell::Cell;
-    thread_local! { pub(super) static OVERLAP_COMPARISONS: Cell<usize> = const { Cell::new(0) }; }
 
     #[test]
     fn plain_quarantine_keeps_notices_without_comparing_payload_again() {
@@ -23,7 +23,7 @@ mod tests {
             ..Limits::default()
         });
         let mut packets = Vec::new();
-        OVERLAP_COMPARISONS.set(0);
+        assert_eq!(sets.stats().overlap_comparisons, 0);
         for frame in 1..=5 {
             let packet = PacketId {
                 capture: [0; 32],
@@ -77,8 +77,8 @@ mod tests {
                 }
             }
             assert_eq!(
-                OVERLAP_COMPARISONS.get(),
-                usize::from(frame >= 2),
+                sets.stats().overlap_comparisons,
+                u64::from(frame >= 2),
                 "frame {frame}"
             );
         }

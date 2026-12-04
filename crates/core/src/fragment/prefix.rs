@@ -5,13 +5,32 @@ use crate::provenance::PacketId;
 use crate::wire::{Datagram, FragmentInfo};
 use crate::Result;
 
-/// The observed datagram prefix and all packets contributing to its fragment set.
-pub type PrefixObserver<'a> = dyn FnMut(&Datagram, &[PacketId]) -> bool + 'a;
+/// Classifies the contiguous prefix of a fragment set while it is observed.
+/// Both methods receive every packet contributing to the set.
+pub trait PrefixInspector<V> {
+    /// Classify an agreed prefix. Return the next contiguous length worth
+    /// inspecting (None once more bytes cannot change the classification) and
+    /// an optional verdict to reuse for identical offset-zero fragments. A
+    /// fragment refused at the capacity limit may supply header evidence here;
+    /// only a successful Complete outcome delivers a datagram to the caller.
+    fn inspect(&mut self, prefix: &Datagram, packets: &[PacketId]) -> (Option<usize>, Option<V>);
 
-/// Returns the next contiguous length worth inspecting and an optional verdict
-/// to reuse for identical offset-zero fragments.
-pub type CachedPrefixObserver<'a, V> =
-    dyn FnMut(&Datagram, &[PacketId]) -> (Option<usize>, Option<V>) + 'a;
+    /// Classify the agreed prefix of a quarantined set, for loss attribution
+    /// only. Return the next useful prefix length, or None when settled.
+    fn inspect_disputed(&mut self, agreed: &Datagram, packets: &[PacketId]) -> Option<usize>;
+}
+
+/// The inspector of a [`super::Mode::Replay`] reassembler. It is never consulted.
+pub struct NoInspection;
+
+impl<V> PrefixInspector<V> for NoInspection {
+    fn inspect(&mut self, _: &Datagram, _: &[PacketId]) -> (Option<usize>, Option<V>) {
+        (None, None)
+    }
+    fn inspect_disputed(&mut self, _: &Datagram, _: &[PacketId]) -> Option<usize> {
+        None
+    }
+}
 
 impl<V> FragmentReassembler<V> {
     /// Last classification for this set. It describes previously inspected bytes.
@@ -65,7 +84,7 @@ impl<V> Assembly<V> {
         info: &FragmentInfo,
         end: usize,
         packets: &[PacketId],
-        inspect: &mut CachedPrefixObserver<'_, V>,
+        inspector: &mut dyn PrefixInspector<V>,
     ) -> Result<()> {
         let contiguous = self.prefix.payload.len();
         let extends = info.offset <= contiguous && end > contiguous;
@@ -86,7 +105,7 @@ impl<V> Assembly<V> {
             return Ok(());
         }
         set_prefix_extent(&mut prefix, self.end.or((!info.more).then_some(end)));
-        inspect(&prefix, packets);
+        inspector.inspect(&prefix, packets);
         Ok(())
     }
 }

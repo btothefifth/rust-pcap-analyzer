@@ -10,7 +10,9 @@ use crate::{
 use pcap_evidence::protocol::ProbeTransport;
 use pcap_evidence_core::{
     capture::{CaptureReader, PacketMeta, RecordKind},
-    fragment::{FragmentNotice, FragmentOutcome, FragmentReassembler},
+    fragment::{
+        Disputed, FragmentNotice, FragmentOutcome, FragmentReassembler, Mode, PrefixInspector,
+    },
     json::Json,
     layers::{self as network, Decoded, TcpWitness},
     provenance::{EvidenceBytes, PacketId},
@@ -218,6 +220,24 @@ impl PrefixVerdict {
             Self::Rejected(h) => Some((h, HeaderDisposition::RejectedPrefix)),
             Self::Unidentified => None,
         }
+    }
+}
+/// Adapts the two prefix callbacks of `State::layers` to the reassembler.
+struct Callbacks<F, G>(F, G);
+impl<V, F, G> PrefixInspector<V> for Callbacks<F, G>
+where
+    F: FnMut(&wire::Datagram, &[PacketId]) -> (Option<usize>, Option<V>),
+    G: FnMut(&wire::Datagram) -> Option<usize>,
+{
+    fn inspect(
+        &mut self,
+        prefix: &wire::Datagram,
+        packets: &[PacketId],
+    ) -> (Option<usize>, Option<V>) {
+        (self.0)(prefix, packets)
+    }
+    fn inspect_disputed(&mut self, agreed: &wire::Datagram, _: &[PacketId]) -> Option<usize> {
+        (self.1)(agreed)
     }
 }
 struct FragSlot {
@@ -452,8 +472,7 @@ impl<'a> State<'a> {
         d: wire::Datagram,
         frame: u64,
         ancestors: &[PacketId],
-        inspect: &mut pcap_evidence_core::fragment::CachedPrefixObserver<'_, PrefixVerdict>,
-        mut inspect_disputed: impl FnMut(&wire::Datagram) -> Option<usize>,
+        inspector: &mut dyn PrefixInspector<PrefixVerdict>,
     ) -> Result<LayerReassembly> {
         let path = &d.scope.tunnel.clone();
         if !self.fragments.contains_key(path) {
@@ -486,28 +505,24 @@ impl<'a> State<'a> {
             );
         }
         let contributors = d.payload.packets();
-        let mut quarantined = false;
-        let result = {
+        let pushed = {
             let slot = self
                 .fragments
                 .get_mut(path)
                 .ok_or_else(|| Error::limit("fragment_context"))?;
             slot.last_frame = frame;
-            slot.reassembler.push_with_invalidation(
-                d,
-                frame,
-                ancestors,
-                Some(inspect),
-                |agreed, previous, packets| {
-                    quarantined = true;
-                    if let Some(verdict) = previous {
-                        verdict.invalidate(&mut self.active, packets);
-                    }
-                    agreed.and_then(&mut inspect_disputed)
-                },
-            )
+            slot.reassembler
+                .admit(d, frame, ancestors, Mode::Observing, inspector)
         };
-        match result {
+        let quarantined = pushed.disputed.is_some();
+        if let Some(Disputed {
+            retracted: Some(verdict),
+            packets,
+        }) = &pushed.disputed
+        {
+            verdict.invalidate(&mut self.active, packets);
+        }
+        match pushed.outcome {
             Ok(FragmentOutcome::Pending) => Ok(LayerReassembly::Incomplete {
                 quarantined,
                 retained: true,
@@ -776,16 +791,21 @@ impl<'a> State<'a> {
             (next, Some(verdict))
         };
         let mut agreed_header = None;
-        let reassembly = self.reassemble(d, frame, ancestors, &mut inspect, |prefix| {
-            match network::agreed_tcp_header(prefix, max_depth) {
+        let inspect_disputed =
+            |prefix: &wire::Datagram| match network::agreed_tcp_header(prefix, max_depth) {
                 Ok(observation) => {
                     agreed_header = observation.map(|h| h.witness);
                     None
                 }
                 Err(e) => (e.code == pcap_evidence_core::ErrorCode::Truncated)
                     .then(|| prefix.payload.len() + 1),
-            }
-        })?;
+            };
+        let reassembly = self.reassemble(
+            d,
+            frame,
+            ancestors,
+            &mut Callbacks(&mut inspect, inspect_disputed),
+        )?;
         let (datagram, mut contributors) = match reassembly {
             LayerReassembly::Complete(d, ids) => (*d, ids),
             LayerReassembly::Incomplete {

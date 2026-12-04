@@ -1,7 +1,8 @@
 use crate::common;
 use common::*;
-use pcap_evidence::fragment::{FragmentOutcome, FragmentReassembler};
+use pcap_evidence::fragment::{FragmentOutcome, FragmentReassembler, Mode, PrefixInspector};
 use pcap_evidence::provenance::EvidenceBytes;
+use pcap_evidence::provenance::PacketId;
 use pcap_evidence::tcp::*;
 use pcap_evidence::wire::*;
 use pcap_evidence::{ErrorCode, Limits};
@@ -402,6 +403,22 @@ fn conflicting_ipv4_fragments_quarantine_set() {
     ));
     assert_eq!(r.finish()[0].code, "fragment_quarantine_at_eof");
 }
+/// A prefix inspector made of a classifier closure and a closure that sees
+/// each agreed prefix of a quarantined set.
+struct Inspect<F, G>(F, G);
+impl<F, G> PrefixInspector<()> for Inspect<F, G>
+where
+    F: FnMut(&Datagram, &[PacketId]) -> (Option<usize>, Option<()>),
+    G: FnMut(&Datagram) -> Option<usize>,
+{
+    fn inspect(&mut self, prefix: &Datagram, ids: &[PacketId]) -> (Option<usize>, Option<()>) {
+        (self.0)(prefix, ids)
+    }
+    fn inspect_disputed(&mut self, agreed: &Datagram, _: &[PacketId]) -> Option<usize> {
+        (self.1)(agreed)
+    }
+}
+
 #[test]
 fn quarantine_exposes_only_the_contiguous_agreed_prefix() {
     // An opaque record spells the alphabet. The two suffix observations
@@ -428,30 +445,33 @@ fn quarantine_exposes_only_the_contiguous_agreed_prefix() {
         for (index, piece) in order.into_iter().enumerate() {
             let (offset, bytes) = pieces[piece];
             let frame = index as u64 + 1;
-            let outcome = sets.push_with_invalidation(
-                fragment(offset, true, bytes, frame, false),
-                frame,
-                &[],
-                Some(&mut |_, _| (Some(5), None)),
-                |prefix, _, _| {
-                    if let Some(prefix) = prefix {
-                        assert!(prefix.fragment.is_some());
-                        assert!(prefix.declared_payload_len > prefix.payload.len());
-                        for span in prefix.payload.spans() {
-                            let (_, source) = pieces[order[span.packet.frame as usize - 1]];
-                            let source_start = span.packet_start - 54;
-                            let stop = source_start + span.end - span.start;
-                            assert_eq!(
-                                &prefix.payload.data()[span.start..span.end],
-                                &source[source_start..stop]
-                            );
-                        }
-                        assert!(prefix.payload.validate());
-                        observed = Some(prefix.payload.data().to_vec());
-                    }
-                    None
-                },
-            );
+            let outcome = sets
+                .admit(
+                    fragment(offset, true, bytes, frame, false),
+                    frame,
+                    &[],
+                    Mode::Observing,
+                    &mut Inspect(
+                        |_: &Datagram, _: &[PacketId]| (Some(5), None),
+                        |prefix: &Datagram| {
+                            assert!(prefix.fragment.is_some());
+                            assert!(prefix.declared_payload_len > prefix.payload.len());
+                            for span in prefix.payload.spans() {
+                                let (_, source) = pieces[order[span.packet.frame as usize - 1]];
+                                let source_start = span.packet_start - 54;
+                                let stop = source_start + span.end - span.start;
+                                assert_eq!(
+                                    &prefix.payload.data()[span.start..span.end],
+                                    &source[source_start..stop]
+                                );
+                            }
+                            assert!(prefix.payload.validate());
+                            observed = Some(prefix.payload.data().to_vec());
+                            None
+                        },
+                    ),
+                )
+                .outcome;
             if index >= capacity {
                 assert!(matches!(outcome, Err(e) if e.code == ErrorCode::LimitExceeded));
             } else {
@@ -483,8 +503,7 @@ fn quarantine_charges_only_retained_bytes_and_schedules_only_retained_progress()
             ..Limits::default()
         };
         let mut sets = FragmentReassembler::<()>::with_prefix_cache(limits);
-        let mut inspect =
-            |_: &Datagram, _: &[pcap_evidence::provenance::PacketId]| (Some(next), None);
+        let mut inspect = |_: &Datagram, _: &[PacketId]| (Some(next), None);
         for (i, d) in [
             fragment(0, true, b"abcd", 1, false),
             fragment(8, true, b"ijkl", 2, false),
@@ -494,25 +513,31 @@ fn quarantine_charges_only_retained_bytes_and_schedules_only_retained_progress()
         .enumerate()
         {
             assert!(matches!(
-                sets.push_caching_prefix(d, i as u64 + 1, &[], Some(&mut inspect))
-                    .unwrap(),
+                sets.admit(
+                    d,
+                    i as u64 + 1,
+                    &[],
+                    Mode::Observing,
+                    &mut Inspect(&mut inspect, |_: &Datagram| None),
+                )
+                .outcome
+                .unwrap(),
                 FragmentOutcome::Pending
             ));
         }
         let mut previews = Vec::new();
         let mut disputed = |sets: &mut FragmentReassembler<()>, bytes: &[u8], frame| {
-            sets.push_with_invalidation(
+            sets.admit(
                 fragment(4, true, bytes, frame, false),
                 frame,
                 &[],
-                Some(&mut inspect),
-                |prefix, _, _| {
-                    if let Some(d) = prefix {
-                        previews.push(d.payload.data().to_vec());
-                    }
+                Mode::Observing,
+                &mut Inspect(&mut inspect, |d: &Datagram| {
+                    previews.push(d.payload.data().to_vec());
                     None
-                },
+                }),
             )
+            .outcome
         };
         let first = disputed(&mut sets, b"efghX", 4);
         if next == 5 {
