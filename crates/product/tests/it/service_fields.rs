@@ -1,5 +1,6 @@
 #![cfg(feature = "industrial")]
 use pcap_evidence_product::protocols::Protocol;
+use pcap_evidence_testkit::json;
 fn bacnet(apdu: &[u8]) -> Vec<u8> {
     let mut b = vec![0x81, 10, 0, 0, 1, 0];
     b.extend_from_slice(apdu);
@@ -84,7 +85,10 @@ fn cip_logical_paths_preserve_order_and_duplicate_segments() {
     let b = enip(&[0x20, 1, 0x24, 2, 0x30, 3, 0x30, 4]);
     let d = Protocol::Enip.decode(&b).unwrap();
     let s = d.json().encode();
-    assert_eq!(s.matches("\"kind\":\"attribute\"").count(), 2);
+    assert_eq!(
+        json::count_members(&[json::document(&s)], "kind", "attribute"),
+        2
+    );
     assert!(s.contains("path_segments"));
 }
 #[test]

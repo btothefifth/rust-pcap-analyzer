@@ -26,6 +26,7 @@ use pcap_evidence_core::{
     provenance::{EvidenceBytes, PacketId},
     sha256, ErrorCode,
 };
+use pcap_evidence_testkit::json::{self, Value};
 
 fn digest(b: &[u8]) -> String {
     sha256::hex(&sha256::digest(b))
@@ -304,10 +305,7 @@ fn changed_content_at_an_existing_ordinal_is_retained_and_quarantined() {
     assert!(r.is_quarantined());
     assert!(r.candidate_state().is_err());
     assert_eq!(r.records()[0].alternatives().len(), 1);
-    assert!(r
-        .receipt()
-        .encode()
-        .contains("\"candidate_state_sha256\":null"));
+    assert!(json::document(r.receipt().encode()).any_member("candidate_state_sha256", &Value::Null));
     let after = r.receipt().encode().to_owned();
     assert_eq!(
         r.apply(&conflict).unwrap().status,
@@ -720,10 +718,9 @@ fn signed_time_unknown_time_and_uncertainty_are_preserved_in_input_order() {
         );
     }
     assert!(r.receipt().encode().contains("-9223372036854775808"));
-    assert!(r
-        .receipt()
-        .encode()
-        .contains("\"reported_uncertainty_ns\":null"));
+    assert!(
+        json::document(r.receipt().encode()).any_member("reported_uncertainty_ns", &Value::Null)
+    );
 }
 #[test]
 fn explicit_zero_uncertainty_and_unknown_clock_are_not_interchanged() {
@@ -1072,7 +1069,7 @@ fn a_final_feed_can_supply_generic_association_but_not_a_causal_claim() {
         result.associations()[0].status,
         AssociationStatus::CompatibleCandidate
     );
-    assert!(result.encode().contains("\"causality_established\":false"));
+    assert!(json::document(result.encode()).any_member("causality_established", &false));
     assert_eq!(
         receipt.encode(),
         r.association_receipt(&route_context(), &Limits::default())
@@ -1110,7 +1107,7 @@ fn final_does_not_upgrade_unknown_record_coverage_and_quarantine_blocks_associat
     assert!(r
         .association_receipt(&route_context(), &Limits::default())
         .is_err());
-    assert!(r.receipt().encode().contains("\"quarantined\":true"));
+    assert!(json::document(r.receipt().encode()).any_member("quarantined", &true));
 }
 #[test]
 fn association_does_not_infer_namespace_or_allow_clock_override() {

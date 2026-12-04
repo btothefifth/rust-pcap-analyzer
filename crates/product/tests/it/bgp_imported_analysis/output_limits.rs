@@ -14,10 +14,17 @@ fn effectful_changes_output_admits_exact_and_one_below_all_owned_dimensions() {
         ..Limits::default()
     };
     let expected = f.store.changes(&q, &high).unwrap();
-    assert!(expected.contains("\"native_continuity\":[{"));
+    let document = json::document(&expected);
+    assert!(document
+        .find_all("native_continuity")
+        .iter()
+        .any(|value| value
+            .as_array()
+            .and_then(<[Value]>::first)
+            .is_some_and(|first| first.as_object().is_some())));
     // Independent JSON traversal checks the complete public projection rather
     // than reusing product node/span counters.
-    let (nodes, spans) = census(&json::document(&expected));
+    let (nodes, spans) = census(&document);
     let counts = [nodes, spans];
     // Locate each owning admission frontier without weakening any other cap.
     // This tests the complete effectful public document, not just its carrier.

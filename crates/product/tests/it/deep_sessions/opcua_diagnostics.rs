@@ -71,8 +71,12 @@ fn opcua_complete_singleton_write_response_uses_explicit_security_context() {
     )
     .unwrap();
     assert!(report.notes.is_empty());
-    assert!(field(&report, "service")
-        .encode()
-        .contains("\"localized_text\":\"0\""));
-    assert!(!field(&report, "service").encode().contains("\"locale\""));
+    let service = pcap_evidence_testkit::json::document(field(&report, "service").encode());
+    assert!(service.any_member("localized_text", "0"));
+    // Neither a member nor a string value named "locale" appears.
+    assert!(service.find_all("locale").is_empty());
+    assert!(!service
+        .descendants()
+        .iter()
+        .any(|value| **value == "locale"));
 }

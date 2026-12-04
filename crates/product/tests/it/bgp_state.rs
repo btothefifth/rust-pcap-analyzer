@@ -12,6 +12,7 @@ use pcap_evidence_core::{
     provenance::{EvidenceBytes, PacketId},
     sha256, ErrorCode,
 };
+use pcap_evidence_testkit::json;
 
 fn get<'a>(value: &'a Json, key: &str) -> &'a Json {
     let Json::Object(fields) = value else {
@@ -703,11 +704,10 @@ fn metadata_and_timestamps_never_select_best_path_or_sort_observations() {
     state.apply(observe(&older, scope)).unwrap();
     assert_eq!(state.routes()[0].alternatives.len(), 2);
     assert_eq!(state.observations()[0].source().record_id, "a");
-    assert!(state.encode().contains("\"best_path_selected\":false"));
-    assert!(state.encode().contains("\"rib_established\":false"));
-    assert!(state
-        .encode()
-        .contains("\"source_authority_established\":false"));
+    let document = json::document(state.encode());
+    assert!(document.any_member("best_path_selected", &false));
+    assert!(document.any_member("rib_established", &false));
+    assert!(document.any_member("source_authority_established", &false));
 }
 
 #[test]
@@ -769,7 +769,7 @@ fn imported_and_captured_share_state_shape_without_sharing_authority() {
     );
     for s in [&a, &b] {
         assert!(s.encode().contains("pcap-evidence.bgp.candidate-state.v1"));
-        assert!(s.encode().contains("\"causality_established\":false"));
+        assert!(json::document(s.encode()).any_member("causality_established", &false));
     }
     assert_eq!(
         get(a.observations()[0].normalized(), "evidence"),

@@ -8,6 +8,7 @@ use pcap_evidence_product::deep::{
     Context, Limits, Status,
 };
 use pcap_evidence_protocols::report::{self as semantics, Status as SemanticStatus};
+use pcap_evidence_testkit::json;
 
 const VECTORS: &str = include_str!("../../../snapshot/tests/fixtures/dnp3_workflows.hex");
 fn wire(name: &str, frame: u64) -> EvidenceBytes {
@@ -177,16 +178,25 @@ fn deep_continuation_group70_short_child_rejects_without_objects_and_valid_sibli
     let completed = &valid_output[0].report;
     assert!(completed.json().encode().contains("link_frame_evidence"));
     let text = completed.json().encode();
+    let document = json::document(&text);
     let source_hash =
         pcap_evidence_core::sha256::hex(&pcap_evidence_core::sha256::digest(valid_frame.data()));
     assert!(text.contains(&source_hash));
-    assert!(text.contains("\"status\":\"decoded_subset\""));
-    assert_eq!(text.matches("\"kind\":\"file_object\"").count(), 2);
-    assert!(text.contains("\"name\":\"file_object[0]\""));
-    assert!(text.contains("\"name\":\"file_object[1]\""));
+    assert!(document.any_member("status", "decoded_subset"));
+    assert_eq!(
+        json::count_members(std::slice::from_ref(&document), "kind", "file_object"),
+        2
+    );
+    assert!(document.any_member("name", "file_object[0]"));
+    assert!(document.any_member("name", "file_object[1]"));
     for value in [0x0102_0304u32, 0x0506_0708u32] {
+        let handle = value.to_string();
         assert_eq!(
-            text.matches(&format!("\"{}\"", value)).count(),
+            document
+                .descendants()
+                .into_iter()
+                .filter(|item| **item == *handle.as_str())
+                .count(),
             2,
             "file handle {value} must appear in both root and legacy projections"
         );
@@ -236,7 +246,7 @@ fn multi_application_fragments_are_explicitly_incomplete_not_misparsed() {
             .iter()
             .any(|n| n.status == Status::Incomplete));
         let text = r.report.json().encode();
-        assert!(!text.contains("\"kind\":\"object_value\""));
+        assert!(!json::document(&text).any_member("kind", "object_value"));
         assert!(text.contains("application_fragment_needs_verified_message_assembly"));
     }
 }
@@ -294,8 +304,9 @@ fn identical_transport_duplicate_retains_both_link_witnesses() {
     assert!(output[0].report.json().encode().contains("duplicate"));
     let text = output[1].report.json().encode();
     assert!(text.contains("link_frame_evidence"));
-    assert!(text.contains("\"frame\":\"3\""));
-    assert!(text.contains("\"kind\":\"object_value\""));
+    let document = json::document(&text);
+    assert!(document.any_member("frame", "3"));
+    assert!(document.any_member("kind", "object_value"));
 }
 
 #[test]

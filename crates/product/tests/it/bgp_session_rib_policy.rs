@@ -1103,11 +1103,20 @@ fn policy_complete_trace_exact_limit_and_one_below() {
         assert!(parsed.at(list).as_array().is_some(), "{list} is not a list");
     }
     assert!(canonical.starts_with("{\"candidate_set_fingerprint_sha256\":"));
-    assert!(canonical.contains("\"schema\":\"pcap-evidence.bgp.policy-result.v1\""));
-    assert!(canonical.contains("\"candidate_store_binding\":\"not_provided_by_policy_api\""));
-    assert!(canonical.contains("\"identity_scope\":\"canonical_policy_inputs_only\""));
-    assert!(canonical.contains("\"endpoint_rib_established\":false"));
-    assert!(canonical.contains("\"propagated_route_established\":false"));
+    assert_eq!(
+        parsed.str_at("schema"),
+        "pcap-evidence.bgp.policy-result.v1"
+    );
+    assert_eq!(
+        parsed.str_at("candidate_store_binding"),
+        "not_provided_by_policy_api"
+    );
+    assert_eq!(
+        parsed.str_at("identity_scope"),
+        "canonical_policy_inputs_only"
+    );
+    assert!(!parsed.bool_at("endpoint_rib_established"));
+    assert!(!parsed.bool_at("propagated_route_established"));
     let exact = Limits {
         output_bytes: size,
         ..Limits::default()

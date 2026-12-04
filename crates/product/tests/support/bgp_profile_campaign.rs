@@ -19,7 +19,7 @@ use pcap_evidence_core::{
     sha256,
 };
 use pcap_evidence_product::deep::Limits;
-use pcap_evidence_testkit::bgp;
+use pcap_evidence_testkit::{bgp, json};
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -365,10 +365,7 @@ pub fn store_property(root: &Path, value: u64, input: usize, retained: usize) ->
         fresh.route_entries,
         direct.rib().entries().values().cloned().collect::<Vec<_>>()
     );
-    assert!(fresh
-        .json()
-        .encode()
-        .contains("\"endpoint_state_claimed\":false"));
+    assert!(json::document(fresh.json().encode()).any_member("endpoint_state_claimed", &false));
     assert!(
         JournalWriter::create(&path, "profile".into(), capture(), DISK_CAP, l.clone()).is_err()
     );

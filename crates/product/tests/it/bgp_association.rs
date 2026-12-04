@@ -16,6 +16,7 @@ use pcap_evidence_core::{
     provenance::{EvidenceBytes, PacketId},
     sha256, ErrorCode,
 };
+use pcap_evidence_testkit::json::{self, Value};
 
 fn digest(b: &[u8]) -> String {
     sha256::hex(&sha256::digest(b))
@@ -235,8 +236,9 @@ fn exact_match_retains_both_identities_and_provenance_without_authority() {
         "source_authority_established",
         "normative_conformance_certified",
     ] {
-        assert!(result.encode().contains(&format!("\"{key}\":false")));
-        assert!(!result.encode().contains(&format!("\"{key}\":true")));
+        let document = json::document(result.encode());
+        assert!(document.any_member(key, &false));
+        assert!(!document.any_member(key, &true));
     }
 }
 
@@ -344,8 +346,9 @@ fn ignoring_a_dimension_is_recorded_policy_not_an_implicit_namespace_join() {
         p,
     );
     assert!(all(&r, AssociationStatus::CompatibleCandidate));
-    assert!(r.encode().contains("\"generation\":\"ignore\""));
-    assert!(r.encode().contains("\"namespace\":\"require_equal\""));
+    let document = json::document(r.encode());
+    assert!(document.any_member("generation", "ignore"));
+    assert!(document.any_member("namespace", "require_equal"));
 }
 #[test]
 fn directions_are_only_compared_under_explicit_equal_or_opposite_policy() {
@@ -381,7 +384,7 @@ fn missing_timestamp_does_not_become_zero_and_error_mode_has_no_partial_output()
     let r = run(vec![route("r")], vec![i.clone()], policy());
     assert!(has(&r, Reason::MissingTime));
     assert_eq!(r.associations()[0].time.label_distance_ns, None);
-    assert!(r.encode().contains("\"observed_at_ns\":null"));
+    assert!(json::document(r.encode()).any_member("observed_at_ns", &Value::Null));
     let mut p = policy();
     if let TimePolicy::Window { missing, .. } = &mut p.time {
         *missing = MissingClockHandling::Error;
@@ -498,7 +501,7 @@ fn label_distance_policy_does_not_claim_missing_uncertainty_is_zero() {
     assert!(all(&r, AssociationStatus::CompatibleCandidate));
     assert!(!r.associations()[0].time.uncertainty_used);
     assert_eq!(r.associations()[0].time.minimum_distance_ns, None);
-    assert!(r.encode().contains("\"reported_uncertainty_ns\":null"));
+    assert!(json::document(r.encode()).any_member("reported_uncertainty_ns", &Value::Null));
 }
 #[test]
 fn ignore_time_requires_a_reason_and_does_not_fabricate_a_distance() {
@@ -1022,7 +1025,7 @@ fn captured_normalized_case_preserves_packet_spans_and_remains_distinct_from_imp
     assert_eq!(r.routes().len(), 2);
     assert!(has(&r, Reason::MultipleCandidates));
     assert!(r.encode().contains("packet-seven"));
-    assert!(r.encode().contains("\"packet_start\":\"54\""));
+    assert!(json::document(r.encode()).any_member("packet_start", "54"));
     let preserved = get(get(&original, "record"), "normalized");
     assert_eq!(get(preserved, "source_id"), get(&v, "source_id"));
     assert_eq!(
