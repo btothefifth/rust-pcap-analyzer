@@ -1584,7 +1584,12 @@ fn pin_library_sample(name: &str, output: &str) {
 fn library_outputs_match_their_pinned_samples() {
     let c = declaration();
     let mut r = FeedReplay::new(c.clone(), Limits::default()).unwrap();
-    let partial = page(&c, r.cursor(), vec![record(&c, 0, "a")], Completion::Partial);
+    let partial = page(
+        &c,
+        r.cursor(),
+        vec![record(&c, 0, "a")],
+        Completion::Partial,
+    );
     r.apply(&partial).unwrap();
     let partial_receipt = r.receipt().encode().to_owned();
     let partial_association = r
