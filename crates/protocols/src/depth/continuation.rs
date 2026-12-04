@@ -2,7 +2,7 @@
 //! A real gap/conflict resets state; a page boundary does not. Use after final
 //! history adjudication so a late TCP conflict cannot invalidate earlier output.
 use super::{model::*, reassembly::StreamBuffer, Context};
-use crate::{dnp3::link::LinkFramer, modbus::mbap, Framer, Framing};
+use crate::{dnp3::link::LinkFramer, iec104::ApduFramer, modbus::mbap, Framer, Framing};
 use pcap_evidence_core::{json::Json, provenance::EvidenceBytes, Error, Result};
 use std::collections::BTreeMap;
 
@@ -92,15 +92,11 @@ impl Parser {
                 }
                 n
             }
-            "iec104" => {
-                if b.len() < 2 {
-                    return Ok(None);
-                }
-                if b[0] != 0x68 || b[1] < 4 || b[1] > 253 {
-                    return Err(bad("iec104", 0, "lost APCI boundary"));
-                }
-                2 + usize::from(b[1])
-            }
+            "iec104" => match ApduFramer.frame(b) {
+                Framing::NeedMore { .. } if b.len() < 2 => return Ok(None),
+                Framing::Invalid(_) => return Err(bad("iec104", 0, "lost APCI boundary")),
+                Framing::NeedMore { minimum_total: n } | Framing::Unit { length: n } => n,
+            },
             "enip_cip" => {
                 if b.len() < 24 {
                     return Ok(None);

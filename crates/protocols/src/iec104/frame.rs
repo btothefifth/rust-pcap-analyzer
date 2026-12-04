@@ -1,36 +1,34 @@
 //! IEC 60870-5-104 APCI framing.
+use super::{control, ApduFramer, Control, ControlDefect};
 use crate::framing::*;
+use crate::{Framer, Framing};
 use pcap_evidence_core::Result;
 pub fn iec104(b: &[u8]) -> Result<Frame> {
     need(b, 6, "iec104_header")?;
-    let len = usize::from(b[1]);
-    if b[0] != 0x68 || !(4..=253).contains(&len) {
-        return Err(bad("iec104", "invalid start or length"));
-    }
-    let n = len + 2;
+    let n = match ApduFramer.frame(b) {
+        Framing::Invalid(_) => return Err(bad("iec104", "invalid start or length")),
+        Framing::NeedMore { minimum_total: n } | Framing::Unit { length: n } => n,
+    };
     need(b, n, "iec104_apdu")?;
-    let mut d = Frame::new(n);
-    if b[2] & 1 == 0 {
-        if b[4] & 1 != 0 {
-            return Err(bad("iec104_sequence", "odd receive sequence"));
+    let d = Frame::new(n);
+    Ok(match control(&b[..n]) {
+        Err(ControlDefect::OddReceive) => {
+            return Err(bad("iec104_sequence", "odd receive sequence"))
         }
-        d = d
-            .text("format", "I", 2, 6)
-            .num("send_sequence", le16(b, 2) >> 1, 2, 4)
-            .num("receive_sequence", le16(b, 4) >> 1, 4, 6);
-        d.issues.push("asdu_body_opaque");
-    } else if b[2] & 3 == 1 {
-        if len != 4 || b[2] != 1 || b[3] != 0 || b[4] & 1 != 0 {
-            return Err(bad("iec104_s", "invalid S frame"));
+        Err(ControlDefect::SFormat) => return Err(bad("iec104_s", "invalid S frame")),
+        Err(ControlDefect::UFormat) => return Err(bad("iec104_u", "invalid U frame")),
+        Ok(Control::I { send, receive }) => {
+            let mut d = d
+                .text("format", "I", 2, 6)
+                .num("send_sequence", send, 2, 4)
+                .num("receive_sequence", receive, 4, 6);
+            d.issues.push("asdu_body_opaque");
+            d
         }
-        d = d
-            .text("format", "S", 2, 6)
-            .num("receive_sequence", le16(b, 4) >> 1, 4, 6);
-    } else {
-        if len != 4 || ![7, 11, 19, 35, 67, 131].contains(&b[2]) || b[3..6] != [0, 0, 0] {
-            return Err(bad("iec104_u", "invalid U frame"));
+        Ok(Control::S { receive }) => {
+            d.text("format", "S", 2, 6)
+                .num("receive_sequence", receive, 4, 6)
         }
-        d = d.text("format", "U", 2, 6).num("control", b[2], 2, 3);
-    }
-    Ok(d)
+        Ok(Control::U { function }) => d.text("format", "U", 2, 6).num("control", function, 2, 3),
+    })
 }
