@@ -67,8 +67,8 @@
               "properties": {
                 "schema": {
                   "enum": [
-                    "pcap-evidence.bgp.captured-source-event.v3",
-                    "pcap-evidence.bgp.captured-source-event.v4"
+                    "pcap-evidence.bgp.captured-source-event.v5",
+                    "pcap-evidence.bgp.captured-source-event.v6"
                   ]
                 }
               }

@@ -51,7 +51,7 @@ BY_ID = {
     "pcap-evidence.bgp.association.v1": "bgp.association.schema.json",
     "pcap-evidence.bgp.association.v2": "bgp.association.schema.json",
     "pcap-evidence.bgp.association.v4": "bgp.association.v4.schema.json",
-    "pcap-evidence.bgp.captured-source-event.v4": "bgp.captured-source-event.v4.schema.json",
+    "pcap-evidence.bgp.captured-source-event.v6": "bgp.captured-source-event.v6.schema.json",
     "pcap-evidence.association-input.v1": "association-input.v1.schema.json",
     "pcap-evidence.association-input.v3": "association-input.v3.schema.json",
     "pcap-evidence.bgp.adj-rib-in-candidate.v1": "bgp.adj-rib-in-candidate.v1.schema.json",
@@ -65,7 +65,7 @@ BY_ID = {
     "pcap-evidence.bgp.bmp-rib-export.v1": "bgp.bmp-rib-export.v1.schema.json",
     "pcap-evidence.bgp.bmp-source-store.v2": "bgp.bmp-source-store.v2.schema.json",
     "pcap-evidence.bgp.candidate-state.v1": "bgp.candidate-state.v1.schema.json",
-    "pcap-evidence.bgp.captured-source-event.v3": "bgp.captured-source-event.v3.schema.json",
+    "pcap-evidence.bgp.captured-source-event.v5": "bgp.captured-source-event.v5.schema.json",
     "pcap-evidence.bgp.changes.v2": "bgp.changes.v2.schema.json",
     "pcap-evidence.bgp.evidence-manifest.v1": "bgp.evidence-manifest.v1.schema.json",
     "pcap-evidence.bgp.evidence-row.v3": "bgp.evidence-row.v3.schema.json",
@@ -118,8 +118,6 @@ BY_ID = {
 BY_DECODER = {"product-framing/2": "product-framing.v2.schema.json"}
 # Files no golden case produces; tools/tests validates them against vectors.
 VECTOR_ONLY = {
-    "bgp.pipeline-boundary.v2.schema.json": "tools/tests/test_product_schemas.py",
-    "bgp.captured-source-event.v4.schema.json": "tools/tests/test_product_schemas.py",
     "container-inspection.v1.schema.json": "tools/tests/test_product_schemas.py",
     "interpretation.v1.schema.json": "tools/tests/test_product_schemas.py",
 }

@@ -11,7 +11,7 @@ use pcap_evidence_core::json::Integer;
 use pcap_evidence_core::{
     codec,
     json::Json,
-    provenance::{EvidenceBytes, PacketId, SourceSpan},
+    provenance::{span_json, EvidenceBytes, PacketId, SourceSpan},
     sealed, sha256, Error, ErrorCode, Result,
 };
 use std::{
@@ -350,7 +350,7 @@ impl CapturedSourceEvent {
         14usize
             .saturating_add(self.scopes.len().saturating_mul(4))
             .saturating_add(usize::from(self.metadata.is_some()).saturating_mul(6))
-            .saturating_add(self.packet_spans.len().saturating_mul(8))
+            .saturating_add(self.packet_spans.len().saturating_mul(6))
             .saturating_add(usize::from(self.continuity.is_some()).saturating_mul(18))
     }
     pub fn projection_depth(&self) -> usize {
@@ -358,16 +358,16 @@ impl CapturedSourceEvent {
             .max(if self.scopes.is_empty() { 2 } else { 4 })
             .max(if self.metadata.is_some() { 3 } else { 2 })
             .max(if self.continuity.is_some() { 4 } else { 2 })
-            .max(if self.packet_spans.is_empty() { 2 } else { 5 })
+            .max(if self.packet_spans.is_empty() { 2 } else { 4 })
     }
     pub fn json(&self) -> Json {
         let mut value = claims::object!([
             (
                 "schema",
                 if self.continuity.is_some() {
-                    "pcap-evidence.bgp.captured-source-event.v4"
+                    "pcap-evidence.bgp.captured-source-event.v6"
                 } else {
-                    "pcap-evidence.bgp.captured-source-event.v3"
+                    "pcap-evidence.bgp.captured-source-event.v5"
                 }
                 .into(),
             ),
@@ -413,21 +413,10 @@ impl CapturedSourceEvent {
             ),
             (
                 "spans",
-                Json::array(self.packet_spans.iter().map(|span| {
-                    Json::object([
-                        ("start", span.start.json()),
-                        ("end", span.end.json()),
-                        ("packet_start", span.packet_start.json()),
-                        (
-                            "packet",
-                            Json::object([
-                                ("capture", sha256::hex(&span.packet.capture).into()),
-                                ("frame", span.packet.frame.json()),
-                                ("record_offset", span.packet.record_offset.json()),
-                            ]),
-                        ),
-                    ])
-                })),
+                // The v2 span; every span's capture is the journal's
+                // namespace (checked on write and on read), so it is not
+                // repeated per span.
+                Json::array(self.packet_spans.iter().map(span_json)),
             ),
             ..claims::CAPTURED_SOURCE_EVENT,
             ("route_action_created", false.into()),
@@ -1965,7 +1954,7 @@ mod decoded_continuity_budget_tests {
                 };
                 assert_eq!(
                     fields.iter().find(|(k, _)| *k == "schema").unwrap().1,
-                    Json::from("pcap-evidence.bgp.captured-source-event.v3")
+                    Json::from("pcap-evidence.bgp.captured-source-event.v5")
                 );
             }
         }

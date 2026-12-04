@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "urn:pcap-evidence.bgp.captured-source-event.v3",
+  "$id": "urn:pcap-evidence.bgp.captured-source-event.v5",
   "title": "BGP captured source event, v3",
   "$comment": "The id is named in crates/bgp/src/store/captured.rs. Derived from every golden output carrying this id and from every output the CLI binaries wrote under the test suites, then corrected from the writers for members no output showed. Objects are closed; a member is required when every observed instance carries it, so variants of one id (for example accepted and rejected records) share one object whose variant-only members are optional. A nested object with its own `schema` id is checked here only by that id and against its own file where one exists. Integer rule: a value typed 32 bits or narrower is a JSON number (`u32`); a 64-bit or wider value is a decimal string (`dec`). Structural only: hashes, cross-field ranges, ordering and source identity are checked by code.",
   "type": "object",
@@ -120,7 +120,7 @@
       "const": false
     },
     "schema": {
-      "const": "pcap-evidence.bgp.captured-source-event.v3"
+      "const": "pcap-evidence.bgp.captured-source-event.v5"
     },
     "scopes": {
       "type": "array",
@@ -203,44 +203,36 @@
       "type": "array",
       "items": {
         "type": "object",
+        "additionalProperties": false,
         "required": [
-          "start",
-          "end",
+          "frame",
+          "record_offset",
           "packet_start",
-          "packet"
+          "start",
+          "end"
         ],
         "properties": {
-          "start": {
-            "$ref": "#/$defs/dec"
+          "frame": {
+            "type": "string",
+            "pattern": "^[0-9]+$"
           },
-          "end": {
-            "$ref": "#/$defs/dec"
+          "record_offset": {
+            "type": "string",
+            "pattern": "^[0-9]+$"
           },
           "packet_start": {
-            "$ref": "#/$defs/dec"
+            "type": "string",
+            "pattern": "^[0-9]+$"
           },
-          "packet": {
-            "type": "object",
-            "required": [
-              "capture",
-              "frame",
-              "record_offset"
-            ],
-            "properties": {
-              "capture": {
-                "$ref": "#/$defs/sha256"
-              },
-              "frame": {
-                "$ref": "#/$defs/dec"
-              },
-              "record_offset": {
-                "$ref": "#/$defs/dec"
-              }
-            },
-            "additionalProperties": false
+          "start": {
+            "type": "string",
+            "pattern": "^[0-9]+$"
+          },
+          "end": {
+            "type": "string",
+            "pattern": "^[0-9]+$"
           }
-        },
-        "additionalProperties": false
+        }
       }
     }
   },

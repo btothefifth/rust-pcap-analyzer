@@ -129,14 +129,20 @@ claims!(
 claims!(
     /// An OPEN message's detail (`wire::producer`), also inside OPEN witnesses.
     OPEN_DETAIL,
-    ["pcap-evidence.bgp.route-evidence.v2"],
+    [
+        "pcap-evidence.bgp.route-evidence.v2",
+        "pcap-evidence.bgp.producer-context.v2",
+    ],
     "message_detail of an OPEN",
     ["negotiation_established"]
 );
 claims!(
     /// An OPEN witness retained as layout context (`wire::producer`).
     OPEN_WITNESS,
-    ["pcap-evidence.bgp.route-evidence.v2"],
+    [
+        "pcap-evidence.bgp.route-evidence.v2",
+        "pcap-evidence.bgp.producer-context.v2",
+    ],
     "OPEN witness",
     ["wire_source_authentication_established"]
 );
@@ -220,7 +226,10 @@ claims!(
 );
 claims!(
     CAPTURED_SOURCE_EVENT,
-    ["pcap-evidence.bgp.captured-source-event.v3"],
+    [
+        "pcap-evidence.bgp.captured-source-event.v5",
+        "pcap-evidence.bgp.captured-source-event.v6",
+    ],
     "document",
     ["source_authenticated"]
 );

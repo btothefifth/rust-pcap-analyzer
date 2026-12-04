@@ -101,7 +101,7 @@ ordinal, record digest, byte extent, capture lifecycle, metadata and packet
 mappings remain attached. The versioned event adds `decoded_continuity` only for
 a typed decision; events without one retain the exact v1 shape. See
 [BGP_CAPTURED_CONTINUITY.md](BGP_CAPTURED_CONTINUITY.md) and
-[bgp.captured-source-event.v4.schema.json](../schemas/bgp.captured-source-event.v4.schema.json).
+[bgp.captured-source-event.v6.schema.json](../schemas/bgp.captured-source-event.v6.schema.json).
 The effect is integrity/provenance evidence, not source authentication, and its
 scope comes from the native reducer rather than a route key, peer label,
 reported direction alone, or output JSON.

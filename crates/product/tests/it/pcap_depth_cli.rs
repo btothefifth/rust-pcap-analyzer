@@ -315,6 +315,83 @@ fn capture_bgp_omission(mode: &str) -> Vec<u8> {
     capture
 }
 
+/// A captured BGP session whose UPDATE carries MP_REACH_NLRI for an
+/// unsupported family (AFI 25): the decoder retains it as opaque route
+/// evidence, which the captured store records as a decoded continuity gap.
+#[cfg(all(feature = "standard", feature = "binary"))]
+fn capture_bgp_continuity_gap() -> Vec<u8> {
+    let cap = bgp::four_octet_as_capability(70_000);
+    let opens = [
+        bgp_open(23_456, [192, 0, 2, 1], std::slice::from_ref(&cap)),
+        bgp_open(23_456, [192, 0, 2, 2], &[cap]),
+    ];
+    let gap = bgp::update(
+        &[],
+        &[
+            attribute(0x40, ORIGIN, &[0]),
+            attribute(
+                0x40,
+                AS_PATH,
+                &as_path_segment(AS_SEQUENCE, true, &[70_000]),
+            ),
+            attribute(0x40, NEXT_HOP, &[192, 0, 2, 9]),
+            attribute(0x80, 14, &[0, 25, 1, 4, 192, 0, 2, 9, 0, 24, 203, 0, 113]),
+        ]
+        .concat(),
+        &[],
+    );
+    let (left, right, port) = ([10, 0, 0, 1], [10, 0, 0, 2], 50_000);
+    let mut packets = Vec::new();
+    let mut add = |reverse: bool, sequence, acknowledgment, flags, payload: &[u8]| {
+        packets.push(
+            Leg(
+                if reverse { right } else { left },
+                if reverse { left } else { right },
+                if reverse { 179 } else { port },
+                if reverse { port } else { 179 },
+            )
+            .packet(sequence, acknowledgment, flags, 1, payload),
+        );
+    };
+    add(false, 1000, 0, 0x02, &[]);
+    add(true, 2000, 1001, 0x12, &[]);
+    add(false, 1001, 2001, 0x10, &[]);
+    add(false, 1001, 2001, 0x18, &opens[0]);
+    let left_end = 1001 + opens[0].len() as u32;
+    add(true, 2001, left_end, 0x18, &opens[1]);
+    let right_end = 2001 + opens[1].len() as u32;
+    add(false, left_end, right_end, 0x18, &gap);
+    let left_end = left_end + gap.len() as u32;
+    add(false, left_end, right_end, 0x11, &[]);
+    add(true, right_end, left_end + 1, 0x11, &[]);
+    add(false, left_end + 1, right_end + 1, 0x10, &[]);
+    capture_one_per_second(&packets)
+}
+
+/// The synthetic captures the golden cases read (`scripts/golden.py`) are
+/// these builders' output: a session whose UPDATE header is corrupted (a BGP
+/// continuity boundary) and one with a decoded continuity gap.
+#[test]
+#[cfg(all(feature = "standard", feature = "binary"))]
+fn golden_bgp_capture_fixtures_match_their_builders() {
+    for (name, capture) in [
+        ("bgp_header_gap.pcap", capture_bgp_omission("header")),
+        ("bgp_continuity_gap.pcap", capture_bgp_continuity_gap()),
+    ] {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures")
+            .join(name);
+        if std::env::var("UPDATE_SCHEMA_SAMPLES").as_deref() == Ok("1") {
+            fs::write(&path, &capture).unwrap();
+        }
+        assert!(
+            fs::read(&path).is_ok_and(|pinned| pinned == capture),
+            "{} differs from its builder; rerun with UPDATE_SCHEMA_SAMPLES=1 if intended",
+            path.display()
+        );
+    }
+}
+
 #[cfg(all(feature = "standard", feature = "binary"))]
 fn assert_capture_bgp_omission(mode: &str) {
     let root = scratch!("pcap-depth-cli");

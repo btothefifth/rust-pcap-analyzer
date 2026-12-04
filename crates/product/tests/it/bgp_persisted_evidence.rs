@@ -1055,7 +1055,7 @@ fn decoded_continuity_is_bound_to_source_and_cached_replay_is_inert() {
             assert_eq!(event.packet_spans[0].packet.frame, 2);
             assert_eq!(
                 get(&event.json(), "schema"),
-                &Json::from("pcap-evidence.bgp.captured-source-event.v4")
+                &Json::from("pcap-evidence.bgp.captured-source-event.v6")
             );
             assert!(archive.observations[index].routes().is_empty());
         }

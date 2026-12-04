@@ -23,7 +23,7 @@ around the event (`event`, `previous_sha256`, `event_sha256`).
 | `product-framing.v2.schema.json` | `decoder_version` `product-framing/2` (no `schema` member) | product framing in `network.observed` data |
 | `bgp.association.schema.json` | `pcap-evidence.bgp.association.v1`, `.v2` | BGP association reports |
 | `bgp.association.v4.schema.json` | `pcap-evidence.bgp.association.v4` | BGP association evidence reports |
-| `bgp.captured-source-event.v4.schema.json` | `pcap-evidence.bgp.captured-source-event.v4` | captured BGP source events with decoded continuity |
+| `bgp.captured-source-event.v6.schema.json` | `pcap-evidence.bgp.captured-source-event.v6` | captured BGP source events with decoded continuity |
 | `bgp.route-occurrence-reference.schema.json` | `pcap-evidence.bgp.route-occurrence-reference.v3`, `.v4` | BGP route occurrence references |
 | `association-input.v1.schema.json` | `pcap-evidence.association-input.v1` | Association input |
 | `association-input.v3.schema.json` | `pcap-evidence.association-input.v3` | Association input |
@@ -39,7 +39,7 @@ around the event (`event`, `previous_sha256`, `event_sha256`).
 | `bgp.bmp-rib-export.v1.schema.json` | `pcap-evidence.bgp.bmp-rib-export.v1` | BGP BMP RIB export |
 | `bgp.bmp-source-store.v2.schema.json` | `pcap-evidence.bgp.bmp-source-store.v2` | BGP BMP source store |
 | `bgp.candidate-state.v1.schema.json` | `pcap-evidence.bgp.candidate-state.v1` | BGP candidate state |
-| `bgp.captured-source-event.v3.schema.json` | `pcap-evidence.bgp.captured-source-event.v3` | BGP captured source event |
+| `bgp.captured-source-event.v5.schema.json` | `pcap-evidence.bgp.captured-source-event.v5` | BGP captured source event |
 | `bgp.changes.v2.schema.json` | `pcap-evidence.bgp.changes.v2` | BGP changes |
 | `bgp.collector-candidate.v2.schema.json` | `pcap-evidence.bgp.collector-candidate.v2` | BGP collector candidate (MRT RIB entries) |
 | `bgp.evidence-manifest.v1.schema.json` | `pcap-evidence.bgp.evidence-manifest.v1` | BGP evidence manifest |
@@ -107,11 +107,11 @@ inputs were every golden instance plus every document the CLI binaries wrote
 under the workspace tests. The golden cases include the full evidence profile
 (`--evidence full` on query, policy and associate), session queries,
 expectations, per-field chronology rows and a TABLE_DUMP_V2 RIB source, so every
-id a command-line tool writes is validated, with two exceptions that no golden
-capture reaches: `bgp.pipeline-boundary.v2` (a BGP continuity boundary) and
-`bgp.captured-source-event.v4` (a decoded continuity gap). Their files were
-written from the writers, and `tools/tests` validates them against vectors and
-the samples CLI tests pin. Library-test outputs were added only where their
+id a command-line tool writes is validated. Two small synthetic captures,
+pinned to their builders in `pcap_depth_cli.rs`, reach the two ids no other
+input produces: `bgp_header_gap.pcap` (a BGP continuity boundary,
+`bgp.pipeline-boundary.v2`) and `bgp_continuity_gap.pcap` (a decoded continuity
+gap, `bgp.captured-source-event.v6`). Library-test outputs were added only where their
 writer confirmed the variant, such as a BMP Peer Down detail, a route without
 `semantic_identity` from a non-captured source, or a member rendered through
 `optional()`. Members no output showed were filled in from their writers

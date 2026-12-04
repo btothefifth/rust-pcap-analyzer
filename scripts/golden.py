@@ -459,6 +459,21 @@ def collect() -> dict[str, dict]:
                 case["output"] = render(output.read_bytes(), scrub)
             cases[name] = case
 
+        # A captured session whose UPDATE is opaque route evidence: its store
+        # records a decoded continuity gap, which `changes` reports.
+        continuity = (
+            scratch
+            / "depth"
+            / case_name(ROOT / FIXTURE_SETS["product/tests/fixtures"] / "bgp_continuity_gap.pcap")
+        )
+        for candidate in sorted(continuity.glob("*")) if continuity.exists() else []:
+            if candidate.read_bytes()[:8] == b"PCBGP001":
+                with_output(
+                    "bgp/changes/captured-continuity",
+                    ["bgp", "changes", str(candidate)],
+                    bgp / "captured-continuity-changes.json",
+                )
+
         for kind, store in sorted(stores.items()):
             if not store.exists():
                 continue

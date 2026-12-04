@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "pcap-evidence.bgp.captured-source-event.v4",
+  "$id": "pcap-evidence.bgp.captured-source-event.v6",
   "title": "Captured admitted decoded continuity source event",
   "type": "object",
   "additionalProperties": false,
@@ -22,7 +22,7 @@
   ],
   "properties": {
     "schema": {
-      "const": "pcap-evidence.bgp.captured-source-event.v4"
+      "const": "pcap-evidence.bgp.captured-source-event.v6"
     },
     "event_kind": {
       "enum": [
@@ -141,17 +141,18 @@
         "type": "object",
         "additionalProperties": false,
         "required": [
-          "start",
-          "end",
+          "frame",
+          "record_offset",
           "packet_start",
-          "packet"
+          "start",
+          "end"
         ],
         "properties": {
-          "start": {
+          "frame": {
             "type": "string",
             "pattern": "^[0-9]+$"
           },
-          "end": {
+          "record_offset": {
             "type": "string",
             "pattern": "^[0-9]+$"
           },
@@ -159,28 +160,13 @@
             "type": "string",
             "pattern": "^[0-9]+$"
           },
-          "packet": {
-            "type": "object",
-            "additionalProperties": false,
-            "required": [
-              "capture",
-              "frame",
-              "record_offset"
-            ],
-            "properties": {
-              "capture": {
-                "type": "string",
-                "pattern": "^[0-9a-f]{64}$"
-              },
-              "frame": {
-                "type": "string",
-                "pattern": "^[0-9]+$"
-              },
-              "record_offset": {
-                "type": "string",
-                "pattern": "^[0-9]+$"
-              }
-            }
+          "start": {
+            "type": "string",
+            "pattern": "^[0-9]+$"
+          },
+          "end": {
+            "type": "string",
+            "pattern": "^[0-9]+$"
           }
         }
       }
@@ -295,5 +281,6 @@
         }
       }
     }
-  }
+  },
+  "$comment": ""
 }

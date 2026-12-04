@@ -28,7 +28,7 @@ SCHEMAS = ROOT / "docs/schemas"
 SAMPLES = ROOT / "crates/product/tests/fixtures/schema_samples"
 OCCURRENCE_SCHEMA = json.loads((SCHEMAS / "bgp.route-occurrence-reference.schema.json").read_text())
 CAPTURED_EVENT_SCHEMA = json.loads(
-    (SCHEMAS / "bgp.captured-source-event.v4.schema.json").read_text()
+    (SCHEMAS / "bgp.captured-source-event.v6.schema.json").read_text()
 )
 PIPELINE_BOUNDARY_SCHEMA = json.loads(
     (SCHEMAS / "bgp.pipeline-boundary.v2.schema.json").read_text()
@@ -82,6 +82,10 @@ class CapturedSourceEventSchema(unittest.TestCase):
         self.assertEqual(len(events), 2)
         for event in events:
             validate(event, CAPTURED_EVENT_SCHEMA)
+        spanned = next(event for event in events if event["spans"])
+        old = dict(spanned, spans=[dict(spanned["spans"][0], packet={"capture": "0" * 64})])
+        with self.assertRaises(ValidationError):
+            validate(old, CAPTURED_EVENT_SCHEMA)
 
 
 class PipelineBoundarySchema(unittest.TestCase):
