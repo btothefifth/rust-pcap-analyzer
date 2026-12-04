@@ -323,7 +323,7 @@ producer has five focused unit tests. The fixed `bgp_producer.hex` vectors and e
 independent Python checks cover exact lengths/ranges, conflicting occurrences,
 two/four-byte values and two distinct valid AS_PATH interpretations. Python uses
 only its standard library and does not import or execute the Rust decoder.
-Phase 1 adds `bgp_phase1.rs` and `bgp_phase1_vectors.py` with hand-built
+Phase 1 adds the `bgp_wire_grammar` tests and `bgp_phase1_vectors.py` with hand-built
 capability, AS4, ADD-PATH, attribute, refresh, boundary and provenance cases.
 The typed ASN4 OPEN occurrence also passes through a generated, handshake-bearing
 PCAP into `pcap-depth` output; larger extended UPDATEs have a framer/direct-decoder

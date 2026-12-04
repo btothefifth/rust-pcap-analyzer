@@ -37,7 +37,8 @@
       "tests": [
         "crates/product/tests/it/bgp_producer.rs",
         "tools/tests/test_bgp_producer_vectors.py",
-        "crates/product/tests/it/bgp_phase1.rs"
+        "crates/product/tests/it/bgp_wire_grammar/message_framing.rs",
+        "crates/product/tests/it/bgp_wire_grammar/open_capabilities.rs"
       ],
       "remaining": "The parser applies RFC 6286 four-octet unsigned nonzero Identifier semantics and retains dotted display, including values previously rejected by a unicast-only guard. Complete malformed-message disposition and declared-profile qualification remain open. See https://www.rfc-editor.org/rfc/rfc6286.html#section-2."
     },
@@ -52,7 +53,8 @@
       ],
       "tests": [
         "crates/product/tests/it/bgp_producer.rs",
-        "crates/product/tests/it/bgp_phase1.rs",
+        "crates/product/tests/it/bgp_wire_grammar/open_capabilities.rs",
+        "crates/product/tests/it/bgp_wire_grammar/message_framing.rs",
         "tools/tests/test_bgp_phase1_vectors.py"
       ],
       "remaining": "Capability context is offline evidence and does not establish endpoint negotiation. Complete declared capability grammar and independent profile qualification remain open; persisted multi-session observation is present in the current implementation."
@@ -67,7 +69,8 @@
       ],
       "tests": [
         "crates/product/tests/it/bgp_producer.rs",
-        "crates/product/tests/it/bgp_phase1.rs",
+        "crates/product/tests/it/bgp_wire_grammar/multiprotocol.rs",
+        "crates/product/tests/it/bgp_wire_grammar/open_capabilities.rs",
         "crates/product/tests/it/bgp_state.rs"
       ],
       "remaining": "specialized AFI/SAFI payloads, real-PCAP ADD-PATH/MP qualification, and endpoint route state remain opaque or unqualified"
@@ -82,7 +85,7 @@
       ],
       "tests": [
         "crates/product/tests/it/bgp_producer.rs",
-        "crates/product/tests/it/bgp_phase1.rs"
+        "crates/product/tests/it/bgp_wire_grammar/path_attributes.rs"
       ],
       "remaining": "full malformed-header recovery, real-PCAP disposition qualification, and actual endpoint action remain unqualified; protocol-reset disposition is wired only in the opt-in captured pipeline"
     },
@@ -96,7 +99,9 @@
       ],
       "tests": [
         "crates/product/tests/it/bgp_producer.rs",
-        "crates/product/tests/it/bgp_phase1.rs"
+        "crates/product/tests/it/bgp_wire_grammar/path_attributes.rs",
+        "crates/product/tests/it/bgp_wire_grammar/multiprotocol.rs",
+        "crates/product/tests/it/bgp_wire_grammar/as4_reconstruction.rs"
       ],
       "remaining": "specialized policy semantics, broad extension fixtures and qualification"
     },
@@ -111,7 +116,7 @@
       ],
       "tests": [
         "crates/product/tests/it/bgp_producer.rs",
-        "crates/product/tests/it/bgp_phase1.rs",
+        "crates/product/tests/it/bgp_wire_grammar/as4_reconstruction.rs",
         "tools/tests/test_bgp_phase1_vectors.py"
       ],
       "remaining": "route-selection and endpoint use of reconstructed candidate are unqualified"
@@ -129,7 +134,7 @@
       ],
       "tests": [
         "crates/product/tests/it/bgp_producer.rs",
-        "crates/product/tests/it/bgp_phase1.rs",
+        "crates/product/tests/it/bgp_wire_grammar/open_capabilities.rs",
         "crates/product/tests/it/bgp_state.rs",
         "crates/product/tests/it/bgp_session_rib_policy.rs",
         "crates/product/tests/it/bgp_pipeline.rs"
@@ -186,7 +191,8 @@
         "crates/product/tests/it/bgp_persisted_cli.rs",
         "crates/product/tests/it/bgp_persisted_selectors.rs",
         "crates/product/tests/it/bgp_persisted_analysis.rs",
-        "crates/product/tests/it/bgp_imported_analysis_feedback.rs"
+        "crates/product/tests/it/bgp_imported_analysis/change_classification.rs",
+        "crates/product/tests/it/bgp_imported_analysis/continuity_boundaries.rs"
       ],
       "remaining": "Typed persisted selectors cover directional prefix containment, origin/path-member ASN, standard/large/extended communities, next hop, source/session/partition, generation, direction, path-ID state, lifecycle, and caller-reported clock windows. The observation-event selector owner suite returned 11 passing finite checks; selector-field coverage remains distinct from complete source coverage. Change/expectation analysis is source ordered and caller scoped; missing time, boundaries, or incomplete fields remain unknown rather than proving absence. Captured decoded Gap/Reset continuity is bound to verified observation and journal occurrences and processed before filters. Independent policy and normative qualification remain open."
     },
@@ -249,7 +255,9 @@
         "crates/product/tests/it/bgp_persisted_analysis.rs",
         "crates/product/tests/it/bgp_persisted_evidence.rs",
         "tools/tests/test_bgp_persisted_evidence_schema_vectors.py",
-        "crates/product/tests/it/bgp_imported_analysis_feedback.rs"
+        "crates/product/tests/it/bgp_imported_analysis/profile_labels.rs",
+        "crates/product/tests/it/bgp_imported_analysis/output_limits.rs",
+        "crates/product/tests/it/bgp_imported_analysis/continuity_boundaries.rs"
       ],
       "remaining": "Captured/MRT/BMP replay, rich typed query, source-ordered changes and caller-scoped expectations, policy, association, export, and full persisted evidence are offline product surfaces. The 12-case persisted-evidence owner suite returned 12 passing finite checks, including captured continuity. Native version-origin references bind only checked observation digests and route/action ordinals; they do not authenticate sources or establish endpoint state. The captured decoded-Gap continuity handoff is described in BGP_CAPTURED_CONTINUITY.md. The planned root-owned receipt will record executed outcomes and exact source inventory; local, hosted, and qualification scopes remain separate."
     },

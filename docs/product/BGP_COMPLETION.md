@@ -230,9 +230,9 @@ relationship maps remain open for mixed-session inputs.
 
 Invalid flags continue through the attribute-flag error policy and are not
 excused by external discard. Owning focused source tests include
-`product/tests/bgp_attribute_context.rs`,
-`product/tests/bgp_phase1.rs::rfc7606_dispositions_control_emitted_route_actions`,
-and `product/tests/bgp_producer.rs` for duplicate-occurrence preservation.
+`crates/product/tests/it/bgp_attribute_context.rs`,
+`crates/product/tests/it/bgp_wire_grammar/path_attributes.rs::rfc7606_dispositions_control_emitted_route_actions`,
+and `crates/product/tests/it/bgp_producer.rs` for duplicate-occurrence preservation.
 These paths identify the proof owners. Exact final outcomes and their source
 inventory belong to the [follow-up receipt](../../evidence/pr-followup-validation.json).
 

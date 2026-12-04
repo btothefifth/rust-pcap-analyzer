@@ -6,8 +6,7 @@
 # Formatter and linter, configured in pyproject.toml.
 ruff==0.17.6
 
-# Schema oracle used by the Python vector tests and by the Rust integration tests that
-# shell out to Python.
+# Schema oracle used by the Python schema and vector tests under tools/tests.
 jsonschema==4.19.2
 attrs==25.4.0
 jsonschema-specifications==2023.12.1

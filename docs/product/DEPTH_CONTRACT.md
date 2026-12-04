@@ -130,7 +130,7 @@ recursive inner diagnostics and Read/Write result diagnostics. In
 bit `0x08` indicates Locale and bit `0x04` indicates LocalizedText; Locale is
 encoded before LocalizedText when both are present. These are finite depth
 profile rules, not complete protocol or endpoint qualification. The focused
-regressions are in `product/tests/deep_nonbgp_feedback.rs`; their existence does
+regressions are in `crates/product/tests/it/deep_sessions/`; their existence does
 not establish an executed validation result.
 
 ## Stateful continuation and replay boundaries

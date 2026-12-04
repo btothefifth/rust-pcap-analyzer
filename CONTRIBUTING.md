@@ -26,9 +26,9 @@ name.
 
 Two development-only Python packages are needed. `ruff` (the `python-lint`
 gate) is looked for in the ignored `.local-tooling/venv` first, then on `PATH`.
-`jsonschema` is imported by the schema tests and by Rust integration tests that
-run `python3` (or `$PYTHON`), so it must be importable by that interpreter, not
-only by the venv:
+`jsonschema` is imported by the Python schema tests, which `check.py` runs with
+the interpreter that runs it, so it must be importable by that `python3`, not
+only by the venv. The Rust tests need no Python.
 
 ```sh
 python3 -m venv .local-tooling/venv
