@@ -20,7 +20,9 @@ pub const SCHEMA: &str = "pcap-evidence.bgp.bmp-source-store.v2";
 pub const REPLAY_SCHEMA: &str = "pcap-evidence.bgp.bmp-replay.v1";
 pub const MAGIC: &[u8; 8] = b"PCBBMP01";
 const VERSION: u16 = 1;
-const SEAL_DOMAIN: &[u8] = b"pcap-evidence.bgp.bmp-source-store.v2\0";
+/// The seal domain of the `PCBBMP01` format. It names the receipt id the format was
+/// introduced with and stays with the binary format, not with the receipt's JSON id.
+const SEAL_DOMAIN: &[u8] = b"pcap-evidence.bgp.bmp-source-store.v1\0";
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct BmpReplayOptions {
     pub peer_relationship: Option<PeerRelationship>,
@@ -137,7 +139,7 @@ impl BmpReplayArchive {
                 ])
             });
         Ok(claims::object!([
-            ("schema", "pcap-evidence.bgp.bmp-candidate-query.v1".into()),
+            ("schema", "pcap-evidence.bgp.bmp-candidate-query.v2".into()),
             ("receipt", self.receipt.json()),
             ("session", session.into()),
             ("bmp_rib", self.bmp_rib_json(Some(session))),

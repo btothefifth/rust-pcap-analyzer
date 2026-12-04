@@ -125,7 +125,7 @@ fn boundary_json(record_id: &str, result: Result<BoundaryReceipt>) -> Json {
     match result {
         Ok(receipt) => super::claims::object(
             [
-                ("schema", "pcap-evidence.bgp.pipeline-boundary.v1".into()),
+                ("schema", "pcap-evidence.bgp.pipeline-boundary.v2".into()),
                 ("record_id", record_id.into()),
                 ("session_status", receipt.session_status.as_str().into()),
                 (
@@ -142,7 +142,7 @@ fn boundary_json(record_id: &str, result: Result<BoundaryReceipt>) -> Json {
         ),
         Err(error) => super::claims::object(
             [
-                ("schema", "pcap-evidence.bgp.pipeline-boundary.v1".into()),
+                ("schema", "pcap-evidence.bgp.pipeline-boundary.v2".into()),
                 ("record_id", record_id.into()),
                 ("status", "rejected".into()),
                 ("code", error.code.as_str().into()),

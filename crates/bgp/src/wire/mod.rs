@@ -437,7 +437,9 @@ fn as4_reconstruction(
 /// [`parse_update`] for an imported (MRT or BMP) replay. A replayed UPDATE's observation
 /// closure must tile its attribute section, and a malformed final attribute envelope is
 /// retained only by hash, so the replay rejects such an UPDATE (its own rejected or
-/// quarantined path) instead of failing the archive.
+/// quarantined path) instead of failing the archive. A malformed multiprotocol envelope
+/// classifies the UPDATE as a session reset, which builds no observation; it passes
+/// through so the replay keeps the reset boundary.
 pub(crate) fn parse_replayed_update(
     b: &[u8],
     context: &LayoutContext,
@@ -447,6 +449,9 @@ pub(crate) fn parse_replayed_update(
 ) -> Result<DecodedUpdate> {
     let update = parse_update(b, context, direction, limits, budget)?;
     match &update.malformed_attribute_envelope {
+        // A session reset builds no observation, so it needs no attribute inventory:
+        // the replay records the reset boundary.
+        Some(_) if update.known_disposition == UpdateAction::SessionReset => Ok(update),
         Some(envelope) => Err(bad(
             "bgp_attribute_envelope",
             envelope.start,

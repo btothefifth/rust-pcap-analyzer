@@ -136,6 +136,11 @@
           "type": "object",
           "additionalProperties": {
             "$ref": "#/$defs/data"
+          },
+          "properties": {
+            "width_established": {
+              "const": false
+            }
           }
         }
       ]

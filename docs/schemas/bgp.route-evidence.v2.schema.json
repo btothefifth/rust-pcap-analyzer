@@ -789,6 +789,18 @@
             },
             "enhanced_layout_context": {
               "type": "boolean"
+            },
+            "code": {
+              "$ref": "#/$defs/u32"
+            },
+            "subcode": {
+              "$ref": "#/$defs/u32"
+            },
+            "data_len": {
+              "$ref": "#/$defs/dec"
+            },
+            "data_sha256": {
+              "$ref": "#/$defs/sha256"
             }
           },
           "additionalProperties": false
@@ -1176,6 +1188,9 @@
                 "const": "pcap-evidence.bgp.semantic-route-identity.v2"
               }
             }
+          },
+          "path_id": {
+            "$ref": "#/$defs/u32"
           }
         },
         "additionalProperties": false
@@ -1243,6 +1258,11 @@
           "type": "object",
           "additionalProperties": {
             "$ref": "#/$defs/data"
+          },
+          "properties": {
+            "width_established": {
+              "const": false
+            }
           }
         }
       ]

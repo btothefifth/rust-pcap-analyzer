@@ -2495,7 +2495,7 @@ mod continuity_budget_tests {
 mod typed_event_tests {
     use super::*;
     use crate::import::mrt::container::{MrtLimits, MrtSource};
-    use crate::util::{number_at, text_at, value_at};
+    use crate::util::{number_at, text_at, value_at, wide_at};
     use std::collections::BTreeSet;
 
     /// One BGP4MP record of `subtype` for peer/local 198.51.100.1/.2.
@@ -2568,7 +2568,7 @@ mod typed_event_tests {
             assert_eq!(text_at(json, "event_kind"), Some(event.kind.as_str()));
             assert_eq!(text_at(json, "parse_status"), Some(event.status.as_str()));
             assert_eq!(text_at(json, "session"), event.session.as_deref());
-            assert_eq!(number_at(json, "generation"), event.generation);
+            assert_eq!(wide_at(json, "generation"), event.generation);
             assert_eq!(
                 number_at(json, "direction").map(|d| u8::try_from(d).unwrap()),
                 event.direction
@@ -2587,7 +2587,7 @@ mod typed_event_tests {
                 event.status.names_affected_scopes()
             );
             assert_eq!(
-                detail.and_then(|detail| number_at(detail, "next_generation")),
+                detail.and_then(|detail| wide_at(detail, "next_generation")),
                 event.next_generation
             );
             statuses.insert(event.status.as_str());

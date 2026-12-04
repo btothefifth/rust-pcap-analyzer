@@ -115,10 +115,17 @@
             "$ref": "#/$defs/dec"
           },
           "generation": {
-            "$ref": "#/$defs/dec"
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/$defs/dec"
+              }
+            ]
           },
           "session": {
-            "$ref": "#/$defs/dec"
+            "type": "string"
           }
         },
         "additionalProperties": false
@@ -141,27 +148,40 @@
       "items": {
         "type": "object",
         "required": [
-          "frame",
-          "record_offset",
-          "packet_start",
           "start",
-          "end"
+          "end",
+          "packet_start",
+          "packet"
         ],
         "properties": {
-          "frame": {
-            "$ref": "#/$defs/dec"
-          },
-          "record_offset": {
-            "$ref": "#/$defs/dec"
-          },
-          "packet_start": {
-            "$ref": "#/$defs/dec"
-          },
           "start": {
             "$ref": "#/$defs/dec"
           },
           "end": {
             "$ref": "#/$defs/dec"
+          },
+          "packet_start": {
+            "$ref": "#/$defs/dec"
+          },
+          "packet": {
+            "type": "object",
+            "required": [
+              "capture",
+              "frame",
+              "record_offset"
+            ],
+            "properties": {
+              "capture": {
+                "$ref": "#/$defs/sha256"
+              },
+              "frame": {
+                "$ref": "#/$defs/dec"
+              },
+              "record_offset": {
+                "$ref": "#/$defs/dec"
+              }
+            },
+            "additionalProperties": false
           }
         },
         "additionalProperties": false

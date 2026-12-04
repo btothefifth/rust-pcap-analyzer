@@ -1,0 +1,135 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:pcap-evidence.bgp.collector-candidate.v2",
+  "title": "BGP collector candidate, v2",
+  "$comment": "The id is named in crates/bgp/src/store/mrt_blob/mod.rs. Derived from every golden output carrying this id and from every output the CLI binaries wrote under the test suites, then corrected from the writers for members no output showed. Objects are closed; a member is required when every observed instance carries it, so variants of one id (for example accepted and rejected records) share one object whose variant-only members are optional. A nested object with its own `schema` id is checked here only by that id and against its own file where one exists. Integer rule: a value typed 32 bits or narrower is a JSON number (`u32`); a 64-bit or wider value is a decimal string (`dec`). Structural only: hashes, cross-field ranges, ordering and source identity are checked by code.",
+  "type": "object",
+  "required": [
+    "schema",
+    "status",
+    "source_kind",
+    "source_id",
+    "checkpoint_id",
+    "record_id",
+    "session",
+    "peer",
+    "observed_at_ns",
+    "record_index",
+    "entry_index",
+    "observation_sha256",
+    "prefix",
+    "action",
+    "ambiguous_attributes",
+    "observation_index",
+    "route_index",
+    "direction",
+    "adj_rib_in_established",
+    "endpoint_state_claimed"
+  ],
+  "properties": {
+    "schema": {
+      "const": "pcap-evidence.bgp.collector-candidate.v2"
+    },
+    "status": {
+      "type": "string"
+    },
+    "source_kind": {
+      "type": "string"
+    },
+    "source_id": {
+      "type": "string"
+    },
+    "checkpoint_id": {
+      "type": "string"
+    },
+    "record_id": {
+      "type": "string"
+    },
+    "session": {
+      "type": "string"
+    },
+    "peer": {
+      "type": "string"
+    },
+    "observed_at_ns": {
+      "$ref": "#/$defs/dec"
+    },
+    "record_index": {
+      "$ref": "#/$defs/dec"
+    },
+    "entry_index": {
+      "$ref": "#/$defs/dec"
+    },
+    "observation_sha256": {
+      "$ref": "#/$defs/sha256"
+    },
+    "prefix": {
+      "type": "object",
+      "required": [
+        "afi",
+        "safi",
+        "length",
+        "address"
+      ],
+      "properties": {
+        "afi": {
+          "$ref": "#/$defs/u32"
+        },
+        "safi": {
+          "$ref": "#/$defs/u32"
+        },
+        "length": {
+          "$ref": "#/$defs/u32"
+        },
+        "address": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "action": {
+      "type": "string"
+    },
+    "ambiguous_attributes": {
+      "type": "boolean"
+    },
+    "observation_index": {
+      "$ref": "#/$defs/dec"
+    },
+    "route_index": {
+      "$ref": "#/$defs/dec"
+    },
+    "direction": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/u32"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "adj_rib_in_established": {
+      "const": false
+    },
+    "endpoint_state_claimed": {
+      "const": false
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "dec": {
+      "type": "string",
+      "pattern": "^-?[0-9]+$"
+    },
+    "sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "u32": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 4294967295
+    }
+  }
+}

@@ -448,7 +448,7 @@ fn fingerprint_candidates<'a>(
     limit: usize,
 ) -> Result<(String, usize)> {
     let mut digest = sha256::Sha256::new();
-    digest.update(b"pcap-evidence.bgp.policy-candidate-set.v1\0");
+    digest.update(b"pcap-evidence.bgp.policy-candidate-set.v2\0");
     let mut used = 0usize;
     for candidate in candidates {
         let identity = candidate_identity_json(candidate);
@@ -596,7 +596,7 @@ fn candidate_identity_json(candidate: &PolicyCandidate) -> Json {
         ),
         (
             "schema",
-            Json::string("pcap-evidence.bgp.policy-candidate-identity.v1"),
+            Json::string("pcap-evidence.bgp.policy-candidate-identity.v2"),
         ),
         ("scope", scope),
         ("status", Json::string(candidate.status.name())),

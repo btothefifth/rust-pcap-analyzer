@@ -179,6 +179,8 @@
                     "enum": [
                       "pcap-evidence.bgp.bmp-event.v2",
                       "pcap-evidence.bgp.captured-source-event.v3",
+                      "pcap-evidence.bgp.captured-source-event.v4",
+                      "pcap-evidence.bgp.mrt-record-summary.v1",
                       "pcap-evidence.bgp.mrt-session-event.v2"
                     ]
                   }
@@ -1011,6 +1013,11 @@
           "type": "object",
           "additionalProperties": {
             "$ref": "#/$defs/data"
+          },
+          "properties": {
+            "width_established": {
+              "const": false
+            }
           }
         }
       ]

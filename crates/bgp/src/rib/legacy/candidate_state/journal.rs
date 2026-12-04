@@ -11,7 +11,7 @@ use crate::model::source::{GenerationBoundary, ImportContext};
 use crate::render::claims;
 use crate::util::{
     array, byte, canonical_json as canonical, checked_add as add, member, number, object,
-    optional_direction, optional_text, require_sha256_hex, text,
+    optional_direction, optional_text, require_sha256_hex, text, wide,
 };
 use crate::wire::{RouteAction, SourceKind, SCHEMA as ROUTE_SCHEMA};
 use pcap_evidence_core::depth::{bad, Limits};
@@ -69,7 +69,7 @@ impl Observation {
             generation: if member(value, "generation")? == &Json::Null {
                 None
             } else {
-                Some(number(member(value, "generation")?)?)
+                Some(wide(member(value, "generation")?)?)
             },
             direction: optional_direction(member(value, "direction")?)?,
             observed_at_ns: optional_time(member(value, "observed_at_ns")?)?,
@@ -1292,8 +1292,8 @@ fn effective_source_as4(ranges: &[Json], limits: &Limits) -> Result<(Json, Json)
         return Ok((base, aggregator));
     };
     let base_path = decoded_source_path(&base, limits)?;
-    let value_bytes = number(member(base_range, "value_end")?)?
-        .checked_sub(number(member(base_range, "value_start")?)?)
+    let value_bytes = wide(member(base_range, "value_end")?)?
+        .checked_sub(wide(member(base_range, "value_start")?)?)
         .ok_or_else(|| identity_attribute_mismatch("AS_PATH source extent"))?;
     let count: u64 = base_path
         .iter()
@@ -1302,8 +1302,8 @@ fn effective_source_as4(ranges: &[Json], limits: &Limits) -> Result<(Json, Json)
     let headers = base_path.len() as u64 * 2;
     let width = if count == 0 {
         match first_effective_occurrence(ranges, 7)? {
-            Some(range) => match number(member(range, "value_end")?)?
-                .checked_sub(number(member(range, "value_start")?)?)
+            Some(range) => match wide(member(range, "value_end")?)?
+                .checked_sub(wide(member(range, "value_start")?)?)
             {
                 Some(6) => 2,
                 Some(8) => 4,
@@ -1647,11 +1647,11 @@ fn captured_evidence(e: &Json, l: &Limits) -> Result<(usize, usize, String)> {
     }
     let mut witnesses = BTreeSet::new();
     for p in packets {
-        let frame = number(member(p, "frame")?)?;
+        let frame = wide(member(p, "frame")?)?;
         if frame == 0 {
             return Err(bad("bgp_state_packet", 0, "packet ordinals are one based"));
         }
-        witnesses.insert((frame, number(member(p, "record_offset")?)?));
+        witnesses.insert((frame, wide(member(p, "record_offset")?)?));
     }
     let mut cursor = 0;
     for span in spans {
@@ -1667,8 +1667,8 @@ fn captured_evidence(e: &Json, l: &Limits) -> Result<(usize, usize, String)> {
         }
         add(packet_start, end - start, "bgp_state_packet_offset")?;
         if !witnesses.contains(&(
-            number(member(span, "frame")?)?,
-            number(member(span, "record_offset")?)?,
+            wide(member(span, "frame")?)?,
+            wide(member(span, "record_offset")?)?,
         )) {
             return Err(bad(
                 "bgp_state_provenance",
@@ -1694,7 +1694,7 @@ fn captured_evidence(e: &Json, l: &Limits) -> Result<(usize, usize, String)> {
 }
 
 fn position(v: &Json) -> Result<usize> {
-    usize::try_from(number(v)?).map_err(|_| Error::limit("bgp_state_offset"))
+    usize::try_from(wide(v)?).map_err(|_| Error::limit("bgp_state_offset"))
 }
 pub(super) fn identity_text(v: &Json) -> Result<String> {
     let s = text(v)?;

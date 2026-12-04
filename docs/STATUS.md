@@ -44,20 +44,26 @@ prefix and apply-status types. Only the route-evidence writers live in
 
 Left open:
 
-- `bgp.evidence-row.v1` renders MRT `seconds` and `microseconds` (u32) as
-  decimal strings, against the integer rule. Bumping the id would collide with
-  the `evidence-row.v2` that `tools/research/bgp_compare.py` already names, and
-  that tool reads these fields as strings. Every other BGP and history output
-  follows the rule.
+- Both BGP evidence rows (`bgp.evidence-row.v1` from `--comparison-fields
+  legacy-v1`, `.v2` from `per-field-v2`) render MRT `seconds` and
+  `microseconds` (u32) as decimal strings, against the integer rule. Following
+  the rule would need a new id for each mode; the rows are kept byte-stable
+  instead (`tools/research/bgp_compare.py` reads either form). Every other BGP
+  and history output follows the rule.
 - BGP keeps its own span and packet shapes.
 - `PolicyResult.{endpoint_rib_established, propagated_route_established}` are
   claims kept as data, outside the `render::claims` tables (a test sets one true
   to reach the terminal oracle). The schema pins both to `false`.
-- Every schema id in the golden outputs has a schema file. The 42 BGP,
-  association-input and DNP3 file reconciliation files were derived from
-  outputs (see [schemas/README](schemas/README.md)), so the variants of one id
-  share one object with optional members. Open protocol data is checked only
-  for the integer rule.
+- Every id a command-line tool writes has a schema file, and a golden case
+  produces it, except `bgp.pipeline-boundary.v2`, which a pinned CLI test
+  sample covers. The 54 BGP, association-input and DNP3 file reconciliation
+  files were derived from outputs (see [schemas/README](schemas/README.md)),
+  so the variants of one id share one object with optional members. Open
+  protocol data is checked only for the integer rule. Ids that only the
+  library API returns have no file: `bgp.replay-feed.v1`,
+  `bgp.replay-receipt.v1` and `bgp.replay-association.v1` (`analysis::replay`),
+  `bgp.candidate-boundary.v1` (a caller-asserted `Observation::reset`) and
+  `register-model.v1` (a Modbus register map supplied in code).
 
 ## Backlog
 

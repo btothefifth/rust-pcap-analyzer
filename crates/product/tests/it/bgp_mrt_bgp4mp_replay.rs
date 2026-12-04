@@ -1341,7 +1341,7 @@ fn established_replay_uses_shared_update_parser_and_exact_et_message_provenance(
     assert!(archive
         .json()
         .encode()
-        .contains("pcap-evidence.bgp.mrt-replay.v4"));
+        .contains("pcap-evidence.bgp.mrt-replay.v5"));
 
     let mut query = Vec::new();
     archive
@@ -2074,7 +2074,7 @@ fn cli_import_fresh_replay_query_and_export_retain_bgp4mp_events_and_routes() {
         String::from_utf8_lossy(&state.stderr)
     );
     let state = fs::read_to_string(state_path).expect("state report");
-    assert!(state.contains("pcap-evidence.bgp.mrt-replay.v4"));
+    assert!(state.contains("pcap-evidence.bgp.mrt-replay.v5"));
     assert!(
         json::document(&state).bool_at("fresh_process_reduction"),
         "the state command replayed the persisted store in its own pcap-depth process"
@@ -2425,6 +2425,36 @@ fn malformed_complete_bgp4mp_messages_remain_sealed_and_quarantine_only_their_se
         )
         .is_err());
     }
+}
+
+#[test]
+fn malformed_final_multiprotocol_envelope_keeps_the_session_reset() {
+    // A final MP_REACH_NLRI header with no length: the decoder classifies the UPDATE
+    // as a session reset, and the replay must record that reset rather than reject it.
+    let scratch = Scratch::new();
+    let metadata = Bgp4mpMetadata::new(4, 65_551, 65_552, 7);
+    let mut bytes = established_flow(4, false, 654_321);
+    let malformed = bgp::update(
+        &[],
+        &[route_attributes(4), vec![FLAG_OPTIONAL, MP_REACH_NLRI]].concat(),
+        &route_nlri(false),
+    );
+    bytes.extend(message_record(
+        MessageRecordMetadata::new(metadata, 16, 4, 1, None, false),
+        &malformed,
+    ));
+    let path = scratch.file("mp-reset.store");
+    let archive = import(&path, &bytes, "mp-reset");
+    let last = archive.bgp4mp_events.last().unwrap().json();
+    assert_eq!(
+        field_string(last, "parse_status"),
+        Some("quarantined_session_reset"),
+        "{}",
+        last.encode()
+    );
+    assert!(last
+        .encode()
+        .contains("malformed_update_requires_session_reset"));
 }
 
 #[test]

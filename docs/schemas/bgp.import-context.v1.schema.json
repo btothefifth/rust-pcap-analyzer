@@ -41,7 +41,14 @@
           ]
         },
         "byte_length": {
-          "$ref": "#/$defs/dec"
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/dec"
+            }
+          ]
         },
         "sha256": {
           "anyOf": [
@@ -121,7 +128,14 @@
       ]
     },
     "peer": {
-      "type": "string"
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "string"
+        }
+      ]
     },
     "provenance": {
       "type": "array",

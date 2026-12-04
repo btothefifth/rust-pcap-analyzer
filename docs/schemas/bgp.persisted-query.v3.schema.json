@@ -52,10 +52,7 @@
             "items": {
               "type": "object",
               "required": [
-                "attribute_identity",
-                "attributes",
-                "disposition",
-                "witnesses"
+                "attributes"
               ],
               "properties": {
                 "attribute_identity": {
@@ -171,6 +168,17 @@
                           "type": "string"
                         }
                       ]
+                    },
+                    "large_communities": {
+                      "type": "array",
+                      "items": {
+                        "type": "array",
+                        "minItems": 3,
+                        "maxItems": 3,
+                        "items": {
+                          "$ref": "#/$defs/u32"
+                        }
+                      }
                     }
                   },
                   "additionalProperties": false
@@ -183,6 +191,12 @@
                   "items": {
                     "type": "string"
                   }
+                },
+                "observation_sha256": {
+                  "$ref": "#/$defs/sha256"
+                },
+                "record_id": {
+                  "type": "string"
                 }
               },
               "additionalProperties": false
@@ -243,7 +257,14 @@
             "additionalProperties": false
           },
           "direction": {
-            "$ref": "#/$defs/u32"
+            "anyOf": [
+              {
+                "$ref": "#/$defs/u32"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "endpoint_state_claimed": {
             "const": false

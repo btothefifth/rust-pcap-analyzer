@@ -61,58 +61,72 @@
       "$ref": "#/$defs/u32"
     },
     "session": {
-      "type": "string"
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "string"
+        }
+      ]
     },
     "generation": {
       "$ref": "#/$defs/dec"
     },
     "peer": {
-      "type": "object",
-      "required": [
-        "peer_type",
-        "distinguisher",
-        "address",
-        "asn",
-        "bgp_id",
-        "flags",
-        "seconds",
-        "microseconds",
-        "observed_at_ns",
-        "clock_accuracy"
-      ],
-      "properties": {
-        "peer_type": {
-          "$ref": "#/$defs/u32"
-        },
-        "distinguisher": {
-          "type": "string"
-        },
-        "address": {
-          "type": "string"
-        },
-        "asn": {
-          "$ref": "#/$defs/u32"
-        },
-        "bgp_id": {
-          "type": "string"
-        },
-        "flags": {
-          "$ref": "#/$defs/u32"
-        },
-        "seconds": {
-          "$ref": "#/$defs/u32"
-        },
-        "microseconds": {
-          "$ref": "#/$defs/u32"
-        },
-        "observed_at_ns": {
-          "$ref": "#/$defs/dec"
-        },
-        "clock_accuracy": {
+      "anyOf": [
+        {
           "type": "null"
+        },
+        {
+          "type": "object",
+          "required": [
+            "peer_type",
+            "distinguisher",
+            "address",
+            "asn",
+            "bgp_id",
+            "flags",
+            "seconds",
+            "microseconds",
+            "observed_at_ns",
+            "clock_accuracy"
+          ],
+          "properties": {
+            "peer_type": {
+              "$ref": "#/$defs/u32"
+            },
+            "distinguisher": {
+              "type": "string"
+            },
+            "address": {
+              "type": "string"
+            },
+            "asn": {
+              "$ref": "#/$defs/u32"
+            },
+            "bgp_id": {
+              "type": "string"
+            },
+            "flags": {
+              "$ref": "#/$defs/u32"
+            },
+            "seconds": {
+              "$ref": "#/$defs/u32"
+            },
+            "microseconds": {
+              "$ref": "#/$defs/u32"
+            },
+            "observed_at_ns": {
+              "$ref": "#/$defs/dec"
+            },
+            "clock_accuracy": {
+              "type": "null"
+            }
+          },
+          "additionalProperties": false
         }
-      },
-      "additionalProperties": false
+      ]
     },
     "status": {
       "type": "string"
@@ -1175,6 +1189,11 @@
           "type": "object",
           "additionalProperties": {
             "$ref": "#/$defs/data"
+          },
+          "properties": {
+            "width_established": {
+              "const": false
+            }
           }
         }
       ]

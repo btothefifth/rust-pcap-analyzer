@@ -62,10 +62,24 @@
       }
     },
     "declared_file_size": {
-      "$ref": "#/$defs/u32"
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "$ref": "#/$defs/u32"
+        }
+      ]
     },
     "maximum_block_size": {
-      "$ref": "#/$defs/u32"
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "$ref": "#/$defs/u32"
+        }
+      ]
     },
     "content_bytes_observed": {
       "$ref": "#/$defs/dec"

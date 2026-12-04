@@ -1,0 +1,1 @@
+{"schema":"pcap-evidence.bgp.pipeline-boundary.v2","record_id":"event-sha256:fc85aa0847eb1b5ffaa8268c04d8cf62cd4a7686722c5b2d4e86b0c76255dc08","session_status":"applied","rib_status":"applied","previous_generation":"0","generation":"0","replayed":false,"endpoint_state_claimed":false}

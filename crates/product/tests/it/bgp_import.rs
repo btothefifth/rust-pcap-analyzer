@@ -145,7 +145,11 @@ fn legacy_api_has_explicit_unknowns_and_accepts_old_zero_placeholder() {
         CandidateApplyStatus::MissingScope
     );
     assert!(s.routes().is_empty());
-    set(&mut j, "generation", 0u8.into());
+    // A wide value has one spelling: the numeric form of the generation is refused.
+    let mut numeric = j.clone();
+    set(&mut numeric, "generation", 0u8.into());
+    assert!(Observation::from_normalized(&numeric, None, &Limits::default()).is_err());
+    set(&mut j, "generation", Json::int(0u64));
     let old = Observation::from_normalized(&j, None, &Limits::default()).unwrap();
     assert_eq!(old.source().generation, None);
     assert!(old.import_context().is_none());
@@ -172,7 +176,7 @@ fn new_and_old_legacy_envelopes_can_omit_context_without_guessing_a_batch() {
     if let Json::Object(fields) = &mut j {
         fields.retain(|(k, _)| !matches!(*k, "import_context" | "import_boundary"));
     }
-    set(&mut j, "generation", 0u8.into());
+    set(&mut j, "generation", Json::int(0u64));
     assert!(Observation::from_normalized(&j, None, &Limits::default())
         .unwrap()
         .import_context()

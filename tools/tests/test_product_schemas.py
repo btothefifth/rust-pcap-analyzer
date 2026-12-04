@@ -21,7 +21,7 @@ from tools.desktop import worker
 from tools.evidence.common import InvalidEvidence, canonical
 from tools.evidence.index import ChainReader
 from tools.research import adapters
-from tools.schemas import Validator, validate
+from tools.schemas import ValidationError, Validator, validate
 from tools.tests import ROOT
 
 SCHEMAS = ROOT / "docs/schemas"
@@ -29,6 +29,9 @@ SAMPLES = ROOT / "crates/product/tests/fixtures/schema_samples"
 OCCURRENCE_SCHEMA = json.loads((SCHEMAS / "bgp.route-occurrence-reference.schema.json").read_text())
 CAPTURED_EVENT_SCHEMA = json.loads(
     (SCHEMAS / "bgp.captured-source-event.v4.schema.json").read_text()
+)
+PIPELINE_BOUNDARY_SCHEMA = json.loads(
+    (SCHEMAS / "bgp.pipeline-boundary.v2.schema.json").read_text()
 )
 INTERPRETATION_SCHEMA = json.loads((SCHEMAS / "interpretation.v1.schema.json").read_text())
 INSPECTION_SCHEMA = json.loads((SCHEMAS / "container-inspection.v1.schema.json").read_text())
@@ -79,6 +82,16 @@ class CapturedSourceEventSchema(unittest.TestCase):
         self.assertEqual(len(events), 2)
         for event in events:
             validate(event, CAPTURED_EVENT_SCHEMA)
+
+
+class PipelineBoundarySchema(unittest.TestCase):
+    def test_pinned_boundary_receipt_validates(self):
+        # Pinned by bgp_capture_bad_common_header_preserves_scoped_gap_without_resynchronization.
+        receipt = json.loads((SAMPLES / "pipeline_boundary/header-gap.json").read_text())
+        validate(receipt, PIPELINE_BOUNDARY_SCHEMA)
+        bad = dict(receipt, endpoint_state_claimed=True)
+        with self.assertRaises(ValidationError):
+            validate(bad, PIPELINE_BOUNDARY_SCHEMA)
 
 
 class InterpretationSchema(unittest.TestCase):

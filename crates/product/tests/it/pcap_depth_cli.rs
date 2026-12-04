@@ -98,6 +98,25 @@ fn capture_one_per_second(packets: &[Vec<u8>]) -> Vec<u8> {
         .bytes()
 }
 
+/// Pins `output` under `tests/fixtures/schema_samples/`. Set
+/// `UPDATE_SCHEMA_SAMPLES=1` to rewrite it after an intended output change.
+#[cfg(all(feature = "standard", feature = "binary"))]
+#[track_caller]
+fn pin_sample(name: &str, output: &str) {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/schema_samples")
+        .join(name);
+    if std::env::var("UPDATE_SCHEMA_SAMPLES").as_deref() == Ok("1") {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, output).unwrap();
+    }
+    let pinned = fs::read_to_string(&path).unwrap_or_default();
+    assert!(
+        pinned == output,
+        "{} differs from this output; rerun with UPDATE_SCHEMA_SAMPLES=1 if intended",
+        path.display()
+    );
+}
 /// A JSON integer or a decimal string holding one.
 #[cfg(all(feature = "standard", feature = "binary"))]
 #[track_caller]
@@ -609,6 +628,12 @@ fn assert_capture_bgp_omission(mode: &str) {
                 issue.at("data.depth_bgp_boundary.previous_generation"),
                 &json::dec(0)
             );
+            // `tools/tests/test_product_schemas.py` validates this receipt
+            // against `docs/schemas/bgp.pipeline-boundary.v2.schema.json`.
+            pin_sample(
+                "pipeline_boundary/header-gap.json",
+                &format!("{}\n", issue.at("data.depth_bgp_boundary")),
+            );
             let mut expected = hex::decode(
                 "ffffffffffffffffffffffffffffffff002f020000001440010100400206020100011170400304c000020118cb0071",
             );
@@ -1022,7 +1047,7 @@ fn bgp_mrt_cli_persists_replays_queries_and_exports_source_bound_candidates() {
     );
     let state_bytes = fs::read(&state).expect("MRT state output");
     let state_text = String::from_utf8(state_bytes.clone()).expect("MRT state is UTF-8");
-    assert!(state_text.contains("pcap-evidence.bgp.mrt-replay.v4"));
+    assert!(state_text.contains("pcap-evidence.bgp.mrt-replay.v5"));
     let state_value = json::document(&state_text);
     assert_eq!(
         state_value.str_at("collector_candidates[0].status"),

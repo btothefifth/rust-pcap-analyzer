@@ -965,6 +965,32 @@ impl MrtBatch {
             limits,
         )?;
         context.validate(limits)?;
+        let message_source = || MessageSource {
+            kind: source.kind,
+            source_id: source.source_id.clone(),
+            record_id: source.record_id.clone(),
+            observed_at_ns: source.observed_at_ns,
+            session: source.session.clone(),
+            direction: source.direction,
+            peer: source.peer.clone(),
+            local: None,
+        };
+        // The envelope without its RIB projections is charged first, as
+        // `normalize_with_context` did, so an envelope over the caps is refused
+        // before the semantic identity and the Large Community projection are
+        // built. The full envelope is no smaller, so this refuses nothing that
+        // the final charge would admit.
+        charge(
+            &render::rib_entry(
+                message_source(),
+                &context,
+                &rib.prefix,
+                render::rib_entry_attributes(&parsed_attributes.attributes, false, &[]),
+                Json::Null,
+                limits,
+            )?,
+            limits,
+        )?;
         let mut reasons = BTreeSet::new();
         if !matches!((rib.afi, rib.safi), (1, 1)) {
             reasons.insert("unsupported_mrt_route_family");
@@ -996,16 +1022,7 @@ impl MrtBatch {
         large_communities.sort_unstable();
         large_communities.dedup();
         let rendered = render::rib_entry(
-            MessageSource {
-                kind: source.kind,
-                source_id: source.source_id.clone(),
-                record_id: source.record_id.clone(),
-                observed_at_ns: source.observed_at_ns,
-                session: source.session.clone(),
-                direction: source.direction,
-                peer: source.peer.clone(),
-                local: None,
-            },
+            message_source(),
             &context,
             &rib.prefix,
             render::rib_entry_attributes(

@@ -17,6 +17,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import shutil
 import struct
 import subprocess
@@ -98,6 +99,28 @@ def mrt_source() -> bytes:
             record(1, _update(2)),
         ]
     )
+
+
+def rib_source() -> bytes:
+    """A TABLE_DUMP_V2 peer index table and one IPv4 unicast RIB entry."""
+
+    def record(subtype: int, body: bytes) -> bytes:
+        return struct.pack(">IHHI", 100, 13, subtype, len(body)) + body
+
+    peers = (
+        bytes([192, 0, 2, 254])
+        + struct.pack(">HH", 0, 1)
+        + bytes([0, 192, 0, 2, 1, 192, 0, 2, 1])
+        + struct.pack(">H", 65001)
+    )
+    attributes = (
+        bytes([0x40, 1, 1, 0, 0x40, 2, 6, 2, 1])
+        + struct.pack(">I", 65001)
+        + bytes([0x40, 3, 4, 192, 0, 2, 1])
+    )
+    entry = struct.pack(">HIH", 0, 90, len(attributes)) + attributes
+    rib = struct.pack(">I", 0) + bytes([24, 198, 51, 100]) + struct.pack(">H", 1) + entry
+    return record(1, peers) + record(2, rib)
 
 
 def bmp_source() -> bytes:
@@ -347,6 +370,7 @@ def collect() -> dict[str, dict]:
         bgp.mkdir()
         (bgp / "source.mrt").write_bytes(mrt_source())
         (bgp / "source.bmp").write_bytes(bmp_source())
+        (bgp / "rib.mrt").write_bytes(rib_source())
         stores: dict[str, Path] = {}
         for kind in ("mrt", "bmp"):
             workspace = bgp / f"{kind}-workspace"
@@ -367,6 +391,25 @@ def collect() -> dict[str, dict]:
                 workspace,
             )
             stores[kind] = workspace / f"bgp.{kind}"
+        # A TABLE_DUMP_V2 RIB entry: collector candidates.
+        rib_store_workspace = bgp / "mrt-rib-workspace"
+        cases["bgp/import-mrt-rib"] = run(
+            "pcap-depth",
+            [
+                "bgp",
+                "import-mrt",
+                str(bgp / "rib.mrt"),
+                "--workspace",
+                str(rib_store_workspace),
+                "--source-id",
+                "golden-rib",
+                "--checkpoint",
+                "golden",
+            ],
+            scrub,
+            rib_store_workspace,
+        )
+        stores["mrt-rib"] = rib_store_workspace / "bgp.mrt"
         stream_workspace = bgp / "stream-workspace"
         cases["bgp/import-mrt-stream"] = run(
             "pcap-depth",
@@ -444,6 +487,85 @@ def collect() -> dict[str, dict]:
                 ],
                 bgp / f"{kind}-policy.json",
             )
+            # The full evidence profile, a session query, and a full policy result.
+            relationship = [] if kind == "captured" else ["--peer-relationship", "external"]
+            with_output(
+                f"bgp/query-full/{kind}",
+                ["bgp", "query", str(store), "--evidence", "full", *relationship],
+                bgp / f"{kind}-query-full.json",
+            )
+            state = bgp / f"{kind}-state.json"
+            session = (
+                re.search(r'"session":\s*"([^"]+)"', state.read_text()) if state.exists() else None
+            )
+            if session:
+                with_output(
+                    f"bgp/query-session/{kind}",
+                    ["bgp", "query", str(store), "--session", session.group(1)],
+                    bgp / f"{kind}-query-session.json",
+                )
+            if kind != "captured":
+                with_output(
+                    f"bgp/policy-full/{kind}",
+                    [
+                        "bgp",
+                        "policy",
+                        str(store),
+                        "--policy-profile",
+                        str(policy_profile),
+                        "--evidence",
+                        "full",
+                        *relationship,
+                    ],
+                    bgp / f"{kind}-policy-full.json",
+                )
+        full_bmp = bgp / "bmp-query-full.json"
+        if full_bmp.exists():
+            route = json.loads(full_bmp.read_text())["routes"][0]
+
+            def text(value: str) -> str:
+                return "text:" + "".join(
+                    c if (c.isascii() and c.isalnum()) or c in "-._~" else f"%{ord(c):02X}"
+                    for c in value
+                )
+
+            def expectation(name: str, presence: str, prefix: str) -> str:
+                fields = [
+                    name,
+                    presence,
+                    text(route["source_id"]),
+                    route["partition_id"],
+                    text(route["session"]),
+                    route["generation"],
+                    str(route["direction"]),
+                    text(route["peer"]),
+                    text(route["checkpoint_id"]),
+                    "absent",
+                    str(route["afi"]),
+                    str(route["safi"]),
+                    prefix,
+                    "absent",
+                    "origin:65001",
+                    "unknown",
+                    "unknown",
+                    "unknown",
+                    "unknown",
+                ]
+                return "expectation=" + "|".join(fields) + "\n"
+
+            profile = bgp / "expectations.txt"
+            profile.write_text(
+                "schema=pcap-evidence.bgp.expectation-profile.v2\nprovenance=synthetic-golden\n"
+                "time_basis=source_occurrence_order\ncoverage=caller_declared_complete\n"
+                + expectation("seen", "present", route["prefix"])
+                + expectation("unseen", "absent", "203.0.113.0/24"),
+                encoding="utf-8",
+            )
+            with_output(
+                "bgp/expectations/bmp",
+                ["bgp", "expectations", str(stores["bmp"]), "--profile", str(profile)],
+                bgp / "bmp-expectations.json",
+            )
         if stores["mrt"].exists() and stores["bmp"].exists():
             with_output(
                 "bgp/associate/mrt-bmp",
@@ -465,6 +587,29 @@ def collect() -> dict[str, dict]:
                     "external",
                 ],
                 bgp / "associate.json",
+            )
+            with_output(
+                "bgp/associate-full/mrt-bmp",
+                [
+                    "bgp",
+                    "associate",
+                    str(stores["mrt"]),
+                    "--with-store",
+                    str(stores["bmp"]),
+                    "--comparison-namespace",
+                    "golden",
+                    "--clock-policy",
+                    "ignore",
+                    "--clock-basis",
+                    "synthetic-spatial-only",
+                    "--peer-relationship",
+                    "external",
+                    "--other-peer-relationship",
+                    "external",
+                    "--evidence",
+                    "full",
+                ],
+                bgp / "associate-full.json",
             )
         stream_store = stream_workspace / "bgp.mrt-stream"
         if stream_store.exists():
@@ -488,6 +633,77 @@ def collect() -> dict[str, dict]:
                 ],
                 scrub,
                 chronology,
+            )
+            rib_workspace = bgp / "rib-stream-workspace"
+            cases["bgp/import-mrt-stream-rib"] = run(
+                "pcap-depth",
+                [
+                    "bgp",
+                    "import-mrt-stream",
+                    str(bgp / "rib.mrt"),
+                    "--workspace",
+                    str(rib_workspace),
+                    "--source-id",
+                    "golden-rib",
+                    "--checkpoint",
+                    "golden",
+                    "--max-source-bytes",
+                    "1048576",
+                    "--max-store-bytes",
+                    "1048576",
+                    "--max-record-bytes",
+                    "65536",
+                    "--max-records",
+                    "1024",
+                    "--max-work",
+                    "16777216",
+                ],
+                scrub,
+                rib_workspace,
+            )
+            rib_chronology = bgp / "rib-chronology-workspace"
+            cases["bgp/chronology/rib"] = run(
+                "pcap-depth",
+                [
+                    "bgp",
+                    "chronology",
+                    str(rib_workspace / "bgp.mrt-stream"),
+                    "--workspace",
+                    str(rib_chronology),
+                    "--peer-relationship",
+                    "unknown",
+                    "--max-source-bytes",
+                    "1048576",
+                    "--max-store-bytes",
+                    "4194304",
+                    "--max-output-bytes",
+                    "2097152",
+                ],
+                scrub,
+                rib_chronology,
+            )
+            fields = bgp / "chronology-fields-workspace"
+            cases["bgp/chronology-fields/stream"] = run(
+                "pcap-depth",
+                [
+                    "bgp",
+                    "chronology",
+                    str(stream_store),
+                    "--workspace",
+                    str(fields),
+                    "--peer-relationship",
+                    "unknown",
+                    "--comparison-fields",
+                    "per-field-v2",
+                    "--max-source-bytes",
+                    "1048576",
+                    "--max-store-bytes",
+                    "4194304",
+                    "--max-output-bytes",
+                    "2097152",
+                ],
+                scrub,
+                fields,
             )
     return cases
 

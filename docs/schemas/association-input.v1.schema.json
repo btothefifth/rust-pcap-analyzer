@@ -3,170 +3,34 @@
   "$id": "urn:pcap-evidence.association-input.v1",
   "title": "Association input, v1",
   "$comment": "The id is named in crates/bgp/src/analysis/association.rs. Derived from every golden output carrying this id and from every output the CLI binaries wrote under the test suites, then corrected from the writers for members no output showed. Objects are closed; a member is required when every observed instance carries it, so variants of one id (for example accepted and rejected records) share one object whose variant-only members are optional. A nested object with its own `schema` id is checked here only by that id and against its own file where one exists. Integer rule: a value typed 32 bits or narrower is a JSON number (`u32`); a 64-bit or wider value is a decimal string (`dec`). Structural only: hashes, cross-field ranges, ordering and source identity are checked by code.",
-  "type": "object",
-  "required": [
-    "record",
-    "route_index",
-    "schema",
-    "selection",
-    "selection_snapshot_sha256",
-    "side"
-  ],
-  "properties": {
-    "record": {
-      "type": "object",
-      "required": [
-        "coverage",
-        "normalized",
-        "scope",
-        "scope_basis",
-        "time"
-      ],
-      "properties": {
-        "coverage": {
-          "type": "string"
-        },
-        "normalized": {
-          "type": "object",
-          "required": [
-            "schema"
-          ],
-          "properties": {
-            "schema": {
-              "const": "pcap-evidence.bgp.route-evidence.v2"
-            }
-          }
-        },
-        "scope": {
-          "type": "object",
-          "required": [
-            "direction",
-            "flow_id",
-            "generation",
-            "namespace",
-            "session"
-          ],
-          "properties": {
-            "direction": {
-              "anyOf": [
-                {
-                  "$ref": "#/$defs/u32"
-                },
-                {
-                  "type": "null"
-                }
-              ]
-            },
-            "flow_id": {
-              "anyOf": [
-                {
-                  "type": "null"
-                },
-                {
-                  "type": "string"
-                }
-              ]
-            },
-            "generation": {
-              "$ref": "#/$defs/dec"
-            },
-            "namespace": {
-              "type": "string"
-            },
-            "session": {
-              "type": "string"
-            }
-          },
-          "additionalProperties": false
-        },
-        "scope_basis": {
-          "type": "string"
-        },
-        "time": {
-          "type": "object",
-          "required": [
-            "clock",
-            "observed_at_ns"
-          ],
-          "properties": {
-            "clock": {
-              "type": "object",
-              "required": [
-                "accuracy_verified",
-                "clock_id",
-                "policy",
-                "reported_uncertainty_ns"
-              ],
-              "properties": {
-                "accuracy_verified": {
-                  "const": false
-                },
-                "clock_id": {
-                  "type": "string"
-                },
-                "policy": {
-                  "type": "string"
-                },
-                "reported_uncertainty_ns": {
-                  "anyOf": [
-                    {
-                      "type": "null"
-                    },
-                    {
-                      "type": "string"
-                    }
-                  ]
-                }
-              },
-              "additionalProperties": false
-            },
-            "observed_at_ns": {
-              "anyOf": [
-                {
-                  "type": "null"
-                },
-                {
-                  "$ref": "#/$defs/dec"
-                }
-              ]
-            }
-          },
-          "additionalProperties": false
-        }
-      },
-      "additionalProperties": false
-    },
-    "route_index": {
-      "$ref": "#/$defs/dec"
-    },
-    "schema": {
-      "const": "pcap-evidence.association-input.v1"
-    },
-    "selection": {
-      "type": "string"
-    },
-    "selection_snapshot_sha256": {
-      "anyOf": [
-        {
-          "type": "null"
-        },
-        {
-          "$ref": "#/$defs/sha256"
-        }
-      ]
-    },
-    "side": {
-      "type": "string"
-    },
-    "source_occurrence": {
-      "type": "string"
-    }
-  },
-  "additionalProperties": false,
   "$defs": {
     "dec": {
       "type": "string",
       "pattern": "^-?[0-9]+$"
+    },
+    "prefix": {
+      "type": "object",
+      "required": [
+        "afi",
+        "safi",
+        "length",
+        "address"
+      ],
+      "properties": {
+        "afi": {
+          "$ref": "#/$defs/u32"
+        },
+        "safi": {
+          "$ref": "#/$defs/u32"
+        },
+        "length": {
+          "$ref": "#/$defs/u32"
+        },
+        "address": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
     },
     "sha256": {
       "type": "string",
@@ -177,5 +41,525 @@
       "minimum": 0,
       "maximum": 4294967295
     }
-  }
+  },
+  "anyOf": [
+    {
+      "type": "object",
+      "required": [
+        "record",
+        "route_index",
+        "schema",
+        "selection",
+        "selection_snapshot_sha256",
+        "side"
+      ],
+      "properties": {
+        "record": {
+          "type": "object",
+          "required": [
+            "coverage",
+            "normalized",
+            "scope",
+            "scope_basis",
+            "time"
+          ],
+          "properties": {
+            "coverage": {
+              "type": "string"
+            },
+            "normalized": {
+              "type": "object",
+              "required": [
+                "schema"
+              ],
+              "properties": {
+                "schema": {
+                  "const": "pcap-evidence.bgp.route-evidence.v2"
+                }
+              }
+            },
+            "scope": {
+              "type": "object",
+              "required": [
+                "direction",
+                "flow_id",
+                "generation",
+                "namespace",
+                "session"
+              ],
+              "properties": {
+                "direction": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/u32"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "flow_id": {
+                  "anyOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "type": "string"
+                    }
+                  ]
+                },
+                "generation": {
+                  "$ref": "#/$defs/dec"
+                },
+                "namespace": {
+                  "type": "string"
+                },
+                "session": {
+                  "type": "string"
+                }
+              },
+              "additionalProperties": false
+            },
+            "scope_basis": {
+              "type": "string"
+            },
+            "time": {
+              "type": "object",
+              "required": [
+                "clock",
+                "observed_at_ns"
+              ],
+              "properties": {
+                "clock": {
+                  "type": "object",
+                  "required": [
+                    "accuracy_verified",
+                    "clock_id",
+                    "policy",
+                    "reported_uncertainty_ns"
+                  ],
+                  "properties": {
+                    "accuracy_verified": {
+                      "const": false
+                    },
+                    "clock_id": {
+                      "type": "string"
+                    },
+                    "policy": {
+                      "type": "string"
+                    },
+                    "reported_uncertainty_ns": {
+                      "anyOf": [
+                        {
+                          "type": "null"
+                        },
+                        {
+                          "type": "string"
+                        }
+                      ]
+                    }
+                  },
+                  "additionalProperties": false
+                },
+                "observed_at_ns": {
+                  "anyOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "$ref": "#/$defs/dec"
+                    }
+                  ]
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        },
+        "route_index": {
+          "$ref": "#/$defs/dec"
+        },
+        "schema": {
+          "const": "pcap-evidence.association-input.v1"
+        },
+        "selection": {
+          "type": "string"
+        },
+        "selection_snapshot_sha256": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/sha256"
+            }
+          ]
+        },
+        "side": {
+          "type": "string"
+        },
+        "source_occurrence": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": [
+        "schema",
+        "side",
+        "source",
+        "dimensions",
+        "time",
+        "coverage",
+        "provenance",
+        "basis"
+      ],
+      "properties": {
+        "schema": {
+          "const": "pcap-evidence.association-input.v1"
+        },
+        "side": {
+          "enum": [
+            "internal_flow",
+            "internal_security"
+          ]
+        },
+        "source": {
+          "type": "object",
+          "required": [
+            "source_id",
+            "record_id",
+            "source_schema",
+            "source_version",
+            "batch",
+            "checkpoint_id"
+          ],
+          "properties": {
+            "source_id": {
+              "type": "string"
+            },
+            "record_id": {
+              "type": "string"
+            },
+            "source_schema": {
+              "type": "string"
+            },
+            "source_version": {
+              "anyOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "type": "string"
+                }
+              ]
+            },
+            "batch": {
+              "anyOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "type": "object",
+                  "required": [
+                    "batch_id",
+                    "sha256",
+                    "byte_length"
+                  ],
+                  "properties": {
+                    "batch_id": {
+                      "anyOf": [
+                        {
+                          "type": "null"
+                        },
+                        {
+                          "type": "string"
+                        }
+                      ]
+                    },
+                    "sha256": {
+                      "anyOf": [
+                        {
+                          "type": "null"
+                        },
+                        {
+                          "type": "string"
+                        }
+                      ]
+                    },
+                    "byte_length": {
+                      "anyOf": [
+                        {
+                          "type": "null"
+                        },
+                        {
+                          "$ref": "#/$defs/dec"
+                        }
+                      ]
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              ]
+            },
+            "checkpoint_id": {
+              "anyOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "additionalProperties": false
+        },
+        "dimensions": {
+          "type": "object",
+          "required": [
+            "scope",
+            "prefix",
+            "endpoint",
+            "unsupported"
+          ],
+          "properties": {
+            "scope": {
+              "type": "object",
+              "required": [
+                "namespace",
+                "session",
+                "generation",
+                "flow_id",
+                "direction"
+              ],
+              "properties": {
+                "namespace": {
+                  "anyOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "type": "string"
+                    }
+                  ]
+                },
+                "session": {
+                  "anyOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "type": "string"
+                    }
+                  ]
+                },
+                "generation": {
+                  "anyOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "$ref": "#/$defs/dec"
+                    }
+                  ]
+                },
+                "flow_id": {
+                  "anyOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "type": "string"
+                    }
+                  ]
+                },
+                "direction": {
+                  "anyOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "$ref": "#/$defs/u32"
+                    }
+                  ]
+                }
+              },
+              "additionalProperties": false
+            },
+            "prefix": {
+              "anyOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "$ref": "#/$defs/prefix"
+                }
+              ]
+            },
+            "endpoint": {
+              "anyOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "type": "object",
+                  "required": [
+                    "afi",
+                    "address"
+                  ],
+                  "properties": {
+                    "afi": {
+                      "$ref": "#/$defs/u32"
+                    },
+                    "address": {
+                      "type": "string"
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              ]
+            },
+            "unsupported": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        "time": {
+          "type": "object",
+          "required": [
+            "observed_at_ns",
+            "clock"
+          ],
+          "properties": {
+            "observed_at_ns": {
+              "anyOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "$ref": "#/$defs/dec"
+                }
+              ]
+            },
+            "clock": {
+              "type": "object",
+              "required": [
+                "policy",
+                "clock_id",
+                "reported_uncertainty_ns",
+                "accuracy_verified"
+              ],
+              "properties": {
+                "policy": {
+                  "enum": [
+                    "unknown",
+                    "source_label",
+                    "ingestion_label"
+                  ]
+                },
+                "clock_id": {
+                  "anyOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "type": "string"
+                    }
+                  ]
+                },
+                "reported_uncertainty_ns": {
+                  "anyOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "$ref": "#/$defs/dec"
+                    }
+                  ]
+                },
+                "accuracy_verified": {
+                  "const": false
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        },
+        "coverage": {
+          "enum": [
+            "caller_declared_complete",
+            "incomplete",
+            "unknown"
+          ]
+        },
+        "provenance": {
+          "type": "object",
+          "required": [
+            "record_sha256",
+            "ranges",
+            "details"
+          ],
+          "properties": {
+            "record_sha256": {
+              "anyOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "type": "string"
+                }
+              ]
+            },
+            "ranges": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": [
+                  "start",
+                  "end",
+                  "sha256"
+                ],
+                "properties": {
+                  "start": {
+                    "$ref": "#/$defs/dec"
+                  },
+                  "end": {
+                    "$ref": "#/$defs/dec"
+                  },
+                  "sha256": {
+                    "anyOf": [
+                      {
+                        "type": "null"
+                      },
+                      {
+                        "type": "string"
+                      }
+                    ]
+                  }
+                },
+                "additionalProperties": false
+              }
+            },
+            "details": {
+              "$comment": "Caller-supplied details, carried as given."
+            }
+          },
+          "additionalProperties": false
+        },
+        "basis": {
+          "const": "independently_produced_caller_adapted_not_verified_here"
+        }
+      },
+      "additionalProperties": false
+    }
+  ]
 }

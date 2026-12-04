@@ -89,7 +89,7 @@ impl BmpReplayArchive {
     fn project_session(&self, session: &str, out: &mut Projection<'_>) -> Result<()> {
         out.raw("{")?;
         out.field("schema", true)?;
-        out.text("pcap-evidence.bgp.bmp-candidate-query.v1")?;
+        out.text("pcap-evidence.bgp.bmp-candidate-query.v2")?;
         out.field("receipt", false)?;
         out.value(self.receipt.json())?;
         out.field("session", false)?;

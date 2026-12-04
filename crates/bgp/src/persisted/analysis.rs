@@ -25,7 +25,7 @@ use std::path::Path;
 
 pub const EXPECTATION_PROFILE_SCHEMA: &str = "pcap-evidence.bgp.expectation-profile.v1";
 pub const EXPECTATION_PROFILE_SCHEMA_V2: &str = "pcap-evidence.bgp.expectation-profile.v2";
-pub const EXPECTATION_RESULT_SCHEMA: &str = "pcap-evidence.bgp.expectations.v1";
+pub const EXPECTATION_RESULT_SCHEMA: &str = "pcap-evidence.bgp.expectations.v2";
 pub const CHANGES_SCHEMA: &str = "pcap-evidence.bgp.changes.v2";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

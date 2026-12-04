@@ -1,0 +1,115 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:pcap-evidence.bgp.imported-session-query.v4",
+  "title": "BGP imported session query, v4",
+  "$comment": "The id is named in crates/bgp/src/store/mrt_blob/output.rs. Derived from every golden output carrying this id and from every output the CLI binaries wrote under the test suites, then corrected from the writers for members no output showed. Objects are closed; a member is required when every observed instance carries it, so variants of one id (for example accepted and rejected records) share one object whose variant-only members are optional. A nested object with its own `schema` id is checked here only by that id and against its own file where one exists. Integer rule: a value typed 32 bits or narrower is a JSON number (`u32`); a 64-bit or wider value is a decimal string (`dec`). Structural only: hashes, cross-field ranges, ordering and source identity are checked by code.",
+  "type": "object",
+  "required": [
+    "schema",
+    "session",
+    "observations",
+    "candidates",
+    "bgp4mp_candidates",
+    "bgp4mp_events",
+    "endpoint_state_claimed",
+    "bgp4mp_adj_rib_in"
+  ],
+  "properties": {
+    "schema": {
+      "const": "pcap-evidence.bgp.imported-session-query.v4"
+    },
+    "session": {
+      "type": "string"
+    },
+    "observations": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "observation_index",
+          "normalized_observation"
+        ],
+        "properties": {
+          "observation_index": {
+            "$ref": "#/$defs/dec"
+          },
+          "normalized_observation": {
+            "type": "object",
+            "required": [
+              "schema"
+            ],
+            "properties": {
+              "schema": {
+                "const": "pcap-evidence.bgp.route-evidence.v2"
+              }
+            }
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "candidates": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "schema"
+        ],
+        "properties": {
+          "schema": {
+            "const": "pcap-evidence.bgp.collector-candidate.v2"
+          }
+        }
+      }
+    },
+    "bgp4mp_candidates": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "schema"
+        ],
+        "properties": {
+          "schema": {
+            "const": "pcap-evidence.bgp.bgp4mp-candidate.v2"
+          }
+        }
+      }
+    },
+    "bgp4mp_events": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "schema"
+        ],
+        "properties": {
+          "schema": {
+            "const": "pcap-evidence.bgp.mrt-session-event.v2"
+          }
+        }
+      }
+    },
+    "endpoint_state_claimed": {
+      "const": false
+    },
+    "bgp4mp_adj_rib_in": {
+      "type": "object",
+      "required": [
+        "schema"
+      ],
+      "properties": {
+        "schema": {
+          "const": "pcap-evidence.bgp.adj-rib-in-candidate.v1"
+        }
+      }
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "dec": {
+      "type": "string",
+      "pattern": "^-?[0-9]+$"
+    }
+  }
+}

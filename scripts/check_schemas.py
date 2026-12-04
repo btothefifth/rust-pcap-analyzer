@@ -9,8 +9,9 @@ only as digests. Each JSON document, NDJSON line and written file is searched fo
 objects that carry a `schema` id; an object whose id has a schema file is validated
 against it, with `tools.schemas` (the standard-library validator for the keywords
 the schemas use). A product framing object has no `schema` member and is found by
-its `decoder_version`. An NDJSON line around an event (an object with an `event`
-member and no id of its own) is validated against the event schema's `$defs/line`.
+its `decoder_version`. An object around an event (an `event` member whose id has a
+schema file) is validated against that schema's `$defs/line` where it has one;
+without one, the object must carry an id of its own.
 
 Every schema file must validate at least one golden instance, except the files in
 VECTOR_ONLY, which no golden case produces and which their tools/tests vectors cover.
@@ -77,13 +78,14 @@ BY_ID = {
     "pcap-evidence.bgp.mrt-import-receipt.v2": "bgp.mrt-import-receipt.v2.schema.json",
     "pcap-evidence.bgp.mrt-observation.v1": "bgp.mrt-observation.v1.schema.json",
     "pcap-evidence.bgp.mrt-record-summary.v1": "bgp.mrt-record-summary.v1.schema.json",
-    "pcap-evidence.bgp.mrt-replay.v4": "bgp.mrt-replay.v4.schema.json",
+    "pcap-evidence.bgp.mrt-replay.v5": "bgp.mrt-replay.v5.schema.json",
     "pcap-evidence.bgp.mrt-session-event.v2": "bgp.mrt-session-event.v2.schema.json",
     "pcap-evidence.bgp.mrt-source-store.v1": "bgp.mrt-source-store.v1.schema.json",
     "pcap-evidence.bgp.mrt-stream-receipt.v3": "bgp.mrt-stream-receipt.v3.schema.json",
     "pcap-evidence.bgp.persisted-association.v1": "bgp.persisted-association.v1.schema.json",
     "pcap-evidence.bgp.persisted-policy-result.v3": "bgp.persisted-policy-result.v3.schema.json",
     "pcap-evidence.bgp.persisted-query.v3": "bgp.persisted-query.v3.schema.json",
+    "pcap-evidence.bgp.pipeline-boundary.v2": "bgp.pipeline-boundary.v2.schema.json",
     "pcap-evidence.bgp.pipeline-receipt.v1": "bgp.pipeline-receipt.v1.schema.json",
     "pcap-evidence.bgp.policy-result.v1": "bgp.policy-result.v1.schema.json",
     "pcap-evidence.bgp.producer-context.v2": "bgp.producer-context.v2.schema.json",
@@ -96,14 +98,27 @@ BY_ID = {
     "pcap-evidence.dnp3-file-reconciliation.v1": "dnp3-file-reconciliation.v1.schema.json",
     "pcap-evidence.interpretation.v1": "interpretation.v1.schema.json",
     "pcap-evidence.container-inspection.v1": "container-inspection.v1.schema.json",
+    "pcap-evidence.bgp.bmp-candidate-query.v2": "bgp.bmp-candidate-query.v2.schema.json",
+    "pcap-evidence.bgp.collector-candidate.v2": "bgp.collector-candidate.v2.schema.json",
+    "pcap-evidence.bgp.evidence-manifest.v2": "bgp.evidence-manifest.v2.schema.json",
+    "pcap-evidence.bgp.evidence-row.v2": "bgp.evidence-row.v2.schema.json",
+    "pcap-evidence.bgp.expectations.v2": "bgp.expectations.v2.schema.json",
+    "pcap-evidence.bgp.imported-session-query.v4": "bgp.imported-session-query.v4.schema.json",
+    "pcap-evidence.bgp.mrt-stream-event.v2": "bgp.mrt-stream-event.v2.schema.json",
+    "pcap-evidence.bgp.persisted-association.v2": "bgp.persisted-association.v2.schema.json",
+    "pcap-evidence.bgp.persisted-policy-result.v4": "bgp.persisted-policy-result.v4.schema.json",
+    "pcap-evidence.bgp.persisted-query.v4": "bgp.persisted-query.v4.schema.json",
+    "pcap-evidence.bgp.route-field-availability.v1": "bgp.route-field-availability.v1.schema.json",
+    "pcap-evidence.bgp.session-query.v1": "bgp.session-query.v1.schema.json",
+    "pcap-evidence.bgp.route-occurrence-reference.v3": "bgp.route-occurrence-reference.schema.json",
+    "pcap-evidence.bgp.route-occurrence-reference.v4": "bgp.route-occurrence-reference.schema.json",
 }
 # decoder_version -> schema file, for objects without a schema member.
 BY_DECODER = {"product-framing/2": "product-framing.v2.schema.json"}
 # Files no golden case produces; tools/tests validates them against vectors.
 VECTOR_ONLY = {
-    "bgp.association.v3.schema.json": "tools/tests/test_bgp_persisted_evidence_schema_vectors.py",
+    "bgp.pipeline-boundary.v2.schema.json": "tools/tests/test_product_schemas.py",
     "bgp.captured-source-event.v4.schema.json": "tools/tests/test_product_schemas.py",
-    "bgp.route-occurrence-reference.schema.json": "tools/tests/test_product_schemas.py",
     "container-inspection.v1.schema.json": "tools/tests/test_product_schemas.py",
     "interpretation.v1.schema.json": "tools/tests/test_product_schemas.py",
 }
@@ -202,15 +217,16 @@ def main() -> int:
                     if isinstance(decoder, str) and decoder in BY_DECODER:
                         check(BY_DECODER[decoder], value, None, where)
                     event = value.get("event")
-                    # An NDJSON line wraps an event and carries no id of its own; an
-                    # object with its own id (a BGP evidence row) is validated by it.
-                    if sid is None and isinstance(event, dict) and event.get("schema") in BY_ID:
+                    # An object around an event is checked against the event schema's
+                    # `$defs/line` where it has one. Without one, the wrapper must carry
+                    # its own id (a BGP evidence row), which validated it above.
+                    if isinstance(event, dict) and event.get("schema") in BY_ID:
                         name = BY_ID[event["schema"]]
                         line = validators[name].root.get("$defs", {}).get("line")
-                        if line is None:
-                            failures.append(f"{where}: {name} has no $defs/line for its lines")
-                        else:
+                        if line is not None:
                             check(name, value, line, f"{where} (line)")
+                        elif sid is None:
+                            failures.append(f"{where}: {name} has no $defs/line for its lines")
 
     unused = [name for name in files if not counts[name] and name not in VECTOR_ONLY]
     for name in unused:

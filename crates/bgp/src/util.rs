@@ -35,15 +35,27 @@ pub(crate) fn array(v: &Json) -> Result<&[Json]> {
         _ => Err(bad("bgp_state_shape", 0, "expected array")),
     }
 }
+/// A narrow (32 bits or fewer) unsigned member: a JSON number within `u32`.
 pub(crate) fn number(v: &Json) -> Result<u64> {
     match v {
-        Json::Number(n) => Ok(*n),
+        Json::Number(n) if *n <= u64::from(u32::MAX) => Ok(*n),
+        _ => Err(bad("bgp_state_number", 0, "expected unsigned integer")),
+    }
+}
+/// A wide (`u64`/`usize`) unsigned member: a canonical decimal string. One value has
+/// one spelling, so a reader that commits the JSON it accepted cannot see two forms.
+pub(crate) fn wide(v: &Json) -> Result<u64> {
+    match v {
         Json::String(s) => s
             .parse::<u64>()
             .ok()
             .filter(|n| n.to_string() == *s)
             .ok_or_else(|| bad("bgp_state_number", 0, "expected exact unsigned decimal")),
-        _ => Err(bad("bgp_state_number", 0, "expected unsigned integer")),
+        _ => Err(bad(
+            "bgp_state_number",
+            0,
+            "expected unsigned decimal string",
+        )),
     }
 }
 pub(crate) fn byte(v: &Json) -> Result<u8> {
@@ -99,9 +111,15 @@ pub(crate) fn text_at<'a>(value: &'a Json, key: &str) -> Option<&'a str> {
     }
 }
 
-/// An unsigned integer member: a narrow JSON number or a wide decimal string.
+/// A narrow unsigned member (a JSON number within `u32`).
 pub(crate) fn number_at(value: &Json, key: &str) -> Option<u64> {
     number(value_at(value, key)?).ok()
+}
+
+/// A wide unsigned member (a canonical decimal string).
+#[cfg(test)]
+pub(crate) fn wide_at(value: &Json, key: &str) -> Option<u64> {
+    wide(value_at(value, key)?).ok()
 }
 
 /// Recursively orders object members by key. The sort is stable, so members

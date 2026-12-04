@@ -1,0 +1,152 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:pcap-evidence.bgp.route-field-availability.v1",
+  "title": "BGP route field availability, v1",
+  "$comment": "The id is named in crates/bgp/src/persisted/evidence.rs. Derived from every golden output carrying this id and from every output the CLI binaries wrote under the test suites, then corrected from the writers for members no output showed. Objects are closed; a member is required when every observed instance carries it, so variants of one id (for example accepted and rejected records) share one object whose variant-only members are optional. A nested object with its own `schema` id is checked here only by that id and against its own file where one exists. Integer rule: a value typed 32 bits or narrower is a JSON number (`u32`); a 64-bit or wider value is a decimal string (`dec`). Structural only: hashes, cross-field ranges, ordering and source identity are checked by code.",
+  "type": "object",
+  "required": [
+    "schema",
+    "source_reference",
+    "route_projection_complete",
+    "status",
+    "routes"
+  ],
+  "properties": {
+    "schema": {
+      "const": "pcap-evidence.bgp.route-field-availability.v1"
+    },
+    "source_reference": {
+      "type": "object",
+      "required": [
+        "sequence_ordinal",
+        "source_sha256",
+        "store_seal",
+        "record_ordinal",
+        "record_offset",
+        "record_sha256",
+        "entry_index"
+      ],
+      "properties": {
+        "sequence_ordinal": {
+          "$ref": "#/$defs/dec"
+        },
+        "source_sha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "store_seal": {
+          "type": "string"
+        },
+        "record_ordinal": {
+          "$ref": "#/$defs/dec"
+        },
+        "record_offset": {
+          "$ref": "#/$defs/dec"
+        },
+        "record_sha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "entry_index": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/dec"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "route_projection_complete": {
+      "type": "boolean"
+    },
+    "status": {
+      "type": "string"
+    },
+    "routes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "route_index",
+          "action",
+          "prefix",
+          "path_id"
+        ],
+        "properties": {
+          "route_index": {
+            "$ref": "#/$defs/dec"
+          },
+          "action": {
+            "type": "string"
+          },
+          "prefix": {
+            "type": "object",
+            "required": [
+              "afi",
+              "safi",
+              "length",
+              "address"
+            ],
+            "properties": {
+              "afi": {
+                "$ref": "#/$defs/u32"
+              },
+              "safi": {
+                "$ref": "#/$defs/u32"
+              },
+              "length": {
+                "$ref": "#/$defs/u32"
+              },
+              "address": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false
+          },
+          "path_id": {
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/$defs/u32"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false
+      }
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "dec": {
+      "type": "string",
+      "pattern": "^-?[0-9]+$"
+    },
+    "path_id": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "$ref": "#/$defs/u32"
+        },
+        {
+          "const": "unknown"
+        }
+      ]
+    },
+    "sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "u32": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 4294967295
+    }
+  }
+}

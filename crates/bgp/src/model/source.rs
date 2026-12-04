@@ -3,7 +3,7 @@
 use crate::budget::tree_budget;
 use crate::render::claims::{self, Claims};
 use crate::util::{
-    array, member, number, optional_direction, optional_text, require_sha256_hex, text,
+    array, member, optional_direction, optional_text, require_sha256_hex, text, wide,
 };
 use pcap_evidence_core::depth::{bad, Limits};
 use pcap_evidence_core::{json::Json, Error, Result};
@@ -132,7 +132,7 @@ fn optional_u64(v: &Json) -> Result<Option<u64>> {
     if v == &Json::Null {
         Ok(None)
     } else {
-        Ok(Some(number(v)?))
+        Ok(Some(wide(v)?))
     }
 }
 pub(crate) fn identity(s: &str, l: &Limits) -> Result<()> {
@@ -462,8 +462,8 @@ impl ImportContext {
         for s in spans {
             exact_keys(s, &["start", "end", "sha256"])?;
             provenance.push(SourceRange {
-                start: number(member(s, "start")?)?,
-                end: number(member(s, "end")?)?,
+                start: wide(member(s, "start")?)?,
+                end: wide(member(s, "end")?)?,
                 sha256: optional_text(member(s, "sha256")?)?,
             });
         }
@@ -479,7 +479,7 @@ impl ImportContext {
             batch: SourceBatch::from_json(member(v, "batch")?)?,
             checkpoint_id: text(member(v, "checkpoint_id")?)?.into(),
             session: text(member(v, "session")?)?.into(),
-            generation: number(member(v, "generation")?)?,
+            generation: wide(member(v, "generation")?)?,
             direction: optional_direction(member(v, "direction")?)?,
             peer: optional_text(member(v, "peer")?)?,
             local: optional_text(member(v, "local")?)?,
@@ -506,7 +506,7 @@ impl GenerationBoundary {
     pub(crate) fn from_json(v: &Json, context: &ImportContext, l: &Limits) -> Result<Self> {
         exact_keys(v, &["previous_generation", "reason"])?;
         let b = Self {
-            previous_generation: number(member(v, "previous_generation")?)?,
+            previous_generation: wide(member(v, "previous_generation")?)?,
             reason: text(member(v, "reason")?)?.into(),
         };
         b.validate(context, l)?;

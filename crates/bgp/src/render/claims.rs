@@ -259,7 +259,7 @@ claims!(
 );
 claims!(
     MRT_REPLAY,
-    ["pcap-evidence.bgp.mrt-replay.v4"],
+    ["pcap-evidence.bgp.mrt-replay.v5"],
     "document",
     ["source_authenticated", "endpoint_state_claimed"]
 );
@@ -340,7 +340,7 @@ claims!(
 );
 claims!(
     BMP_CANDIDATE_QUERY,
-    ["pcap-evidence.bgp.bmp-candidate-query.v1"],
+    ["pcap-evidence.bgp.bmp-candidate-query.v2"],
     "document",
     ["source_authenticated", "endpoint_state_claimed"]
 );
@@ -386,8 +386,9 @@ claims!(
         "pcap-evidence.bgp.persisted-policy-result.v4",
         "pcap-evidence.bgp.persisted-association.v1",
         "pcap-evidence.bgp.persisted-association.v2",
-        "pcap-evidence.bgp.expectations.v1",
+        "pcap-evidence.bgp.expectations.v2",
         "pcap-evidence.bgp.changes.v2",
+        "pcap-evidence.bgp.association.v3",
         "pcap-evidence.association-input.v1",
         "pcap-evidence.association-input.v3",
     ],
@@ -467,7 +468,7 @@ claims!(
 );
 claims!(
     EXPECTATIONS,
-    ["pcap-evidence.bgp.expectations.v1"],
+    ["pcap-evidence.bgp.expectations.v2"],
     "document",
     [
         "source_authenticated",
