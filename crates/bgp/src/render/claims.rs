@@ -10,7 +10,7 @@
 //! from the same tables.
 //!
 //! Every value is `false`. A table never grants a claim; changing one is a
-//! change of evidence semantics (`docs/ENGINEERING.md`, policy decisions 1–10)
+//! change of evidence semantics (`docs/adr/0001-evidence-policy.md`)
 //! and of output bytes.
 use pcap_evidence_core::json::Json;
 

@@ -1,7 +1,7 @@
 # Contributing
 
 Start with `docs/implementation/ARCHITECTURE_PLAN.md` for the current work and
-`docs/ENGINEERING.md` for the implementation contract.
+`docs/adr/0001-evidence-policy.md` for the evidence policy every change honours.
 
 Use the Rust toolchain pinned in `rust-toolchain.toml` and Python 3.11 or later.
 Keep changes focused, preserve source spans, and return typed errors for invalid

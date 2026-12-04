@@ -39,7 +39,7 @@ not check.
    not loop. PR #5 ran 41 rounds with one clean pass; section 2 item A10
    explains why, and this plan removes those causes first.
 7. **Do not weaken evidence semantics.** Policy decisions 1–10 in
-   `docs/ENGINEERING.md` (immutable source bytes, exact time, no synthesized
+   `docs/adr/0001-evidence-policy.md` (formerly `docs/ENGINEERING.md`) (immutable source bytes, exact time, no synthesized
    bytes, explicit gaps and conflicts, no overwrite, explicit budget failure)
    stay true after every package. They are recorded as AD-14.
 8. **Deletions.** Delete code only when this plan names it, or when it has no
@@ -505,7 +505,7 @@ depend on.
 **AD-14 — Evidence semantics** `[ADOPTED]`
 - **Binds:** all crates.
 - **Prevents:** a refactor that changes what the tool claims.
-- **Rule:** `docs/ENGINEERING.md` policy decisions 1–10 hold unchanged.
+- **Rule:** `docs/adr/0001-evidence-policy.md` (policy decisions 1–10) hold unchanged.
 
 ### Consistency conventions
 

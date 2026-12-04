@@ -583,7 +583,7 @@ class Manager:
         specs = [
             {
                 "id": "independent-evidence-policy-v1",
-                "section": "docs/ENGINEERING.md (Policy decisions)",
+                "section": "docs/adr/0001-evidence-policy.md",
                 "basis": "research_question",
                 "requirement": (
                     "Adjudicate this disagreement from exact captured bytes and applicable "

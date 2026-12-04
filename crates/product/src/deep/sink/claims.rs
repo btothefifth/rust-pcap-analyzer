@@ -2,7 +2,7 @@
 //! an object states what this tool does not establish. Each renderer appends
 //! its object's table as the object's last members; nothing else writes these
 //! keys, and every value is `false` (changing one is a change of evidence
-//! semantics, `docs/ENGINEERING.md` policy decisions 1–10).
+//! semantics, `docs/adr/0001-evidence-policy.md`).
 use pcap_evidence_core::json::Json;
 
 /// A depth decode outcome (`depth_observation`, `depth_message`).

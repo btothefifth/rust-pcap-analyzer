@@ -81,7 +81,7 @@ validated them.
   `endpoint_state_established`) come from claims tables at render time, and the
   golden tests prove every such key is present and false.
 - **Evidence semantics.** The policy decisions in
-  [docs/ENGINEERING.md](docs/ENGINEERING.md) hold: immutable source bytes, exact
+  [ADR 0001](docs/adr/0001-evidence-policy.md) hold: immutable source bytes, exact
   time, no synthesized bytes, explicit gaps and conflicts, no overwrite,
   explicit budget failure.
 - **No external runtime dependencies;** `unsafe` only in `pcap-evidence-ffi`.

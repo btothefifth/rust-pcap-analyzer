@@ -1,5 +1,5 @@
 ## Owning criterion and changed boundary
-Producer -> carrier -> consumer; link the controlling ENGINEERING.md criterion.
+Producer -> carrier -> consumer; link the evidence-policy decision (docs/adr/0001-evidence-policy.md) it relies on.
 
 ## Evidence
 Exact native test selectors, independent expectations, nearest valid neighbor,
