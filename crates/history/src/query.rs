@@ -98,7 +98,7 @@ impl History {
         })
     }
     fn source_witnesses(&mut self, input: &TcpInput, work: &mut u64) -> Result<()> {
-        for w in &input.witnesses {
+        for w in input.witnesses() {
             let p = PacketRow::get(&mut self.packets, w.frame)?;
             let n = (w.end - w.start) as usize;
             if p.record_offset != w.record_offset
@@ -116,7 +116,7 @@ impl History {
             let mut bytes = vec![0; n];
             self.source.seek(SeekFrom::Start(w.source_offset))?;
             self.source.read_exact(&mut bytes)?;
-            if input.raw[w.start as usize..w.end as usize] != bytes {
+            if input.raw()[w.start as usize..w.end as usize] != bytes {
                 return Err(bad(
                     "history_witness",
                     "stored transport bytes disagree with original source",
@@ -333,7 +333,7 @@ impl History {
                 Json::object([
                     ("id", i.into()),
                     ("journal_sequence", row.ordinal.to_string().into()),
-                    ("packet", input.frame.to_string().into()),
+                    ("packet", input.frame().to_string().into()),
                     ("start", row.start.to_string().into()),
                     ("end", row.end.to_string().into()),
                     ("placement_selected", row.selected.into()),
@@ -344,14 +344,14 @@ impl History {
                     ),
                     ("state_before_sha256", sha256::hex(&decision.before).into()),
                     ("state_after_sha256", sha256::hex(&decision.after).into()),
-                    ("tcp_header_bytes", input.header_bytes.into()),
+                    ("tcp_header_bytes", input.header_bytes().into()),
                     (
                         "payload_sha256",
                         sha256::hex(&sha256::digest(input.payload())).into(),
                     ),
                     (
                         "witnesses",
-                        Json::array(input.witnesses.iter().map(|w| {
+                        Json::array(input.witnesses().iter().map(|w| {
                             Json::object([
                                 ("frame", w.frame.to_string().into()),
                                 ("source_offset", w.source_offset.to_string().into()),

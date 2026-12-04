@@ -7,6 +7,9 @@ use crate::{
     Error, Result,
 };
 use pcap_evidence_core::sha256;
+use pcap_evidence_core::tcp::ownership::{
+    self, Basis, Class, Control, Handshake, Owner, OwnershipPolicy, Survey,
+};
 use std::{
     collections::BTreeMap,
     fs,
@@ -188,11 +191,11 @@ impl TupleState {
         seed.text("pcap-evidence/history-generation/v1")?;
         seed.hash(&s.sha256);
         seed.bytes(&self.key.encode()?)?;
-        seed.u64(p.frame);
+        seed.u64(p.frame());
         seed.u64(self.generations.len() as u64);
         let g = Generation {
             id: sha256::digest(&seed.0),
-            birth: p.frame,
+            birth: p.frame(),
             syn: [None; 2],
             anchor: [None; 2],
             low: [0; 2],
@@ -205,113 +208,66 @@ impl TupleState {
         self.generations.push(g);
         Ok(self.generations.len() - 1)
     }
-    /// All wire-header fields are re-derived at this public boundary, preventing
-    /// caller-mutated cached fields from becoming authoritative state.
+    /// The input's header was parsed once when it was built; nothing here
+    /// re-derives it. A failed ingest leaves the state unchanged.
     pub fn ingest(&mut self, input: &TcpInput, s: &SourceIdentity, c: &Config) -> Result<Decision> {
         c.validate()?;
-        if input.raw.len() > 65535
-            || input.witnesses.len() > c.max_witnesses
+        if input.raw().len() > 65535
+            || input.witnesses().len() > c.max_witnesses
             || self.generations.len() > c.max_generations
         {
             return Err(Error::limit("history_state_input"));
         }
         self.key.encode()?;
+        if input.key() != &self.key {
+            return Err(bad("history_key", "input tuple changed"));
+        }
         let mut candidate = self.clone();
         let result = candidate.ingest_inner(input, s, c)?;
         *self = candidate;
         Ok(result)
     }
-    fn ingest_inner(
-        &mut self,
-        input: &TcpInput,
-        s: &SourceIdentity,
-        c: &Config,
-    ) -> Result<Decision> {
-        c.validate()?;
-        let p = TcpInput::decode(&input.encode()?, c)?;
-        if p.key != self.key {
-            return Err(bad("history_key", "input tuple changed"));
-        }
+    fn ingest_inner(&mut self, p: &TcpInput, s: &SourceIdentity, c: &Config) -> Result<Decision> {
         let before = sha256::digest(&self.encode()?);
-        let direction = usize::from(p.direction);
+        let control = p.control();
+        let direction = control.direction;
         let mut reasons = Vec::new();
-        let mut candidates = Vec::<(usize, i64)>::new();
-        if p.syn() && !p.ack() {
-            for (i, g) in self.generations.iter().enumerate() {
-                if !g.closed() && g.syn[direction] == Some(p.sequence) {
-                    candidates.push((i, 0));
-                }
+        let (owner, basis) = ownership::owner(
+            &EpochOwnership {
+                state: self,
+                config: c,
+            },
+            &control,
+        )?;
+        let candidates = match owner {
+            Owner::Existing(found) => {
+                let reason = match basis {
+                    Basis::RepeatedSyn => Some("repeated_syn_candidate_not_endpoint_identity"),
+                    Basis::SimultaneousOpen => Some("simultaneous_open_candidate"),
+                    _ => None,
+                };
+                reasons.extend(reason.map(String::from));
+                found
+                    .into_iter()
+                    .map(|x| (x.generation, x.placement))
+                    .collect::<Vec<_>>()
             }
-            if candidates.is_empty() {
-                let simultaneous = self.generations.last().filter(|g| {
-                    !g.closed()
-                        && !g.midstream
-                        && g.syn[direction].is_none()
-                        && g.syn[1 - direction].is_some()
-                        && g.high == [0, 0]
-                });
-                if simultaneous.is_some() {
-                    candidates.push((self.generations.len() - 1, 0));
-                    reasons.push("simultaneous_open_candidate".into());
-                } else {
-                    let i = self.create(&p, s, c)?;
-                    candidates.push((i, 0));
-                    reasons.push("observed_syn_generation_boundary".into());
-                }
-            } else {
-                reasons.push("repeated_syn_candidate_not_endpoint_identity".into());
+            Owner::New { .. } => {
+                let i = self.create(p, s, c)?;
+                reasons.push(
+                    match basis {
+                        Basis::ObservedSyn => "observed_syn_generation_boundary",
+                        Basis::MissingInitialSyn => "missing_initial_syn",
+                        _ => "syn_ack_without_observed_generation",
+                    }
+                    .into(),
+                );
+                vec![(i, 0)]
             }
-        } else if self.generations.is_empty() {
-            let i = self.create(&p, s, c)?;
-            candidates.push((i, 0));
-            reasons.push("missing_initial_syn".into());
-        } else {
-            for (i, g) in self.generations.iter().enumerate() {
-                if p.syn() {
-                    if g.closed() || g.syn[direction].is_some_and(|x| x != p.sequence) {
-                        continue;
-                    }
-                    if let Some(peer) = g.syn[1 - direction] {
-                        if !p.ack() || p.acknowledgement != peer.wrapping_add(1) {
-                            continue;
-                        }
-                    }
-                }
-                if let Some(anchor) = g.anchor[direction] {
-                    let mut high = g.high[direction];
-                    if !g.closed() {
-                        high = high
-                            .checked_add(c.sequence_horizon)
-                            .ok_or_else(|| Error::limit("sequence_span"))?;
-                    }
-                    let low = if g.syn[direction].is_some() {
-                        0
-                    } else {
-                        g.low[direction]
-                            .checked_sub(c.sequence_horizon)
-                            .ok_or_else(|| Error::limit("sequence_span"))?
-                    };
-                    for at in epoch_candidates(
-                        p.data_sequence(),
-                        anchor,
-                        low,
-                        high,
-                        c.max_epoch_candidates,
-                    )? {
-                        candidates.push((i, at));
-                    }
-                } else if !g.closed() {
-                    // A captured reverse-direction SYN constrains SYN-ACK. An ACK
-                    // without handshake evidence cannot establish peer identity.
-                    candidates.push((i, 0));
-                }
+            Owner::Unassigned(_) => {
+                return Err(bad("history_state", "alternatives are never unassigned"))
             }
-            if candidates.is_empty() && p.syn() {
-                let i = self.create(&p, s, c)?;
-                candidates.push((i, 0));
-                reasons.push("syn_ack_without_observed_generation".into());
-            }
-        }
+        };
         let mut selected = if candidates.len() == 1 { Some(0) } else { None };
         let mut assumption = false;
         if candidates.len() > 1
@@ -337,7 +293,7 @@ impl TupleState {
         if candidates.is_empty() {
             reasons.push("outside_observed_generation_hypotheses".into());
         }
-        if p.window == 0 {
+        if p.window() == 0 {
             reasons.push("zero_advertised_window_no_scale_inference".into());
         }
         if let Some(j) = selected {
@@ -346,19 +302,19 @@ impl TupleState {
             if g.closed() {
                 reasons.push("late_packet_after_observed_close".into());
             }
-            if p.when
+            if p.when()
                 .zip(g.last_time)
                 .is_some_and(|(now, last)| now < last)
             {
                 reasons.push("capture_clock_reversal".into());
             }
-            if let Some(t) = p.when {
+            if let Some(t) = p.when() {
                 g.last_time = Some(g.last_time.map_or(t, |old| old.max(t)));
             } else {
                 reasons.push("timestamp_unavailable".into());
             }
             if p.syn() {
-                g.syn[direction] = Some(p.sequence);
+                g.syn[direction] = Some(p.sequence());
             }
             g.anchor[direction].get_or_insert(p.data_sequence());
             let end = at
@@ -385,7 +341,7 @@ impl TupleState {
             .enumerate()
             .map(|(j, (i, at))| Placement {
                 generation: self.generations[*i].id,
-                direction: p.direction,
+                direction: p.direction(),
                 offset: *at,
                 selected: selected == Some(j),
             })
@@ -398,6 +354,89 @@ impl TupleState {
             reasons,
             policy_assumption: assumption,
         })
+    }
+}
+
+/// The epoch layer's ownership policy. Generations never expire, and a
+/// segment keeps every placement the observed handshake and sequence epochs
+/// allow: each 32-bit alias of its sequence number within the configured
+/// horizon of a generation's observed extent. No candidate is discarded here.
+struct EpochOwnership<'a> {
+    state: &'a TupleState,
+    config: &'a Config,
+}
+
+impl OwnershipPolicy for EpochOwnership<'_> {
+    type Placement = i64;
+
+    fn generations(&self) -> usize {
+        self.state.generations.len()
+    }
+
+    fn handshake(&self, generation: usize) -> Handshake {
+        let g = &self.state.generations[generation];
+        Handshake {
+            syn: g.syn,
+            midstream: g.midstream,
+            open: !g.closed(),
+            quiet: g.high == [0, 0],
+        }
+    }
+
+    fn origin(&self) -> i64 {
+        0
+    }
+
+    fn classify(&self, generation: usize, p: &Control, placements: &mut Vec<i64>) -> Result<Class> {
+        let (g, c) = (&self.state.generations[generation], self.config);
+        let direction = p.direction;
+        if p.syn() {
+            // A SYN-ACK: the peer SYN, when captured, constrains it.
+            if g.closed() || g.syn[direction].is_some_and(|x| x != p.sequence) {
+                return Ok(Class::Excluded);
+            }
+            if g.syn[p.peer()].is_some_and(|peer| p.acknowledgement != peer.wrapping_add(1)) {
+                return Ok(Class::Excluded);
+            }
+        }
+        if let Some(anchor) = g.anchor[direction] {
+            let mut high = g.high[direction];
+            if !g.closed() {
+                high = high
+                    .checked_add(c.sequence_horizon)
+                    .ok_or_else(|| Error::limit("sequence_span"))?;
+            }
+            let low = if g.syn[direction].is_some() {
+                0
+            } else {
+                g.low[direction]
+                    .checked_sub(c.sequence_horizon)
+                    .ok_or_else(|| Error::limit("sequence_span"))?
+            };
+            placements.extend(epoch_candidates(
+                p.data_sequence(),
+                anchor,
+                low,
+                high,
+                c.max_epoch_candidates,
+            )?);
+        } else if !g.closed() {
+            // An ACK without handshake evidence cannot establish peer identity.
+            placements.push(0);
+        }
+        Ok(if g.closed() {
+            Class::Closed { final_ack: false }
+        } else {
+            Class::Open
+        })
+    }
+
+    fn resolve(&self, survey: Survey<i64>, p: &Control) -> Owner<i64> {
+        if survey.candidates.is_empty() && p.syn() {
+            Owner::New { midstream: true }
+        } else {
+            Owner::Existing(survey.candidates)
+        }
     }
 }
 /// Enumerate wire-sequence aliases within a declared relative range. Exact
@@ -485,7 +524,7 @@ impl Store {
         result
     }
     fn ingest_inner(&mut self, p: &TcpInput) -> Result<Decision> {
-        let id = p.key.digest()?;
+        let id = p.key().digest()?;
         if !self.hot.contains_key(&id) {
             if self.hot.len() >= self.config.hot_tuples {
                 let oldest = self
@@ -514,13 +553,13 @@ impl Store {
                     return Err(bad("history_state", "cache checksum mismatch"));
                 }
                 let s = TupleState::decode(body, &self.config)?;
-                if s.key != p.key {
+                if &s.key != p.key() {
                     return Err(bad("history_state", "cache key mismatch"));
                 }
                 journal::remove_owned(&path, &self.quota)?;
                 s
             } else {
-                TupleState::new(p.key.clone())
+                TupleState::new(p.key().clone())
             };
             self.hot.insert(id, Cached { state, used: 0 });
         }

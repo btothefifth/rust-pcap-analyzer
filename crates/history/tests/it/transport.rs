@@ -24,7 +24,7 @@ fn key() -> Key {
         },
     }
 }
-fn packet(frame: u64, seq: u32, flags: u8, payload: &[u8]) -> TcpInput {
+fn segment(seq: u32, flags: u8, payload: &[u8]) -> Vec<u8> {
     let mut raw = vec![0; 20];
     raw[0..2].copy_from_slice(&12000u16.to_be_bytes());
     raw[2..4].copy_from_slice(&20000u16.to_be_bytes());
@@ -33,6 +33,13 @@ fn packet(frame: u64, seq: u32, flags: u8, payload: &[u8]) -> TcpInput {
     raw[13] = flags;
     raw[14..16].copy_from_slice(&4096u16.to_be_bytes());
     raw.extend_from_slice(payload);
+    raw
+}
+fn observed(
+    frame: u64,
+    when: Option<i128>,
+    raw: Vec<u8>,
+) -> pcap_evidence_history::Result<TcpInput> {
     let w = Witness {
         start: 0,
         end: raw.len() as u32,
@@ -41,16 +48,10 @@ fn packet(frame: u64, seq: u32, flags: u8, payload: &[u8]) -> TcpInput {
         packet_start: 34,
         source_offset: 74,
     };
-    TcpInput::new(
-        key(),
-        0,
-        frame,
-        Some(frame as i128),
-        raw,
-        vec![w],
-        &Config::default(),
-    )
-    .unwrap()
+    TcpInput::new(key(), 0, frame, when, raw, vec![w], &Config::default())
+}
+fn packet(frame: u64, seq: u32, flags: u8, payload: &[u8]) -> TcpInput {
+    observed(frame, Some(frame as i128), segment(seq, flags, payload)).unwrap()
 }
 #[test]
 fn link_header_interface_identity_round_trips_without_container_collision() {
@@ -149,8 +150,7 @@ fn missing_handshake_never_becomes_complete() {
 fn clock_reversal_is_diagnostic_not_sequence_clock() {
     let c = Config::default();
     let mut s = TupleState::new(key());
-    let mut a = packet(1, 100, 2, b"");
-    a.when = Some(100);
+    let a = observed(1, Some(100), segment(100, 2, b"")).unwrap();
     s.ingest(&a, &source(), &c).unwrap();
     let b = s
         .ingest(&packet(2, 101, 16, b"abc"), &source(), &c)
@@ -206,14 +206,18 @@ fn strict_mode_does_not_discard_earlier_epoch() {
     assert!(d.placements.iter().all(|p| !p.selected));
 }
 #[test]
-fn cached_header_forgery_does_not_change_parsed_sequence() {
+fn parsed_header_comes_only_from_the_journalled_bytes() {
+    // The header is parsed once, from raw bytes, and cannot be altered after.
+    // Its journal encoding carries only those bytes, so a decoded input parses
+    // to the same header and the same placement.
     let c = Config::default();
     let mut s = TupleState::new(key());
     s.ingest(&packet(1, 100, 2, b""), &source(), &c).unwrap();
-    let mut p = packet(2, 101, 16, b"abc");
-    p.sequence = 999999;
-    p.header_bytes = 0;
-    let d = s.ingest(&p, &source(), &c).unwrap();
+    let p = packet(2, 101, 16, b"abc");
+    let decoded = TcpInput::decode(&p.encode().unwrap(), &c).unwrap();
+    assert_eq!(decoded, p);
+    assert_eq!((decoded.sequence(), decoded.header_bytes()), (101, 20));
+    let d = s.ingest(&decoded, &source(), &c).unwrap();
     assert_eq!(d.placements[0].offset, 0);
 }
 #[test]
@@ -239,9 +243,9 @@ fn generation_quota_failure_does_not_mutate_state() {
 }
 #[test]
 fn malformed_options_are_errors() {
-    let mut p = packet(1, 100, 2, b"xxxx");
-    p.raw[12] = 0x60;
-    p.raw[20] = 8;
-    p.raw[21] = 0;
-    assert!(TcpInput::decode(&p.encode().unwrap(), &Config::default()).is_err());
+    let mut raw = segment(100, 2, b"xxxx");
+    raw[12] = 0x60;
+    raw[20] = 8;
+    raw[21] = 0;
+    assert!(observed(1, Some(1), raw).is_err());
 }

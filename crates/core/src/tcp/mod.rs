@@ -3,6 +3,7 @@
 mod assembler;
 mod generation;
 mod loss;
+pub mod ownership;
 
 pub use assembler::{
     sequence_delta, Conflict, OverlapPolicy, StreamAssembler, StreamChunk, StreamGap, StreamResult,

@@ -3,7 +3,7 @@ use crate::{
     codec::{Decoder, Encoder},
     Error, Result,
 };
-use pcap_evidence_core::{sha256, wire::Endpoint};
+use pcap_evidence_core::{sha256, tcp::ownership::Control, wire::Endpoint};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 pub const ENGINE: &str = "pcap-evidence-history/2;state-policy/1";
@@ -293,21 +293,19 @@ impl Witness {
         })
     }
 }
-/// Header fields are derived from raw bytes, never trusted from a journal index.
+/// One TCP observation. The header is parsed once, when the value is built
+/// from raw bytes, and the parsed fields cannot be changed afterwards.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct TcpInput {
-    pub key: Key,
-    pub direction: u8,
-    pub frame: u64,
-    pub when: Option<i128>,
-    pub raw: Vec<u8>,
-    pub witnesses: Vec<Witness>,
-    pub sequence: u32,
-    pub acknowledgement: u32,
-    pub flags: u16,
-    pub window: u16,
-    pub timestamp_value: Option<u32>,
-    pub header_bytes: usize,
+    key: Key,
+    frame: u64,
+    when: Option<i128>,
+    raw: Vec<u8>,
+    witnesses: Vec<Witness>,
+    control: Control,
+    window: u16,
+    timestamp_value: Option<u32>,
+    header_bytes: usize,
 }
 impl TcpInput {
     pub fn new(
@@ -387,39 +385,77 @@ impl TcpInput {
             }
             at += n;
         }
-        let sequence = u32at(4);
-        let acknowledgement = u32at(8);
-        let flags = u16::from(raw[13]) | (u16::from(raw[12] & 1) << 8);
+        let control = Control {
+            direction: usize::from(direction),
+            sequence: u32at(4),
+            acknowledgement: u32at(8),
+            flags: raw[13],
+        };
         let window = u16at(14);
         Ok(Self {
             key,
-            direction,
             frame,
             when,
             raw,
             witnesses,
-            sequence,
-            acknowledgement,
-            flags,
+            control,
             window,
             timestamp_value,
             header_bytes,
         })
     }
+    pub fn key(&self) -> &Key {
+        &self.key
+    }
+    pub fn direction(&self) -> u8 {
+        self.control.direction as u8
+    }
+    pub fn frame(&self) -> u64 {
+        self.frame
+    }
+    pub fn when(&self) -> Option<i128> {
+        self.when
+    }
+    /// The TCP header and payload as captured.
+    pub fn raw(&self) -> &[u8] {
+        &self.raw
+    }
+    pub fn witnesses(&self) -> &[Witness] {
+        &self.witnesses
+    }
+    /// The header fields that decide generation ownership.
+    pub fn control(&self) -> Control {
+        self.control
+    }
+    pub fn sequence(&self) -> u32 {
+        self.control.sequence
+    }
+    pub fn acknowledgement(&self) -> u32 {
+        self.control.acknowledgement
+    }
+    pub fn window(&self) -> u16 {
+        self.window
+    }
+    pub fn timestamp_value(&self) -> Option<u32> {
+        self.timestamp_value
+    }
+    pub fn header_bytes(&self) -> usize {
+        self.header_bytes
+    }
     pub fn syn(&self) -> bool {
-        self.flags & 2 != 0
+        self.control.syn()
     }
     pub fn fin(&self) -> bool {
-        self.flags & 1 != 0
+        self.control.fin()
     }
     pub fn rst(&self) -> bool {
-        self.flags & 4 != 0
+        self.control.rst()
     }
     pub fn ack(&self) -> bool {
-        self.flags & 16 != 0
+        self.control.ack()
     }
     pub fn data_sequence(&self) -> u32 {
-        self.sequence.wrapping_add(u32::from(self.syn()))
+        self.control.data_sequence()
     }
     pub fn payload(&self) -> &[u8] {
         self.raw.get(self.header_bytes..).unwrap_or(&[])
@@ -427,7 +463,7 @@ impl TcpInput {
     pub fn encode(&self) -> Result<Vec<u8>> {
         let mut e = Encoder::default();
         e.bytes(&self.key.encode()?)?;
-        e.u8(self.direction);
+        e.u8(self.direction());
         e.u64(self.frame);
         e.option_i128(self.when);
         e.bytes(&self.raw)?;
