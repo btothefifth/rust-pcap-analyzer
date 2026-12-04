@@ -8,51 +8,12 @@
 use crate::dnp3::crc16_dnp;
 use crate::{Error, ErrorCode, Result};
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum ProbeTransport {
-    Tcp,
-    Udp,
-}
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum ProbeStrength {
-    /// Header layout only. Other protocols and random input can match.
-    HeaderStructure,
-    /// A complete frame with every link CRC checked; still not authentication.
-    CompleteFrameChecksums,
-}
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum ProbeResult {
-    NoMatch,
-    /// Number of contiguous bytes required from the start, not bytes to append.
-    NeedMore {
-        minimum_total: usize,
-    },
-    Match {
-        protocol: &'static str,
-        strength: ProbeStrength,
-        examined_bytes: usize,
-        reason: &'static str,
-    },
-}
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ProbeObservation {
-    pub probe: &'static str,
-    pub result: ProbeResult,
-}
-pub struct ProbeInput<'a> {
-    pub transport: ProbeTransport,
-    pub source_port: u16,
-    pub destination_port: u16,
-    pub prefix: &'a [u8],
-}
-
-/// Extension boundary for independent, read-only probes. Implementations must
-/// inspect only the supplied prefix and not perform network or filesystem I/O.
-/// In-process third-party code is trusted code, not sandboxed by this trait.
-pub trait ProtocolProbe: Send + Sync {
-    fn name(&self) -> &'static str;
-    fn probe(&self, input: &ProbeInput<'_>) -> ProbeResult;
-}
+// The probe model lives in `pcap-evidence-protocols`; `ProtocolProbe` is its
+// `Probe` trait under the name this crate has always exported.
+pub use pcap_evidence_protocols::{
+    Probe as ProtocolProbe, ProbeInput, ProbeObservation, ProbeResult, ProbeStrength,
+    ProbeTransport,
+};
 
 pub struct ProbeRegistry {
     probes: Vec<Box<dyn ProtocolProbe>>,

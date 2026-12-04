@@ -7,6 +7,7 @@ name = "pcap-evidence"
 version = "0.2.0"
 dependencies = [
  "pcap-evidence-core",
+ "pcap-evidence-protocols",
  "pcap-evidence-testkit",
 ]
 
@@ -60,6 +61,14 @@ dependencies = [
  "pcap-evidence-bgp",
  "pcap-evidence-core",
  "pcap-evidence-stream",
+]
+
+[[package]]
+name = "pcap-evidence-protocols"
+version = "0.1.0"
+dependencies = [
+ "pcap-evidence-core",
+ "pcap-evidence-testkit",
 ]
 
 [[package]]
