@@ -162,27 +162,85 @@ pub fn open_kind(
     })
 }
 
-/// Output budgets for one document: `line` bounds each encoded line and
-/// `document` is what the caller will accept in total (never above `line`).
+/// Output budgets for one verb: `line` bounds each encoded line, `document`
+/// bounds an imported store's single-document output (its replay or session
+/// line, and the RIB line of its export), and `total` bounds every byte the
+/// verb writes. A write that would pass `total` is refused before any of it
+/// reaches the writer.
 #[derive(Clone, Copy, Debug)]
 pub struct Output {
     pub line: usize,
     pub document: usize,
+    pub total: u64,
 }
 
 /// What every replayed store can produce for the `replay`, `state`,
-/// `query --session` and `export` verbs.
+/// `query --session` and `export` verbs. Callers use the `write_*` methods,
+/// which hold the output to [`Output::total`]; implementations provide the
+/// unbudgeted `render_*` methods.
 pub trait SourceReplay {
     fn kind(&self) -> StoreKind;
     /// The store receipt: identity, digests and record count.
     fn receipt(&self) -> Json;
     /// The complete replay document as one line.
-    fn write_replay(&self, out: &mut dyn Write, output: Output) -> Result<()>;
+    fn render_replay(&self, out: &mut dyn Write, output: Output) -> Result<()>;
     /// Everything recorded for one session label, as one line.
-    fn write_session_query(&self, session: &str, out: &mut dyn Write, output: Output)
-        -> Result<()>;
+    fn render_session_query(
+        &self,
+        session: &str,
+        out: &mut dyn Write,
+        output: Output,
+    ) -> Result<()>;
     /// A header line followed by one line per exported item.
-    fn write_export(&self, out: &mut dyn Write, output: Output) -> Result<()>;
+    fn render_export(&self, out: &mut dyn Write, output: Output) -> Result<()>;
+
+    /// [`SourceReplay::render_replay`] within `output.total` bytes.
+    fn write_replay(&self, out: &mut dyn Write, output: Output) -> Result<()> {
+        self.render_replay(&mut Budgeted::new(out, output.total), output)
+    }
+    /// [`SourceReplay::render_session_query`] within `output.total` bytes.
+    fn write_session_query(
+        &self,
+        session: &str,
+        out: &mut dyn Write,
+        output: Output,
+    ) -> Result<()> {
+        self.render_session_query(session, &mut Budgeted::new(out, output.total), output)
+    }
+    /// [`SourceReplay::render_export`] within `output.total` bytes.
+    fn write_export(&self, out: &mut dyn Write, output: Output) -> Result<()> {
+        self.render_export(&mut Budgeted::new(out, output.total), output)
+    }
+}
+
+/// Refuses any write that would take the output past `remaining` bytes, with
+/// the same error the command-line publisher gives.
+pub struct Budgeted<'a> {
+    inner: &'a mut dyn Write,
+    remaining: u64,
+}
+
+impl<'a> Budgeted<'a> {
+    pub fn new(inner: &'a mut dyn Write, maximum: u64) -> Self {
+        Self {
+            inner,
+            remaining: maximum,
+        }
+    }
+}
+
+impl Write for Budgeted<'_> {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        if bytes.len() as u64 > self.remaining {
+            return Err(std::io::Error::other("output byte budget exceeded"));
+        }
+        let written = self.inner.write(bytes)?;
+        self.remaining -= written as u64;
+        Ok(written)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.inner.flush()
+    }
 }
 
 impl SourceReplay for captured::ReplayArchive {
@@ -192,11 +250,11 @@ impl SourceReplay for captured::ReplayArchive {
     fn receipt(&self) -> Json {
         self.receipt.json()
     }
-    fn write_replay(&self, out: &mut dyn Write, output: Output) -> Result<()> {
+    fn render_replay(&self, out: &mut dyn Write, output: Output) -> Result<()> {
         out.write_all(self.json().encode_bounded_line(output.line)?.as_bytes())?;
         Ok(())
     }
-    fn write_session_query(
+    fn render_session_query(
         &self,
         session: &str,
         out: &mut dyn Write,
@@ -230,7 +288,7 @@ impl SourceReplay for captured::ReplayArchive {
         out.write_all(document.encode_bounded_line(output.line)?.as_bytes())?;
         Ok(())
     }
-    fn write_export(&self, out: &mut dyn Write, output: Output) -> Result<()> {
+    fn render_export(&self, out: &mut dyn Write, output: Output) -> Result<()> {
         let header = Json::object([
             ("schema", "pcap-evidence.bgp.export-header.v1".into()),
             ("source_kind", "captured".into()),
@@ -251,11 +309,11 @@ impl SourceReplay for mrt_blob::MrtReplayArchive {
     fn receipt(&self) -> Json {
         self.receipt.json()
     }
-    fn write_replay(&self, out: &mut dyn Write, output: Output) -> Result<()> {
+    fn render_replay(&self, out: &mut dyn Write, output: Output) -> Result<()> {
         self.write_bounded_line(out, output.document)?;
         Ok(())
     }
-    fn write_session_query(
+    fn render_session_query(
         &self,
         session: &str,
         out: &mut dyn Write,
@@ -264,7 +322,7 @@ impl SourceReplay for mrt_blob::MrtReplayArchive {
         self.write_session_query_bounded_line(session, out, output.document)?;
         Ok(())
     }
-    fn write_export(&self, out: &mut dyn Write, output: Output) -> Result<()> {
+    fn render_export(&self, out: &mut dyn Write, output: Output) -> Result<()> {
         let line = |value: &Json| value.encode_bounded_line(output.line);
         out.write_all(
             line(&Json::object([
@@ -308,11 +366,11 @@ impl SourceReplay for bmp_blob::BmpReplayArchive {
     fn receipt(&self) -> Json {
         self.receipt.json()
     }
-    fn write_replay(&self, out: &mut dyn Write, output: Output) -> Result<()> {
+    fn render_replay(&self, out: &mut dyn Write, output: Output) -> Result<()> {
         self.write_bounded_line(out, output.document)?;
         Ok(())
     }
-    fn write_session_query(
+    fn render_session_query(
         &self,
         session: &str,
         out: &mut dyn Write,
@@ -321,7 +379,7 @@ impl SourceReplay for bmp_blob::BmpReplayArchive {
         self.write_session_query_bounded_line(session, out, output.document)?;
         Ok(())
     }
-    fn write_export(&self, out: &mut dyn Write, output: Output) -> Result<()> {
+    fn render_export(&self, out: &mut dyn Write, output: Output) -> Result<()> {
         self.write_export_ndjson(out, output.document)
     }
 }
@@ -332,6 +390,63 @@ impl Replayed {
             Self::Captured(archive) => archive.as_ref(),
             Self::Mrt(archive) => archive.as_ref(),
             Self::Bmp(archive) => archive.as_ref(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pcap_evidence_testkit::scratch::Scratch;
+
+    /// `total` bounds every byte a verb writes, for library callers as well
+    /// as the command line: one byte short of the document is refused.
+    #[test]
+    fn source_replay_output_is_held_to_its_total_budget() {
+        let scratch = Scratch::new("bgp-open-output");
+        let path = scratch.path().join("captured.journal");
+        captured::JournalWriter::create(
+            &path,
+            "capture-a".into(),
+            [7; 32],
+            1 << 20,
+            Limits::default(),
+        )
+        .unwrap()
+        .seal()
+        .unwrap();
+        let limits = ReplayLimits::of(&Profile::default()).unwrap();
+        let replayed = open(&path, 1 << 20, &limits, ReplayOptions::default()).unwrap();
+        let source = replayed.source();
+        let output = |total| Output {
+            line: 4096,
+            document: 4096,
+            total,
+        };
+        let mut full = Vec::new();
+        source.write_replay(&mut full, output(u64::MAX)).unwrap();
+        let mut export = Vec::new();
+        source.write_export(&mut export, output(u64::MAX)).unwrap();
+        for (len, write) in [
+            (
+                full.len(),
+                &(|out: &mut Vec<u8>, total| source.write_replay(out, output(total)))
+                    as &dyn Fn(&mut Vec<u8>, u64) -> Result<()>,
+            ),
+            (export.len(), &|out: &mut Vec<u8>, total| {
+                source.write_export(out, output(total))
+            }),
+        ] {
+            let mut exact = Vec::new();
+            write(&mut exact, len as u64).unwrap();
+            assert_eq!(exact.len(), len);
+            let mut short = Vec::new();
+            let error = write(&mut short, len as u64 - 1).unwrap_err();
+            assert_eq!(error.code, ErrorCode::Io);
+            assert!(
+                short.is_empty(),
+                "nothing past the budget reaches the writer"
+            );
         }
     }
 }

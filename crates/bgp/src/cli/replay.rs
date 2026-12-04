@@ -53,7 +53,11 @@ pub(super) fn run(args: &StoreArgs) -> Result<()> {
     } else {
         bounded_usize(args.max_output, "bgp_output_bytes")?.min(line)
     };
-    let output = Output { line, document };
+    let output = Output {
+        line,
+        document,
+        total: args.max_output,
+    };
     publish(&args.output, args.max_output, |writer| {
         match args.command.as_str() {
             "query" => {
