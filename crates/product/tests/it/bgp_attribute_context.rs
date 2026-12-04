@@ -14,43 +14,14 @@ use pcap_evidence_core::{
     provenance::{EvidenceBytes, PacketId},
     sha256,
 };
-use pcap_evidence_testkit::scratch;
+use pcap_evidence_testkit::bgp::{self, as_path_segment, attribute, mrt, Open};
+use pcap_evidence_testkit::{json, scratch};
 use std::path::PathBuf;
 
-fn attribute(flags: u8, code: u8, payload: &[u8]) -> Vec<u8> {
-    let mut bytes = vec![
-        flags,
-        code,
-        u8::try_from(payload.len()).expect("short test attribute"),
-    ];
-    bytes.extend_from_slice(payload);
-    bytes
-}
-
+/// The mandatory attributes, then `flags`/`code`/`payload`; NLRI 203.0.113.0/24.
 fn update_with_attribute(flags: u8, code: u8, payload: &[u8]) -> Vec<u8> {
-    let mut attributes = attribute(0x40, 1, &[0]);
-    attributes.extend(attribute(0x40, 2, &[2, 1, 0xfd, 0xe8]));
-    attributes.extend(attribute(0x40, 3, &[192, 0, 2, 1]));
-    attributes.extend(attribute(flags, code, payload));
-
-    let mut body = vec![0, 0];
-    body.extend_from_slice(
-        &u16::try_from(attributes.len())
-            .expect("test attribute block fits")
-            .to_be_bytes(),
-    );
-    body.extend_from_slice(&attributes);
-    body.extend_from_slice(&[24, 203, 0, 113]);
-
-    let mut message = vec![0xff; 16];
-    message.extend_from_slice(
-        &u16::try_from(19 + body.len())
-            .expect("test UPDATE fits")
-            .to_be_bytes(),
-    );
-    message.push(2);
-    message.extend_from_slice(&body);
-    message
+    let attributes = [mandatory_attributes(), attribute(flags, code, payload)].concat();
+    bgp::update(&[], &attributes, &bgp::prefix(24, &[203, 0, 113]))
 }
 
 fn decode(message: &[u8], state: &mut SessionState, frame: u64) -> Json {
@@ -164,11 +135,18 @@ fn route_action(result: &Json) -> Option<&Json> {
         .map(|route| get(route, "action"))
 }
 
+/// ORIGIN IGP, AS_PATH 65000, NEXT_HOP 192.0.2.1.
 fn mandatory_attributes() -> Vec<u8> {
-    let mut attributes = attribute(0x40, 1, &[0]);
-    attributes.extend(attribute(0x40, 2, &[2, 1, 0xfd, 0xe8]));
-    attributes.extend(attribute(0x40, 3, &[192, 0, 2, 1]));
-    attributes
+    [
+        attribute(0x40, bgp::ORIGIN, &[0]),
+        attribute(
+            0x40,
+            bgp::AS_PATH,
+            &as_path_segment(bgp::AS_SEQUENCE, false, &[65000]),
+        ),
+        attribute(0x40, bgp::NEXT_HOP, &[192, 0, 2, 1]),
+    ]
+    .concat()
 }
 
 fn decode_with_attributes(attributes: &[u8], state: &mut SessionState, frame: u64) -> Json {
@@ -181,22 +159,7 @@ fn decode_with_attributes_and_prefix(
     frame: u64,
     prefix: [u8; 4],
 ) -> Json {
-    let mut body = vec![0, 0];
-    body.extend_from_slice(
-        &u16::try_from(attributes.len())
-            .expect("test attributes fit")
-            .to_be_bytes(),
-    );
-    body.extend_from_slice(attributes);
-    body.extend_from_slice(&[24, prefix[0], prefix[1], prefix[2]]);
-    let mut message = vec![0xff; 16];
-    message.extend_from_slice(
-        &u16::try_from(19 + body.len())
-            .expect("test UPDATE fits")
-            .to_be_bytes(),
-    );
-    message.push(2);
-    message.extend_from_slice(&body);
+    let message = bgp::update(&[], attributes, &bgp::prefix(24, &prefix));
     decode(&message, state, frame)
 }
 
@@ -492,9 +455,7 @@ fn ordinary_duplicate_uses_first_effective_value_and_retains_both_occurrences() 
 fn as_set_members_are_order_insensitive_but_as_sequence_order_is_preserved() {
     let path = |kind: u8, first: u16, second: u16| {
         let mut attributes = attribute(0x40, 1, &[0]);
-        let mut as_path = vec![kind, 2];
-        as_path.extend(first.to_be_bytes());
-        as_path.extend(second.to_be_bytes());
+        let as_path = as_path_segment(kind, false, &[first.into(), second.into()]);
         attributes.extend(attribute(0x40, 2, &as_path));
         attributes.extend(attribute(0x40, 3, &[192, 0, 2, 1]));
         attributes
@@ -940,44 +901,27 @@ impl Scratch {
     }
 }
 
-fn mrt_record(seconds: u32, record_type: u16, subtype: u16, body: &[u8]) -> Vec<u8> {
-    pcap_evidence_testkit::bgp::mrt::record(seconds, record_type, subtype, body)
-}
-
-fn bgp_message(message_type: u8, payload: &[u8]) -> Vec<u8> {
-    pcap_evidence_testkit::bgp::message(message_type, payload)
-}
-
 fn open(asn: u16, identifier: [u8; 4]) -> Vec<u8> {
-    let mut payload = vec![4];
-    payload.extend_from_slice(&asn.to_be_bytes());
-    payload.extend_from_slice(&90u16.to_be_bytes());
-    payload.extend_from_slice(&identifier);
-    payload.push(0);
-    bgp_message(1, &payload)
+    Open::new(asn, identifier).message()
+}
+
+/// Peer AS 64512 at 198.51.100.1, local AS 64513 at 198.51.100.2, interface 7.
+fn bgp4mp() -> mrt::Bgp4mp {
+    mrt::Bgp4mp::ipv4(64_512, 64_513, [198, 51, 100, 1], [198, 51, 100, 2]).interface(7)
 }
 
 fn state_change(seconds: u32, old_state: u16, new_state: u16) -> Vec<u8> {
-    let mut body = Vec::new();
-    body.extend_from_slice(&64_512u16.to_be_bytes());
-    body.extend_from_slice(&64_513u16.to_be_bytes());
-    body.extend_from_slice(&7u16.to_be_bytes());
-    body.extend_from_slice(&1u16.to_be_bytes());
-    body.extend_from_slice(&[198, 51, 100, 1, 198, 51, 100, 2]);
-    body.extend_from_slice(&old_state.to_be_bytes());
-    body.extend_from_slice(&new_state.to_be_bytes());
-    mrt_record(seconds, 16, 0, &body)
+    let body = bgp4mp().state_change(old_state, new_state);
+    mrt::record(seconds, mrt::BGP4MP, mrt::STATE_CHANGE, &body)
 }
 
 fn message_record(seconds: u32, local_generated: bool, message: &[u8]) -> Vec<u8> {
-    let mut body = Vec::new();
-    body.extend_from_slice(&64_512u16.to_be_bytes());
-    body.extend_from_slice(&64_513u16.to_be_bytes());
-    body.extend_from_slice(&7u16.to_be_bytes());
-    body.extend_from_slice(&1u16.to_be_bytes());
-    body.extend_from_slice(&[198, 51, 100, 1, 198, 51, 100, 2]);
-    body.extend_from_slice(message);
-    mrt_record(seconds, 16, if local_generated { 6 } else { 1 }, &body)
+    let subtype = if local_generated {
+        mrt::MESSAGE_LOCAL
+    } else {
+        mrt::MESSAGE
+    };
+    mrt::record(seconds, mrt::BGP4MP, subtype, &bgp4mp().message(message))
 }
 
 fn established_mrt_with_update(update: &[u8]) -> Vec<u8> {
@@ -1007,17 +951,8 @@ fn string_field<'a>(value: &'a Json, key: &str) -> Option<&'a str> {
 
 #[test]
 fn mrt_unknown_relationship_never_admits_an_update_candidate() {
-    let mut attributes = mandatory_attributes();
-    attributes.extend(attribute(0x40, 5, &[0, 0, 0, 42]));
-    let mut body = vec![0, 0];
-    body.extend_from_slice(
-        &u16::try_from(attributes.len())
-            .expect("synthetic attributes fit")
-            .to_be_bytes(),
-    );
-    body.extend_from_slice(&attributes);
-    body.extend_from_slice(&[24, 203, 0, 113]);
-    let update = bgp_message(2, &body);
+    // LOCAL_PREF 42 after the mandatory attributes.
+    let update = update_with_attribute(0x40, bgp::LOCAL_PREF, &[0, 0, 0, 42]);
     let mrt = established_mrt_with_update(&update);
 
     let scratch = Scratch::new();
@@ -1072,17 +1007,9 @@ fn mrt_unknown_relationship_never_admits_an_update_candidate() {
 
 #[test]
 fn mrt_replay_relationship_is_explicit_reproducible_and_reported() {
-    let mut attributes = mandatory_attributes();
-    attributes.extend(attribute(0x40, 5, &[0, 0, 0, 42]));
-    let mut body = vec![0, 0];
-    body.extend_from_slice(
-        &u16::try_from(attributes.len())
-            .expect("synthetic attributes fit")
-            .to_be_bytes(),
-    );
-    body.extend_from_slice(&attributes);
-    body.extend_from_slice(&[24, 203, 0, 113]);
-    let mrt = established_mrt_with_update(&bgp_message(2, &body));
+    // LOCAL_PREF 42 after the mandatory attributes.
+    let update = update_with_attribute(0x40, bgp::LOCAL_PREF, &[0, 0, 0, 42]);
+    let mrt = established_mrt_with_update(&update);
     let scratch = Scratch::new();
     let store = scratch.file();
     let options = bgp_mrt_store::MrtReplayOptions {
@@ -1104,10 +1031,10 @@ fn mrt_replay_relationship_is_explicit_reproducible_and_reported() {
     .expect("synthetic MRT source validates");
     assert_eq!(imported.peer_relationship, Some(PeerRelationship::Internal));
     assert_eq!(imported.bgp4mp_candidates.len(), 1);
-    assert!(imported
-        .json()
-        .encode()
-        .contains("\"bgp4mp_peer_relationship_scope\":\"all_sessions_in_this_replay\""));
+    assert!(json::document(imported.json().encode()).any_member(
+        "bgp4mp_peer_relationship_scope",
+        "all_sessions_in_this_replay"
+    ));
 
     let replayed = bgp_mrt_store::replay_with_options(
         &store,
@@ -1121,10 +1048,8 @@ fn mrt_replay_relationship_is_explicit_reproducible_and_reported() {
     .expect("same sealed source replays with explicit analysis context");
     assert_eq!(replayed.peer_relationship, Some(PeerRelationship::External));
     assert_eq!(replayed.bgp4mp_candidates.len(), 1);
-    assert!(replayed
-        .json()
-        .encode()
-        .contains("\"bgp4mp_peer_relationship_basis\":\"explicit_configuration\""));
+    assert!(json::document(replayed.json().encode())
+        .any_member("bgp4mp_peer_relationship_basis", "explicit_configuration"));
     let normalized = replayed
         .state
         .observations()
