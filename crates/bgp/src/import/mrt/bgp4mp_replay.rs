@@ -13,7 +13,7 @@ use crate::model::source::{
     ObservationClock, SourceBatch, SourceRange,
 };
 use crate::render::claims;
-use crate::render::route_evidence_v1 as render;
+use crate::render::route_evidence_v2 as render;
 use crate::render::semantic_identity::{capture_semantic_identity_parts, RenderedIdentity};
 use crate::rib::legacy::candidate_state::{
     ImportedRoute, ImportedUpdate, Source as ObservationSource,
@@ -25,7 +25,7 @@ use crate::wire::{
     UpdateAction,
 };
 use pcap_evidence_core::depth::{bad, be16, Limits};
-use pcap_evidence_core::json::LegacyNumber;
+use pcap_evidence_core::json::Integer;
 use pcap_evidence_core::{json::Json, sha256, Error, ErrorCode, Result};
 use std::collections::BTreeMap;
 
@@ -1240,7 +1240,7 @@ pub(crate) fn replay_message_record(
                 limits,
             )?;
             let atomic_aggregate = crate::wire::accepted_attribute(&parsed.attribute_ranges, 6);
-            crate::render::route_evidence_v1::finish_imported_update(
+            crate::render::route_evidence_v2::finish_imported_update(
                 &mut normalized,
                 &identities,
                 occurrence_inventory,
@@ -1277,7 +1277,7 @@ pub(crate) fn replay_message_record(
                             "observation_record_id",
                             record_id(record_index, record, &message_range).into(),
                         ),
-                        ("route_count", route_count.number()),
+                        ("route_count", route_count.json()),
                     ])),
                     Some(message_range.clone()),
                 ),
@@ -1323,7 +1323,7 @@ pub(crate) fn replay_message_record(
                         "data_sha256",
                         sha256::hex(&sha256::digest(&bytes[21..])).into(),
                     ),
-                    ("next_generation", next_generation.number()),
+                    ("next_generation", next_generation.json()),
                 ])),
                 Some(message_range),
             );
@@ -1582,11 +1582,11 @@ pub(crate) fn replay_malformed_record(
         session.clear_grammar();
     }
     let rendered = claims::object!([
-        ("schema", "pcap-evidence.bgp.mrt-session-event.v1".into()),
+        ("schema", "pcap-evidence.bgp.mrt-session-event.v2".into()),
         ("source_id", batch.source.source_id.clone().into()),
         ("checkpoint_id", batch.source.checkpoint_id.clone().into()),
-        ("record_index", record_index.number()),
-        ("record_offset", record.offset.number()),
+        ("record_index", record_index.json()),
+        ("record_offset", record.offset.json()),
         ("record_sha256", record.sha256.clone().into()),
         ("record_range", range_json(&record_source_range(record)?)),
         (
@@ -1898,10 +1898,10 @@ pub(crate) fn imported_attribute_inventory(
     let inventory = Json::object([
         (
             "schema",
-            "pcap-evidence.bgp.imported-attribute-occurrences.v1".into(),
+            "pcap-evidence.bgp.imported-attribute-occurrences.v2".into(),
         ),
         ("coordinate_system", "bgp-message-relative".into()),
-        ("message_length", message.len().number()),
+        ("message_length", message.len().json()),
         (
             "message_sha256",
             message_range
@@ -2012,7 +2012,7 @@ fn source_json(
 fn message_evidence(record: &MrtRecord, outer: &Bgp4mp, range: &SourceRange) -> Json {
     claims::object!([
         ("kind", "mrt_bgp4mp_message_range".into()),
-        ("record_offset", record.offset.number()),
+        ("record_offset", record.offset.json()),
         ("record_sha256", record.sha256.clone().into()),
         ("record_type", record.record_type.into()),
         ("record_subtype", record.subtype.into()),
@@ -2039,8 +2039,8 @@ fn record_source_range(record: &MrtRecord) -> Result<SourceRange> {
 
 fn range_json(range: &SourceRange) -> Json {
     Json::object([
-        ("start", range.start.number()),
-        ("end", range.end.number()),
+        ("start", range.start.json()),
+        ("end", range.end.json()),
         (
             "sha256",
             range.sha256.clone().map_or(Json::Null, Json::String),
@@ -2072,11 +2072,11 @@ fn event_json(
         generation,
     } = context;
     let rendered = claims::object!([
-        ("schema", "pcap-evidence.bgp.mrt-session-event.v1".into()),
+        ("schema", "pcap-evidence.bgp.mrt-session-event.v2".into()),
         ("source_id", batch.source.source_id.clone().into()),
         ("checkpoint_id", batch.source.checkpoint_id.clone().into()),
-        ("record_index", record_index.number()),
-        ("record_offset", record.offset.number()),
+        ("record_index", record_index.json()),
+        ("record_offset", record.offset.json()),
         ("record_sha256", record.sha256.clone().into()),
         (
             "record_range",
@@ -2085,7 +2085,7 @@ fn event_json(
         ("event_kind", event_kind.as_str().into()),
         ("parse_status", parse_status.as_str().into()),
         ("session", key.into()),
-        ("generation", generation.number()),
+        ("generation", generation.json()),
         ("direction", direction.map_or(Json::Null, Json::from)),
         ("peer_asn", outer.peer_asn.into()),
         ("local_asn", outer.local_asn.into()),
@@ -2135,7 +2135,7 @@ fn rejected_message_event(
         vec![issue],
         Some(Json::object([
             ("code", format!("{:?}", error.code).into()),
-            ("offset", error.offset.number()),
+            ("offset", error.offset.json()),
             (
                 "message_sha256",
                 range.sha256.clone().map_or(Json::Null, Json::String),

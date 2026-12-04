@@ -1,6 +1,5 @@
 //! OPEN parameters, capabilities and the bilateral layout they establish.
 use super::*;
-use pcap_evidence_core::json::LegacyNumber;
 
 #[test]
 fn declared_capability_occurrences_keep_exact_ranges_and_unknown_hash() {
@@ -27,11 +26,8 @@ fn declared_capability_occurrences_keep_exact_ranges_and_unknown_hash() {
     let mut start = 31;
     for ((code, payload), item) in pairs.iter().zip(occurrences) {
         assert_eq!(get(item, "code"), &Json::from(*code));
-        assert_eq!(get(item, "start"), &LegacyNumber::number(start));
-        assert_eq!(
-            get(item, "end"),
-            &LegacyNumber::number(start + 2 + payload.len())
-        );
+        assert_eq!(get(item, "start"), &Json::int(start));
+        assert_eq!(get(item, "end"), &Json::int(start + 2 + payload.len()));
         assert_eq!(
             get(item, "sha256"),
             &Json::from(sha256::hex(&sha256::digest(payload)))
@@ -97,11 +93,8 @@ fn duplicate_and_conflicting_add_path_advertisements_are_distinct_evidence() {
         let value = decode(&raw, Some(0), 1, &mut SessionState::default());
         let occurrences = array(get(get(&value, "message_detail"), "capability_occurrences"));
         assert_eq!(occurrences.len(), 2);
-        assert_eq!(
-            get(&occurrences[0], "start"),
-            &LegacyNumber::number(31usize)
-        );
-        assert_eq!(get(&occurrences[1], "end"), &LegacyNumber::number(43usize));
+        assert_eq!(get(&occurrences[0], "start"), &Json::int(31usize));
+        assert_eq!(get(&occurrences[1], "end"), &Json::int(43usize));
         assert_ne!(get(&occurrences[1], "repetition"), &Json::from("first"));
         assert_eq!(get(&value, "negotiation_established"), &Json::Bool(false));
     }
@@ -230,7 +223,7 @@ fn unknown_capability_keeps_its_hash_without_erasing_known_bilateral_layout() {
     let value = decode(&update(&attrs, &[24, 203, 0, 113]), Some(0), 3, &mut state);
     assert_eq!(
         get(get(&value, "producer_context"), "asn_width"),
-        &LegacyNumber::number(4usize)
+        &Json::from(4u8)
     );
     let path = array(get(
         get(&array(get(&value, "routes"))[0], "attributes"),
@@ -396,7 +389,7 @@ fn repeated_open_bytes_retain_source_witnesses_and_bilateral_grammar() {
         )));
         assert_eq!(
             get(get(value, "producer_context"), "asn_width"),
-            &LegacyNumber::number(4usize)
+            &Json::from(4u8)
         );
     }
     let sides = array(get(get(&second_repeat, "producer_context"), "open_sides"));
@@ -410,10 +403,7 @@ fn repeated_open_bytes_retain_source_witnesses_and_bilateral_grammar() {
             get(&witnesses[1], "evidence")
         );
         assert_eq!(get(&witnesses[0], "open"), get(&witnesses[1], "open"));
-        assert_eq!(
-            get(side, "advertised_asn_width"),
-            &LegacyNumber::number(4usize)
-        );
+        assert_eq!(get(side, "advertised_asn_width"), &Json::from(4u8));
     }
     // The exact same source occurrence remains idempotent; the two new witnesses remain.
     let replay = decode(&a, Some(0), 3, &mut state);

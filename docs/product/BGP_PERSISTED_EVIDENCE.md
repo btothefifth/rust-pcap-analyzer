@@ -3,8 +3,8 @@
 The sealed capture/MRT/BMP consumer retains immutable native observations and
 route versions. The legacy `query`, `policy` and `associate` outputs keep their
 existing key sets and schema names. `state_evidence`/`query_evidence` use
-`pcap-evidence.bgp.persisted-query.v2`; `policy_evidence` uses
-`pcap-evidence.bgp.persisted-policy-result.v2`; `associate_evidence` uses
+`pcap-evidence.bgp.persisted-query.v4`; `policy_evidence` uses
+`pcap-evidence.bgp.persisted-policy-result.v4`; `associate_evidence` uses
 `pcap-evidence.bgp.persisted-association.v2` around the new
 `pcap-evidence.bgp.association.v3` report. New typed query selectors select the
 full profile automatically; the CLI owns explicit full/legacy selection.
@@ -25,8 +25,8 @@ binds the actual version merged/appended by the reducer to the original validate
 observation digest and route/action index, under its native event index. The full
 version carrier names its exact `native_version_index` and `origin_binding`;
 missing origins stay explicitly unavailable. Bound references use
-`route-occurrence-reference.v2` with `native_origin`. Raw observation-event refs
-and collector candidates retain v1 refs and no native admission claim. Native
+`route-occurrence-reference.v4` with `native_origin`. Raw observation-event refs
+and collector candidates use v3 refs and no native admission claim. Native
 identical replay with a new normalized source digest adds evidence to the original
 version without changing currency; immutable event/digest replay remains inert.
 No association between versions is recovered from labels, equal attributes or
@@ -84,7 +84,7 @@ Migration owners are `bgp_persisted.rs` for wrappers and route projections,
 `bgp_store.rs` and the imported source stores for typed source event retention,
 `docs/schemas/bgp.association.v3.schema.json` for v3 exact report key sets, the existing
 `docs/schemas/bgp.association.schema.json` for unchanged v1/v2 reports, and
-`docs/schemas/bgp.route-occurrence-reference.schema.json` for explicit v1/v2 occurrence and native-origin exact key sets, and `bgp_persisted_evidence_schema_vectors.py` for old/new key/version cross-product
+`docs/schemas/bgp.route-occurrence-reference.schema.json` for explicit v3/v4 occurrence and native-origin exact key sets, and `bgp_persisted_evidence_schema_vectors.py` for old/new key/version cross-product
 rejection. `bgp_persisted_evidence.rs` owns finite sealed-replay status, occurrence,
 semantic-relation, route-free/boundary, imported-range and output-budget witnesses.
 The query child and CLI own selector specification, selector uncertainty,
@@ -101,7 +101,7 @@ ordinal, record digest, byte extent, capture lifecycle, metadata and packet
 mappings remain attached. The versioned event adds `decoded_continuity` only for
 a typed decision; events without one retain the exact v1 shape. See
 [BGP_CAPTURED_CONTINUITY.md](BGP_CAPTURED_CONTINUITY.md) and
-[bgp.captured-source-event.v2.schema.json](../schemas/bgp.captured-source-event.v2.schema.json).
+[bgp.captured-source-event.v4.schema.json](../schemas/bgp.captured-source-event.v4.schema.json).
 The effect is integrity/provenance evidence, not source authentication, and its
 scope comes from the native reducer rather than a route key, peer label,
 reported direction alone, or output JSON.
@@ -121,6 +121,6 @@ These results are offline evidence. They do not authenticate sources, establish
 endpoint negotiation, installation, reachability or causality, collapse source
 partitions, select a preferred external source, or certify full protocol coverage.
 
-The occurrence reference schema validates structural closure only. Native event, version and route ordinals are zero-based; the producer digest equals the normalized observation digest. The public full state/query/policy carriers retain these v2 references with complete output admission. Association consumes the same verified version bindings when establishing eligibility; its named report schema remains association.v3. Raw observation-event and collector references remain v1. The sealed-replay owning test validates actual emitted v1 and v2 references against the schema and checks exact/one-below full query output size after native origins are included.
+The occurrence reference schema validates structural closure only. Native event, version and route ordinals are zero-based; the producer digest equals the normalized observation digest. The public full state/query/policy carriers retain these v4 references with complete output admission. Association consumes the same verified version bindings when establishing eligibility; its named report schema remains association.v3. Raw observation-event and collector references are v3. The sealed-replay owning test validates actual emitted v3 and v4 references against the schema and checks exact/one-below full query output size after native origins are included.
 
 Embedded RIB admission uses `for_embedded_projection`: it validates the original public limits, keeps retention/work/elements and other caps, and bounds the native logical output proxy by the smaller of caller retention and the default native output ceiling. Public captured normalized receipt and BMP final archive output still use the caller's actual encoded-byte cap. Owning controls admit those public outputs at their exact size and reject one below; captured refusal preserves decoder, observer, native events/entries and receipt replay behavior, while BMP replay leaves the sealed source bytes unchanged. Standalone RIB output-unit admission is unchanged.

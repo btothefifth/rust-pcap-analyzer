@@ -42,7 +42,7 @@ establish packet order, clock accuracy, reachability, attack or causality.
 `pcap_evidence_bgp::import::context` is an opt-in normalization seam, not a
 feed adapter. It performs no I/O, network lookup, credential handling, packet
 reconstruction, external-source preference, flow join or route selection.
-The normalized envelope remains `pcap-evidence.bgp.route-evidence.v1`.
+The normalized envelope remains `pcap-evidence.bgp.route-evidence.v2`.
 
 - `ImportContext` carries a required source ID, source-schema identity, optional
   version, `ObservationClock`, immutable `SourceBatch`, checkpoint ID, session,

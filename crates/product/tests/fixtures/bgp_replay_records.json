@@ -39,7 +39,7 @@
       "ordinal": "0",
       "coverage": "caller_declared_complete",
       "observation": {
-        "schema": "pcap-evidence.bgp.route-evidence.v1",
+        "schema": "pcap-evidence.bgp.route-evidence.v2",
         "source_kind": "imported",
         "source_id": "route-source",
         "record_id": "a",
@@ -92,8 +92,8 @@
               "length": 24,
               "address": "203.0.113.0"
             },
-            "field_start": 0,
-            "field_end": 0,
+            "field_start": "0",
+            "field_end": "0",
             "attributes": {
               "origin": null,
               "as_path": [],
@@ -125,7 +125,7 @@
       "ordinal": "1",
       "coverage": "caller_declared_complete",
       "observation": {
-        "schema": "pcap-evidence.bgp.route-evidence.v1",
+        "schema": "pcap-evidence.bgp.route-evidence.v2",
         "source_kind": "imported",
         "source_id": "route-source",
         "record_id": "b",
@@ -178,8 +178,8 @@
               "length": 24,
               "address": "203.0.113.0"
             },
-            "field_start": 0,
-            "field_end": 0,
+            "field_start": "0",
+            "field_end": "0",
             "attributes": {
               "origin": null,
               "as_path": [],

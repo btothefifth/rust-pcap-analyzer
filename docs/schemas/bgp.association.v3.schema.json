@@ -315,7 +315,7 @@
                 ],
                 "properties": {
                   "schema": {
-                    "const": "pcap-evidence.association-input.v2"
+                    "const": "pcap-evidence.association-input.v3"
                   },
                   "side": {
                     "const": "route_evidence"

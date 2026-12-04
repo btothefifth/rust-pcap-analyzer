@@ -157,6 +157,11 @@ pub fn lines(text: impl AsRef<[u8]>) -> Vec<Value> {
 /// let events = json::lines("{\"kind\":\"a\"}\n{\"kind\":\"b\"}\n{\"kind\":\"a\"}\n");
 /// assert_eq!(json::where_str(&events, "kind", "a").len(), 2);
 /// ```
+/// A 64-bit or wider integer as the v2 integer rule renders it: a decimal string.
+pub fn dec(value: impl std::fmt::Display) -> Value {
+    Value::String(value.to_string())
+}
+
 pub fn where_str<'a>(values: &'a [Value], path: &str, expected: &str) -> Vec<&'a Value> {
     values
         .iter()
@@ -601,6 +606,13 @@ impl Value {
         self.typed(path, "an unsigned 64-bit integer", Value::as_u64)
     }
 
+    /// The decimal string at `path` as `u64` (a wide integer under the v2 rule);
+    /// panics if it is missing or not such a string.
+    #[track_caller]
+    pub fn dec_at(&self, path: &str) -> u64 {
+        self.typed(path, "an unsigned decimal string", Value::as_dec)
+    }
+
     /// The number at `path` as `i64`; panics if it is missing or not such a number.
     #[track_caller]
     pub fn i64_at(&self, path: &str) -> i64 {
@@ -648,6 +660,14 @@ impl Value {
     pub fn as_u64(&self) -> Option<u64> {
         match self {
             Value::Number(text) => text.parse().ok(),
+            _ => None,
+        }
+    }
+
+    /// A wide unsigned integer under the v2 rule: a canonical decimal string in range.
+    pub fn as_dec(&self) -> Option<u64> {
+        match self {
+            Value::String(text) => text.parse().ok().filter(|n: &u64| n.to_string() == *text),
             _ => None,
         }
     }

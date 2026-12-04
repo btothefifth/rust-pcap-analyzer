@@ -8,7 +8,7 @@ use crate::rib::legacy::candidate_state::CandidateState;
 use crate::session::observer::SourcePartition;
 use crate::wire::PeerRelationship;
 use pcap_evidence_core::depth::{bad, Limits};
-use pcap_evidence_core::json::LegacyNumber;
+use pcap_evidence_core::json::Integer;
 use pcap_evidence_core::sealed::{self, Fault, LabelPolicy};
 use pcap_evidence_core::{json::Json, sha256, Error, ErrorCode, Result};
 use std::fs::File;
@@ -16,11 +16,11 @@ use std::io::Read;
 use std::path::Path;
 mod output;
 
-pub const SCHEMA: &str = "pcap-evidence.bgp.bmp-source-store.v1";
+pub const SCHEMA: &str = "pcap-evidence.bgp.bmp-source-store.v2";
 pub const REPLAY_SCHEMA: &str = "pcap-evidence.bgp.bmp-replay.v1";
 pub const MAGIC: &[u8; 8] = b"PCBBMP01";
 const VERSION: u16 = 1;
-const SEAL_DOMAIN: &[u8] = b"pcap-evidence.bgp.bmp-source-store.v1\0";
+const SEAL_DOMAIN: &[u8] = b"pcap-evidence.bgp.bmp-source-store.v2\0";
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct BmpReplayOptions {
     pub peer_relationship: Option<PeerRelationship>,
@@ -41,9 +41,9 @@ impl BmpStoreReceipt {
             ("source_id", self.source_id.clone().into()),
             ("checkpoint_id", self.checkpoint_id.clone().into()),
             ("source_sha256", sha256::hex(&self.source_sha256).into()),
-            ("source_bytes", self.source_bytes.number()),
+            ("source_bytes", self.source_bytes.json()),
             ("terminal_sha256", sha256::hex(&self.terminal_sha256).into()),
-            ("records", self.records.number()),
+            ("records", self.records.json()),
             ..claims::BMP_SOURCE_STORE,
         ])
     }
@@ -131,7 +131,7 @@ impl BmpReplayArchive {
             .filter(|(_, o)| o.source().session.as_deref() == Some(session))
             .map(|(index, o)| {
                 Json::object([
-                    ("observation_index", index.number()),
+                    ("observation_index", index.json()),
                     ("observation_sha256", sha256::hex(&o.sha256()).into()),
                     ("normalized_observation", o.normalized().clone()),
                 ])

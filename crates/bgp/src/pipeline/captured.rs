@@ -15,7 +15,7 @@ use crate::wire::{
     UpdateDisposition,
 };
 use pcap_evidence_core::depth::{bad, Limits};
-use pcap_evidence_core::json::LegacyNumber;
+use pcap_evidence_core::json::Integer;
 use pcap_evidence_core::{json::Json, provenance::EvidenceBytes, sha256, Error, Result};
 use std::collections::{BTreeMap, HashMap};
 
@@ -99,7 +99,7 @@ impl DecodedContinuity {
                 self.scope.source.partition_id.clone().into(),
             ),
             ("session", self.scope.session.clone().into()),
-            ("generation", self.scope.generation.number()),
+            ("generation", self.scope.generation.json()),
             (
                 "direction",
                 self.scope.direction.map_or(Json::Null, Json::from),
@@ -108,8 +108,8 @@ impl DecodedContinuity {
                 "peer",
                 self.scope.peer.clone().map_or(Json::Null, Json::from),
             ),
-            ("previous_generation", previous.number()),
-            ("next_generation", next.number()),
+            ("previous_generation", previous.json()),
+            ("next_generation", next.json()),
             ("reason", self.reason.clone().into()),
             (
                 "native_status",
@@ -438,7 +438,7 @@ impl CapturedSessionPipeline {
         };
         let receipt = ApplyReceipt {
             observation_sha256: observation.sha256(),
-            normalized: message.into_route_evidence_v1(),
+            normalized: message.into_route_evidence_v2(),
             session_status,
             rib_status,
             protocol_reset,

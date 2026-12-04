@@ -29,7 +29,7 @@ use crate::store::rib_support::{self, bgp4mp_reset_generation};
 use crate::util::require_sha256_hex;
 use crate::wire::{self as bgp, RouteAction, SourceKind};
 use pcap_evidence_core::depth::{bad, Limits};
-use pcap_evidence_core::json::LegacyNumber;
+use pcap_evidence_core::json::Integer;
 use pcap_evidence_core::sealed::{self, Fault, Label, LabelPolicy, Part};
 use pcap_evidence_core::{json::Json, sha256, Error, ErrorCode, Result};
 use std::{
@@ -169,7 +169,7 @@ pub struct Bgp4mpCandidate {
 impl Bgp4mpCandidate {
     pub fn json(&self) -> Json {
         let mut fields = claims::members!([
-            ("schema", "pcap-evidence.bgp.bgp4mp-candidate.v1".into()),
+            ("schema", "pcap-evidence.bgp.bgp4mp-candidate.v2".into()),
             ("status", "imported_wire_route_candidate".into()),
             ("source_kind", "imported".into()),
             ("source_id", self.source_id.clone().into()),
@@ -184,8 +184,8 @@ impl Bgp4mpCandidate {
             ),
             ("record_index", self.record_index.to_string().into()),
             ("direction", self.direction.into()),
-            ("message_range_start", self.source_range_start.number()),
-            ("message_range_end", self.source_range_end.number()),
+            ("message_range_start", self.source_range_start.json()),
+            ("message_range_end", self.source_range_end.json()),
             ("message_sha256", self.message_sha256.clone().into()),
             (
                 "observation_sha256",
@@ -760,16 +760,16 @@ fn unsupported_rib_evidence_json(
         (
             "source_record",
             Json::object([
-                ("record_index", record_index.number()),
+                ("record_index", record_index.json()),
                 ("record_offset", record.offset.to_string().into()),
                 ("record_sha256", record.sha256.clone().into()),
-                ("entry_index", entry_index.number()),
+                ("entry_index", entry_index.json()),
             ]),
         ),
         (
             "attribute_block",
             Json::object([
-                ("byte_length", attribute_bytes.number()),
+                ("byte_length", attribute_bytes.json()),
                 ("block_sha256", attribute_sha256.into()),
             ]),
         ),

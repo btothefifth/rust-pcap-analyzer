@@ -7,7 +7,7 @@
       "type": "object",
       "properties": {
         "schema": {
-          "const": "pcap-evidence.bgp.route-occurrence-reference.v1"
+          "const": "pcap-evidence.bgp.route-occurrence-reference.v3"
         },
         "record_id": {
           "type": "string"
@@ -20,8 +20,8 @@
           "pattern": "^[0-9a-f]{64}$"
         },
         "route_index": {
-          "type": "integer",
-          "minimum": 0
+          "type": "string",
+          "pattern": "^[0-9]+$"
         },
         "route_key": {
           "type": "object",
@@ -42,8 +42,8 @@
               "type": "string"
             },
             "generation": {
-              "type": "integer",
-              "minimum": 0
+              "type": "string",
+              "pattern": "^[0-9]+$"
             },
             "direction": {
               "enum": [
@@ -110,8 +110,8 @@
         "captured_lifecycle": {
           "anyOf": [
             {
-              "type": "integer",
-              "minimum": 0
+              "type": "string",
+              "pattern": "^[0-9]+$"
             },
             {
               "type": "null"
@@ -121,8 +121,8 @@
         "source_record_index": {
           "anyOf": [
             {
-              "type": "integer",
-              "minimum": 0
+              "type": "string",
+              "pattern": "^[0-9]+$"
             },
             {
               "type": "null"
@@ -132,8 +132,8 @@
         "source_start": {
           "anyOf": [
             {
-              "type": "integer",
-              "minimum": 0
+              "type": "string",
+              "pattern": "^[0-9]+$"
             },
             {
               "type": "null"
@@ -143,8 +143,8 @@
         "source_end": {
           "anyOf": [
             {
-              "type": "integer",
-              "minimum": 0
+              "type": "string",
+              "pattern": "^[0-9]+$"
             },
             {
               "type": "null"
@@ -195,8 +195,8 @@
             "reported_uncertainty_ns": {
               "anyOf": [
                 {
-                  "type": "integer",
-                  "minimum": 0
+                  "type": "string",
+                  "pattern": "^[0-9]+$"
                 },
                 {
                   "type": "null"
@@ -299,7 +299,7 @@
       "type": "object",
       "properties": {
         "schema": {
-          "const": "pcap-evidence.bgp.route-occurrence-reference.v2"
+          "const": "pcap-evidence.bgp.route-occurrence-reference.v4"
         },
         "record_id": {
           "type": "string"
@@ -312,8 +312,8 @@
           "pattern": "^[0-9a-f]{64}$"
         },
         "route_index": {
-          "type": "integer",
-          "minimum": 0
+          "type": "string",
+          "pattern": "^[0-9]+$"
         },
         "route_key": {
           "type": "object",
@@ -334,8 +334,8 @@
               "type": "string"
             },
             "generation": {
-              "type": "integer",
-              "minimum": 0
+              "type": "string",
+              "pattern": "^[0-9]+$"
             },
             "direction": {
               "enum": [
@@ -402,8 +402,8 @@
         "captured_lifecycle": {
           "anyOf": [
             {
-              "type": "integer",
-              "minimum": 0
+              "type": "string",
+              "pattern": "^[0-9]+$"
             },
             {
               "type": "null"
@@ -413,8 +413,8 @@
         "source_record_index": {
           "anyOf": [
             {
-              "type": "integer",
-              "minimum": 0
+              "type": "string",
+              "pattern": "^[0-9]+$"
             },
             {
               "type": "null"
@@ -424,8 +424,8 @@
         "source_start": {
           "anyOf": [
             {
-              "type": "integer",
-              "minimum": 0
+              "type": "string",
+              "pattern": "^[0-9]+$"
             },
             {
               "type": "null"
@@ -435,8 +435,8 @@
         "source_end": {
           "anyOf": [
             {
-              "type": "integer",
-              "minimum": 0
+              "type": "string",
+              "pattern": "^[0-9]+$"
             },
             {
               "type": "null"
@@ -487,8 +487,8 @@
             "reported_uncertainty_ns": {
               "anyOf": [
                 {
-                  "type": "integer",
-                  "minimum": 0
+                  "type": "string",
+                  "pattern": "^[0-9]+$"
                 },
                 {
                   "type": "null"
@@ -568,20 +568,20 @@
           "type": "object",
           "properties": {
             "event_index": {
-              "type": "integer",
-              "minimum": 0
+              "type": "string",
+              "pattern": "^[0-9]+$"
             },
             "observation_sha256": {
               "type": "string",
               "pattern": "^[0-9a-f]{64}$"
             },
             "route_index": {
-              "type": "integer",
-              "minimum": 0
+              "type": "string",
+              "pattern": "^[0-9]+$"
             },
             "version_index": {
-              "type": "integer",
-              "minimum": 0
+              "type": "string",
+              "pattern": "^[0-9]+$"
             }
           },
           "required": [

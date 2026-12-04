@@ -183,7 +183,7 @@ impl Observation {
     pub fn from_message(message: &crate::wire::Message) -> Result<Self> {
         let limits = message.limits();
         limits.validate()?;
-        let value = message.route_evidence_v1();
+        let value = message.route_evidence_v2();
         let stats = tree_budget(value, limits)?;
         value.encode_bounded(limits.input_bytes)?;
         let source = message.source();
@@ -1566,13 +1566,13 @@ mod message_tests {
             };
             let typed = Observation::from_message(&message);
             let journal =
-                Observation::from_normalized(message.route_evidence_v1(), None, message.limits());
+                Observation::from_normalized(message.route_evidence_v2(), None, message.limits());
             assert_eq!(
                 format!("{typed:?}"),
                 format!("{journal:?}"),
                 "record {} of {:?}",
                 self.record,
-                message.route_evidence_v1().encode()
+                message.route_evidence_v2().encode()
             );
             self.compared += 1;
             self.rejected += usize::from(typed.is_err());
@@ -1639,7 +1639,7 @@ mod message_tests {
             format!("{:?}", Err::<Observation, _>(error)),
             format!(
                 "{:?}",
-                Observation::from_normalized(message.route_evidence_v1(), None, &limits)
+                Observation::from_normalized(message.route_evidence_v2(), None, &limits)
             )
         );
     }

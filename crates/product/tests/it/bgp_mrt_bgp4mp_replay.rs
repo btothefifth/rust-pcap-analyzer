@@ -400,14 +400,19 @@ fn rewrite_bgp4mp_fixture_peer_address(bytes: &mut [u8], peer: [u8; 4]) {
     );
 }
 
-fn field_number(value: &Json, key: &str) -> Option<u64> {
+/// A wide (64-bit) integer member, which the v2 integer rule renders as a
+/// canonical decimal string; a JSON number is not accepted.
+fn field_dec(value: &Json, key: &str) -> Option<u64> {
     match value {
         Json::Object(fields) => {
             fields
                 .iter()
                 .find(|(name, _)| *name == key)
                 .and_then(|(_, value)| match value {
-                    Json::Number(number) => Some(*number),
+                    Json::String(text) => text
+                        .parse::<u64>()
+                        .ok()
+                        .filter(|number| number.to_string() == *text),
                     _ => None,
                 })
         }
@@ -708,11 +713,11 @@ fn feedback_identifiable_empty_and_one_byte_payloads_invalidate_only_their_peer(
                 let event = archive.bgp4mp_events.last().unwrap().json();
                 assert_eq!(field_string(event, "parse_status"), Some("rejected"));
                 assert_eq!(
-                    field_number(json_field(event, "record_range"), "start"),
+                    field_dec(json_field(event, "record_range"), "start"),
                     Some(first.len() as u64)
                 );
                 assert_eq!(
-                    field_number(json_field(event, "record_range"), "end"),
+                    field_dec(json_field(event, "record_range"), "end"),
                     Some(bytes.len() as u64)
                 );
                 if payload.is_empty() {
@@ -847,7 +852,7 @@ fn feedback_unknown_interface_ambiguity_invalidates_all_compatible_real_scopes()
             assert_eq!(
                 scopes.iter().any(|scope| field_string(scope, "session")
                     == Some(candidate.session.as_str())
-                    && field_number(scope, "generation") == Some(0)),
+                    && field_dec(scope, "generation") == Some(0)),
                 affected
             );
             feedback_session_event(&archive, &candidate.session, last, affected);
@@ -1157,15 +1162,15 @@ fn unsupported_rib_entry_is_exposed_as_opaque_evidence_not_a_route_candidate() {
     );
 
     let source_record = json_field(evidence, "source_record");
-    assert_eq!(field_number(source_record, "record_index"), Some(1));
-    assert_eq!(field_number(source_record, "entry_index"), Some(0));
+    assert_eq!(field_dec(source_record, "record_index"), Some(1));
+    assert_eq!(field_dec(source_record, "entry_index"), Some(0));
     assert_eq!(
         field_string(source_record, "record_sha256"),
         Some(archive.batch().records[1].sha256.as_str())
     );
     let attribute_block = json_field(evidence, "attribute_block");
     assert_eq!(
-        field_number(attribute_block, "byte_length"),
+        field_dec(attribute_block, "byte_length"),
         Some(attributes.len() as u64)
     );
     assert_eq!(
@@ -1278,8 +1283,8 @@ fn established_replay_uses_shared_update_parser_and_exact_et_message_provenance(
     let normalized = json::document(&normalized_text);
     assert!(normalized.at("import_context").as_object().is_some());
     assert_eq!(normalized.u64_at("message_type"), 0);
-    assert_eq!(normalized.u64_at("routes[0].field_start"), 0);
-    assert_eq!(normalized.u64_at("routes[0].field_end"), 0);
+    assert_eq!(normalized.dec_at("routes[0].field_start"), 0);
+    assert_eq!(normalized.dec_at("routes[0].field_end"), 0);
     assert!(normalized.array_at("routes[0].attribute_ranges").is_empty());
     assert!(normalized.at("evidence").is_null());
     assert!(!normalized_text.contains("pcap_packet"));
@@ -1314,7 +1319,7 @@ fn established_replay_uses_shared_update_parser_and_exact_et_message_provenance(
         Some(sha256::hex(&exact_message[attribute_end..]).as_str())
     );
     assert_eq!(
-        field_number(carrier, "message_length"),
+        field_dec(carrier, "message_length"),
         Some(exact_message.len() as u64)
     );
     assert_eq!(
@@ -1326,7 +1331,7 @@ fn established_replay_uses_shared_update_parser_and_exact_et_message_provenance(
         .bgp4mp_events
         .iter()
         .map(|e| e.json())
-        .map(|event| field_number(event, "record_index").expect("event record index"))
+        .map(|event| field_dec(event, "record_index").expect("event record index"))
         .collect();
     assert_eq!(event_indexes, vec![0, 1, 2, 3, 4, 5]);
     assert_eq!(
@@ -1783,12 +1788,12 @@ fn opensent_to_active_transport_failure_clears_old_attempt_capabilities() {
             .join("\n")
     );
     assert_eq!(
-        field_number(archive.bgp4mp_events[2].json(), "generation"),
+        field_dec(archive.bgp4mp_events[2].json(), "generation"),
         Some(0),
         "the first OPEN belongs to the failed transport attempt"
     );
     assert_eq!(
-        field_number(archive.bgp4mp_events[3].json(), "generation"),
+        field_dec(archive.bgp4mp_events[3].json(), "generation"),
         Some(1),
         "OpenSent -> Active starts a fresh capability generation"
     );
@@ -2130,14 +2135,14 @@ fn cli_import_fresh_replay_query_and_export_retain_bgp4mp_events_and_routes() {
     );
     let export = fs::read_to_string(export_path).expect("export stream");
     assert!(export.contains("pcap-evidence.bgp.export-header.v4"));
-    assert!(export.contains("pcap-evidence.bgp.mrt-session-event.v1"));
-    assert!(export.contains("pcap-evidence.bgp.bgp4mp-candidate.v1"));
+    assert!(export.contains("pcap-evidence.bgp.mrt-session-event.v2"));
+    assert!(export.contains("pcap-evidence.bgp.bgp4mp-candidate.v2"));
     for event in reference.bgp4mp_events.iter().map(|e| e.json()) {
         let expected_line = event.encode();
         assert!(
             export.lines().any(|line| line == expected_line),
             "fresh-process export retains event {}",
-            field_number(event, "record_index").unwrap()
+            field_dec(event, "record_index").unwrap()
         );
     }
     for candidate in &reference.bgp4mp_candidates {
@@ -2368,13 +2373,10 @@ fn malformed_complete_bgp4mp_messages_remain_sealed_and_quarantine_only_their_se
         assert_eq!(archive.bgp4mp_candidates.len(), 2);
         let last = archive.bgp4mp_events.last().unwrap().json();
         assert_eq!(field_string(last, "parse_status"), Some("rejected"));
-        assert_eq!(
-            field_number(last, "record_offset"),
-            Some(record_start as u64)
-        );
+        assert_eq!(field_dec(last, "record_offset"), Some(record_start as u64));
         let range = json_field(last, "message_range");
-        let start = field_number(range, "start").unwrap() as usize;
-        let end = field_number(range, "end").unwrap() as usize;
+        let start = field_dec(range, "start").unwrap() as usize;
+        let end = field_dec(range, "end").unwrap() as usize;
         assert_eq!(&bytes[start..end], malformed);
         assert_eq!(
             field_string(range, "sha256"),
@@ -3115,7 +3117,7 @@ fn rejected_bgp4mp_body_retains_gap_before_first_route_and_native_only_reset() {
                 );
                 assert!(event_json.contains(&message_hash), "{event_json}");
                 assert!(event_json.contains(&rejected_hash), "{event_json}");
-                assert!(event_document.u64_at("generation") == 0, "{event_json}");
+                assert!(event_document.dec_at("generation") == 0, "{event_json}");
                 let session = match event {
                     Json::Object(fields) => fields.iter().find_map(|(key, value)| {
                         if *key == "session" {

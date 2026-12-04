@@ -8,7 +8,7 @@ use crate::model::source::{
     ClockPolicy, GenerationBoundary, ImportContext, ObservationClock, SourceBatch, SourceRange,
 };
 use crate::render::claims;
-use crate::render::route_evidence_v1 as render;
+use crate::render::route_evidence_v2 as render;
 use crate::rib::legacy::candidate_state::{
     ImportedBoundary, ImportedObservation, ImportedUpdate, Source as ObservationSource,
 };
@@ -18,7 +18,7 @@ use crate::wire::{
     Source, SourceKind, UpdateAction,
 };
 use pcap_evidence_core::depth::{bad, Limits};
-use pcap_evidence_core::json::LegacyNumber;
+use pcap_evidence_core::json::Integer;
 use pcap_evidence_core::{json::Json, Error, ErrorCode, Result};
 use std::collections::BTreeMap;
 
@@ -429,7 +429,7 @@ pub(crate) fn replay_record(
                                             },
                                             limits,
                                         )?;
-                                        crate::render::route_evidence_v1::finish_imported_update(
+                                        crate::render::route_evidence_v2::finish_imported_update(
                                             &mut normalized,
                                             &identities,
                                             inventory,
@@ -500,11 +500,11 @@ pub(crate) fn replay_record(
         }
     }
     let rendered = claims::object!([
-        ("schema", "pcap-evidence.bgp.bmp-event.v1".into()),
+        ("schema", "pcap-evidence.bgp.bmp-event.v2".into()),
         ("source_id", batch.source.source_id.clone().into()),
         ("checkpoint_id", batch.source.checkpoint_id.clone().into()),
         ("batch_sha256", batch.sha256.clone().into()),
-        ("record_index", index.number()),
+        ("record_index", index.json()),
         (
             "record_range",
             bgp_bmp::range_json(&batch.record_range(record)),
@@ -514,7 +514,7 @@ pub(crate) fn replay_record(
             "session",
             session_label.clone().map_or(Json::Null, Json::String),
         ),
-        ("generation", generation.number()),
+        ("generation", generation.json()),
         (
             "peer",
             record.peer.as_ref().map_or(Json::Null, BmpPeer::json),

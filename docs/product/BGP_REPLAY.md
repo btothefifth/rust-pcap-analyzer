@@ -111,7 +111,7 @@ at its declared beginning, not at an unknown external offset.
 Only normalized **contextual imported** records enter this seam. Legacy imports
 with unknown batch/generation and captured records are not relabeled; they remain
 usable through their existing APIs. Captured and contextual imported observations
-still share the existing `pcap-evidence.bgp.route-evidence.v1` shape. Captured wire
+still share the existing `pcap-evidence.bgp.route-evidence.v2` shape. Captured wire
 verification, external-source verification, source adaptation, privacy/redaction,
 and operational ingestion all remain caller responsibilities.
 

@@ -308,7 +308,7 @@ fn imported_scope_inventory_bounds_many_irrelevant_scope_scans_at_public_consume
     assert!(results.iter().all(|r| {
         r.at("status") == "unresolved"
             && r.at("reason") == "no_observed_exact_scope"
-            && *r.at("scoped_observations") == 0u64
+            && *r.at("scoped_observations") == json::dec(0)
             && r.at("witnesses")
                 .as_array()
                 .is_some_and(<[Value]>::is_empty)
@@ -384,7 +384,7 @@ fn imported_scope_inventory_bounds_many_irrelevant_scope_scans_at_public_consume
     assert_eq!(results.len(), 8);
     assert!(results.iter().all(|r| {
         r.at("status") == "unresolved"
-            && *r.at("scoped_observations") == 0u64
+            && *r.at("scoped_observations") == json::dec(0)
             && r.at("imported_boundary_witnesses")
                 .as_array()
                 .is_some_and(<[Value]>::is_empty)

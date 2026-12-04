@@ -12,7 +12,7 @@ SCHEMA = json.loads((ROOT / "docs/schemas/bgp.association.v3.schema.json").read_
 
 
 def full_report():
-    value = legacy.report(2, 2, "route_evidence")
+    value = legacy.report(2, 3, "route_evidence")
     value["schema"] = "pcap-evidence.bgp.association.v3"
     value["associations"][0]["semantic_relation"] = "unavailable"
     value["selection_notes"] = [
@@ -38,7 +38,7 @@ class EvidenceVersions(unittest.TestCase):
         with self.assertRaises(ValidationError):
             validate(value, legacy.SCHEMA)
         with self.assertRaises(ValidationError):
-            validate(legacy.report(2, 2, "route_evidence"), SCHEMA)
+            validate(legacy.report(2, 3, "route_evidence"), SCHEMA)
         for key in ("semantic_relation",):
             changed = copy.deepcopy(value)
             del changed["associations"][0][key]
@@ -66,13 +66,13 @@ def occurrence(version):
         "record_id": "source-label",
         "source_occurrence_id": "journal:exact-ordinal",
         "normalized_observation_sha256": "ab" * 32,
-        "route_index": 0,
+        "route_index": "0",
         "route_key": {
             "source_id": "capture",
             "partition_id": "capture:life:1",
             "source_kind": "captured",
             "session": "1",
-            "generation": 0,
+            "generation": "0",
             "direction": 0,
             "peer": None,
             "afi": 1,
@@ -81,10 +81,10 @@ def occurrence(version):
             "path_id": None,
         },
         "original_namespace": "capture",
-        "captured_lifecycle": 1,
-        "source_record_index": 3,
-        "source_start": 100,
-        "source_end": 200,
+        "captured_lifecycle": "1",
+        "source_record_index": "3",
+        "source_start": "100",
+        "source_end": "200",
         "journal_record_sha256": "cd" * 32,
         "checkpoint_id": None,
         "clock": {
@@ -101,11 +101,11 @@ def occurrence(version):
         },
         "normalized_observation": {},
     }
-    if version == 2:
+    if version == 4:
         value["native_origin"] = {
-            "event_index": 2,
-            "version_index": 0,
-            "route_index": 0,
+            "event_index": "2",
+            "version_index": "0",
+            "route_index": "0",
             "observation_sha256": "ab" * 32,
         }
     return value
@@ -113,15 +113,15 @@ def occurrence(version):
 
 class OccurrenceVersions(unittest.TestCase):
     def test_explicit_versions_admit_exact_shapes(self):
-        for version in (1, 2):
+        for version in (3, 4):
             validate(occurrence(version), OCCURRENCE_SCHEMA)
 
     def test_origin_requires_v2_and_v2_requires_complete_origin(self):
-        value = occurrence(2)
-        for change in ("v1", "missing", "extra", "bool", "uppercase"):
+        value = occurrence(4)
+        for change in ("v3", "missing", "extra", "bool", "uppercase"):
             bad = copy.deepcopy(value)
-            if change == "v1":
-                bad["schema"] = "pcap-evidence.bgp.route-occurrence-reference.v1"
+            if change == "v3":
+                bad["schema"] = "pcap-evidence.bgp.route-occurrence-reference.v3"
             if change == "missing":
                 del bad["native_origin"]
             if change == "extra":
@@ -132,7 +132,7 @@ class OccurrenceVersions(unittest.TestCase):
                 bad["native_origin"]["observation_sha256"] = "AB" * 32
             with self.assertRaises(ValidationError):
                 validate(bad, OCCURRENCE_SCHEMA)
-        for version in (1, 2):
+        for version in (3, 4):
             bad = occurrence(version)
             bad["unrecognized"] = None
             with self.assertRaises(ValidationError):

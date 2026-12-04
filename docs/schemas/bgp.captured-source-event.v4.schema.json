@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "pcap-evidence.bgp.captured-source-event.v2",
+  "$id": "pcap-evidence.bgp.captured-source-event.v4",
   "title": "Captured admitted decoded continuity source event",
   "type": "object",
   "additionalProperties": false,
@@ -22,7 +22,7 @@
   ],
   "properties": {
     "schema": {
-      "const": "pcap-evidence.bgp.captured-source-event.v2"
+      "const": "pcap-evidence.bgp.captured-source-event.v4"
     },
     "event_kind": {
       "enum": [
@@ -31,20 +31,20 @@
       ]
     },
     "source_record_index": {
-      "type": "integer",
-      "minimum": 0
+      "type": "string",
+      "pattern": "^[0-9]+$"
     },
     "journal_record_sha256": {
       "type": "string",
       "pattern": "^[0-9a-f]{64}$"
     },
     "source_start": {
-      "type": "integer",
-      "minimum": 0
+      "type": "string",
+      "pattern": "^[0-9]+$"
     },
     "source_end": {
-      "type": "integer",
-      "minimum": 0
+      "type": "string",
+      "pattern": "^[0-9]+$"
     },
     "scopes": {
       "type": "array",
@@ -63,15 +63,19 @@
             "type": "string"
           },
           "captured_lifecycle": {
-            "type": "integer",
-            "minimum": 0
+            "type": "string",
+            "pattern": "^[0-9]+$"
           },
           "generation": {
-            "type": [
-              "integer",
-              "null"
-            ],
-            "minimum": 0
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[0-9]+$"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         }
       }
@@ -144,16 +148,16 @@
         ],
         "properties": {
           "start": {
-            "type": "integer",
-            "minimum": 0
+            "type": "string",
+            "pattern": "^[0-9]+$"
           },
           "end": {
-            "type": "integer",
-            "minimum": 0
+            "type": "string",
+            "pattern": "^[0-9]+$"
           },
           "packet_start": {
-            "type": "integer",
-            "minimum": 0
+            "type": "string",
+            "pattern": "^[0-9]+$"
           },
           "packet": {
             "type": "object",
@@ -169,12 +173,12 @@
                 "pattern": "^[0-9a-f]{64}$"
               },
               "frame": {
-                "type": "integer",
-                "minimum": 0
+                "type": "string",
+                "pattern": "^[0-9]+$"
               },
               "record_offset": {
-                "type": "integer",
-                "minimum": 0
+                "type": "string",
+                "pattern": "^[0-9]+$"
               }
             }
           }
@@ -197,8 +201,8 @@
       ],
       "properties": {
         "observation_index": {
-          "type": "integer",
-          "minimum": 0
+          "type": "string",
+          "pattern": "^[0-9]+$"
         },
         "observation_sha256": {
           "type": "string",
@@ -237,8 +241,8 @@
               ]
             },
             "generation": {
-              "type": "integer",
-              "minimum": 0
+              "type": "string",
+              "pattern": "^[0-9]+$"
             },
             "direction": {
               "type": [
@@ -255,12 +259,12 @@
               ]
             },
             "previous_generation": {
-              "type": "integer",
-              "minimum": 0
+              "type": "string",
+              "pattern": "^[0-9]+$"
             },
             "next_generation": {
-              "type": "integer",
-              "minimum": 0
+              "type": "string",
+              "pattern": "^[0-9]+$"
             },
             "native_status": {
               "type": [

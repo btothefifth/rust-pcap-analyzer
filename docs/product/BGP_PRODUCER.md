@@ -10,7 +10,7 @@ Acceptance is the local gates (`python3 scripts/check.py full`); see
 ## Ownership and entry points
 
 `decode_pcap(&EvidenceBytes, PcapMetadata, &mut SessionState, &Limits)` retains its
-signature and returns the existing `pcap-evidence.bgp.route-evidence.v1` envelope.
+signature and returns the existing `pcap-evidence.bgp.route-evidence.v2` envelope.
 The private `wire::producer` module owns captured admission, resource accounting,
 OPEN evidence retention and transactional publication. No dependency, I/O,
 source adapter, event type, CLI switch, socket, persistence, or external service
@@ -102,7 +102,7 @@ neighboring message bytes would make a whole-buffer read possible.
 ## OPEN advertisements, not negotiated authority
 
 The additive captured-only `producer_context` uses
-`pcap-evidence.bgp.producer-context.v1`. Its ordered `open_sides` retain the full
+`pcap-evidence.bgp.producer-context.v2`. Its ordered `open_sides` retain the full
 source/record metadata, OPEN summary, exact original evidence spans/hashes and
 all advertised capability/parameter occurrences for each direction. Retained
 OPENs are not synthesized current-message bytes; their evidence has its own packet

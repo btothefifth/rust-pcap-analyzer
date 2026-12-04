@@ -3,7 +3,6 @@
 use crate::rib::adj_rib_in::{validate_route_key, RouteKey, RouteStatus};
 use crate::session::observer::PartitionKind;
 use pcap_evidence_core::depth::{bad, Limits};
-use pcap_evidence_core::json::LegacyNumber;
 use pcap_evidence_core::{json::Json, sha256, Error, Result};
 use std::collections::BTreeMap;
 use std::io::Write;
@@ -504,10 +503,7 @@ fn candidate_identity_json(candidate: &PolicyCandidate) -> Json {
             "direction",
             candidate.key.scope.direction.map_or(Json::Null, Json::from),
         ),
-        (
-            "generation",
-            LegacyNumber::number(candidate.key.scope.generation),
-        ),
+        ("generation", Json::int(candidate.key.scope.generation)),
         ("partition_id", Json::string(source.partition_id.clone())),
         (
             "partition_kind",
@@ -541,7 +537,7 @@ fn candidate_identity_json(candidate: &PolicyCandidate) -> Json {
     let age = inputs.age.as_ref().map_or(Json::Null, |age| {
         Json::object([
             ("clock_id", Json::string(age.clock_id.clone())),
-            ("observed_order", LegacyNumber::number(age.observed_order)),
+            ("observed_order", Json::int(age.observed_order)),
         ])
     });
     let med = inputs.med.map_or(Json::Null, |med| match med {

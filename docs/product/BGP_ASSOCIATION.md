@@ -3,7 +3,7 @@
 ## Sealed route evidence association (v2)
 
 `InternalKind::RouteEvidence` represents a source-bound BGP route projection on
-another association side. It uses `pcap-evidence.association-input.v2` with side
+another association side. It uses `pcap-evidence.association-input.v3` with side
 `route_evidence`. Its spatial relation is explicit prefix equality; it does not
 represent a flow or a newly observed endpoint. Reports containing this new side
 use `pcap-evidence.bgp.association.v2`. Existing Flow/Security inputs and reports

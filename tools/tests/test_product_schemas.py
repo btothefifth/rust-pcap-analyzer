@@ -28,7 +28,7 @@ SCHEMAS = ROOT / "docs/schemas"
 SAMPLES = ROOT / "crates/product/tests/fixtures/schema_samples"
 OCCURRENCE_SCHEMA = json.loads((SCHEMAS / "bgp.route-occurrence-reference.schema.json").read_text())
 CAPTURED_EVENT_SCHEMA = json.loads(
-    (SCHEMAS / "bgp.captured-source-event.v2.schema.json").read_text()
+    (SCHEMAS / "bgp.captured-source-event.v4.schema.json").read_text()
 )
 INTERPRETATION_SCHEMA = json.loads((SCHEMAS / "interpretation.v1.schema.json").read_text())
 INSPECTION_SCHEMA = json.loads((SCHEMAS / "container-inspection.v1.schema.json").read_text())

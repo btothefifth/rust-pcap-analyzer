@@ -10,7 +10,7 @@ use crate::session::layout::SessionState;
 use crate::session::observer::{CapabilityContext, PartitionKind};
 use crate::wire::PcapMetadata;
 use pcap_evidence_core::depth::Limits;
-use pcap_evidence_core::json::LegacyNumber;
+use pcap_evidence_core::json::Integer;
 use pcap_evidence_core::{json::Json, provenance::EvidenceBytes, Error, Result};
 use std::collections::BTreeMap;
 
@@ -35,20 +35,20 @@ pub struct SessionSummary {
 impl SessionSummary {
     pub fn json(&self) -> Json {
         claims::object!([
-            ("schema", "pcap-evidence.bgp.session-summary.v1".into()),
+            ("schema", "pcap-evidence.bgp.session-summary.v2".into()),
             ("session", self.session.to_string().into()),
-            ("generation", self.generation.number()),
-            ("session_events", self.session_events.number()),
-            ("rib_events", self.rib_events.number()),
-            ("route_entries", self.route_entries.number()),
-            ("active_routes", self.active_routes.number()),
-            ("unresolved_routes", self.unresolved_routes.number()),
-            ("withdrawn_routes", self.withdrawn_routes.number()),
-            ("superseded_routes", self.superseded_routes.number()),
-            ("stale_routes", self.stale_routes.number()),
-            ("rejected_routes", self.rejected_routes.number()),
-            ("eor_markers", self.eor_markers.number()),
-            ("gaps", self.gaps.number()),
+            ("generation", self.generation.json()),
+            ("session_events", self.session_events.json()),
+            ("rib_events", self.rib_events.json()),
+            ("route_entries", self.route_entries.json()),
+            ("active_routes", self.active_routes.json()),
+            ("unresolved_routes", self.unresolved_routes.json()),
+            ("withdrawn_routes", self.withdrawn_routes.json()),
+            ("superseded_routes", self.superseded_routes.json()),
+            ("stale_routes", self.stale_routes.json()),
+            ("rejected_routes", self.rejected_routes.json()),
+            ("eor_markers", self.eor_markers.json()),
+            ("gaps", self.gaps.json()),
             ("tainted", self.tainted.into()),
             ..claims::SESSION_SUMMARY,
         ])
@@ -65,7 +65,7 @@ pub struct SessionSnapshot {
 impl SessionSnapshot {
     pub fn json(&self) -> Json {
         claims::object!([
-            ("schema", "pcap-evidence.bgp.session-snapshot.v1".into()),
+            ("schema", "pcap-evidence.bgp.session-snapshot.v2".into()),
             ("summary", self.summary.json()),
             ("state", self.state.clone()),
             ..claims::SESSION_SNAPSHOT,
@@ -250,18 +250,22 @@ fn snapshot(session: u64, pipeline: &CapturedSessionPipeline) -> SessionSnapshot
     let directions = view.map_or_else(
         || Json::Array(Vec::new()),
         |view| {
-            Json::array(view.directions.iter().enumerate().map(|(direction, item)| {
-                Json::object([
-                    ("direction", direction.number()),
-                    ("open_alternatives", item.opens.len().number()),
-                    ("keepalives", item.keepalives.len().number()),
-                    ("updates", item.updates.len().number()),
-                    ("notifications", item.notifications.len().number()),
-                    ("route_refreshes", item.refreshes.len().number()),
-                    ("end_of_rib", item.eors.len().number()),
-                    ("stale_markers", item.stale.len().number()),
-                ])
-            }))
+            Json::array(
+                (0u8..)
+                    .zip(view.directions.iter())
+                    .map(|(direction, item)| {
+                        Json::object([
+                            ("direction", direction.into()),
+                            ("open_alternatives", item.opens.len().json()),
+                            ("keepalives", item.keepalives.len().json()),
+                            ("updates", item.updates.len().json()),
+                            ("notifications", item.notifications.len().json()),
+                            ("route_refreshes", item.refreshes.len().json()),
+                            ("end_of_rib", item.eors.len().json()),
+                            ("stale_markers", item.stale.len().json()),
+                        ])
+                    }),
+            )
         },
     );
     let key = observer.key();
@@ -283,7 +287,7 @@ fn snapshot(session: u64, pipeline: &CapturedSessionPipeline) -> SessionSnapshot
                         entry.key.scope.source.partition_id.clone().into(),
                     ),
                     ("session", entry.key.scope.session.clone().into()),
-                    ("generation", entry.key.scope.generation.number()),
+                    ("generation", entry.key.scope.generation.json()),
                     (
                         "direction",
                         entry.key.scope.direction.map_or(Json::Null, Json::from),
@@ -336,7 +340,7 @@ fn snapshot(session: u64, pipeline: &CapturedSessionPipeline) -> SessionSnapshot
         ("source_id", key.source.source_id.clone().into()),
         ("partition_id", key.source.partition_id.clone().into()),
         ("session", key.session.clone().into()),
-        ("generation", summary.generation.number()),
+        ("generation", summary.generation.json()),
         ("capability_context", capability_context),
         ("directions", directions),
         (

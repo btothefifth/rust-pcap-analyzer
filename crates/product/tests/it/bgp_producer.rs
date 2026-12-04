@@ -22,7 +22,7 @@ use pcap_evidence_bgp::{
     wire::RouteAction,
 };
 use pcap_evidence_core::depth::Limits;
-use pcap_evidence_core::json::LegacyNumber;
+use pcap_evidence_core::json::Integer;
 use pcap_evidence_core::{
     json::Json,
     provenance::{EvidenceBytes, PacketId},
@@ -129,10 +129,7 @@ fn paired_two() -> SessionState {
     )
     .unwrap();
     assert_eq!(opens(&value).len(), 2);
-    assert_eq!(
-        get(context(&value), "asn_width"),
-        &LegacyNumber::number(2usize)
-    );
+    assert_eq!(get(context(&value), "asn_width"), &Json::from(2u8));
     assert_eq!(get(&value, "negotiation_established"), &Json::Bool(false));
     state
 }
@@ -437,10 +434,7 @@ fn one_sided_asn_advertisement_never_establishes_negotiated_width() {
 fn both_advertisements_supply_a_layout_context_without_comparing_peer_asns() {
     let mut state = paired();
     let value = decode("announce_four", &mut state, Some(0), 3);
-    assert_eq!(
-        get(context(&value), "asn_width"),
-        &LegacyNumber::number(4usize)
-    );
+    assert_eq!(get(context(&value), "asn_width"), &Json::from(4u8));
     assert_eq!(
         get(context(&value), "asn_width_basis"),
         &Json::from("both_four_octet_advertisements")
@@ -457,10 +451,7 @@ fn missing_four_byte_advertisement_on_one_of_two_sides_preserves_two_byte_contex
     decode("open_four_a", &mut state, Some(0), 1);
     decode("open_two", &mut state, Some(1), 2);
     let value = decode("announce_two", &mut state, Some(0), 3);
-    assert_eq!(
-        get(context(&value), "asn_width"),
-        &LegacyNumber::number(2usize)
-    );
+    assert_eq!(get(context(&value), "asn_width"), &Json::from(2u8));
     let malformed = pcap_evidence_bgp::session::decode::decode_pcap(
         &evidence(&wire("announce_four"), 4),
         metadata(Some(0), 4),
@@ -513,11 +504,8 @@ fn duplicate_and_conflicting_capabilities_remain_all_visible_and_unselected() {
             }
         );
         assert_eq!(get(d, "ambiguous"), &Json::Bool(conflict));
-        assert_eq!(
-            get(&occurrences[0], "start"),
-            &LegacyNumber::number(31usize)
-        );
-        assert_eq!(get(&occurrences[1], "end"), &LegacyNumber::number(43usize));
+        assert_eq!(get(&occurrences[0], "start"), &Json::int(31usize));
+        assert_eq!(get(&occurrences[1], "end"), &Json::int(43usize));
         assert_eq!(get(context(&value), "asn_width"), &Json::Null);
     }
 }
@@ -584,10 +572,7 @@ fn identical_open_bytes_retain_distinct_source_occurrences_and_bilateral_grammar
         get(&witnesses[1], "evidence")
     );
     assert_eq!(array(get(&opens(&value)[1], "observations")).len(), 1);
-    assert_eq!(
-        get(context(&value), "asn_width"),
-        &LegacyNumber::number(4usize)
-    );
+    assert_eq!(get(context(&value), "asn_width"), &Json::from(4u8));
     assert!(!array(get(&value, "issues")).contains(&Json::from(
         "repeated_open_requires_explicit_generation_boundary"
     )));
@@ -933,7 +918,7 @@ fn unsupported_attributes_survive_even_when_update_has_no_prefixes() {
     let a = &ranges(&value)[0];
     assert_eq!(get(a, "interpretation"), &Json::from("unsupported"));
     assert_eq!(get(a, "decoded"), &Json::Null);
-    assert_eq!(get(a, "value_start"), &LegacyNumber::number(26usize));
+    assert_eq!(get(a, "value_start"), &Json::int(26usize));
     assert_eq!(
         get(a, "sha256"),
         &Json::from(sha256::hex(&sha256::digest(&[0xde, 0xad])))
@@ -987,9 +972,9 @@ fn source_ranges_and_payload_hashes_survive_a_split_inside_the_asn() {
     )
     .unwrap();
     let a = &ranges(&value)[1];
-    assert_eq!(get(a, "start"), &LegacyNumber::number(27usize));
-    assert_eq!(get(a, "value_start"), &LegacyNumber::number(30usize));
-    assert_eq!(get(a, "end"), &LegacyNumber::number(36usize));
+    assert_eq!(get(a, "start"), &Json::int(27usize));
+    assert_eq!(get(a, "value_start"), &Json::int(30usize));
+    assert_eq!(get(a, "end"), &Json::int(36usize));
     assert_eq!(
         get(a, "sha256"),
         &Json::from(sha256::hex(&sha256::digest(&raw[30..36])))
@@ -1051,7 +1036,7 @@ fn forged_or_partial_value_ranges_are_rejected_by_existing_state_admission() {
         else {
             unreachable!()
         };
-        set(&mut ranges[0], field, 1usize.number());
+        set(&mut ranges[0], field, 1usize.json());
         assert!(Observation::from_normalized(&forged, None, &Limits::default()).is_err());
     }
 }
@@ -1354,9 +1339,9 @@ fn extended_attribute_and_zero_length_value_ranges_have_exact_boundaries() {
     )
     .unwrap();
     let a = ranges(&value);
-    assert_eq!(get(&a[0], "start"), &LegacyNumber::number(23usize));
-    assert_eq!(get(&a[0], "value_start"), &LegacyNumber::number(27usize));
-    assert_eq!(get(&a[0], "value_end"), &LegacyNumber::number(31usize));
+    assert_eq!(get(&a[0], "start"), &Json::int(23usize));
+    assert_eq!(get(&a[0], "value_start"), &Json::int(27usize));
+    assert_eq!(get(&a[0], "value_end"), &Json::int(31usize));
     assert_eq!(get(&a[1], "value_start"), get(&a[1], "value_end"));
     assert_eq!(get(&a[1], "decoded"), &Json::Bool(true));
     assert!(Observation::from_normalized(&value, None, &Limits::default()).is_ok());

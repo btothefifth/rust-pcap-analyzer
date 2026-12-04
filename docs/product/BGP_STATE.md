@@ -56,7 +56,7 @@ See BGP_IMPORT.md for bounds, migration and exact boundary/replay behavior.
 ## Ownership and non-authority
 
 `pcap_evidence_bgp::rib::legacy::candidate_state` consumes the existing normalized
-`pcap-evidence.bgp.route-evidence.v1` value returned by `session::decode::decode_pcap`
+`pcap-evidence.bgp.route-evidence.v2` value returned by `session::decode::decode_pcap`
 or `import::context::normalize_imported`. It does not parse another BGP wire format,
 reimplement a session decoder, select a best path, reconstruct an endpoint RIB,
 or authenticate a source. There is no external service, adapter, cross-source

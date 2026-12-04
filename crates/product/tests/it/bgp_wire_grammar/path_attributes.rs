@@ -1,6 +1,5 @@
 //! Path attribute occurrences, flags and RFC 7606 dispositions.
 use super::*;
-use pcap_evidence_core::json::LegacyNumber;
 
 #[test]
 fn invalid_ipv4_next_hop_is_retained_and_treated_as_withdraw() {
@@ -11,8 +10,8 @@ fn invalid_ipv4_next_hop_is_retained_and_treated_as_withdraw() {
         let raw = update(&attrs, &[24, 203, 0, 113]);
         let value = decode(&raw, Some(0), 3, &mut two_octet_context());
         let occurrence = &ranges(&value)[2];
-        assert_eq!(get(occurrence, "start"), &LegacyNumber::number(34usize));
-        assert_eq!(get(occurrence, "end"), &LegacyNumber::number(41usize));
+        assert_eq!(get(occurrence, "start"), &Json::int(34usize));
+        assert_eq!(get(occurrence, "end"), &Json::int(41usize));
         assert_eq!(
             get(occurrence, "sha256"),
             &Json::from(sha256::hex(&sha256::digest(&address)))
@@ -75,10 +74,7 @@ fn split_asn_value_retains_packet_provenance_and_exact_output_budget() {
         &Limits::default(),
     )
     .unwrap();
-    assert_eq!(
-        get(&ranges(&value)[1], "value_start"),
-        &LegacyNumber::number(30usize)
-    );
+    assert_eq!(get(&ranges(&value)[1], "value_start"), &Json::int(30usize));
     assert_eq!(
         get(&ranges(&value)[1], "sha256"),
         &Json::from(sha256::hex(&sha256::digest(&raw[30..36])))
@@ -121,7 +117,7 @@ fn duplicate_origin_and_wrong_flags_remain_individual_occurrences() {
     let value = decode(&raw, Some(0), 1, &mut two_octet_context());
     let items = ranges(&value);
     assert_eq!(items.len(), 5);
-    assert_eq!(get(&items[0], "start"), &LegacyNumber::number(23usize));
+    assert_eq!(get(&items[0], "start"), &Json::int(23usize));
     assert_eq!(
         get(&items[1], "repetition"),
         &Json::from("duplicate_identical")
@@ -245,7 +241,7 @@ fn declared_extension_attributes_keep_typed_values_and_malformed_dispositions() 
     assert_eq!(get(community, "subtype"), &Json::from(2u8));
     assert_eq!(
         get(&array(get(&occurrences[4], "decoded"))[0], "metric"),
-        &LegacyNumber::number(9u64)
+        &Json::int(9u64)
     );
     assert_eq!(
         array(get(&occurrences[5], "decoded"))[0],

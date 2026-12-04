@@ -3,9 +3,9 @@
  "files": {
   "bgp.bmp": {
    "bytes": 334,
-   "sha256": "96da2b12c06a516e1fa27f02c00d3ab38ba93a6e7bf29d45e32ebb5486844cec"
+   "sha256": "d34e6b1db235ba8afa7b2e9187e3ece0cad5d9c7afd6ecac437f661ceaeb8ce5"
   },
-  "receipt.json": "{\"schema\":\"pcap-evidence.bgp.bmp-import-receipt.v1\",\"store\":{\"schema\":\"pcap-evidence.bgp.bmp-source-store.v1\",\"source_id\":\"golden-bmp\",\"checkpoint_id\":\"golden\",\"source_sha256\":\"0bacbe7f6673619f8e3d5027346f8bf67e3a9f5d08f496b67b5856af6bf9faab\",\"source_bytes\":228,\"terminal_sha256\":\"81bb0dc31d9a2ad1dfd4f09078f78e144a15ea254c417b3ef6498f808c74f6d0\",\"records\":2,\"source_authenticated\":false},\"source_authenticated\":false,\"endpoint_state_claimed\":false}"
+  "receipt.json": "{\"schema\":\"pcap-evidence.bgp.bmp-import-receipt.v1\",\"store\":{\"schema\":\"pcap-evidence.bgp.bmp-source-store.v2\",\"source_id\":\"golden-bmp\",\"checkpoint_id\":\"golden\",\"source_sha256\":\"0bacbe7f6673619f8e3d5027346f8bf67e3a9f5d08f496b67b5856af6bf9faab\",\"source_bytes\":\"228\",\"terminal_sha256\":\"31f41b04a63bfc241bb56f8f32d34bc819da4aeef15836fcbe655f4195a48b46\",\"records\":\"2\",\"source_authenticated\":false},\"source_authenticated\":false,\"endpoint_state_claimed\":false}"
  },
  "stderr": "",
  "stdout": ""

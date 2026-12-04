@@ -99,11 +99,9 @@ pub(crate) fn text_at<'a>(value: &'a Json, key: &str) -> Option<&'a str> {
     }
 }
 
+/// An unsigned integer member: a narrow JSON number or a wide decimal string.
 pub(crate) fn number_at(value: &Json, key: &str) -> Option<u64> {
-    match value_at(value, key)? {
-        Json::Number(value) => Some(*value),
-        _ => None,
-    }
+    number(value_at(value, key)?).ok()
 }
 
 /// Recursively orders object members by key. The sort is stable, so members

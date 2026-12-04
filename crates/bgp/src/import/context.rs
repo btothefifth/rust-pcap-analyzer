@@ -6,14 +6,14 @@ use crate::model::source::{
     identity, identity_limit, optional_identity, GenerationBoundary, ImportContext,
     ImportContinuityCut, ImportedSourceEventKind,
 };
-use crate::render::route_evidence_v1 as render;
+use crate::render::route_evidence_v2 as render;
 use crate::render::set_member;
 use crate::rib::legacy::candidate_state as bgp_state;
 use crate::rib::legacy::candidate_state::ImportedBoundary;
 use crate::util::{array, member};
 use crate::wire::{self as bgp, ImportedRouteObservation, PathAttributes, Prefix};
 use pcap_evidence_core::depth::{bad, Limits};
-use pcap_evidence_core::json::LegacyNumber;
+use pcap_evidence_core::json::Integer;
 use pcap_evidence_core::{json::Json, Error, Result};
 
 /// Compatibility entry point: absent import context stays explicitly unknown.
@@ -81,7 +81,7 @@ impl ImportedNativeContinuity {
                 self.scope.source.partition_id.clone().into(),
             ),
             ("session", self.scope.session.clone().into()),
-            ("reporting_generation", self.scope.generation.number()),
+            ("reporting_generation", self.scope.generation.json()),
             (
                 "direction",
                 self.scope.direction.map_or(Json::Null, Json::from),
@@ -90,8 +90,8 @@ impl ImportedNativeContinuity {
                 "peer",
                 self.scope.peer.clone().map_or(Json::Null, Json::from),
             ),
-            ("previous_generation", previous.number()),
-            ("next_generation", next.number()),
+            ("previous_generation", previous.json()),
+            ("next_generation", next.json()),
             ("native_status", format!("{:?}", self.native_status).into()),
             ("record_id", self.record_id.clone().into()),
             ("reason", self.reason.clone().into()),

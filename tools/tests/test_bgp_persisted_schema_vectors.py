@@ -69,8 +69,8 @@ class Versions(unittest.TestCase):
             validate(report(1, 1, side), SCHEMA)
 
     def test_route_projection_requires_v2(self):
-        validate(report(2, 2, "route_evidence"), SCHEMA)
-        typed = report(2, 2, "route_evidence")
+        validate(report(2, 3, "route_evidence"), SCHEMA)
+        typed = report(2, 3, "route_evidence")
         typed["internal_evidence"][0]["evidence"]["native_disposition"] = {
             "action": "announce",
             "current": False,
@@ -86,14 +86,14 @@ class Versions(unittest.TestCase):
 
     def test_mixed_versions_and_wrong_side_are_rejected(self):
         for version, input_version, side in (
-            (1, 2, "route_evidence"),
+            (1, 3, "route_evidence"),
             (2, 1, "route_evidence"),
-            (2, 2, "internal_flow"),
+            (2, 3, "internal_flow"),
             (2, 1, "internal_security"),
         ):
             with self.assertRaises(ValidationError):
                 validate(report(version, input_version, side), SCHEMA)
-        bad = report(2, 2, "route_evidence")
+        bad = report(2, 3, "route_evidence")
         bad["source_authority_established"] = True
         with self.assertRaises(ValidationError):
             validate(bad, SCHEMA)

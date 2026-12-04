@@ -4,7 +4,7 @@
 //! require from the same tables the renderers write.
 pub(crate) mod candidate_state_v1;
 pub(crate) mod claims;
-pub(crate) mod route_evidence_v1;
+pub(crate) mod route_evidence_v2;
 pub(crate) mod semantic_identity;
 
 use pcap_evidence_core::json::Json;
@@ -19,4 +19,11 @@ pub(crate) fn set_member(object: &mut Json, key: &'static str, value: Json) {
             fields.push((key, value));
         }
     }
+}
+
+/// An AS number width (2 or 4 octets, typed `usize` by the layout) renders as
+/// the narrow number it is; a width that does not fit a byte stays a decimal
+/// string under the integer rule.
+pub(crate) fn asn_width(width: usize) -> Json {
+    u8::try_from(width).map_or_else(|_| Json::int(width), Json::from)
 }

@@ -612,7 +612,7 @@ fn invalid_et_cannot_acquire_numeric_precision_through_observation_clock() {
             .as_object()
             .and_then(<[(String, Value)]>::first)
             .is_some_and(
-                |(name, value)| name == "schema" && value == "pcap-evidence.bgp.route-evidence.v1"
+                |(name, value)| name == "schema" && value == "pcap-evidence.bgp.route-evidence.v2"
             )));
     assert!(update_doc.any_member("address", "198.51.100.0"));
     assert!(!update_doc.any_member("observed_at_ns", "33000000000"));

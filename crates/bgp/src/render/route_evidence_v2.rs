@@ -1,5 +1,5 @@
 //! Projection of typed decode results into the
-//! `pcap-evidence.bgp.route-evidence.v1` JSON shape.
+//! `pcap-evidence.bgp.route-evidence.v2` JSON shape.
 //!
 //! These bytes are pinned: `observation_sha256` hashes the canonical encoding
 //! of this projection and sealed stores embed it. Key order and spelling here
@@ -15,10 +15,10 @@ use crate::model::status::{RouteAction, SourceKind};
 use crate::render::claims;
 use crate::render::semantic_identity::{capture_semantic_identity, RenderedIdentity};
 use pcap_evidence_core::depth::{bad, Limits};
-use pcap_evidence_core::json::LegacyNumber;
+use pcap_evidence_core::json::Integer;
 use pcap_evidence_core::{json::Json, Error, Result};
 
-pub const SCHEMA: &str = "pcap-evidence.bgp.route-evidence.v1";
+pub const SCHEMA: &str = "pcap-evidence.bgp.route-evidence.v2";
 
 fn optional<T: Into<Json>>(value: Option<T>) -> Json {
     value.map_or(Json::Null, Into::into)
@@ -78,11 +78,11 @@ pub(crate) fn attribute_range(a: &AttributeRange) -> Json {
     let mut fields = vec![
         ("type", a.code.into()),
         ("flags", a.flags.into()),
-        ("start", a.start.number()),
-        ("end", a.end.number()),
+        ("start", a.start.json()),
+        ("end", a.end.json()),
         ("sha256", a.sha256.clone().into()),
-        ("value_start", a.value_start.number()),
-        ("value_end", a.end.number()),
+        ("value_start", a.value_start.json()),
+        ("value_end", a.end.json()),
         ("decoded", a.value.clone()),
         ("interpretation", a.interpretation.as_str().into()),
         ("repetition", a.repetition.as_str().into()),
@@ -117,22 +117,19 @@ pub(crate) fn as4_reconstruction(r: &As4Reconstruction) -> Json {
         ),
         (
             "base_as_path_start",
-            r.base_as_path_start
-                .map_or(Json::Null, LegacyNumber::number),
+            r.base_as_path_start.map_or(Json::Null, Json::int),
         ),
         (
             "as4_path_start",
-            r.as4_path_start.map_or(Json::Null, LegacyNumber::number),
+            r.as4_path_start.map_or(Json::Null, Json::int),
         ),
         (
             "base_aggregator_start",
-            r.base_aggregator_start
-                .map_or(Json::Null, LegacyNumber::number),
+            r.base_aggregator_start.map_or(Json::Null, Json::int),
         ),
         (
             "as4_aggregator_start",
-            r.as4_aggregator_start
-                .map_or(Json::Null, LegacyNumber::number),
+            r.as4_aggregator_start.map_or(Json::Null, Json::int),
         ),
     ])
 }
@@ -144,8 +141,8 @@ pub(crate) fn malformed_attribute_envelope(m: Option<&MalformedAttributeEnvelope
     Json::object([
         ("reason", m.reason.as_str().into()),
         ("type", optional(m.code)),
-        ("start", m.start.number()),
-        ("end", m.end.number()),
+        ("start", m.start.json()),
+        ("end", m.end.json()),
         ("sha256", m.sha256.clone().into()),
     ])
 }
@@ -154,16 +151,16 @@ pub(crate) fn opaque_nlri(o: &OpaqueNlri) -> Json {
     let Some(route) = &o.route else {
         return Json::object([
             ("kind", o.kind.as_str().into()),
-            ("start", o.start.number()),
-            ("end", o.end.number()),
+            ("start", o.start.json()),
+            ("end", o.end.json()),
             ("sha256", o.sha256.clone().into()),
         ]);
     };
     let mut fields = vec![
         ("kind", o.kind.as_str().into()),
         ("action", route.action.as_str().into()),
-        ("start", o.start.number()),
-        ("end", o.end.number()),
+        ("start", o.start.json()),
+        ("end", o.end.json()),
         ("sha256", o.sha256.clone().into()),
         ("prefix", route.prefix.json()),
     ];
@@ -305,7 +302,7 @@ pub(crate) fn envelope(
         .collect::<Result<Vec<_>>>()?;
     Ok(envelope_json(
         source,
-        generation.number(),
+        generation.json(),
         message_type,
         routes,
         issues,
@@ -354,8 +351,8 @@ pub(crate) fn rib_entry(
     let route = Json::object([
         ("action", RouteAction::Announce.as_str().into()),
         ("prefix", prefix.json()),
-        ("field_start", 0u64.number()),
-        ("field_end", 0u64.number()),
+        ("field_start", 0u64.json()),
+        ("field_end", 0u64.json()),
         ("attributes", attributes),
         ("attribute_ranges", Json::Array(Vec::new())),
         ("semantic_identity", semantic_identity),
@@ -476,8 +473,8 @@ pub(crate) fn route_json(
     let mut value = Json::object([
         ("action", record.action.as_str().into()),
         ("prefix", record.prefix.json()),
-        ("field_start", record.start.number()),
-        ("field_end", record.end.number()),
+        ("field_start", record.start.json()),
+        ("field_end", record.end.json()),
         ("attributes", attributes(&record.attributes)),
         (
             "attribute_ranges",

@@ -214,11 +214,11 @@ fn load(root: &Path, path: &str) -> Value {
 /// A JSON integer or a decimal string holding one, as Python's `int()` reads both.
 #[track_caller]
 fn int(value: &Value) -> i128 {
+    // A wide or signed integer is a decimal string under the v2 rule.
     value
-        .as_i64()
-        .map(i128::from)
-        .or_else(|| value.as_str().and_then(|text| text.parse().ok()))
-        .unwrap_or_else(|| panic!("not an integer: {value}"))
+        .as_str()
+        .and_then(|text| text.parse().ok().filter(|n: &i128| n.to_string() == text))
+        .unwrap_or_else(|| panic!("not a decimal string: {value}"))
 }
 
 #[track_caller]
@@ -477,7 +477,7 @@ fn ordinary_stream_import_and_fresh_chronology_preserve_reverse_clock_source_ord
     let receipt = load(&root, "source/receipt.json");
     assert_eq!(
         receipt.str_at("schema"),
-        "pcap-evidence.bgp.mrt-stream-receipt.v2"
+        "pcap-evidence.bgp.mrt-stream-receipt.v3"
     );
     assert_eq!(receipt.str_at("source_sha256"), source_sha256);
     assert_eq!(int_at(&receipt, "source_bytes"), raw.len() as i128);

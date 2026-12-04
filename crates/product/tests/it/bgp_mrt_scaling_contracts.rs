@@ -10,7 +10,6 @@ use pcap_evidence_bgp::{
     store::mrt_blob as bgp_mrt_store,
 };
 use pcap_evidence_core::depth::Limits;
-use pcap_evidence_core::json::LegacyNumber;
 use pcap_evidence_core::{json::Json, sha256};
 use pcap_evidence_testkit::bgp::{
     self, as_path_segment, attribute, mrt, prefix, AS_PATH, AS_SEQUENCE, NEXT_HOP, ORIGIN,
@@ -452,7 +451,7 @@ fn table_fixture_reference(record_index: usize, rib_index: usize, raw: &[u8]) ->
     } else {
         Json::object([
             ("kind", "rib".into()),
-            ("sequence", rib_index.number()),
+            ("sequence", Json::from(u32::try_from(rib_index).unwrap())),
             (
                 "prefix",
                 Json::object([
@@ -477,7 +476,7 @@ fn table_fixture_reference(record_index: usize, rib_index: usize, raw: &[u8]) ->
     Json::object([
         ("schema", "pcap-evidence.bgp.mrt-record-summary.v1".into()),
         ("offset", (offset as u64).to_string().into()),
-        ("length", length.number()),
+        ("length", Json::from(u32::try_from(length).unwrap())),
         ("record_type", 13u16.into()),
         ("subtype", (if peer_index { 1u16 } else { 2u16 }).into()),
         ("seconds", (if peer_index { 11u32 } else { 12u32 }).into()),

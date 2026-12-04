@@ -184,10 +184,10 @@ fn repeated_occurrences_and_complete_changes_follow_source_order() {
     assert!(e.iter().all(|x| {
         let scope = x.at("native_scope");
         scope.at("session") == "1"
-            && *scope.at("generation") == 0u64
+            && *scope.at("generation") == json::dec(0)
             && *scope.at("direction") == 0u64
             && scope.at("peer") == "192.0.2.1"
-            && *scope.at("captured_lifecycle") == 0u64
+            && *scope.at("captured_lifecycle") == json::dec(0)
     }));
     assert_eq!(document.at("route_installation_claimed"), &false, "{out}");
 }
@@ -404,7 +404,10 @@ fn explicit_eor_reset_end_and_lifecycle_reuse_are_retained() {
     for kind in ["end_of_rib", "reset", "end_session"] {
         assert!(has_event(&document, kind), "{kind}: {out}");
     }
-    assert!(document.any_member("captured_lifecycle", &1u64), "{out}");
+    assert!(
+        document.any_member("captured_lifecycle", &json::dec(1)),
+        "{out}"
+    );
     assert!(!out.contains("unchanged_repeated_announcement"));
 }
 #[test]
@@ -1038,7 +1041,7 @@ fn selected_a_unselected_b_selected_a_uses_b_as_exact_predecessor() {
         last.at("before_reference.observation.record_id"),
         "unselected-b"
     );
-    assert_eq!(last.at("before_reference.route_index"), &0u64);
+    assert_eq!(last.at("before_reference.route_index"), &json::dec(0));
     assert_eq!(last.at("difference"), "complete_attribute_identity_changed");
 }
 #[test]

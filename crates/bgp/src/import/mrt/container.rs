@@ -8,7 +8,7 @@ use crate::model::message::MessageSource;
 use crate::model::source::{
     ClockPolicy, ImportContext, ObservationClock, SourceBatch, SourceRange,
 };
-use crate::render::route_evidence_v1 as render;
+use crate::render::route_evidence_v2 as render;
 use crate::render::semantic_identity::{semantic_route_identity_parts, SemanticIdentityEvidence};
 use crate::rib::legacy::candidate_state::{ImportedRibEntry, Observation, Source};
 use crate::wire::{

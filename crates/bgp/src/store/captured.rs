@@ -7,7 +7,7 @@ use crate::pipeline::manager::{CapturedSessionManager, SessionSnapshot};
 use crate::render::claims;
 use crate::wire::PcapMetadata;
 use pcap_evidence_core::depth::{bad, Limits};
-use pcap_evidence_core::json::LegacyNumber;
+use pcap_evidence_core::json::Integer;
 use pcap_evidence_core::{
     codec,
     json::Json,
@@ -365,30 +365,27 @@ impl CapturedSourceEvent {
             (
                 "schema",
                 if self.continuity.is_some() {
-                    "pcap-evidence.bgp.captured-source-event.v2"
+                    "pcap-evidence.bgp.captured-source-event.v4"
                 } else {
-                    "pcap-evidence.bgp.captured-source-event.v1"
+                    "pcap-evidence.bgp.captured-source-event.v3"
                 }
                 .into(),
             ),
             ("event_kind", self.kind.name().into()),
-            ("source_record_index", self.source_record_index.number()),
+            ("source_record_index", self.source_record_index.json()),
             (
                 "journal_record_sha256",
                 sha256::hex(&self.journal_record_sha256).into(),
             ),
-            ("source_start", self.source_start.number()),
-            ("source_end", self.source_end.number()),
+            ("source_start", self.source_start.json()),
+            ("source_end", self.source_end.json()),
             (
                 "scopes",
                 Json::array(self.scopes.iter().map(|scope| {
                     Json::object([
                         ("session", scope.session.to_string().into()),
-                        ("captured_lifecycle", scope.lifecycle.number()),
-                        (
-                            "generation",
-                            scope.generation.map_or(Json::Null, LegacyNumber::number),
-                        ),
+                        ("captured_lifecycle", scope.lifecycle.json()),
+                        ("generation", scope.generation.map_or(Json::Null, Json::int)),
                     ])
                 })),
             ),
@@ -418,15 +415,15 @@ impl CapturedSourceEvent {
                 "spans",
                 Json::array(self.packet_spans.iter().map(|span| {
                     Json::object([
-                        ("start", span.start.number()),
-                        ("end", span.end.number()),
-                        ("packet_start", span.packet_start.number()),
+                        ("start", span.start.json()),
+                        ("end", span.end.json()),
+                        ("packet_start", span.packet_start.json()),
                         (
                             "packet",
                             Json::object([
                                 ("capture", sha256::hex(&span.packet.capture).into()),
-                                ("frame", span.packet.frame.number()),
-                                ("record_offset", span.packet.record_offset.number()),
+                                ("frame", span.packet.frame.json()),
+                                ("record_offset", span.packet.record_offset.json()),
                             ]),
                         ),
                     ])
@@ -439,7 +436,7 @@ impl CapturedSourceEvent {
             fields.push((
                 "decoded_continuity",
                 Json::object([
-                    ("observation_index", c.observation_index.number()),
+                    ("observation_index", c.observation_index.json()),
                     (
                         "observation_sha256",
                         sha256::hex(&c.observation_sha256).into(),
@@ -1968,7 +1965,7 @@ mod decoded_continuity_budget_tests {
                 };
                 assert_eq!(
                     fields.iter().find(|(k, _)| *k == "schema").unwrap().1,
-                    Json::from("pcap-evidence.bgp.captured-source-event.v1")
+                    Json::from("pcap-evidence.bgp.captured-source-event.v3")
                 );
             }
         }

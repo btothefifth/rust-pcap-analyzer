@@ -101,12 +101,12 @@ macro_rules! claims {
     };
 }
 
-// pcap-evidence.bgp.route-evidence.v1 (`render::route_evidence_v1`).
+// pcap-evidence.bgp.route-evidence.v2 (`render::route_evidence_v2`).
 claims!(
     /// Every route-evidence document: captured messages, imported updates and
     /// imported generation boundaries.
     ROUTE_EVIDENCE,
-    ["pcap-evidence.bgp.route-evidence.v1"],
+    ["pcap-evidence.bgp.route-evidence.v2"],
     "document",
     ["endpoint_state_established", "causality_established"]
 );
@@ -114,7 +114,7 @@ claims!(
     /// The further claims of a document decoded from a captured message
     /// (`session::decode`); the document is canonicalized afterwards.
     CAPTURED_ROUTE_EVIDENCE,
-    ["pcap-evidence.bgp.route-evidence.v1"],
+    ["pcap-evidence.bgp.route-evidence.v2"],
     "captured message document",
     [
         "rib_established",
@@ -129,29 +129,29 @@ claims!(
 claims!(
     /// An OPEN message's detail (`wire::producer`), also inside OPEN witnesses.
     OPEN_DETAIL,
-    ["pcap-evidence.bgp.route-evidence.v1"],
+    ["pcap-evidence.bgp.route-evidence.v2"],
     "message_detail of an OPEN",
     ["negotiation_established"]
 );
 claims!(
     /// An OPEN witness retained as layout context (`wire::producer`).
     OPEN_WITNESS,
-    ["pcap-evidence.bgp.route-evidence.v1"],
+    ["pcap-evidence.bgp.route-evidence.v2"],
     "OPEN witness",
     ["wire_source_authentication_established"]
 );
 claims!(
     /// The alternatives of an AS_PATH whose ASN width is unknown (`wire::producer`).
     AS_PATH_INTERPRETATIONS,
-    ["pcap-evidence.bgp.route-evidence.v1"],
+    ["pcap-evidence.bgp.route-evidence.v2"],
     "AS_PATH interpretations",
     ["width_established"]
 );
 
-// pcap-evidence.bgp.producer-context.v1 (`session::layout`).
+// pcap-evidence.bgp.producer-context.v2 (`session::layout`).
 claims!(
     PRODUCER_CONTEXT,
-    ["pcap-evidence.bgp.producer-context.v1"],
+    ["pcap-evidence.bgp.producer-context.v2"],
     "document",
     [
         "negotiation_established",
@@ -194,19 +194,19 @@ claims!(
 // Captured session manager (`pipeline::manager`).
 claims!(
     SESSION_SUMMARY,
-    ["pcap-evidence.bgp.session-summary.v1"],
+    ["pcap-evidence.bgp.session-summary.v2"],
     "document",
     ["endpoint_rib_claimed"]
 );
 claims!(
     SESSION_SNAPSHOT,
-    ["pcap-evidence.bgp.session-snapshot.v1"],
+    ["pcap-evidence.bgp.session-snapshot.v2"],
     "document",
     ["endpoint_state_claimed"]
 );
 claims!(
     SESSION_STATE,
-    ["pcap-evidence.bgp.session-snapshot.v1"],
+    ["pcap-evidence.bgp.session-snapshot.v2"],
     "state",
     ["endpoint_rib_claimed"]
 );
@@ -220,7 +220,7 @@ claims!(
 );
 claims!(
     CAPTURED_SOURCE_EVENT,
-    ["pcap-evidence.bgp.captured-source-event.v1"],
+    ["pcap-evidence.bgp.captured-source-event.v3"],
     "document",
     ["source_authenticated"]
 );
@@ -271,7 +271,7 @@ claims!(
 );
 claims!(
     BGP4MP_CANDIDATE,
-    ["pcap-evidence.bgp.bgp4mp-candidate.v1"],
+    ["pcap-evidence.bgp.bgp4mp-candidate.v2"],
     "document",
     ["adj_rib_in_established", "endpoint_state_claimed"]
 );
@@ -283,32 +283,32 @@ claims!(
 );
 claims!(
     MRT_SESSION_EVENT,
-    ["pcap-evidence.bgp.mrt-session-event.v1"],
+    ["pcap-evidence.bgp.mrt-session-event.v2"],
     "document",
     ["source_authenticated", "endpoint_state_claimed"]
 );
 claims!(
     MRT_OPEN_DETAIL,
-    ["pcap-evidence.bgp.mrt-session-event.v1"],
+    ["pcap-evidence.bgp.mrt-session-event.v2"],
     "detail of an OPEN",
     ["negotiation_established"]
 );
 claims!(
     MRT_ROUTE_REFRESH_DETAIL,
-    ["pcap-evidence.bgp.mrt-session-event.v1"],
+    ["pcap-evidence.bgp.mrt-session-event.v2"],
     "detail of a ROUTE-REFRESH",
     ["negotiation_established", "endpoint_processing_claimed"]
 );
 claims!(
     /// The source evidence of a BGP4MP message, inside its OPEN witness.
     MRT_MESSAGE_EVIDENCE,
-    ["pcap-evidence.bgp.mrt-session-event.v1"],
+    ["pcap-evidence.bgp.mrt-session-event.v2"],
     "BGP4MP message evidence",
     ["source_authenticated", "endpoint_state_claimed"]
 );
 claims!(
     MRT_STREAM_RECEIPT,
-    ["pcap-evidence.bgp.mrt-stream-receipt.v2"],
+    ["pcap-evidence.bgp.mrt-stream-receipt.v3"],
     "document",
     ["source_authenticated", "endpoint_state_claimed"]
 );
@@ -328,7 +328,7 @@ claims!(
 // BMP (`store::bmp_blob`, `import::bmp`, `cli::import_bmp`).
 claims!(
     BMP_SOURCE_STORE,
-    ["pcap-evidence.bgp.bmp-source-store.v1"],
+    ["pcap-evidence.bgp.bmp-source-store.v2"],
     "document",
     ["source_authenticated"]
 );
@@ -346,25 +346,25 @@ claims!(
 );
 claims!(
     BMP_EVENT,
-    ["pcap-evidence.bgp.bmp-event.v1"],
+    ["pcap-evidence.bgp.bmp-event.v2"],
     "document",
     ["endpoint_state_established"]
 );
 claims!(
     BMP_PEER_UP_DETAIL,
-    ["pcap-evidence.bgp.bmp-event.v1"],
+    ["pcap-evidence.bgp.bmp-event.v2"],
     "detail of a peer up",
     ["negotiation_established"]
 );
 claims!(
     BMP_PEER_DOWN_DETAIL,
-    ["pcap-evidence.bgp.bmp-event.v1"],
+    ["pcap-evidence.bgp.bmp-event.v2"],
     "detail of a peer down",
     ["endpoint_down_established"]
 );
 claims!(
     BMP_UPDATE_DETAIL,
-    ["pcap-evidence.bgp.bmp-event.v1"],
+    ["pcap-evidence.bgp.bmp-event.v2"],
     "detail of a route monitoring UPDATE",
     ["negotiation_established"]
 );
@@ -380,16 +380,16 @@ claims!(
     /// A verified store's reference, embedded in every persisted result.
     STORE_REFERENCE,
     [
-        "pcap-evidence.bgp.persisted-query.v1",
-        "pcap-evidence.bgp.persisted-query.v2",
-        "pcap-evidence.bgp.persisted-policy-result.v1",
-        "pcap-evidence.bgp.persisted-policy-result.v2",
+        "pcap-evidence.bgp.persisted-query.v3",
+        "pcap-evidence.bgp.persisted-query.v4",
+        "pcap-evidence.bgp.persisted-policy-result.v3",
+        "pcap-evidence.bgp.persisted-policy-result.v4",
         "pcap-evidence.bgp.persisted-association.v1",
         "pcap-evidence.bgp.persisted-association.v2",
         "pcap-evidence.bgp.expectations.v1",
-        "pcap-evidence.bgp.changes.v1",
+        "pcap-evidence.bgp.changes.v2",
         "pcap-evidence.association-input.v1",
-        "pcap-evidence.association-input.v2",
+        "pcap-evidence.association-input.v3",
     ],
     "store reference",
     ["source_authenticated"]
@@ -397,10 +397,10 @@ claims!(
 claims!(
     ROUTE_ROW,
     [
-        "pcap-evidence.bgp.persisted-query.v1",
-        "pcap-evidence.bgp.persisted-query.v2",
-        "pcap-evidence.bgp.persisted-policy-result.v1",
-        "pcap-evidence.bgp.persisted-policy-result.v2",
+        "pcap-evidence.bgp.persisted-query.v3",
+        "pcap-evidence.bgp.persisted-query.v4",
+        "pcap-evidence.bgp.persisted-policy-result.v3",
+        "pcap-evidence.bgp.persisted-policy-result.v4",
     ],
     "route row",
     ["source_authenticated", "endpoint_state_claimed"]
@@ -408,23 +408,23 @@ claims!(
 claims!(
     PERSISTED_QUERY,
     [
-        "pcap-evidence.bgp.persisted-query.v1",
-        "pcap-evidence.bgp.persisted-query.v2",
+        "pcap-evidence.bgp.persisted-query.v3",
+        "pcap-evidence.bgp.persisted-query.v4",
     ],
     "document",
     ["endpoint_state_claimed"]
 );
 claims!(
     OBSERVATION_MATCH,
-    ["pcap-evidence.bgp.persisted-query.v2"],
+    ["pcap-evidence.bgp.persisted-query.v4"],
     "observation match",
     ["native_version_claimed"]
 );
 claims!(
     PERSISTED_POLICY_RESULT,
     [
-        "pcap-evidence.bgp.persisted-policy-result.v1",
-        "pcap-evidence.bgp.persisted-policy-result.v2",
+        "pcap-evidence.bgp.persisted-policy-result.v3",
+        "pcap-evidence.bgp.persisted-policy-result.v4",
     ],
     "document",
     ["endpoint_state_claimed"]
@@ -477,7 +477,7 @@ claims!(
 );
 claims!(
     CHANGES,
-    ["pcap-evidence.bgp.changes.v1"],
+    ["pcap-evidence.bgp.changes.v2"],
     "document",
     [
         "source_authenticated",
@@ -537,7 +537,7 @@ claims!(
     ASSOCIATION_CLOCK,
     [
         "pcap-evidence.association-input.v1",
-        "pcap-evidence.association-input.v2",
+        "pcap-evidence.association-input.v3",
     ],
     "time.clock",
     ["accuracy_verified"]

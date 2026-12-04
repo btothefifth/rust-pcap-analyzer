@@ -14,7 +14,7 @@ use pcap_evidence_bgp::{
     wire::PcapMetadata,
 };
 use pcap_evidence_core::depth::Limits;
-use pcap_evidence_core::json::LegacyNumber;
+use pcap_evidence_core::json::Integer;
 use pcap_evidence_core::{
     json::Json,
     provenance::{EvidenceBytes, PacketId},
@@ -143,11 +143,11 @@ fn get<'a>(v: &'a Json, k: &str) -> &'a Json {
 #[track_caller]
 fn int_at(value: &Value, path: &str) -> i128 {
     let found = value.at(path);
+    // A wide or signed integer is a decimal string under the v2 rule.
     found
-        .as_i64()
-        .map(i128::from)
-        .or_else(|| found.as_str().and_then(|text| text.trim().parse().ok()))
-        .unwrap_or_else(|| panic!("{path} is not an integer: {found}"))
+        .as_str()
+        .and_then(|text| text.parse().ok().filter(|n: &i128| n.to_string() == text))
+        .unwrap_or_else(|| panic!("{path} is not a decimal string: {found}"))
 }
 /// How many distinct JSON values `values` holds.
 fn distinct<'a>(values: impl IntoIterator<Item = &'a Value>) -> usize {
@@ -261,7 +261,7 @@ fn accepted_versions_keep_exact_occurrences_across_reused_labels_and_lifecycles(
         );
         assert_eq!(
             get(&o.occurrence_ref, "captured_lifecycle"),
-            &life.unwrap().number()
+            &life.unwrap().json()
         );
         assert_eq!(
             get(&o.occurrence_ref, "normalized_observation_sha256"),
@@ -272,7 +272,7 @@ fn accepted_versions_keep_exact_occurrences_across_reused_labels_and_lifecycles(
     assert_eq!(occurrence_ids.len(), 4);
     let full = store.query_evidence(&Query::default(), &limits()).unwrap();
     let x = json::document(&full);
-    assert_eq!(x.str_at("schema"), "pcap-evidence.bgp.persisted-query.v2");
+    assert_eq!(x.str_at("schema"), "pcap-evidence.bgp.persisted-query.v4");
     let refs: Vec<&Value> = x
         .array_at("routes")
         .iter()
@@ -751,8 +751,8 @@ fn identical_attributes_under_conflicting_record_labels_keep_exact_version_occur
     assert_eq!(v.str_at("disposition"), "conflicting");
     assert_eq!(v.array_at("occurrences").len(), 1);
     let o = v.at("occurrences[0]");
-    assert_eq!(o.at("route_index"), &1u64);
-    assert_eq!(o.at("native_origin.route_index"), &1u64);
+    assert_eq!(o.at("route_index"), &json::dec(1));
+    assert_eq!(o.at("native_origin.route_index"), &json::dec(1));
     assert_eq!(o.array_at("normalized_observation.routes").len(), 2);
     assert_eq!(route(&x, "205.0.113.0/24").str_at("status"), "active");
     assert_eq!(
@@ -772,10 +772,13 @@ fn identical_attributes_under_conflicting_record_labels_keep_exact_version_occur
         let x = json::document(&selected);
         let a = x.array_at("attribute_matches");
         assert_eq!(a.len(), 1);
-        assert_eq!(a[0].at("version_index"), &(version_index as u64));
+        assert_eq!(a[0].at("version_index"), &json::dec(version_index));
         let o = a[0].at("occurrence");
-        assert_eq!(o.at("native_origin.version_index"), &(version_index as u64));
-        assert_eq!(o.at("route_index"), &0u64);
+        assert_eq!(
+            o.at("native_origin.version_index"),
+            &json::dec(version_index)
+        );
+        assert_eq!(o.at("route_index"), &json::dec(0));
         assert_eq!(
             o.array_at("normalized_observation.routes").len(),
             version_index + 1
@@ -871,7 +874,7 @@ fn repeated_source_occurrences_keep_one_native_version_and_exact_replay_origins(
         let x = json::document(&full);
         let v = x.array_at("routes[0].version_occurrences");
         assert_eq!(v.len(), 1);
-        assert_eq!(v[0].at("native_version_index"), &0u64);
+        assert_eq!(v[0].at("native_version_index"), &json::dec(0));
         assert_eq!(
             v[0].str_at("origin_binding"),
             "verified_native_version_occurrences"
@@ -880,8 +883,8 @@ fn repeated_source_occurrences_keep_one_native_version_and_exact_replay_origins(
         assert_eq!(o.len(), 2);
         assert_eq!(distinct(o.iter().map(|a| a.at("source_occurrence_id"))), 2);
         assert!(o.iter().all(|a| {
-            a.at("schema") == "pcap-evidence.bgp.route-occurrence-reference.v2"
-                && *a.at("native_origin.version_index") == 0u64
+            a.at("schema") == "pcap-evidence.bgp.route-occurrence-reference.v4"
+                && *a.at("native_origin.version_index") == json::dec(0)
                 && a.at("native_origin.observation_sha256") == a.at("normalized_observation_sha256")
                 && a.at("native_origin.route_index") == a.at("route_index")
         }));
@@ -1052,7 +1055,7 @@ fn decoded_continuity_is_bound_to_source_and_cached_replay_is_inert() {
             assert_eq!(event.packet_spans[0].packet.frame, 2);
             assert_eq!(
                 get(&event.json(), "schema"),
-                &Json::from("pcap-evidence.bgp.captured-source-event.v2")
+                &Json::from("pcap-evidence.bgp.captured-source-event.v4")
             );
             assert!(archive.observations[index].routes().is_empty());
         }

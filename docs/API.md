@@ -385,7 +385,8 @@ budget; output beyond the budget fails the run rather than truncating it.
 Every output names its schema (`pcap-evidence.analysis.v2`, `inspect.v2`,
 `packet.v2`, `index-verification.v2`, `event.v2`, `semantic-subset.v2`,
 `modbus-alternatives.v2`, `depth.v2`, `history-app.v2`, `history-summary.v2`,
-`history-generations.v2`, `history-range.v2`; the BGP outputs keep their own ids). The schema files are in [schemas/](schemas/README.md)
+`history-generations.v2`, `history-range.v2`, and the BGP ids such as
+`bgp.route-evidence.v2`). The schema files are in [schemas/](schemas/README.md)
 and the `schemas` gate validates every golden output against them.
 
 One integer rule: a value whose Rust type is 32 bits wide or narrower is a JSON
@@ -398,9 +399,9 @@ width (a `u32` CIP connection id, a DNP3 file handle in a depth report) renders
 a number. A signed value of any width is a decimal string: `Json` numbers are
 unsigned. Directions (0 or 1) are numbers. In Rust,
 `Json` has no `From<u64>` or `From<usize>`: a wide value renders through `Json::int`
-(a decimal string). The BGP v1 outputs predate the rule and keep
-their numeric bytes through the explicit `core::json::LegacyNumber::number`, which no
-v2 output uses.
+(a decimal string). BGP outputs follow the same rule: wire fields render at wire
+width (an AFI, a capability length, a NOTIFICATION code), while byte offsets,
+ordinals and counters are decimal strings.
 
 One packet reference `{"frame", "record_offset"}` (packet ordinal and record
 offset are distinct), one span `{"frame", "record_offset", "packet_start",

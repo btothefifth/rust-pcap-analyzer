@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "urn:pcap-evidence:bgp:association:v1",
   "title": "Bounded non-causal candidate evidence association",
-  "$comment": "Structural projection only. Runtime Limits, source verification, policy compatibility, exact ranges and complete candidate coverage are independent obligations. Opaque evidence objects preserve producer fields; this schema is not authentication or semantic proof. Route-evidence inputs use association-input.v2 and require association report v2; Flow/Security retain v1. Store seals establish integrity only.",
+  "$comment": "Structural projection only. Runtime Limits, source verification, policy compatibility, exact ranges and complete candidate coverage are independent obligations. Opaque evidence objects preserve producer fields; this schema is not authentication or semantic proof. Route-evidence inputs use association-input.v3 and require association report v2; Flow/Security retain v1. Store seals establish integrity only.",
   "type": "object",
   "required": [
     "schema",
@@ -318,7 +318,7 @@
                 ],
                 "properties": {
                   "schema": {
-                    "const": "pcap-evidence.association-input.v2"
+                    "const": "pcap-evidence.association-input.v3"
                   },
                   "side": {
                     "const": "route_evidence"
@@ -637,7 +637,7 @@
                   ],
                   "properties": {
                     "schema": {
-                      "const": "pcap-evidence.association-input.v2"
+                      "const": "pcap-evidence.association-input.v3"
                     },
                     "side": {
                       "const": "route_evidence"

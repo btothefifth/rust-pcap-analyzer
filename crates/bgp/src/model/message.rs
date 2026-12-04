@@ -228,7 +228,7 @@ pub enum MessageDetail {
 }
 
 /// One decoded captured BGP message. In-process consumers read the typed
-/// detail; `route_evidence_v1` is the pinned projection that is printed,
+/// detail; `route_evidence_v2` is the pinned projection that is printed,
 /// journalled and hashed (`observation_sha256`).
 #[derive(Clone, Debug)]
 pub struct Message {
@@ -241,7 +241,7 @@ pub struct Message {
     /// The limits the message was decoded under. The observation of the
     /// message is built under the same limits (`Observation::from_message`).
     pub(crate) limits: Limits,
-    pub(crate) route_evidence_v1: Json,
+    pub(crate) route_evidence_v2: Json,
 }
 impl Message {
     pub fn source(&self) -> &MessageSource {
@@ -280,11 +280,11 @@ impl Message {
             _ => &[],
         }
     }
-    /// The canonical `pcap-evidence.bgp.route-evidence.v1` projection.
-    pub fn route_evidence_v1(&self) -> &Json {
-        &self.route_evidence_v1
+    /// The canonical `pcap-evidence.bgp.route-evidence.v2` projection.
+    pub fn route_evidence_v2(&self) -> &Json {
+        &self.route_evidence_v2
     }
-    pub fn into_route_evidence_v1(self) -> Json {
-        self.route_evidence_v1
+    pub fn into_route_evidence_v2(self) -> Json {
+        self.route_evidence_v2
     }
 }

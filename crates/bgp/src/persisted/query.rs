@@ -11,8 +11,8 @@ use crate::rib::adj_rib_in::{PathId, RouteKey, VersionDisposition};
 use crate::rib::legacy::candidate_state::{Observation, PrefixIdentity, RouteObservation};
 use crate::util::{number_at, value_at};
 use pcap_evidence_core::depth::{bad, Limits};
+use pcap_evidence_core::json::Integer;
 use pcap_evidence_core::json::Json;
-use pcap_evidence_core::json::LegacyNumber;
 use pcap_evidence_core::{sha256, Error, Result};
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::IpAddr;
@@ -278,10 +278,7 @@ impl Query {
                 "partition",
                 self.partition.clone().map_or(Json::Null, Json::from),
             ),
-            (
-                "generation",
-                self.generation.map_or(Json::Null, LegacyNumber::number),
-            ),
+            ("generation", self.generation.map_or(Json::Null, Json::int)),
             ("direction", self.direction.map_or(Json::Null, Json::from)),
             (
                 "path_id",
@@ -291,13 +288,10 @@ impl Query {
                     PathId::Present(v) => v.into(),
                 }),
             ),
-            (
-                "lifecycle",
-                self.lifecycle.map_or(Json::Null, LegacyNumber::number),
-            ),
+            ("lifecycle", self.lifecycle.map_or(Json::Null, Json::int)),
             (
                 "version_index",
-                self.version_index.map_or(Json::Null, LegacyNumber::number),
+                self.version_index.map_or(Json::Null, Json::int),
             ),
             (
                 "occurrence_id",
@@ -1018,7 +1012,7 @@ fn matched_json(
 ) -> Json {
     Json::object([
         ("row_id", row.id.clone().into()),
-        ("version_index", index.number()),
+        ("version_index", index.json()),
         (
             "attribute_identity",
             version.attribute_identity.clone().into(),
@@ -1042,7 +1036,7 @@ impl VerifiedStore {
     fn observation_query_v2(&self, query: &Query, limits: &Limits) -> Result<String> {
         let coverage = self.selector_coverage(query, limits)?;
         let empty = claims::object!([
-            ("schema", "pcap-evidence.bgp.persisted-query.v2".into()),
+            ("schema", "pcap-evidence.bgp.persisted-query.v4".into()),
             ("store", self.reference()),
             ("routes", Json::array([])),
             ("attribute_matches", Json::array([])),
@@ -1111,7 +1105,7 @@ impl VerifiedStore {
         }
         bounded_output(
             claims::object!([
-                ("schema", "pcap-evidence.bgp.persisted-query.v2".into()),
+                ("schema", "pcap-evidence.bgp.persisted-query.v4".into()),
                 ("store", self.reference()),
                 ("routes", Json::array([])),
                 ("attribute_matches", Json::array([])),
@@ -1132,7 +1126,7 @@ impl VerifiedStore {
         }
         let coverage = self.selector_coverage(query, limits)?;
         let empty = claims::object!([
-            ("schema", "pcap-evidence.bgp.persisted-query.v2".into()),
+            ("schema", "pcap-evidence.bgp.persisted-query.v4".into()),
             ("store", self.reference()),
             ("routes", Json::array([])),
             ("selector_coverage", coverage.clone()),
@@ -1219,7 +1213,7 @@ impl VerifiedStore {
         }
         bounded_output(
             claims::object!([
-                ("schema", "pcap-evidence.bgp.persisted-query.v2".into()),
+                ("schema", "pcap-evidence.bgp.persisted-query.v4".into()),
                 ("store", self.reference()),
                 ("routes", Json::Array(routes)),
                 ("selector_coverage", coverage),
@@ -1328,13 +1322,13 @@ impl VerifiedStore {
         Ok(Json::object([
             ("coverage_scope", "selector_fields".into()),
             ("source_coverage", "unknown".into()),
-            ("field_unavailable_rows", availability_rows.number()),
+            ("field_unavailable_rows", availability_rows.json()),
             (
                 "field_availability_unknown_counts",
                 Json::array(availability_counts.into_iter().map(|(cause, count)| {
                     Json::object([
                         ("field_uncertainty", cause.name().into()),
-                        ("rows", count.number()),
+                        ("rows", count.json()),
                     ])
                 })),
             ),
@@ -1344,24 +1338,24 @@ impl VerifiedStore {
             ),
             (
                 "field_availability_witnesses_omitted",
-                availability_rows.saturating_sub(cap).number(),
+                availability_rows.saturating_sub(cap).json(),
             ),
-            ("matched_rows", matched.number()),
-            ("selector_uncertain_rows", unknown_rows.number()),
-            ("excluded_rows", (total - matched - unknown_rows).number()),
+            ("matched_rows", matched.json()),
+            ("selector_uncertain_rows", unknown_rows.json()),
+            ("excluded_rows", (total - matched - unknown_rows).json()),
             (
                 "uncertainty_counts",
                 Json::array(counts.into_iter().map(|(cause, count)| {
                     Json::object([
                         ("selector_uncertainty", cause.name().into()),
-                        ("rows", count.number()),
+                        ("rows", count.json()),
                     ])
                 })),
             ),
             ("row_witnesses", Json::Array(witnesses)),
             (
                 "row_witnesses_omitted",
-                unknown_rows.saturating_sub(cap).number(),
+                unknown_rows.saturating_sub(cap).json(),
             ),
             (
                 "reported_time_semantics",

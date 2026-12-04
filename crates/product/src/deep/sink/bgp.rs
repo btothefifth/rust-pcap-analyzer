@@ -11,7 +11,7 @@ use pcap_evidence_bgp::{
     session, store, wire,
 };
 use pcap_evidence_core::{
-    json::{Json, LegacyNumber},
+    json::{Integer, Json},
     sha256, Error, ErrorCode, Result,
 };
 use pcap_evidence_stream::{events::Payload, Event, EventKind};
@@ -134,8 +134,8 @@ fn boundary_json(record_id: &str, result: Result<BoundaryReceipt>) -> Json {
                         .rib_status
                         .map_or(Json::Null, |status| status.as_str().into()),
                 ),
-                ("previous_generation", receipt.previous_generation.number()),
-                ("generation", receipt.generation.number()),
+                ("previous_generation", receipt.previous_generation.json()),
+                ("generation", receipt.generation.json()),
                 ("replayed", receipt.replayed.into()),
             ],
             super::claims::PIPELINE_RECEIPT,

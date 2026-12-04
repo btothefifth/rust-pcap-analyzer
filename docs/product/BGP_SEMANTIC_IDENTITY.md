@@ -127,7 +127,7 @@ erase the source occurrence or its disposition.
    BGP4MP uses the shared capture UPDATE decoder with imported session context,
    then supplies `imported_attribute_occurrences` rather than captured packet
    spans. This carrier has schema
-   `pcap-evidence.bgp.imported-attribute-occurrences.v1`, coordinate system
+   `pcap-evidence.bgp.imported-attribute-occurrences.v2`, coordinate system
    `bgp-message-relative`, exact `message_length` and `message_sha256`, and an
    ordered `occurrences` array with raw lower-case `value_hex` alongside each
    occurrence's value digest. `message_prefix_hex` preserves the raw message

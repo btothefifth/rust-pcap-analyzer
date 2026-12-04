@@ -280,7 +280,7 @@ fn historical_attributes_never_match_current_and_conjunction_stays_in_one_versio
     let legacy = json::document(&legacy);
     assert_eq!(
         legacy.str_at("schema"),
-        "pcap-evidence.bgp.persisted-query.v1"
+        "pcap-evidence.bgp.persisted-query.v3"
     );
     assert!(legacy.find_all("selector_coverage").is_empty());
 }
@@ -298,7 +298,7 @@ fn withdrawn_current_and_missing_reported_clock_are_uncertainty_not_absence() {
     assert_eq!(route_count(&output), 0);
     assert!(output.contains("current_attributes_unavailable"));
     let output = json::document(&output);
-    assert_eq!(coverage(&output).u64_at("selector_uncertain_rows"), 1);
+    assert_eq!(coverage(&output).dec_at("selector_uncertain_rows"), 1);
     assert_eq!(
         coverage(&output).str_at("coverage_scope"),
         "selector_fields"
@@ -325,7 +325,7 @@ fn withdrawn_current_and_missing_reported_clock_are_uncertainty_not_absence() {
     let output = store.query(&clock, &Limits::default()).unwrap();
     assert_eq!(route_count(&output), 0);
     assert_eq!(
-        coverage(&json::document(&output)).u64_at("selector_uncertain_rows"),
+        coverage(&json::document(&output)).dec_at("selector_uncertain_rows"),
         0
     );
     let untimed = scratch.path("untimed");
@@ -335,7 +335,7 @@ fn withdrawn_current_and_missing_reported_clock_are_uncertainty_not_absence() {
     assert_eq!(route_count(&output), 0);
     assert!(output.contains("missing_reported_clock_or_time"));
     assert_eq!(
-        coverage(&json::document(&output)).u64_at("selector_uncertain_rows"),
+        coverage(&json::document(&output)).dec_at("selector_uncertain_rows"),
         1
     );
 }
@@ -491,7 +491,7 @@ fn reported_clock_windows_use_exact_occurrences_and_half_open_boundaries() {
         let output = store.query(&query, &Limits::default()).unwrap();
         assert_eq!(route_count(&output), count, "{output}");
         assert_eq!(
-            coverage(&json::document(&output)).u64_at("selector_uncertain_rows"),
+            coverage(&json::document(&output)).dec_at("selector_uncertain_rows"),
             0
         );
     }
@@ -598,7 +598,7 @@ fn observation_events_match_raw_unknown_communities_without_admitting_native_ver
     assert!(matches
         .iter()
         .any(|m| m.member_is("native_version_claimed", &false)));
-    assert!(parsed.any_member("route_index", &0u64), "{parsed}");
+    assert!(parsed.any_member("route_index", &json::dec(0)), "{parsed}");
     assert!(!parsed.find_all("source_occurrence_id").is_empty());
     let exact = Limits {
         output_bytes: output.len(),
@@ -627,9 +627,9 @@ fn observation_events_match_raw_unknown_communities_without_admitting_native_ver
         .unwrap();
     assert!(output.contains("unresolved_asn"));
     let output = json::document(&output);
-    assert_eq!(coverage(&output).u64_at("selector_uncertain_rows"), 0);
-    assert_eq!(coverage(&output).u64_at("excluded_rows"), 1);
-    assert_eq!(coverage(&output).u64_at("field_unavailable_rows"), 1);
+    assert_eq!(coverage(&output).dec_at("selector_uncertain_rows"), 0);
+    assert_eq!(coverage(&output).dec_at("excluded_rows"), 1);
+    assert_eq!(coverage(&output).dec_at("field_unavailable_rows"), 1);
     let profile=PolicyProfile::parse(b"schema=pcap-evidence.bgp.persisted-policy.v1\nprovenance=selector-fixture\ncomparison_context=offline-fixture\nmissing_local_preference=100\nmed_rule=skip\nage_rule=skip\n",&Limits::default()).unwrap();
     assert!(store.policy(&events, &profile, &Limits::default()).is_err());
     assert!(Query {
@@ -716,7 +716,7 @@ fn captured_raw_values_preserve_malformed_neighbors_and_literal_nonmatches() {
                 "{negative}"
             );
             assert_eq!(
-                coverage(&negative).u64_at("selector_uncertain_rows"),
+                coverage(&negative).dec_at("selector_uncertain_rows"),
                 0,
                 "{negative}"
             );
@@ -904,7 +904,7 @@ fn imported_raw_extended_community_event_uses_same_literal_selector() {
         "{negative}"
     );
     assert_eq!(
-        coverage(&negative).u64_at("selector_uncertain_rows"),
+        coverage(&negative).dec_at("selector_uncertain_rows"),
         0,
         "{negative}"
     );

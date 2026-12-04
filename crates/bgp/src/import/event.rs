@@ -5,8 +5,8 @@
 //! The replay, the native-RIB join and the session filters read the typed
 //! fields; the rendered document is only printed, retained, referenced by a
 //! source occurrence and charged (its encoded length is the pinned charge).
+use pcap_evidence_core::json::Integer;
 use pcap_evidence_core::json::Json;
-use pcap_evidence_core::json::LegacyNumber;
 
 /// `event_kind` of a BGP4MP session event.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -99,7 +99,7 @@ pub(crate) fn affected_scopes_json(scopes: &[AffectedScope]) -> Json {
     Json::array(scopes.iter().map(|scope| {
         Json::object([
             ("session", scope.session.clone().into()),
-            ("generation", scope.generation.number()),
+            ("generation", scope.generation.json()),
         ])
     }))
 }

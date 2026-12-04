@@ -103,10 +103,10 @@ fn capture_one_per_second(packets: &[Vec<u8>]) -> Vec<u8> {
 #[track_caller]
 fn int_at(value: &Value, path: &str) -> u64 {
     let found = value.at(path);
+    // Every field read here is wide: a decimal string under the v2 rule.
     found
-        .as_u64()
-        .or_else(|| found.as_str().and_then(|text| text.parse().ok()))
-        .unwrap_or_else(|| panic!("{path} is not an integer: {found}"))
+        .as_dec()
+        .unwrap_or_else(|| panic!("{path} is not a decimal string: {found}"))
 }
 
 #[cfg(all(feature = "standard", feature = "binary"))]
@@ -383,7 +383,7 @@ fn assert_capture_bgp_omission(mode: &str) {
         .iter()
         .filter(|e| {
             e.str_at("session") == "1"
-                && pipeline_state(e, "active_routes").is_some_and(|v| v == 1u64)
+                && pipeline_state(e, "active_routes").is_some_and(|v| v == json::dec(1))
         })
         .collect();
     assert!(
@@ -392,9 +392,12 @@ fn assert_capture_bgp_omission(mode: &str) {
     );
     let first_route = prior
         .iter()
-        .find(|e| *e.at("data.depth_bgp_pipeline.state.route_entries") == 1u64)
+        .find(|e| *e.at("data.depth_bgp_pipeline.state.route_entries") == json::dec(1))
         .unwrap();
-    assert_eq!(first_route.at("data.depth_bgp_pipeline.state.gaps"), &0u64);
+    assert_eq!(
+        first_route.at("data.depth_bgp_pipeline.state.gaps"),
+        &json::dec(0)
+    );
     // Later summaries replace earlier ones for the same session.
     let mut immediate = std::collections::BTreeMap::new();
     for e in &events {
@@ -414,7 +417,7 @@ fn assert_capture_bgp_omission(mode: &str) {
     let export: std::collections::BTreeMap<String, Value> =
         json::lines(fs::read(root.join("export.json")).unwrap())
             .into_iter()
-            .filter(|s| s.member_is("schema", "pcap-evidence.bgp.session-snapshot.v1"))
+            .filter(|s| s.member_is("schema", "pcap-evidence.bgp.session-snapshot.v2"))
             .map(|s| (s.str_at("summary.session").to_string(), s))
             .collect();
     assert_eq!(export, snapshots);
@@ -424,12 +427,12 @@ fn assert_capture_bgp_omission(mode: &str) {
             snapshots[sid].at("summary"),
             "{mode}: immediate/replay summary mismatch"
         );
-        assert_eq!(immediate[sid].at("generation"), &0u64);
+        assert_eq!(immediate[sid].at("generation"), &json::dec(0));
         assert!(!snapshots[sid].at("state.reset_records").truthy());
     }
-    assert_eq!(immediate["2"].at("gaps"), &0u64);
-    assert_eq!(immediate["2"].at("active_routes"), &1u64);
-    assert_eq!(immediate["2"].at("route_entries"), &1u64);
+    assert_eq!(immediate["2"].at("gaps"), &json::dec(0));
+    assert_eq!(immediate["2"].at("active_routes"), &json::dec(1));
+    assert_eq!(immediate["2"].at("route_entries"), &json::dec(1));
     let rich = load("rich.json");
     let all = load("all.json");
     let rows = all.array_at("routes");
@@ -450,7 +453,7 @@ fn assert_capture_bgp_omission(mode: &str) {
             .any(|v| v.array_at("witnesses").contains(witness)),
         "prior route witness lost"
     );
-    assert!(rows.iter().all(|r| *r.at("generation") == 0u64));
+    assert!(rows.iter().all(|r| *r.at("generation") == json::dec(0)));
     // Every closed candidate is excluded by policy, even the unaffected Active history.
     let policy = load("policy.json");
     let policy_objects: Vec<&Value> = policy
@@ -469,8 +472,8 @@ fn assert_capture_bgp_omission(mode: &str) {
     let session_one = |e: &&&Value| e.str_at("session") == "1";
     let state_text = |name: &str| state.str_at(name).to_string();
     if mode == "valid" {
-        assert_eq!(summary.at("gaps"), &0u64);
-        assert_eq!(summary.at("withdrawn_routes"), &1u64);
+        assert_eq!(summary.at("gaps"), &json::dec(0));
+        assert_eq!(summary.at("withdrawn_routes"), &json::dec(1));
         assert_eq!(original.str_at("status"), "withdrawn");
         assert_eq!(
             messages.len(),
@@ -480,11 +483,11 @@ fn assert_capture_bgp_omission(mode: &str) {
     } else if mode == "framer" {
         assert_eq!(
             summary.at("gaps"),
-            &0u64,
+            &json::dec(0),
             "recoverable attribute error invented a gap: {summary}"
         );
-        assert_eq!(summary.at("withdrawn_routes"), &1u64);
-        assert_eq!(summary.at("active_routes"), &1u64);
+        assert_eq!(summary.at("withdrawn_routes"), &json::dec(1));
+        assert_eq!(summary.at("active_routes"), &json::dec(1));
         assert_eq!(original.str_at("status"), "withdrawn");
         assert!(!events
             .iter()
@@ -562,12 +565,12 @@ fn assert_capture_bgp_omission(mode: &str) {
     } else {
         assert_eq!(
             summary.at("gaps"),
-            &1u64,
+            &json::dec(1),
             "{mode}: one omission must produce one scoped gap: {summary}"
         );
-        assert_eq!(summary.at("active_routes"), &0u64);
-        assert_eq!(summary.at("withdrawn_routes"), &0u64);
-        assert_eq!(summary.at("superseded_routes"), &0u64);
+        assert_eq!(summary.at("active_routes"), &json::dec(0));
+        assert_eq!(summary.at("withdrawn_routes"), &json::dec(0));
+        assert_eq!(summary.at("superseded_routes"), &json::dec(0));
         assert!(rows
             .iter()
             .filter(|r| r.str_at("session") == "1")
@@ -581,12 +584,14 @@ fn assert_capture_bgp_omission(mode: &str) {
         );
         let later: Vec<&&Value> = messages
             .iter()
-            .filter(|e| session_one(e) && pipeline_state(e, "gaps").is_some_and(|v| v == 1u64))
+            .filter(|e| {
+                session_one(e) && pipeline_state(e, "gaps").is_some_and(|v| v == json::dec(1))
+            })
             .collect();
         assert!(!later.is_empty());
         assert!(later
             .iter()
-            .all(|e| *e.at("data.depth_bgp_pipeline.state.active_routes") == 0u64));
+            .all(|e| *e.at("data.depth_bgp_pipeline.state.active_routes") == json::dec(0)));
         if mode == "header" {
             let issues: Vec<&Value> = events
                 .iter()
@@ -596,10 +601,13 @@ fn assert_capture_bgp_omission(mode: &str) {
             let issue = issues[0];
             assert_eq!(issue.str_at("session"), "1");
             assert!(!issue.at("direction").is_null());
-            assert_eq!(issue.at("data.depth_bgp_boundary.generation"), &0u64);
+            assert_eq!(
+                issue.at("data.depth_bgp_boundary.generation"),
+                &json::dec(0)
+            );
             assert_eq!(
                 issue.at("data.depth_bgp_boundary.previous_generation"),
-                &0u64
+                &json::dec(0)
             );
             let mut expected = hex::decode(
                 "ffffffffffffffffffffffffffffffff002f020000001440010100400206020100011170400304c000020118cb0071",
@@ -705,9 +713,9 @@ fn bgp_pcap_depth_emits_normalized_route_evidence() {
         );
     }
     assert!(events.contains("pcap-evidence.bgp.pipeline-receipt.v1"));
-    assert!(events.contains("pcap-evidence.bgp.session-summary.v1"));
+    assert!(events.contains("pcap-evidence.bgp.session-summary.v2"));
     assert!(events.contains("event-sha256:"));
-    assert!(events.contains("pcap-evidence.bgp.route-evidence.v1"));
+    assert!(events.contains("pcap-evidence.bgp.route-evidence.v2"));
     assert!(!json::where_str(
         &event_values,
         "event.data.depth_bgp.source_kind",
@@ -730,9 +738,9 @@ fn bgp_pcap_depth_emits_normalized_route_evidence() {
         .iter()
         .find_map(|event| event.get("event.data.depth_bgp_session_summary"))
         .expect("session summary event");
-    assert_eq!(summary.u64_at("active_routes"), 1);
-    assert_eq!(summary.u64_at("route_entries"), 1);
-    assert_eq!(summary.u64_at("session_events"), 3);
+    assert_eq!(summary.dec_at("active_routes"), 1);
+    assert_eq!(summary.dec_at("route_entries"), 1);
+    assert_eq!(summary.dec_at("session_events"), 3);
     // A prefix object that opens with exactly these three members, in this order.
     let prefix_head = [
         ("address", Value::String("203.0.113.0".into())),
@@ -804,7 +812,7 @@ fn bgp_pcap_depth_emits_normalized_route_evidence() {
     assert!(state_text.contains("pcap-evidence.bgp.journal-replay.v1"));
     let state_value = json::document(&state_text);
     assert!(state_value.bool_at("fresh_process_reduction"));
-    assert_eq!(state_value.u64_at("sessions[0].summary.active_routes"), 1);
+    assert_eq!(state_value.dec_at("sessions[0].summary.active_routes"), 1);
     assert_eq!(
         state_value.str_at("sessions[0].state.routes[0].prefix.address"),
         "203.0.113.0"
@@ -834,7 +842,7 @@ fn bgp_pcap_depth_emits_normalized_route_evidence() {
     );
     let query_text = fs::read_to_string(&query).expect("BGP session query");
     assert!(query_text.contains("pcap-evidence.bgp.session-query.v1"));
-    assert!(query_text.contains("pcap-evidence.bgp.session-snapshot.v1"));
+    assert!(query_text.contains("pcap-evidence.bgp.session-snapshot.v2"));
     assert_eq!(
         json::document(&query_text).str_at("occurrences[0].state.routes[0].status"),
         "active"
@@ -854,7 +862,7 @@ fn bgp_pcap_depth_emits_normalized_route_evidence() {
     assert!(exported.success());
     let export_text = fs::read_to_string(&export).expect("BGP export");
     assert!(export_text.contains("pcap-evidence.bgp.export-header.v1"));
-    assert!(export_text.contains("pcap-evidence.bgp.session-snapshot.v1"));
+    assert!(export_text.contains("pcap-evidence.bgp.session-snapshot.v2"));
 
     let overwrite = cli::run(
         env!("CARGO_BIN_EXE_pcap-depth"),

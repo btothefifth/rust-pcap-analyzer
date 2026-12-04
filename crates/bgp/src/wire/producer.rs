@@ -8,10 +8,10 @@ use crate::budget::{walk, JsonCharges, Meter};
 use crate::model::message::CapabilityOccurrence;
 use crate::model::status::Repetition;
 use crate::render::claims;
-use crate::render::route_evidence_v1 as render;
+use crate::render::route_evidence_v2 as render;
 use pcap_evidence_core::depth::{bad, be16, be32, need, Limits};
+use pcap_evidence_core::json::Integer;
 use pcap_evidence_core::json::Json;
-use pcap_evidence_core::json::LegacyNumber;
 use pcap_evidence_core::provenance::EvidenceBytes;
 use pcap_evidence_core::{sha256, Error, ErrorCode, Result};
 use std::collections::{BTreeMap, BTreeSet};
@@ -230,7 +230,7 @@ fn metadata_json(m: &PcapMetadata) -> Json {
 }
 
 fn tuple_range(start: usize, end: usize) -> Json {
-    Json::object([("start", start.number()), ("end", end.number())])
+    Json::object([("start", start.json()), ("end", end.json())])
 }
 
 /// Decode only grammars declared by this producer. The enclosing occurrence
@@ -361,8 +361,8 @@ fn capability_value(code: u8, value: &[u8], start: usize) -> (Json, Json, &'stat
 pub(crate) fn field(name: &'static str, start: usize, end: usize) -> Json {
     Json::object([
         ("name", name.into()),
-        ("start", start.number()),
-        ("end", end.number()),
+        ("start", start.json()),
+        ("end", end.json()),
     ])
 }
 
@@ -479,9 +479,9 @@ fn parse_open_body(
         )?;
         parameters.push(Json::object([
             ("type", b[p].into()),
-            ("start", p.number()),
-            ("end", end.number()),
-            ("value_start", (p + parameter_header).number()),
+            ("start", p.json()),
+            ("end", end.json()),
+            ("value_start", (p + parameter_header).json()),
             (
                 "sha256",
                 payload_sha256(&b[p + parameter_header..end]).into(),
@@ -601,13 +601,13 @@ fn parse_open_body(
                 });
                 occurrences.push(Json::object([
                     ("code", code.into()),
-                    ("length", length.number()),
-                    ("start", q.number()),
-                    ("end", value_end.number()),
-                    ("value_start", value_start.number()),
-                    ("value_end", value_end.number()),
-                    ("parameter_start", p.number()),
-                    ("parameter_end", end.number()),
+                    ("length", b[q + 1].into()),
+                    ("start", q.json()),
+                    ("end", value_end.json()),
+                    ("value_start", value_start.json()),
+                    ("value_end", value_end.json()),
+                    ("parameter_start", p.json()),
+                    ("parameter_end", end.json()),
                     ("sha256", hash.into()),
                     ("decoded", value),
                     ("valid", valid),
@@ -762,7 +762,7 @@ pub(crate) fn path_alternatives(
         match parse_as_path(b, width, limits) {
             Ok(path) => {
                 alternatives.push(Json::object([
-                    ("asn_width", width.number()),
+                    ("asn_width", crate::render::asn_width(width)),
                     ("as_path", render::as_path(&path)),
                 ]));
                 paths.push(path);

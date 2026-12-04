@@ -49,7 +49,7 @@ BY_ID = {
     "pcap-evidence.bgp.association.v1": "bgp.association.schema.json",
     "pcap-evidence.bgp.association.v2": "bgp.association.schema.json",
     "pcap-evidence.bgp.association.v3": "bgp.association.v3.schema.json",
-    "pcap-evidence.bgp.captured-source-event.v2": "bgp.captured-source-event.v2.schema.json",
+    "pcap-evidence.bgp.captured-source-event.v4": "bgp.captured-source-event.v4.schema.json",
     "pcap-evidence.interpretation.v1": "interpretation.v1.schema.json",
     "pcap-evidence.container-inspection.v1": "container-inspection.v1.schema.json",
 }
@@ -58,7 +58,7 @@ BY_DECODER = {"product-framing/2": "product-framing.v2.schema.json"}
 # Files no golden case produces; tools/tests validates them against vectors.
 VECTOR_ONLY = {
     "bgp.association.v3.schema.json": "tools/tests/test_bgp_persisted_evidence_schema_vectors.py",
-    "bgp.captured-source-event.v2.schema.json": "tools/tests/test_product_schemas.py",
+    "bgp.captured-source-event.v4.schema.json": "tools/tests/test_product_schemas.py",
     "bgp.route-occurrence-reference.schema.json": "tools/tests/test_product_schemas.py",
     "container-inspection.v1.schema.json": "tools/tests/test_product_schemas.py",
     "interpretation.v1.schema.json": "tools/tests/test_product_schemas.py",

@@ -4,7 +4,7 @@
 //! parses against it.
 use crate::model::status::{Interpretation, UpdateAction};
 use crate::render::claims;
-use crate::render::route_evidence_v1 as render;
+use crate::render::route_evidence_v2 as render;
 use crate::render::set_member;
 use crate::session::layout::{
     layout_evidence, retained_charge, session_json, SessionScope, SessionState,
@@ -29,7 +29,7 @@ pub fn decode_pcap(
     state: &mut SessionState,
     limits: &Limits,
 ) -> Result<Json> {
-    decode_message(bytes, metadata, state, limits).map(Message::into_route_evidence_v1)
+    decode_message(bytes, metadata, state, limits).map(Message::into_route_evidence_v2)
 }
 
 /// Decode one captured message against its session's layout state. The
@@ -341,7 +341,7 @@ pub fn decode_message(
         detail,
         evidence,
         limits: limits.clone(),
-        route_evidence_v1: output,
+        route_evidence_v2: output,
     })
 }
 
@@ -438,7 +438,7 @@ mod tests {
             &Limits::default(),
         )
         .unwrap();
-        let json = message.route_evidence_v1();
+        let json = message.route_evidence_v2();
         let MessageDetail::Update(decoded) = message.detail() else {
             panic!("expected UPDATE detail");
         };
@@ -468,7 +468,7 @@ mod tests {
             &Json::Array(Vec::new())
         );
         assert!(decoded.opaque_nlri().is_empty());
-        assert_eq!(member(json, &["generation"]), &Json::from(0u8));
+        assert_eq!(member(json, &["generation"]), &Json::int(0u64));
         assert_eq!(message.generation(), Some(0));
 
         // ROUTE-REFRESH for IPv6 unicast with a reserved subtype.
@@ -484,7 +484,7 @@ mod tests {
         let MessageDetail::RouteRefresh { afi, subtype, safi } = *message.detail() else {
             panic!("expected ROUTE-REFRESH detail");
         };
-        let detail = member(message.route_evidence_v1(), &["message_detail"]);
+        let detail = member(message.route_evidence_v2(), &["message_detail"]);
         assert_eq!(member(detail, &["afi"]), &Json::from(afi));
         assert_eq!(member(detail, &["reserved"]), &Json::from(subtype));
         assert_eq!(member(detail, &["safi"]), &Json::from(safi));

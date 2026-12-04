@@ -23,8 +23,8 @@ around the event (`event`, `previous_sha256`, `event_sha256`).
 | `product-framing.v2.schema.json` | `decoder_version` `product-framing/2` (no `schema` member) | product framing in `network.observed` data |
 | `bgp.association.schema.json` | `pcap-evidence.bgp.association.v1`, `.v2` | BGP association reports |
 | `bgp.association.v3.schema.json` | `pcap-evidence.bgp.association.v3` | BGP association evidence reports |
-| `bgp.captured-source-event.v2.schema.json` | `pcap-evidence.bgp.captured-source-event.v2` | captured BGP source events with decoded continuity |
-| `bgp.route-occurrence-reference.schema.json` | `pcap-evidence.bgp.route-occurrence-reference.v1`, `.v2` | BGP route occurrence references |
+| `bgp.captured-source-event.v4.schema.json` | `pcap-evidence.bgp.captured-source-event.v4` | captured BGP source events with decoded continuity |
+| `bgp.route-occurrence-reference.schema.json` | `pcap-evidence.bgp.route-occurrence-reference.v3`, `.v4` | BGP route occurrence references |
 | `interpretation.v1.schema.json` | `pcap-evidence.interpretation.v1` | `tools.product.comparison` research documents |
 | `container-inspection.v1.schema.json` | `pcap-evidence.container-inspection.v1` | `tools/desktop/worker.py` container-only mode (Python, not the Rust analyzer; hash domain `pcap-evidence/container-inspection/v1`) |
 

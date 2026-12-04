@@ -40,15 +40,15 @@ fuzz_target!(|data: &[u8]| {
             format!("{:?}", Observation::from_message(message)),
             format!(
                 "{:?}",
-                Observation::from_normalized(message.route_evidence_v1(), None, &limits)
+                Observation::from_normalized(message.route_evidence_v2(), None, &limits)
             ),
             "typed and journalled observations differ"
         );
     }
     match (first, again) {
         (Ok(a), Ok(b)) => assert_eq!(
-            a.into_route_evidence_v1(),
-            b.into_route_evidence_v1()
+            a.into_route_evidence_v2(),
+            b.into_route_evidence_v2()
         ),
         (Err(a), Err(b)) => assert_eq!(a.to_string(), b.to_string()),
         _ => panic!("nondeterministic BGP decode outcome"),

@@ -13,7 +13,7 @@ use crate::model::prefix::Prefix;
 use crate::model::source::{GenerationBoundary, ImportContext};
 use crate::model::status::{AttributeDisposition, Interpretation, SourceKind};
 use crate::render::candidate_state_v1 as render;
-use crate::render::route_evidence_v1::rib_entry_attributes;
+use crate::render::route_evidence_v2::rib_entry_attributes;
 use crate::render::semantic_identity::RenderedIdentity;
 use crate::util::{canonical_json as canonical, checked_add as add};
 use crate::wire::{RouteAction, RouteRecord};

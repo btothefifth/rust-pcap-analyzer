@@ -15,7 +15,6 @@ use crate::util::{
 };
 use crate::wire::{RouteAction, SourceKind, SCHEMA as ROUTE_SCHEMA};
 use pcap_evidence_core::depth::{bad, Limits};
-use pcap_evidence_core::json::LegacyNumber;
 use pcap_evidence_core::{json::Json, sha256, Error, Result};
 use std::collections::BTreeSet;
 use std::net::{Ipv4Addr, Ipv6Addr};
@@ -381,7 +380,7 @@ fn parse_route(
         if (fields.len() != names.len() && !legacy_carrier)
             || fields.iter().any(|(name, _)| !names.contains(name))
             || text(member(inventory, "schema")?)?
-                != "pcap-evidence.bgp.imported-attribute-occurrences.v1"
+                != "pcap-evidence.bgp.imported-attribute-occurrences.v2"
             || text(member(inventory, "coordinate_system")?)? != "bgp-message-relative"
         {
             return Err(identity_attribute_mismatch(
@@ -1056,9 +1055,9 @@ fn validate_imported_occurrence_values(
                 if origin > 2 {
                     return Err(identity_attribute_mismatch("ORIGIN raw value domain"));
                 }
-                Some(LegacyNumber::number(origin))
+                Some(Json::from(origin as u8))
             }
-            4 | 5 | 35 => Some(LegacyNumber::number(scalar(4)?)),
+            4 | 5 | 35 => Some(Json::from(scalar(4)? as u32)),
             6 => {
                 if !value.is_empty() {
                     return Err(identity_attribute_mismatch("ATOMIC_AGGREGATE raw value"));
@@ -1145,7 +1144,7 @@ fn validate_imported_occurrence_values(
                         return Err(identity_attribute_mismatch("AS_PATH raw value domain"));
                     }
                     if canonical_as_path(
-                        &crate::render::route_evidence_v1::as_path(&actual),
+                        &crate::render::route_evidence_v2::as_path(&actual),
                         limits,
                     )? != canonical_as_path(raw_path, limits)?
                     {
@@ -1157,7 +1156,7 @@ fn validate_imported_occurrence_values(
                             .filter(|segment| !matches!(segment.kind, 3 | 4))
                             .collect();
                         if canonical_as_path(
-                            &crate::render::route_evidence_v1::as_path(&usable),
+                            &crate::render::route_evidence_v2::as_path(&usable),
                             limits,
                         )? != canonical_as_path(member(decoded, "usable_segments")?, limits)?
                         {
@@ -1375,7 +1374,7 @@ fn effective_source_as4(ranges: &[Json], limits: &Limits) -> Result<(Json, Json)
     }
     Ok((
         canonical_as_path(
-            &crate::render::route_evidence_v1::as_path(&effective),
+            &crate::render::route_evidence_v2::as_path(&effective),
             limits,
         )?,
         aggregator,
@@ -1560,7 +1559,7 @@ fn canonical_as_path(value: &Json, limits: &Limits) -> Result<Json> {
             values.sort_unstable();
         }
         normalized.push(Json::object([
-            ("kind", LegacyNumber::number(kind)),
+            ("kind", Json::from(kind as u8)),
             ("values", Json::array(values.into_iter().map(Json::from))),
         ]));
     }

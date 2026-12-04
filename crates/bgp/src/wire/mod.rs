@@ -5,7 +5,7 @@
 //! provenance from route interpretation and never claims that a route was
 //! installed, selected, or caused an internal flow.
 use pcap_evidence_core::depth::{bad, be16, be32, need, Limits};
-use pcap_evidence_core::json::LegacyNumber;
+use pcap_evidence_core::json::Integer;
 use pcap_evidence_core::{json::Json, provenance::EvidenceBytes, sha256, Error, Result};
 use std::collections::BTreeSet;
 use std::net::{Ipv4Addr, Ipv6Addr};
@@ -28,10 +28,10 @@ pub use crate::model::status::{
     PeerRelationship, PeerRelationshipBasis, Repetition, RouteAction, SourceKind, UpdateAction,
     UpdateDisposition,
 };
-use crate::render::route_evidence_v1 as render;
+use crate::render::route_evidence_v2 as render;
 
-pub use crate::render::route_evidence_v1::SCHEMA;
-pub(crate) use crate::render::route_evidence_v1::{envelope, EnvelopeDetails};
+pub use crate::render::route_evidence_v2::SCHEMA;
+pub(crate) use crate::render::route_evidence_v2::{envelope, EnvelopeDetails};
 pub use crate::render::semantic_identity::SEMANTIC_IDENTITY_SCHEMA;
 pub const LEGACY_SEMANTIC_IDENTITY_SCHEMA: &str = "pcap-evidence.bgp.semantic-route-identity.v1";
 
@@ -168,17 +168,17 @@ pub(crate) fn pcap_evidence(bytes: &EvidenceBytes) -> Json {
 pub(crate) fn notification_detail(b: &[u8]) -> Json {
     let data_len = u64::try_from(b.len().saturating_sub(21)).map_or(u64::MAX, |n| n);
     Json::object([
-        ("code", u64::from(b[19]).number()),
-        ("subcode", u64::from(b[20]).number()),
-        ("data_len", data_len.number()),
+        ("code", b[19].into()),
+        ("subcode", b[20].into()),
+        ("data_len", data_len.json()),
         ("data_sha256", payload_sha256(&b[21..]).into()),
     ])
 }
 
 pub(crate) fn route_refresh_detail(b: &[u8]) -> Result<Json> {
     Ok(Json::object([
-        ("afi", u64::from(be16(b, 19)?).number()),
-        ("reserved", u64::from(b[21]).number()),
+        ("afi", be16(b, 19)?.into()),
+        ("reserved", b[21].into()),
         (
             "subtype_kind",
             match b[21] {
@@ -189,7 +189,7 @@ pub(crate) fn route_refresh_detail(b: &[u8]) -> Result<Json> {
             }
             .into(),
         ),
-        ("safi", u64::from(b[22]).number()),
+        ("safi", b[22].into()),
     ]))
 }
 
@@ -1334,8 +1334,8 @@ fn decode_attribute_value(
                             ("type", chunk[0].into()),
                             ("subtype", chunk[1].into()),
                             ("value_sha256", payload_sha256(&chunk[2..]).into()),
-                            ("start", (value_start + index * 8).number()),
-                            ("end", (value_start + (index + 1) * 8).number()),
+                            ("start", (value_start + index * 8).json()),
+                            ("end", (value_start + (index + 1) * 8).json()),
                         ])
                     }),
             ));
@@ -1363,7 +1363,7 @@ fn decode_attribute_value(
                 }
                 tuples.push(Json::object([
                     ("type", b[q].into()),
-                    ("length", tlv_len.number()),
+                    ("length", be16(b, q + 1)?.into()),
                     (
                         "metric",
                         if b[q] == 1 {
@@ -1372,7 +1372,7 @@ fn decode_attribute_value(
                                     .try_into()
                                     .map_err(|_| bad("bgp_aigp", q, "metric truncated"))?,
                             )
-                            .number()
+                            .json()
                         } else {
                             Json::Null
                         },
@@ -1875,7 +1875,7 @@ mod tests {
         let output = decode_pcap(&evidence(&update()), meta(), &mut state, &Limits::default())
             .unwrap()
             .encode();
-        assert!(output.contains("pcap-evidence.bgp.route-evidence.v1"));
+        assert!(output.contains("pcap-evidence.bgp.route-evidence.v2"));
         assert!(output.contains("\"action\":\"withdraw\""));
         assert!(output.contains("\"action\":\"announce\""));
         assert!(output.contains("203.0.113.0"));
@@ -2025,7 +2025,7 @@ mod tests {
         )
         .unwrap()
         .encode();
-        assert!(output.contains("pcap-evidence.bgp.route-evidence.v1"));
+        assert!(output.contains("pcap-evidence.bgp.route-evidence.v2"));
         assert!(output.contains("\"source_kind\":\"imported\""));
         assert!(output.contains("203.0.113.0"));
         assert!(output.contains("imported_observation_not_wire_verified"));

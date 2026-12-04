@@ -18,11 +18,11 @@ they do not authenticate a supplied file or establish the actual router state.
 
 ## Versioned producer and consumer seams
 
-`import::bmp::container` owns BMP framing (`pcap-evidence.bgp.bmp-container.v1`).
+`import::bmp::container` owns BMP framing (`pcap-evidence.bgp.bmp-container.v2`).
 `import::bmp::replay` supplies BMP-specific reported context to the existing shared
 OPEN parser, UPDATE parser, attribute semantics, AS4 reconstruction, and route
 envelope. It has no parallel BGP decoder. `store::bmp_blob` owns immutable
-raw-source publication (`pcap-evidence.bgp.bmp-source-store.v1`) and fresh
+raw-source publication (`pcap-evidence.bgp.bmp-source-store.v2`) and fresh
 replay (`pcap-evidence.bgp.bmp-replay.v1`). Every normalized route passes through
 the ordinary `Observation::from_normalized` consumer and one
 `CandidateState::apply_batch` transaction. Source-neutral imported observation

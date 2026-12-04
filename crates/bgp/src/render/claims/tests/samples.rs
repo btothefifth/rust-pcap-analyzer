@@ -142,7 +142,7 @@ fn captured(samples: &mut Samples) {
         &Limits::default(),
     )
     .unwrap();
-    samples.json("captured UPDATE", message.route_evidence_v1());
+    samples.json("captured UPDATE", message.route_evidence_v2());
 
     let scratch = Scratch::new("bgp-claims-captured");
     let path = scratch.path().join("captured.journal");

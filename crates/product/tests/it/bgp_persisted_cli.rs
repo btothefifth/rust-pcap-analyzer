@@ -369,7 +369,7 @@ fn captured_native_rejections_reach_fresh_query_policy_and_preserve_accepted_rou
     assert_eq!(count(&parsed, "status", "rejected"), 2, "{result}");
     assert_eq!(count(&parsed, "native_current", &false), 2);
     assert_eq!(count(&parsed, "alternatives", &empty_array()), 2);
-    assert_eq!(count(&parsed, "captured_lifecycle", &0u64), 2);
+    assert_eq!(count(&parsed, "captured_lifecycle", &json::dec(0)), 2);
     assert_eq!(count(&parsed, "checkpoint_id", &Value::Null), 2);
     assert_eq!(count(&parsed, "reason", "ambiguous_attribute_context"), 2);
     for occurrence in &occurrences {
@@ -622,9 +622,9 @@ fn captured_native_rejections_keep_end_clear_and_reused_session_occurrences_hist
     let parsed = json::document(&result);
     assert_eq!(count(&parsed, "status", "rejected"), 4, "{result}");
     assert_eq!(count(&parsed, "native_current", &false), 4);
-    assert_eq!(count(&parsed, "captured_lifecycle", &0u64), 2);
-    assert_eq!(count(&parsed, "captured_lifecycle", &1u64), 2);
-    assert!(!parsed.any_member("captured_lifecycle", &2u64));
+    assert_eq!(count(&parsed, "captured_lifecycle", &json::dec(0)), 2);
+    assert_eq!(count(&parsed, "captured_lifecycle", &json::dec(1)), 2);
+    assert!(!parsed.any_member("captured_lifecycle", &json::dec(2)));
     assert_eq!(count(&parsed, "record_id", "reused-a"), 2);
     assert_eq!(count(&parsed, "record_id", "reused-b"), 2);
     for occurrence in &occurrences {
@@ -1608,7 +1608,7 @@ fn multi_store_association_preserves_partitions_clock_unknown_and_occurrences() 
     let out = fs::read_to_string(&a).unwrap();
     assert_association_clock_report(&a, 11, 12, "incompatible", "incompatible_clock");
     assert!(out.contains("pcap-evidence.bgp.association.v2"));
-    assert!(out.contains("pcap-evidence.association-input.v2"));
+    assert!(out.contains("pcap-evidence.association-input.v3"));
     let parsed = json::document(&out);
     assert!(parsed.any_member("side", "route_evidence"));
     assert!(out.contains(&sha256::hex(&[11; 32])));

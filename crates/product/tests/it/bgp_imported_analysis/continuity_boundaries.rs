@@ -21,8 +21,8 @@ fn bmp_directional_cut_keeps_missing_prefix_unresolved_and_historical_match_supp
     let out = f.store.changes(&q, &Limits::default()).unwrap();
     assert!(out.contains("malformed_known_record"), "{out}");
     let document = json::document(&out);
-    assert!(document.any_member("start", &(start as u64)), "{out}");
-    assert!(document.any_member("end", &(end as u64)), "{out}");
+    assert!(document.any_member("start", &json::dec(start)), "{out}");
+    assert!(document.any_member("end", &json::dec(end)), "{out}");
     let text = profile(&f.store, "bmp:0:pre", "198.51.100.0/24", "absent");
     let path = f.root.join("profile.txt");
     fs::write(&path, text).unwrap();
@@ -65,8 +65,8 @@ fn bmp_gap_then_update_cannot_bridge_predecessors_but_sibling_and_recovery_survi
     let e = repeated[0];
     assert_eq!(e.at("native_scope.session"), "bmp:1:pre");
     assert!(
-        e.u64_at("before_reference.observation.observation_index")
-            < e.u64_at("reference.observation_index")
+        e.dec_at("before_reference.observation.observation_index")
+            < e.dec_at("reference.observation_index")
     );
     assert_eq!(e.at("native_scope.source_id"), "source-a");
     assert_eq!(e.at("native_scope.checkpoint_id"), "checkpoint-a");

@@ -11,7 +11,7 @@ use pcap_evidence_bgp::{
     wire::PcapMetadata,
 };
 use pcap_evidence_core::depth::Limits;
-use pcap_evidence_core::json::LegacyNumber;
+use pcap_evidence_core::json::Integer;
 use pcap_evidence_core::{
     json::Json,
     provenance::{EvidenceBytes, PacketId},
@@ -530,7 +530,10 @@ fn unsupported_family_recovery_preserves_persisted_peer_and_policy_currency() {
         let parsed = json::document(&output);
         assert_eq!(native_current(&parsed, true), current, "{output}");
         if current != 0 {
-            assert!(parsed.any_member("generation", &generation), "{output}");
+            assert!(
+                parsed.any_member("generation", &json::dec(generation)),
+                "{output}"
+            );
         } else {
             assert!(parsed.array_at("routes").is_empty(), "{output}");
         }
@@ -581,7 +584,10 @@ fn cli_unsupported_family_boundary_recovery_uses_sealed_fresh_consumers() {
                 1,
                 "{text}"
             );
-            assert!(documents[0].any_member("generation", &2u64), "{text}");
+            assert!(
+                documents[0].any_member("generation", &json::dec(2)),
+                "{text}"
+            );
         } else {
             assert!(
                 documents
@@ -1781,13 +1787,13 @@ fn malformed_peer_and_monitor_events_retain_actual_affected_session_queries() {
         ]);
         let (scratch, archive) = store(&bytes);
         let event = archive.bmp_events[6].json();
-        assert_eq!(field(event, "record_index"), &Json::Number(6));
+        assert_eq!(field(event, "record_index"), &6u64.json());
         let range = archive.batch().record_range(&archive.batch().records[6]);
         assert_eq!(
             field(event, "record_range"),
             &Json::object([
-                ("start", range.start.number()),
-                ("end", range.end.number()),
+                ("start", range.start.json()),
+                ("end", range.end.json()),
                 ("sha256", range.sha256.unwrap().into()),
             ])
         );
@@ -1814,23 +1820,17 @@ fn malformed_peer_and_monitor_events_retain_actual_affected_session_queries() {
             assert_eq!(
                 field(field(event, "detail"), "affected_scopes"),
                 &Json::array([
-                    Json::object([
-                        ("session", "bmp:0:pre".into()),
-                        ("generation", 0u64.number())
-                    ]),
+                    Json::object([("session", "bmp:0:pre".into()), ("generation", 0u64.json())]),
                     Json::object([
                         ("session", "bmp:0:post".into()),
-                        ("generation", 0u64.number())
+                        ("generation", 0u64.json())
                     ]),
-                    Json::object([
-                        ("session", "bmp:1:pre".into()),
-                        ("generation", 0u64.number())
-                    ]),
+                    Json::object([("session", "bmp:1:pre".into()), ("generation", 0u64.json())]),
                 ])
             );
         } else {
             assert_eq!(field(event, "session"), &Json::String("bmp:0".into()));
-            assert_eq!(field(event, "generation"), &Json::Number(0));
+            assert_eq!(field(event, "generation"), &0u64.json());
         }
         assert_fresh_bmp_replay(&scratch, &archive);
         let output = scratch.file("session-query.json");
@@ -1883,7 +1883,7 @@ fn lifecycle_event_scope_inventory_excludes_untouched_and_future_policy_streams(
             ),
             &Json::array([Json::object([
                 ("session", "bmp:0:pre".into()),
-                ("generation", 0u64.number())
+                ("generation", 0u64.json())
             ])])
         );
         assert_fresh_bmp_replay(&scratch, &archive);
@@ -1943,7 +1943,7 @@ fn scoped_opaque_event_retains_nonzero_generation_and_unmatched_peer_isolation()
     );
     assert_eq!(
         field(archive.bmp_events[5].json(), "generation"),
-        &Json::Number(1)
+        &1u64.json()
     );
     assert_eq!(
         field(
@@ -1952,7 +1952,7 @@ fn scoped_opaque_event_retains_nonzero_generation_and_unmatched_peer_isolation()
         ),
         &Json::array([Json::object([
             ("session", "bmp:0:pre".into()),
-            ("generation", 1u64.number())
+            ("generation", 1u64.json())
         ])])
     );
     assert_eq!(archive.bmp_rib.gaps().len(), 1);
