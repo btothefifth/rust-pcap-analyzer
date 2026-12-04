@@ -32,11 +32,29 @@ Checked by `python3 scripts/check.py full` on the current tree (see
 
 The architecture refactor in
 [`implementation/ARCHITECTURE_PLAN.md`](implementation/ARCHITECTURE_PLAN.md).
-Phase 1 is done: one Cargo workspace under `crates/`, one integration-test
-binary per crate, one gate script, one fuzz crate. The remaining phases remove
-the duplicated transport and protocol implementations and split BGP into its
-own crate. Until they land, expect the same behaviour to be implemented in
-more than one crate.
+Done: one Cargo workspace under `crates/`, one integration-test binary per
+crate, one gate script, one fuzz crate, a dependency-free kernel crate
+(`crates/core`), shared test support (`crates/testkit`), and a parity test that
+pins every difference between the snapshot and streaming engines
+(`crates/stream/tests/it/parity/`). The remaining phases remove the duplicated
+transport and protocol implementations and split BGP into its own crate. Until
+they land, expect the same behaviour to be implemented in more than one crate.
+
+## Backlog
+
+Found while refactoring and not yet fixed. Each is pinned by a parity
+allowlist row so it cannot change silently.
+
+- The streaming HTTP/1 detector selects SIP traffic as HTTP and then reports a
+  framing error (`crates/product/tests/fixtures/sip.pcap`).
+- Snapshot reports a DNP3 request as unanswered across a transport gap or
+  rejected overlap, while it treats the same discontinuity as ambiguous for
+  Modbus (`fixtures/semantics/dnp3_split_gap.pcap`, `dnp3_split_conflict.pcap`).
+- The engines disagree on Modbus roles for flows off the configured port:
+  snapshot leaves the role unknown, streaming infers it from the PDU shape.
+- Streaming merges "timestamp absent" and "timestamp not exact in nanoseconds"
+  into one diagnostic name.
+- Snapshot does not decapsulate GRE; streaming does.
 
 ## Not done
 
