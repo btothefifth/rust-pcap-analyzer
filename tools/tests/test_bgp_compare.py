@@ -65,7 +65,7 @@ def native_export():
     # Native-shaped carrier fixture, separate from independent_external().
     source_hash = hashlib.sha256(b"abcdefghijklmnop").hexdigest()
     row = {
-        "schema": "pcap-evidence.bgp.evidence-row.v1",
+        "schema": "pcap-evidence.bgp.evidence-row.v3",
         "provisional": True,
         "sequence_ordinal": "0",
         "source_id": "fixture-source",
@@ -81,7 +81,7 @@ def native_export():
         "record_sha256": source_hash,
         "entry_index": "0",
         "mrt_record_time": {
-            "seconds": "1",
+            "seconds": 1,
             "microseconds": None,
             "validity": "seconds",
             "precision": "seconds",
@@ -336,8 +336,8 @@ def extended_timestamp_export(microseconds):
         event={"event_kind": "malformed_record", "parse_status": "rejected", "issues": []},
     )
     row["mrt_record_time"] = {
-        "seconds": "1",
-        "microseconds": None if microseconds is None else str(microseconds),
+        "seconds": 1,
+        "microseconds": microseconds,
         "validity": validity,
         "precision": "microseconds" if known else "unknown",
         "time_ns": str(1_000_000_000 + microseconds * 1000) if known else None,
@@ -559,7 +559,7 @@ class BgpComparisonTests(unittest.TestCase):
                 full_source_bytes="64", record_ordinal=str(index), record_offset=str(index * 16)
             )
             current["mrt_record_time"].update(
-                seconds=str(25 if seconds is None else seconds),
+                seconds=25 if seconds is None else seconds,
                 time_ns=None if seconds is None else str(seconds * 1_000_000_000),
             )
             if seconds is None:
@@ -574,7 +574,7 @@ class BgpComparisonTests(unittest.TestCase):
                 rows.append(extra)
         neighbor = copy.deepcopy(row)
         neighbor.update(sequence_ordinal="1", source_id="other", source_sha256="1" * 64)
-        neighbor["mrt_record_time"].update(seconds="1", time_ns="1000000000")
+        neighbor["mrt_record_time"].update(seconds=1, time_ns="1000000000")
         rows.append(neighbor)
         raw = b"".join(json.dumps(item, separators=(",", ":")).encode() + b"\n" for item in rows)
         manifest.update(
@@ -1306,9 +1306,20 @@ class NativeConversionTests(unittest.TestCase):
             ):
                 bgp.from_native(raw, manifest)
 
+    def test_native_mrt_time_must_be_u32_numbers(self):
+        for key, value in (("seconds", "1"), ("seconds", 1 << 32), ("microseconds", "0")):
+            row, _, manifest = native_export()
+            row["mrt_record_time"][key] = value
+            raw = rebind_rows(row, manifest)
+            with (
+                self.subTest(key=key, value=value),
+                self.assertRaisesRegex(InvalidResearch, "u32 JSON integers"),
+            ):
+                bgp.from_native(raw, manifest)
+
     def test_ordinary_mrt_time_keeps_seconds_precision(self):
         row, _, manifest = native_export()
-        row["mrt_record_time"]["microseconds"] = "1000000"
+        row["mrt_record_time"]["microseconds"] = 1000000
         raw = rebind_rows(row, manifest)
         doc = bgp.from_native(raw, manifest)
         time = doc["observations"][0]["fields"]["framing"]["mrt_record_time"]

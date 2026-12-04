@@ -44,12 +44,6 @@ prefix and apply-status types. Only the route-evidence writers live in
 
 Left open:
 
-- Both BGP evidence rows (`bgp.evidence-row.v1` from `--comparison-fields
-  legacy-v1`, `.v2` from `per-field-v2`) render MRT `seconds` and
-  `microseconds` (u32) as decimal strings, against the integer rule. Following
-  the rule would need a new id for each mode; the rows are kept byte-stable
-  instead (`tools/research/bgp_compare.py` reads either form). Every other BGP
-  and history output follows the rule.
 - BGP keeps its own span and packet shapes.
 - Every id a command-line tool writes has a schema file, and a golden case
   produces it, except `bgp.pipeline-boundary.v2` and

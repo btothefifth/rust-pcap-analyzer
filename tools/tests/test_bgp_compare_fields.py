@@ -43,7 +43,7 @@ def fixture(*, action="withdraw", projection=True):
             }
         ],
     }
-    row["schema"] = "pcap-evidence.bgp.evidence-row.v2"
+    row["schema"] = "pcap-evidence.bgp.evidence-row.v4"
     rebind_rows(row, manifest)
     manifest["schema"] = "pcap-evidence.bgp.evidence-manifest.v2"
     manifest["comparison_fields"] = "per-field-v2"
@@ -213,10 +213,10 @@ class PerFieldComparisonTests(unittest.TestCase):
 
     def test_producer_version_names_consumed_native_row_schema(self):
         row, manifest = fixture()
-        self.assertEqual(convert(row, manifest)["producer"]["version"], "evidence-row.v2")
+        self.assertEqual(convert(row, manifest)["producer"]["version"], "evidence-row.v4")
         _, raw, legacy_manifest = native_export()
         self.assertEqual(
-            bgp.from_native(raw, legacy_manifest)["producer"]["version"], "evidence-row.v1"
+            bgp.from_native(raw, legacy_manifest)["producer"]["version"], "evidence-row.v3"
         )
 
     def test_native_prefix_shape_rejects_host_bits_and_ipv6_zone_alias(self):
@@ -257,7 +257,7 @@ class PerFieldComparisonTests(unittest.TestCase):
             bgp.compare(current, legacy)
         self.assertNotIn("field_coverage", legacy["observations"][0])
         self.assertEqual(legacy["schema"], "pcap-evidence.bgp.interpretation.v1")
-        row["schema"] = "pcap-evidence.bgp.evidence-row.v1"
+        row["schema"] = "pcap-evidence.bgp.evidence-row.v3"
         with self.assertRaises(InvalidResearch):
             convert(row, manifest)
 

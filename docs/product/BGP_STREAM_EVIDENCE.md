@@ -142,9 +142,11 @@ from voting agreement or disagreement for that observation.
 ### Optional per-field BGP comparison
 
 `--comparison-fields per-field-v2` on chronology/window export selects
-`pcap-evidence.bgp.evidence-row.v2` and
-`pcap-evidence.bgp.evidence-manifest.v2`. The default `legacy-v1` mode preserves
-the original v1 schemas and conservative semantic completeness rules. Both
+`pcap-evidence.bgp.evidence-row.v4` and
+`pcap-evidence.bgp.evidence-manifest.v2`. The default `legacy-v1` mode writes
+`pcap-evidence.bgp.evidence-row.v3` and `pcap-evidence.bgp.evidence-manifest.v1`
+with the conservative semantic completeness rules. Both row ids render the MRT
+`seconds` and `microseconds` (u32) as numbers. Both
 modes retain the source-neutral semantic identity profile v2.
 
 The v2 producer constructs `pcap-evidence.bgp.route-field-availability.v1`

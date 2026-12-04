@@ -44,8 +44,8 @@ around the event (`event`, `previous_sha256`, `event_sha256`).
 | `bgp.collector-candidate.v2.schema.json` | `pcap-evidence.bgp.collector-candidate.v2` | BGP collector candidate (MRT RIB entries) |
 | `bgp.evidence-manifest.v1.schema.json` | `pcap-evidence.bgp.evidence-manifest.v1` | BGP evidence manifest |
 | `bgp.evidence-manifest.v2.schema.json` | `pcap-evidence.bgp.evidence-manifest.v2` | BGP evidence manifest (`--comparison-fields per-field-v2`) |
-| `bgp.evidence-row.v1.schema.json` | `pcap-evidence.bgp.evidence-row.v1` | BGP evidence row |
-| `bgp.evidence-row.v2.schema.json` | `pcap-evidence.bgp.evidence-row.v2` | BGP evidence row (`--comparison-fields per-field-v2`) |
+| `bgp.evidence-row.v3.schema.json` | `pcap-evidence.bgp.evidence-row.v3` | BGP evidence row (`--comparison-fields legacy-v1`) |
+| `bgp.evidence-row.v4.schema.json` | `pcap-evidence.bgp.evidence-row.v4` | BGP evidence row (`--comparison-fields per-field-v2`) |
 | `bgp.expectations.v2.schema.json` | `pcap-evidence.bgp.expectations.v2` | BGP expectations |
 | `bgp.export-header.v1.schema.json` | `pcap-evidence.bgp.export-header.v1` | BGP export header |
 | `bgp.export-header.v4.schema.json` | `pcap-evidence.bgp.export-header.v4` | BGP export header |
@@ -122,10 +122,7 @@ Each object is closed. A member is required when every observed instance
 carries it, so the variants of one id share one object whose variant-only
 members are optional. `semantic-route-identity.v2` is the exception: it has two
 explicit alternatives, the identity and the opaque-only status of an
-unsupported MRT RIB entry. `decoded` values are open data (`data` def). Both
-evidence rows (`.v1` and `.v2`) render MRT `seconds` and `microseconds` (u32)
-as decimal strings, an exception to the integer rule that their schemas record
-as written.
+unsupported MRT RIB entry. `decoded` values are open data (`data` def).
 
 An object that carries its own `schema` id is checked here only by that id; the
 gate validates it against its own file. The enclosing document's id is not

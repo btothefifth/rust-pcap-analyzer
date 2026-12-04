@@ -402,8 +402,8 @@ unsigned. Directions (0 or 1) are numbers. In Rust,
 (a decimal string). BGP outputs follow the same rule: wire fields render at wire
 width (an AFI, a capability length, a NOTIFICATION code), while byte offsets,
 ordinals and counters are decimal strings. The BGP evidence rows
-(`bgp.evidence-row.v1` and `.v2`) are the exception: their MRT `seconds` and
-`microseconds` are decimal strings.
+(`bgp.evidence-row.v3` and `.v4`) render the MRT `seconds` and `microseconds`
+(u32) as numbers.
 
 One packet reference `{"frame", "record_offset"}` (packet ordinal and record
 offset are distinct), one span `{"frame", "record_offset", "packet_start",

@@ -465,8 +465,8 @@ claims!(
 claims!(
     EVIDENCE_ROW,
     [
-        "pcap-evidence.bgp.evidence-row.v1",
-        "pcap-evidence.bgp.evidence-row.v2",
+        "pcap-evidence.bgp.evidence-row.v3",
+        "pcap-evidence.bgp.evidence-row.v4",
     ],
     "document",
     ["certain_occurrence_time_claimed"]

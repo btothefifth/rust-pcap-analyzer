@@ -30,7 +30,8 @@ SCHEMA = "pcap-evidence.bgp.interpretation.v1"
 SCHEMA_V2 = "pcap-evidence.bgp.interpretation.v2"
 NORMALIZATION_V2 = "bgp-source-fields-v2"
 DIFFERENTIAL_SCHEMA_V2 = "pcap-evidence.bgp.differential.v2"
-NATIVE_ROW_V2 = "pcap-evidence.bgp.evidence-row.v2"
+NATIVE_ROW_V2 = "pcap-evidence.bgp.evidence-row.v4"
+NATIVE_ROW_LEGACY = "pcap-evidence.bgp.evidence-row.v3"
 NATIVE_MANIFEST_V2 = "pcap-evidence.bgp.evidence-manifest.v2"
 AVAILABILITY_SCHEMA = "pcap-evidence.bgp.route-field-availability.v1"
 COMPARISON_FIELDS = {"legacy-v1", "per-field-v2"}
@@ -1292,7 +1293,7 @@ def _from_native_stream(
             "native evidence row",
         )
         if (
-            row["schema"] != (NATIVE_ROW_V2 if per_field else "pcap-evidence.bgp.evidence-row.v1")
+            row["schema"] != (NATIVE_ROW_V2 if per_field else NATIVE_ROW_LEGACY)
             or row["provisional"] is not True
         ):
             raise InvalidResearch("invalid native evidence row schema")
@@ -1311,14 +1312,15 @@ def _from_native_stream(
             ("seconds", "microseconds", "validity", "precision", "time_ns"),
             label="native record time",
         )
-        seconds = _uint(time["seconds"], "native seconds")
-        micros = (
-            None
-            if time["microseconds"] is None
-            else _uint(time["microseconds"], "native microseconds")
-        )
-        if seconds >= 1 << 32 or micros is not None and micros >= 1 << 32:
-            raise InvalidResearch("native MRT raw timestamp outside u32")
+        seconds = time["seconds"]
+        micros = time["microseconds"]
+        if (
+            type(seconds) is not int
+            or not 0 <= seconds < 1 << 32
+            or micros is not None
+            and (type(micros) is not int or not 0 <= micros < 1 << 32)
+        ):
+            raise InvalidResearch("native MRT raw timestamp must be u32 JSON integers")
         if row["record_type"] != 17:
             validity, precision, time_ns = "seconds", "seconds", seconds * 1_000_000_000
         elif micros is None:
@@ -1500,7 +1502,7 @@ def _from_native_stream(
         },
         "producer": {
             "id": "pcap-evidence-native",
-            "version": "evidence-row.v2" if per_field else "evidence-row.v1",
+            "version": "evidence-row.v4" if per_field else "evidence-row.v3",
             "adapter_version": "4" if per_field else "3",
             "origin": "native_evidence",
             "command": [],

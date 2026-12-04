@@ -15,9 +15,9 @@ use pcap_evidence_core::{json::Json, sha256, Error, Result};
 use std::{fs::File, io::Write, path::PathBuf};
 
 pub const SEQUENCE_SCHEMA: &str = "pcap-evidence.bgp.source-sequence.v1";
-pub const ROW_SCHEMA: &str = "pcap-evidence.bgp.evidence-row.v1";
+pub const ROW_SCHEMA: &str = "pcap-evidence.bgp.evidence-row.v3";
 pub const MANIFEST_SCHEMA: &str = "pcap-evidence.bgp.evidence-manifest.v1";
-pub const ROW_SCHEMA_V2: &str = "pcap-evidence.bgp.evidence-row.v2";
+pub const ROW_SCHEMA_V2: &str = "pcap-evidence.bgp.evidence-row.v4";
 pub const MANIFEST_SCHEMA_V2: &str = "pcap-evidence.bgp.evidence-manifest.v2";
 pub const FIELD_AVAILABILITY_SCHEMA: &str = "pcap-evidence.bgp.route-field-availability.v1";
 
@@ -882,13 +882,10 @@ fn row_json(
         (
             "mrt_record_time",
             Json::object([
-                ("seconds", event.time.seconds.to_string().into()),
+                ("seconds", event.time.seconds.into()),
                 (
                     "microseconds",
-                    event
-                        .time
-                        .microseconds
-                        .map_or(Json::Null, |value| value.to_string().into()),
+                    event.time.microseconds.map_or(Json::Null, Json::from),
                 ),
                 ("validity", mrt_time_validity(event).into()),
                 (

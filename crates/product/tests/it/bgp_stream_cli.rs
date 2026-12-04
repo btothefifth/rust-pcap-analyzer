@@ -268,7 +268,7 @@ fn validate_export(root: &Path, name: &str) -> (Vec<Value>, Value, Value) {
     assert_eq!(manifest.at("sequence"), &sequence);
     assert!(sequence.bool_at("independent_checkpoints"), "{sequence}");
     for row in &rows {
-        assert_eq!(row.str_at("schema"), "pcap-evidence.bgp.evidence-row.v1");
+        assert_eq!(row.str_at("schema"), "pcap-evidence.bgp.evidence-row.v3");
         assert!(row.bool_at("provisional"), "{row}");
     }
     for leaf in ["evidence.ndjson", "sequence.json", "manifest.json"] {

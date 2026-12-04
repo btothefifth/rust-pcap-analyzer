@@ -151,7 +151,7 @@ fn native_per_field_exports_are_sealed_for_every_comparison_case() {
         assert_eq!(manifest.str_at("rows_sha256"), sha256::hex(row_bytes));
         assert!(rows
             .iter()
-            .all(|row| row.str_at("schema") == "pcap-evidence.bgp.evidence-row.v2"));
+            .all(|row| row.str_at("schema") == "pcap-evidence.bgp.evidence-row.v4"));
         let last = rows.last().unwrap();
         let availability = last.at("field_availability");
         if case == "hidden" {
