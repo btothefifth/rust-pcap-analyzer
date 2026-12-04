@@ -56,6 +56,17 @@ impl Frame {
         self
     }
 }
+/// Every public whole-unit framer starts here: an empty unit is truncated and
+/// one above [`MAX_FRAME`] exceeds the input budget, before any scan.
+pub fn admit(b: &[u8]) -> Result<()> {
+    if b.is_empty() {
+        return Err(short("protocol", 1));
+    }
+    if b.len() > MAX_FRAME {
+        return Err(Error::limit("protocol_input"));
+    }
+    Ok(())
+}
 pub fn bad(field: &'static str, detail: &'static str) -> Error {
     Error::new(ErrorCode::ProtocolFraming, 0, field, detail)
 }

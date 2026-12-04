@@ -4,6 +4,7 @@ use crate::framing::*;
 use crate::{Framer, Framing};
 use pcap_evidence_core::Result;
 pub fn iec104(b: &[u8]) -> Result<Frame> {
+    crate::framing::admit(b)?;
     need(b, 6, "iec104_header")?;
     let n = match ApduFramer.frame(b) {
         Framing::Invalid(_) => return Err(bad("iec104", "invalid start or length")),

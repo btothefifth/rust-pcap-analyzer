@@ -60,6 +60,14 @@ pub fn npdu(b: &[u8], mut at: usize) -> Result<Npdu, NpduDefect> {
             Ok(())
         }
     };
+    // A slice is at most isize::MAX octets, so once `at` is inside `b` the
+    // offsets below (at most 2 + 2 * 258 + 1 octets further) cannot overflow.
+    if at > b.len() {
+        return Err(NpduDefect::Short {
+            part: NpduPart::Header,
+            need: at.saturating_add(2),
+        });
+    }
     short(NpduPart::Header, at + 2)?;
     if b[at] != 1 {
         return Err(NpduDefect::Version { at });

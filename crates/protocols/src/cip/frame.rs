@@ -4,6 +4,7 @@ use crate::framing::*;
 use crate::{Framer, Framing};
 use pcap_evidence_core::{Error, Result};
 pub fn enip(b: &[u8]) -> Result<Frame> {
+    crate::framing::admit(b)?;
     need(b, 24, "enip_header")?;
     let cmd = le16(b, 0);
     if ![0x63, 0x64, 0x65, 0x66, 0x6f, 0x70, 0x72, 0x73].contains(&cmd) {

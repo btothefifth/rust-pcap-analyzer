@@ -116,3 +116,21 @@ fn malformed_io_items_are_rejected_with_their_fields() {
     let anonymous = s.observe("gen0", &evidence(&[1, 0, 0xb1, 0, 0, 0]), &l);
     assert_eq!(anonymous.unwrap_err().detail, "missing connection identity");
 }
+
+#[test]
+fn a_refused_packet_does_not_move_sequence_continuity() {
+    let l = Limits::default();
+    let mut s = IoSession::new(4).unwrap();
+    s.bind("gen0", binding(0x1234)).unwrap();
+    s.observe("gen0", &io(0x1234, 1, &[5, 0, 1, 0, 0, 0]), &l)
+        .unwrap();
+    // Sequence 99 with one octet of connected data: the class 1 sequence
+    // cannot be read, so the packet is refused.
+    let refused = s.observe("gen0", &io(0x1234, 99, &[5]), &l).unwrap_err();
+    assert_eq!(refused.code, ErrorCode::Truncated);
+    // Sequence 2 still continues from 1.
+    let next = s
+        .observe("gen0", &io(0x1234, 2, &[6, 0, 1, 0, 0, 0]), &l)
+        .unwrap();
+    assert!(next.notes.is_empty(), "{:?}", next.notes);
+}

@@ -219,12 +219,7 @@ impl Protocol {
                 "decoder feature disabled",
             ));
         }
-        if bytes.is_empty() {
-            return Err(common::short("protocol", 1));
-        }
-        if bytes.len() > MAX_FRAME {
-            return Err(Error::limit("protocol_input"));
-        }
+        common::admit(bytes)?;
         let mut value = match self {
             Self::Netflow9 => it::netflow(bytes),
             Self::Bgp => it::bgp(bytes),

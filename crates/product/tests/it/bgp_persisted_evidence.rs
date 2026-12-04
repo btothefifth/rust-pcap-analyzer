@@ -185,7 +185,7 @@ fn schema_sample(name: &str, output: &str) {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures/schema_samples")
         .join(format!("{name}.json"));
-    if std::env::var_os("UPDATE_SCHEMA_SAMPLES").is_some() {
+    if std::env::var("UPDATE_SCHEMA_SAMPLES").as_deref() == Ok("1") {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(&path, output).unwrap();
     }

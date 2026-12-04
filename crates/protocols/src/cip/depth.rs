@@ -435,8 +435,10 @@ impl IoSession {
             0..0,
             "explicit_binding_dependency",
         )?;
+        // The sequence is committed only once the whole packet is accepted, so
+        // a refused packet cannot shift continuity for the next one.
         if let Some(seq) = sequence {
-            if let Some(previous) = self.sequences.insert(key, seq) {
+            if let Some(&previous) = self.sequences.get(&key) {
                 if seq != previous.wrapping_add(1) {
                     r.note(
                         Status::Ambiguous,
@@ -464,6 +466,9 @@ impl IoSession {
             p..range.end,
             "bound_io_payload_not_device_state",
         )?;
+        if let Some(seq) = sequence {
+            self.sequences.insert(key, seq);
+        }
         Ok(r)
     }
 }

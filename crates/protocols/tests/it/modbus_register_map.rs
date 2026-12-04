@@ -105,10 +105,38 @@ fn partially_observed_fields_are_incomplete_not_guessed() {
     let ctx = context(vec![field("wide", 101, Scalar::U32, vec![0, 1])], 100, 1);
     let report = depth::decode("modbus.modelled", &bytes, &ctx, &Limits::default()).unwrap();
     assert!(report.fields.iter().all(|f| f.name != "wide"));
+    let partial: Vec<_> = report
+        .notes
+        .iter()
+        .filter(|n| n.status == Status::Incomplete && n.code == "model_field_not_fully_observed")
+        .map(|n| n.range.clone())
+        .collect();
+    // Register 101 is observed at octets 2..4; register 102 is not.
+    assert_eq!(partial, vec![2usize..4]);
+}
+
+#[test]
+fn fields_starting_before_the_observation_are_incomplete_too() {
+    // A u32 at registers 100..=101 when the observation starts at 101: only
+    // its second word was seen, at octets 0..2.
+    let bytes = evidence(&[0x00, 0x01, 0x00, 0x02]);
+    let ctx = context(vec![field("wide", 100, Scalar::U32, vec![0, 1])], 101, 1);
+    let report = depth::decode("modbus.modelled", &bytes, &ctx, &Limits::default()).unwrap();
+    assert!(report.fields.iter().all(|f| f.name != "wide"));
+    let partial: Vec<_> = report
+        .notes
+        .iter()
+        .filter(|n| n.status == Status::Incomplete && n.code == "model_field_not_fully_observed")
+        .map(|n| n.range.clone())
+        .collect();
+    assert_eq!(partial, vec![0usize..2]);
+    // A field wholly before the observation is not mentioned.
+    let ctx = context(vec![field("early", 90, Scalar::U16, vec![0])], 101, 1);
+    let report = depth::decode("modbus.modelled", &bytes, &ctx, &Limits::default()).unwrap();
     assert!(report
         .notes
         .iter()
-        .any(|n| n.status == Status::Incomplete && n.code == "model_field_not_fully_observed"));
+        .all(|n| n.code != "model_field_not_fully_observed"));
 }
 
 #[test]

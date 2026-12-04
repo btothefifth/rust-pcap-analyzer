@@ -3,6 +3,7 @@ use super::Bpdu;
 use crate::framing::*;
 use pcap_evidence_core::Result;
 pub fn stp(b: &[u8]) -> Result<Frame> {
+    crate::framing::admit(b)?;
     need(b, 4, "stp")?;
     if be16(b, 0) != 0 {
         return Err(bad("stp", "invalid protocol identifier"));

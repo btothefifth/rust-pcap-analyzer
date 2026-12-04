@@ -3,6 +3,7 @@
 use crate::framing::*;
 use pcap_evidence_core::{Error, ErrorCode, Result};
 pub fn hart(b: &[u8]) -> Result<Frame> {
+    crate::framing::admit(b)?;
     need(b, 8, "hart_ip")?;
     if b[0] != 1 || b[1] > 2 {
         return Err(bad("hart_ip", "version/type outside subset"));
@@ -20,6 +21,7 @@ pub fn hart(b: &[u8]) -> Result<Frame> {
         .num("sequence", be16(b, 4), 4, 6))
 }
 pub fn fins_udp(b: &[u8]) -> Result<Frame> {
+    crate::framing::admit(b)?;
     need(b, 12, "fins_udp")?;
     if b[0] & 0x80 == 0 || b[1] != 0 || b[2] > 7 {
         return Err(bad("fins_udp", "invalid fixed FINS header"));
@@ -36,6 +38,7 @@ pub fn fins_udp(b: &[u8]) -> Result<Frame> {
     Ok(d)
 }
 pub fn fins_tcp(b: &[u8]) -> Result<Frame> {
+    crate::framing::admit(b)?;
     need(b, 16, "fins_tcp")?;
     if &b[..4] != b"FINS" {
         return Err(bad("fins_tcp", "signature mismatch"));
@@ -53,6 +56,7 @@ pub fn fins_tcp(b: &[u8]) -> Result<Frame> {
         .num("error_code", be32(b, 12), 12, 16))
 }
 pub fn ads(b: &[u8]) -> Result<Frame> {
+    crate::framing::admit(b)?;
     need(b, 38, "ams_tcp")?;
     if le16(b, 0) != 0 {
         return Err(bad("ams_tcp", "reserved field nonzero"));
@@ -78,6 +82,7 @@ pub fn ads(b: &[u8]) -> Result<Frame> {
         .num("invoke_id", le32(b, 34), 34, 38))
 }
 pub fn melsec(b: &[u8]) -> Result<Frame> {
+    crate::framing::admit(b)?;
     need(b, 11, "melsec_3e")?;
     if b[..2] != [0x50, 0] && b[..2] != [0xd0, 0] {
         return Err(bad("melsec_3e", "only binary 3E supported"));
@@ -101,6 +106,7 @@ pub fn melsec(b: &[u8]) -> Result<Frame> {
     })
 }
 pub fn phasor(b: &[u8]) -> Result<Frame> {
+    crate::framing::admit(b)?;
     need(b, 16, "c37118")?;
     if b[0] != 0xaa || b[1] & 0x80 != 0 || b[1] & 15 == 0 {
         return Err(bad("c37118", "sync/version outside subset"));

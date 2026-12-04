@@ -61,10 +61,13 @@ pub enum ControlDefect {
     UFormat,
 }
 
-/// The control field of one complete APDU (`apdu` is exactly the framed unit,
-/// at least [`APCI_LEN`] octets).
-pub fn control(apdu: &[u8]) -> Result<Control, ControlDefect> {
+/// The control field of one complete APDU: `apdu` is exactly a unit
+/// [`ApduFramer`] accepted, so at least [`APCI_LEN`] octets. Crate-private
+/// because it indexes under that precondition; [`frame::iec104`] and
+/// [`depth::control`] frame first.
+pub(crate) fn control(apdu: &[u8]) -> Result<Control, ControlDefect> {
     let b = apdu;
+    debug_assert!(b.len() >= APCI_LEN);
     let le16 = |at: usize| u16::from_le_bytes([b[at], b[at + 1]]);
     if b[2] & 1 == 0 {
         if b[4] & 1 != 0 {

@@ -1,7 +1,7 @@
 //! RFC 1006 TPKT, ISO 8073 COTP, S7 and MMS. The TPKT framer serves the
 //! continuation parser, the envelope framer ([`frame`]) and the depth decoder
 //! ([`depth`]); the S7 header reader serves the last two.
-pub mod continuation;
+pub(crate) mod continuation;
 pub mod depth;
 pub mod frame;
 

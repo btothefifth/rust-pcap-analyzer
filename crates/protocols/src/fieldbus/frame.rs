@@ -3,6 +3,7 @@ use super::{ethercat_datagram, ethercat_header, DatagramDefect};
 use crate::framing::*;
 use pcap_evidence_core::{Error, ErrorCode, Result};
 pub fn ethercat(b: &[u8]) -> Result<Frame> {
+    crate::framing::admit(b)?;
     let Some(h) = ethercat_header(b) else {
         return Err(shortfall("ethercat", 2));
     };
@@ -36,6 +37,7 @@ pub fn ethercat(b: &[u8]) -> Result<Frame> {
         .num("frame_length", (n - 2) as u64, 0, 2))
 }
 pub fn profinet(b: &[u8]) -> Result<Frame> {
+    crate::framing::admit(b)?;
     need(b, 6, "profinet_rt")?;
     let id = be16(b, 0);
     if !(0x8000..=0xfbff).contains(&id) {
@@ -57,6 +59,7 @@ pub fn profinet(b: &[u8]) -> Result<Frame> {
     Ok(d)
 }
 pub fn powerlink(b: &[u8]) -> Result<Frame> {
+    crate::framing::admit(b)?;
     need(b, 3, "powerlink")?;
     let ty = b[0] & 0x7f;
     if ![1, 3, 4, 5, 6, 7].contains(&ty) {

@@ -4,6 +4,7 @@ use crate::framing::*;
 use pcap_evidence_core::{Error, ErrorCode, Result};
 /// GOOSE (`goose`) or sampled values.
 pub fn iec61850(goose: bool, b: &[u8]) -> Result<Frame> {
+    crate::framing::admit(b)?;
     let Some(h) = header(b) else {
         return Err(shortfall("iec61850_header", super::HEADER_LEN));
     };

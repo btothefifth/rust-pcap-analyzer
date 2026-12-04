@@ -4,6 +4,7 @@ use crate::framing::*;
 use crate::{Framer, Framing};
 use pcap_evidence_core::{Error, Result};
 pub fn opc(b: &[u8]) -> Result<Frame> {
+    crate::framing::admit(b)?;
     need(b, 8, "opcua_tcp")?;
     if !matches!(
         &b[..3],

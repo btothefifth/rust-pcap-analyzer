@@ -4,6 +4,7 @@ use crate::framing::*;
 use crate::{Framer, Framing};
 use pcap_evidence_core::{Error, ErrorCode, Result};
 pub fn mms(b: &[u8]) -> Result<Frame> {
+    crate::framing::admit(b)?;
     let t = crate::ber::envelope(b)?;
     if !(0xa0..=0xad).contains(&t.identifier) {
         return Err(bad("mms_pdu", "MMS envelope tag outside subset"));
@@ -22,6 +23,7 @@ pub fn mms(b: &[u8]) -> Result<Frame> {
     Ok(d)
 }
 pub fn s7(b: &[u8]) -> Result<Frame> {
+    crate::framing::admit(b)?;
     need(b, 7, "tpkt_cotp")?;
     let n = match TpktFramer.frame(b) {
         Framing::Invalid(TpktDefect::Header) => {

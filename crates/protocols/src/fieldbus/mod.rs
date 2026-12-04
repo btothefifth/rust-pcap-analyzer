@@ -54,7 +54,9 @@ pub enum DatagramDefect {
 
 /// The datagram whose header starts at `at` in `b` (the framed unit).
 pub fn ethercat_datagram(b: &[u8], at: usize) -> Result<Datagram, DatagramDefect> {
-    if b.len() < at + 10 {
+    // `at <= b.len()` first: a slice is at most isize::MAX octets, so the
+    // offsets below cannot overflow once `at` is inside `b`.
+    if at > b.len() || b.len() - at < 10 {
         return Err(DatagramDefect::ShortHeader);
     }
     let length_word = u16::from_le_bytes([b[at + 6], b[at + 7]]);

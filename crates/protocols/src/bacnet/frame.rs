@@ -3,6 +3,7 @@ use super::{apdu_header_len, npdu, NpduDefect, NpduPart};
 use crate::framing::*;
 use pcap_evidence_core::{Error, ErrorCode, Result};
 pub fn bacnet_ip(b: &[u8]) -> Result<Frame> {
+    crate::framing::admit(b)?;
     need(b, 4, "bvlc")?;
     if b[0] != 0x81 || b[1] > 11 {
         return Err(bad("bvlc", "unsupported BVLC type/function"));
@@ -69,6 +70,7 @@ fn header_crc(b: &[u8]) -> u8 {
     c ^ 0xff
 }
 pub fn mstp(b: &[u8]) -> Result<Frame> {
+    crate::framing::admit(b)?;
     need(b, 8, "mstp_header")?;
     if b[..2] != [0x55, 0xff] {
         return Err(bad("mstp", "bad preamble"));

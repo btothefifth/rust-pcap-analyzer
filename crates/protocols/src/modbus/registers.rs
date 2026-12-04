@@ -207,23 +207,27 @@ pub fn apply_register_map(
         "caller_contract",
     )?;
     for f in &map.fields {
-        if f.address < start_address {
+        // Field and observed registers as half-open ranges of register
+        // addresses; a field that only partly overlaps the observation, on
+        // either side, is noted over the octets that were observed.
+        let observed = usize::from(start_address)..usize::from(start_address) + bytes.len() / 2;
+        let field = usize::from(f.address)..usize::from(f.address) + f.scalar.words();
+        let first = field.start.max(observed.start);
+        let last = field.end.min(observed.end);
+        if first >= last {
             continue;
         }
-        let at = usize::from(f.address - start_address) * 2;
-        let n = f.scalar.words() * 2;
-        if at >= bytes.len() {
-            continue;
-        }
-        if at + n > bytes.len() {
+        if first != field.start || last != field.end {
             r.note(
                 Status::Incomplete,
                 "model_field_not_fully_observed",
-                at,
-                bytes.len(),
+                (first - observed.start) * 2,
+                (last - observed.start) * 2,
             )?;
             continue;
         }
+        let at = (field.start - observed.start) * 2;
+        let n = f.scalar.words() * 2;
         let mut ordered = [0u8; 8];
         for (i, &source) in f.word_order.iter().enumerate() {
             let w = &bytes.data()[at + 2 * source..at + 2 * source + 2];

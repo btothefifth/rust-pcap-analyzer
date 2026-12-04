@@ -2,6 +2,7 @@ use crate::framing::*;
 use pcap_evidence_core::{Error, Result};
 
 pub fn bgp(b: &[u8]) -> Result<Frame> {
+    crate::framing::admit(b)?;
     need(b, 19, "bgp_header")?;
     if b[..16] != [255; 16] {
         return Err(bad("bgp_marker", "invalid marker"));
@@ -105,6 +106,7 @@ fn bgp_attribute_count(b: &[u8], mut p: usize, end: usize) -> Option<u64> {
 }
 
 pub fn netflow(b: &[u8]) -> Result<Frame> {
+    crate::framing::admit(b)?;
     need(b, 20, "netflow9")?;
     if be16(b, 0) != 9 {
         return Err(bad("netflow_version", "not v9"));
@@ -177,6 +179,7 @@ pub fn netflow(b: &[u8]) -> Result<Frame> {
 }
 
 pub fn snmp(b: &[u8]) -> Result<Frame> {
+    crate::framing::admit(b)?;
     let tree = crate::ber::envelope(b)?;
     if tree.identifier != 0x30 || tree.children.len() < 3 {
         return Err(bad(
@@ -270,6 +273,7 @@ pub enum TextProtocol {
     Imap,
 }
 pub fn text_protocol(p: TextProtocol, b: &[u8]) -> Result<Frame> {
+    crate::framing::admit(b)?;
     let (s, n) = line(b)?;
     if s.first().is_some_and(u8::is_ascii_whitespace) {
         return Err(bad(
@@ -398,6 +402,7 @@ pub fn text_protocol(p: TextProtocol, b: &[u8]) -> Result<Frame> {
 }
 
 pub fn tftp(b: &[u8]) -> Result<Frame> {
+    crate::framing::admit(b)?;
     need(b, 2, "tftp")?;
     let op = be16(b, 0);
     let mut d = Frame::new(b.len()).num("opcode", op, 0, 2);
@@ -485,6 +490,7 @@ pub fn tftp(b: &[u8]) -> Result<Frame> {
 }
 
 pub fn telnet(b: &[u8]) -> Result<Frame> {
+    crate::framing::admit(b)?;
     need(b, 2, "telnet_iac")?;
     if b[0] != 255 {
         return Err(bad("telnet", "no IAC framing evidence"));
@@ -525,6 +531,7 @@ pub fn telnet(b: &[u8]) -> Result<Frame> {
 }
 
 pub fn sip(b: &[u8]) -> Result<Frame> {
+    crate::framing::admit(b)?;
     let end = b
         .windows(4)
         .position(|p| p == b"\r\n\r\n")
@@ -639,6 +646,7 @@ pub fn sip(b: &[u8]) -> Result<Frame> {
 }
 
 pub fn rtp(b: &[u8]) -> Result<Frame> {
+    crate::framing::admit(b)?;
     need(b, 12, "rtp")?;
     if b[0] >> 6 != 2 {
         return Err(bad("rtp_version", "not RTP v2"));
@@ -678,6 +686,7 @@ pub fn rtp(b: &[u8]) -> Result<Frame> {
     Ok(d)
 }
 pub fn pptp(b: &[u8]) -> Result<Frame> {
+    crate::framing::admit(b)?;
     need(b, 12, "pptp")?;
     let n = usize::from(be16(b, 0));
     if n < 12 || be16(b, 2) != 1 || be32(b, 4) != 0x1a2b3c4d || be16(b, 10) != 0 {
