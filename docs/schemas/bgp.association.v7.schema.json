@@ -591,6 +591,7 @@
                       "schema": {
                         "enum": [
                           "pcap-evidence.bgp.mrt-session-event.v2",
+                          "pcap-evidence.bgp.mrt-record-summary.v1",
                           "pcap-evidence.bgp.bmp-event.v2",
                           "pcap-evidence.bgp.captured-source-event.v5",
                           "pcap-evidence.bgp.captured-source-event.v6"
@@ -724,6 +725,7 @@
                       "schema": {
                         "enum": [
                           "pcap-evidence.bgp.mrt-session-event.v2",
+                          "pcap-evidence.bgp.mrt-record-summary.v1",
                           "pcap-evidence.bgp.bmp-event.v2",
                           "pcap-evidence.bgp.captured-source-event.v5",
                           "pcap-evidence.bgp.captured-source-event.v6"

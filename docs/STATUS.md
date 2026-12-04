@@ -47,7 +47,9 @@ Left open:
 - Every output id has a schema file. A golden case produces each id except
   `bgp.association.v5` (the flow report, which `bgp associate` writes only when
   the other store yields no internal evidence) and the library-only ids; for
-  those, samples the tests pin are checked instead. The 54 BGP,
+  those, samples the tests pin are checked instead. Two ids no Rust output
+  produces, `container-inspection.v1` and `interpretation.v1`, are checked by
+  the vectors in `tools/tests/` rather than by a golden case. The 54 BGP,
   association-input and DNP3 file reconciliation files were derived from
   outputs (see [schemas/README](schemas/README.md)), so the variants of one id
   share one object with optional members. Open protocol data is checked only

@@ -66,6 +66,25 @@ class EvidenceVersions(unittest.TestCase):
         with self.assertRaises(ValidationError):
             validate(changed, SCHEMA)
 
+    def test_every_written_source_event_is_admitted(self):
+        # An MRT record without a replay event is referenced by its summary.
+        for event in (
+            "pcap-evidence.bgp.mrt-session-event.v2",
+            "pcap-evidence.bgp.mrt-record-summary.v1",
+            "pcap-evidence.bgp.bmp-event.v2",
+            "pcap-evidence.bgp.captured-source-event.v5",
+            "pcap-evidence.bgp.captured-source-event.v6",
+        ):
+            value = full_report()
+            value["selection_notes"][0]["witness"]["source_event"] = {"schema": event}
+            validate(value, SCHEMA)
+        value = full_report()
+        value["selection_notes"][0]["witness"]["source_event"] = {
+            "schema": "pcap-evidence.bgp.route-evidence.v2"
+        }
+        with self.assertRaises(ValidationError):
+            validate(value, SCHEMA)
+
     def test_v3_numeric_witness_indices_are_denied(self):
         for key in ("source_event_index", "source_record_index", "bound_observation_index"):
             changed = full_report()

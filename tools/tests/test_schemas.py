@@ -225,6 +225,35 @@ class GateOutputs(unittest.TestCase):
         # One broken line among NDJSON lines is a failure with its line number.
         self.assertEqual(documents('{"a":1}\nBROKEN JSON\n{"b":2}'), ([{"a": 1}, {"b": 2}], 2))
 
+    def test_nested_ids_split_conditionals_per_id_and_keep_shared_siblings(self):
+        from scripts.check_schemas import nested_ids
+
+        a, b = "pcap-evidence.t.doc.v1", "pcap-evidence.t.doc.v2"
+        shared, only_a, only_b = (f"pcap-evidence.t.{name}.v1" for name in "sxy")
+
+        def pinned(name):
+            return {"properties": {"inner": {"properties": {"schema": {"const": name}}}}}
+
+        schema = {
+            "properties": {"schema": {"enum": [a, b]}},
+            "allOf": [
+                True,
+                {
+                    "if": {"properties": {"schema": {"const": a}}},
+                    "then": pinned(only_a),
+                    "else": pinned(only_b),
+                    **pinned(shared),
+                },
+                {"if": True, "then": True},
+            ],
+        }
+        self.assertEqual(
+            nested_ids({"doc.schema.json": schema}),
+            {a: [shared, only_a], b: [shared, only_b]},
+        )
+        # Boolean root alternatives are read, not dereferenced.
+        self.assertEqual(nested_ids({"doc.schema.json": {"oneOf": [True, pinned(shared)]}}), {})
+
 
 if __name__ == "__main__":
     unittest.main()

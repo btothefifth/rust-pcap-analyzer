@@ -228,6 +228,14 @@ def own_ids(file: str, schema: dict) -> set[str]:
     return own
 
 
+def declares(node: object) -> set[str]:
+    """The ids a (sub)schema's `schema` member names; none for a boolean or
+    member-less schema."""
+    properties = node.get("properties") if isinstance(node, dict) else None
+    schema = properties.get("schema") if isinstance(properties, dict) else None
+    return set(named_ids(schema)) if schema is not None else set()
+
+
 def nested_ids(schemas: dict) -> dict[str, list[str]]:
     """Document id -> the ids its schema file names for nested objects. A file
     whose root alternatives each declare their own id is read per alternative,
@@ -236,10 +244,7 @@ def nested_ids(schemas: dict) -> dict[str, list[str]]:
     for file, schema in schemas.items():
         own = own_ids(file, schema)
         branches = schema.get("oneOf") or schema.get("anyOf") or []
-        declared = [
-            set(named_ids(branch.get("properties", {}).get("schema", {}))) & own
-            for branch in branches
-        ]
+        declared = [declares(branch) & own for branch in branches]
         if branches and all(declared):
             shared = {key: value for key, value in schema.items() if key not in ("oneOf", "anyOf")}
             common = {name for name in named_ids(shared) if ID.fullmatch(name)}
@@ -252,18 +257,24 @@ def nested_ids(schemas: dict) -> dict[str, list[str]]:
             continue
         # `allOf` conditionals on the document's own id: the `then` part
         # belongs to the ids the `if` names, the `else` part to the others.
+        # Everything else in a conditional's `allOf` entry, `if` included,
+        # is shared by every id.
         conditionals = [
-            item
+            (item, own & declares(item["if"]))
             for item in schema.get("allOf", [])
-            if own & set(named_ids(item.get("if", {}).get("properties", {}).get("schema", {})))
+            if isinstance(item, dict) and own & declares(item.get("if"))
         ]
         if conditionals:
             shared = dict(schema)
-            shared["allOf"] = [item for item in schema["allOf"] if item not in conditionals]
+            shared["allOf"] = [
+                {key: value for key, value in item.items() if key not in ("then", "else")}
+                if any(item is conditional for conditional, _ in conditionals)
+                else item
+                for item in schema["allOf"]
+            ]
             common = {name for name in named_ids(shared) if ID.fullmatch(name)}
             per_id = {name: set(common) for name in own}
-            for item in conditionals:
-                named = own & set(named_ids(item["if"]["properties"]["schema"]))
+            for item, named in conditionals:
                 for part, ids in (("then", named), ("else", own - named)):
                     inside = {name for name in named_ids(item.get(part, {})) if ID.fullmatch(name)}
                     for name in ids:
