@@ -1,6 +1,6 @@
 //! Explicit operator models. Wire values and model-dependent engineering values
 //! are separate observations; a write acknowledgment never proves physical motion.
-use super::model::*;
+use crate::depth::model::*;
 use pcap_evidence_core::{json::Json, provenance::EvidenceBytes, sha256, Error, Result};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -158,6 +158,25 @@ pub fn raw_registers(bytes: &EvidenceBytes, limits: &Limits) -> Result<Report> {
     }
     Ok(r)
 }
+/// An operator register model and the request facts it is applied with.
+/// `start_address` and `unit_id` come from the matched request or a separately
+/// attributed operator assertion, never from a read response alone.
+#[derive(Clone, Debug)]
+pub struct RegisterMapping {
+    pub map: DeviceMap,
+    pub start_address: u16,
+    pub unit_id: u8,
+}
+
+/// Register data under the caller's [`RegisterMapping`]; without one there is
+/// no engineering interpretation to report.
+pub fn modelled(bytes: &EvidenceBytes, context: &Context, limits: &Limits) -> Result<Report> {
+    let Some(m) = &context.register_map else {
+        return Err(bad("device_map", 0, "operator register map required"));
+    };
+    apply_register_map(bytes, m.start_address, m.unit_id, &m.map, limits)
+}
+
 /// `start_address` must come from the matched request or a separately attributed
 /// operator assertion. Callers must not invent it from a read response alone.
 pub fn apply_register_map(
@@ -289,91 +308,4 @@ fn float_value(raw: f64, bits: u64, f: &RegisterField) -> Result<Json> {
         ),
         ("finite", raw.is_finite().into()),
     ]))
-}
-
-/// Explicit process-image fields, also usable for negotiated CIP I/O and SV data.
-#[derive(Clone, Debug)]
-pub struct ImageField {
-    pub name: String,
-    pub bit_offset: usize,
-    pub bit_length: usize,
-    pub signed: bool,
-    pub lsb_first: bool,
-}
-pub fn process_image(
-    bytes: &EvidenceBytes,
-    model_id: &str,
-    fields: &[ImageField],
-    limits: &Limits,
-) -> Result<Report> {
-    if model_id.is_empty() || model_id.len() > 128 || fields.len() > limits.elements {
-        return Err(Error::limit("process_image_model"));
-    }
-    let mut r = Report::new("configured.process_image", bytes, limits)?;
-    let model = Json::object([
-        ("id", model_id.into()),
-        (
-            "fields",
-            Json::array(fields.iter().map(|f| {
-                Json::object([
-                    ("name", f.name.clone().into()),
-                    ("bit_offset", f.bit_offset.to_string().into()),
-                    ("bit_length", f.bit_length.into()),
-                    ("signed", f.signed.into()),
-                    ("lsb_first", f.lsb_first.into()),
-                ])
-            })),
-        ),
-    ]);
-    r.add(
-        "model_sha256",
-        sha256::hex(&sha256::digest(
-            model.encode_bounded(limits.output_bytes)?.as_bytes(),
-        ))
-        .into(),
-        0..0,
-        "operator_configuration",
-    )?;
-    for f in fields {
-        let end = f
-            .bit_offset
-            .checked_add(f.bit_length)
-            .ok_or_else(|| Error::limit("image_offset"))?;
-        if f.bit_length == 0 || f.bit_length > 64 || end > bytes.len().saturating_mul(8) {
-            return Err(bad(
-                "process_image",
-                f.bit_offset / 8,
-                "field outside observed image",
-            ));
-        }
-        let mut n = 0u64;
-        for k in 0..f.bit_length {
-            let bit = f.bit_offset + k;
-            let b = bytes.data()[bit / 8];
-            let v = (b >> if f.lsb_first { bit % 8 } else { 7 - bit % 8 }) & 1;
-            if f.lsb_first {
-                n |= u64::from(v) << k;
-            } else {
-                n = (n << 1) | u64::from(v);
-            }
-        }
-        let v = if f.signed {
-            let shift = 64 - f.bit_length;
-            (((n << shift) as i64) >> shift).to_string()
-        } else {
-            n.to_string()
-        };
-        r.add(
-            f.name.clone(),
-            Json::object([
-                ("value", v.into()),
-                ("bit_offset", f.bit_offset.to_string().into()),
-                ("bit_length", f.bit_length.into()),
-                ("physical_state_verified", false.into()),
-            ]),
-            f.bit_offset / 8..end.div_ceil(8),
-            "operator_process_image_map",
-        )?;
-    }
-    Ok(r)
 }

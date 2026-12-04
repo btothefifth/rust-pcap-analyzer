@@ -5,7 +5,6 @@ use pcap_evidence::{
     Result,
 };
 use pcap_evidence_product::deep::{
-    self,
     continuation::{Completed, Parser},
     Context, Limits, Status,
 };
@@ -244,7 +243,7 @@ fn legacy_application_sequence_does_not_decode_a_middle_object_region() {
     let raw = wire("application_first", 1);
     let (link, _) = pcap_evidence::dnp3::parse_link(&raw, 0, 0).unwrap();
     let objects = link.user_data().slice(5..link.user_data().len()).unwrap();
-    let mut sequence = deep::dnp::ApplicationSequence::new(8).unwrap();
+    let mut sequence = pcap_evidence_protocols::dnp3::depth::ApplicationSequence::new(8).unwrap();
     let report = sequence
         .observe(0x8f, 0x81, &objects, &Limits::default())
         .unwrap();

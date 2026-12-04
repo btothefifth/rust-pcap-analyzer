@@ -1,9 +1,13 @@
 //! RFC 1006 TPKT/COTP and constrained ISO/MMS/S7 field decoding.
 //! COTP class-0 DT low sequence bits are not treated as a reorder counter.
-use super::{
+use super::{s7_header, S7Defect, TpktDefect, TpktFramer};
+use crate::{
     ber,
-    model::*,
-    reassembly::{Outcome, Segment, Segments},
+    depth::{
+        model::*,
+        reassembly::{Outcome, Segment, Segments},
+    },
+    Framer, Framing,
 };
 use pcap_evidence_core::{json::Json, provenance::EvidenceBytes, Error, Result};
 use std::collections::BTreeMap;
@@ -16,13 +20,11 @@ pub struct Cotp {
 }
 pub fn cotp(b: &[u8]) -> Result<Cotp> {
     need(b, 7, "tpkt")?;
-    if b[0] != 3 || b[1] != 0 {
-        return Err(bad("tpkt", 0, "unsupported header"));
-    }
-    let n = usize::from(be16(b, 2)?);
-    if n < 7 {
-        return Err(bad("tpkt", 2, "length below minimum"));
-    }
+    let n = match TpktFramer.frame(b) {
+        Framing::Invalid(TpktDefect::Header) => return Err(bad("tpkt", 0, "unsupported header")),
+        Framing::Invalid(TpktDefect::Short) => return Err(bad("tpkt", 2, "length below minimum")),
+        Framing::NeedMore { minimum_total: n } | Framing::Unit { length: n } => n,
+    };
     need(b, n, "tpkt")?;
     let h = usize::from(b[4]) + 5;
     if h > n || h < 7 {
@@ -354,22 +356,19 @@ pub fn mms(bytes: &EvidenceBytes, l: &Limits) -> Result<Report> {
 }
 pub fn s7(bytes: &EvidenceBytes, l: &Limits) -> Result<Report> {
     let b = bytes.data();
-    need(b, 10, "s7_header")?;
-    if b[0] != 0x32 {
-        return Err(bad("s7", 0, "protocol ID"));
-    }
-    let ros = b[1];
-    let header = if matches!(ros, 2 | 3) { 12 } else { 10 };
-    need(b, header, "s7_header")?;
-    let plen = usize::from(be16(b, 6)?);
-    let dlen = usize::from(be16(b, 8)?);
-    let end = header + plen + dlen;
+    let h = match s7_header(b) {
+        Ok(h) => h,
+        Err(S7Defect::Short { .. }) => return Err(truncated(b, "s7_header")),
+        Err(S7Defect::ProtocolId) => return Err(bad("s7", 0, "protocol ID")),
+    };
+    let (ros, header, plen) = (h.rosctr, h.length, h.parameter_length);
+    let end = h.total();
     if end != b.len() {
         return Err(bad("s7_length", 6, "lengths do not match TSDU"));
     }
     let mut r = Report::new("s7", bytes, l)?;
     r.u("rosctr", u64::from(ros), 1..2)?;
-    r.u("pdu_reference", u64::from(be16(b, 4)?), 4..6)?;
+    r.u("pdu_reference", u64::from(h.reference), 4..6)?;
     if header == 12 {
         r.u("error_class", u64::from(b[10]), 10..11)?;
         r.u("error_code", u64::from(b[11]), 11..12)?;

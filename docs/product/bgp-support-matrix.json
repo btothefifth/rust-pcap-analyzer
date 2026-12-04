@@ -32,7 +32,7 @@
         "crates/bgp/src/wire/producer.rs",
         "crates/bgp/src/wire/mod.rs",
         "crates/bgp/src/session/decode.rs",
-        "crates/product/src/protocols/it.rs"
+        "crates/protocols/src/it.rs"
       ],
       "tests": [
         "crates/product/tests/it/bgp_producer.rs",

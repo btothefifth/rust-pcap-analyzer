@@ -1,5 +1,7 @@
 //! EtherNet/IP envelopes, ordered CIP paths and explicit connected-I/O bindings.
-use super::model::*;
+use super::{cpf_item, CpfDefect, EncapsulationFramer};
+use crate::depth::model::*;
+use crate::{Framer, Framing};
 use pcap_evidence_core::{json::Json, provenance::EvidenceBytes, sha256, Error, Result};
 use std::collections::BTreeMap;
 
@@ -236,8 +238,7 @@ pub fn message(b: &[u8], base: usize, l: &Limits) -> Result<Json> {
 pub fn decode(bytes: &EvidenceBytes, l: &Limits) -> Result<Report> {
     let b = bytes.data();
     need(b, 24, "enip")?;
-    let n = 24 + usize::from(le16(b, 2)?);
-    if n != b.len() {
+    if !matches!(EncapsulationFramer.frame(b), Framing::Unit { length } if length == b.len()) {
         return Err(bad("enip", 2, "length does not match framed unit"));
     }
     if le32(b, 20)? != 0 {
@@ -276,10 +277,12 @@ pub fn decode(bytes: &EvidenceBytes, l: &Limits) -> Result<Report> {
     }
     let mut at = 32;
     for i in 0..count {
-        let ty = le16(b, at)?;
-        let n = usize::from(le16(b, at + 2)?);
-        at += 4;
-        need(b, at + n, "cpf_item")?;
+        let item = cpf_item(b, at).map_err(|defect| match defect {
+            CpfDefect::ShortHeader => truncated(b, "u16"),
+            CpfDefect::ShortData { .. } => truncated(b, "cpf_item"),
+        })?;
+        let (ty, n) = (item.type_id, item.data.len());
+        at = item.data.start;
         let v = match ty {
             0xa1 if n == 4 => Json::object([("connection_id", le32(b, at)?.to_string().into())]),
             0x8002 if n == 8 => Json::object([
@@ -378,10 +381,12 @@ impl IoSession {
         let mut sequence = None;
         let mut data = None;
         for _ in 0..count {
-            let ty = le16(b, at)?;
-            let n = usize::from(le16(b, at + 2)?);
-            at += 4;
-            need(b, at + n, "io_cpf")?;
+            let item = cpf_item(b, at).map_err(|defect| match defect {
+                CpfDefect::ShortHeader => truncated(b, "u16"),
+                CpfDefect::ShortData { .. } => truncated(b, "io_cpf"),
+            })?;
+            let (ty, n) = (item.type_id, item.data.len());
+            at = item.data.start;
             match ty {
                 0xa1 if n == 4 => {
                     if id.replace(le32(b, at)?).is_some() {

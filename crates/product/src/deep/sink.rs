@@ -414,9 +414,9 @@ pub struct DeepSink<'a> {
     map: PacketMap,
     limits: Limits,
     context: Context,
-    iec: BTreeMap<u64, super::iec104::Session>,
-    bacnet: super::bacnet::Session,
-    dnp_file: super::dnp_file::FileReconciler,
+    iec: BTreeMap<u64, pcap_evidence_protocols::iec104::depth::Session>,
+    bacnet: pcap_evidence_protocols::bacnet::depth::Session,
+    dnp_file: pcap_evidence_protocols::dnp3::file::FileReconciler,
     bgp: pcap_evidence_bgp::pipeline::manager::CapturedSessionManager,
     bgp_seen: BTreeSet<u64>,
     flow_endpoints: BTreeMap<u64, (std::net::IpAddr, std::net::IpAddr)>,
@@ -436,7 +436,7 @@ impl<'a> DeepSink<'a> {
     ) -> Result<Self> {
         limits.validate()?;
         let map = PacketMap::create(source, map_path, disk_budget, inner.run_id())?;
-        let bacnet = super::bacnet::Session::new(limits.clone())?;
+        let bacnet = pcap_evidence_protocols::bacnet::depth::Session::new(limits.clone())?;
         let bgp = pcap_evidence_bgp::pipeline::manager::CapturedSessionManager::new(
             map.namespace(),
             inner.run_id().to_owned(),
@@ -449,7 +449,7 @@ impl<'a> DeepSink<'a> {
             context,
             iec: BTreeMap::new(),
             bacnet,
-            dnp_file: super::dnp_file::FileReconciler::new(),
+            dnp_file: pcap_evidence_protocols::dnp3::file::FileReconciler::new(),
             bgp,
             bgp_seen: BTreeSet::new(),
             flow_endpoints: BTreeMap::new(),
@@ -566,7 +566,11 @@ impl<'a> DeepSink<'a> {
                 set(
                     &mut own.data,
                     "depth_observation",
-                    outcome(super::zigbee::decode(&raw, link == 195, &self.limits)),
+                    outcome(pcap_evidence_protocols::zigbee::decode(
+                        &raw,
+                        link == 195,
+                        &self.limits,
+                    )),
                 )?;
             }
         }
@@ -641,7 +645,8 @@ impl<'a> DeepSink<'a> {
         if e.kind == EventKind::Boundary {
             self.iec.clear();
             self.flow_endpoints.clear();
-            self.bacnet = super::bacnet::Session::new(self.limits.clone())?;
+            self.bacnet =
+                pcap_evidence_protocols::bacnet::depth::Session::new(self.limits.clone())?;
             self.dnp_file.reset();
             self.bgp_pending_boundaries.clear();
             self.bgp_pending_count = 0;
@@ -684,7 +689,11 @@ impl<'a> DeepSink<'a> {
                         )?;
                         let f = u8::try_from(number(get(fragment, "function"))?)
                             .map_err(|_| Error::limit("dnp_function"))?;
-                        results.push(outcome(super::dnp::objects(&raw, f, &self.limits)));
+                        results.push(outcome(pcap_evidence_protocols::dnp3::depth::objects(
+                            &raw,
+                            f,
+                            &self.limits,
+                        )));
                     }
                     set(&mut own.data, "depth_fragments", Json::Array(results))?;
                 }
@@ -696,14 +705,18 @@ impl<'a> DeepSink<'a> {
                         set(
                             &mut own.data,
                             "depth_assembled",
-                            outcome(super::dnp::objects(&raw, function, &self.limits)),
+                            outcome(pcap_evidence_protocols::dnp3::depth::objects(
+                                &raw,
+                                function,
+                                &self.limits,
+                            )),
                         )?;
                         let source = u16::try_from(number(get(&e.data, "source"))?)
                             .map_err(|_| Error::limit("dnp_source"))?;
                         let destination = u16::try_from(number(get(&e.data, "destination"))?)
                             .map_err(|_| Error::limit("dnp_destination"))?;
                         if let Some(reconciliation) = self.dnp_file.observe(
-                            super::dnp_file::Observation {
+                            pcap_evidence_protocols::dnp3::file::Observation {
                                 session: e.session.unwrap_or(0),
                                 direction: e.direction.unwrap_or(0),
                                 source,
@@ -882,7 +895,7 @@ impl<'a> DeepSink<'a> {
                 };
                 set(&mut own.data, "depth_observation", outcome(result))?;
                 if protocol == "bacnet_ip" && e.session.is_some() {
-                    if let Ok(a) = super::bacnet::apdu(raw.data()) {
+                    if let Ok(a) = pcap_evidence_protocols::bacnet::depth::apdu(raw.data()) {
                         if a.sequence.is_some() && matches!(a.kind, 0 | 3) {
                             let key =
                                 format!("{}:{}", e.session.unwrap_or(0), e.direction.unwrap_or(0));
@@ -891,8 +904,11 @@ impl<'a> DeepSink<'a> {
                             let v = match s {
                                 Ok(s) => {
                                     let tags = if let Some(ref assembled) = s.completed {
-                                        match super::bacnet::tags(assembled.data(), 0, &self.limits)
-                                        {
+                                        match pcap_evidence_protocols::bacnet::depth::tags(
+                                            assembled.data(),
+                                            0,
+                                            &self.limits,
+                                        ) {
                                             Ok(t) => Json::array(
                                                 t.iter().map(|x| x.json(assembled.data())),
                                             ),
@@ -1382,7 +1398,7 @@ mod tests {
     #[test]
     fn bgp_protocol_issue_scope_pending_and_identical_replay() {
         with_test_sink(Limits::default(), &[], |sink, _| {
-            let mut iec = super::super::iec104::Session::default();
+            let mut iec = pcap_evidence_protocols::iec104::depth::Session::default();
             iec.active = Some(true);
             sink.iec.insert(9, iec);
             let iec_before = sink.iec[&9].json();

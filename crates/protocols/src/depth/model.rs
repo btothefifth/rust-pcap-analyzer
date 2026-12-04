@@ -1,7 +1,7 @@
 use pcap_evidence_core::{json::Json, provenance::EvidenceBytes, sha256, Error, Result};
 use std::ops::Range;
 
-pub use pcap_evidence_core::depth::{bad, be16, be32, need, Limits};
+pub use pcap_evidence_core::depth::{bad, be16, be32, need, truncated, Limits};
 
 pub const VERSION: &str = "pcap-evidence.depth.v1";
 #[derive(Clone, Debug, Default)]
@@ -10,6 +10,8 @@ pub struct Context {
     /// Explicitly established security mode, never inferred from plausible plaintext.
     pub ua_security_none: bool,
     pub fcs_present: bool,
+    /// Operator-supplied Modbus register model for `modbus.modelled`.
+    pub register_map: Option<crate::modbus::registers::RegisterMapping>,
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Status {

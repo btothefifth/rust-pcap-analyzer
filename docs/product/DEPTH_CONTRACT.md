@@ -120,9 +120,9 @@ The IEC104 session observer clears pending STARTDT requests in both directions
 when the caller reports a transport gap; a later confirmation cannot inherit
 the preceding request, and the session remains tainted. A fresh captured
 request/confirmation pair can still be observed after that boundary. The public
-`deep::iso::CotpSession` assigns logical DT ordinals independently for each
-caller-supplied scope. Completion, a gap, or a rejected push in one scope does
-not advance or reset another scope's pending TSDU.
+`pcap_evidence_protocols::iso::depth::CotpSession` assigns logical DT ordinals
+independently for each caller-supplied scope. Completion, a gap, or a rejected
+push in one scope does not advance or reset another scope's pending TSDU.
 
 OPC UA DiagnosticInfo preserves the encoded string-table indices, including
 recursive inner diagnostics and Read/Write result diagnostics. In

@@ -53,7 +53,7 @@ impl Context {
     }
 }
 #[derive(Clone, Copy)]
-enum Shape {
+pub(crate) enum Shape {
     Packed {
         bits: u8,
     },
@@ -83,7 +83,7 @@ enum Shape {
     Attribute,
     ControlRelayOutput,
 }
-fn shape(group: u8, variation: u8) -> Option<Shape> {
+pub(crate) fn shape(group: u8, variation: u8) -> Option<Shape> {
     Some(match (group, variation) {
         (0, 0..=253 | 255) => Shape::Attribute,
         (1 | 10 | 80, 1) => Shape::Packed { bits: 1 },

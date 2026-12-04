@@ -3,7 +3,7 @@ use super::*;
 
 #[test]
 fn cip_multiple_service_rejections_preserve_status_without_a_service_table() {
-    use deep::cip;
+    use pcap_evidence_protocols::cip::depth as cip;
     let limits = Limits::default();
     for message in [&[0x8a, 0, 8, 0][..], &[0x8a, 0, 4, 1, 0x34, 0x12, 0xff][..]] {
         let decoded = cip::message(message, 40, &limits).unwrap();

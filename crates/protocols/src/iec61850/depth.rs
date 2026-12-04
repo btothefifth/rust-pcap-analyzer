@@ -1,12 +1,15 @@
-use super::{ber, model::*};
-use pcap_evidence_core::{json::Json, provenance::EvidenceBytes, sha256, Error, Result};
-use std::collections::BTreeMap;
+use super::{header, MIN_APDU_LEN};
+use crate::{ber, depth::model::*};
+use pcap_evidence_core::{json::Json, provenance::EvidenceBytes, Error, Result};
 
 pub fn decode(protocol: &str, bytes: &EvidenceBytes, l: &Limits) -> Result<Report> {
     let b = bytes.data();
-    need(b, 10, "iec61850_header")?;
-    let n = usize::from(be16(b, 2)?);
-    if n > b.len() || n < 10 {
+    need(b, MIN_APDU_LEN, "iec61850_header")?;
+    let Some(h) = header(b) else {
+        return Err(truncated(b, "iec61850_header"));
+    };
+    let n = h.length;
+    if n > b.len() || n < MIN_APDU_LEN {
         return Err(bad("iec61850_length", 2, "invalid declared APDU size"));
     }
     let mut r = Report::new(
@@ -18,7 +21,7 @@ pub fn decode(protocol: &str, bytes: &EvidenceBytes, l: &Limits) -> Result<Repor
         bytes,
         l,
     )?;
-    r.u("app_id", u64::from(be16(b, 0)?), 0..2)?;
+    r.u("app_id", u64::from(h.app_id), 0..2)?;
     r.add(
         "reserved_or_security_fields",
         hex(&b[4..8]),
@@ -268,134 +271,4 @@ pub fn decode(protocol: &str, bytes: &EvidenceBytes, l: &Limits) -> Result<Repor
         )?;
     }
     Ok(r)
-}
-#[derive(Clone)]
-struct GooseState {
-    st: u32,
-    sq: u32,
-    conf: u32,
-    hash: [u8; 32],
-    expires: Option<i128>,
-    last: Option<i128>,
-}
-pub struct Observer {
-    states: BTreeMap<String, GooseState>,
-    max: usize,
-}
-impl Observer {
-    pub fn new(max: usize) -> Result<Self> {
-        if max == 0 || max > 65536 {
-            return Err(Error::limit("goose_states"));
-        }
-        Ok(Self {
-            states: BTreeMap::new(),
-            max,
-        })
-    }
-    /// Caller key includes L2 producer, VLAN, appId and gocbRef, not just stNum.
-    pub fn observe(
-        &mut self,
-        key: &str,
-        bytes: &EvidenceBytes,
-        time_ns: Option<i128>,
-        l: &Limits,
-    ) -> Result<Report> {
-        let mut r = decode("goose", bytes, l)?;
-        if key.len() > 512 || key.is_empty() {
-            return Err(Error::limit("goose_key"));
-        }
-        let lookup = |name: &str| -> Result<u32> {
-            let values: Vec<_> = r.fields.iter().filter(|f| f.name == name).collect();
-            if values.len() != 1 {
-                return Err(bad("goose_state", 0, "missing or duplicate field"));
-            }
-            u32::try_from(number(Some(&values[0].value))?)
-                .map_err(|_| Error::limit("goose_counter"))
-        };
-        let (st, sq, conf, ttl) = (
-            lookup("st_num")?,
-            lookup("sq_num")?,
-            lookup("conf_rev")?,
-            lookup("time_allowed_to_live_ms")?,
-        );
-        let data = r
-            .fields
-            .iter()
-            .find(|f| f.name == "all_data")
-            .ok_or_else(|| bad("goose_state", 0, "missing dataset"))?;
-        let hash = sha256::digest(&bytes.data()[data.range.clone()]);
-        if let Some(old) = self.states.get(key) {
-            if time_ns.zip(old.last).is_some_and(|(now, last)| now < last) {
-                r.note(Status::Ambiguous, "capture_time_reversal", 0, bytes.len())?;
-            }
-            if time_ns.zip(old.expires).is_some_and(|(now, end)| now > end) {
-                r.note(
-                    Status::Incomplete,
-                    "advertised_ttl_expired_before_observation",
-                    0,
-                    bytes.len(),
-                )?;
-            }
-            if conf != old.conf {
-                r.note(
-                    Status::Candidate,
-                    "dataset_configuration_changed",
-                    0,
-                    bytes.len(),
-                )?;
-            }
-            if st == old.st && hash != old.hash {
-                r.note(
-                    Status::Ambiguous,
-                    "dataset_changed_without_state_number",
-                    0,
-                    bytes.len(),
-                )?;
-            }
-            if st == old.st && sq <= old.sq {
-                r.note(
-                    Status::Ambiguous,
-                    "repeated_or_reordered_sequence",
-                    0,
-                    bytes.len(),
-                )?;
-            }
-            if st != old.st && sq != 0 {
-                r.note(
-                    Status::Incomplete,
-                    "new_state_first_transmission_not_observed",
-                    0,
-                    bytes.len(),
-                )?;
-            }
-        } else if self.states.len() >= self.max {
-            return Err(Error::limit("goose_states"));
-        }
-        let expires = time_ns.and_then(|x| x.checked_add(i128::from(ttl) * 1_000_000));
-        self.states.insert(
-            key.into(),
-            GooseState {
-                st,
-                sq,
-                conf,
-                hash,
-                expires,
-                last: time_ns,
-            },
-        );
-        r.add(
-            "observation_state",
-            Json::object([
-                (
-                    "expiry_ns",
-                    expires.map_or(Json::Null, |x| x.to_string().into()),
-                ),
-                ("wall_clock_used", false.into()),
-                ("subscriber_behavior_verified", false.into()),
-            ]),
-            0..0,
-            "capture_driven_advertisement_tracking",
-        )?;
-        Ok(r)
-    }
 }

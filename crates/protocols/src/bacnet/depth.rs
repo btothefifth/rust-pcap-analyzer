@@ -1,6 +1,7 @@
 //! BACnet/IP NPDU/APDU, service tags and bounded segmentation observations.
 //! No serial acquisition, fabricated object catalog or unobserved property values.
-use super::{
+use super::{NpduDefect, NpduPart};
+use crate::depth::{
     model::*,
     reassembly::{Outcome, Segment, Segments},
 };
@@ -209,52 +210,43 @@ pub fn apdu(b: &[u8]) -> Result<Apdu> {
         9..=11 => 4,
         _ => return Err(bad("bvlc", 1, "management BVLC outside APDU path")),
     };
-    need(b, at + 2, "npdu")?;
-    if b[at] != 1 {
-        return Err(bad("npdu", at, "unsupported version"));
-    }
-    let control = b[at + 1];
-    if control & 0x50 != 0 {
-        return Err(bad("npdu", at + 1, "reserved control bits"));
-    }
+    let net = super::npdu(b, at).map_err(|defect| match defect {
+        NpduDefect::Short { part, .. } => truncated(
+            b,
+            match part {
+                NpduPart::Header => "npdu",
+                NpduPart::Destination => "npdu_destination",
+                NpduPart::Source => "npdu_source",
+                NpduPart::Hop => "hop_count",
+            },
+        ),
+        NpduDefect::Version { at } => bad("npdu", at, "unsupported version"),
+        NpduDefect::ReservedBits { at } => bad("npdu", at, "reserved control bits"),
+        NpduDefect::EmptySource { at } => bad("npdu_source", at, "empty source address"),
+    })?;
     let mut routing = vec![u8::from(b[1] == 4)];
     if b[1] == 4 {
         routing.extend_from_slice(&b[4..10]);
     }
-    routing.push(u8::from(control & 32 != 0));
-    at += 2;
-    if control & 32 != 0 {
-        need(b, at + 3, "npdu_destination")?;
-        let len = usize::from(b[at + 2]);
-        need(b, at + 3 + len, "npdu_destination")?;
-        routing.extend_from_slice(&b[at..at + 3 + len]);
-        at += 3 + len;
-    }
-    routing.push(u8::from(control & 8 != 0));
-    if control & 8 != 0 {
-        need(b, at + 3, "npdu_source")?;
-        let len = usize::from(b[at + 2]);
-        if len == 0 {
-            return Err(bad("npdu_source", at, "empty source address"));
+    for part in [&net.destination, &net.source] {
+        routing.push(u8::from(part.is_some()));
+        if let Some(range) = part {
+            routing.extend_from_slice(&b[range.clone()]);
         }
-        need(b, at + 3 + len, "npdu_source")?;
-        routing.extend_from_slice(&b[at..at + 3 + len]);
-        at += 3 + len;
     }
-    if control & 32 != 0 {
-        need(b, at + 1, "hop_count")?;
-        at += 1;
-    }
-    if control & 128 != 0 {
+    at = net.payload;
+    if net.network_message() {
         return Err(bad("npdu", at, "network management not APDU"));
     }
     need(b, at + 1, "apdu")?;
     let kind = b[at] >> 4;
     let segmented = b[at] & 8 != 0;
     let more = b[at] & 4 != 0;
+    let Some(n) = super::apdu_header_len(b[at]) else {
+        return Err(bad("apdu", at, "unknown PDU type"));
+    };
     let (header, invoke, service, sequence, window) = match kind {
         0 => {
-            let n = if segmented { 6 } else { 4 };
             need(b, at + n, "confirmed_request")?;
             (
                 n,
@@ -265,15 +257,14 @@ pub fn apdu(b: &[u8]) -> Result<Apdu> {
             )
         }
         1 => {
-            need(b, at + 2, "unconfirmed_request")?;
-            (2, None, Some(b[at + 1]), None, None)
+            need(b, at + n, "unconfirmed_request")?;
+            (n, None, Some(b[at + 1]), None, None)
         }
         2 | 5 => {
-            need(b, at + 3, "ack_or_error")?;
-            (3, Some(b[at + 1]), Some(b[at + 2]), None, None)
+            need(b, at + n, "ack_or_error")?;
+            (n, Some(b[at + 1]), Some(b[at + 2]), None, None)
         }
         3 => {
-            let n = if segmented { 5 } else { 3 };
             need(b, at + n, "complex_ack")?;
             (
                 n,
@@ -284,14 +275,13 @@ pub fn apdu(b: &[u8]) -> Result<Apdu> {
             )
         }
         4 => {
-            need(b, at + 4, "segment_ack")?;
-            (4, Some(b[at + 1]), None, Some(b[at + 2]), Some(b[at + 3]))
+            need(b, at + n, "segment_ack")?;
+            (n, Some(b[at + 1]), None, Some(b[at + 2]), Some(b[at + 3]))
         }
-        6 | 7 => {
-            need(b, at + 3, "reject_abort")?;
-            (3, Some(b[at + 1]), None, None, None)
+        _ => {
+            need(b, at + n, "reject_abort")?;
+            (n, Some(b[at + 1]), None, None, None)
         }
-        _ => return Err(bad("apdu", at, "unknown PDU type")),
     };
     if window.is_some_and(|w| w == 0 || w > 127) {
         return Err(bad("bacnet_segment_window", at, "window outside 1..127"));

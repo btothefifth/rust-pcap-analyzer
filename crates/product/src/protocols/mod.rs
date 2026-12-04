@@ -1,13 +1,13 @@
 //! Bounded independently implemented framing subsets; no endpoint simulation.
 //! Per-field offsets describe the current message, never an invented packet.
-mod common;
-mod industrial;
-mod it;
-mod semantic_fields;
-pub use common::{ber, BerElement};
 use pcap_evidence_core::{json::Json, Error, ErrorCode, Result};
+use pcap_evidence_protocols::framing as common;
+pub use pcap_evidence_protocols::framing::{Field, Frame, MAX_FRAME};
+use pcap_evidence_protocols::it::{self, TextProtocol};
+use pcap_evidence_protocols::{
+    bacnet, cip, fieldbus, iec104, iec61850, industrial, iso, opcua, stp,
+};
 
-pub const MAX_FRAME: usize = 65536;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Protocol {
     Netflow9,
@@ -42,13 +42,6 @@ pub enum Protocol {
     Stp,
 }
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct Field {
-    pub name: &'static str,
-    pub value: Json,
-    pub start: usize,
-    pub end: usize,
-}
-#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Decoded {
     pub protocol: Protocol,
     pub consumed: usize,
@@ -58,44 +51,20 @@ pub struct Decoded {
     pub support: &'static str,
 }
 impl Decoded {
-    pub(crate) fn new(protocol: Protocol, consumed: usize) -> Self {
+    fn new(protocol: Protocol, frame: Frame) -> Self {
+        let Frame {
+            consumed,
+            fields,
+            issues,
+            support,
+        } = frame;
         Self {
             protocol,
             consumed,
-            fields: Vec::new(),
-            issues: Vec::new(),
-            support: "metadata-only",
+            fields,
+            issues,
+            support,
         }
-    }
-    pub(crate) fn num(
-        mut self,
-        name: &'static str,
-        n: impl Into<u64>,
-        start: usize,
-        end: usize,
-    ) -> Self {
-        self.fields.push(Field {
-            name,
-            value: n.into().to_string().into(),
-            start,
-            end,
-        });
-        self
-    }
-    pub(crate) fn text(
-        mut self,
-        name: &'static str,
-        value: impl Into<String>,
-        start: usize,
-        end: usize,
-    ) -> Self {
-        self.fields.push(Field {
-            name,
-            value: Json::String(value.into()),
-            start,
-            end,
-        });
-        self
     }
     pub fn json(&self) -> Json {
         Json::object([
@@ -260,16 +229,39 @@ impl Protocol {
             Self::Netflow9 => it::netflow(bytes),
             Self::Bgp => it::bgp(bytes),
             Self::Snmp => it::snmp(bytes),
-            Self::Ftp | Self::Pop3 | Self::Imap => it::text_protocol(self, bytes),
+            Self::Ftp => it::text_protocol(TextProtocol::Ftp, bytes),
+            Self::Pop3 => it::text_protocol(TextProtocol::Pop3, bytes),
+            Self::Imap => it::text_protocol(TextProtocol::Imap, bytes),
             Self::Tftp => it::tftp(bytes),
             Self::Telnet => it::telnet(bytes),
             Self::Sip => it::sip(bytes),
             Self::Rtp => it::rtp(bytes),
             Self::Pptp => it::pptp(bytes),
-            Self::Stp => it::stp(bytes),
-            _ => industrial::decode(self, bytes),
+            Self::Stp => stp::frame::stp(bytes),
+            Self::BacnetIp => bacnet::frame::bacnet_ip(bytes),
+            Self::BacnetMstp => bacnet::frame::mstp(bytes),
+            Self::Enip => cip::frame::enip(bytes),
+            Self::Goose => iec61850::frame::iec61850(true, bytes),
+            Self::SampledValues => iec61850::frame::iec61850(false, bytes),
+            Self::Mms => iso::frame::mms(bytes),
+            Self::Iec104 => iec104::frame::iec104(bytes),
+            Self::S7 => iso::frame::s7(bytes),
+            Self::HartIp => industrial::hart(bytes),
+            Self::FinsUdp => industrial::fins_udp(bytes),
+            Self::FinsTcp => industrial::fins_tcp(bytes),
+            Self::Ads => industrial::ads(bytes),
+            Self::OpcUa => opcua::frame::opc(bytes),
+            Self::Melsec => industrial::melsec(bytes),
+            Self::Synchrophasor => industrial::phasor(bytes),
+            Self::Ethercat => fieldbus::frame::ethercat(bytes),
+            Self::Profinet => fieldbus::frame::profinet(bytes),
+            Self::Powerlink => fieldbus::frame::powerlink(bytes),
         }?;
-        semantic_fields::extend(self, bytes, &mut value)?;
+        match self {
+            Self::BacnetIp => bacnet::service::extend_bacnet_ip(bytes, &mut value)?,
+            Self::Enip => cip::service::extend_enip(bytes, &mut value)?,
+            _ => {}
+        }
         if value.consumed == 0
             || value.consumed > bytes.len()
             || value
@@ -291,6 +283,6 @@ impl Protocol {
                 "repeated semantic field requires explicit alternative representation",
             ));
         }
-        Ok(value)
+        Ok(Decoded::new(self, value))
     }
 }

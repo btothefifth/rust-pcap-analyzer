@@ -1,39 +1,21 @@
 //! IEC 60870-5-104 APCI and a bounded ASDU information-object subset.
 //! Sequence and command observations are not proof that a controlled process moved.
-use super::model::*;
+pub use super::Control;
+use super::{ApduFramer, ControlDefect};
+use crate::depth::model::*;
+use crate::{Framer, Framing};
 use pcap_evidence_core::{json::Json, provenance::EvidenceBytes, Error, Result};
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum Control {
-    I { send: u16, receive: u16 },
-    S { receive: u16 },
-    U { function: u8 },
-}
+/// The control field of one APDU that fills `b` exactly.
 pub fn control(b: &[u8]) -> Result<Control> {
     need(b, 6, "iec104_apci")?;
-    if b[0] != 0x68 || usize::from(b[1]) + 2 != b.len() || b[1] < 4 || b[1] > 253 {
+    if !matches!(ApduFramer.frame(b), Framing::Unit { length } if length == b.len()) {
         return Err(bad("iec104_apci", 0, "invalid start/length"));
     }
-    if b[2] & 1 == 0 {
-        if b[4] & 1 != 0 {
-            return Err(bad("iec104_i", 4, "receive low bit set"));
-        }
-        Ok(Control::I {
-            send: le16(b, 2)? >> 1,
-            receive: le16(b, 4)? >> 1,
-        })
-    } else if b[2] & 3 == 1 {
-        if b[2] != 1 || b[3] != 0 || b[4] & 1 != 0 || b.len() != 6 {
-            return Err(bad("iec104_s", 2, "invalid S-format"));
-        }
-        Ok(Control::S {
-            receive: le16(b, 4)? >> 1,
-        })
-    } else {
-        if b[3..6] != [0, 0, 0] || b.len() != 6 || ![7, 11, 19, 35, 67, 131].contains(&b[2]) {
-            return Err(bad("iec104_u", 2, "invalid U-format"));
-        }
-        Ok(Control::U { function: b[2] })
-    }
+    super::control(b).map_err(|defect| match defect {
+        ControlDefect::OddReceive => bad("iec104_i", 4, "receive low bit set"),
+        ControlDefect::SFormat => bad("iec104_s", 2, "invalid S-format"),
+        ControlDefect::UFormat => bad("iec104_u", 2, "invalid U-format"),
+    })
 }
 fn shape(ty: u8) -> Option<(usize, &'static str, usize)> {
     Some(match ty {

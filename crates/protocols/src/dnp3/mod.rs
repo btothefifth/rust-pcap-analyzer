@@ -7,6 +7,9 @@
 //! fragments, and [`app`] assembles fragments into messages.
 pub mod app;
 pub mod confirm;
+pub mod continuation;
+pub mod depth;
+pub mod file;
 pub mod link;
 pub mod objects;
 pub mod opacity;
