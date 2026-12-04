@@ -9,8 +9,8 @@
 //! stream analysed.
 //!
 //! The sink reads the stream's typed event data, never its JSON rendering.
-//! Each protocol family is one [`Family`]: the state it keeps across events
-//! and the fields it adds to them. BGP's is [`bgp::Bgp`].
+//! Each protocol family is one `Family`: the state it keeps across events
+//! and the fields it adds to them. BGP's is in `sink/bgp.rs`.
 use super::{model::*, Context, Limits};
 use pcap_evidence_core::{
     json::Json,
