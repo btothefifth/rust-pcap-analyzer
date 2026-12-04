@@ -40,8 +40,10 @@ fn fixture(name: &str) -> Vec<u8> {
 }
 
 fn product(source: &[u8]) -> Tap {
-    let mut config = StreamConfig::default();
-    config.max_detectors = 64;
+    let config = StreamConfig {
+        max_detectors: 64,
+        ..StreamConfig::default()
+    };
     let registry = registry::registry(&config, "ics-full").unwrap();
     let mut tap = Tap::default();
     {
