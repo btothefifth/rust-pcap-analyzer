@@ -49,11 +49,8 @@ Left open:
   produces it. The 54 BGP, association-input and DNP3 file reconciliation
   files were derived from outputs (see [schemas/README](schemas/README.md)),
   so the variants of one id share one object with optional members. Open
-  protocol data is checked only for the integer rule. Ids that only the
-  library API returns have no file: `bgp.replay-feed.v1`,
-  `bgp.replay-receipt.v1` and `bgp.replay-association.v1` (`analysis::replay`),
-  `bgp.candidate-boundary.v1` (a caller-asserted `Observation::reset`) and
-  `register-model.v1` (a Modbus register map supplied in code).
+  protocol data is checked only for the integer rule. The five ids only the
+  library API returns have files too, checked against samples their tests pin.
 
 ## Backlog
 

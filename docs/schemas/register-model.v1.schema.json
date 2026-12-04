@@ -1,0 +1,89 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:pcap-evidence.register-model.v1",
+  "$comment": "The id is named in crates/protocols/src/modbus/registers.rs (DeviceMap::json), a register map a caller supplies in code. Library API only; checked against the sample crates/protocols/tests/it/modbus_register_map.rs pins. Structural only: hashes, cross-field ranges, ordering and source identity are checked by code. Integer rule: a value typed 32 bits or narrower is a JSON number (u32); a 64-bit or wider value is a decimal string (dec).",
+  "type": "object",
+  "required": [
+    "schema",
+    "identifier",
+    "unit_id",
+    "fields"
+  ],
+  "properties": {
+    "schema": {
+      "const": "pcap-evidence.register-model.v1"
+    },
+    "identifier": {
+      "type": "string"
+    },
+    "unit_id": {
+      "$ref": "#/$defs/u32"
+    },
+    "fields": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "name",
+          "address",
+          "type",
+          "word_order",
+          "swap_bytes_in_word",
+          "scale_numerator",
+          "scale_denominator",
+          "offset_numerator",
+          "offset_denominator",
+          "unit"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "address": {
+            "$ref": "#/$defs/u32"
+          },
+          "type": {
+            "type": "string"
+          },
+          "word_order": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "swap_bytes_in_word": {
+            "type": "boolean"
+          },
+          "scale_numerator": {
+            "$ref": "#/$defs/dec"
+          },
+          "scale_denominator": {
+            "$ref": "#/$defs/dec"
+          },
+          "offset_numerator": {
+            "$ref": "#/$defs/dec"
+          },
+          "offset_denominator": {
+            "$ref": "#/$defs/dec"
+          },
+          "unit": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      }
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "dec": {
+      "type": "string",
+      "pattern": "^-?[0-9]+$"
+    },
+    "u32": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 4294967295
+    }
+  }
+}

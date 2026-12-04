@@ -1558,3 +1558,76 @@ fn conflict_alternative_retention_exhaustion_is_atomic() {
     );
     assert!(!r.is_quarantined());
 }
+
+/// Writes `output` to `name` under the pinned schema samples with
+/// `UPDATE_SCHEMA_SAMPLES=1`, and otherwise requires it to be unchanged.
+#[track_caller]
+fn pin_library_sample(name: &str, output: &str) {
+    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/schema_samples/library")
+        .join(name);
+    if std::env::var("UPDATE_SCHEMA_SAMPLES").as_deref() == Ok("1") {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, output).unwrap();
+    }
+    let pinned = std::fs::read_to_string(&path).unwrap_or_default();
+    assert!(
+        pinned == output,
+        "{} differs from this output; rerun with UPDATE_SCHEMA_SAMPLES=1 if intended",
+        path.display()
+    );
+}
+
+/// The library-only documents (feed, receipts, the caller boundary) are
+/// pinned so `scripts/check_schemas.py` validates them against their files.
+#[test]
+fn library_outputs_match_their_pinned_samples() {
+    let c = declaration();
+    let mut r = FeedReplay::new(c.clone(), Limits::default()).unwrap();
+    let partial = page(&c, r.cursor(), vec![record(&c, 0, "a")], Completion::Partial);
+    r.apply(&partial).unwrap();
+    let partial_receipt = r.receipt().encode().to_owned();
+    let partial_association = r
+        .association_receipt(&route_context(), &Limits::default())
+        .unwrap()
+        .encode()
+        .to_owned();
+    let last = page(&c, r.cursor(), vec![record(&c, 1, "b")], Completion::Final);
+    r.apply(&last).unwrap();
+    let final_association = r
+        .association_receipt(&route_context(), &Limits::default())
+        .unwrap()
+        .encode()
+        .to_owned();
+    pin_library_sample(
+        "replay-feed.ndjson",
+        &format!("{}\n{}\n", partial.encode(), last.encode()),
+    );
+    pin_library_sample(
+        "replay-receipt.ndjson",
+        &format!("{partial_receipt}\n{}\n", r.receipt().encode()),
+    );
+    pin_library_sample(
+        "replay-association.ndjson",
+        &format!("{partial_association}\n{final_association}\n"),
+    );
+    let source = pcap_evidence_bgp::rib::legacy::candidate_state::Source {
+        kind: pcap_evidence_bgp::wire::SourceKind::Imported,
+        source_id: "source-a".into(),
+        record_id: "boundary".into(),
+        session: Some("7".into()),
+        generation: Some(3),
+        direction: None,
+        observed_at_ns: None,
+        peer: None,
+        local: None,
+    };
+    let reset = Observation::reset(
+        source,
+        "input boundary",
+        Json::object([("reason_detail", "caller restart".into())]),
+        &Limits::default(),
+    )
+    .unwrap();
+    pin_library_sample("candidate-boundary.json", &reset.normalized().encode());
+}

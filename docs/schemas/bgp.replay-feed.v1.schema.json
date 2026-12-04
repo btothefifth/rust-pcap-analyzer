@@ -1,0 +1,94 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:pcap-evidence.bgp.replay-feed.v1",
+  "$comment": "The id is named in crates/bgp/src/analysis/replay.rs (FeedEnvelope). Library API only; checked against the samples crates/product/tests/it/bgp_replay.rs pins. Structural only: hashes, cross-field ranges, ordering and source identity are checked by code. Integer rule: a value typed 32 bits or narrower is a JSON number (u32); a 64-bit or wider value is a decimal string (dec).",
+  "type": "object",
+  "required": [
+    "completion",
+    "context",
+    "previous",
+    "records",
+    "schema"
+  ],
+  "properties": {
+    "completion": {
+      "type": "string"
+    },
+    "context": {
+      "type": "object",
+      "required": [
+        "schema"
+      ],
+      "properties": {
+        "schema": {
+          "const": "pcap-evidence.bgp.import-context.v1"
+        }
+      }
+    },
+    "previous": {
+      "type": "object",
+      "required": [
+        "feed_sha256",
+        "next_ordinal",
+        "prefix_sha256"
+      ],
+      "properties": {
+        "feed_sha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "next_ordinal": {
+          "$ref": "#/$defs/dec"
+        },
+        "prefix_sha256": {
+          "$ref": "#/$defs/sha256"
+        }
+      },
+      "additionalProperties": false
+    },
+    "records": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "coverage",
+          "observation",
+          "ordinal"
+        ],
+        "properties": {
+          "coverage": {
+            "type": "string"
+          },
+          "observation": {
+            "type": "object",
+            "required": [
+              "schema"
+            ],
+            "properties": {
+              "schema": {
+                "const": "pcap-evidence.bgp.route-evidence.v2"
+              }
+            }
+          },
+          "ordinal": {
+            "$ref": "#/$defs/dec"
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "schema": {
+      "const": "pcap-evidence.bgp.replay-feed.v1"
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "dec": {
+      "type": "string",
+      "pattern": "^-?[0-9]+$"
+    },
+    "sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    }
+  }
+}

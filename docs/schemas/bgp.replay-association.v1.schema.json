@@ -1,0 +1,72 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:pcap-evidence.bgp.replay-association.v1",
+  "$comment": "The id is named in crates/bgp/src/analysis/replay.rs (FeedReplay::association_receipt). Library API only; checked against the samples crates/product/tests/it/bgp_replay.rs pins. Structural only: hashes, cross-field ranges, ordering and source identity are checked by code. Integer rule: a value typed 32 bits or narrower is a JSON number (u32); a 64-bit or wider value is a decimal string (dec).",
+  "type": "object",
+  "required": [
+    "candidate_state_sha256",
+    "causality_established",
+    "effective_coverage",
+    "flow_id",
+    "namespace",
+    "namespace_equivalence_established",
+    "replay_receipt",
+    "replay_receipt_sha256",
+    "schema",
+    "source_authority_established"
+  ],
+  "properties": {
+    "candidate_state_sha256": {
+      "$ref": "#/$defs/sha256"
+    },
+    "causality_established": {
+      "const": false
+    },
+    "effective_coverage": {
+      "type": "string"
+    },
+    "flow_id": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "namespace": {
+      "type": "string"
+    },
+    "namespace_equivalence_established": {
+      "const": false
+    },
+    "replay_receipt": {
+      "type": "object",
+      "required": [
+        "schema"
+      ],
+      "properties": {
+        "schema": {
+          "const": "pcap-evidence.bgp.replay-receipt.v1"
+        }
+      }
+    },
+    "replay_receipt_sha256": {
+      "$ref": "#/$defs/sha256"
+    },
+    "schema": {
+      "const": "pcap-evidence.bgp.replay-association.v1"
+    },
+    "source_authority_established": {
+      "const": false
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    }
+  }
+}

@@ -79,6 +79,11 @@ around the event (`event`, `previous_sha256`, `event_sha256`).
 | `bgp.session-summary.v2.schema.json` | `pcap-evidence.bgp.session-summary.v2` | BGP session summary |
 | `bgp.source-journal.v1.schema.json` | `pcap-evidence.bgp.source-journal.v1` | BGP source journal |
 | `bgp.source-sequence.v1.schema.json` | `pcap-evidence.bgp.source-sequence.v1` | BGP source sequence |
+| `bgp.candidate-boundary.v1.schema.json` | `pcap-evidence.bgp.candidate-boundary.v1` | BGP caller-asserted boundary (`Observation::reset`); library only, pinned sample |
+| `bgp.replay-association.v1.schema.json` | `pcap-evidence.bgp.replay-association.v1` | BGP replay association receipt (`analysis::replay`); library only, pinned sample |
+| `bgp.replay-feed.v1.schema.json` | `pcap-evidence.bgp.replay-feed.v1` | BGP replay feed page (`analysis::replay`); library only, pinned sample |
+| `bgp.replay-receipt.v1.schema.json` | `pcap-evidence.bgp.replay-receipt.v1` | BGP replay receipt (`analysis::replay`); library only, pinned sample |
+| `register-model.v1.schema.json` | `pcap-evidence.register-model.v1` | Modbus register map supplied in code; library only, pinned sample |
 | `dnp3-file-reconciliation.v1.schema.json` | `pcap-evidence.dnp3-file-reconciliation.v1` | DNP3 file reconciliation |
 | `interpretation.v1.schema.json` | `pcap-evidence.interpretation.v1` | `tools.product.comparison` research documents |
 | `container-inspection.v1.schema.json` | `pcap-evidence.container-inspection.v1` | `tools/desktop/worker.py` container-only mode (Python, not the Rust analyzer; hash domain `pcap-evidence/container-inspection/v1`) |
@@ -136,9 +141,12 @@ each nested object by its own id.
 quick and full tiers) runs every golden case as `scripts/golden.py` does, keeping
 outputs whole, and validates every object whose id has a file here with
 `tools/schemas.py`, a standard-library validator for exactly the keywords these
-files use; any other keyword is refused. Every file must validate at least one
-golden output, except those no golden case produces, which `tools/tests` validates
-against pinned samples or vectors (listed in the gate as `VECTOR_ONLY`). Ids in
+files use; any other keyword is refused. It also validates the samples Rust
+tests pin under `crates/*/tests/fixtures/schema_samples`. Every file must
+validate at least one golden output, with two exceptions. The five library-only
+files (`SAMPLE_ONLY` in the gate) must validate at least one pinned sample. The
+two Python-tool files (`VECTOR_ONLY`) are validated by `tools/tests` against
+vectors. Ids in
 the outputs without a file here are listed by the gate, not failed; none is
 listed now.
 

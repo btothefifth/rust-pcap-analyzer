@@ -1,0 +1,1 @@
+{"basis":"caller_asserted_boundary_not_wire_notification","evidence":{"reason_detail":"caller restart"},"reason":"input boundary","schema":"pcap-evidence.bgp.candidate-boundary.v1","source":{"direction":null,"generation":"3","local":null,"observed_at_ns":null,"peer":null,"record_id":"boundary","session":"7","source_id":"source-a","source_kind":"imported"}}

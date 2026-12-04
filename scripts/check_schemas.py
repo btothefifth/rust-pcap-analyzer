@@ -13,8 +13,11 @@ its `decoder_version`. An object around an event (an `event` member whose id has
 schema file) is validated against that schema's `$defs/line` where it has one;
 without one, the object must carry an id of its own.
 
-Every schema file must validate at least one golden instance, except the files in
-VECTOR_ONLY, which no golden case produces and which their tools/tests vectors cover.
+The samples Rust tests pin under crates/*/tests/fixtures/schema_samples are
+checked the same way. Every schema file must validate at least one golden
+instance, except the files in SAMPLE_ONLY (library outputs no CLI writes), which
+must validate at least one pinned sample instead, and the files in VECTOR_ONLY,
+which no Rust output produces and which their tools/tests vectors cover.
 Schema ids in the outputs without a schema file are listed, not failed.
 """
 
@@ -31,7 +34,7 @@ from tools.schemas import Validator
 ROOT = Path(__file__).resolve().parents[1]
 
 SCHEMAS = ROOT / "docs" / "schemas"
-SAMPLES = ROOT / "crates" / "product" / "tests" / "fixtures" / "schema_samples"
+SAMPLES = sorted(ROOT.glob("crates/*/tests/fixtures/schema_samples"))
 
 # Schema id -> schema file. An object carrying the id validates against the file.
 BY_ID = {
@@ -113,6 +116,19 @@ BY_ID = {
     "pcap-evidence.bgp.session-query.v1": "bgp.session-query.v1.schema.json",
     "pcap-evidence.bgp.route-occurrence-reference.v3": "bgp.route-occurrence-reference.schema.json",
     "pcap-evidence.bgp.route-occurrence-reference.v4": "bgp.route-occurrence-reference.schema.json",
+    "pcap-evidence.bgp.candidate-boundary.v1": "bgp.candidate-boundary.v1.schema.json",
+    "pcap-evidence.bgp.replay-association.v1": "bgp.replay-association.v1.schema.json",
+    "pcap-evidence.bgp.replay-feed.v1": "bgp.replay-feed.v1.schema.json",
+    "pcap-evidence.bgp.replay-receipt.v1": "bgp.replay-receipt.v1.schema.json",
+    "pcap-evidence.register-model.v1": "register-model.v1.schema.json",
+}
+# Library outputs no CLI writes -> the test that pins their samples.
+SAMPLE_ONLY = {
+    "bgp.candidate-boundary.v1.schema.json": "crates/product/tests/it/bgp_replay.rs",
+    "bgp.replay-association.v1.schema.json": "crates/product/tests/it/bgp_replay.rs",
+    "bgp.replay-feed.v1.schema.json": "crates/product/tests/it/bgp_replay.rs",
+    "bgp.replay-receipt.v1.schema.json": "crates/product/tests/it/bgp_replay.rs",
+    "register-model.v1.schema.json": "crates/protocols/tests/it/modbus_register_map.rs",
 }
 # decoder_version -> schema file, for objects without a schema member.
 BY_DECODER = {"product-framing/2": "product-framing.v2.schema.json"}
@@ -170,7 +186,7 @@ def objects(value):
 def main() -> int:
     files = sorted(path.name for path in SCHEMAS.glob("*.schema.json"))
     validators = {name: Validator(json.loads((SCHEMAS / name).read_text())) for name in files}
-    for name in [*BY_ID.values(), *BY_DECODER.values(), *VECTOR_ONLY]:
+    for name in [*BY_ID.values(), *BY_DECODER.values(), *VECTOR_ONLY, *SAMPLE_ONLY]:
         if name not in validators:
             print(f"schemas: missing file docs/schemas/{name}", file=sys.stderr)
             return 1
@@ -231,20 +247,29 @@ def main() -> int:
                 )
             for document in values:
                 visit(document, f"{case_name} {field}")
-    # The JSON samples CLI tests pin are checked too; they do not count as golden coverage.
-    for path in sorted(SAMPLES.rglob("*.json")):
+    # The samples Rust tests pin are checked too; they count only for SAMPLE_ONLY.
+    pinned = (path for root in SAMPLES for path in sorted(root.rglob("*")))
+    for path in (path for path in pinned if path.suffix in (".json", ".ndjson")):
         values, broken = documents(path.read_text())
         if broken is not None:
             failures.append(f"{path}: line {broken} is not JSON")
         for document in values:
             visit(document, str(path.relative_to(ROOT)), samples)
 
-    unused = [name for name in files if not counts[name] and name not in VECTOR_ONLY]
-    for name in unused:
-        failures.append(f"no golden output validates against {name}")
+    for name in files:
+        if name in VECTOR_ONLY:
+            continue
+        if name in SAMPLE_ONLY:
+            if not samples[name]:
+                failures.append(f"no pinned sample validates against {name}")
+        elif not counts[name]:
+            failures.append(f"no golden output validates against {name}")
     for failure in failures:
         print(f"schemas: {failure}", file=sys.stderr)
     for name in files:
+        if name in SAMPLE_ONLY:
+            print(f"schemas: {name}: {samples[name]} pinned instances ({SAMPLE_ONLY[name]})")
+            continue
         note = f" (vectors: {VECTOR_ONLY[name]})" if name in VECTOR_ONLY else ""
         print(f"schemas: {name}: {counts[name]} instances{note}")
     if without_file:

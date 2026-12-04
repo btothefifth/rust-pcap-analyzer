@@ -160,3 +160,51 @@ fn modelled_registers_need_an_operator_map_for_the_same_unit() {
     let invalid = depth::decode("modbus.modelled", &bytes, &ctx, &Limits::default()).unwrap_err();
     assert_eq!(invalid.field, "register_model");
 }
+
+/// The register model a caller supplies is pinned so `scripts/check_schemas.py`
+/// validates it against `register-model.v1.schema.json`.
+#[test]
+fn register_model_matches_its_pinned_sample() {
+    let scalars = [
+        Scalar::U16,
+        Scalar::I16,
+        Scalar::U32,
+        Scalar::I32,
+        Scalar::U64,
+        Scalar::I64,
+        Scalar::F32,
+        Scalar::F64,
+    ];
+    let fields = scalars
+        .iter()
+        .enumerate()
+        .map(|(i, scalar)| {
+            let words = scalar.words();
+            field(
+                &format!("field-{i}"),
+                u16::try_from(i * 4).unwrap(),
+                *scalar,
+                (0..words).rev().collect(),
+            )
+        })
+        .collect();
+    let map = DeviceMap {
+        identifier: "boiler-7".into(),
+        unit_id: 1,
+        fields,
+    };
+    map.validate(&Limits::default()).unwrap();
+    let output = map.json().encode();
+    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/schema_samples/register-model.json");
+    if std::env::var("UPDATE_SCHEMA_SAMPLES").as_deref() == Ok("1") {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, &output).unwrap();
+    }
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap_or_default(),
+        output,
+        "{} differs; rerun with UPDATE_SCHEMA_SAMPLES=1 if intended",
+        path.display()
+    );
+}

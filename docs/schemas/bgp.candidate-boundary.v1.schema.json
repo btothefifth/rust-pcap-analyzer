@@ -1,0 +1,128 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:pcap-evidence.bgp.candidate-boundary.v1",
+  "$comment": "The id is named in crates/bgp/src/render/candidate_state_v1.rs (caller_boundary), the boundary an Observation::reset retains. Library API only; checked against the sample crates/product/tests/it/bgp_replay.rs pins. The evidence member is the caller's context as given. Structural only: hashes, cross-field ranges, ordering and source identity are checked by code. Integer rule: a value typed 32 bits or narrower is a JSON number (u32); a 64-bit or wider value is a decimal string (dec).",
+  "type": "object",
+  "required": [
+    "basis",
+    "evidence",
+    "reason",
+    "schema",
+    "source"
+  ],
+  "properties": {
+    "basis": {
+      "const": "caller_asserted_boundary_not_wire_notification"
+    },
+    "evidence": {
+      "$comment": "caller-supplied context, any JSON"
+    },
+    "reason": {
+      "type": "string"
+    },
+    "schema": {
+      "const": "pcap-evidence.bgp.candidate-boundary.v1"
+    },
+    "source": {
+      "type": "object",
+      "required": [
+        "direction",
+        "generation",
+        "local",
+        "observed_at_ns",
+        "peer",
+        "record_id",
+        "session",
+        "source_id",
+        "source_kind"
+      ],
+      "properties": {
+        "direction": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/u32"
+            }
+          ]
+        },
+        "generation": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/dec"
+            }
+          ]
+        },
+        "local": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string"
+            }
+          ]
+        },
+        "observed_at_ns": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/dec"
+            }
+          ]
+        },
+        "peer": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string"
+            }
+          ]
+        },
+        "record_id": {
+          "type": "string"
+        },
+        "session": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string"
+            }
+          ]
+        },
+        "source_id": {
+          "type": "string"
+        },
+        "source_kind": {
+          "enum": [
+            "captured",
+            "imported"
+          ]
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "dec": {
+      "type": "string",
+      "pattern": "^-?[0-9]+$"
+    },
+    "u32": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 4294967295
+    }
+  }
+}
