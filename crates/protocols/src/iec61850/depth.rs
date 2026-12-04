@@ -1,11 +1,15 @@
+use super::{header, MIN_APDU_LEN};
 use crate::{ber, depth::model::*};
 use pcap_evidence_core::{json::Json, provenance::EvidenceBytes, Error, Result};
 
 pub fn decode(protocol: &str, bytes: &EvidenceBytes, l: &Limits) -> Result<Report> {
     let b = bytes.data();
-    need(b, 10, "iec61850_header")?;
-    let n = usize::from(be16(b, 2)?);
-    if n > b.len() || n < 10 {
+    need(b, MIN_APDU_LEN, "iec61850_header")?;
+    let Some(h) = header(b) else {
+        return Err(truncated(b, "iec61850_header"));
+    };
+    let n = h.length;
+    if n > b.len() || n < MIN_APDU_LEN {
         return Err(bad("iec61850_length", 2, "invalid declared APDU size"));
     }
     let mut r = Report::new(
@@ -17,7 +21,7 @@ pub fn decode(protocol: &str, bytes: &EvidenceBytes, l: &Limits) -> Result<Repor
         bytes,
         l,
     )?;
-    r.u("app_id", u64::from(be16(b, 0)?), 0..2)?;
+    r.u("app_id", u64::from(h.app_id), 0..2)?;
     r.add(
         "reserved_or_security_fields",
         hex(&b[4..8]),

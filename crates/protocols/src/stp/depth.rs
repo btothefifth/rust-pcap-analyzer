@@ -1,4 +1,5 @@
 //! Spanning-tree BPDU depth: configuration, RSTP and MSTP fields.
+use super::Bpdu;
 use crate::depth::model::*;
 use pcap_evidence_core::{json::Json, provenance::EvidenceBytes, Error, Result};
 
@@ -12,14 +13,15 @@ pub fn decode(bytes: &EvidenceBytes, l: &Limits) -> Result<Report> {
     let mut r = Report::new("stp", bytes, l)?;
     r.u("version", u64::from(version), 2..3)?;
     r.u("bpdu_type", u64::from(ty), 3..4)?;
-    if version == 0 && ty == 0x80 {
-        return Ok(r);
-    }
-    if !matches!((version, ty), (0, 0) | (2, 2) | (3, 2)) {
-        r.note(Status::Unsupported, "bpdu_version_type", 2, b.len())?;
-        return Ok(r);
-    }
-    need(b, 35, "configuration_bpdu")?;
+    let kind = match Bpdu::classify(version, ty) {
+        Some(Bpdu::TopologyChange) => return Ok(r),
+        Some(kind) => kind,
+        None => {
+            r.note(Status::Unsupported, "bpdu_version_type", 2, b.len())?;
+            return Ok(r);
+        }
+    };
+    need(b, Bpdu::Configuration.fixed_len(), "configuration_bpdu")?;
     r.u("flags", u64::from(b[4]), 4..5)?;
     r.add("root_id", hex(&b[5..13]), 5..13, "advertised_bridge_id")?;
     r.u("root_path_cost", u64::from(be32(b, 13)?), 13..17)?;
@@ -44,14 +46,14 @@ pub fn decode(bytes: &EvidenceBytes, l: &Limits) -> Result<Report> {
     if be16(b, 27)? > be16(b, 29)? {
         r.note(Status::Ambiguous, "message_age_exceeds_max_age", 27, 31)?;
     }
-    if version >= 2 {
-        need(b, 36, "rstp_version1_length")?;
+    if kind != Bpdu::Configuration {
+        need(b, Bpdu::Rapid.fixed_len(), "rstp_version1_length")?;
         if b[35] != 0 {
             return Err(bad("rstp_length", 35, "version1 length must be zero"));
         }
     }
-    if version == 3 {
-        need(b, 102, "mstp_fixed")?;
+    if kind == Bpdu::MultipleInstance {
+        need(b, kind.fixed_len(), "mstp_fixed")?;
         let len = usize::from(be16(b, 36)?);
         if len < 64 || (len - 64) % 16 != 0 {
             return Err(bad("mstp_length", 36, "MSTI record alignment"));

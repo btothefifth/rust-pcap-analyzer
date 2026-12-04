@@ -1,4 +1,5 @@
 //! Spanning-tree BPDU framing.
+use super::Bpdu;
 use crate::framing::*;
 use pcap_evidence_core::Result;
 pub fn stp(b: &[u8]) -> Result<Frame> {
@@ -6,11 +7,10 @@ pub fn stp(b: &[u8]) -> Result<Frame> {
     if be16(b, 0) != 0 {
         return Err(bad("stp", "invalid protocol identifier"));
     }
-    let n = match (b[2], b[3]) {
-        (0, 0) => 35,
-        (0, 0x80) => 4,
-        (2, 2) => 36,
-        _ => return Err(bad("stp", "unsupported BPDU variant")),
+    // The envelope does not frame MSTP BPDUs.
+    let n = match Bpdu::classify(b[2], b[3]) {
+        Some(kind @ (Bpdu::Configuration | Bpdu::TopologyChange | Bpdu::Rapid)) => kind.fixed_len(),
+        Some(Bpdu::MultipleInstance) | None => return Err(bad("stp", "unsupported BPDU variant")),
     };
     need(b, n, "stp_bpdu")?;
     let mut d = Frame::new(n)
