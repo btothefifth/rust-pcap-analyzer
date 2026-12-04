@@ -107,6 +107,7 @@ name = "pcap-evidence-history"
 version = "0.1.0"
 dependencies = [
  "pcap-evidence-core",
+ "pcap-evidence-protocols",
 ]
 
 [[package]]
