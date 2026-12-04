@@ -8,18 +8,18 @@ use crate::{
     state::{Decision, Store},
     Error, ErrorCode, Result,
 };
-use pcap_evidence_core::layers::{self as network, Decoded};
 use pcap_evidence_core::{
     capture::{CaptureReader, ParseMode},
-    fragment::{FragmentOutcome, FragmentReassembler},
-    provenance::EvidenceBytes,
+    pipeline::{
+        Arrival, Contexts, Decoder as LayerDecoder, Diagnostic, DiagnosticKind, LayerWalk, Layered,
+        LinkFrame, OnError, Overflow, Packet, PacketObserver, PacketStart, PassThrough, TcpOutcome,
+        Transports, WalkConfig,
+    },
     sha256::{self, Sha256},
-    tunnel::TunnelPath,
-    wire::{self, ChecksumPolicy, Scope, Transport},
+    wire::{self, ChecksumPolicy},
     Limits,
 };
 use std::{
-    collections::BTreeMap,
     fs::{File, OpenOptions},
     io::{Read, Seek, SeekFrom, Write},
     path::Path,
@@ -173,7 +173,6 @@ struct Pipeline<'a> {
     table: File,
     placements: File,
     states: Option<Store>,
-    fragments: BTreeMap<TunnelPath, FragmentReassembler>,
     config: Config,
     quota: Quota,
     cancel: &'a Cancellation,
@@ -194,146 +193,150 @@ impl Pipeline<'_> {
         self.summary.notices += 1;
         Ok(())
     }
-    fn flush_fragments(&mut self) -> Result<()> {
-        let maps = std::mem::take(&mut self.fragments);
-        for (_, f) in maps {
-            for n in f.finish() {
-                self.notice(
-                    n.code,
-                    &n.packets.iter().map(|p| p.frame).collect::<Vec<_>>(),
-                )?;
-            }
-        }
-        Ok(())
+}
+
+/// The history walk: layered decoding through at most four tunnels, refusing
+/// a scope of more than 16 hops; only TCP is journaled. Fragments are replayed
+/// without loss witnesses in at most 16 per-path contexts, all reset when a
+/// 17th is needed; a failure resets its context.
+fn walk_config(capture: [u8; 32]) -> WalkConfig {
+    WalkConfig {
+        capture,
+        checksum_policy: ChecksumPolicy::Observe,
+        decoder: LayerDecoder::Layered(Layered {
+            max_tunnel_depth: 4,
+            max_scope_hops: Some(16),
+            rejected_tunnel_udp: false,
+            transports: Transports::TcpOnly,
+        }),
+        loss_witnesses: false,
+        contexts: Contexts {
+            limits: Limits {
+                max_retained_payload: 1024 * 1024,
+                max_fragment_sets: 32,
+                max_fragments_per_set: 128,
+                ..Limits::default()
+            },
+            max: 16,
+            overflow: Overflow::ResetAll,
+            fragments_only: true,
+            on_error: OnError::Reset,
+        },
     }
-    fn expire(&mut self, frame: u64) -> Result<()> {
-        let keys: Vec<_> = self.fragments.keys().cloned().collect();
-        for key in keys {
-            let f = self
-                .fragments
-                .get_mut(&key)
-                .ok_or_else(|| bad("fragments", "missing slot"))?;
-            let notices = f.expire(frame);
-            for n in notices {
-                self.notice(
-                    n.code,
-                    &n.packets.iter().map(|p| p.frame).collect::<Vec<_>>(),
-                )?;
-            }
-        }
-        Ok(())
+}
+
+/// The v1 journal notice for a diagnostic kind, or None for a kind the
+/// journal records elsewhere. Kinds only a snapshot or stream walk produces
+/// are errors.
+fn notice_reason(d: &Diagnostic) -> Result<Option<String>> {
+    use DiagnosticKind as K;
+    let error = || d.error.as_ref().ok_or_else(|| d.kind.unexpected());
+    let fixed = |reason: &str| Ok(Some(reason.to_owned()));
+    match d.kind {
+        K::LinkDecode => Ok(Some(format!("network_decode:{}", error()?))),
+        K::IpChecksumInvalid => fixed("invalid_ip_checksum_observed_not_repaired"),
+        K::TunnelScopeLimit => fixed("tunnel_scope_limit"),
+        K::FragmentContextsReset => fixed("fragment_context_budget_reset"),
+        K::FragmentContextReset => Ok(Some(format!("fragment_budget_or_error:{}", error()?))),
+        K::Normalization => Ok(Some(format!("network_normalization:{}", error()?))),
+        K::OuterUdpChecksumInvalid => fixed("invalid_outer_udp_checksum_observed_not_repaired"),
+        K::OuterUdpChecksumUnchecked => fixed("unsupported_outer_udp_checksum_operands"),
+        K::OuterUdpRejected => Ok(Some(format!("outer_udp_decode:{}", error()?))),
+        K::TunnelDepthLimit => fixed("tunnel_depth_limit"),
+        K::TunnelRejected => Ok(Some(format!(
+            "tunnel_interpretation_unavailable:{}",
+            error()?
+        ))),
+        K::NotTcp => fixed("non_tcp_observation_retained_in_source"),
+        K::TransportRejected => Ok(Some(format!("tcp_decode:{}", error()?))),
+        K::TransportNotTcp => fixed("transport_not_tcp"),
+        K::TcpChecksumUnchecked => fixed("unsupported_transport_checksum_operands"),
+        // An invalid TCP checksum is a reason on the segment's decision.
+        K::TcpChecksumInvalid => Ok(None),
+        K::TimestampAbsent
+        | K::TimestampNotExact
+        | K::SnaplenTruncated
+        | K::IpChecksumRejected
+        | K::FragmentIncomplete
+        | K::FragmentContextEvicted
+        | K::MetadataChecksumUnsupported
+        | K::MetadataChecksumRejected
+        | K::MetadataRejected
+        | K::UdpChecksumInvalid
+        | K::UdpChecksumUnchecked => Err(d.kind.unexpected()),
     }
-    fn layers(
-        &mut self,
-        decoded: Decoded,
-        frame: u64,
-        when: Option<i128>,
-        depth: usize,
-    ) -> Result<()> {
-        self.cancel.check()?;
-        let mut d = match decoded {
-            Decoded::Ip(d) => d,
-            Decoded::Metadata { protocol, .. } => {
-                self.notice(&format!("outside_tcp_history:{protocol}"), &[frame])?;
-                return Ok(());
-            }
+}
+
+impl PacketObserver for Pipeline<'_> {
+    fn packet(&mut self, start: &PacketStart<'_>) -> Result<()> {
+        let meta = start.packet.meta;
+        if meta.frame != self.summary.packets + 1 {
+            return Err(bad("history_frame", "noncontiguous packet numbering"));
+        }
+        let record_offset = start.packet.record_offset;
+        let row = PacketRow {
+            frame: meta.frame,
+            record_offset,
+            data_offset: record_offset
+                .checked_add(meta.data_offset as u64)
+                .ok_or_else(|| Error::limit("offset"))?,
+            cap: meta.captured_len,
+            original: meta.original_len,
+            section: meta.section,
+            interface: meta.interface,
+            link: meta.link_type,
+            digest: sha256::digest(start.packet.data),
         };
-        if d.ip_checksum == wire::Checksum::Invalid {
-            self.notice("invalid_ip_checksum_observed_not_repaired", &[frame])?;
-        }
-        // The scope carries every tunnel, wireless and MPLS hop so far.
-        let path = d.scope.tunnel.clone();
-        if path.len() > 16 {
-            return self.notice("tunnel_scope_limit", &[frame]);
-        }
-        if d.fragment.is_some() {
-            if !self.fragments.contains_key(&path) {
-                if self.fragments.len() >= 16 {
-                    self.flush_fragments()?;
-                    self.notice("fragment_context_budget_reset", &[frame])?;
-                }
-                let limits = Limits {
-                    max_retained_payload: 1024 * 1024,
-                    max_fragment_sets: 32,
-                    max_fragments_per_set: 128,
-                    ..Limits::default()
-                };
-                self.fragments
-                    .insert(path.clone(), FragmentReassembler::new(limits));
-            }
-            let result = self
-                .fragments
-                .get_mut(&path)
-                .ok_or_else(|| bad("fragments", "missing slot"))?
-                .push(d, frame);
-            d = match result {
-                Ok(FragmentOutcome::Pending) => return Ok(()),
-                Ok(FragmentOutcome::Complete(d, _)) => d,
-                Ok(FragmentOutcome::Rejected(n)) => {
-                    return self.notice(
-                        n.code,
-                        &n.packets.iter().map(|p| p.frame).collect::<Vec<_>>(),
-                    )
-                }
-                Err(e) => {
-                    if let Some(f) = self.fragments.remove(&path) {
-                        for n in f.finish() {
-                            self.notice(
-                                n.code,
-                                &n.packets.iter().map(|p| p.frame).collect::<Vec<_>>(),
-                            )?;
-                        }
-                    }
-                    return self.notice(&format!("fragment_budget_or_error:{e}"), &[frame]);
-                }
-            };
-        }
-        d = match network::normalize(d) {
-            Ok(d) => d,
-            Err(e) => return self.notice(&format!("network_normalization:{e}"), &[frame]),
-        };
-        if d.protocol == 17 {
-            match wire::decode_transport(&d, ChecksumPolicy::Observe) {
-                Ok(Transport::Udp(u)) if u.checksum == wire::Checksum::Invalid => {
-                    self.notice("invalid_outer_udp_checksum_observed_not_repaired", &[frame])?
-                }
-                Ok(Transport::Udp(u)) if u.checksum == wire::Checksum::NotChecked => {
-                    self.notice("unsupported_outer_udp_checksum_operands", &[frame])?
-                }
-                Err(e) => return self.notice(&format!("outer_udp_decode:{e}"), &[frame]),
-                _ => {}
-            }
-        }
-        match network::peel(&d) {
-            Ok(Some((inner, _))) => {
-                if depth >= 4 {
-                    return self.notice("tunnel_depth_limit", &[frame]);
-                }
-                // peel() already binds the tunnel identity to canonical outer
-                // endpoints and adds it to the inner scope. Reintroducing
-                // direction here splits one conversation.
-                return self.layers(inner, frame, when, depth + 1);
-            }
-            Err(e) => {
-                return self.notice(&format!("tunnel_interpretation_unavailable:{e}"), &[frame])
-            }
-            Ok(None) => {}
-        }
-        if d.protocol != 6 {
-            return self.notice("non_tcp_observation_retained_in_source", &[frame]);
-        }
-        let segment = match wire::decode_transport(&d, ChecksumPolicy::Observe) {
-            Ok(Transport::Tcp(t)) => t,
-            Ok(_) => return self.notice("transport_not_tcp", &[frame]),
-            Err(e) => return self.notice(&format!("tcp_decode:{e}"), &[frame]),
-        };
-        if segment.checksum == wire::Checksum::NotChecked {
-            self.notice("unsupported_transport_checksum_operands", &[frame])?;
-        }
-        let (a, b, direction) = if segment.source <= segment.destination {
-            (segment.source, segment.destination, 0)
+        let encoded = row.encode();
+        self.quota.borrow_mut().charge(encoded.len() as u64)?;
+        self.table.seek(SeekFrom::End(0))?;
+        self.table.write_all(&encoded)?;
+        let mut body = Encoder::from_bytes(encoded);
+        body.u64(start.packet.record.len() as u64);
+        body.hash(&sha256::digest(start.packet.record));
+        if let Some(t) = meta.timestamp {
+            body.u8(1);
+            body.u64(t.ticks);
+            body.u8(t.resolution.to_pcapng()?);
+            body.i64(t.offset_seconds);
         } else {
-            (segment.destination, segment.source, 1)
+            body.u8(0);
+        }
+        self.journal.append(journal::PACKET, &body.0)?;
+        self.summary.packets += 1;
+        Ok(())
+    }
+
+    fn check(&mut self) -> Result<()> {
+        self.cancel.check()
+    }
+
+    fn diagnostic(&mut self, d: Diagnostic) -> Result<()> {
+        if d.kind == DiagnosticKind::FragmentIncomplete {
+            let code = d.fragment.ok_or_else(|| d.kind.unexpected())?;
+            return self.notice(code, &d.packets.iter().map(|p| p.frame).collect::<Vec<_>>());
+        }
+        match notice_reason(&d)? {
+            Some(reason) => self.notice(&reason, &[d.frame]),
+            None => Ok(()),
+        }
+    }
+
+    fn link_frame(&mut self, frame: LinkFrame<'_>) -> Result<()> {
+        self.notice(
+            &format!("outside_tcp_history:{}", frame.protocol),
+            &[frame.frame],
+        )
+    }
+
+    fn tcp_segment(&mut self, arrival: Arrival<'_>, segment: TcpOutcome) -> Result<()> {
+        let d = arrival.datagram;
+        let frame = arrival.frame;
+        let (source, destination) = (segment.header.source, segment.header.destination);
+        let (a, b, direction) = if source <= destination {
+            (source, destination, 0)
+        } else {
+            (destination, source, 1)
         };
         let key = Key {
             section: d.scope.section,
@@ -341,7 +344,7 @@ impl Pipeline<'_> {
             link_interface: d.scope.link_interface,
             vlans: d.scope.vlans.clone(),
             // The journal stores the version 1 rendering of the tunnel path.
-            tunnels: path.v1_labels(),
+            tunnels: d.scope.tunnel.v1_labels(),
             a,
             b,
         };
@@ -375,7 +378,7 @@ impl Pipeline<'_> {
             key,
             direction,
             frame,
-            when,
+            arrival.time,
             d.payload.data().to_vec(),
             witnesses,
             &self.config,
@@ -490,7 +493,6 @@ pub fn analyze_file(
         table,
         placements,
         states: Some(states),
-        fragments: BTreeMap::new(),
         config: config.clone(),
         quota: q.clone(),
         cancel,
@@ -504,6 +506,7 @@ pub fn analyze_file(
             sealed: false,
         },
     };
+    let mut walk = LayerWalk::new(walk_config(identity.sha256));
     let run = (|| -> Result<()> {
         let limits = Limits {
             max_input_bytes: usize::try_from(config.max_source_bytes)
@@ -521,67 +524,8 @@ pub fn analyze_file(
             consumed = consumed
                 .checked_add(record.raw().len() as u64)
                 .ok_or_else(|| Error::limit("source"))?;
-            if let Some((meta, data)) = record.packet() {
-                p.expire(meta.frame)?;
-                if meta.frame != p.summary.packets + 1 {
-                    return Err(bad("history_frame", "noncontiguous packet numbering"));
-                }
-                let row = PacketRow {
-                    frame: meta.frame,
-                    record_offset: record.offset(),
-                    data_offset: record
-                        .offset()
-                        .checked_add(meta.data_offset as u64)
-                        .ok_or_else(|| Error::limit("offset"))?,
-                    cap: meta.captured_len,
-                    original: meta.original_len,
-                    section: meta.section,
-                    interface: meta.interface,
-                    link: meta.link_type,
-                    digest: sha256::digest(data),
-                };
-                let encoded = row.encode();
-                q.borrow_mut().charge(encoded.len() as u64)?;
-                p.table.seek(SeekFrom::End(0))?;
-                p.table.write_all(&encoded)?;
-                let mut body = Encoder::from_bytes(encoded);
-                body.u64(record.raw().len() as u64);
-                body.hash(&sha256::digest(record.raw()));
-                if let Some(t) = meta.timestamp {
-                    body.u8(1);
-                    body.u64(t.ticks);
-                    body.u8(t.resolution.to_pcapng()?);
-                    body.i64(t.offset_seconds);
-                } else {
-                    body.u8(0);
-                }
-                p.journal.append(journal::PACKET, &body.0)?;
-                p.summary.packets += 1;
-                let raw = EvidenceBytes::from_packet(
-                    data,
-                    pcap_evidence_core::provenance::PacketId {
-                        capture: identity.sha256,
-                        frame: meta.frame,
-                        record_offset: record.offset(),
-                    },
-                    0,
-                );
-                let scope = Scope {
-                    section: meta.section,
-                    interface: meta.interface,
-                    link_interface: None,
-                    vlans: Vec::new(),
-                    tunnel: Default::default(),
-                };
-                match network::decode(meta.link_type, &raw, scope) {
-                    Ok(d) => p.layers(
-                        d,
-                        meta.frame,
-                        meta.timestamp.and_then(|t| t.unix_nanos().ok()),
-                        0,
-                    )?,
-                    Err(e) => p.notice(&format!("network_decode:{e}"), &[meta.frame])?,
-                }
+            if let Some(packet) = Packet::of(&record) {
+                walk.packet(&packet, &mut p, &mut PassThrough)?;
                 if p.summary.packets % config.checkpoint_records == 0 {
                     let mut e = Encoder::default();
                     e.u64(p.summary.packets);
@@ -605,7 +549,7 @@ pub fn analyze_file(
                 "source changed between identity and analysis passes",
             ));
         }
-        p.flush_fragments()?;
+        walk.finish(&mut p)?;
         p.states
             .take()
             .ok_or_else(|| bad("history_state", "missing store"))?
