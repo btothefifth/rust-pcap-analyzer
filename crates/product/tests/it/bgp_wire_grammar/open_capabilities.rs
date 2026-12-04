@@ -154,11 +154,7 @@ fn unsigned_nonzero_bgp_identifiers_preserve_display_and_raw_open_evidence() {
         ([224, 0, 0, 1], "224.0.0.1"),
         ([255, 255, 255, 255], "255.255.255.255"),
     ] {
-        let mut raw = opened(64512, &[]);
-        raw.truncate(29);
-        raw[16..18].copy_from_slice(&29u16.to_be_bytes());
-        raw[28] = 0;
-        raw[24..28].copy_from_slice(&identifier);
+        let raw = Open::new(64512, identifier).message();
         let mut state = SessionState::default();
         let value = decode(&raw, Some(0), 1, &mut state);
         assert_eq!(
@@ -315,6 +311,7 @@ fn enhanced_route_refresh_unilateral_complete_open_context_is_receiver_direction
 #[test]
 #[cfg(all(feature = "standard", feature = "binary"))]
 fn typed_open_capability_reaches_real_pcap_depth_output() {
+    use pcap_evidence_testkit::{json, packet::internet_checksum};
     let original = include_bytes!("../../fixtures/bgp.pcap");
     let mut offset = 24usize;
     for _ in 0..3 {
@@ -332,11 +329,7 @@ fn typed_open_capability_reaches_real_pcap_depth_output() {
     let ip_length = u16::try_from(40 + open.len()).unwrap();
     packet[16..18].copy_from_slice(&ip_length.to_be_bytes());
     packet[24..26].fill(0);
-    let checksum_sum: u32 = packet[14..34]
-        .chunks_exact(2)
-        .map(|pair| u32::from(u16::from_be_bytes([pair[0], pair[1]])))
-        .sum();
-    let checksum = !((checksum_sum & 0xffff) + (checksum_sum >> 16)) as u16;
+    let checksum = internet_checksum(&packet[14..34]);
     packet[24..26].copy_from_slice(&checksum.to_be_bytes());
     packet[50..52].fill(0); // The offline decoder does not authenticate TCP checksums.
     let mut record_header = original[offset..offset + 16].to_vec();
@@ -362,10 +355,16 @@ fn typed_open_capability_reaches_real_pcap_depth_output() {
         ],
     )
     .expect_success();
-    let events = fs::read_to_string(output.join("events.ndjson")).unwrap();
-    assert!(events.contains("\"depth_bgp\""));
-    assert!(events.contains("\"four_octet_asn\":70000"));
-    assert!(events.contains("\"negotiation_established\":false"));
+    let text = fs::read_to_string(output.join("events.ndjson")).unwrap();
+    let events = json::lines(&text);
+    // One depth_bgp result carries the typed four-octet AS and no negotiation claim.
+    assert!(
+        events.iter().any(|event| event
+            .get("event.data.depth_bgp")
+            .is_some_and(|depth| depth.any_member("four_octet_asn", &70000u64)
+                && depth.any_member("negotiation_established", &false))),
+        "{text}"
+    );
 }
 
 #[test]

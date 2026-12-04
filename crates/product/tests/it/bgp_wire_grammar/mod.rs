@@ -14,6 +14,7 @@ use pcap_evidence_core::{
 };
 #[cfg(all(feature = "standard", feature = "binary"))]
 use pcap_evidence_product::protocols::Protocol;
+use pcap_evidence_testkit::bgp::{self, attribute, capability, message, Open};
 #[cfg(all(feature = "standard", feature = "binary"))]
 use pcap_evidence_testkit::{cli, scratch};
 #[cfg(all(feature = "standard", feature = "binary"))]
@@ -40,41 +41,15 @@ fn metadata(direction: Option<u8>, frame: u64) -> PcapMetadata {
         local: None,
     }
 }
-fn message(kind: u8, body: &[u8]) -> Vec<u8> {
-    pcap_evidence_testkit::bgp::message(kind, body)
-}
-fn capability(code: u8, value: &[u8]) -> Vec<u8> {
-    let mut out = vec![code, u8::try_from(value.len()).unwrap()];
-    out.extend_from_slice(value);
-    out
-}
+/// An OPEN from `as16`, identifier 192.0.2.1, with one Capabilities parameter holding
+/// `capabilities` (written even when empty).
 fn opened(as16: u16, capabilities: &[Vec<u8>]) -> Vec<u8> {
-    let caps: Vec<u8> = capabilities.iter().flatten().copied().collect();
-    let mut body = vec![4];
-    body.extend_from_slice(&as16.to_be_bytes());
-    body.extend_from_slice(&90u16.to_be_bytes());
-    body.extend_from_slice(&[192, 0, 2, 1]);
-    body.push(u8::try_from(caps.len() + 2).unwrap());
-    body.extend_from_slice(&[2, u8::try_from(caps.len()).unwrap()]);
-    body.extend(caps);
-    message(1, &body)
-}
-fn attribute(flags: u8, code: u8, payload: &[u8]) -> Vec<u8> {
-    let mut out = vec![flags, code];
-    if flags & 0x10 == 0 {
-        out.push(u8::try_from(payload.len()).unwrap());
-    } else {
-        out.extend_from_slice(&u16::try_from(payload.len()).unwrap().to_be_bytes());
-    }
-    out.extend_from_slice(payload);
-    out
+    Open::new(as16, [192, 0, 2, 1])
+        .capabilities(&capabilities.concat())
+        .message()
 }
 fn update(attrs: &[u8], nlri: &[u8]) -> Vec<u8> {
-    let mut body = vec![0, 0];
-    body.extend_from_slice(&u16::try_from(attrs.len()).unwrap().to_be_bytes());
-    body.extend_from_slice(attrs);
-    body.extend_from_slice(nlri);
-    message(2, &body)
+    bgp::update(&[], attrs, nlri)
 }
 fn decode(bytes: &[u8], direction: Option<u8>, frame: u64, state: &mut SessionState) -> Json {
     pcap_evidence_bgp::session::decode::decode_pcap(
@@ -88,12 +63,9 @@ fn decode(bytes: &[u8], direction: Option<u8>, frame: u64, state: &mut SessionSt
 fn two_octet_context() -> SessionState {
     let mut state = SessionState::default();
     for direction in 0..2u8 {
-        let mut body = vec![4];
-        body.extend((65000 + u16::from(direction)).to_be_bytes());
-        body.extend(90u16.to_be_bytes());
-        body.extend([192, 0, 2, 1 + direction, 0]);
+        let open = Open::new(65000 + u16::from(direction), [192, 0, 2, 1 + direction]);
         decode(
-            &message(1, &body),
+            &open.message(),
             Some(direction),
             900 + u64::from(direction),
             &mut state,
