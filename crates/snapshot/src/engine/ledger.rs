@@ -5,10 +5,13 @@ use crate::datagram::DatagramAnalysis;
 use pcap_evidence_core::fragment::FragmentNotice;
 use pcap_evidence_core::pipeline::{
     Arrival, Diagnostic, DiagnosticKind, LinkFrame, PacketDisposition, PacketObserver, PacketStart,
-    TcpOutcome,
+    TcpOutcome, TransportMetadata,
 };
+use pcap_evidence_core::provenance::PacketId;
 use pcap_evidence_core::sha256;
 use pcap_evidence_core::tcp::{Assignment, FlowResult};
+use pcap_evidence_core::tunnel::TunnelHop;
+use pcap_evidence_core::wire::Datagram;
 use pcap_evidence_core::wire::UdpDatagram;
 use pcap_evidence_core::{Error, ErrorCode, Result};
 
@@ -22,8 +25,9 @@ enum Rendering {
     Fragment(&'static str),
 }
 
-/// The snapshot's v1 names. Kinds that only a layered walk produces are
-/// absent: the snapshot walk decodes directly (see `pipeline::Decoder::Direct`).
+/// The snapshot's v1 names. Kinds that only a layered walk produces (with
+/// `Config::tunnels`) use the stream engine's names; kinds of a resetting or
+/// history walk are errors.
 fn render(diagnostic: &Diagnostic) -> Result<Rendering> {
     use DiagnosticKind as K;
     let rejected = || -> Result<Rendering> {
@@ -58,19 +62,36 @@ fn render(diagnostic: &Diagnostic) -> Result<Rendering> {
         K::TcpChecksumUnchecked => Rendering::Warning("unsupported_tcp_checksum_operands"),
         K::UdpChecksumInvalid => Rendering::Warning("invalid_udp_checksum_observed"),
         K::UdpChecksumUnchecked => Rendering::Warning("unsupported_udp_checksum_operands"),
+        K::Normalization | K::OuterUdpRejected | K::MetadataRejected => rejected()?,
+        K::OuterUdpChecksumInvalid => Rendering::Warning("invalid_outer_udp_checksum_observed"),
+        K::OuterUdpChecksumUnchecked => {
+            Rendering::Warning("unsupported_outer_udp_checksum_operands")
+        }
+        K::TunnelDepthLimit => Rendering::Rejected {
+            code: "tunnel_depth_limit",
+            detail: "tunnel_depth_limit".into(),
+        },
+        K::TunnelRejected => Rendering::Rejected {
+            code: "tunnel_candidate_rejected",
+            detail: format!(
+                "tunnel_candidate_rejected:{}",
+                diagnostic
+                    .error
+                    .as_ref()
+                    .ok_or_else(|| diagnostic.kind.unexpected())?
+            ),
+        },
+        K::MetadataChecksumUnsupported => {
+            Rendering::Warning("unsupported_transport_checksum_operands")
+        }
+        K::MetadataChecksumRejected => Rendering::Rejected {
+            code: "unsupported_transport_checksum_operands",
+            detail: "unsupported_transport_checksum_operands".into(),
+        },
+        K::FragmentContextEvicted => Rendering::Warning("fragment_context_evicted"),
         K::TunnelScopeLimit
-        | K::FragmentContextEvicted
         | K::FragmentContextsReset
         | K::FragmentContextReset
-        | K::Normalization
-        | K::OuterUdpChecksumInvalid
-        | K::OuterUdpChecksumUnchecked
-        | K::OuterUdpRejected
-        | K::TunnelDepthLimit
-        | K::TunnelRejected
-        | K::MetadataChecksumUnsupported
-        | K::MetadataChecksumRejected
-        | K::MetadataRejected
         | K::NotTcp
         | K::TransportNotTcp => return Err(diagnostic.kind.unexpected()),
     })
@@ -97,6 +118,25 @@ pub(super) struct Ledger<'a> {
     pub(super) datagrams: Vec<DatagramAnalysis>,
     pub(super) flows: Vec<FlowResult>,
     udp_retained: usize,
+}
+
+impl Ledger<'_> {
+    /// The packets that carried some bytes, or the packet being walked when
+    /// the bytes carry no provenance (an empty payload).
+    fn carriers(&self, packets: Vec<PacketId>) -> Result<Vec<PacketId>> {
+        if !packets.is_empty() {
+            return Ok(packets);
+        }
+        let current = self.packets.last().ok_or_else(|| {
+            Error::new(
+                ErrorCode::Invariant,
+                0,
+                "packet_identity",
+                "a walk event before any packet",
+            )
+        })?;
+        Ok(vec![current.id])
+    }
 }
 
 impl<'a> Ledger<'a> {
@@ -139,6 +179,7 @@ impl PacketObserver for Ledger<'_> {
             transport: None,
             disposition: Disposition::Pending,
             warnings,
+            tunnel_path: Vec::new(),
         });
         Ok(())
     }
@@ -181,12 +222,39 @@ impl PacketObserver for Ledger<'_> {
     }
 
     fn link_frame(&mut self, frame: LinkFrame<'_>) -> Result<()> {
-        Err(Error::new(
-            ErrorCode::Invariant,
-            0,
-            "link_frame",
-            format!("the direct decoder produced a {} frame", frame.protocol),
-        ))
+        if self.config.tunnels.is_none() {
+            return Err(Error::new(
+                ErrorCode::Invariant,
+                0,
+                "link_frame",
+                format!("the direct decoder produced a {} frame", frame.protocol),
+            ));
+        }
+        let packets = self.carriers(frame.bytes.packets())?;
+        each_packet(&mut self.packets, &packets, |p| {
+            p.disposition = Disposition::Metadata {
+                protocol: frame.protocol,
+                supported: frame.supported,
+            };
+        })
+    }
+
+    fn tunnel(&mut self, outer: &Datagram, hop: &TunnelHop) -> Result<()> {
+        let packets = self.carriers(outer.payload.packets())?;
+        let label = hop.v1_label();
+        each_packet(&mut self.packets, &packets, |p| {
+            p.tunnel_path.push(label.clone());
+        })
+    }
+
+    fn transport_metadata(&mut self, metadata: TransportMetadata<'_>) -> Result<()> {
+        let packets = self.carriers(metadata.datagram.payload.packets())?;
+        each_packet(&mut self.packets, &packets, |p| {
+            p.disposition = Disposition::Metadata {
+                protocol: metadata.protocol,
+                supported: !metadata.unchecked && !metadata.invalid,
+            };
+        })
     }
 
     fn tcp_segment(&mut self, arrival: Arrival<'_>, segment: TcpOutcome) -> Result<()> {

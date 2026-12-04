@@ -423,8 +423,8 @@ impl<O: PacketObserver + ?Sized> EvictionPolicy<O> for PassThrough {
 pub enum Decoder {
     /// `wire::decode_packet`: the capture link straight to IP, then the
     /// transport header. No link metadata frames and no tunnels. This is the
-    /// snapshot engine's decoder; parity rows "GRE with a bad checksum",
-    /// "GRE: stream decapsulates ..." and "tunnelled TCP" pin the difference.
+    /// snapshot engine's default decoder; its `Config::tunnels` selects
+    /// [`Decoder::Layered`] instead.
     Direct,
     /// `layers::decode` with link extensions, normalization and tunnels.
     Layered(Layered),

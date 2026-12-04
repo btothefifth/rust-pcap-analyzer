@@ -40,15 +40,11 @@ pub enum Expect {
     Is(Value),
     /// A named predicate, for values that carry capture-specific bytes or addresses.
     Where(&'static str, fn(&Value) -> bool),
-    /// The engine reports something. Only for subjects the other engine cannot report
-    /// at all, so there is no second value to compare with; such a row must restrict
-    /// its subjects (checked by `rows`).
-    Present,
 }
 impl Expect {
     fn matches(&self, value: Option<&Value>) -> bool {
         match (self, value) {
-            (Self::Absent, None) | (Self::Present, Some(_)) => true,
+            (Self::Absent, None) => true,
             (Self::Is(expected), Some(value)) => expected == value,
             (Self::Where(_, predicate), Some(value)) => predicate(value),
             _ => false,
@@ -59,7 +55,6 @@ impl std::fmt::Debug for Expect {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Absent => f.write_str("Absent"),
-            Self::Present => f.write_str("Present"),
             Self::Is(value) => write!(f, "Is({value:?})"),
             Self::Where(name, _) => write!(f, "Where({name})"),
         }
@@ -118,7 +113,7 @@ fn cover<T: Ord + Clone>(
     let part = |expect: &Expect, whole: &BTreeSet<T>| match expect {
         Expect::Absent => Some(BTreeSet::new()),
         Expect::Is(value) => members(value).filter(|set| set.is_subset(whole)).cloned(),
-        Expect::Where(..) | Expect::Present => None,
+        Expect::Where(..) => None,
     };
     let mut covered = (BTreeSet::new(), BTreeSet::new());
     let mut used = Vec::new();
@@ -205,21 +200,9 @@ fn verdict(status: &str, reason: &str) -> Expect {
 /// The port `engine::Config::default()` treats as DNP3.
 const DNP3_PORT: u16 = 20000;
 
-fn flow_of(subject: &Subject) -> Option<&FlowId> {
-    match subject {
-        Subject::Flow(flow)
-        | Subject::Scope(Scope::Tcp(flow, _))
-        | Subject::Pair { flow, .. }
-        | Subject::Confirmation { flow, .. } => Some(flow),
-        Subject::Capture | Subject::Frame(_) | Subject::Scope(Scope::Udp(_)) => None,
-    }
-}
-fn inside_tunnel(subject: &Subject) -> bool {
-    flow_of(subject).is_some_and(|flow| !flow.tunnel_path.is_empty())
-}
 pub fn rows() -> Vec<Row> {
     use Class::{Documented, KnownDivergence};
-    use Expect::{Absent, Is, Present, Where};
+    use Expect::{Absent, Is, Where};
     use Package::{P4, P5};
     let rows = vec![
         // ---- Documented ----
@@ -261,47 +244,6 @@ pub fn rows() -> Vec<Row> {
             "diagnostic name: a timestamp that is not a whole number of nanoseconds; the \
              stream name does not say which of the two cases occurred",
         ),
-        row(
-            &[Facet::Frame],
-            diagnostics(&["unsupported_transport(ip_protocol)"]),
-            diagnostics(&["tunnel_candidate_rejected:protocol_framing(gre_checksum)"]),
-            KnownDivergence(P4),
-            "GRE with a bad checksum: snapshot has no tunnel decoder and reports IP \
-             protocol 47 as unsupported, stream decodes GRE and rejects the checksum",
-        ),
-        row(
-            &[Facet::Frame],
-            diagnostics(&["unsupported_transport(ip_protocol)"]),
-            Where("one TCP segment behind one GRE hop", |value| {
-                let Value::Observations(set) = value else {
-                    return false;
-                };
-                let tcp = |o: &Observation| matches!(o, Observation::Tcp { .. });
-                let gre = |o: &Observation| matches!(o, Observation::Tunnel(hop) if hop.starts_with("gre:"));
-                set.len() == 2 && set.iter().any(tcp) && set.iter().any(gre)
-            }),
-            KnownDivergence(P4),
-            "GRE: stream decapsulates and tracks the inner TCP segment, snapshot reports \
-             IP protocol 47 as unsupported",
-        ),
-        Row {
-            subjects: Some(("a TCP flow inside a tunnel", inside_tunnel)),
-            ..row(
-                &[
-                    Facet::TcpFlow,
-                    Facet::TcpPackets,
-                    Facet::TcpChunks,
-                    Facet::Selection,
-                    Facet::ModbusMessages,
-                    Facet::ModbusRoles,
-                    Facet::ModbusPair,
-                ],
-                Absent,
-                Present,
-                KnownDivergence(P4),
-                "tunnelled TCP: only stream reconstructs and decodes flows inside GRE",
-            )
-        },
         row(
             &[Facet::UdpDatagram],
             Absent,
@@ -405,12 +347,8 @@ pub fn rows() -> Vec<Row> {
         ),
     ];
     for (index, row) in rows.iter().enumerate() {
-        let present = |expect: &Expect| matches!(expect, Expect::Present);
         let absent = |expect: &Expect| matches!(expect, Expect::Absent);
-        let unpinned = (present(&row.snapshot) && !absent(&row.stream))
-            || (present(&row.stream) && !absent(&row.snapshot))
-            || ((present(&row.snapshot) || present(&row.stream)) && row.subjects.is_none())
-            || (absent(&row.snapshot) && absent(&row.stream));
+        let unpinned = absent(&row.snapshot) && absent(&row.stream);
         assert!(!unpinned, "allowlist row {index} pins nothing: {row:?}");
     }
     rows

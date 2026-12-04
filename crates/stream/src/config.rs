@@ -51,6 +51,13 @@ impl Default for StreamConfig {
 impl StreamConfig {
     pub fn validate(&self) -> Result<()> {
         self.base.validate()?;
+        // The stream engine always decodes tunnels, under its own options.
+        if self.base.tunnels.is_some() {
+            return Err(malformed(
+                "stream_limits",
+                "set max_tunnel_depth and max_tunnel_contexts, not base.tunnels",
+            ));
+        }
         if usize::BITS < 64 {
             return Err(malformed(
                 "platform",

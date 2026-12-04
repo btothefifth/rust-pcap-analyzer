@@ -20,6 +20,19 @@ fn ids(packets: &[PacketId]) -> P<'_> {
 fn strings<'a>(values: &'a [&'static str]) -> P<'a> {
     P::array(values.iter().map(|s| J::from(*s)))
 }
+fn labels(values: &[String]) -> P<'_> {
+    P::array(values.iter().map(|s| J::from(s.as_str())))
+}
+/// A scope's tunnel path, a field only when tunnel decoding found one.
+fn tunnel_path<'a>(scope: &pcap_evidence_core::wire::Scope) -> Option<(&'static str, P<'a>)> {
+    let path = scope.tunnel.v1_labels();
+    (!path.is_empty()).then(|| {
+        (
+            "tunnel_path",
+            J::array(path.into_iter().map(J::from)).into(),
+        )
+    })
+}
 fn optional_u32(value: Option<u32>) -> J {
     value.map_or(J::Null, J::from)
 }
@@ -356,7 +369,19 @@ fn snapshot_fields(
                         ("correlation_checks", limits.max_correlation_checks.into()),
                     ]),
                 ),
-            ]),
+            ]
+            .into_iter()
+            // Only when tunnel decoding is configured.
+            .chain(config.tunnels.map(|tunnels| {
+                (
+                    "tunnels",
+                    P::object([
+                        ("max_depth", tunnels.max_depth.into()),
+                        ("max_contexts", tunnels.max_contexts.into()),
+                    ]),
+                )
+            })),
+            ),
         ),
         ("records", value.records.into()),
         ("metadata_records", value.metadata_records.into()),
@@ -378,9 +403,16 @@ fn snapshot_fields(
                         "candidate_flows",
                         P::array(flows.iter().map(move |f| J::from(*f))),
                     )]),
+                    Disposition::Metadata {
+                        protocol,
+                        supported,
+                    } => P::object([
+                        ("protocol", (*protocol).into()),
+                        ("supported", (*supported).into()),
+                    ]),
                     _ => J::Null.into(),
                 };
-                P::object([
+                let mut fields = vec![
                     ("id", packet_id(&packet.id).into()),
                     ("metadata", metadata(&packet.metadata).into()),
                     ("packet_sha256", sha256::hex(&packet.packet_sha256).into()),
@@ -396,7 +428,12 @@ fn snapshot_fields(
                     ("disposition", packet.disposition.as_str().into()),
                     ("assignment", assignment),
                     ("warnings", strings(&packet.warnings)),
-                ])
+                ];
+                // Only with tunnel decoding (`config.tunnels`).
+                if !packet.tunnel_path.is_empty() {
+                    fields.push(("tunnel_path", labels(&packet.tunnel_path)));
+                }
+                P::object(fields)
             })),
         ),
         (
@@ -418,7 +455,10 @@ fn snapshot_fields(
                                 "vlans",
                                 P::array(flow.key.scope.vlans.iter().map(move |v| J::from(*v))),
                             ),
-                        ]),
+                        ]
+                        .into_iter()
+                        .chain(tunnel_path(&flow.key.scope)),
+                    ),
                     ),
                     ("endpoint_a", endpoint(flow.key.a).into()),
                     ("endpoint_b", endpoint(flow.key.b).into()),
@@ -540,7 +580,10 @@ fn snapshot_fields(
                                 "vlans",
                                 P::array(app.scope.vlans.iter().map(move |v| J::from(*v))),
                             ),
-                        ]),
+                        ]
+                        .into_iter()
+                        .chain(tunnel_path(&app.scope)),
+                    ),
                     ),
                     ("source", endpoint(app.source).into()),
                     ("destination", endpoint(app.destination).into()),

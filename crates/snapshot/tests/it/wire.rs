@@ -504,3 +504,65 @@ fn ipv6_empty_no_next_header_with_link_padding_is_not_jumbo() {
     assert!(decoded.payload.is_empty());
     assert_eq!(decoded.protocol, 59);
 }
+
+fn tunnel_config() -> pcap_evidence::engine::Config {
+    pcap_evidence::engine::Config {
+        tunnels: Some(pcap_evidence::engine::Tunnels::default()),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn tunnel_decoding_is_configured_and_reports_tunnelled_tcp_flows() {
+    use pcap_evidence::engine::{analyze, Disposition};
+    let bytes = fixture("ipv6_gre_fragment.pcap");
+    // Direct decoding: GRE is an unsupported transport; no flow is tunnelled.
+    let direct = analyze(&bytes, Default::default()).unwrap();
+    assert!(direct
+        .flows()
+        .iter()
+        .all(|flow| flow.key.scope.tunnel.v1_labels().is_empty()));
+    assert!(direct.packets.iter().all(|p| p.tunnel_path.is_empty()));
+    let layered = analyze(&bytes, tunnel_config()).unwrap();
+    let tunnelled = layered
+        .flows()
+        .iter()
+        .filter(|flow| flow.key.scope.tunnel.v1_labels().len() == 1)
+        .count();
+    assert!(tunnelled > 0);
+    assert_eq!(layered.flows().len(), direct.flows().len() + tunnelled);
+    assert!(layered.packets.iter().any(|p| {
+        matches!(p.disposition, Disposition::Tcp { .. })
+            && p.tunnel_path.len() == 1
+            && p.tunnel_path[0].starts_with("gre:")
+    }));
+    let report = pcap_evidence::report::analysis(&layered, false).encode();
+    assert!(report.contains("\"tunnels\":{\"max_depth\":4,\"max_contexts\":32}"));
+    assert!(report.contains("\"tunnel_path\":[\"gre:"));
+    let direct_report = pcap_evidence::report::analysis(&direct, false).encode();
+    assert!(!direct_report.contains("tunnel"));
+}
+
+#[test]
+fn tunnel_options_are_bounded_like_the_stream_engine() {
+    for (max_depth, max_contexts, valid) in [
+        (4, 32, true),
+        (0, 32, false),
+        (17, 32, false),
+        (4, 0, false),
+        (4, 257, false),
+    ] {
+        let config = pcap_evidence::engine::Config {
+            tunnels: Some(pcap_evidence::engine::Tunnels {
+                max_depth,
+                max_contexts,
+            }),
+            ..Default::default()
+        };
+        assert_eq!(
+            config.validate().is_ok(),
+            valid,
+            "{max_depth} {max_contexts}"
+        );
+    }
+}

@@ -9,8 +9,11 @@
 //!
 //! Option mapping. Both engines get the same `engine::Config` (the defaults: strict
 //! parsing, `RejectConflict`, checksums observed, 120 s idle timeout, DNP3 port 20000,
-//! Modbus port 502). The stream-only options are set so that the stream engine keeps a
-//! whole capture in one reconstruction window and applies the same budgets:
+//! Modbus port 502), with the snapshot's tunnel decoding switched on at the stream
+//! engine's defaults (`Tunnels::default()`: depth 4, 32 contexts). The stream engine
+//! takes those two values as its own `max_tunnel_depth` and `max_tunnel_contexts`. The
+//! stream-only options are set so that the stream engine keeps a whole capture in one
+//! reconstruction window and applies the same budgets:
 //!
 //! | `StreamConfig` field  | value                               | reason |
 //! |-----------------------|-------------------------------------|--------|
@@ -19,7 +22,7 @@
 //! | `max_active_payload`  | `limits.max_retained_payload`       | same retained TCP payload budget; no eviction |
 //! | `max_active_keys`     | 65 536 (the maximum)                | no key eviction |
 //! | `idle_frames`         | `u64::MAX`                          | no idle-frame cut (the snapshot engine has none) |
-//! | `fragment_payload`    | 32 x `limits.max_retained_payload`  | each of the 32 tunnel contexts gets the snapshot fragment budget |
+//! | `fragment_payload`    | `limits.max_retained_payload`       | the 32 tunnel contexts share it, as in the snapshot engine |
 //! | `max_plugin_bytes`    | `limits.max_application_bytes`      | application byte budget; also the stream DNP3 decoder's |
 //! | `max_plugin_events`   | `limits.max_protocol_messages`      | protocol message budget; also the stream DNP3 decoder's |
 //! | `max_probe_bytes`     | 4096                                | the prefix `detection::classify_flow` probes |
@@ -28,8 +31,7 @@
 //! | `include_payload`     | `false`                             | hashes are compared, not payload text |
 //!
 //! What configuration cannot align: the stream engine tracks at most 256 TCP generations
-//! per key, allows `limits.max_fragment_sets / 32` fragment sets per tunnel context,
-//! and cuts a window after `idle_timeout_ns` without traffic on its key. A cut for any
+//! per key and cuts a window after `idle_timeout_ns` without traffic on its key. A cut for any
 //! reason is the `WindowCuts` facet, so it cannot pass unnoticed. Both engines run the
 //! same DNP3 confirmation correlator under the configured `limits`.
 mod allowlist;
@@ -38,7 +40,7 @@ mod snapshot;
 mod stream;
 mod view;
 
-use pcap_evidence::engine::Config;
+use pcap_evidence::engine::{Config, Tunnels};
 use pcap_evidence_stream::StreamConfig;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -150,14 +152,20 @@ fn captures(repository: &Path) -> Vec<(String, Vec<u8>)> {
 fn stream_config(base: &Config) -> StreamConfig {
     let limits = &base.limits;
     let defaults = StreamConfig::default();
+    let tunnels = base.tunnels.expect("the parity snapshot decodes tunnels");
     StreamConfig {
-        base: base.clone(),
+        base: Config {
+            tunnels: None,
+            ..base.clone()
+        },
+        max_tunnel_depth: tunnels.max_depth,
+        max_tunnel_contexts: tunnels.max_contexts,
         max_active_keys: 65_536,
         max_active_payload: limits.max_retained_payload,
         window_payload: limits.max_stream_span,
         window_packets: limits.max_segments_per_flow,
         idle_frames: u64::MAX,
-        fragment_payload: limits.max_retained_payload * defaults.max_tunnel_contexts,
+        fragment_payload: limits.max_retained_payload,
         max_plugin_bytes: limits.max_application_bytes,
         max_plugin_events: limits.max_protocol_messages,
         max_probe_bytes: 4096,
@@ -184,7 +192,10 @@ fn engines_differ_only_where_the_allowlist_says() {
     // Facet -> (snapshot facts, stream facts, differing subjects) over all captures.
     let mut population: BTreeMap<Facet, (usize, usize, usize)> = BTreeMap::new();
     let mut subjects = 0;
-    let base = Config::default();
+    let base = Config {
+        tunnels: Some(Tunnels::default()),
+        ..Config::default()
+    };
     let stream_options = stream_config(&base);
     for (capture, bytes) in &captures {
         let snapshot = snapshot::reduce(bytes, &base);

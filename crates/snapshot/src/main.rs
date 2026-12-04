@@ -34,6 +34,7 @@ OPTIONS
   --require-clean        analyze: exit 4 if any diagnosed degradation; still emit report.
   --dnp3-port N          analyze: repeat or CSV; first replaces default 20000.
   --modbus-port N        analyze: repeat or CSV; first replaces default 502.
+  --tunnel-depth N       analyze: decode up to N (1-16) tunnels, as the stream engine does.
   --index PATH           verify-index/packet: fully verify source + sidecar semantics.
   --frame N              packet: 1-based packet ordinal, NOT PCAPNG block ordinal.
   -h, --help             Print help.
@@ -97,6 +98,7 @@ fn parse_args(args: Vec<String>) -> Result<Args> {
             "--overlap",
             "--dnp3-port",
             "--modbus-port",
+            "--tunnel-depth",
         ]
         .contains(&flag);
         let value = if needs_value {
@@ -114,6 +116,7 @@ fn parse_args(args: Vec<String>) -> Result<Args> {
             "--require-clean",
             "--dnp3-port",
             "--modbus-port",
+            "--tunnel-depth",
         ]
         .contains(&flag)
             && out.command != "analyze"
@@ -171,6 +174,15 @@ fn parse_args(args: Vec<String>) -> Result<Args> {
                     value,
                     first_occurrence,
                 )?;
+            }
+            "--tunnel-depth" => {
+                let max_depth = value
+                    .parse()
+                    .map_err(|_| usage("tunnel depth must be a number"))?;
+                out.config.tunnels = Some(pcap_evidence::engine::Tunnels {
+                    max_depth,
+                    ..Default::default()
+                });
             }
             _ => return Err(usage("unknown option")),
         }

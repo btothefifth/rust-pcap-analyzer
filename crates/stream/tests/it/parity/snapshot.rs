@@ -35,7 +35,7 @@ fn flow_id(flow: &FlowResult) -> FlowId {
         interface: flow.key.scope.interface,
         link_interface: flow.key.scope.link_interface,
         vlans: flow.key.scope.vlans.clone(),
-        tunnel_path: Vec::new(),
+        tunnel_path: flow.key.scope.tunnel.v1_labels(),
         a: peer(flow.key.a),
         b: peer(flow.key.b),
         generation: flow.generation as u64,
@@ -180,6 +180,9 @@ fn packets(facts: &mut Facts, analysis: &Analysis) {
         for warning in &packet.warnings {
             observe(facts, frame, Observation::Diagnostic((*warning).to_owned()));
         }
+        for hop in &packet.tunnel_path {
+            observe(facts, frame, Observation::Tunnel(hop.clone()));
+        }
         if let (Some(source), Some(destination)) = (packet.source, packet.destination) {
             let (source, destination) = (peer(source), peer(destination));
             observe(
@@ -200,6 +203,20 @@ fn packets(facts: &mut Facts, analysis: &Analysis) {
         }
         let kind = match &packet.disposition {
             Disposition::Tcp { .. } | Disposition::Udp => continue,
+            Disposition::Metadata {
+                protocol,
+                supported,
+            } => {
+                observe(
+                    facts,
+                    frame,
+                    Observation::Metadata {
+                        protocol: (*protocol).to_owned(),
+                        supported: *supported,
+                    },
+                );
+                continue;
+            }
             // A rejection carries either a rendered `Error` or a bare reason code.
             Disposition::Rejected { code, detail } => {
                 let kind = diagnostic_kind(detail);

@@ -178,6 +178,13 @@ def collect() -> dict[str, dict]:
                 "pcap-evidence", ["inspect", rel(capture)], scrub
             )
 
+        # The snapshot's optional tunnel decoding, over the tunnel fixtures.
+        for capture in core + history:
+            if "gre" in capture.name:
+                cases[f"snapshot/analyze-tunnels/{case_name(capture)}"] = run(
+                    "pcap-evidence", ["analyze", rel(capture), "--tunnel-depth", "4"], scrub
+                )
+
         for capture in core + product + history:
             name = case_name(capture)
             cases[f"stream/analyze/{name}"] = run(

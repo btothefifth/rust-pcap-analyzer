@@ -4,7 +4,8 @@ use crate::protocol::{Direction, ProbeRegistry};
 use pcap_evidence_core::capture::{CaptureIter, PacketMeta, ParseMode, RecordKind};
 use pcap_evidence_core::fragment::FragmentNotice;
 use pcap_evidence_core::pipeline::{
-    Contexts, Decoder, EvictionPolicy, LayerWalk, NeverEvict, OnError, Overflow, Packet, WalkConfig,
+    Contexts, Decoder, EvictionPolicy, LayerWalk, Layered, NeverEvict, OnError, Overflow, Packet,
+    Transports, WalkConfig,
 };
 use pcap_evidence_core::provenance::PacketId;
 use pcap_evidence_core::sha256;
@@ -26,6 +27,27 @@ pub struct Config {
     pub idle_timeout_ns: i128,
     pub dnp3_ports: Vec<u16>,
     pub modbus_ports: Vec<u16>,
+    /// Tunnel decoding (`--tunnel-depth`). `None`, the default, decodes the
+    /// capture link straight to IP and reports a tunnel protocol as an
+    /// unsupported transport.
+    pub tunnels: Option<Tunnels>,
+}
+/// The layered walk the stream engine uses: link extensions, normalization and
+/// up to `max_depth` tunnels, with one fragment reassembly context per tunnel
+/// path. The fragment budgets are shared among `max_contexts` contexts.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Tunnels {
+    pub max_depth: usize,
+    pub max_contexts: usize,
+}
+impl Default for Tunnels {
+    /// The stream engine's defaults.
+    fn default() -> Self {
+        Self {
+            max_depth: 4,
+            max_contexts: 32,
+        }
+    }
 }
 impl Default for Config {
     fn default() -> Self {
@@ -37,6 +59,7 @@ impl Default for Config {
             idle_timeout_ns: 120_000_000_000,
             dnp3_ports: vec![20000],
             modbus_ports: vec![502],
+            tunnels: None,
         }
     }
 }
@@ -75,18 +98,46 @@ impl Config {
         if self.dnp3_ports.len() + self.modbus_ports.len() > 128 {
             return Err(Error::limit("protocol_ports"));
         }
+        // The stream engine's bounds.
+        if let Some(tunnels) = self.tunnels {
+            if !(1..=16).contains(&tunnels.max_depth) || !(1..=256).contains(&tunnels.max_contexts)
+            {
+                return Err(Error::new(
+                    ErrorCode::Usage,
+                    0,
+                    "tunnels",
+                    "tunnel depth must be 1-16 and contexts 1-256",
+                ));
+            }
+        }
         Ok(())
     }
 }
 #[derive(Clone, Debug)]
 pub enum Disposition {
     Pending,
-    Tcp { flow: usize, direction: usize },
+    Tcp {
+        flow: usize,
+        direction: usize,
+    },
     Udp,
     FragmentPending,
-    FragmentIncomplete { reason: &'static str },
-    Rejected { code: &'static str, detail: String },
-    Ambiguous { flows: Vec<usize> },
+    FragmentIncomplete {
+        reason: &'static str,
+    },
+    Rejected {
+        code: &'static str,
+        detail: String,
+    },
+    Ambiguous {
+        flows: Vec<usize>,
+    },
+    /// A link frame or an ICMP/SCTP datagram reported as metadata (only with
+    /// tunnel decoding, [`Config::tunnels`]).
+    Metadata {
+        protocol: &'static str,
+        supported: bool,
+    },
 }
 impl Disposition {
     pub fn as_str(&self) -> &'static str {
@@ -98,6 +149,7 @@ impl Disposition {
             Self::FragmentIncomplete { .. } => "fragment_incomplete",
             Self::Rejected { .. } => "rejected_or_unsupported",
             Self::Ambiguous { .. } => "ambiguous_generation",
+            Self::Metadata { .. } => "metadata_observed",
         }
     }
 }
@@ -111,6 +163,9 @@ pub struct PacketObservation {
     pub transport: Option<&'static str>,
     pub disposition: Disposition,
     pub warnings: Vec<&'static str>,
+    /// The tunnel hops decapsulated from this packet, outermost first, as
+    /// `TunnelHop::v1_label`. Empty without tunnel decoding.
+    pub tunnel_path: Vec<String>,
 }
 #[derive(Clone, Debug)]
 pub enum ApplicationData {
@@ -279,18 +334,36 @@ fn fragment_notice(packets: &mut [PacketObservation], notice: &FragmentNotice) -
         };
     })
 }
-/// The snapshot walk: direct decoding without tunnels, one reassembly context
-/// whose failures abort the analysis, and TCP loss witnesses.
+/// The snapshot walk: direct decoding, or with [`Config::tunnels`] the stream
+/// engine's layered decoding; reassembly failures abort the analysis; TCP loss
+/// witnesses.
 fn walk_config(config: &Config, capture: [u8; 32]) -> WalkConfig {
+    let (decoder, contexts) = match config.tunnels {
+        // A direct decode has no tunnel path, so there is one context.
+        None => (Decoder::Direct, (config.limits.clone(), usize::MAX)),
+        Some(tunnels) => {
+            let mut limits = config.limits.clone();
+            limits.max_retained_payload /= tunnels.max_contexts;
+            limits.max_fragment_sets = (limits.max_fragment_sets / tunnels.max_contexts).max(1);
+            (
+                Decoder::Layered(Layered {
+                    max_tunnel_depth: tunnels.max_depth,
+                    max_scope_hops: None,
+                    rejected_tunnel_udp: true,
+                    transports: Transports::MetadataFirst,
+                }),
+                (limits, tunnels.max_contexts),
+            )
+        }
+    };
     WalkConfig {
         capture,
         checksum_policy: config.checksum_policy,
-        decoder: Decoder::Direct,
+        decoder,
         loss_witnesses: true,
         contexts: Contexts {
-            limits: config.limits.clone(),
-            // A direct decode has no tunnel path, so there is one context.
-            max: usize::MAX,
+            limits: contexts.0,
+            max: contexts.1,
             overflow: Overflow::EvictOldest,
             fragments_only: false,
             on_error: OnError::Fail,
