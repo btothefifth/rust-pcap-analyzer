@@ -46,13 +46,12 @@ Found while refactoring and not yet fixed. Each is pinned by a parity
 allowlist row so it cannot change silently.
 
 - The streaming HTTP/1 detector selects SIP traffic as HTTP and then reports a
-  framing error (`crates/product/tests/fixtures/sip.pcap`).
-- Snapshot reports a DNP3 request as unanswered across a transport gap or
-  rejected overlap, while it treats the same discontinuity as ambiguous for
-  Modbus (`fixtures/semantics/dnp3_split_gap.pcap`, `dnp3_split_conflict.pcap`).
+  framing error (`crates/product/tests/fixtures/sip.pcap`). Documented in
+  `docs/streaming/CONTRACT.md` (Plugins); the detector itself is unchanged.
 - Streaming merges "timestamp absent" and "timestamp not exact in nanoseconds"
-  into one diagnostic name.
-- Snapshot does not decapsulate GRE; streaming does.
+  into one diagnostic name (P8).
+- Snapshot decodes tunnels only with `--tunnel-depth` (`Config::tunnels`);
+  its default walk still reports GRE as an unsupported transport.
 
 ## Not done
 

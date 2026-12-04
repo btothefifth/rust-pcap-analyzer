@@ -4,7 +4,8 @@
 //! subjects, and what each engine reports. `Documented` rows cite
 //! `docs/streaming/CONTRACT.md`. `KnownDivergence` rows were found by running this
 //! harness; they name the package of `docs/implementation/ARCHITECTURE_PLAN.md` that
-//! removes them. Delete a row when the test reports that it matches nothing any more.
+//! removes them. Since P4 and P5 every such row differs only in names, which P8
+//! unifies. Delete a row when the test reports that it matches nothing any more.
 //!
 //! Matching. A difference is accepted when exactly one row matches both of its values.
 //! Set-valued facts (frame observations, issue kinds, selected protocols) reach the
@@ -20,10 +21,8 @@ use std::collections::BTreeSet;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Package {
-    /// One transport pipeline.
-    P4,
-    /// One protocol model.
-    P5,
+    /// One output vocabulary: the two engines' names for the same fact.
+    P8,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -203,7 +202,7 @@ const DNP3_PORT: u16 = 20000;
 pub fn rows() -> Vec<Row> {
     use Class::{Documented, KnownDivergence};
     use Expect::{Absent, Is, Where};
-    use Package::{P4, P5};
+    use Package::P8;
     let rows = vec![
         // ---- Documented ----
         row(
@@ -228,22 +227,6 @@ pub fn rows() -> Vec<Row> {
             "verdict name: one DNP3 confirmation correlator, whose candidate the stream \
              engine states in its status vocabulary",
         ),
-        // ---- Transport: removed by P4 ----
-        row(
-            &[Facet::Frame],
-            diagnostics(&["capture_timestamp_absent"]),
-            diagnostics(&["timestamp_absent_or_not_exact_nanoseconds"]),
-            KnownDivergence(P4),
-            "diagnostic name: a packet without a timestamp",
-        ),
-        row(
-            &[Facet::Frame],
-            diagnostics(&["timestamp_not_exact_in_nanoseconds"]),
-            diagnostics(&["timestamp_absent_or_not_exact_nanoseconds"]),
-            KnownDivergence(P4),
-            "diagnostic name: a timestamp that is not a whole number of nanoseconds; the \
-             stream name does not say which of the two cases occurred",
-        ),
         row(
             &[Facet::UdpDatagram],
             Absent,
@@ -251,16 +234,15 @@ pub fn rows() -> Vec<Row> {
                 matches!(value, Value::Datagram(datagram)
                     if datagram.source.port != DNP3_PORT && datagram.destination.port != DNP3_PORT)
             }),
-            KnownDivergence(P4),
+            Documented("223-226"),
             "UDP payload evidence: snapshot keeps a datagram's bytes only when a port is a \
              configured DNP3 port, stream reports every datagram",
         ),
-        // ---- Protocol: removed by P5 ----
         row(
             &[Facet::Selection],
             Absent,
             names(&["http1"]),
-            KnownDivergence(P5),
+            Documented("217-221"),
             "detectors: stream has an HTTP/1 detector, snapshot knows DNP3 and Modbus \
              only (the one hit is SIP, whose request line the HTTP detector accepts)",
         ),
@@ -268,8 +250,24 @@ pub fn rows() -> Vec<Row> {
             &[Facet::ProtocolIssues],
             Absent,
             names(&["http1:protocol_framing(http)"]),
-            KnownDivergence(P5),
+            Documented("217-221"),
             "the HTTP/1 analyzer then fails on the SIP request line",
+        ),
+        // ---- Names: removed by P8 ----
+        row(
+            &[Facet::Frame],
+            diagnostics(&["capture_timestamp_absent"]),
+            diagnostics(&["timestamp_absent_or_not_exact_nanoseconds"]),
+            KnownDivergence(P8),
+            "diagnostic name: a packet without a timestamp",
+        ),
+        row(
+            &[Facet::Frame],
+            diagnostics(&["timestamp_not_exact_in_nanoseconds"]),
+            diagnostics(&["timestamp_absent_or_not_exact_nanoseconds"]),
+            KnownDivergence(P8),
+            "diagnostic name: a timestamp that is not a whole number of nanoseconds; the \
+             stream name does not say which of the two cases occurred",
         ),
         row(
             &[Facet::ModbusPair],
@@ -281,14 +279,14 @@ pub fn rows() -> Vec<Row> {
                 "unsupported",
                 "invalid_or_unsupported_pdu_shape_or_endpoint_role",
             ),
-            KnownDivergence(P5),
+            KnownDivergence(P8),
             "verdict name: an unpairable Modbus message",
         ),
         row(
             &[Facet::ModbusPair],
             verdict("unclassified", "modbus_transport_discontinuity"),
             verdict("incomplete", "modbus_transport_discontinuity"),
-            KnownDivergence(P5),
+            KnownDivergence(P8),
             "verdict name: a Modbus message on a flow with possible transport loss",
         ),
         row(
@@ -298,7 +296,7 @@ pub fn rows() -> Vec<Row> {
                 "matching_protocol_identifiers_not_attack_proof",
             ),
             verdict("candidate", "matching_identifiers_not_causality"),
-            KnownDivergence(P5),
+            KnownDivergence(P8),
             "verdict name: a unique request/response pair",
         ),
         row(
@@ -308,28 +306,28 @@ pub fn rows() -> Vec<Row> {
                 "request_response_pdu_fields_disagree",
             ),
             verdict("rejected", "inconsistent_response"),
-            KnownDivergence(P5),
+            KnownDivergence(P8),
             "verdict name: a response whose PDU fields contradict the request",
         ),
         row(
             &[Facet::Dnp3Pair],
             verdict("unanswered", "response_not_observed"),
             verdict("incomplete", "unanswered_in_window"),
-            KnownDivergence(P5),
+            KnownDivergence(P8),
             "verdict name: a request without a response",
         ),
         row(
             &[Facet::Dnp3Pair],
             verdict("orphan_response", "request_not_observed"),
             verdict("incomplete", "orphan_response"),
-            KnownDivergence(P5),
+            KnownDivergence(P8),
             "verdict name: a response without a request",
         ),
         row(
             &[Facet::Dnp3Pair],
             verdict("unsolicited", "no_request_required"),
             verdict("observed", "no_request_required"),
-            KnownDivergence(P5),
+            KnownDivergence(P8),
             "verdict name: an unsolicited DNP3 response",
         ),
         row(
@@ -342,7 +340,7 @@ pub fn rows() -> Vec<Row> {
                 "observed",
                 "fragment_confirmation_observed_pairing_not_implemented",
             ),
-            KnownDivergence(P5),
+            KnownDivergence(P8),
             "verdict name: a DNP3 CONFIRM",
         ),
     ];

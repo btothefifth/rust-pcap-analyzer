@@ -133,6 +133,53 @@ vocabulary: the snapshot's `candidate_confirmation` is `candidate` with reason
 `unmatched_confirmation` is `incomplete`, and `ambiguous` keeps its name and
 reason.
 
+## Transactions
+
+Transaction events and the snapshot report's `transaction_candidates` come from one
+correlator (`pcap_evidence_protocols::transaction`). Each protocol states its rules once:
+`Dnp3Pairing` and `ModbusPairing` in `protocols`, and `RecordPairing` in this crate for
+the message records of other plugins. The stream engine runs the correlator when an
+analysis window closes; a flow is one session, window and TCP generation. The budgets are
+the configured `max_correlation_checks` and `max_protocol_messages`. The stream engine
+counts each competing protocol issue as one correlation check, not a message, because its
+decoder caps messages per window and reports the units past that cap as issues.
+
+- A Modbus role comes only from the configured Modbus port. Without one the role is
+  unknown and the message does not pair.
+- A message that cannot enter pairing is a one-message transaction with a typed reason.
+- Modbus on a flow with transport loss (a gap, a rejected overlap, uncertain payload or a
+  reconstruction error) never pairs; each message is `modbus_transport_discontinuity`.
+- DNP3 pairs across transport loss. Such a pair has no verified boundary
+  (`candidate_unverified_boundary`). An unmatched request or response on such a flow is
+  `incomplete` with `response_may_lie_in_transport_loss` or
+  `request_may_lie_in_transport_loss`, never unanswered or orphaned. Other ambiguity keeps
+  a DNP3 message out of pairing as `ambiguous_stream_context`: a flow anomaly (such as a
+  capture clock reversal) or more than one selected analyzer. The snapshot has neither.
+- Modbus issues carry the snapshot decoder's names: `modbus_start_boundary_unverified`,
+  `unsupported_modbus_function_or_role`, `invalid_modbus_pdu_shape`,
+  `truncated_modbus_mbap` (fewer than seven bytes) and `truncated_modbus_adu`. A stream
+  truncation adds `cut_at: "gap_or_window_end"`, because its runs also end at window
+  boundaries.
+
+Each engine renders the typed verdict through one table: `v1_vocabulary` in the snapshot
+and `stream_v1` here. The two vocabularies differ only in names; plan package P8 unifies
+them.
+
+| Verdict | Snapshot status / reason | Stream status / reason |
+|---|---|---|
+| pair | `candidate_pair` / `matching_protocol_identifiers_not_attack_proof` | `candidate` / `matching_identifiers_not_causality` |
+| pair, unverified boundary | `candidate_unverified_boundary` / protocol reason | `candidate` / `candidate_unverified_boundary` |
+| inconsistent | `inconsistent_response` / `request_response_pdu_fields_disagree` | `rejected` / `inconsistent_response` |
+| competing observation | `ambiguous` / `competing_modbus_observation` | `ambiguous` / same |
+| identifier reuse, same direction | `ambiguous` / protocol reason | `ambiguous` / `identifier_reuse_or_direction_conflict` |
+| unanswered | `unanswered` / `response_not_observed` | `incomplete` / `unanswered_in_window` |
+| orphan | `orphan_response` / `request_not_observed` | `incomplete` / `orphan_response` |
+| missing side in transport loss | `incomplete` / `{response,request}_may_lie_in_transport_loss` | same |
+| no response expected, unsolicited, confirmation | own status / reason | `observed` / same reason |
+| unsupported, unverified, unpairable | `unclassified` / reason | `unsupported` / same reason |
+| transport discontinuity | `unclassified` / `modbus_transport_discontinuity` | `incomplete` / same |
+| ambiguous context | `ambiguous` / `ambiguous_stream_context` | same |
+
 ## Provenance and relations
 
 `evidence.spans` maps a reconstructed half-open `[start,end)` interval to a source
@@ -165,13 +212,25 @@ reassembled UDP datagram, never joined independent datagrams. `Output` enforces
 message/event limits and routes provenance through the sink. The DNP3 projection
 reuses CRC-verified fragment witnesses and rejects ambiguous flow context, gaps,
 conflicts and unverified boundaries as candidates. `TransactionCorrelator`
-is replaceable and sees bounded message records, not an unlimited capture graph.
+is replaceable and sees bounded message records, not an unlimited capture graph; DNP3 and
+Modbus correlate their own retained messages when the window closes (see Transactions).
 
 Plugins must emit object-valued JSON metadata, preserve supplied byte provenance,
 report unsupported/truncated semantics, propagate output errors and honor their
 budgets. They must not perform I/O in detectors, infer authentication from a
 signature, bridge gaps or hide competing detector matches. The API executes trusted
 in-process Rust; it is NOT a plugin sandbox.
+
+The stream engine has plugins the snapshot report lacks (HTTP/1, TLS, DNS, QUIC, DHCP,
+DHCPv6, SMB2); the snapshot decodes DNP3 and Modbus only. A stream selection of such a
+plugin has no snapshot counterpart. So has a protocol issue it raises: the HTTP/1
+detector accepts a SIP request line, for example, and the HTTP/1 analyzer then refuses
+it with `protocol_framing(http)`.
+
+UDP payload evidence: the stream engine reports every reconstructed UDP datagram with its
+payload evidence. The snapshot report keeps a datagram's payload only when a port is a
+configured DNP3 port, the one UDP protocol it decodes; other datagrams appear there only
+as packet observations.
 
 The complete example `streaming/examples/custom_plugin.rs` registers an independent
 UDP marker protocol without editing `runner.rs`. It is included in `--all-targets`
