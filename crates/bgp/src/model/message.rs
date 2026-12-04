@@ -4,7 +4,7 @@ use crate::model::attrs::{
 };
 use crate::model::prefix::Prefix;
 use crate::model::status::{
-    OpaqueNlriKind, PeerRelationship, PeerRelationshipBasis, RouteAction, UpdateAction,
+    OpaqueNlriKind, PeerRelationship, PeerRelationshipBasis, RouteAction, SourceKind, UpdateAction,
     UpdateDisposition,
 };
 
@@ -150,5 +150,35 @@ impl SuppressedRoute {
     }
     pub fn path_id(&self) -> Option<u32> {
         self.path_id
+    }
+}
+
+/// Caller-supplied identity labels of one decoded or imported message.
+#[derive(Clone, Debug)]
+pub struct MessageSource {
+    pub(crate) kind: SourceKind,
+    pub(crate) source_id: String,
+    pub(crate) record_id: String,
+    pub(crate) observed_at_ns: Option<i64>,
+    pub(crate) session: Option<String>,
+    pub(crate) direction: Option<u8>,
+    pub(crate) peer: Option<String>,
+    pub(crate) local: Option<String>,
+}
+impl MessageSource {
+    pub fn kind(&self) -> SourceKind {
+        self.kind
+    }
+    pub fn source_id(&self) -> &str {
+        &self.source_id
+    }
+    pub fn record_id(&self) -> &str {
+        &self.record_id
+    }
+    pub fn session(&self) -> Option<&str> {
+        self.session.as_deref()
+    }
+    pub fn direction(&self) -> Option<u8> {
+        self.direction
     }
 }

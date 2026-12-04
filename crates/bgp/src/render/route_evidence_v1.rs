@@ -8,9 +8,14 @@ use crate::model::attrs::{
     As4Reconstruction, AsPathSegment, AttributeRange, AttributeValidation,
     MalformedAttributeEnvelope, PathAttributes,
 };
-use crate::model::message::{DecodedUpdate, OpaqueNlri};
+use crate::model::message::{DecodedUpdate, MessageSource, OpaqueNlri, RouteRecord};
 use crate::model::prefix::Prefix;
-use pcap_evidence_core::json::Json;
+use crate::model::status::SourceKind;
+use crate::render::semantic_identity::capture_semantic_identity;
+use pcap_evidence_core::depth::{bad, Limits};
+use pcap_evidence_core::{json::Json, Error, Result};
+
+pub const SCHEMA: &str = "pcap-evidence.bgp.route-evidence.v1";
 
 fn optional<T: Into<Json>>(value: Option<T>) -> Json {
     value.map_or(Json::Null, Into::into)
@@ -256,4 +261,100 @@ pub(crate) fn imported_update_fields(
         ("missing_mandatory_attributes", codes(&u.missing_mandatory)),
         ("capability_context_basis", capability_context_basis.into()),
     ]
+}
+
+pub(crate) struct EnvelopeDetails {
+    pub(crate) message_detail: Option<Json>,
+    pub(crate) evidence: Option<Json>,
+    pub(crate) import_context: Option<Json>,
+}
+
+pub(crate) fn envelope(
+    source: MessageSource,
+    generation: u64,
+    message_type: u8,
+    records: Vec<RouteRecord>,
+    mut issues: Vec<&'static str>,
+    details: EnvelopeDetails,
+    limits: &Limits,
+) -> Result<Json> {
+    if records.len() > limits.elements || issues.len() > limits.elements {
+        return Err(Error::limit("bgp_route_output"));
+    }
+    let non_authoritative = [
+        "route_candidates_are_not_endpoint_state",
+        "cross_source_correlation_requires_explicit_join",
+    ];
+    issues.extend(non_authoritative);
+    let routes = records
+        .iter()
+        .map(|record| route_json(record, source.kind, limits))
+        .collect::<Result<Vec<_>>>()?;
+    Ok(Json::object([
+        ("schema", SCHEMA.into()),
+        ("source_kind", source.kind.as_str().into()),
+        ("source_id", source.source_id.into()),
+        ("record_id", source.record_id.into()),
+        (
+            "observed_at_ns",
+            source
+                .observed_at_ns
+                .map_or(Json::Null, |n| n.to_string().into()),
+        ),
+        ("session", source.session.map_or(Json::Null, Json::String)),
+        ("direction", source.direction.map_or(Json::Null, Json::from)),
+        ("peer", source.peer.map_or(Json::Null, Json::String)),
+        ("local", source.local.map_or(Json::Null, Json::String)),
+        ("generation", generation.into()),
+        (
+            "import_context",
+            details.import_context.unwrap_or(Json::Null),
+        ),
+        ("import_boundary", Json::Null),
+        ("message_type", message_type.into()),
+        ("routes", Json::Array(routes)),
+        (
+            "message_detail",
+            details.message_detail.unwrap_or(Json::Null),
+        ),
+        ("issues", Json::array(issues.into_iter().map(Json::from))),
+        ("evidence", details.evidence.unwrap_or(Json::Null)),
+        ("endpoint_state_established", false.into()),
+        ("causality_established", false.into()),
+    ]))
+}
+
+pub(crate) fn route_json(
+    record: &RouteRecord,
+    source_kind: SourceKind,
+    limits: &Limits,
+) -> Result<Json> {
+    let mut value = Json::object([
+        ("action", record.action.as_str().into()),
+        ("prefix", record.prefix.json()),
+        ("field_start", record.start.into()),
+        ("field_end", record.end.into()),
+        ("attributes", attributes(&record.attributes)),
+        (
+            "attribute_ranges",
+            Json::array(record.attribute_ranges.iter().map(attribute_range)),
+        ),
+    ]);
+    if source_kind == SourceKind::Captured {
+        let Json::Object(fields) = &mut value else {
+            return Err(bad(
+                "bgp_semantic_identity",
+                record.start,
+                "normalized route envelope is not an object",
+            ));
+        };
+        fields.push((
+            "semantic_identity",
+            capture_semantic_identity(record, limits)?,
+        ));
+    }
+    if let (Some(path_id), Json::Object(fields)) = (record.path_id, &mut value) {
+        fields.push(("path_id", path_id.into()));
+    }
+    Ok(value)
 }
