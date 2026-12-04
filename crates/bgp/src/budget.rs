@@ -3,10 +3,10 @@
 //!
 //! Three things live here and nowhere else:
 //!
-//! - [`Meter`], the one running total checked against a limit. Every owner
+//! - `Meter`, the one running total checked against a limit. Every owner
 //!   keeps its own error field names and its own charge formulas.
-//! - [`walk`], the one traversal of a JSON tree for size accounting. An owner
-//!   supplies a [`JsonCharges`] table that says what each node and member costs
+//! - `walk`, the one traversal of a JSON tree for size accounting. An owner
+//!   supplies a `JsonCharges` table that says what each node and member costs
 //!   and which limit it raises; the walk only fixes the order of the calls.
 //! - [`Profile`], which derives every BGP limit struct from one source ceiling,
 //!   and [`MAX_SOURCE_BYTES`], that ceiling.

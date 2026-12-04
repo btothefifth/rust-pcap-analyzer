@@ -5,7 +5,7 @@
 //! mistake. Flags are read with `core::cli::ArgCursor`.
 //!
 //! The stored-source verbs (`replay`, `state`, `query`, `export`, `policy`,
-//! `associate`, `changes`, `expectations`) share one flag set; [`stored`]
+//! `associate`, `changes`, `expectations`) share one flag set; `stored`
 //! parses it and holds the table of which flags each verb accepts.
 mod associate;
 mod changes;
