@@ -1,9 +1,12 @@
 //! Bounded independently implemented framing subsets; no endpoint simulation.
 //! Per-field offsets describe the current message, never an invented packet.
 use pcap_evidence_core::{json::Json, Error, ErrorCode, Result};
-use pcap_evidence_protocols::framing::{self as common, industrial, semantic_fields};
+use pcap_evidence_protocols::framing as common;
 pub use pcap_evidence_protocols::framing::{ber, BerElement, Field, Frame, MAX_FRAME};
 use pcap_evidence_protocols::it::{self, TextProtocol};
+use pcap_evidence_protocols::{
+    bacnet, cip, fieldbus, iec104, iec61850, industrial, iso, opcua, stp,
+};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Protocol {
@@ -234,29 +237,29 @@ impl Protocol {
             Self::Sip => it::sip(bytes),
             Self::Rtp => it::rtp(bytes),
             Self::Pptp => it::pptp(bytes),
-            Self::Stp => it::stp(bytes),
-            Self::BacnetIp => industrial::bacnet_ip(bytes),
-            Self::BacnetMstp => industrial::mstp(bytes),
-            Self::Enip => industrial::enip(bytes),
-            Self::Goose => industrial::iec61850(true, bytes),
-            Self::SampledValues => industrial::iec61850(false, bytes),
-            Self::Mms => industrial::mms(bytes),
-            Self::Iec104 => industrial::iec104(bytes),
-            Self::S7 => industrial::s7(bytes),
+            Self::Stp => stp::frame::stp(bytes),
+            Self::BacnetIp => bacnet::frame::bacnet_ip(bytes),
+            Self::BacnetMstp => bacnet::frame::mstp(bytes),
+            Self::Enip => cip::frame::enip(bytes),
+            Self::Goose => iec61850::frame::iec61850(true, bytes),
+            Self::SampledValues => iec61850::frame::iec61850(false, bytes),
+            Self::Mms => iso::frame::mms(bytes),
+            Self::Iec104 => iec104::frame::iec104(bytes),
+            Self::S7 => iso::frame::s7(bytes),
             Self::HartIp => industrial::hart(bytes),
             Self::FinsUdp => industrial::fins_udp(bytes),
             Self::FinsTcp => industrial::fins_tcp(bytes),
             Self::Ads => industrial::ads(bytes),
-            Self::OpcUa => industrial::opc(bytes),
+            Self::OpcUa => opcua::frame::opc(bytes),
             Self::Melsec => industrial::melsec(bytes),
             Self::Synchrophasor => industrial::phasor(bytes),
-            Self::Ethercat => industrial::ethercat(bytes),
-            Self::Profinet => industrial::profinet(bytes),
-            Self::Powerlink => industrial::powerlink(bytes),
+            Self::Ethercat => fieldbus::frame::ethercat(bytes),
+            Self::Profinet => fieldbus::frame::profinet(bytes),
+            Self::Powerlink => fieldbus::frame::powerlink(bytes),
         }?;
         match self {
-            Self::BacnetIp => semantic_fields::extend_bacnet_ip(bytes, &mut value)?,
-            Self::Enip => semantic_fields::extend_enip(bytes, &mut value)?,
+            Self::BacnetIp => bacnet::service::extend_bacnet_ip(bytes, &mut value)?,
+            Self::Enip => cip::service::extend_enip(bytes, &mut value)?,
             _ => {}
         }
         if value.consumed == 0

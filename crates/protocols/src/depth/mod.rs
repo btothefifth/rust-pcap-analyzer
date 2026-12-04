@@ -26,7 +26,8 @@ pub fn decode(
         "mms" => crate::iso::depth::mms(bytes, limits),
         "goose" | "sampled_values" => crate::iec61850::depth::decode(protocol, bytes, limits),
         "opcua_tcp" => crate::opcua::depth::decode(bytes, context.ua_security_none, limits),
-        "ethercat" | "profinet_rt" | "powerlink" | "stp" => {
+        "stp" => crate::stp::depth::decode(bytes, limits),
+        "ethercat" | "profinet_rt" | "powerlink" => {
             crate::fieldbus::depth::decode(protocol, bytes, limits)
         }
         "zigbee" | "ieee802154" => crate::zigbee::decode(bytes, context.fcs_present, limits),

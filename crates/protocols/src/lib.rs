@@ -22,10 +22,12 @@ pub mod fieldbus;
 pub mod framing;
 pub mod iec104;
 pub mod iec61850;
+pub mod industrial;
 pub mod iso;
 pub mod it;
 pub mod modbus;
 pub mod opcua;
+pub mod stp;
 pub mod zigbee;
 
 pub use api::report;
