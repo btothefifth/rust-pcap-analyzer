@@ -17,11 +17,17 @@ use pcap_evidence_core::{
     sha256, ErrorCode,
 };
 use pcap_evidence_testkit::bgp::{
-    self, as_path_segment, attribute, bmp, prefix, Open, AS_PATH, AS_SEQUENCE, MP_UNREACH_NLRI,
+    self, as_path_segment, attribute, bmp, capability, prefix, Open, AS_PATH, AS_SEQUENCE,
+    ATOMIC_AGGREGATE, CAPABILITY_MULTIPROTOCOL, LOCAL_PREF, MP_REACH_NLRI, MP_UNREACH_NLRI,
     NEXT_HOP, ORIGIN,
 };
-use pcap_evidence_testkit::scratch;
-use std::{fs, path::PathBuf, process::Command};
+use pcap_evidence_testkit::json::{self, Value};
+use pcap_evidence_testkit::{cli, scratch};
+use std::{
+    ffi::OsString,
+    fs,
+    path::{Path, PathBuf},
+};
 struct Scratch(pcap_evidence_testkit::scratch::Scratch);
 impl Scratch {
     fn new() -> Self {
@@ -40,8 +46,48 @@ fn source(label: &str) -> BmpSource {
 fn message(kind: u8, body: &[u8]) -> Vec<u8> {
     bmp::message(kind, body)
 }
-fn bgp(kind: u8, body: &[u8]) -> Vec<u8> {
-    bgp::message(kind, body)
+/// How many `native_current` members anywhere in a query document equal `value`.
+fn native_current(query: &Value, value: bool) -> usize {
+    json::count_members(std::slice::from_ref(query), "native_current", &value)
+}
+fn depth(arguments: &[OsString]) -> cli::Run {
+    cli::run(env!("CARGO_BIN_EXE_pcap-depth"), arguments)
+}
+/// `pcap-depth bgp import-bmp INPUT --workspace WORKSPACE` with the fixture source labels.
+fn import_bmp(input: &Path, workspace: &Path) -> cli::Run {
+    depth(&[
+        "bgp".into(),
+        "import-bmp".into(),
+        input.into(),
+        "--workspace".into(),
+        workspace.into(),
+        "--source-id".into(),
+        "fixture".into(),
+        "--checkpoint".into(),
+        "bmp-test".into(),
+        "--max-bmp-bytes".into(),
+        "65536".into(),
+        "--max-journal-bytes".into(),
+        "1000000".into(),
+    ])
+}
+/// `pcap-depth bgp VERB STORE --output OUTPUT`.
+fn verb_arguments(verb: &str, store: &Path, output: &Path) -> Vec<OsString> {
+    vec![
+        "bgp".into(),
+        verb.into(),
+        store.into(),
+        "--output".into(),
+        output.into(),
+    ]
+}
+/// A stored-verb output file: newline-delimited for `export`, one document otherwise.
+fn verb_output(verb: &str, text: &str) -> Vec<Value> {
+    if verb == "export" {
+        json::lines(text)
+    } else {
+        vec![json::document(text)]
+    }
 }
 fn open(asn: u16, id: u8) -> Vec<u8> {
     Open::new(asn, [10, 0, 0, id]).message()
@@ -67,10 +113,14 @@ fn up(peer_id: u8) -> Vec<u8> {
     .message(&peer_header(peer_id, 0, 100))
 }
 fn update(width: u8, announce: bool) -> Vec<u8> {
-    let nlri = prefix(24, &[198, 51, 100]);
     if !announce {
-        return bgp::update(&nlri, &[], &[]);
+        return bgp::update(&prefix(24, &[198, 51, 100]), &[], &[]);
     }
+    update_with(width, &[], true)
+}
+/// ORIGIN, AS_PATH 65001 in `width` octets, NEXT_HOP 192.0.2.1, then `extra` attributes
+/// as given; NLRI 198.51.100.0/24 when `nlri` is set.
+fn update_with(width: u8, extra: &[u8], nlri: bool) -> Vec<u8> {
     let attrs = [
         attribute(0x40, ORIGIN, &[0]),
         attribute(
@@ -79,9 +129,19 @@ fn update(width: u8, announce: bool) -> Vec<u8> {
             &as_path_segment(AS_SEQUENCE, width != 2, &[65001]),
         ),
         attribute(0x40, NEXT_HOP, &[192, 0, 2, 1]),
+        extra.to_vec(),
     ]
     .concat();
+    let nlri = if nlri {
+        prefix(24, &[198, 51, 100])
+    } else {
+        Vec::new()
+    };
     bgp::update(&[], &attrs, &nlri)
+}
+/// LOCAL_PREF 100.
+fn local_pref_100() -> Vec<u8> {
+    attribute(0x40, LOCAL_PREF, &100u32.to_be_bytes())
 }
 fn captured_update(message: &[u8]) -> Json {
     let mut session = SessionState::default();
@@ -456,7 +516,7 @@ fn unsupported_family_recovery_preserves_persisted_peer_and_policy_currency() {
     )
     .unwrap();
     for (session, current, generation) in [
-        ("bmp:0:post", 1, 2),
+        ("bmp:0:post", 1, 2u64),
         ("bmp:1:pre", 1, 0),
         ("bmp:0:pre", 0, 2),
     ] {
@@ -466,25 +526,21 @@ fn unsupported_family_recovery_preserves_persisted_peer_and_policy_currency() {
             ..Query::default()
         };
         let output = verified.query(&query, &Limits::default()).unwrap();
-        assert_eq!(
-            output.matches("\"native_current\":true").count(),
-            current,
-            "{output}"
-        );
+        let parsed = json::document(&output);
+        assert_eq!(native_current(&parsed, true), current, "{output}");
         if current != 0 {
-            assert!(
-                output.contains(&format!("\"generation\":{generation}")),
-                "{output}"
-            );
+            assert!(parsed.any_member("generation", &generation), "{output}");
         } else {
-            assert!(output.contains("\"routes\":[]"), "{output}");
+            assert!(parsed.array_at("routes").is_empty(), "{output}");
         }
     }
-    let output = verified
-        .query(&Query::default(), &Limits::default())
-        .unwrap();
-    assert_eq!(output.matches("\"native_current\":true").count(), 2);
-    assert_eq!(output.matches("\"native_current\":false").count(), 2);
+    let output = json::document(
+        verified
+            .query(&Query::default(), &Limits::default())
+            .unwrap(),
+    );
+    assert_eq!(native_current(&output, true), 2);
+    assert_eq!(native_current(&output, false), 2);
 }
 
 #[test]
@@ -500,54 +556,38 @@ fn cli_unsupported_family_boundary_recovery_uses_sealed_fresh_consumers() {
     ]);
     fs::write(&input, &bytes).unwrap();
     let workspace = scratch.file("run");
-    let result = Command::new(env!("CARGO_BIN_EXE_pcap-depth"))
-        .args(["bgp", "import-bmp"])
-        .arg(&input)
-        .arg("--workspace")
-        .arg(&workspace)
-        .args([
-            "--source-id",
-            "fixture",
-            "--checkpoint",
-            "bmp-test",
-            "--max-bmp-bytes",
-            "65536",
-            "--max-journal-bytes",
-            "1000000",
-        ])
-        .output()
-        .unwrap();
-    assert!(
-        result.status.success(),
-        "{}",
-        String::from_utf8_lossy(&result.stderr)
-    );
+    import_bmp(&input, &workspace).expect_success();
     assert_eq!(fs::read(&input).unwrap(), bytes);
     let path = workspace.join("bgp.bmp");
     let sealed = fs::read(&path).unwrap();
     for verb in ["query", "state", "export"] {
         let output = scratch.file(&format!("{verb}.json"));
-        let mut command = Command::new(env!("CARGO_BIN_EXE_pcap-depth"));
-        command
-            .args(["bgp", verb])
-            .arg(&path)
-            .arg("--output")
-            .arg(&output);
+        let mut arguments = verb_arguments(verb, &path, &output);
         if verb == "query" {
-            command.args(["--session", "bmp:0:pre", "--status", "active"]);
+            arguments.extend(["--session", "bmp:0:pre", "--status", "active"].map(OsString::from));
         }
-        let result = command.output().unwrap();
+        let result = depth(&arguments);
         assert!(
-            result.status.success(),
+            result.success(),
             "{verb}: {}",
             String::from_utf8_lossy(&result.stderr)
         );
         let text = fs::read_to_string(output).unwrap();
+        let documents = verb_output(verb, &text);
         if verb == "query" {
-            assert_eq!(text.matches("\"native_current\":true").count(), 1, "{text}");
-            assert!(text.contains("\"generation\":2"), "{text}");
+            assert_eq!(
+                json::count_members(&documents, "native_current", &true),
+                1,
+                "{text}"
+            );
+            assert!(documents[0].any_member("generation", &2u64), "{text}");
         } else {
-            assert!(text.contains("\"import_boundary\""), "{text}");
+            assert!(
+                documents
+                    .iter()
+                    .any(|document| !document.find_all("import_boundary").is_empty()),
+                "{text}"
+            );
             assert!(
                 text.contains("e430357032ab5f98b51a71a31a9b6f66ca4cc70bc74bc24e8d7ebcf65421016d"),
                 "{text}"
@@ -802,12 +842,7 @@ fn a_flag_rewrites_wire_format_without_inventing_negotiation() {
     );
     assert_eq!(field(normalized, "evidence"), &Json::Null);
     // An unsupported optional transitive attribute cannot acquire a complete identity.
-    let mut unsupported = update(4, true);
-    let attrs = usize::from(u16::from_be_bytes([unsupported[21], unsupported[22]]));
-    unsupported.splice(23 + attrs..23 + attrs, [0xC0, 99, 1, 7]);
-    unsupported[21..23].copy_from_slice(&((attrs + 4) as u16).to_be_bytes());
-    let length = unsupported.len() as u16;
-    unsupported[16..18].copy_from_slice(&length.to_be_bytes());
+    let unsupported = update_with(4, &attribute(0xC0, 99, &[7]), true);
     let mut body = peer(1, 0, 2);
     body.extend_from_slice(&unsupported);
     let (_, unsupported) = store(&append(&[up(1), message(0, &body)]));
@@ -1034,48 +1069,23 @@ fn cli_import_and_fresh_state_query_export_use_normal_bgp_verbs() {
     let input = scratch.file("input.bmp");
     fs::write(&input, append(&[up(1), rm(1, 0, 5, true)])).unwrap();
     let workspace = scratch.file("run");
-    let status = Command::new(env!("CARGO_BIN_EXE_pcap-depth"))
-        .args(["bgp", "import-bmp"])
-        .arg(&input)
-        .arg("--workspace")
-        .arg(&workspace)
-        .args([
-            "--source-id",
-            "fixture",
-            "--checkpoint",
-            "bmp-test",
-            "--max-bmp-bytes",
-            "65536",
-            "--max-journal-bytes",
-            "1000000",
-        ])
-        .output()
-        .unwrap();
-    assert!(
-        status.status.success(),
-        "{}",
-        String::from_utf8_lossy(&status.stderr)
-    );
+    import_bmp(&input, &workspace).expect_success();
     let path = workspace.join("bgp.bmp");
     assert!(path.is_file());
     for verb in ["state", "query", "export"] {
         let output = scratch.file(&format!("{verb}.json"));
-        let mut command = Command::new(env!("CARGO_BIN_EXE_pcap-depth"));
-        command
-            .args(["bgp", verb])
-            .arg(&path)
-            .arg("--output")
-            .arg(&output);
+        let mut arguments = verb_arguments(verb, &path, &output);
         if verb == "query" {
-            command.args(["--session", "bmp:0:pre"]);
+            arguments.extend(["--session", "bmp:0:pre"].map(OsString::from));
         }
-        let result = command.output().unwrap();
+        let result = depth(&arguments);
         assert!(
-            result.status.success(),
+            result.success(),
             "{verb}: {}",
             String::from_utf8_lossy(&result.stderr)
         );
         let text = fs::read_to_string(&output).unwrap();
+        verb_output(verb, &text);
         assert!(text.contains("bmp"));
         assert!(text.contains("198.51.100.0") || text.contains("198.51.100"));
     }
@@ -1115,13 +1125,15 @@ fn known_structural_cuts_quarantine_without_losing_original_bytes() {
 
 #[test]
 fn eor_zero_clock_and_monitor_termination_have_explicit_semantics() {
-    let mut eor_body = peer(1, 0, 0);
-    eor_body[38..42].copy_from_slice(&0u32.to_be_bytes());
-    eor_body.extend_from_slice(&bgp(2, &[0, 0, 0, 0]));
+    // An IPv4 End-of-RIB stamped 0.000000 s.
+    let eor = bmp::route_monitoring(
+        &peer_header(1, 0, 0).time(0, 0),
+        &bgp::update(&[], &[], &[]),
+    );
     let bytes = append(&[
         up(1),
         rm(1, 0, 5, true),
-        message(0, &eor_body),
+        eor,
         message(5, &[0, 1, 0, 2, 0, 1]),
         rm(1, 0, 4, true),
     ]);
@@ -1649,7 +1661,7 @@ fn unknown_peer_down_gaps_matching_streams_until_fresh_peer_up() {
                 )
                 .unwrap();
             assert_eq!(
-                result.matches("\"native_current\":true").count(),
+                native_current(&json::document(&result), true),
                 active,
                 "{result}"
             );
@@ -1787,18 +1799,16 @@ fn malformed_peer_and_monitor_events_retain_actual_affected_session_queries() {
         }
         assert_fresh_bmp_replay(&scratch, &archive);
         let output = scratch.file("session-query.json");
-        let result = Command::new(env!("CARGO_BIN_EXE_pcap-depth"))
-            .args(["bgp", "query"])
-            .arg(scratch.file("bgp.bmp"))
-            .args(["--session", "bmp:0:pre", "--output"])
-            .arg(&output)
-            .output()
-            .unwrap();
-        assert!(
-            result.status.success(),
-            "{}",
-            String::from_utf8_lossy(&result.stderr)
-        );
+        depth(&[
+            "bgp".into(),
+            "query".into(),
+            scratch.file("bgp.bmp").into(),
+            "--session".into(),
+            "bmp:0:pre".into(),
+            "--output".into(),
+            (&output).into(),
+        ])
+        .expect_success();
         assert_eq!(
             fs::read_to_string(output).unwrap(),
             format!(
@@ -2013,14 +2023,12 @@ fn unknown_peer_down_reason_six_blocks_first_update_until_fresh_peer_up() {
 }
 
 fn continuity_rm(peer_id: u8, flags: u8, local_pref: bool) -> Vec<u8> {
-    let mut update = update(4, true);
-    if local_pref {
-        let attrs = u16::from_be_bytes([update[21], update[22]]) as usize;
-        update.splice(23 + attrs..23 + attrs, [0x40, 5, 4, 0, 0, 0, 100]);
-        update[21..23].copy_from_slice(&((attrs + 7) as u16).to_be_bytes());
-        let length = update.len() as u16;
-        update[16..18].copy_from_slice(&length.to_be_bytes());
-    }
+    let extra = if local_pref {
+        local_pref_100()
+    } else {
+        Vec::new()
+    };
+    let update = update_with(4, &extra, true);
     let mut body = peer(peer_id, flags, 2);
     body.extend(update);
     message(0, &body)
@@ -2124,7 +2132,7 @@ fn opaque_internal_update_gaps_only_its_stream_before_and_after_first_route() {
                 };
                 let output = verified.query(&query, &Limits::default()).unwrap();
                 assert_eq!(
-                    output.matches("\"native_current\":true").count(),
+                    native_current(&json::document(&output), true),
                     count,
                     "{output}"
                 );
@@ -2140,7 +2148,12 @@ fn opaque_internal_update_gaps_only_its_stream_before_and_after_first_route() {
                     &Limits::default(),
                 )
                 .unwrap();
-            assert_eq!(policy.contains("\"selected\":\""), recover, "{policy}");
+            // Some `selected` member names a route exactly when the stream recovered.
+            let selected = json::document(&policy)
+                .find_all("selected")
+                .into_iter()
+                .any(|value| value.as_str().is_some());
+            assert_eq!(selected, recover, "{policy}");
         }
     }
 }
@@ -2151,25 +2164,18 @@ fn opaque_multiprotocol_payload_gaps_but_empty_eor_and_treat_as_withdraw_preserv
     let options = bgp_bmp_store::BmpReplayOptions {
         peer_relationship: Some(PeerRelationship::Internal),
     };
-    for (payload, expected_gap, expected_status) in [
-        (
-            vec![0, 0, 0, 6, 0x80, 15, 3, 0, 25, 70],
-            0,
-            RouteStatus::Active,
-        ),
-        (
-            vec![0, 0, 0, 7, 0x80, 15, 4, 0, 25, 70, 0],
-            1,
-            RouteStatus::Unresolved,
-        ),
+    // MP_UNREACH_NLRI for AFI 25 / SAFI 70: an empty End-of-RIB, then one with an
+    // unparsed withdrawn-route byte.
+    for (unreach, expected_gap, expected_status) in [
+        (vec![0, 25, 70], 0, RouteStatus::Active),
+        (vec![0, 25, 70, 0], 1, RouteStatus::Unresolved),
     ] {
         let scratch = Scratch::new();
-        let mut body = peer(1, 0, 2);
-        body.extend(bgp(2, &payload));
+        let attributes = attribute(0x80, MP_UNREACH_NLRI, &unreach);
         let bytes = append(&[
             up(1),
             continuity_rm(1, 0, true),
-            message(0, &body),
+            bmp::route_monitoring(&peer_header(1, 0, 2), &bgp::update(&[], &attributes, &[])),
             continuity_rm(1, 0, true),
         ]);
         let archive = bgp_bmp_store::create_with_options(
@@ -2239,17 +2245,13 @@ fn opaque_multiprotocol_payload_gaps_but_empty_eor_and_treat_as_withdraw_preserv
 
 fn continuity_opaque_mp_reach(conventional: bool) -> Vec<u8> {
     // Keep LOCAL_PREF present so only the unresolved MP payload owns this gap.
-    let mut wire = continuity_rm(1, 0, true)[48..].to_vec();
-    let attrs = u16::from_be_bytes([wire[21], wire[22]]) as usize;
-    let mp = [0x80, 14, 13, 0, 1, 1, 4, 192, 0, 2, 9, 0, 24, 198, 51, 100];
-    wire.splice(23 + attrs..23 + attrs, mp);
-    wire[21..23].copy_from_slice(&((attrs + mp.len()) as u16).to_be_bytes());
-    if !conventional {
-        wire.truncate(23 + attrs + mp.len());
-    }
-    let length = wire.len() as u16;
-    wire[16..18].copy_from_slice(&length.to_be_bytes());
-    wire
+    // MP_REACH_NLRI: IPv4 unicast, next hop 192.0.2.9, 198.51.100.0/24.
+    let mp = attribute(
+        0x80,
+        MP_REACH_NLRI,
+        &[0, 1, 1, 4, 192, 0, 2, 9, 0, 24, 198, 51, 100],
+    );
+    update_with(4, &[local_pref_100(), mp].concat(), conventional)
 }
 
 #[test]
@@ -2371,40 +2373,36 @@ fn imported_invalid_ipv4_next_hop_retains_occurrence_and_withdrawal_on_fresh_rep
 
 #[test]
 fn imported_unsupported_ipv6_next_hop_layout_cuts_continuity_on_sealed_replay() {
-    let with_caps = |asn, id, cap77| {
-        let mut raw = open(asn, id);
-        let mut caps = vec![1, 4, 0, 2, 0, 1]; // MP IPv6 unicast.
+    let with_caps = |asn, id, cap77: bool| {
+        let mut caps = capability(CAPABILITY_MULTIPROTOCOL, &[0, 2, 0, 1]); // MP IPv6 unicast.
         if cap77 {
-            caps.extend([77, 0]);
+            caps.extend(capability(77, &[]));
         }
-        raw[28] = (2 + caps.len()) as u8;
-        raw.extend([2, caps.len() as u8]);
-        raw.extend(caps);
-        let length = raw.len() as u16;
-        raw[16..18].copy_from_slice(&length.to_be_bytes());
-        raw
+        Open::new(asn, [10, 0, 0, id]).capabilities(&caps).message()
     };
     for receiver_cap77 in [false, true] {
-        let mut up_body = peer(1, 0, 100);
-        up_body.extend([0; 12]);
-        up_body.extend([192, 0, 2, 254]);
-        up_body.extend(179u16.to_be_bytes());
-        up_body.extend(40000u16.to_be_bytes());
-        up_body.extend(with_caps(65000, 254, receiver_cap77));
-        up_body.extend(with_caps(65001, 1, true));
+        let peer_up = bmp::PeerUp {
+            local_address: bmp::mapped([192, 0, 2, 254]),
+            local_port: 179,
+            remote_port: 40000,
+            sent_open: with_caps(65000, 254, receiver_cap77),
+            received_open: with_caps(65001, 1, true),
+            information: Vec::new(),
+        }
+        .message(&peer_header(1, 0, 100));
+        // MP_REACH_NLRI: IPv6 unicast, link-local next hop fe80::1, 2001:db8::/32.
         let mut mp = vec![0, 2, 1, 16];
         mp.extend([0xfe, 0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]);
         mp.extend([0, 32, 0x20, 1, 0x0d, 0xb8]);
-        let mut attrs = vec![0x40, 1, 1, 0, 0x40, 2, 6, 2, 1];
-        attrs.extend(65001u32.to_be_bytes());
-        attrs.extend([0x80, 14, mp.len() as u8]);
-        attrs.extend(mp);
-        let mut update_body = vec![0, 0];
-        update_body.extend((attrs.len() as u16).to_be_bytes());
-        update_body.extend(attrs);
-        let mut body = peer(1, 0, 102);
-        body.extend(bgp(2, &update_body));
-        let raw = append(&[message(3, &up_body), rm(1, 0, 101, true), message(0, &body)]);
+        let attrs = [
+            attribute(0x40, ORIGIN, &[0]),
+            attribute(0x40, AS_PATH, &as_path_segment(AS_SEQUENCE, true, &[65001])),
+            attribute(0x80, MP_REACH_NLRI, &mp),
+        ]
+        .concat();
+        let monitored =
+            bmp::route_monitoring(&peer_header(1, 0, 102), &bgp::update(&[], &attrs, &[]));
+        let raw = append(&[peer_up, rm(1, 0, 101, true), monitored]);
         let (scratch, archive) = store(&raw);
         assert_eq!(
             field(archive.bmp_events.last().unwrap(), "status"),
@@ -2435,19 +2433,17 @@ fn imported_unsupported_ipv6_next_hop_layout_cuts_continuity_on_sealed_replay() 
 
 #[test]
 fn atomic_aggregate_uses_first_accepted_occurrence_on_fresh_replay() {
+    // ATOMIC_AGGREGATE is valid only with an empty value.
+    let valid = attribute(0x40, ATOMIC_AGGREGATE, &[]);
+    let invalid = attribute(0x40, ATOMIC_AGGREGATE, &[0]);
     for (extra, expected) in [
         (vec![], false),
-        (vec![0x40, 6, 0], true),
-        (vec![0x40, 6, 1, 0], false),
-        (vec![0x40, 6, 1, 0, 0x40, 6, 0], false),
-        (vec![0x40, 6, 0, 0x40, 6, 1, 0], true),
+        (valid.clone(), true),
+        (invalid.clone(), false),
+        ([invalid.clone(), valid.clone()].concat(), false),
+        ([valid.clone(), invalid.clone()].concat(), true),
     ] {
-        let mut raw = update(4, true);
-        let attr_len = u16::from_be_bytes([raw[21], raw[22]]) as usize;
-        raw.splice(23 + attr_len..23 + attr_len, extra.clone());
-        raw[21..23].copy_from_slice(&((attr_len + extra.len()) as u16).to_be_bytes());
-        let total = raw.len() as u16;
-        raw[16..18].copy_from_slice(&total.to_be_bytes());
+        let raw = update_with(4, &extra, true);
         let mut body = peer(1, 0, 101);
         body.extend(&raw);
         let (scratch, archive) = store(&append(&[up(1), message(0, &body)]));
