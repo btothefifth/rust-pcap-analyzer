@@ -30,8 +30,8 @@ fn udp_dnp3_reaches_engine_and_report_with_original_contributors() {
     assert!(matches!(parsed.packets[0].disposition, Disposition::Udp));
     assert_eq!(parsed.datagrams[0].packets, vec![parsed.packets[0].id]);
     let dnp = parsed.datagrams[0].data.as_ref().unwrap();
-    assert_eq!(dnp.messages.len(), 1);
-    assert!(dnp.messages[0].complete);
+    assert_eq!(dnp.messages().len(), 1);
+    assert!(dnp.messages()[0].complete());
     let json = pcap_evidence::report::analysis(&parsed, true).encode();
     assert!(json.contains("udp_applications"));
     assert!(json.contains("single_udp_datagram_no_cross_datagram_state"));
@@ -43,8 +43,8 @@ fn independent_udp_datagrams_never_supply_a_reliable_byte_stream() {
     let last = evidence(&dnp_frame(&[0x81, 0x3c, 2, 6], 1, 2), 2);
     for bytes in [&first, &last] {
         let parsed = datagram::decode_dnp3_datagram(bytes, &Limits::default()).unwrap();
-        assert!(parsed.messages.iter().all(|m| !m.complete));
-        assert!(!parsed.issues.is_empty());
+        assert!(parsed.messages().iter().all(|m| !m.complete()));
+        assert!(!parsed.issues().is_empty());
     }
 }
 
@@ -59,6 +59,6 @@ fn crc_failure_in_udp_is_a_diagnostic_not_a_clean_application() {
         .data
         .as_ref()
         .unwrap()
-        .messages
+        .messages()
         .is_empty());
 }

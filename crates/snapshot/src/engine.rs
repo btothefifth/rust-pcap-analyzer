@@ -180,7 +180,9 @@ impl Analysis {
     pub fn has_diagnostics(&self) -> bool {
         self.datagrams.iter().any(|d| match &d.data {
             Err(_) => true,
-            Ok(result) => !result.issues.is_empty() || result.messages.iter().any(|m| !m.complete),
+            Ok(result) => {
+                !result.issues().is_empty() || result.messages().iter().any(|m| !m.complete())
+            }
         }) || self.packets.iter().any(|p| {
             !p.warnings.is_empty()
                 || !matches!(p.disposition, Disposition::Tcp { .. } | Disposition::Udp)
@@ -200,7 +202,7 @@ impl Analysis {
             || self.applications.iter().any(|a| match &a.data {
                 ApplicationData::Failed(_) | ApplicationData::ModbusFailed { .. } => true,
                 ApplicationData::Dnp3(d) => {
-                    !d.issues.is_empty() || d.messages.iter().any(|m| !m.complete)
+                    !d.issues().is_empty() || d.messages().iter().any(|m| !m.complete())
                 }
                 ApplicationData::Modbus(m) => !m.issues.is_empty(),
             })

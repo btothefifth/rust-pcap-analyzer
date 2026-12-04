@@ -18,6 +18,7 @@ path = "src/main.rs"
 [dependencies]
 pcap-evidence = { path = "../snapshot" }
 pcap-evidence-core = { path = "../core" }
+pcap-evidence-protocols = { path = "../protocols" }
 
 [dev-dependencies]
 pcap-evidence-testkit = { path = "../testkit" }

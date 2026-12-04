@@ -1,11 +1,14 @@
 //! Modbus/TCP MBAP framing with bounded common-function validation.
 //! Roles are explicit configuration, not guesses based on TCP initiator.
+pub mod fields;
+pub mod mbap;
 pub(crate) mod pdu;
-pub(crate) mod transaction;
+pub mod probe;
+pub mod transaction;
 use crate::dnp3::ProtocolIssue;
 use crate::provenance::EvidenceBytes;
 use crate::tcp::StreamResult;
-use crate::{Error, ErrorCode, Limits, Result};
+use crate::{Error, ErrorCode, Framing, Limits, Result};
 pub use transaction::{correlation_token, mismatch_fields, pair_projection};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -44,12 +47,18 @@ struct Interpretation {
     other_role: Option<Result<pdu::Pdu>>,
 }
 impl ModbusMessage {
+    /// How many times this message's PDU grammar ran when it was decoded: once
+    /// for a configured role, twice when the role is unknown. Later projection
+    /// and correlation reuse these interpretations.
+    pub fn pdu_parses(&self) -> usize {
+        1 + usize::from(self.parsed.other_role.is_some())
+    }
     /// Decode one complete MBAP frame. The caller supplies the direction and
     /// the observed alignment. A malformed PDU retains its raw frame.
     ///
     /// ```
-    /// use pcap_evidence::modbus::{ModbusMessage, ModbusResult, Role};
-    /// use pcap_evidence::provenance::{EvidenceBytes, PacketId};
+    /// use pcap_evidence_core::provenance::{EvidenceBytes, PacketId};
+    /// use pcap_evidence_protocols::modbus::{ModbusMessage, ModbusResult, Role};
     ///
     /// let source = PacketId { capture: [7; 32], frame: 1, record_offset: 24 };
     /// let raw = EvidenceBytes::from_packet(&[0, 1, 0, 0, 0, 6, 1, 3, 0, 8, 0, 1], source, 54);
@@ -57,7 +66,7 @@ impl ModbusMessage {
     /// assert_eq!((message.transaction, message.function), (1, 3));
     /// let mut result = ModbusResult::default();
     /// result.messages.push(message);
-    /// # Ok::<(), pcap_evidence::Error>(())
+    /// # Ok::<(), pcap_evidence_core::Error>(())
     /// ```
     pub fn from_adu(
         raw: EvidenceBytes,
@@ -74,7 +83,7 @@ impl ModbusMessage {
                 "invalid Modbus source spans",
             ));
         }
-        crate::semantics::modbus::envelope(bytes)?;
+        fields::envelope(bytes)?;
         stream_offset
             .checked_add(bytes.len() as i64)
             .ok_or_else(|| Error::limit("stream_offset"))?;
@@ -109,9 +118,9 @@ impl ModbusMessage {
             raw,
         })
     }
-    pub(crate) fn mbap_matches_fields(&self) -> bool {
+    pub fn mbap_matches_fields(&self) -> bool {
         let raw = self.raw.data();
-        crate::semantics::modbus::envelope(raw).is_ok()
+        fields::envelope(raw).is_ok()
             && self.transaction == be16(&raw[..2])
             && self.unit == raw[6]
             && self.function == raw[7]
@@ -136,7 +145,7 @@ impl ModbusMessage {
             .unwrap_or_else(|| pdu::parse(self.raw.data().get(7..).unwrap_or_default(), role))
     }
 
-    pub(crate) fn pairable_pdu(&self) -> bool {
+    pub fn pairable_pdu(&self) -> bool {
         let bytes = self.raw.data().get(7..).unwrap_or_default();
         if self.role == Role::Unknown || !pdu::supported(bytes) {
             return false;
@@ -149,7 +158,7 @@ impl ModbusMessage {
         }
     }
 
-    pub(crate) fn binding(&self) -> MessageBinding {
+    pub fn binding(&self) -> MessageBinding {
         MessageBinding {
             parsed: self.parsed.clone(),
             spans: self.raw.spans().into(),
@@ -159,14 +168,14 @@ impl ModbusMessage {
     }
 }
 #[derive(Clone, Debug)]
-pub(crate) struct MessageBinding {
+pub struct MessageBinding {
     parsed: std::sync::Arc<Interpretation>,
     spans: Box<[crate::provenance::SourceSpan]>,
     boundary: bool,
     stream_offset: i64,
 }
 impl MessageBinding {
-    pub(crate) fn matches(&self, message: &ModbusMessage) -> bool {
+    pub fn matches(&self, message: &ModbusMessage) -> bool {
         let raw = message.raw.data();
         std::sync::Arc::ptr_eq(&self.parsed, &message.parsed)
             && self.parsed.bytes.as_ref() == raw
@@ -185,7 +194,19 @@ impl MessageBinding {
 pub struct ModbusResult {
     pub messages: Vec<ModbusMessage>,
     pub issues: Vec<ProtocolIssue>,
-    pub(crate) unfinished: Vec<([u8; 32], String, usize)>,
+    pub unfinished: Vec<([u8; 32], String, usize)>,
+    stats: DecodeStats,
+}
+/// Work done by one [`decode`] call.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct DecodeStats {
+    /// PDU grammar runs; see [`ModbusMessage::pdu_parses`].
+    pub pdu_parses: usize,
+}
+impl ModbusResult {
+    pub fn stats(&self) -> DecodeStats {
+        self.stats
+    }
 }
 /// Captured portion of a transaction key. Unreadable MBAP framing leaves the
 /// entire connection in scope; a known function narrows it to one group.
@@ -357,19 +378,23 @@ pub fn decode(stream: &StreamResult, role: Role, limits: &Limits) -> Result<Modb
                 )?;
                 break;
             }
-            let length = usize::from(be16(&bytes[4..6]));
-            if be16(&bytes[2..4]) != 0 || !(2..=254).contains(&length) {
-                incomplete(
-                    &mut out,
-                    "modbus_framing_lost",
-                    &chunk.bytes.slice(p..chunk.bytes.len())?,
-                    at,
-                    limits,
-                    role,
-                )?;
-                break; // No safe arbitrary resynchronization signature exists.
-            }
-            let total = length + 6;
+            // Seven or more bytes hold a whole header, so `NeedMore` carries
+            // the ADU length here.
+            let total = match mbap::frame(bytes) {
+                Framing::Invalid(_) => {
+                    incomplete(
+                        &mut out,
+                        "modbus_framing_lost",
+                        &chunk.bytes.slice(p..chunk.bytes.len())?,
+                        at,
+                        limits,
+                        role,
+                    )?;
+                    break; // No safe arbitrary resynchronization signature exists.
+                }
+                Framing::NeedMore { minimum_total } => minimum_total,
+                Framing::Unit { length } => length,
+            };
             if total > limits.max_application_bytes {
                 return Err(Error::limit("modbus_adu_bytes"));
             }
@@ -409,6 +434,7 @@ pub fn decode(stream: &StreamResult, role: Role, limits: &Limits) -> Result<Modb
                     limits,
                 )?;
             }
+            out.stats.pdu_parses += message.pdu_parses();
             out.messages.push(message);
             p += total;
         }
@@ -423,7 +449,7 @@ pub fn response_matches(request: &ModbusMessage, response: &ModbusMessage) -> bo
     pair_summaries(request, response).is_some_and(|(a, b)| a.agrees(&b))
 }
 
-pub(crate) fn pair_summaries(
+pub fn pair_summaries(
     request: &ModbusMessage,
     response: &ModbusMessage,
 ) -> Option<(transaction::Summary, transaction::Summary)> {
@@ -449,34 +475,4 @@ pub(crate) fn pair_summaries(
         transaction::Summary::from_pdu(&req[7..], &request.interpretation(Role::Request).ok()?)?,
         transaction::Summary::from_pdu(&rsp[7..], &response.interpretation(Role::Response).ok()?)?,
     ))
-}
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn snapshot_parses_each_configured_role_once() {
-        super::pdu::PARSES.with(|n| n.set(0));
-        let snapshot = crate::engine::analyze(
-            include_bytes!("../../../fixtures/semantics/modbus_fc23_split.pcap"),
-            Default::default(),
-        )
-        .unwrap();
-        assert!(crate::report::analysis(&snapshot, false)
-            .encode()
-            .contains("read_mapping"));
-        super::pdu::PARSES.with(|n| assert_eq!(n.replace(0), 2));
-        let ambiguous = crate::engine::Config {
-            modbus_ports: vec![41000, 502],
-            ..Default::default()
-        };
-        let snapshot = crate::engine::analyze(
-            include_bytes!("../../../fixtures/semantics/modbus_fc23_split.pcap"),
-            ambiguous,
-        )
-        .unwrap();
-        assert!(crate::report::analysis(&snapshot, false)
-            .encode()
-            .contains("unresolved_role"));
-        super::pdu::PARSES.with(|n| assert_eq!(n.get(), 4));
-    }
 }

@@ -1,8 +1,34 @@
 //! Fragment-level candidate identifiers, deliberately separate from transactions.
-use crate::engine::{ApplicationAnalysis, ApplicationData};
-use crate::semantics::dnp3_workflow::{verified_fragment_witness, FragmentWitness};
-use crate::{Error, ErrorCode, Limits, Result};
+use super::workflow::{fragment_witness, FragmentWitness};
+use crate::{Correlator, Error, ErrorCode, Limits, Result};
 use std::collections::BTreeMap;
+
+/// [`confirmation_candidates`] under the given limits.
+#[derive(Clone, Copy, Debug)]
+pub struct Confirmations<'l> {
+    pub limits: &'l Limits,
+}
+
+impl Correlator for Confirmations<'_> {
+    type Input<'a> = ConfirmationInput<'a>;
+    type Output = Vec<Dnp3ConfirmationCandidate>;
+    fn correlate(&self, inputs: &[ConfirmationInput<'_>]) -> Result<Self::Output> {
+        confirmation_candidates(inputs, self.limits)
+    }
+}
+
+/// One application observation offered to confirmation correlation. `dnp3` is
+/// `None` for an application that is not a decoded DNP3 stream; it still counts
+/// against the work budget and keeps its index in [`FragmentRef::application`].
+#[derive(Clone, Copy, Debug)]
+pub struct ConfirmationInput<'a> {
+    pub flow: usize,
+    /// Caller-established capture direction (0 or 1); anything else is invalid.
+    pub direction: usize,
+    /// The protocol label the caller assigned to this application.
+    pub protocol: &'a str,
+    pub dnp3: Option<&'a crate::dnp3::Dnp3Result>,
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub struct FragmentRef {
@@ -63,17 +89,17 @@ fn invalid_scope(
     work: &mut usize,
     limits: &Limits,
 ) -> Result<InvalidScope> {
-    charge(work, fragment.raw.spans().len(), limits)?;
-    let Some(capture) = fragment.raw.capture_scope() else {
+    charge(work, fragment.raw().spans().len(), limits)?;
+    let Some(capture) = fragment.raw().capture_scope() else {
         return Ok(InvalidScope::UnknownCapture(flow));
     };
-    for &index in &fragment.frames {
+    for &index in fragment.frames() {
         charge(work, 1, limits)?;
-        let Some(frame) = result.frames.get(index) else {
+        let Some(frame) = result.frames().get(index) else {
             return Ok(InvalidScope::UnknownCapture(flow));
         };
-        charge(work, frame.raw.spans().len(), limits)?;
-        if frame.raw.capture_scope() != Some(capture) {
+        charge(work, frame.raw().spans().len(), limits)?;
+        if frame.raw().capture_scope() != Some(capture) {
             return Ok(InvalidScope::UnknownCapture(flow));
         }
     }
@@ -100,8 +126,8 @@ fn charge(work: &mut usize, amount: usize, limits: &Limits) -> Result<()> {
 /// bucket. Unknown capture scope explicitly blocks this numeric flow.
 /// Work/retention/output growth is bounded by existing correlation/message limits;
 /// exhaustion returns Err, never a silently truncated or partially successful list.
-pub fn dnp3_confirmation_candidates(
-    applications: &[ApplicationAnalysis],
+pub fn confirmation_candidates(
+    applications: &[ConfirmationInput<'_>],
     limits: &Limits,
 ) -> Result<Vec<Dnp3ConfirmationCandidate>> {
     let mut groups: BTreeMap<Key, Group> = BTreeMap::new();
@@ -111,24 +137,23 @@ pub fn dnp3_confirmation_candidates(
     let mut fragments = 0usize;
     for (ai, application) in applications.iter().enumerate() {
         charge(&mut work, 1, limits)?;
-        let ApplicationData::Dnp3(result) = &application.data else {
+        let Some(result) = application.dnp3 else {
             continue;
         };
-        for (fi, fragment) in result.fragments.iter().enumerate() {
+        for (fi, fragment) in result.fragments().iter().enumerate() {
             charge(&mut work, 1, limits)?;
             fragments = fragments
                 .checked_add(1)
                 .filter(|n| *n <= limits.max_protocol_messages)
                 .ok_or_else(|| Error::limit("dnp3_confirmation_fragments"))?;
-            // Verify before filtering by role: otherwise forged APDU/function
-            // metadata could hide a duplicate CONFIRM whose original link bytes
-            // still encode function 0. Unsupported contexts fail closed as well.
+            // Check every fragment before filtering by role, so an unsupported
+            // header still blocks its scope. Unsupported contexts fail closed.
             let reference = FragmentRef {
                 application: ai,
                 fragment: fi,
             };
             let verified = if application.direction <= 1 && application.protocol == "dnp3" {
-                verified_fragment_witness(result, fragment, limits, &mut work)
+                fragment_witness(result, fi, limits, &mut work)
             } else {
                 Err(Error::new(
                     ErrorCode::Invariant,
@@ -157,22 +182,22 @@ pub fn dnp3_confirmation_candidates(
                     continue;
                 }
             };
-            if !matches!(witness.header.function, 0 | 0x81 | 0x82) {
+            if !matches!(witness.header().function(), 0 | 0x81 | 0x82) {
                 continue;
             }
-            let confirm = witness.header.function == 0;
+            let confirm = witness.header().function() == 0;
             let (source, destination) = if confirm {
-                (witness.source, witness.destination)
+                (witness.source(), witness.destination())
             } else {
-                (witness.destination, witness.source)
+                (witness.destination(), witness.source())
             };
             let key = (
-                witness.packets[0].capture, // verifier established nonempty, same-capture witnesses
+                witness.packets()[0].capture, // a witness has packets, all of one capture
                 application.flow,
                 source,
                 destination,
-                witness.header.sequence(),
-                witness.header.unsolicited(),
+                witness.header().sequence(),
+                witness.header().unsolicited(),
             );
             let group = groups.entry(key).or_default();
             let observed = Dnp3ConfirmationFragment {
@@ -202,12 +227,12 @@ pub fn dnp3_confirmation_candidates(
             for confirm in &group.confirms {
                 charge(&mut work, 1, limits)?;
                 let capture = confirm.direction != response.direction;
-                let link = confirm.witness.link_direction != response.witness.link_direction;
+                let link = confirm.witness.link_direction() != response.witness.link_direction();
                 opposite_capture |= capture;
                 opposite_link |= link;
                 jointly_opposite |= capture && link;
             }
-            let reason = if !response.witness.header.confirm_requested() {
+            let reason = if !response.witness.header().confirm_requested() {
                 Some("target_does_not_request_confirmation")
             } else if !opposite_capture {
                 Some("captured_application_directions_not_opposite")

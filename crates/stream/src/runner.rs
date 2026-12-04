@@ -7,7 +7,6 @@ use crate::{
     plugin::{Context, Dnp3StreamingConfirmationRecord, MessageRecord, Registry, RegistryOutput},
     Error, Result,
 };
-use pcap_evidence::protocol::ProbeTransport;
 use pcap_evidence_core::{
     capture::{CaptureReader, RecordKind},
     json::Json,
@@ -24,6 +23,7 @@ use pcap_evidence_core::{
     tunnel::TunnelHop,
     wire::{self, ChecksumPolicy, Endpoint, Scope, Transport},
 };
+use pcap_evidence_protocols::ProbeTransport;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
 

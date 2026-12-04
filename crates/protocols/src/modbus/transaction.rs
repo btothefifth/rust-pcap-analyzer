@@ -1,13 +1,19 @@
 //! Bounded summaries carried to the end of the correlation window. Payload
 //! values remain in the original observations, including write and echo data.
+//!
+//! The snapshot correlator keeps typed [`Summary`] values and projects them with
+//! [`Summary::read_mapping`] and [`Summary::disagreeing_fields`]. The stream
+//! plugin API carries the same summaries as `modbus-pdu-v2:` tokens (and still
+//! accepts legacy tokens), so the string functions below remain for that
+//! boundary; a test holds the two forms equal for every summary pair.
 use super::{
     pdu::{self, Pdu},
     Role,
 };
 use crate::{json::Json, sha256};
 
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) enum Summary {
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Summary {
     Read {
         function: u8,
         start: u16,
@@ -95,7 +101,7 @@ impl Summary {
         })
     }
 
-    pub(crate) fn agrees(&self, response: &Self) -> bool {
+    pub fn agrees(&self, response: &Self) -> bool {
         match (self, response) {
             (_, Self::Exception) => true,
             (
@@ -130,7 +136,117 @@ impl Summary {
         }
     }
 
-    pub(crate) fn token(self) -> String {
+    /// Whether `response` is compatible with this request summary: the rule the
+    /// `modbus-pdu-v2:` tokens follow. An exception answers anything; reads and
+    /// device-identification requests use [`Self::agrees`]; every other
+    /// summary must echo exactly.
+    pub fn compatible(&self, response: &Self) -> bool {
+        match (self, response) {
+            (_, Self::Exception) => true,
+            (Self::Read { .. } | Self::DeviceRequest(..), _) => self.agrees(response),
+            _ => self == response,
+        }
+    }
+
+    /// Compact mapping for every meaningful response value in a finalized read
+    /// pair. Both witness references resolve into the original message's ADU
+    /// and spans.
+    pub fn read_mapping(
+        &self,
+        response: &Self,
+        status: &str,
+        request_ref: Json,
+        response_ref: Json,
+    ) -> Option<Json> {
+        let Self::Read {
+            function,
+            start,
+            count,
+        } = self
+        else {
+            return None;
+        };
+        if !matches!(response, Self::Data { .. }) || !self.compatible(response) {
+            return None;
+        }
+        Some(read_mapping_json(
+            *function <= 2,
+            *start,
+            *count,
+            status,
+            request_ref,
+            response_ref,
+        ))
+    }
+
+    /// Fields to inspect in a unique pair whose valid PDUs disagree; `None`
+    /// when they are compatible.
+    pub fn disagreeing_fields(&self, response: &Self) -> Option<Json> {
+        if self.compatible(response) {
+            return None;
+        }
+        let names = |pairs: &mut dyn Iterator<Item = (&'static str, bool)>| {
+            Json::array(pairs.filter_map(|(name, differs)| differs.then_some(Json::from(name))))
+        };
+        Some(match (self, response) {
+            (Self::Mask(a, m, o), Self::Mask(b, n, p)) => names(
+                &mut ["address_zero_based", "and_mask", "or_mask"]
+                    .into_iter()
+                    .zip([a != b, m != n, o != p]),
+            ),
+            (Self::DeviceRequest(category, id), Self::DevicePage(peer, ids)) => names(
+                &mut [
+                    ("read_category", peer != category),
+                    (
+                        "first_object_id",
+                        !device_start_matches(*category, *id, ids),
+                    ),
+                ]
+                .into_iter(),
+            ),
+            (Self::Write(f, a, v), Self::Write(_, b, w)) => names(
+                &mut if *f <= 6 {
+                    ["address_zero_based", "wire_value"]
+                } else {
+                    ["starting_address_zero_based", "quantity"]
+                }
+                .into_iter()
+                .zip([a != b, v != w]),
+            ),
+            (Self::FileEcho(a), Self::FileEcho(b)) => names(
+                &mut [
+                    "file_number",
+                    "record_number",
+                    "record_words",
+                    "register_u16",
+                ]
+                .into_iter()
+                .zip(a.iter().zip(b).map(|(a, b)| a != b)),
+            ),
+            (request, response) => {
+                let fields: &[&str] = match (request, response) {
+                    (
+                        Self::Read {
+                            function, count, ..
+                        },
+                        Self::Data { bytes, .. },
+                    ) => {
+                        if *function <= 2 && *bytes == count.div_ceil(8) {
+                            &["unused_high_bits"]
+                        } else {
+                            &["request_quantity", "response_byte_count"]
+                        }
+                    }
+                    (Self::FileLengths(_), _) => &["file_record_order_and_lengths"],
+                    (Self::DeviceRequest(..), _) => &["read_category", "first_object_id"],
+                    _ => &["echoed_request_fields"],
+                };
+                Json::array(fields.iter().copied().map(Json::from))
+            }
+        })
+    }
+
+    pub fn token(self) -> String {
         let value = match self {
             Self::Read {
                 function,
@@ -262,7 +378,25 @@ pub fn pair_projection(
         return None;
     }
     let bits = function <= 2;
-    Some(Json::object([
+    Some(read_mapping_json(
+        bits,
+        start,
+        count,
+        status,
+        request_ref,
+        response_ref,
+    ))
+}
+
+fn read_mapping_json(
+    bits: bool,
+    start: u16,
+    count: u16,
+    status: &str,
+    request_ref: Json,
+    response_ref: Json,
+) -> Json {
+    Json::object([
         ("status", status.into()),
         ("request", request_ref),
         ("response", response_ref),
@@ -285,7 +419,7 @@ pub fn pair_projection(
             "starting_address_plus_zero_based_value_index".into(),
         ),
         ("padding_checked", bits.into()),
-    ]))
+    ])
 }
 
 /// Fields to inspect in a unique pair whose valid PDUs disagree.

@@ -628,28 +628,6 @@ fn modbus_default_budget_covers_maximum_fc15_bit_count() {
     assert!(r.json().is_ok());
 }
 #[test]
-fn dnp_fragment_helper_rejects_forged_context() {
-    let raw = ev(&[0xc0, 1, 60, 2, 6]);
-    let fragment = pcap_evidence::dnp3::ApplicationFragment {
-        source: 1,
-        destination: 2,
-        control: 0xc0,
-        function: 0x81,
-        sequence: 0,
-        class: pcap_evidence::dnp3::MessageClass::Response,
-        iin: None,
-        first: true,
-        final_fragment: true,
-        confirmation_requested: false,
-        frames: vec![],
-        objects: raw.slice(2..5).unwrap(),
-        raw,
-    };
-    assert!(dnp3::fragment_json(&fragment, Limits::default())
-        .encode()
-        .contains("metadata_mismatch"));
-}
-#[test]
 fn semantic_source_span_budget_cannot_be_bypassed_with_many_fragments() {
     let mut b = ev(&[20, 6, 7, 1]);
     b.append(

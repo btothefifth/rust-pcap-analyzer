@@ -9,7 +9,7 @@
 //! free-format file objects 3--8 are decoded as bounded metadata/content-hash
 //! evidence; authentication variation 2 remains opaque.
 //! Other writes and unknown variable-width objects remain an undecoded tail.
-use super::{fail, need, uint, Field, Limits, Record, Report, Value};
+use crate::report::{fail, need, uint, Field, Limits, Record, Report, Value};
 use crate::{provenance::EvidenceBytes, ErrorCode, Result};
 use std::ops::Range;
 
@@ -25,13 +25,18 @@ pub enum Context {
 }
 impl Context {
     pub fn from_function(function: u8) -> Self {
-        match function {
-            1 => Self::ReadHeaders,
-            2 => Self::TimeWriteValues,
-            25..=28 | 30 => Self::FileValues,
-            20 | 21 => Self::ClassHeaders,
-            0x81 | 0x82 => Self::ResponseValues,
-            3..=6 => Self::ControlValues,
+        use super::FunctionCode as F;
+        match F::from_wire(function) {
+            F::Read => Self::ReadHeaders,
+            F::Write => Self::TimeWriteValues,
+            F::OpenFile | F::CloseFile | F::DeleteFile | F::GetFileInfo | F::AbortFile => {
+                Self::FileValues
+            }
+            F::EnableUnsolicited | F::DisableUnsolicited => Self::ClassHeaders,
+            F::Response | F::UnsolicitedResponse => Self::ResponseValues,
+            F::Select | F::Operate | F::DirectOperate | F::DirectOperateNoResponse => {
+                Self::ControlValues
+            }
             _ => Self::UnsupportedFunction,
         }
     }
@@ -1316,35 +1321,10 @@ pub fn fragment_json(
     fragment: &crate::dnp3::ApplicationFragment,
     limits: Limits,
 ) -> crate::json::Json {
-    // The public fragment type is mutable by callers. Do not let a forged
-    // metadata field select semantics inconsistent with its actual raw bytes.
     let result = (|| -> Result<Report<'_>> {
-        let raw = fragment.raw.data();
-        let header = if matches!(fragment.function, 0x81 | 0x82) {
-            4
-        } else {
-            2
-        };
-        if raw.len() < header || raw[0] != fragment.control || raw[1] != fragment.function {
-            return Err(fail(
-                ErrorCode::Invariant,
-                0,
-                "dnp3_fragment_metadata_mismatch",
-            ));
-        }
-        let expected = fragment.raw.slice(header..raw.len())?;
-        if expected.data() != fragment.objects.data()
-            || expected.spans() != fragment.objects.spans()
-        {
-            return Err(fail(
-                ErrorCode::Invariant,
-                header,
-                "dnp3_fragment_object_witness_mismatch",
-            ));
-        }
-        if raw[0] & 0xc0 != 0xc0 {
+        if !fragment.first() || !fragment.final_fragment() {
             let mut out = Report::new(
-                &fragment.objects,
+                fragment.objects(),
                 "dnp3",
                 "incomplete_application_message",
                 limits,
@@ -1360,19 +1340,19 @@ pub fn fragment_json(
             return Ok(out);
         }
         decode(
-            &fragment.objects,
-            Context::from_function(fragment.function),
+            fragment.objects(),
+            Context::from_function(fragment.function()),
             limits,
         )
     })();
-    super::as_json(result)
+    crate::report::as_json(result)
 }
 
 /// Decode a complete application message assembled from verified fragments.
 /// The message bytes remain source-bound, while the semantic report can span
 /// an object split across application-fragment boundaries.
 pub fn message_json(objects: &EvidenceBytes, function: u8, limits: Limits) -> crate::json::Json {
-    super::as_json(decode(objects, Context::from_function(function), limits))
+    crate::report::as_json(decode(objects, Context::from_function(function), limits))
 }
 
 /// Projection adapter for a message whose completeness was decided by the root
@@ -1387,7 +1367,7 @@ pub fn assembled_message_json(
     if complete {
         return message_json(objects, function, limits);
     }
-    super::as_json((|| {
+    crate::report::as_json((|| {
         let mut out = Report::new(objects, "dnp3", "incomplete_application_message", limits)?;
         out.stop(
             fail(

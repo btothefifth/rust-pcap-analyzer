@@ -1,10 +1,34 @@
 //! Conservative protocol candidate pairing and externally supplied attempt labels.
 //! A candidate edge is NOT proof that an attack occurred or succeeded.
-mod dnp3_confirmations;
 pub use dnp3_confirmations::{
-    dnp3_confirmation_candidates, Dnp3ConfirmationCandidate, Dnp3ConfirmationFragment,
+    ConfirmationInput, Dnp3ConfirmationCandidate, Dnp3ConfirmationFragment,
     Dnp3ExcludedConfirmationTarget, FragmentRef,
 };
+use pcap_evidence_protocols::dnp3::confirm as dnp3_confirmations;
+
+/// Bounded, non-secure DNP3 confirmation candidates within caller-established
+/// flows; see [`dnp3_confirmations::confirmation_candidates`] for the rules.
+pub fn dnp3_confirmation_candidates(
+    applications: &[ApplicationAnalysis],
+    limits: &Limits,
+) -> Result<Vec<Dnp3ConfirmationCandidate>> {
+    let inputs: Vec<_> = applications
+        .iter()
+        .map(|application| ConfirmationInput {
+            flow: application.flow,
+            direction: application.direction,
+            protocol: application.protocol,
+            dnp3: match &application.data {
+                ApplicationData::Dnp3(result) => Some(result),
+                _ => None,
+            },
+        })
+        .collect();
+    pcap_evidence_protocols::Correlator::correlate(
+        &dnp3_confirmations::Confirmations { limits },
+        &inputs,
+    )
+}
 
 use crate::dnp3::MessageClass;
 use crate::engine::{Analysis, ApplicationAnalysis, ApplicationData};
@@ -39,7 +63,7 @@ pub(crate) struct ModbusPair {
     pub refs: [MessageRef; 2],
     pub directions: [usize; 2],
     pub bindings: [crate::modbus::MessageBinding; 2],
-    pub tokens: [String; 2],
+    pub summaries: [crate::modbus::transaction::Summary; 2],
 }
 #[derive(Default)]
 struct Group {
@@ -74,7 +98,7 @@ pub(crate) fn transactions_with_flows(
     for (ai, application) in applications.iter().enumerate() {
         match &application.data {
             ApplicationData::Dnp3(result) => {
-                for (mi, message) in result.messages.iter().enumerate() {
+                for (mi, message) in result.messages().iter().enumerate() {
                     count += 1;
                     if count > limits.max_protocol_messages {
                         return Err(Error::limit("correlation_messages"));
@@ -83,13 +107,13 @@ pub(crate) fn transactions_with_flows(
                         application: ai,
                         message: mi,
                     };
-                    let verified = if message.complete
+                    let verified = if message.complete()
                         && application.direction <= 1
                         && application.protocol == "dnp3"
                     {
-                        crate::semantics::dnp3_workflow::verified_message_direction(
+                        crate::semantics::dnp3_workflow::message_direction(
                             result,
-                            message,
+                            mi,
                             limits,
                             &mut dnp_work,
                         )
@@ -107,17 +131,18 @@ pub(crate) fn transactions_with_flows(
                     {
                         return Err(Error::limit("dnp3_correlation_work"));
                     }
-                    let no_response = message.class == MessageClass::Request
-                        && matches!(message.function, 6 | 8 | 10 | 12);
-                    if !message.complete
+                    let no_response = message.class() == MessageClass::Request
+                        && crate::dnp3::FunctionCode::from_wire(message.function())
+                            .suppresses_response();
+                    if !message.complete()
                         || verified.is_err()
                         || no_response
                         || !matches!(
-                            message.class,
+                            message.class(),
                             MessageClass::Request | MessageClass::Response
                         )
                     {
-                        let (status, reason) = if !message.complete {
+                        let (status, reason) = if !message.complete() {
                             ("incomplete", "application_fragments_missing")
                         } else if let Err(e) = verified {
                             ("unclassified", e.field)
@@ -127,7 +152,7 @@ pub(crate) fn transactions_with_flows(
                                 "captured_function_explicitly_suppresses_response",
                             )
                         } else {
-                            match message.class {
+                            match message.class() {
                                 MessageClass::Unsolicited => ("unsolicited", "no_request_required"),
                                 MessageClass::Confirm => (
                                     "confirmation",
@@ -141,12 +166,12 @@ pub(crate) fn transactions_with_flows(
                             competing: vec![],
                             protocol: "dnp3",
                             flow: application.flow,
-                            requests: if message.class == MessageClass::Request {
+                            requests: if message.class() == MessageClass::Request {
                                 vec![reference]
                             } else {
                                 Vec::new()
                             },
-                            responses: if message.class != MessageClass::Request {
+                            responses: if message.class() != MessageClass::Request {
                                 vec![reference]
                             } else {
                                 Vec::new()
@@ -156,23 +181,23 @@ pub(crate) fn transactions_with_flows(
                         });
                         continue;
                     }
-                    let (controller, outstation) = if message.class == MessageClass::Request {
-                        (message.source, message.destination)
+                    let (controller, outstation) = if message.class() == MessageClass::Request {
+                        (message.source(), message.destination())
                     } else {
-                        (message.destination, message.source)
+                        (message.destination(), message.source())
                     };
                     let group = groups
                         .entry((
                             "dnp3",
-                            message.packets[0].capture, // the verifier established one nonempty capture
+                            message.packets()[0].capture, // the verifier established one nonempty capture
                             application.flow,
                             controller,
                             outstation,
-                            message.first_sequence as u16,
+                            message.first_sequence() as u16,
                             0,
                         ))
                         .or_default();
-                    if message.class == MessageClass::Request {
+                    if message.class() == MessageClass::Request {
                         group.requests.push(reference);
                     } else {
                         group.responses.push(reference);
@@ -335,7 +360,7 @@ pub(crate) fn transactions_with_flows(
                                     a.messages[request.message].binding(),
                                     b.messages[response.message].binding(),
                                 ],
-                                tokens: [left.token(), right.token()],
+                                summaries: [left, right],
                             });
                             !agrees
                         }
@@ -539,7 +564,7 @@ pub fn match_attempts(analysis: &Analysis, labels: &[AttemptLabel]) -> Result<Ve
     let budget = analysis.config().limits.max_correlation_checks;
     for (ai, application) in analysis.applications().iter().enumerate() {
         let message_packets: Vec<Vec<PacketId>> = match &application.data {
-            ApplicationData::Dnp3(d) => d.messages.iter().map(|m| m.packets.clone()).collect(),
+            ApplicationData::Dnp3(d) => d.messages().iter().map(|m| m.packets().to_vec()).collect(),
             ApplicationData::Modbus(m) => m.messages.iter().map(|m| m.raw.packets()).collect(),
             ApplicationData::Failed(_) | ApplicationData::ModbusFailed { .. } => Vec::new(),
         };

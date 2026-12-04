@@ -3,6 +3,7 @@
 //! history adjudication so a late TCP conflict cannot invalidate earlier output.
 use super::{model::*, reassembly::StreamBuffer, Context};
 use pcap_evidence_core::{json::Json, provenance::EvidenceBytes, Error, Result};
+use pcap_evidence_protocols::{dnp3::link::LinkFramer, modbus::mbap, Framer, Framing};
 use std::collections::BTreeMap;
 
 struct DnpTransport {
@@ -61,32 +62,23 @@ impl Parser {
     fn length(&self, consumed: usize) -> Result<Option<usize>> {
         let b = &self.buffer.bytes().data()[consumed..];
         let n = match self.protocol.as_str() {
-            "modbus" => {
-                if b.len() < 6 {
-                    return Ok(None);
+            "modbus" => match mbap::frame(b) {
+                Framing::NeedMore { .. } if b.len() < mbap::HEADER_LEN => return Ok(None),
+                Framing::Invalid(mbap::Defect::ProtocolId) => {
+                    return Err(bad("modbus_framing", 0, "nonzero protocol ID"))
                 }
-                if be16(b, 2)? != 0 {
-                    return Err(bad("modbus_framing", 0, "nonzero protocol ID"));
+                Framing::Invalid(mbap::Defect::Length) => {
+                    return Err(bad("modbus_framing", 4, "length outside ADU limits"))
                 }
-                let n = usize::from(be16(b, 4)?);
-                if !(2..=254).contains(&n) {
-                    return Err(bad("modbus_framing", 4, "length outside ADU limits"));
+                Framing::NeedMore { minimum_total: n } | Framing::Unit { length: n } => n,
+            },
+            "dnp3" => match LinkFramer.frame(b) {
+                Framing::NeedMore { .. } if b.len() < 10 => return Ok(None),
+                Framing::Invalid(_) => {
+                    return Err(bad("dnp3_link", 0, "invalid link boundary/CRC"))
                 }
-                6 + n
-            }
-            "dnp3" => {
-                if b.len() < 10 {
-                    return Ok(None);
-                }
-                if b[..2] != [5, 100]
-                    || b[2] < 5
-                    || pcap_evidence::dnp3::crc16_dnp(&b[..8]) != le16(b, 8)?
-                {
-                    return Err(bad("dnp3_link", 0, "invalid link boundary/CRC"));
-                }
-                let n = usize::from(b[2] - 5);
-                10 + n + 2 * n.div_ceil(16)
-            }
+                Framing::NeedMore { minimum_total: n } | Framing::Unit { length: n } => n,
+            },
             "s7" | "iso_cotp" => {
                 if b.len() < 4 {
                     return Ok(None);
@@ -289,9 +281,9 @@ impl Parser {
         match self.protocol.as_str() {
             "modbus" => {
                 let mut r = Report::new("modbus", raw, &self.limits)?;
-                let value = pcap_evidence::semantics::modbus::alternatives_json(
+                let value = pcap_evidence_protocols::modbus::fields::alternatives_json(
                     raw,
-                    pcap_evidence::modbus::Role::Unknown,
+                    pcap_evidence_protocols::modbus::Role::Unknown,
                     self.semantic_limits(),
                 );
                 r.add(
@@ -303,13 +295,13 @@ impl Parser {
                 Ok(Some(r))
             }
             "dnp3" => {
-                let (frame, _) = pcap_evidence::dnp3::parse_link(raw, 0, 0)?;
-                let key = (frame.source, frame.destination);
-                if let Some((code, field)) = pcap_evidence::semantics::dnp3_workflow::link_issue(
-                    frame.control,
-                    frame.source,
-                    frame.destination,
-                    frame.user_data.len(),
+                let (frame, _) = pcap_evidence_protocols::dnp3::parse_link(raw, 0, 0)?;
+                let key = (frame.source(), frame.destination());
+                if let Some((code, field)) = pcap_evidence_protocols::dnp3::workflow::link_issue(
+                    frame.control(),
+                    frame.source(),
+                    frame.destination(),
+                    frame.user_data().len(),
                 ) {
                     return Err(pcap_evidence_core::Error::new(
                         code,
@@ -318,12 +310,12 @@ impl Parser {
                         "link metadata cannot authorize application bytes",
                     ));
                 }
-                if frame.user_data.is_empty() {
+                if frame.user_data().is_empty() {
                     let mut report = Report::new("dnp3.link", raw, &self.limits)?;
                     report.add(
                         "link_workflow",
-                        pcap_evidence::semantics::as_json(
-                            pcap_evidence::semantics::dnp3_workflow::link(
+                        pcap_evidence_protocols::report::as_json(
+                            pcap_evidence_protocols::dnp3::workflow::link(
                                 raw,
                                 self.semantic_limits(),
                             ),
@@ -342,7 +334,7 @@ impl Parser {
                 })?;
                 let additional = raw
                     .len()
-                    .checked_add(frame.user_data.len().saturating_mul(2))
+                    .checked_add(frame.user_data().len().saturating_mul(2))
                     .ok_or_else(|| Error::limit("dnp_retained_bytes"))?;
                 if retained
                     .checked_add(additional)
@@ -350,11 +342,11 @@ impl Parser {
                 {
                     return Err(Error::limit("dnp_retained_bytes"));
                 }
-                let b = frame.user_data.data();
+                let b = frame.user_data().data();
                 let ctl = b[0];
                 let seq = ctl & 63;
                 if let Some(state) = self.dnp.get_mut(&key) {
-                    if state.direction != frame.link_control.direction {
+                    if state.direction != frame.link_control().direction {
                         return Err(bad(
                             "dnp_link_direction_conflict",
                             0,
@@ -395,9 +387,9 @@ impl Parser {
                         DnpTransport {
                             last: seq,
                             last_bytes: b.to_vec(),
-                            pending: frame.user_data.slice(1..frame.user_data.len())?,
+                            pending: frame.user_data().slice(1..frame.user_data().len())?,
                             wire: raw.clone(),
-                            direction: frame.link_control.direction,
+                            direction: frame.link_control().direction,
                         },
                     );
                 } else {
@@ -420,7 +412,7 @@ impl Parser {
                     }
                     state.wire.append(raw, self.limits.input_bytes)?;
                     state.pending.append(
-                        &frame.user_data.slice(1..frame.user_data.len())?,
+                        &frame.user_data().slice(1..frame.user_data().len())?,
                         self.limits.input_bytes,
                     )?;
                     if state.pending.spans().len() > self.limits.spans {
@@ -457,16 +449,16 @@ impl Parser {
                 } else {
                     Report::new("dnp3.objects", &objects, &self.limits)?
                 };
-                let root = pcap_evidence::semantics::dnp3_workflow::application(
+                let root = pcap_evidence_protocols::dnp3::workflow::application(
                     &state.pending,
                     self.semantic_limits(),
                 )?;
                 let status = match root.status() {
-                    pcap_evidence::semantics::Status::DecodedSubset => Status::Observed,
-                    pcap_evidence::semantics::Status::Incomplete => Status::Incomplete,
-                    pcap_evidence::semantics::Status::Unsupported => Status::Unsupported,
-                    pcap_evidence::semantics::Status::Rejected => Status::Rejected,
-                    pcap_evidence::semantics::Status::Limited => Status::Limited,
+                    pcap_evidence_protocols::report::Status::DecodedSubset => Status::Observed,
+                    pcap_evidence_protocols::report::Status::Incomplete => Status::Incomplete,
+                    pcap_evidence_protocols::report::Status::Unsupported => Status::Unsupported,
+                    pcap_evidence_protocols::report::Status::Rejected => Status::Rejected,
+                    pcap_evidence_protocols::report::Status::Limited => Status::Limited,
                 };
                 if status != Status::Observed {
                     report.note(
@@ -669,9 +661,9 @@ impl Parser {
         }
         Ok(())
     }
-    fn semantic_limits(&self) -> pcap_evidence::semantics::Limits {
-        let d = pcap_evidence::semantics::Limits::default();
-        pcap_evidence::semantics::Limits {
+    fn semantic_limits(&self) -> pcap_evidence_protocols::report::Limits {
+        let d = pcap_evidence_protocols::report::Limits::default();
+        pcap_evidence_protocols::report::Limits {
             max_input_bytes: d.max_input_bytes.min(self.limits.input_bytes),
             max_records: d.max_records.min(self.limits.elements),
             max_fields: d.max_fields.min(self.limits.fields),
