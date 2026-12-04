@@ -1,6 +1,7 @@
 //! OPC UA TCP (UA Binary over UA TCP). The chunk framer serves the
 //! continuation parser, the envelope framer ([`frame`]) and the depth decoder
 //! ([`depth`]).
+pub mod continuation;
 pub mod depth;
 pub mod frame;
 
