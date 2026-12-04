@@ -1079,14 +1079,19 @@ fn binding_applications_to_their_flows_counts_against_the_correlation_checks() {
     let flows = correlate::BoundaryEvidence::Flows(analysis.flows());
     assert!(least(flows, false) > least(ATTESTED, false));
     assert!(least(flows, true) > least(ATTESTED, true));
-    // One check below the binding cost alone fails with the binding's error.
+    // One check per application passes the confirmations' precheck; with
+    // flows, binding then exhausts it and fails with the binding's error.
     let limits = Limits {
-        max_correlation_checks: 0,
+        max_correlation_checks: analysis.applications().len(),
         ..Limits::default()
     };
-    let error = correlate::dnp3_confirmation_candidates(analysis.applications(), &limits, flows)
-        .unwrap_err();
-    assert_eq!(error.field, "dnp3_confirmation_correlation_work");
+    let field = |boundaries| {
+        correlate::dnp3_confirmation_candidates(analysis.applications(), &limits, boundaries)
+            .err()
+            .map(|error| error.field)
+    };
+    assert_eq!(field(flows), Some("dnp3_confirmation_correlation_work"));
+    assert_ne!(field(ATTESTED), Some("dnp3_confirmation_correlation_work"));
     let error = correlate::transactions(analysis.applications(), &limits, flows).unwrap_err();
     assert_eq!(error.field, "correlation_checks");
 }

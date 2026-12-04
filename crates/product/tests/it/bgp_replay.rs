@@ -1604,17 +1604,50 @@ fn library_outputs_match_their_pinned_samples() {
         .unwrap()
         .encode()
         .to_owned();
+    let mut context = route_context();
+    context.namespace = None;
+    let unnamed_association = r
+        .association_receipt(&context, &Limits::default())
+        .unwrap()
+        .encode()
+        .to_owned();
+    let final_receipt = r.receipt().encode().to_owned();
+    // A caller boundary in the candidate state, then a conflicting record
+    // that quarantines the replay (no generation, no candidate state).
+    let mut q = FeedReplay::new(c.clone(), Limits::default()).unwrap();
+    let start = q.cursor().clone();
+    q.apply(&page(
+        &c,
+        &start,
+        vec![record(&c, 0, "a"), boundary(&c, 1, "boundary", 7, 8)],
+        Completion::Final,
+    ))
+    .unwrap();
+    pin_library_sample(
+        "candidate-state.json",
+        q.candidate_state().unwrap().encode(),
+    );
+    q.apply(&page(
+        &c,
+        &start,
+        vec![changed_record(&c, 0, "a", 42)],
+        Completion::Partial,
+    ))
+    .unwrap();
     pin_library_sample(
         "replay-feed.ndjson",
         &format!("{}\n{}\n", partial.encode(), last.encode()),
     );
     pin_library_sample(
         "replay-receipt.ndjson",
-        &format!("{partial_receipt}\n{}\n", r.receipt().encode()),
+        &format!(
+            "{partial_receipt}\n{final_receipt}\n{}\n",
+            q.receipt().encode()
+        ),
     );
     pin_library_sample(
         "replay-association.ndjson",
-        &format!("{partial_association}\n{final_association}\n"),
+        &format!("{partial_association}\n{final_association}\n{unnamed_association}\n"),
     );
     let source = pcap_evidence_bgp::rib::legacy::candidate_state::Source {
         kind: pcap_evidence_bgp::wire::SourceKind::Imported,
@@ -1635,4 +1668,10 @@ fn library_outputs_match_their_pinned_samples() {
     )
     .unwrap();
     pin_library_sample("candidate-boundary.json", &reset.normalized().encode());
+    // A candidate state that retains a caller boundary among its observations.
+    let mut state =
+        pcap_evidence_bgp::rib::legacy::candidate_state::CandidateState::new(Limits::default())
+            .unwrap();
+    state.apply(reset).unwrap();
+    pin_library_sample("candidate-state-reset.json", state.encode());
 }

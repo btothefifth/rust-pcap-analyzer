@@ -14,10 +14,11 @@ schema file) is validated against that schema's `$defs/line` where it has one;
 without one, the object must carry an id of its own.
 
 The samples Rust tests pin under crates/*/tests/fixtures/schema_samples are
-checked the same way. Every schema file must validate at least one golden
-instance, except the files in SAMPLE_ONLY (library outputs no CLI writes), which
-must validate at least one pinned sample instead, and the files in VECTOR_ONLY,
-which no Rust output produces and which their tools/tests vectors cover.
+checked the same way. Coverage is per id: every id a schema file holds must have
+at least one golden instance. The ids of SAMPLE_ONLY files and the ids in
+SAMPLE_ONLY_IDS (library outputs no CLI writes) need a pinned sample instead;
+the files in VECTOR_ONLY, which no Rust output produces, are covered by their
+tools/tests vectors.
 Schema ids in the outputs without a schema file are listed, not failed.
 
 Nested ids: a schema file names, by `const` or `enum`, the ids of the objects
@@ -138,6 +139,11 @@ SAMPLE_ONLY = {
     "bgp.replay-receipt.v2.schema.json": "crates/product/tests/it/bgp_replay.rs",
     "register-model.v1.schema.json": "crates/protocols/tests/it/modbus_register_map.rs",
 }
+# Library-only ids in a file whose other ids a CLI writes -> the test that pins
+# their samples.
+SAMPLE_ONLY_IDS = {
+    "pcap-evidence.bgp.association.v5": "crates/product/tests/it/bgp_association.rs",
+}
 # decoder_version -> schema file, for objects without a schema member.
 BY_DECODER = {"product-framing/2": "product-framing.v2.schema.json"}
 # Files no golden case produces; tools/tests validates them against vectors.
@@ -212,8 +218,12 @@ def named_ids(value):
 def nested_ids(schemas: dict) -> dict[str, list[str]]:
     """Document id -> the ids its schema file names for nested objects."""
     carried: dict[str, list[str]] = {}
-    for schema in schemas.values():
-        own = set(named_ids(schema.get("properties", {}).get("schema", {})))
+    for file, schema in schemas.items():
+        # A file's own ids are the ids BY_ID sends to it (a file may hold
+        # several, as alternatives); otherwise the id it declares.
+        own = {sid for sid, name in BY_ID.items() if name == file}
+        if not own:
+            own = set(named_ids(schema.get("properties", {}).get("schema", {})))
         if not own and ID.fullmatch(schema.get("$id", "").removeprefix("urn:")):
             own = {schema["$id"].removeprefix("urn:")}
         nested = sorted({name for name in named_ids(schema) if ID.fullmatch(name)} - own)
@@ -281,12 +291,17 @@ def main() -> int:
         if errors and len(failures) < 50:
             failures.append(f"{where}: {name}: " + "; ".join(errors[:3]))
 
+    # Instances per id, so a file holding several ids needs each of them.
+    by_id: collections.Counter[str] = collections.Counter()
+    by_id_samples: collections.Counter[str] = collections.Counter()
+
     def visit(document, where: str, tally=counts) -> None:
         for value in objects(document):
             sid = value.get("schema")
             if isinstance(sid, str) and sid.startswith("pcap-evidence."):
                 if sid in BY_ID:
                     check(BY_ID[sid], value, None, where, tally)
+                    (by_id_samples if tally is samples else by_id)[sid] += 1
                 else:
                     without_file[sid] += 1
             decoder = value.get("decoder_version")
@@ -323,13 +338,16 @@ def main() -> int:
         for document in values:
             visit(document, str(path.relative_to(ROOT)), samples)
 
-    for name in files:
+    for sid, name in BY_ID.items():
         if name in VECTOR_ONLY:
             continue
-        if name in SAMPLE_ONLY:
-            if not samples[name]:
-                failures.append(f"no pinned sample validates against {name}")
-        elif not counts[name]:
+        if name in SAMPLE_ONLY or sid in SAMPLE_ONLY_IDS:
+            if not by_id_samples[sid]:
+                failures.append(f"no pinned sample carries {sid} ({name})")
+        elif not by_id[sid]:
+            failures.append(f"no golden output carries {sid} ({name})")
+    for name in BY_DECODER.values():
+        if not counts[name]:
             failures.append(f"no golden output validates against {name}")
     for failure in failures:
         print(f"schemas: {failure}", file=sys.stderr)

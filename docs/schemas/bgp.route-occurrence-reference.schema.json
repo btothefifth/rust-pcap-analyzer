@@ -270,7 +270,15 @@
           "additionalProperties": false
         },
         "normalized_observation": {
-          "type": "object"
+          "type": "object",
+          "required": [
+            "schema"
+          ],
+          "properties": {
+            "schema": {
+              "const": "pcap-evidence.bgp.route-evidence.v2"
+            }
+          }
         }
       },
       "required": [
@@ -562,7 +570,15 @@
           "additionalProperties": false
         },
         "normalized_observation": {
-          "type": "object"
+          "type": "object",
+          "required": [
+            "schema"
+          ],
+          "properties": {
+            "schema": {
+              "const": "pcap-evidence.bgp.route-evidence.v2"
+            }
+          }
         },
         "native_origin": {
           "type": "object",

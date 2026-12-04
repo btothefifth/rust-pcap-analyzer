@@ -443,7 +443,7 @@ pub(super) fn decode(
             "dnp3",
             issue.code,
             raw,
-            issue_evidence(raw, &issue.packets)?,
+            || issue_evidence(raw, &issue.packets),
             Vec::new(),
         )?);
     }

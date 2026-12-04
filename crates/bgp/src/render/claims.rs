@@ -205,6 +205,17 @@ claims!(
     ["endpoint_rib_claimed"]
 );
 claims!(
+    /// The depth sink's per-record receipt and transport boundary
+    /// (`render::pipeline`), in every variant.
+    PIPELINE_RECEIPT,
+    [
+        "pcap-evidence.bgp.pipeline-receipt.v2",
+        "pcap-evidence.bgp.pipeline-boundary.v2"
+    ],
+    "document",
+    ["endpoint_state_claimed"]
+);
+claims!(
     SESSION_SNAPSHOT,
     ["pcap-evidence.bgp.session-snapshot.v2"],
     "document",
@@ -580,6 +591,7 @@ pub(crate) static ALL: &[&Claims] = &[
     &IMPORT_CONTEXT,
     &IMPORT_CLOCK,
     &SESSION_SUMMARY,
+    &PIPELINE_RECEIPT,
     &SESSION_SNAPSHOT,
     &SESSION_STATE,
     &SOURCE_JOURNAL,

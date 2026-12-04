@@ -4,16 +4,10 @@
 //! BGP crate's pipeline as a whole.
 use super::{bad, Family, Observed, Shared};
 use pcap_evidence_bgp::{
-    pipeline::{
-        captured::{ApplyReceipt, BoundaryReceipt},
-        manager::{CapturedSessionManager, SessionSummary},
-    },
+    pipeline::{self, captured::BoundaryReceipt, manager::CapturedSessionManager},
     session, store, wire,
 };
-use pcap_evidence_core::{
-    json::{Integer, Json},
-    sha256, Error, ErrorCode, Result,
-};
+use pcap_evidence_core::{json::Json, sha256, Error, ErrorCode, Result};
 use pcap_evidence_stream::{events::Payload, Event, EventKind};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -22,29 +16,7 @@ use std::{
 };
 
 fn outcome_json(result: Result<Json>) -> Json {
-    match result {
-        Ok(value) => value,
-        Err(e) => super::claims::object(
-            [
-                ("schema", wire::SCHEMA.into()),
-                (
-                    "status",
-                    if e.code == ErrorCode::LimitExceeded {
-                        "limited"
-                    } else if e.code == ErrorCode::Truncated {
-                        "incomplete"
-                    } else {
-                        "rejected"
-                    }
-                    .into(),
-                ),
-                ("code", e.code.as_str().into()),
-                ("field", e.field.into()),
-                ("offset", e.offset.to_string().into()),
-            ],
-            super::claims::BGP_OUTCOME,
-        ),
-    }
+    result.unwrap_or_else(|error| pipeline::failed_decode(&error))
 }
 
 pub(super) fn event_record_id(
@@ -94,63 +66,6 @@ fn flow_endpoints(data: &Payload) -> Option<(IpAddr, IpAddr)> {
             Some((start.key.a.address, start.key.b.address))
         }
         _ => None,
-    }
-}
-
-fn apply_json(record_id: &str, receipt: &ApplyReceipt, summary: &SessionSummary) -> Json {
-    super::claims::object(
-        [
-            ("schema", "pcap-evidence.bgp.pipeline-receipt.v2".into()),
-            ("record_id", record_id.into()),
-            (
-                "observation_sha256",
-                sha256::hex(&receipt.observation_sha256).into(),
-            ),
-            ("session_status", receipt.session_status.as_str().into()),
-            (
-                "rib_status",
-                receipt
-                    .rib_status
-                    .map_or(Json::Null, |status| status.as_str().into()),
-            ),
-            ("protocol_reset", receipt.protocol_reset.into()),
-            ("replayed", receipt.replayed.into()),
-            ("state", summary.json()),
-        ],
-        super::claims::PIPELINE_RECEIPT,
-    )
-}
-
-fn boundary_json(record_id: &str, result: Result<BoundaryReceipt>) -> Json {
-    match result {
-        Ok(receipt) => super::claims::object(
-            [
-                ("schema", "pcap-evidence.bgp.pipeline-boundary.v2".into()),
-                ("record_id", record_id.into()),
-                ("session_status", receipt.session_status.as_str().into()),
-                (
-                    "rib_status",
-                    receipt
-                        .rib_status
-                        .map_or(Json::Null, |status| status.as_str().into()),
-                ),
-                ("previous_generation", receipt.previous_generation.json()),
-                ("generation", receipt.generation.json()),
-                ("replayed", receipt.replayed.into()),
-            ],
-            super::claims::PIPELINE_RECEIPT,
-        ),
-        Err(error) => super::claims::object(
-            [
-                ("schema", "pcap-evidence.bgp.pipeline-boundary.v2".into()),
-                ("record_id", record_id.into()),
-                ("status", "rejected".into()),
-                ("code", error.code.as_str().into()),
-                ("field", error.field.into()),
-                ("offset", error.offset.to_string().into()),
-            ],
-            super::claims::PIPELINE_RECEIPT,
-        ),
     }
 }
 
@@ -286,7 +201,7 @@ impl Bgp {
             super::set(
                 own,
                 "depth_bgp_boundary",
-                boundary_json(&record_id, Ok(receipt)),
+                pipeline::boundary_receipt(&record_id, Ok(receipt)),
             )?;
         }
         Ok(())
@@ -384,15 +299,7 @@ impl Bgp {
             return super::set(
                 own,
                 "depth_bgp_pipeline",
-                super::claims::object(
-                    [
-                        ("schema", "pcap-evidence.bgp.pipeline-receipt.v2".into()),
-                        ("record_id", record_id.into()),
-                        ("status", "unscoped".into()),
-                        ("session", Json::Null),
-                    ],
-                    super::claims::PIPELINE_RECEIPT,
-                ),
+                pipeline::unscoped_receipt(&record_id),
             );
         };
         let first_bgp_message = self.seen.insert(id);
@@ -417,7 +324,7 @@ impl Bgp {
                 super::set(
                     own,
                     "depth_bgp_pipeline",
-                    apply_json(&record_id, &receipt, &summary),
+                    pipeline::apply_receipt(&record_id, &receipt, &summary),
                 )?;
             }
             Err(error) if error.code == ErrorCode::LimitExceeded => return Err(error),
@@ -434,23 +341,13 @@ impl Bgp {
                 super::set(
                     own,
                     "depth_bgp_boundary",
-                    boundary_json(&boundary_id, Ok(receipt)),
+                    pipeline::boundary_receipt(&boundary_id, Ok(receipt)),
                 )?;
                 super::set(own, "depth_bgp", outcome_json(Err(error.clone())))?;
                 super::set(
                     own,
                     "depth_bgp_pipeline",
-                    super::claims::object(
-                        [
-                            ("schema", "pcap-evidence.bgp.pipeline-receipt.v2".into()),
-                            ("record_id", record_id.into()),
-                            ("status", "rejected".into()),
-                            ("code", error.code.as_str().into()),
-                            ("field", error.field.into()),
-                            ("offset", error.offset.to_string().into()),
-                        ],
-                        super::claims::PIPELINE_RECEIPT,
-                    ),
+                    pipeline::rejected_receipt(&record_id, &error),
                 )?;
             }
         }

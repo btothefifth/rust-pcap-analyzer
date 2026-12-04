@@ -55,13 +55,11 @@ attribute fields are `origin`, `as_path`, `next_hop`, `med`, `local_preference`,
 valid effective type-6 presence. The digest input is the exact schema string,
 one zero octet, an eight-octet big-endian encoded-payload length, and the fixed
 canonical JSON payload bytes. A v1 fingerprint and v2 fingerprint are different
-versioned identities even when the ten legacy values agree.
+versioned identities even when the ten older values agree.
 
-The consumer retains legacy v1 reads with their original ten-field payload and
-v1 domain, but refuses a complete v1 sidecar when retained occurrences contain
-types 6, 17, or 18, or the imported projection asserts ATOMIC_AGGREGATE. Legacy
-receipts remain evidence of their original version and supported scope; they do
-not establish current v2 parity. Fresh source replay produces v2.
+The consumer reads only `semantic-route-identity.v2`; a v1 identity is refused
+(`bgp_state_semantic_identity`, unsupported schema). Fresh source replay
+produces v2.
 
 The canonical payload uses a fixed schema and field order. Scalar values use
 their protocol-domain numeric/string representations. Sets are sorted and

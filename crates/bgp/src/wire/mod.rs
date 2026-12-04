@@ -33,7 +33,6 @@ use crate::render::route_evidence_v2 as render;
 pub use crate::render::route_evidence_v2::SCHEMA;
 pub(crate) use crate::render::route_evidence_v2::{envelope, EnvelopeDetails};
 pub use crate::render::semantic_identity::SEMANTIC_IDENTITY_SCHEMA;
-pub const LEGACY_SEMANTIC_IDENTITY_SCHEMA: &str = "pcap-evidence.bgp.semantic-route-identity.v1";
 
 fn effective_update_disposition(
     known: UpdateAction,

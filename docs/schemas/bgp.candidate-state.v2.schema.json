@@ -168,15 +168,31 @@
             "$ref": "#/$defs/sha256"
           },
           "normalized": {
-            "type": "object",
-            "required": [
-              "schema"
-            ],
-            "properties": {
-              "schema": {
-                "const": "pcap-evidence.bgp.route-evidence.v2"
+            "anyOf": [
+              {
+                "type": "object",
+                "required": [
+                  "schema"
+                ],
+                "properties": {
+                  "schema": {
+                    "const": "pcap-evidence.bgp.route-evidence.v2"
+                  }
+                }
+              },
+              {
+                "type": "object",
+                "required": [
+                  "schema"
+                ],
+                "properties": {
+                  "schema": {
+                    "const": "pcap-evidence.bgp.candidate-boundary.v1"
+                  }
+                }
               }
-            }
+            ],
+            "$comment": "A route observation, or the caller boundary an Observation::reset retains; each is checked against its own file."
           }
         },
         "additionalProperties": false

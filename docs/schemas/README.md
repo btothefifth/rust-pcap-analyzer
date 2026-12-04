@@ -136,7 +136,11 @@ carries. When a nested id changes, every id that encloses it is bumped too, up
 to the outermost document. [`nested-ids.json`](nested-ids.json) records the
 nested ids of every document id. The gate fails when a schema file's nested ids
 differ from that record. `python3 -m scripts.check_schemas --record-nested`
-adds new ids and drops retired ones, but never changes a recorded entry.
+adds new ids and drops retired ones, but never changes a recorded entry. Open
+data and the `depth_*`/`product_*` event extensions are outside this rule: the
+enclosing schema does not define them, so an object there (such as the BGP
+pipeline receipt in a `pcap-depth` event's `depth_bgp_pipeline`) is read only
+by its own id.
 
 ## Validation
 
@@ -145,11 +149,12 @@ quick and full tiers) runs every golden case as `scripts/golden.py` does, keepin
 outputs whole, and validates every object whose id has a file here with
 `tools/schemas.py`, a standard-library validator for exactly the keywords these
 files use; any other keyword is refused. It also validates the samples Rust
-tests pin under `crates/*/tests/fixtures/schema_samples`. Every file must
-validate at least one golden output, with two exceptions. The five library-only
-files (`SAMPLE_ONLY` in the gate) must validate at least one pinned sample. The
-two Python-tool files (`VECTOR_ONLY`) are validated by `tools/tests` against
-vectors. Ids in
+tests pin under `crates/*/tests/fixtures/schema_samples`. Coverage is per id:
+every id a file holds needs at least one golden instance, with two exceptions.
+Library-only ids need a pinned sample instead: those of the five library-only
+files (`SAMPLE_ONLY` in the gate) and the flow report `bgp.association.v5`
+(`SAMPLE_ONLY_IDS`). The two Python-tool files (`VECTOR_ONLY`) are validated by
+`tools/tests` against vectors. Ids in
 the outputs without a file here are listed by the gate, not failed; none is
 listed now.
 

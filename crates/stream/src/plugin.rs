@@ -383,22 +383,24 @@ impl Output<'_> {
         bytes: &EvidenceBytes,
         fields: Vec<(&'static str, Json)>,
     ) -> Result<u64> {
-        self.issue_event_citing(protocol, code, bytes, Evidence::bytes(bytes), fields)
+        self.issue_event_citing(protocol, code, bytes, || Ok(Evidence::bytes(bytes)), fields)
     }
-    /// [`Self::issue_event`] whose evidence is `evidence` (for example only the
-    /// packets a decoder named for the issue) rather than all of `bytes`, which
-    /// still scopes the issue's key and capture.
+    /// [`Self::issue_event`] whose evidence is what `evidence` builds (for
+    /// example only the packets a decoder named for the issue) rather than all
+    /// of `bytes`, which still scopes the issue's key and capture. `evidence`
+    /// runs only once the event budget admits the issue.
     pub fn issue_event_citing(
         &mut self,
         protocol: &'static str,
         code: impl Into<String>,
         bytes: &EvidenceBytes,
-        evidence: Evidence,
+        evidence: impl FnOnce() -> Result<Evidence>,
         fields: Vec<(&'static str, Json)>,
     ) -> Result<u64> {
         if *self.remaining == 0 {
             return Err(Error::limit("plugin_events"));
         }
+        let evidence = evidence()?;
         *self.remaining -= 1;
         let code: String = code.into();
         let key = self.rules.issue_key(&code, bytes, self);

@@ -37,7 +37,14 @@
       "type": "boolean"
     },
     "candidate_state_sha256": {
-      "$ref": "#/$defs/sha256"
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "$ref": "#/$defs/sha256"
+        }
+      ]
     },
     "causality_established": {
       "const": false
@@ -57,7 +64,14 @@
       }
     },
     "current_generation": {
-      "$ref": "#/$defs/dec"
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "$ref": "#/$defs/dec"
+        }
+      ]
     },
     "effective_coverage": {
       "type": "string"

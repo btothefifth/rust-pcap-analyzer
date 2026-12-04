@@ -32,6 +32,8 @@ const LOCATIONS: &[(&str, &str, &[Alternative])] = &[
     ("pcap-evidence.bgp.import-context.v1", "", &[&[&IMPORT_CONTEXT]]),
     ("pcap-evidence.bgp.import-context.v1", ".clock", &[&[&IMPORT_CLOCK]]),
     ("pcap-evidence.bgp.session-summary.v2", "", &[&[&SESSION_SUMMARY]]),
+    ("pcap-evidence.bgp.pipeline-receipt.v2", "", &[&[&PIPELINE_RECEIPT]]),
+    ("pcap-evidence.bgp.pipeline-boundary.v2", "", &[&[&PIPELINE_RECEIPT]]),
     ("pcap-evidence.bgp.session-snapshot.v2", "", &[&[&SESSION_SNAPSHOT]]),
     ("pcap-evidence.bgp.session-snapshot.v2", ".state", &[&[&SESSION_STATE]]),
     ("pcap-evidence.bgp.source-journal.v1", "", &[&[&SOURCE_JOURNAL]]),
@@ -99,13 +101,9 @@ const LOCATIONS: &[(&str, &str, &[Alternative])] = &[
     ("pcap-evidence.association-input.v3", ".provenance.details.source_store", &[&[&STORE_REFERENCE]]),
 ];
 
-/// BGP documents rendered outside this crate (`product::deep::sink`).
-const ELSEWHERE: &[&str] = &["pcap-evidence.bgp.pipeline-receipt.v2"];
-
 fn in_scope(schema: &str) -> bool {
-    (schema.starts_with("pcap-evidence.bgp.")
-        || schema.starts_with("pcap-evidence.association-input."))
-        && !ELSEWHERE.contains(&schema)
+    schema.starts_with("pcap-evidence.bgp.")
+        || schema.starts_with("pcap-evidence.association-input.")
 }
 
 fn claim_keys() -> BTreeSet<&'static str> {
@@ -484,6 +482,7 @@ table_tests!(
     IMPORT_CONTEXT,
     IMPORT_CLOCK,
     SESSION_SUMMARY,
+    PIPELINE_RECEIPT,
     SESSION_SNAPSHOT,
     SESSION_STATE,
     SOURCE_JOURNAL,

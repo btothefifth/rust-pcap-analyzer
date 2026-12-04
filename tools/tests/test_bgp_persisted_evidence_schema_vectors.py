@@ -120,7 +120,7 @@ def occurrence(version):
             "import_context": None,
             "captured_evidence": {},
         },
-        "normalized_observation": {},
+        "normalized_observation": {"schema": "pcap-evidence.bgp.route-evidence.v2"},
     }
     if version == 4:
         value["native_origin"] = {

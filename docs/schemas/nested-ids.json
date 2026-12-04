@@ -56,6 +56,7 @@
   "pcap-evidence.bgp.bmp-source-store.v2": [],
   "pcap-evidence.bgp.candidate-boundary.v1": [],
   "pcap-evidence.bgp.candidate-state.v2": [
+    "pcap-evidence.bgp.candidate-boundary.v1",
     "pcap-evidence.bgp.route-evidence.v2"
   ],
   "pcap-evidence.bgp.captured-source-event.v5": [],
@@ -206,6 +207,12 @@
     "pcap-evidence.bgp.semantic-route-identity.v2"
   ],
   "pcap-evidence.bgp.route-field-availability.v1": [],
+  "pcap-evidence.bgp.route-occurrence-reference.v3": [
+    "pcap-evidence.bgp.route-evidence.v2"
+  ],
+  "pcap-evidence.bgp.route-occurrence-reference.v4": [
+    "pcap-evidence.bgp.route-evidence.v2"
+  ],
   "pcap-evidence.bgp.semantic-route-identity.v2": [],
   "pcap-evidence.bgp.session-query.v2": [
     "pcap-evidence.bgp.session-snapshot.v2"

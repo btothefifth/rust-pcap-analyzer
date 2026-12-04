@@ -1249,3 +1249,27 @@ fn fixed_independent_time_vectors_reach_the_native_association_seam() {
     }
     assert_eq!(count, 9);
 }
+
+/// A flow-input association report (`bgp.association.v5`), which no CLI
+/// command writes: the schema gate validates this pinned sample.
+#[test]
+fn flow_report_matches_its_pinned_sample() {
+    let r = run(vec![route("r")], vec![internal("i")], policy());
+    let document = pcap_evidence_testkit::json::document(r.encode());
+    assert!(
+        document.member_is("schema", "pcap-evidence.bgp.association.v5"),
+        "{}",
+        r.encode()
+    );
+    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/schema_samples/library/association-flow.json");
+    if std::env::var("UPDATE_SCHEMA_SAMPLES").as_deref() == Ok("1") {
+        std::fs::write(&path, r.encode()).unwrap();
+    }
+    let pinned = std::fs::read_to_string(&path).unwrap_or_default();
+    assert!(
+        pinned == r.encode(),
+        "{} differs from this output; rerun with UPDATE_SCHEMA_SAMPLES=1 if intended",
+        path.display()
+    );
+}

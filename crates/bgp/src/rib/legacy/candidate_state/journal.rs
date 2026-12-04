@@ -518,27 +518,24 @@ fn validate_semantic_identity(
 ) -> Result<Json> {
     let completeness = text(member(identity, "completeness")?)?;
     let schema = text(member(identity, "schema")?)?;
-    let legacy = schema == crate::wire::LEGACY_SEMANTIC_IDENTITY_SCHEMA;
-    if schema != crate::wire::SEMANTIC_IDENTITY_SCHEMA && !legacy {
+    if schema != crate::wire::SEMANTIC_IDENTITY_SCHEMA {
         return Err(bad(
             "bgp_state_semantic_identity",
             0,
             "unsupported semantic identity schema",
         ));
     }
-    if !legacy {
-        let names = [
-            "schema",
-            "completeness",
-            "fingerprint_sha256",
-            "canonical_payload",
-            "opaque_occurrence_fingerprints",
-            "incompleteness_reasons",
-        ];
-        let fields = object(identity)?;
-        if fields.len() != names.len() || fields.iter().any(|(name, _)| !names.contains(name)) {
-            return Err(identity_attribute_mismatch("semantic identity field shape"));
-        }
+    let names = [
+        "schema",
+        "completeness",
+        "fingerprint_sha256",
+        "canonical_payload",
+        "opaque_occurrence_fingerprints",
+        "incompleteness_reasons",
+    ];
+    let fields = object(identity)?;
+    if fields.len() != names.len() || fields.iter().any(|(name, _)| !names.contains(name)) {
+        return Err(identity_attribute_mismatch("semantic identity field shape"));
     }
     let fingerprint = member(identity, "fingerprint_sha256")?;
     let payload = member(identity, "canonical_payload")?;
@@ -569,42 +566,24 @@ fn validate_semantic_identity(
                     "identity payload disagrees with route envelope",
                 ));
             }
-            if legacy
-                && (ranges.iter().any(|range| {
-                    matches!(
-                        optional_member(range, "type"),
-                        Ok(Some(Json::Number(6 | 17 | 18)))
-                    )
-                }) || matches!(
-                    optional_member(route_attributes, "atomic_aggregate")?,
-                    Some(Json::Bool(true))
-                ))
-            {
-                return Err(identity_attribute_mismatch(
-                    "legacy identity omits current semantic fields",
-                ));
-            }
             validate_complete_occurrences(ranges)?;
             validate_identity_attributes(
                 member(payload, "attributes")?,
                 route_attributes,
                 ranges,
                 source_kind,
-                legacy,
                 limits,
             )?;
-            if !legacy {
-                let fields = object(payload)?;
-                if fields.len() != 2
-                    || fields
-                        .iter()
-                        .any(|(name, _)| !["route_key", "attributes"].contains(name))
-                {
-                    return Err(identity_attribute_mismatch("semantic payload field shape"));
-                }
+            let fields = object(payload)?;
+            if fields.len() != 2
+                || fields
+                    .iter()
+                    .any(|(name, _)| !["route_key", "attributes"].contains(name))
+            {
+                return Err(identity_attribute_mismatch("semantic payload field shape"));
             }
             let encoded = payload.encode_bounded(limits.input_bytes)?;
-            if !legacy && encoded != canonical(payload).encode_bounded(limits.input_bytes)? {
+            if encoded != canonical(payload).encode_bounded(limits.input_bytes)? {
                 return Err(identity_attribute_mismatch(
                     "semantic payload canonical field order",
                 ));
@@ -662,7 +641,6 @@ fn validate_identity_attributes(
     route_attributes: &Json,
     ranges: &[Json],
     source_kind: SourceKind,
-    legacy: bool,
     limits: &Limits,
 ) -> Result<()> {
     const IDENTITY_FIELDS: [&str; 10] = [
@@ -678,24 +656,22 @@ fn validate_identity_attributes(
         "cluster_list",
     ];
     let identity_fields = object(identity_attributes)?;
-    if identity_fields.len() != IDENTITY_FIELDS.len() + usize::from(!legacy)
-        || identity_fields.iter().any(|(name, _)| {
-            !IDENTITY_FIELDS.contains(name) && (legacy || *name != "atomic_aggregate")
-        })
+    if identity_fields.len() != IDENTITY_FIELDS.len() + 1
+        || identity_fields
+            .iter()
+            .any(|(name, _)| !IDENTITY_FIELDS.contains(name) && *name != "atomic_aggregate")
     {
         return Err(identity_attribute_mismatch("identity attribute shape"));
     }
-    if !legacy {
-        let expected = if !ranges.is_empty() || source_kind == SourceKind::Captured {
-            first_effective_attribute(ranges, 6)?.is_some()
-        } else {
-            boolean(member(route_attributes, "atomic_aggregate")?)?
-        };
-        if boolean(member(identity_attributes, "atomic_aggregate")?)? != expected {
-            return Err(identity_attribute_mismatch(
-                "ATOMIC_AGGREGATE source projection",
-            ));
-        }
+    let expected = if !ranges.is_empty() || source_kind == SourceKind::Captured {
+        first_effective_attribute(ranges, 6)?.is_some()
+    } else {
+        boolean(member(route_attributes, "atomic_aggregate")?)?
+    };
+    if boolean(member(identity_attributes, "atomic_aggregate")?)? != expected {
+        return Err(identity_attribute_mismatch(
+            "ATOMIC_AGGREGATE source projection",
+        ));
     }
     for name in [
         "origin",

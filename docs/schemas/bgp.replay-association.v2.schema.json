@@ -36,7 +36,14 @@
       ]
     },
     "namespace": {
-      "type": "string"
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "string"
+        }
+      ]
     },
     "namespace_equivalence_established": {
       "const": false

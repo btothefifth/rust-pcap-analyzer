@@ -1,8 +1,8 @@
 //! Sample outputs for the object kinds the golden cases do not render: an
 //! UPDATE decoded before any OPEN, a captured session query, MRT with a
 //! TABLE_DUMP_V2 RIB and a ROUTE-REFRESH, BMP with a peer down, the MRT
-//! stream's record events, the feed replay's receipts and three persisted
-//! projections rendered on their own.
+//! stream's record events, the feed replay's receipts, three persisted
+//! projections rendered on their own and the depth sink's pipeline receipts.
 use crate::analysis::association::{Coverage, RouteContext};
 use crate::analysis::replay::{Completion, FeedEnvelope, FeedRecord, FeedReplay};
 use crate::budget::Profile;
@@ -56,7 +56,37 @@ pub(in crate::render::claims) fn render() -> Samples {
     bmp(&mut samples);
     replay(&mut samples);
     persisted(&mut samples);
+    pipeline(&mut samples);
     samples
+}
+
+/// The depth sink's boundary receipts, accepted and rejected, and its
+/// unscoped and rejected record receipts.
+fn pipeline(samples: &mut Samples) {
+    use crate::model::status::ApplyStatus;
+    use crate::pipeline::captured::BoundaryReceipt;
+    use crate::render::pipeline;
+    let error = pcap_evidence_core::Error::limit("bgp_sample");
+    let accepted = BoundaryReceipt {
+        session_status: ApplyStatus::Applied,
+        rib_status: None,
+        previous_generation: 1,
+        generation: 2,
+        replayed: false,
+    };
+    samples.json(
+        "pipeline boundary",
+        &pipeline::boundary_receipt("b", Ok(accepted)),
+    );
+    samples.json(
+        "pipeline boundary rejected",
+        &pipeline::boundary_receipt("b", Err(error.clone())),
+    );
+    samples.json("pipeline unscoped", &pipeline::unscoped_receipt("r"));
+    samples.json(
+        "pipeline rejected",
+        &pipeline::rejected_receipt("r", &error),
+    );
 }
 
 const OUTPUT: Output = Output {

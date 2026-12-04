@@ -898,7 +898,7 @@ fn downgrade_test_identity(value: &mut Json) {
         .iter_mut()
         .find(|(key, _)| *key == "schema")
         .unwrap()
-        .1 = Json::from(bgp::LEGACY_SEMANTIC_IDENTITY_SCHEMA);
+        .1 = Json::from("pcap-evidence.bgp.semantic-route-identity.v1");
     let payload = &mut identity
         .iter_mut()
         .find(|(key, _)| *key == "canonical_payload")
@@ -928,18 +928,21 @@ fn downgrade_test_identity(value: &mut Json) {
 }
 
 #[test]
-fn legacy_v1_acceptance_cannot_erase_v2_atomic_or_transition_semantics() {
-    let mut old_subset = decode_with(&ordinary_attributes(), false, PeerRelationship::Internal);
-    downgrade_test_identity(&mut old_subset);
-    Observation::from_normalized(&old_subset, None, &Limits::default()).unwrap();
+fn a_v1_semantic_identity_is_refused() {
+    // Only `semantic-route-identity.v2` is read: a v1 identity (an older
+    // subset re-fingerprinted under the v1 domain) is refused whatever its
+    // attributes, so it cannot erase v2 ATOMIC_AGGREGATE or transition fields.
     for attributes in [
+        ordinary_attributes(),
         transition_attributes(),
         [ordinary_attributes(), attribute(0x40, 6, &[])].concat(),
     ] {
-        let mut erased = decode_with(&attributes, false, PeerRelationship::Internal);
-        downgrade_test_identity(&mut erased);
-        let error = Observation::from_normalized(&erased, None, &Limits::default()).unwrap_err();
+        let mut old = decode_with(&attributes, false, PeerRelationship::Internal);
+        downgrade_test_identity(&mut old);
+        let error = Observation::from_normalized(&old, None, &Limits::default()).unwrap_err();
         assert_eq!(error.field, "bgp_state_semantic_identity");
-        assert!(error.detail.contains("legacy identity omits"));
+        assert!(error
+            .detail
+            .contains("unsupported semantic identity schema"));
     }
 }
