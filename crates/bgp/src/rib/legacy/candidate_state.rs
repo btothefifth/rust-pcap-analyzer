@@ -3,7 +3,7 @@
 //! This opt-in API does not change the existing BGP decoder or event contracts.
 //! Apply order is caller order. Provenance is retained and checked structurally,
 //! not authenticated or re-derived from packet bytes by this consumer.
-use crate::budget::{tree_budget, Work};
+use crate::budget::{tree_budget, Meter};
 use crate::model::source::{GenerationBoundary, ImportContext, ImportPartition};
 use crate::session::observer::Family;
 use crate::util::{
@@ -841,7 +841,7 @@ impl CandidateState {
         let l = &limits;
         let existing_len = self.observations.len();
         let input_len = batch.len();
-        let mut work = Work::new(l.work);
+        let mut work = Meter::new(l.work, "bgp_state_work");
         let mut storage = 0usize;
         let mut route_count = 0usize;
         let mut spans = 0usize;
@@ -1001,7 +1001,7 @@ impl CandidateState {
         drop(seen);
 
         if accepted_slots.is_empty() {
-            self.last_work = work.used;
+            self.last_work = work.used();
             return input_outcomes
                 .into_iter()
                 .map(|outcome| outcome.ok_or_else(|| bad("bgp_state", 0, "missing replay receipt")))
@@ -1060,7 +1060,7 @@ impl CandidateState {
         self.outcomes = reduced_outcomes;
         self.encoded = encoded;
         self.retained = retained;
-        self.last_work = work.used;
+        self.last_work = work.used();
         Ok(input_outcomes)
     }
 
@@ -1075,7 +1075,7 @@ impl CandidateState {
         if let Some(context) = &observation.import_context {
             context.validate(l)?;
         }
-        let mut work = Work::new(l.work);
+        let mut work = Meter::new(l.work, "bgp_state_work");
         work.charge(observation.encoded.len())?;
         for (index, old) in self.observations.iter().enumerate() {
             work.charge(
@@ -1086,7 +1086,7 @@ impl CandidateState {
             if old.identity == observation.identity && old.encoded == observation.encoded {
                 // Receipt only; no journal, derived-state, or serialized mutation,
                 // even after a reset. The separate work diagnostic is refreshed.
-                self.last_work = work.used;
+                self.last_work = work.used();
                 return Ok(ApplyOutcome {
                     observation: index,
                     status: CandidateApplyStatus::IdenticalReplay,
@@ -1171,13 +1171,13 @@ impl CandidateState {
         self.outcomes = outcomes;
         self.encoded = encoded;
         self.retained = retained;
-        self.last_work = work.used;
+        self.last_work = work.used();
         Ok(result)
     }
 }
 
 type Reduced = (Vec<CandidateRoute>, Vec<SessionView>, Vec<ApplyOutcome>);
-fn reduce(observations: &[Observation], limits: &Limits, work: &mut Work) -> Result<Reduced> {
+fn reduce(observations: &[Observation], limits: &Limits, work: &mut Meter) -> Result<Reduced> {
     let mut identities: BTreeMap<&Identity, usize> = BTreeMap::new();
     let mut tainted = BTreeSet::new();
     let mut conflicting_rows = BTreeSet::new();

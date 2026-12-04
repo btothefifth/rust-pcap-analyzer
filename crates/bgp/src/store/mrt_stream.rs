@@ -1,8 +1,8 @@
 //! Additive PCBMRT02 raw-record storage. No whole-source allocation, packet
 //! carrier, synthetic PIT, or per-chunk checkpoint is introduced. Failed writes
 //! leave an unsealed, consumer-incompatible prefix. The caller owns publication.
+use crate::budget::Meter;
 use crate::import::mrt::container::{self as bgp_mrt, MrtLimits, MrtSource};
-use crate::util::add_capped;
 use pcap_evidence_core::{
     json::Json,
     sha256::{self, Sha256},
@@ -49,7 +49,7 @@ impl MrtStreamLimits {
         if self.source_bytes == 0
             || self.store_bytes == 0
             || self.records == 0
-            || !(12..=64 * 1024 * 1024).contains(&self.record_bytes)
+            || !(12..=crate::budget::MAX_SOURCE_BYTES).contains(&self.record_bytes)
             || self.peers == 0
             || self.peers > 65536
             || self.sessions == 0
@@ -212,10 +212,6 @@ fn admit(length: u64, hbytes: u64, l: &MrtStreamLimits) -> Result<()> {
     }
     Ok(())
 }
-pub(crate) fn charge(total: &mut u64, amount: u64, cap: u64, field: &'static str) -> Result<()> {
-    *total = add_capped(*total, amount, cap, field)?;
-    Ok(())
-}
 fn chain(
     previous: &[u8; 32],
     ordinal: u64,
@@ -293,14 +289,10 @@ pub fn write_stream<R: Read, W: Write>(
     let mut hash = Sha256::new();
     let mut offset = 0;
     let mut count = 0;
-    let mut stored = h.len() as u64;
-    let mut work = 0;
-    charge(
-        &mut work,
-        (h.len() as u64) * 2 + TERMINAL_BYTES * 2,
-        limits.work,
-        "mrt_stream_work",
-    )?;
+    let mut stored = Meter::<u64>::new(limits.store_bytes, "mrt_stream_store_bytes");
+    stored.settle(h.len() as u64);
+    let mut work = Meter::<u64>::new(limits.work, "mrt_stream_work");
+    work.charge((h.len() as u64) * 2 + TERMINAL_BYTES * 2)?;
     let mut high = h.len();
     let mut table = None;
     output.write_all(&h).map_err(Error::io)?;
@@ -310,13 +302,9 @@ pub fn write_stream<R: Read, W: Write>(
             return Err(Error::limit("mrt_stream_records"));
         }
         let raw = raw_record(input, source_length - offset, limits)?;
-        charge(
-            &mut stored,
-            FRAME_META + raw.len() as u64,
-            limits.store_bytes,
-            "mrt_stream_store_bytes",
-        )?;
+        stored.charge(FRAME_META + raw.len() as u64)?;
         if stored
+            .used()
             .checked_add(TERMINAL_BYTES)
             .filter(|n| *n <= limits.store_bytes)
             .is_none()
@@ -325,12 +313,7 @@ pub fn write_stream<R: Read, W: Write>(
         }
         let (record, decode_work) =
             bgp_mrt::decode_incremental(&raw, offset, &mut table, &source, &record_limits)?;
-        charge(
-            &mut work,
-            decode_work as u64 + raw.len() as u64 + FRAME_META,
-            limits.work,
-            "mrt_stream_work",
-        )?;
+        work.charge(decode_work as u64 + raw.len() as u64 + FRAME_META)?;
         let digest = sha256::digest(&raw);
         let next = chain(&previous, count, offset, &raw, &digest);
         output.write_all(&[1]).map_err(Error::io)?;
@@ -365,7 +348,7 @@ pub fn write_stream<R: Read, W: Write>(
         final_chain: sha256::hex(&previous),
         seal: sha256::hex(&tail[81..]),
         high_water_bytes: high,
-        work_used: work,
+        work_used: work.used(),
         output_bytes: 0,
     })
 }
@@ -382,14 +365,10 @@ pub(crate) fn scan<R: Read, F: FnMut(u64, u64, &[u8], bgp_mrt::MrtRecord) -> Res
     let mut hash = Sha256::new();
     let mut offset = 0;
     let mut count = 0;
-    let mut stored = h.len() as u64;
-    let mut work = 0;
-    charge(
-        &mut work,
-        (h.len() as u64) * 2 + TERMINAL_BYTES * 2,
-        l.work,
-        "mrt_stream_work",
-    )?;
+    let mut stored = Meter::<u64>::new(l.store_bytes, "mrt_stream_store_bytes");
+    stored.settle(h.len() as u64);
+    let mut work = Meter::<u64>::new(l.work, "mrt_stream_work");
+    work.charge((h.len() as u64) * 2 + TERMINAL_BYTES * 2)?;
     let mut high = h.len();
     let mut table = None;
     let record_limits = l.record_limits();
@@ -399,12 +378,7 @@ pub(crate) fn scan<R: Read, F: FnMut(u64, u64, &[u8], bgp_mrt::MrtRecord) -> Res
         if tag[0] == 0 {
             let mut rest = [0; 112];
             exact(r, &mut rest)?;
-            charge(
-                &mut stored,
-                TERMINAL_BYTES,
-                l.store_bytes,
-                "mrt_stream_store_bytes",
-            )?;
+            stored.charge(TERMINAL_BYTES)?;
             let digest = hash.finalize();
             let expected = terminal(&head, offset, count, &digest, &previous);
             if offset != length || count == 0 || rest != expected[1..] {
@@ -419,7 +393,7 @@ pub(crate) fn scan<R: Read, F: FnMut(u64, u64, &[u8], bgp_mrt::MrtRecord) -> Res
                 final_chain: sha256::hex(&previous),
                 seal: sha256::hex(&rest[80..]),
                 high_water_bytes: high,
-                work_used: work,
+                work_used: work.used(),
                 output_bytes: 0,
             });
         }
@@ -451,12 +425,7 @@ pub(crate) fn scan<R: Read, F: FnMut(u64, u64, &[u8], bgp_mrt::MrtRecord) -> Res
         {
             return Err(invalid("mrt_stream_frame_extent"));
         }
-        charge(
-            &mut stored,
-            FRAME_META + n as u64,
-            l.store_bytes,
-            "mrt_stream_store_bytes",
-        )?;
+        stored.charge(FRAME_META + n as u64)?;
         let mut raw = Vec::new();
         raw.try_reserve_exact(n)
             .map_err(|_| Error::limit("mrt_stream_record_bytes"))?;
@@ -469,12 +438,7 @@ pub(crate) fn scan<R: Read, F: FnMut(u64, u64, &[u8], bgp_mrt::MrtRecord) -> Res
         }
         let (record, decode_work) =
             bgp_mrt::decode_incremental(&raw, offset, &mut table, &source, &record_limits)?;
-        charge(
-            &mut work,
-            decode_work as u64 + n as u64 + FRAME_META,
-            l.work,
-            "mrt_stream_work",
-        )?;
+        work.charge(decode_work as u64 + n as u64 + FRAME_META)?;
         high = high.max(
             raw.capacity()
                 .saturating_add(record_memory(&record))

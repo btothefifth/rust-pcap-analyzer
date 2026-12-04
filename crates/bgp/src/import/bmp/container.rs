@@ -1,4 +1,5 @@
 //! Bounded, source-bound BMP v3 file framing. No network or endpoint authority.
+use crate::budget::{Meter, MAX_SOURCE_BYTES};
 use crate::model::source::SourceRange;
 use pcap_evidence_core::depth::bad;
 use pcap_evidence_core::{json::Json, sha256, Error, ErrorCode, Result};
@@ -49,7 +50,7 @@ impl BmpLimits {
             self.output_bytes,
         ]
         .contains(&0)
-            || self.input_bytes > 64 * 1024 * 1024
+            || self.input_bytes > MAX_SOURCE_BYTES
             || self.record_bytes > self.input_bytes
         {
             return Err(Error::limit("bmp_configuration"));
@@ -358,51 +359,45 @@ impl BmpBatch {
             byte_length: input.len() as u64,
             records,
             bytes,
-            retained_charge: budget.retained,
-            work_charge: budget.work,
-            output_charge: budget.output,
+            retained_charge: budget.retained.used(),
+            work_charge: budget.work.used(),
+            output_charge: budget.output.used(),
         })
     }
 }
-struct Budget<'a> {
-    limits: &'a BmpLimits,
-    retained: usize,
-    work: usize,
-    output: usize,
-    tlvs: usize,
+/// The BMP container's counters. A charge checks all three totals for
+/// overflow before it checks any limit, and commits only when all fit.
+struct Budget {
+    retained: Meter,
+    work: Meter,
+    output: Meter,
+    tlvs: Meter,
 }
-impl<'a> Budget<'a> {
-    fn new(limits: &'a BmpLimits) -> Self {
+impl Budget {
+    fn new(limits: &BmpLimits) -> Self {
         Self {
-            limits,
-            retained: 0,
-            work: 0,
-            output: 0,
-            tlvs: 0,
+            retained: Meter::new(limits.retained_bytes, "bmp_retained"),
+            work: Meter::new(limits.work, "bmp_work"),
+            output: Meter::new(limits.output_bytes, "bmp_output"),
+            tlvs: Meter::new(limits.tlvs, "bmp_tlvs"),
         }
     }
     fn charge(&mut self, retained: usize, work: usize, output: usize) -> Result<()> {
-        self.retained = self
-            .retained
-            .checked_add(retained)
-            .ok_or_else(|| Error::limit("bmp_retained"))?;
-        self.work = self
-            .work
-            .checked_add(work)
-            .ok_or_else(|| Error::limit("bmp_work"))?;
-        self.output = self
-            .output
-            .checked_add(output)
-            .ok_or_else(|| Error::limit("bmp_output"))?;
-        if self.retained > self.limits.retained_bytes {
-            return Err(Error::limit("bmp_retained"));
+        let retained = self.retained.total_after(retained)?;
+        let work = self.work.total_after(work)?;
+        let output = self.output.total_after(output)?;
+        for (meter, total) in [
+            (&self.retained, retained),
+            (&self.work, work),
+            (&self.output, output),
+        ] {
+            if total > meter.limit() {
+                return Err(meter.exceeded());
+            }
         }
-        if self.work > self.limits.work {
-            return Err(Error::limit("bmp_work"));
-        }
-        if self.output > self.limits.output_bytes {
-            return Err(Error::limit("bmp_output"));
-        }
+        self.retained.settle(retained);
+        self.work.settle(work);
+        self.output.settle(output);
         Ok(())
     }
 }
@@ -447,7 +442,7 @@ fn parse_body(
     bytes: &[u8],
     kind: u8,
     peer: Option<&BmpPeer>,
-    budget: &mut Budget<'_>,
+    budget: &mut Budget,
 ) -> Result<BmpBody> {
     let start = COMMON_BYTES + PEER_BYTES;
     let opaque = |reason| {
@@ -631,7 +626,7 @@ fn embedded(
     start: usize,
     end: usize,
     kind: u8,
-    budget: &mut Budget<'_>,
+    budget: &mut Budget,
 ) -> Result<SourceRange> {
     let header = input
         .get(
@@ -659,7 +654,7 @@ fn tlvs(
     mut start: usize,
     end: usize,
     namespace: u8,
-    budget: &mut Budget<'_>,
+    budget: &mut Budget,
 ) -> Result<Vec<BmpTlv>> {
     let mut values = Vec::new();
     while start < end {
@@ -676,13 +671,7 @@ fn tlvs(
         if next > end {
             return Err(bad("bmp_tlv_length", start + 2, "TLV exceeds record"));
         }
-        budget.tlvs = budget
-            .tlvs
-            .checked_add(1)
-            .ok_or_else(|| Error::limit("bmp_tlvs"))?;
-        if budget.tlvs > budget.limits.tlvs {
-            return Err(Error::limit("bmp_tlvs"));
-        }
+        budget.tlvs.charge(1)?;
         let raw = &input[value_start..next];
         let string = match namespace {
             3 => matches!(kind, 0 | 3 | 4),
@@ -732,7 +721,7 @@ fn source_range(
     input: &[u8],
     start: usize,
     end: usize,
-    budget: &mut Budget<'_>,
+    budget: &mut Budget,
 ) -> Result<SourceRange> {
     budget.charge(64, end - start, 64)?;
     Ok(SourceRange {

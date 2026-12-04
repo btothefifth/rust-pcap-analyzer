@@ -106,7 +106,7 @@ impl MrtBatch {
         record_index: usize,
         source: &[u8],
     ) -> Result<Option<SourceRange>> {
-        if source.len() > 64 * 1024 * 1024
+        if source.len() > crate::budget::MAX_SOURCE_BYTES
             || u64::try_from(source.len()).ok() != Some(self.byte_length)
         {
             return Err(Error::limit("mrt_message_source"));

@@ -4,6 +4,7 @@ use super::{
     parse_as_path, payload_sha256, pcap_evidence, AsPathSegment, AttributeRange, OpenState,
     PathAttributes, PcapMetadata, Prefix,
 };
+use crate::budget::{walk, JsonCharges, Meter};
 use crate::model::message::CapabilityOccurrence;
 use crate::model::status::Repetition;
 use crate::render::route_evidence_v1 as render;
@@ -47,72 +48,28 @@ pub(crate) struct Size {
 /// Conservative logical accounting. This is not an allocator or CPU sandbox.
 pub(crate) struct Budget<'a> {
     limits: &'a Limits,
-    work: usize,
+    work: Meter,
 }
 impl<'a> Budget<'a> {
     pub(crate) fn new(limits: &'a Limits) -> Self {
-        Self { limits, work: 0 }
+        Self {
+            limits,
+            work: Meter::with_overflow(limits.work, "bgp_producer_work", "bgp_producer_arithmetic"),
+        }
     }
     pub(crate) fn limits(&self) -> &'a Limits {
         self.limits
     }
     pub(crate) fn charge(&mut self, amount: usize) -> Result<()> {
-        self.work = add(self.work, amount)?;
-        cap(self.work, self.limits.work, "bgp_producer_work")
+        self.work.charge(amount)
     }
     fn tree(&mut self, value: &Json) -> Result<Size> {
-        fn walk(
-            value: &Json,
-            depth: usize,
-            size: &mut Size,
-            budget: &mut Budget<'_>,
-        ) -> Result<()> {
-            cap(depth, budget.limits.depth, "bgp_producer_depth")?;
-            size.nodes = add(size.nodes, 1)?;
-            cap(size.nodes, budget.limits.fields, "bgp_producer_fields")?;
-            budget.charge(1)?;
-            size.encoded_bound = add(size.encoded_bound, 24)?;
-            match value {
-                Json::String(s) => {
-                    cap(s.len(), budget.limits.input_bytes, "bgp_producer_string")?;
-                    budget.charge(s.len())?;
-                    size.encoded_bound = add(size.encoded_bound, mul(s.len(), 6)?)?;
-                }
-                Json::Array(items) => {
-                    cap(items.len(), budget.limits.fields, "bgp_producer_fields")?;
-                    for v in items {
-                        walk(v, depth + 1, size, budget)?;
-                    }
-                }
-                Json::Object(items) => {
-                    cap(items.len(), budget.limits.fields, "bgp_producer_fields")?;
-                    let mut keys = BTreeSet::new();
-                    for (key, v) in items {
-                        budget.charge(key.len())?;
-                        if !keys.insert(*key) {
-                            return Err(bad(
-                                "bgp_producer_duplicate_key",
-                                0,
-                                "duplicate output key",
-                            ));
-                        }
-                        size.encoded_bound = add(size.encoded_bound, mul(key.len(), 6)?)?;
-                        if matches!(*key, "spans" | "packets") {
-                            if let Json::Array(refs) = v {
-                                size.references = add(size.references, refs.len())?;
-                                cap(size.references, budget.limits.spans, "bgp_producer_spans")?;
-                            }
-                        }
-                        walk(v, depth + 1, size, budget)?;
-                    }
-                }
-                _ => {}
-            }
-            Ok(())
-        }
-        let mut size = Size::default();
-        walk(value, 1, &mut size, self)?;
-        Ok(size)
+        let mut charges = Tree {
+            budget: self,
+            size: Size::default(),
+        };
+        walk(value, 1, &mut charges)?;
+        Ok(charges.size)
     }
     pub(crate) fn encode(&mut self, value: &Json, max: usize) -> Result<(String, Size)> {
         let size = self.tree(value)?;
@@ -170,6 +127,55 @@ impl<'a> Budget<'a> {
             "bgp_producer_route_retained",
         )?;
         self.charge(mul(mul(bytes, add(count, 1)?)?, 4)?)
+    }
+}
+
+/// The producer's charges for an output tree: depth, nodes, string size,
+/// container width, duplicate keys, span references, an encoded-size bound of
+/// 24 bytes per node and 6 per string or key byte, and traversal work.
+struct Tree<'b, 'a> {
+    budget: &'b mut Budget<'a>,
+    size: Size,
+}
+impl JsonCharges for Tree<'_, '_> {
+    type Error = Error;
+    const UNIQUE_KEYS: bool = true;
+    fn node(&mut self, value: &Json, depth: usize) -> Result<()> {
+        let limits = self.budget.limits;
+        cap(depth, limits.depth, "bgp_producer_depth")?;
+        self.size.nodes = add(self.size.nodes, 1)?;
+        cap(self.size.nodes, limits.fields, "bgp_producer_fields")?;
+        self.budget.charge(1)?;
+        self.size.encoded_bound = add(self.size.encoded_bound, 24)?;
+        match value {
+            Json::String(s) => {
+                cap(s.len(), limits.input_bytes, "bgp_producer_string")?;
+                self.budget.charge(s.len())?;
+                self.size.encoded_bound = add(self.size.encoded_bound, mul(s.len(), 6)?)?;
+            }
+            Json::Array(items) => cap(items.len(), limits.fields, "bgp_producer_fields")?,
+            Json::Object(items) => cap(items.len(), limits.fields, "bgp_producer_fields")?,
+            _ => {}
+        }
+        Ok(())
+    }
+    fn member(&mut self, key: &'static str, value: &Json, fresh: bool) -> Result<()> {
+        self.budget.charge(key.len())?;
+        if !fresh {
+            return Err(bad("bgp_producer_duplicate_key", 0, "duplicate output key"));
+        }
+        self.size.encoded_bound = add(self.size.encoded_bound, mul(key.len(), 6)?)?;
+        if matches!(key, "spans" | "packets") {
+            if let Json::Array(refs) = value {
+                self.size.references = add(self.size.references, refs.len())?;
+                cap(
+                    self.size.references,
+                    self.budget.limits.spans,
+                    "bgp_producer_spans",
+                )?;
+            }
+        }
+        Ok(())
     }
 }
 

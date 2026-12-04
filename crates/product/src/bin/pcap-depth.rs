@@ -4,6 +4,7 @@
 mod bgp_query_selectors;
 #[path = "pcap_depth_support/bgp_stream_commands.rs"]
 mod bgp_stream_commands;
+use pcap_evidence_bgp::budget::{Profile, MAX_SOURCE_BYTES};
 use pcap_evidence_core::{
     json::Json,
     provenance::{EvidenceBytes, PacketId},
@@ -322,53 +323,13 @@ fn publish(
     Ok(())
 }
 
-const MAX_MRT_SOURCE_BYTES: u64 = 64 * 1024 * 1024;
-
 fn bounded_usize(value: u64, field: &'static str) -> Result<usize> {
     usize::try_from(value).map_err(|_| Error::limit(field))
 }
 
-fn scaled(value: usize, multiplier: usize, floor: usize, field: &'static str) -> Result<usize> {
-    value
-        .checked_mul(multiplier)
-        .map(|value| value.max(floor))
-        .ok_or_else(|| Error::limit(field))
-}
-
 fn mrt_profiles(maximum: u64) -> Result<(deep::bgp_mrt::MrtLimits, Limits)> {
-    if maximum == 0 || maximum > MAX_MRT_SOURCE_BYTES {
-        return Err(usage());
-    }
-    let input = bounded_usize(maximum, "bgp_mrt_input")?;
-    let records = input.saturating_div(12).saturating_add(1).min(1_000_000);
-    let entries = input.saturating_div(8).saturating_add(1).min(1_000_000);
-    let output = scaled(input, 32, 16 * 1024 * 1024, "bgp_mrt_output")?;
-    let retained = scaled(input, 16, 16 * 1024 * 1024, "bgp_mrt_retained")?;
-    let work = scaled(input, 64, 32 * 1024 * 1024, "bgp_mrt_work")?;
-    let mrt = deep::bgp_mrt::MrtLimits {
-        input_bytes: input,
-        records,
-        peers: entries,
-        rib_entries: entries,
-        prefix_bytes: 16,
-        path_attributes: 65_535,
-        retained_bytes: scaled(input, 8, 8 * 1024 * 1024, "bgp_mrt_retained")?,
-        work: scaled(input, 32, 32 * 1024 * 1024, "bgp_mrt_work")?,
-        output_bytes: output,
-    };
-    let state = Limits {
-        input_bytes: input.max(1024 * 1024),
-        fields: 65_536,
-        elements: entries.max(1024),
-        depth: 64,
-        spans: records.max(4096),
-        active: entries.clamp(128, 65_536),
-        retained_bytes: retained,
-        work,
-        output_bytes: output,
-    };
-    state.validate()?;
-    Ok((mrt, state))
+    let profile = Profile::for_source(maximum).ok_or_else(usage)?;
+    Ok((profile.mrt()?, profile.state()?))
 }
 
 fn import_mrt(v: &[String]) -> Result<()> {
@@ -380,7 +341,7 @@ fn import_mrt(v: &[String]) -> Result<()> {
     let mut source_id = None;
     let mut checkpoint_id = None;
     let mut peer_relationship = None;
-    let mut max_mrt = MAX_MRT_SOURCE_BYTES;
+    let mut max_mrt = MAX_SOURCE_BYTES as u64;
     let mut max_store = 128u64 * 1024 * 1024;
     let mut seen = std::collections::BTreeSet::new();
     let mut i = 3;
@@ -510,8 +471,8 @@ fn import_bmp(v: &[String]) -> Result<()> {
         source_id: source_id.ok_or_else(usage)?,
         checkpoint_id: checkpoint.ok_or_else(usage)?,
     };
-    let (mrt, limits) = mrt_profiles(max_bmp)?;
-    let bmp_limits = deep::bgp_persisted::bmp_profile(&mrt);
+    let profile = Profile::for_source(max_bmp).ok_or_else(usage)?;
+    let (bmp_limits, limits) = (profile.bmp()?, profile.state()?);
     let bytes = deep::bgp_bmp_store::read_source(&input, max_bmp)?;
     fs::create_dir(&workspace)?;
     let partial = workspace.join("bgp.bmp.partial");
@@ -719,7 +680,7 @@ fn bgp(v: &[String]) -> Result<()> {
         {
             return Err(usage());
         }
-        let (mrt_limits, mut limits) = mrt_profiles(MAX_MRT_SOURCE_BYTES)?;
+        let (mrt_limits, mut limits) = mrt_profiles(MAX_SOURCE_BYTES as u64)?;
         let consumer_output_limit = limits
             .output_bytes
             .min(bounded_usize(max_output, "bgp_output")?);
@@ -886,7 +847,7 @@ fn bgp(v: &[String]) -> Result<()> {
             })
         }
         magic if magic == *deep::bgp_mrt_store::MAGIC => {
-            let (mrt_limits, limits) = mrt_profiles(MAX_MRT_SOURCE_BYTES)?;
+            let (mrt_limits, limits) = mrt_profiles(MAX_SOURCE_BYTES as u64)?;
             let archive = deep::bgp_mrt_store::replay_with_options(
                 &journal,
                 maximum,
@@ -956,7 +917,7 @@ fn bgp(v: &[String]) -> Result<()> {
             })
         }
         magic if magic == *deep::bgp_bmp_store::MAGIC => {
-            let (mrt, limits) = mrt_profiles(MAX_MRT_SOURCE_BYTES)?;
+            let (mrt, limits) = mrt_profiles(MAX_SOURCE_BYTES as u64)?;
             let archive = deep::bgp_bmp_store::replay_with_options(
                 &journal,
                 maximum,

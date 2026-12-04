@@ -2,6 +2,7 @@
 //! claim about collector authenticity, endpoint state, or message negotiation.
 //! RIB attributes are kept in their MRT encoding, including abbreviated
 //! MP_REACH_NLRI, and must not be passed to an UPDATE decoder as wire bytes.
+use crate::budget::{self, MAX_SOURCE_BYTES};
 use crate::model::source::{
     ClockPolicy, ImportContext, ObservationClock, SourceBatch, SourceRange,
 };
@@ -62,7 +63,7 @@ impl MrtLimits {
             self.output_bytes,
         ]
         .contains(&0)
-            || self.input_bytes > 64 * 1024 * 1024
+            || self.input_bytes > MAX_SOURCE_BYTES
             || self.prefix_bytes > 16
         {
             return Err(Error::limit("mrt_configuration"));
@@ -229,14 +230,15 @@ impl<'a> Cursor<'a> {
         Ok(())
     }
 }
+/// The MRT container's six counters. One charge admits all six or none.
 struct Meter<'a> {
     limits: &'a MrtLimits,
-    peers: usize,
-    entries: usize,
-    attrs: usize,
-    retained: usize,
-    work: usize,
-    output: usize,
+    peers: budget::Meter,
+    entries: budget::Meter,
+    attrs: budget::Meter,
+    retained: budget::Meter,
+    work: budget::Meter,
+    output: budget::Meter,
 }
 impl<'a> Meter<'a> {
     fn new(
@@ -260,15 +262,19 @@ impl<'a> Meter<'a> {
         if output > limits.output_bytes || work > limits.work {
             return Err(Error::limit("mrt_preflight"));
         }
-        Ok(Self {
+        let meter = |limit| budget::Meter::new(limit, "mrt_budget");
+        let mut this = Self {
             limits,
-            peers: 0,
-            entries: 0,
-            attrs: 0,
-            retained: 0,
-            work,
-            output,
-        })
+            peers: meter(limits.peers),
+            entries: meter(limits.rib_entries),
+            attrs: meter(limits.path_attributes),
+            retained: meter(limits.retained_bytes),
+            work: meter(limits.work),
+            output: meter(limits.output_bytes),
+        };
+        this.work.settle(work);
+        this.output.settle(output);
+        Ok(this)
     }
     fn add(
         &mut self,
@@ -279,26 +285,21 @@ impl<'a> Meter<'a> {
         work: usize,
         output: usize,
     ) -> Result<()> {
-        fn bounded(old: usize, add: usize, cap: usize) -> Option<usize> {
-            old.checked_add(add).filter(|n| *n <= cap)
-        }
-        let p = bounded(self.peers, peers, self.limits.peers);
-        let e = bounded(self.entries, entries, self.limits.rib_entries);
-        let a = bounded(self.attrs, attrs, self.limits.path_attributes);
-        let r = bounded(self.retained, retained, self.limits.retained_bytes);
-        let w = bounded(self.work, work, self.limits.work);
-        let o = bounded(self.output, output, self.limits.output_bytes);
+        let p = self.peers.admits(peers);
+        let e = self.entries.admits(entries);
+        let a = self.attrs.admits(attrs);
+        let r = self.retained.admits(retained);
+        let w = self.work.admits(work);
+        let o = self.output.admits(output);
         let (Some(p), Some(e), Some(a), Some(r), Some(w), Some(o)) = (p, e, a, r, w, o) else {
             return Err(Error::limit("mrt_budget"));
         };
-        (
-            self.peers,
-            self.entries,
-            self.attrs,
-            self.retained,
-            self.work,
-            self.output,
-        ) = (p, e, a, r, w, o);
+        self.peers.settle(p);
+        self.entries.settle(e);
+        self.attrs.settle(a);
+        self.retained.settle(r);
+        self.work.settle(w);
+        self.output.settle(o);
         Ok(())
     }
 }
@@ -726,7 +727,7 @@ pub(crate) fn decode_incremental(
     limits.validate()?;
     let mut meter = Meter::new(limits, raw.len(), 1, source)?;
     let record = decode_record(raw, offset, table, &mut meter)?;
-    Ok((record, meter.work))
+    Ok((record, meter.work.used()))
 }
 
 impl MrtBatch {
@@ -805,9 +806,9 @@ impl MrtBatch {
             byte_length: input.len() as u64,
             source_authenticated: false,
             records,
-            retained_bytes: m.retained,
-            work_charge: m.work,
-            output_charge: m.output,
+            retained_bytes: m.retained.used(),
+            work_charge: m.work.used(),
+            output_charge: m.output.used(),
         })
     }
 

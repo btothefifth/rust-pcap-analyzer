@@ -905,7 +905,7 @@ fn read_snapshot(reader: &mut impl Read, size: usize) -> Result<Vec<u8>> {
     }
 }
 pub fn read_source(path: &Path, maximum: u64) -> Result<Vec<u8>> {
-    if maximum == 0 || maximum > 64 * 1024 * 1024 {
+    if maximum == 0 || maximum > crate::budget::MAX_SOURCE_BYTES as u64 {
         return Err(Error::limit("bmp_input"));
     }
     let mut file = File::open(path)?;

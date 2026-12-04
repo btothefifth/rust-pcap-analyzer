@@ -184,7 +184,7 @@ fn scalar_work_is_reserved_before_encoding_at_the_exact_boundary() {
     let (value, encoded) = guard.encode(&Json::Bool(false), 5).unwrap();
     assert_eq!(value, Json::Bool(false));
     assert_eq!(encoded, "false");
-    assert_eq!(guard.work, 21);
+    assert_eq!(guard.work.used(), 21);
     let below = Limits {
         work: 20,
         ..exact.clone()
@@ -211,7 +211,7 @@ fn a_second_encoding_cannot_reset_the_work_counter() {
     for _ in 0..2 {
         assert_eq!(guard.encode(&Json::Bool(false), 5).unwrap().1, "false");
     }
-    assert_eq!(guard.work, 42);
+    assert_eq!(guard.work.used(), 42);
     assert_eq!(
         guard.prepare_encoding(&Json::Null, 4).unwrap_err().field,
         "bgp_replay_work"

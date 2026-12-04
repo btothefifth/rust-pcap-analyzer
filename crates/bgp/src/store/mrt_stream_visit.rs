@@ -1,6 +1,7 @@
 //! Source-ordered evidence visitor over verified PCBMRT02 records. This path
 //! retains one record, its actual active PIT, and capped BGP4MP session grammar.
 //! It never accumulates observations or derived RIB history.
+use crate::budget::Meter;
 use crate::import::mrt::container::{Bgp4mpPayload, MrtBatch, MrtBody, MrtRecord, MrtTime, SCHEMA};
 use crate::model::source::ImportContinuityCut;
 use crate::store::mrt_blob::MrtReplayOptions;
@@ -52,8 +53,8 @@ fn record_event(record: &MrtRecord, kind: &str) -> Json {
     ])
 }
 struct VisitorBudget {
-    work: u64,
-    output: u64,
+    work: Meter<u64>,
+    output: Meter<u64>,
     high: usize,
     retained_base: usize,
     retained_cap: usize,
@@ -96,15 +97,12 @@ impl VisitorBudget {
             .filter(|n| *n <= self.retained_cap)
             .ok_or_else(|| Error::limit("mrt_stream_retained"))?;
         self.high = self.high.max(retained);
-        store::charge(
-            &mut self.work,
+        self.work.charge(
             (session_bytes as u64)
                 .checked_mul(8)
                 .ok_or_else(|| Error::limit("mrt_stream_work"))?,
-            l.work,
-            "mrt_stream_work",
         )?;
-        let remaining = l.output_bytes.saturating_sub(self.output);
+        let remaining = l.output_bytes.saturating_sub(self.output.used());
         let cap = usize::try_from(remaining).unwrap_or(usize::MAX);
         let mut size = event.encoded_len_bounded(cap)? as u64;
         if let Some(observation) = observation {
@@ -112,13 +110,10 @@ impl VisitorBudget {
                 .checked_add(observation.encoded_len_bounded(cap)? as u64)
                 .ok_or_else(|| Error::limit("mrt_stream_output"))?;
         }
-        store::charge(&mut self.output, size, l.output_bytes, "mrt_stream_output")?;
-        store::charge(
-            &mut self.work,
+        self.output.charge(size)?;
+        self.work.charge(
             size.checked_mul(16)
                 .ok_or_else(|| Error::limit("mrt_stream_work"))?,
-            l.work,
-            "mrt_stream_work",
         )?;
         let originated_seconds = entry.and_then(|index| match &record.body {
             MrtBody::Rib(r) => r.entries.get(index).map(|e| e.originated_seconds),
@@ -159,21 +154,18 @@ pub fn visit_verified<R: Read + Seek, F: FnMut(StreamEvent<'_>) -> Result<()>>(
     let mut effective = deep_limits.clone();
     effective.active = effective.active.min(limits.sessions);
     let mut budget = VisitorBudget {
-        work: 0,
-        output: 0,
+        work: Meter::new(limits.work, "mrt_stream_work"),
+        output: Meter::new(limits.output_bytes, "mrt_stream_output"),
         high: verified.high_water_bytes,
         retained_base: 0,
         retained_cap: deep_limits.retained_bytes,
     };
     // Reserve both complete verification scans before emitting any rows.
-    store::charge(
-        &mut budget.work,
+    budget.work.charge(
         verified
             .work_used
             .checked_mul(2)
             .ok_or_else(|| Error::limit("mrt_stream_work"))?,
-        limits.work,
-        "mrt_stream_work",
     )?;
     let mut state = crate::import::mrt::bgp4mp_replay::ReplayState::with_peer_relationship(
         options.peer_relationship,
@@ -183,13 +175,10 @@ pub fn visit_verified<R: Read + Seek, F: FnMut(StreamEvent<'_>) -> Result<()>>(
     let second = store::scan(reader, limits, |ordinal, _offset, raw, record| {
         let index =
             usize::try_from(ordinal).map_err(|_| Error::limit("mrt_stream_record_ordinal"))?;
-        store::charge(
-            &mut budget.work,
+        budget.work.charge(
             (raw.len() as u64)
                 .checked_mul(64)
                 .ok_or_else(|| Error::limit("mrt_stream_work"))?,
-            limits.work,
-            "mrt_stream_work",
         )?;
         if record.record_type != 13 || !matches!(record.subtype,1..=6|8..=12) {
             pit = None;
@@ -321,12 +310,7 @@ pub fn visit_verified<R: Read + Seek, F: FnMut(StreamEvent<'_>) -> Result<()>>(
                             .map_err(|_| Error::limit("mrt_stream_retained"))?;
                         cuts.push(gap);
                     }
-                    store::charge(
-                        &mut budget.work,
-                        cut_work as u64,
-                        limits.work,
-                        "mrt_stream_work",
-                    )?;
+                    budget.work.charge(cut_work as u64)?;
                     budget.emit(
                         &verified,
                         ordinal,
@@ -347,12 +331,7 @@ pub fn visit_verified<R: Read + Seek, F: FnMut(StreamEvent<'_>) -> Result<()>>(
                     )?;
                     let (cuts, cut_work) =
                         state.continuity_cuts(&batch, index, record, &event, None, &effective)?;
-                    store::charge(
-                        &mut budget.work,
-                        cut_work as u64,
-                        limits.work,
-                        "mrt_stream_work",
-                    )?;
+                    budget.work.charge(cut_work as u64)?;
                     budget.emit(
                         &verified,
                         ordinal,
@@ -377,12 +356,7 @@ pub fn visit_verified<R: Read + Seek, F: FnMut(StreamEvent<'_>) -> Result<()>>(
                 )?;
                 let (cuts, cut_work) =
                     state.continuity_cuts(&batch, index, record, &event, None, &effective)?;
-                store::charge(
-                    &mut budget.work,
-                    cut_work as u64,
-                    limits.work,
-                    "mrt_stream_work",
-                )?;
+                budget.work.charge(cut_work as u64)?;
                 budget.emit(
                     &verified,
                     ordinal,
@@ -437,8 +411,8 @@ pub fn visit_verified<R: Read + Seek, F: FnMut(StreamEvent<'_>) -> Result<()>>(
     }
     let mut receipt = second;
     receipt.high_water_bytes = receipt.high_water_bytes.max(budget.high);
-    receipt.work_used = budget.work;
-    receipt.output_bytes = budget.output;
+    receipt.work_used = budget.work.used();
+    receipt.output_bytes = budget.output.used();
     Ok(receipt)
 }
 pub fn visit_verified_path<F: FnMut(StreamEvent<'_>) -> Result<()>>(

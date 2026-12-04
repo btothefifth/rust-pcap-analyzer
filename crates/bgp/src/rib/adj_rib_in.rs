@@ -1,12 +1,13 @@
 //! Versioned, source-partitioned Adj-RIB-In *candidates*. No endpoint RIB is read.
 //! Input order is an explicit replay assertion; clocks and labels never order it.
-use crate::budget::tree_budget;
+use crate::budget::{total, tree_budget, JsonCharges};
 use crate::model::prefix::PrefixIdentity;
 pub use crate::rib::legacy::projection::LegacyAdapter;
 use crate::session::observer::{Family, PartitionKind, SessionKey, SourcePartition, StaleKind};
 use pcap_evidence_core::depth::{bad, Limits};
 use pcap_evidence_core::{json::Json, sha256, Error, Result};
 use std::collections::{BTreeMap, BTreeSet};
+use std::convert::Infallible;
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::sync::Arc;
 
@@ -1723,21 +1724,39 @@ fn charge_action_key(scope: &RibScope, prefix: &PrefixIdentity) -> usize {
 fn charge_key(key: &RouteKey) -> usize {
     charge_action_key(&key.scope, &key.prefix)
 }
+/// A RIB value's charge: `NODE` per value, `CONTAINER` per array or object,
+/// `SLOT` per element or member, and each string and key as text. Saturating.
 fn charge_json(value: &Json) -> usize {
-    match value {
-        Json::String(s) => NODE.saturating_add(charge_text(s)),
-        Json::Array(items) => items.iter().fold(NODE.saturating_add(CONTAINER), |n, v| {
-            n.saturating_add(SLOT).saturating_add(charge_json(v))
-        }),
-        Json::Object(items) => items
-            .iter()
-            .fold(NODE.saturating_add(CONTAINER), |n, (k, v)| {
-                n.saturating_add(SLOT)
-                    .saturating_add(charge_text(k))
-                    .saturating_add(charge_json(v))
-            }),
-        Json::Null | Json::Bool(_) | Json::Number(_) => NODE,
+    struct Rib(usize);
+    impl JsonCharges for Rib {
+        type Error = Infallible;
+        fn node(&mut self, value: &Json, _: usize) -> std::result::Result<(), Infallible> {
+            let own = match value {
+                Json::String(s) => NODE.saturating_add(charge_text(s)),
+                Json::Array(items) => NODE
+                    .saturating_add(CONTAINER)
+                    .saturating_add(items.len().saturating_mul(SLOT)),
+                Json::Object(items) => NODE
+                    .saturating_add(CONTAINER)
+                    .saturating_add(items.len().saturating_mul(SLOT)),
+                Json::Null | Json::Bool(_) | Json::Number(_) => NODE,
+            };
+            self.0 = self.0.saturating_add(own);
+            Ok(())
+        }
+        fn member(
+            &mut self,
+            key: &'static str,
+            _: &Json,
+            _: bool,
+        ) -> std::result::Result<(), Infallible> {
+            self.0 = self.0.saturating_add(charge_text(key));
+            Ok(())
+        }
     }
+    let mut charge = Rib(0);
+    total(value, &mut charge);
+    charge.0
 }
 fn charge_action(action: &RibAction) -> usize {
     match action {

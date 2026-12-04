@@ -6,6 +6,7 @@ use crate::analysis::policy::{
     self as bgp_policy, AgeEvidence, AgeRule, BestPathInputs, MedEvidence, MedRule,
     PolicyCandidate, PolicyConfig,
 };
+use crate::budget::{total, walk, JsonCharges};
 use crate::import::bmp::container as bgp_bmp;
 use crate::import::mrt::container::MrtLimits;
 use crate::model::source::ObservationClock;
@@ -17,6 +18,7 @@ use crate::util::{canonicalize, number_at, value_at};
 use crate::wire as bgp;
 use pcap_evidence_core::depth::{bad, Limits};
 use pcap_evidence_core::{json::Json, sha256, Error, ErrorCode, Result};
+use std::convert::Infallible;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs::File,
@@ -1822,27 +1824,32 @@ impl VerifiedStore {
         )
     }
 }
+/// The number of evidence references: the elements of every `spans`,
+/// `packets`, `provenance` or `ranges` array.
 fn reference_spans(v: &Json) -> usize {
-    match v {
-        Json::Array(a) => a.iter().map(reference_spans).sum(),
-        Json::Object(fields) => fields
-            .iter()
-            .map(|(key, v)| {
-                reference_spans(v).saturating_add(
-                    if matches!(*key, "spans" | "packets" | "provenance" | "ranges") {
-                        if let Json::Array(a) = v {
-                            a.len()
-                        } else {
-                            0
-                        }
-                    } else {
-                        0
-                    },
-                )
-            })
-            .sum(),
-        _ => 0,
+    struct References(usize);
+    impl JsonCharges for References {
+        type Error = Infallible;
+        fn node(&mut self, _: &Json, _: usize) -> std::result::Result<(), Infallible> {
+            Ok(())
+        }
+        fn member(
+            &mut self,
+            key: &'static str,
+            v: &Json,
+            _: bool,
+        ) -> std::result::Result<(), Infallible> {
+            if matches!(key, "spans" | "packets" | "provenance" | "ranges") {
+                if let Json::Array(a) = v {
+                    self.0 = self.0.saturating_add(a.len());
+                }
+            }
+            Ok(())
+        }
     }
+    let mut references = References(0);
+    total(v, &mut references);
+    references.0
 }
 fn imported_source_event_charge(
     event: &crate::import::context::ImportedSourceEvent,
@@ -2368,17 +2375,10 @@ fn clock_json(clock: &ObservationClock) -> Json {
     ])
 }
 
+/// BMP container limits with the same scale as `mrt`; see
+/// [`crate::budget::Profile::bmp`].
 pub fn bmp_profile(mrt: &MrtLimits) -> bgp_bmp::BmpLimits {
-    bgp_bmp::BmpLimits {
-        input_bytes: mrt.input_bytes,
-        record_bytes: mrt.input_bytes.min(1024 * 1024),
-        records: mrt.records,
-        peers: mrt.peers,
-        tlvs: mrt.rib_entries,
-        retained_bytes: mrt.retained_bytes,
-        work: mrt.work,
-        output_bytes: mrt.output_bytes,
-    }
+    crate::budget::bmp_from_mrt(mrt)
 }
 
 fn guard_projection(size: usize, limits: &Limits) -> Result<()> {
@@ -2404,36 +2404,38 @@ fn bounded_output(mut value: Json, limits: &Limits) -> Result<String> {
     }
     value.encode_bounded(size)
 }
+/// Persisted output charges: depth, a node count shared across calls, and
+/// array and object width.
 fn inspect_borrowed(value: &Json, depth: usize, nodes: &mut usize, limits: &Limits) -> Result<()> {
-    if depth > limits.depth {
-        return Err(Error::limit("bgp_persisted_depth"));
+    struct Persisted<'a> {
+        nodes: &'a mut usize,
+        limits: &'a Limits,
     }
-    *nodes = nodes
-        .checked_add(1)
-        .ok_or_else(|| Error::limit("bgp_persisted_fields"))?;
-    if *nodes > limits.fields {
-        return Err(Error::limit("bgp_persisted_fields"));
-    }
-    match value {
-        Json::Array(values) => {
-            if values.len() > limits.elements {
-                return Err(Error::limit("bgp_persisted_elements"));
+    impl JsonCharges for Persisted<'_> {
+        type Error = Error;
+        fn node(&mut self, value: &Json, depth: usize) -> Result<()> {
+            if depth > self.limits.depth {
+                return Err(Error::limit("bgp_persisted_depth"));
             }
-            for v in values {
-                inspect_borrowed(v, depth + 1, nodes, limits)?;
-            }
-        }
-        Json::Object(fields) => {
-            if fields.len() > limits.fields {
+            *self.nodes = self
+                .nodes
+                .checked_add(1)
+                .ok_or_else(|| Error::limit("bgp_persisted_fields"))?;
+            if *self.nodes > self.limits.fields {
                 return Err(Error::limit("bgp_persisted_fields"));
             }
-            for (_, v) in fields {
-                inspect_borrowed(v, depth + 1, nodes, limits)?;
+            match value {
+                Json::Array(values) if values.len() > self.limits.elements => {
+                    Err(Error::limit("bgp_persisted_elements"))
+                }
+                Json::Object(fields) if fields.len() > self.limits.fields => {
+                    Err(Error::limit("bgp_persisted_fields"))
+                }
+                _ => Ok(()),
             }
         }
-        _ => {}
     }
-    Ok(())
+    walk(value, depth, &mut Persisted { nodes, limits })
 }
 fn preflight_output_rows<'a>(
     rows: impl Iterator<Item = &'a RouteRow>,

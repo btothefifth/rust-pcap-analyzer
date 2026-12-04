@@ -2,6 +2,7 @@
 //!
 //! Both adapters and every association policy are explicit caller inputs. This
 //! module does no I/O, source authentication, route selection or state mutation.
+use crate::budget::{walk, JsonCharges, Meter};
 use crate::model::source::{ClockPolicy, ObservationClock, SourceBatch, SourceRange};
 use crate::rib::legacy::candidate_state::{
     CandidateApplyStatus, CandidateState, Observation, PrefixIdentity, RoutePathId,
@@ -1247,9 +1248,10 @@ fn associate_impl(
     budget.charge(
         budget
             .input_bytes
+            .used()
             .saturating_mul(logarithm.saturating_mul(8)),
     )?;
-    budget.charge(pairs.saturating_mul(budget.input_bytes.saturating_add(256)))?;
+    budget.charge(pairs.saturating_mul(budget.input_bytes.used().saturating_add(256)))?;
     let mut scopes = BTreeSet::new();
     for r in &routes.routes {
         scopes.insert(r.native_key.as_str());
@@ -1432,10 +1434,10 @@ fn associate_impl(
     );
     let output_work = inspect(&data, l)?;
     budget.charge(output_work)?;
-    budget.charge(budget.input_bytes.saturating_mul(4))?;
+    budget.charge(budget.input_bytes.used().saturating_mul(4))?;
     let encoded = canonical(&data).encode_bounded(
         l.output_bytes
-            .min(l.retained_bytes.saturating_sub(budget.retained)),
+            .min(l.retained_bytes.saturating_sub(budget.retained.used())),
     )?;
     Ok(AssociationReport {
         routes: route_entries,
@@ -1952,50 +1954,44 @@ fn freeze(
 struct Budget<'a> {
     l: &'a Limits,
     nodes: usize,
-    used: usize,
-    input_bytes: usize,
-    retained: usize,
-    spans: usize,
+    work: Meter,
+    input_bytes: Meter,
+    retained: Meter,
+    spans: Meter,
 }
 impl<'a> Budget<'a> {
     fn new(l: &'a Limits) -> Self {
+        const SIZE: &str = "bgp_association_size";
         Self {
             l,
             nodes: 0,
-            used: 0,
-            input_bytes: 0,
-            retained: 0,
-            spans: 0,
+            work: Meter::with_overflow(l.work, "bgp_association_work", SIZE),
+            input_bytes: Meter::with_overflow(
+                l.input_bytes.min(l.retained_bytes),
+                "bgp_association_input_bytes",
+                SIZE,
+            ),
+            retained: Meter::with_overflow(l.retained_bytes, "bgp_association_retained", SIZE),
+            spans: Meter::with_overflow(l.spans, "bgp_association_spans", SIZE),
         }
     }
     fn charge(&mut self, n: usize) -> Result<()> {
-        self.used = checked_add(self.used, n)?;
-        if self.used > self.l.work {
-            return Err(Error::limit("bgp_association_work"));
-        }
-        Ok(())
+        self.work.charge(n)
     }
     fn bytes(&mut self, n: usize) -> Result<()> {
-        self.input_bytes = checked_add(self.input_bytes, n)?;
+        let input = self.input_bytes.total_after(n)?;
         self.retain(n)?;
-        if self.input_bytes > self.l.input_bytes.min(self.l.retained_bytes) {
-            return Err(Error::limit("bgp_association_input_bytes"));
+        if input > self.input_bytes.limit() {
+            return Err(self.input_bytes.exceeded());
         }
+        self.input_bytes.settle(input);
         Ok(())
     }
     fn retain(&mut self, n: usize) -> Result<()> {
-        self.retained = checked_add(self.retained, n)?;
-        if self.retained > self.l.retained_bytes {
-            return Err(Error::limit("bgp_association_retained"));
-        }
-        Ok(())
+        self.retained.charge(n)
     }
     fn spans(&mut self, n: usize) -> Result<()> {
-        self.spans = checked_add(self.spans, n)?;
-        if self.spans > self.l.spans {
-            return Err(Error::limit("bgp_association_spans"));
-        }
-        Ok(())
+        self.spans.charge(n)
     }
     fn input(&mut self, f: &Frozen) -> Result<()> {
         self.tree(&f.data, 1)?;
@@ -2014,65 +2010,69 @@ impl<'a> Budget<'a> {
         )
     }
     fn tree(&mut self, v: &Json, depth: usize) -> Result<()> {
-        if depth > self.l.depth {
+        walk(v, depth, &mut Tree(self))
+    }
+}
+/// Association charges for an input tree: depth, a node count shared by every
+/// tree of one budget, string size, container width, duplicate keys, authority
+/// claims and traversal work.
+struct Tree<'b, 'a>(&'b mut Budget<'a>);
+impl JsonCharges for Tree<'_, '_> {
+    type Error = Error;
+    const UNIQUE_KEYS: bool = true;
+    fn node(&mut self, v: &Json, depth: usize) -> Result<()> {
+        let b = &mut *self.0;
+        if depth > b.l.depth {
             return Err(Error::limit("bgp_association_depth"));
         }
-        self.nodes = checked_add(self.nodes, 1)?;
-        if self.nodes > self.l.fields {
+        b.nodes = checked_add(b.nodes, 1)?;
+        if b.nodes > b.l.fields {
             return Err(Error::limit("bgp_association_fields"));
         }
-        self.charge(1)?;
+        b.charge(1)?;
         match v {
             Json::String(s) => {
-                if s.len() > self.l.input_bytes {
+                if s.len() > b.l.input_bytes {
                     return Err(Error::limit("bgp_association_string"));
                 }
-                self.charge(s.len())?;
+                b.charge(s.len())?;
             }
-            Json::Array(v) => {
-                if v.len() > self.l.fields {
-                    return Err(Error::limit("bgp_association_nodes"));
-                }
-                for item in v {
-                    self.tree(item, depth + 1)?;
-                }
+            Json::Array(v) if v.len() > b.l.fields => {
+                return Err(Error::limit("bgp_association_nodes"));
             }
-            Json::Object(v) => {
-                if v.len() > self.l.fields {
-                    return Err(Error::limit("bgp_association_nodes"));
-                }
-                let mut keys = BTreeSet::new();
-                for (key, value) in v {
-                    self.charge(key.len())?;
-                    if !keys.insert(*key) {
-                        return Err(bad(
-                            "bgp_association_duplicate_key",
-                            0,
-                            "duplicate JSON key",
-                        ));
-                    }
-                    if matches!(
-                        *key,
-                        "endpoint_state_established"
-                            | "rib_established"
-                            | "best_path_selected"
-                            | "reachability_established"
-                            | "attack_established"
-                            | "causality_established"
-                            | "source_authority_established"
-                            | "normative_conformance_certified"
-                    ) && value != &Json::Bool(false)
-                    {
-                        return Err(bad(
-                            "bgp_association_authority",
-                            0,
-                            "authority claims must be absent or false",
-                        ));
-                    }
-                    self.tree(value, depth + 1)?;
-                }
+            Json::Object(v) if v.len() > b.l.fields => {
+                return Err(Error::limit("bgp_association_nodes"));
             }
             _ => {}
+        }
+        Ok(())
+    }
+    fn member(&mut self, key: &'static str, value: &Json, fresh: bool) -> Result<()> {
+        self.0.charge(key.len())?;
+        if !fresh {
+            return Err(bad(
+                "bgp_association_duplicate_key",
+                0,
+                "duplicate JSON key",
+            ));
+        }
+        if matches!(
+            key,
+            "endpoint_state_established"
+                | "rib_established"
+                | "best_path_selected"
+                | "reachability_established"
+                | "attack_established"
+                | "causality_established"
+                | "source_authority_established"
+                | "normative_conformance_certified"
+        ) && value != &Json::Bool(false)
+        {
+            return Err(bad(
+                "bgp_association_authority",
+                0,
+                "authority claims must be absent or false",
+            ));
         }
         Ok(())
     }
@@ -2080,34 +2080,29 @@ impl<'a> Budget<'a> {
 fn inspect(v: &Json, l: &Limits) -> Result<usize> {
     let mut b = Budget::new(l);
     b.tree(v, 1)?;
-    Ok(b.used)
+    Ok(b.work.used())
 }
 fn reference_count(v: &Json, l: &Limits) -> Result<usize> {
     // A prior tree check bounds recursion, nodes and key/string sizes.
     inspect(v, l)?;
-    fn count(v: &Json) -> Result<usize> {
-        let mut n = 0usize;
-        match v {
-            Json::Object(items) => {
-                for (key, v) in items {
-                    if matches!(*key, "spans" | "packets" | "provenance" | "ranges") {
-                        if let Json::Array(a) = v {
-                            n = checked_add(n, a.len())?;
-                        }
-                    }
-                    n = checked_add(n, count(v)?)?;
-                }
-            }
-            Json::Array(items) => {
-                for v in items {
-                    n = checked_add(n, count(v)?)?;
-                }
-            }
-            _ => {}
+    struct References(usize);
+    impl JsonCharges for References {
+        type Error = Error;
+        fn node(&mut self, _: &Json, _: usize) -> Result<()> {
+            Ok(())
         }
-        Ok(n)
+        fn member(&mut self, key: &'static str, v: &Json, _: bool) -> Result<()> {
+            if matches!(key, "spans" | "packets" | "provenance" | "ranges") {
+                if let Json::Array(a) = v {
+                    self.0 = checked_add(self.0, a.len())?;
+                }
+            }
+            Ok(())
+        }
     }
-    let n = count(v)?;
+    let mut references = References(0);
+    walk(v, 1, &mut references)?;
+    let n = references.0;
     if n > l.spans {
         return Err(Error::limit("bgp_association_spans"));
     }
