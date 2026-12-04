@@ -87,9 +87,12 @@ class Reader:
         *,
         block_limit: int = 16 * 1024 * 1024,
         packet_limit: int = 1024 * 1024,
+        interface_limit: int = 1024,
+        option_limit: int = 4096,
         evidence: bool = False,
     ):
         self.file, self.block_limit, self.packet_limit = file, block_limit, packet_limit
+        self.interface_limit, self.option_limit = interface_limit, option_limit
         self.position = 0
         self.evidence = evidence
         self.finished = False
@@ -191,7 +194,7 @@ class Reader:
                     interfaces = []
                     self.options(raw, 24, length - 4, endian)
                 elif kind == 1:
-                    if length < 20 or len(interfaces) >= 1024:
+                    if length < 20 or len(interfaces) >= self.interface_limit:
                         raise InvalidEvidence("invalid/excessive interface descriptors")
                     link, _reserved, snaplen = struct.unpack_from(endian + "HHI", raw, 8)
                     opts = self.options(raw, 16, length - 4, endian)
@@ -259,12 +262,11 @@ class Reader:
                     )
                 yield Record(at, raw, kind, endian, packet)
 
-    @staticmethod
-    def options(raw: bytes, start: int, end: int, endian: str) -> list[tuple[int, bytes]]:
+    def options(self, raw: bytes, start: int, end: int, endian: str) -> list[tuple[int, bytes]]:
         result = []
         p = start
         while p < end:
-            if end - p < 4 or len(result) >= 4096:
+            if end - p < 4 or len(result) >= self.option_limit:
                 raise InvalidEvidence("invalid/excessive options")
             code, length = struct.unpack_from(endian + "HH", raw, p)
             p += 4

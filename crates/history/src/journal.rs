@@ -259,6 +259,9 @@ impl Reader {
             ended: false,
         })
     }
+    /// Reads the next record. Its chain hash, sequence and kind are checked,
+    /// and its body must decode as that kind; a sealed or aborted journal with
+    /// a malformed body is refused, not skipped.
     pub fn next_record(&mut self) -> Result<Option<Record>> {
         let result = self.read_record();
         if result.is_err() {
@@ -304,6 +307,7 @@ impl Reader {
         }
         let body = d.take(len - 9)?.to_vec();
         d.finish()?;
+        check_body(kind, &body, &self.header.profile.config)?;
         let offset = self.position;
         self.position = self
             .position
@@ -361,5 +365,32 @@ impl Reader {
             offset,
             digest,
         })
+    }
+}
+
+/// The body of a record of `kind` decodes under the engine's layout for it.
+/// Hashing binds bytes, not meaning, so every reader also checks structure.
+fn check_body(kind: u8, body: &[u8], config: &crate::model::Config) -> Result<()> {
+    match kind {
+        PACKET => {
+            let mut d = Decoder::new(body);
+            crate::pipeline::PacketRow::decode(d.take(crate::pipeline::PacketRow::WIDTH)?)?;
+            d.u64()?;
+            d.hash()?;
+            if d.boolean()? {
+                d.u64()?;
+                d.u8()?;
+                d.i64()?;
+            }
+            d.finish()
+        }
+        TCP => crate::pipeline::decode_tcp_record(body, config).map(drop),
+        NOTICE => crate::notice::Notice::decode(body).map(drop),
+        ABORT => match body {
+            [code] => crate::notice::error_from_code(*code).map(drop),
+            _ => Err(bad("history_abort", "abort body is one error code")),
+        },
+        SEAL => crate::workspace::Seal::decode(body).map(drop),
+        _ => Err(bad("history_sequence", "noncanonical record sequence/type")),
     }
 }

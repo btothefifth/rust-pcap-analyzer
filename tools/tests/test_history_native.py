@@ -10,6 +10,7 @@ import unittest
 from pathlib import Path
 
 from tools import history_native as h
+from tools.evidence.common import InvalidEvidence
 
 
 def blob(b):
@@ -91,6 +92,7 @@ def build_fixture(
     placement_duplicates=False,
     legacy=False,
     notice=None,
+    capture_limits=(16 * 1024 * 1024, 1024 * 1024, 1024, 4096),
 ):
     raw, record, packet, tcp = capture()
     source = root / "source.pcap"
@@ -113,7 +115,6 @@ def build_fixture(
         4096,
         128 * 1024 * 1024,
     ]
-    capture_limits = [16 * 1024 * 1024, 1024 * 1024, 1024, 4096]
     walk_limits = [4, 16, 16, 32, 128, 1024 * 1024, 100_000]
     profile = (
         struct.pack("<" + "Q" * 14, *limits)
@@ -395,6 +396,17 @@ class IndependentJournal(unittest.TestCase):
         d[-32:] = hashlib.sha256(d[:-32]).digest()
         with self.assertRaisesRegex(h.InvalidHistory, "configuration"):
             h.header(io.BytesIO(d))
+
+    def test_source_is_reread_under_the_stored_capture_limits(self):
+        # The fixture packet is 43 bytes. A profile admitting it verifies; one whose
+        # packet limit is below it must fail, as the Rust build would have.
+        s, w = build_fixture(self.root, capture_limits=(64, 43, 1, 1))
+        self.assertEqual(h.verify(s, w)["packets"], 1)
+        other = self.root / "other"
+        other.mkdir()
+        s, w = build_fixture(other, capture_limits=(16 * 1024 * 1024, 42, 1024, 4096))
+        with self.assertRaisesRegex(InvalidEvidence, "packet byte budget"):
+            h.verify(s, w)
 
     def test_symlink_source_rejected(self):
         s, w = build_fixture(self.root)

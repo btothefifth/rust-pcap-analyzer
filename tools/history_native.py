@@ -378,7 +378,15 @@ def verify(source, workspace):
 
         def independent_packets():
             nonlocal source_bytes
-            for r in CaptureReader(capture).records():
+            block, packet, interfaces, options = h["capture"]
+            reader = CaptureReader(
+                capture,
+                block_limit=block,
+                packet_limit=packet,
+                interface_limit=interfaces,
+                option_limit=options,
+            )
+            for r in reader.records():
                 source_hash.update(r.raw)
                 source_bytes += len(r.raw)
                 if r.packet:

@@ -1,8 +1,9 @@
 use pcap_evidence_history::{
-    analyze_file, recover_file, verify_file, Cancellation, Config, ReplayProfile,
+    analyze_file, recover_file, verify_file, Cancellation, Config, ErrorCode, ReplayProfile,
 };
 use pcap_evidence_history::{
     journal::{self, Reader, Writer},
+    notice,
     query::History,
     workspace,
 };
@@ -270,7 +271,12 @@ fn recovery_requires_eof_after_abort_and_replays_a_clean_abort_prefix() {
         workspace::quota(65536),
     )
     .unwrap();
-    writer.append(journal::ABORT, &[]).unwrap();
+    writer
+        .append(
+            journal::ABORT,
+            &[notice::error_code(ErrorCode::LimitExceeded)],
+        )
+        .unwrap();
     drop(writer);
     recover_file(
         &source,
@@ -293,4 +299,57 @@ fn recovery_requires_eof_after_abort_and_replays_a_clean_abort_prefix() {
     )
     .unwrap_err();
     assert_eq!(error.field, "history_terminal");
+}
+
+/// Hashing binds bytes, not meaning: a re-hashed journal whose terminal or
+/// notice body does not decode is refused by every reader, not skipped.
+#[test]
+fn rehashed_malformed_record_bodies_are_refused() {
+    let temp = scratch!("history");
+    let source = temp.write(
+        "source.pcap",
+        capture(&[tcp(false, 100, 0, 2, &[]), tcp(false, 101, 0, 0x18, b"abc")]),
+    );
+    let sealed = temp.join("sealed");
+    analyze_file(
+        &source,
+        &sealed,
+        Config::default(),
+        &Cancellation::default(),
+    )
+    .unwrap();
+    let header = Reader::open(&sealed.join("journal.bin")).unwrap().header;
+    // An empty abort, an abort with error code 0, a notice of unknown code 200
+    // and a seal shorter than its layout.
+    let cases: [(u8, &[u8]); 4] = [
+        (journal::ABORT, &[]),
+        (journal::ABORT, &[0]),
+        (journal::NOTICE, &[200, 0, 0, 0, 0]),
+        (journal::SEAL, &[0; 8]),
+    ];
+    for (n, (kind, body)) in cases.into_iter().enumerate() {
+        let old = temp.join(format!("old-{n}"));
+        fs::create_dir(&old).unwrap();
+        for name in ["packets.idx", "ranges.idx"] {
+            fs::copy(sealed.join(name), old.join(name)).unwrap();
+        }
+        let mut writer = Writer::create(
+            &old.join("journal.bin"),
+            header.source.clone(),
+            header.profile.clone(),
+            workspace::quota(65536),
+        )
+        .unwrap();
+        writer.append(kind, body).unwrap();
+        drop(writer);
+        let mut reader = Reader::open(&old.join("journal.bin")).unwrap();
+        let error = reader.next_record().unwrap_err();
+        assert_eq!(error.code, ErrorCode::Invariant, "case {n}");
+        assert!(History::open(&source, &old).is_err(), "case {n}");
+        for allow_torn in [false, true] {
+            let new = temp.join(format!("new-{n}-{allow_torn}"));
+            recover_file(&source, &old, &new, allow_torn, &Cancellation::default()).unwrap_err();
+            assert!(!new.exists(), "case {n}");
+        }
+    }
 }
