@@ -673,7 +673,9 @@ mod tests {
         for (name, tally) in [("mrt", &mrt_tally), ("bmp", &bmp_tally)] {
             eprintln!("{name}: {} compared {:?}", tally.compared, tally.outcomes);
             let accepted = tally.outcomes.get("accepted").copied().unwrap_or(0);
-            assert!(tally.compared > 500, "{name}: {}", tally.compared);
+            // Replay rejects an UPDATE with a malformed final attribute envelope
+            // before either construction, so those mutations are not compared.
+            assert!(tally.compared > 400, "{name}: {}", tally.compared);
             assert!(
                 accepted > 0 && accepted < tally.compared,
                 "{name}: {accepted} of {}",

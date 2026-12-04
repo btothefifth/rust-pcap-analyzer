@@ -78,7 +78,9 @@ after every complete record has a typed or opaque disposition. Outer MRT
 truncation, invalid RIB indexes, contradictory common-header lengths, overflow,
 trailing partial headers, empty input, and over-budget input fail with no
 partial result. Malformed bytes within a complete BGP4MP record remain evidence
-and cannot become successful normalized routes. The output charge is an allocation bound for this typed
+and cannot become successful normalized routes. An embedded UPDATE whose final
+attribute envelope is malformed (retained by hash only) is `bgp4mp_update_rejected`
+and quarantines its session, like any other rejected UPDATE. The output charge is an allocation bound for this typed
 adapter, not a byte count for a future JSON encoding.
 
 The test charter is: hand-built byte arithmetic and truncation at every

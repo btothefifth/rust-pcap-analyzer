@@ -941,6 +941,33 @@ fn peer_down_closes_only_its_peer_and_reason_five_reports_coverage() {
     );
 }
 #[test]
+fn malformed_final_attribute_envelope_quarantines_the_update_not_the_archive() {
+    // Flags and code with no length: the decoder retains this tail by hash only.
+    let malformed = bmp::route_monitoring(
+        &peer_header(1, 0, 11),
+        &update_with(4, &[0x40, LOCAL_PREF], true),
+    );
+    let bytes = append(&[
+        up(1),
+        up(2),
+        rm(1, 0, 10, true),
+        rm(2, 0, 10, true),
+        malformed,
+    ]);
+    let (scratch, archive) = store(&bytes);
+    let last = archive.bmp_events.last().unwrap().json();
+    assert_eq!(
+        field(last, "status"),
+        &Json::String("quarantined_malformed_update".into())
+    );
+    let entries = archive.bmp_rib.entries().values().collect::<Vec<_>>();
+    let count = |status| entries.iter().filter(|e| e.status == status).count();
+    assert_eq!(count(RouteStatus::Unresolved), 1);
+    assert_eq!(count(RouteStatus::Active), 1);
+    assert_fresh_bmp_replay(&scratch, &archive);
+}
+
+#[test]
 fn malformed_peer_context_gaps_old_routes_until_valid_peer_up() {
     let mut malformed = up(1);
     malformed[68] = 0;

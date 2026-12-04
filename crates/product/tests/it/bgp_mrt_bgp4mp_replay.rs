@@ -2344,6 +2344,17 @@ fn malformed_complete_bgp4mp_messages_remain_sealed_and_quarantine_only_their_se
             v
         }),
         ("short", vec![0xff; 7]),
+        // A complete message whose final attribute envelope is malformed (flags and
+        // code with no length): the decoder retains the tail by hash only, so the
+        // replay rejects the UPDATE instead of failing the archive.
+        (
+            "final-envelope",
+            bgp::update(
+                &[],
+                &[route_attributes(4), vec![FLAG_TRANSITIVE, LOCAL_PREF]].concat(),
+                &route_nlri(false),
+            ),
+        ),
     ] {
         let mut bytes = first.clone();
         let exact_record = message_record(

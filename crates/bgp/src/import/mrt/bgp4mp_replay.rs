@@ -20,7 +20,7 @@ use crate::rib::legacy::candidate_state::{
 };
 use crate::session::layout::SessionState;
 use crate::wire::{
-    envelope, parse_update, producer, AttributeRange, DecodedUpdate, EnvelopeDetails,
+    envelope, parse_replayed_update, producer, AttributeRange, DecodedUpdate, EnvelopeDetails,
     Interpretation, OpaqueNlriKind, OpenState, PeerRelationship, RouteRecord, Source, SourceKind,
     UpdateAction,
 };
@@ -1089,24 +1089,29 @@ pub(crate) fn replay_message_record(
                 }
             }
             let mut budget = producer::Budget::new(limits);
-            let mut parsed =
-                match parse_update(bytes, &wire_layout, Some(direction), limits, &mut budget) {
-                    Ok(parsed) => parsed,
-                    Err(error) if error.code == ErrorCode::LimitExceeded => return Err(error),
-                    Err(error) => {
-                        return Ok(ReplayRecord {
-                            event: rejected_message_event(
-                                source.event(&key, Some(direction), generation),
-                                &message_range,
-                                ParseStatus::Rejected,
-                                "bgp4mp_update_rejected",
-                                &error,
-                            ),
-                            observation: None,
-                            continuity_gap: None,
-                        });
-                    }
-                };
+            let mut parsed = match parse_replayed_update(
+                bytes,
+                &wire_layout,
+                Some(direction),
+                limits,
+                &mut budget,
+            ) {
+                Ok(parsed) => parsed,
+                Err(error) if error.code == ErrorCode::LimitExceeded => return Err(error),
+                Err(error) => {
+                    return Ok(ReplayRecord {
+                        event: rejected_message_event(
+                            source.event(&key, Some(direction), generation),
+                            &message_range,
+                            ParseStatus::Rejected,
+                            "bgp4mp_update_rejected",
+                            &error,
+                        ),
+                        observation: None,
+                        continuity_gap: None,
+                    });
+                }
+            };
 
             if session.decoder.opens.values().flatten().any(|open| {
                 open.capability_issues.iter().any(|issue| {

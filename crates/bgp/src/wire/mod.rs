@@ -437,6 +437,28 @@ fn as4_reconstruction(
     })
 }
 
+/// [`parse_update`] for an imported (MRT or BMP) replay. A replayed UPDATE's observation
+/// closure must tile its attribute section, and a malformed final attribute envelope is
+/// retained only by hash, so the replay rejects such an UPDATE (its own rejected or
+/// quarantined path) instead of failing the archive.
+pub(crate) fn parse_replayed_update(
+    b: &[u8],
+    context: &LayoutContext,
+    direction: Option<u8>,
+    limits: &Limits,
+    budget: &mut producer::Budget<'_>,
+) -> Result<DecodedUpdate> {
+    let update = parse_update(b, context, direction, limits, budget)?;
+    match &update.malformed_attribute_envelope {
+        Some(envelope) => Err(bad(
+            "bgp_attribute_envelope",
+            envelope.start,
+            "a replayed UPDATE's final attribute envelope is malformed",
+        )),
+        None => Ok(update),
+    }
+}
+
 pub(crate) fn parse_update(
     b: &[u8],
     context: &LayoutContext,

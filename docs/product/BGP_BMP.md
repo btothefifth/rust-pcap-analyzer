@@ -78,7 +78,10 @@ uses another flag interpretation and cannot enter the base peer decoder.
 A malformed known message with complete trustworthy common framing becomes
 `malformed_known_record` opaque quarantine. Its exact original bytes, record
 range, digest, type, and any safely parsed peer remain available. Unknown
-message types have no assumed per-peer layout. Unknown TLVs preserve code,
+message types have no assumed per-peer layout. A Route Monitoring UPDATE that
+the shared parser rejects, including one whose final attribute envelope is
+malformed (retained by hash only), is `quarantined_malformed_update` and gaps
+its peer's context. Unknown TLVs preserve code,
 original value range, order, repeats, and digest without interpreted semantics.
 Peer Up string TLVs use its own types 0, 3, and 4; Initiation uses 0, 1, and 2.
 UTF-8 strings and ASCII sysDescr/sysName follow their declared namespaces;

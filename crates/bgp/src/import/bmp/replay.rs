@@ -14,8 +14,8 @@ use crate::rib::legacy::candidate_state::{
 };
 use crate::session::layout::SessionState;
 use crate::wire::{
-    envelope, parse_update, producer, DecodedUpdate, EnvelopeDetails, PeerRelationship, Source,
-    SourceKind, UpdateAction,
+    envelope, parse_replayed_update, producer, DecodedUpdate, EnvelopeDetails, PeerRelationship,
+    Source, SourceKind, UpdateAction,
 };
 use pcap_evidence_core::depth::{bad, Limits};
 use pcap_evidence_core::json::LegacyNumber;
@@ -310,7 +310,7 @@ pub(crate) fn replay_record(
                                     layout.extended_message_senders.contains(&0),
                                 )?;
                                 let mut budget = producer::Budget::new(limits);
-                                parse_update(bytes, &layout, Some(0), limits, &mut budget)
+                                parse_replayed_update(bytes, &layout, Some(0), limits, &mut budget)
                             })();
                             match parsed {
                                 Err(error) if error.code == ErrorCode::LimitExceeded => {
