@@ -602,8 +602,7 @@ pub fn create_with_options(
 /// An accepted MRT source: parsed, replayed and sealed, not yet written.
 pub struct PreparedMrtStore<'a> {
     archive: MrtReplayArchive,
-    sealed: sealed::Sealed,
-    input: &'a [u8],
+    sealed: sealed::Sealed<'a>,
 }
 
 impl PreparedMrtStore<'_> {
@@ -612,7 +611,7 @@ impl PreparedMrtStore<'_> {
     }
     /// Create `path`, which must not exist, and write the sealed store.
     pub fn write_new(self, path: &Path) -> Result<MrtReplayArchive> {
-        self.sealed.write_new(path, self.input)?;
+        self.sealed.write_new(path)?;
         Ok(self.archive)
     }
 }
@@ -645,11 +644,7 @@ pub fn prepare(
     // hashing and writing its borrowed bytes preserves the exact v1 seal.
     let sealed = STORE.seal(&source.source_id, &source.checkpoint_id, input)?;
     let archive = archive::build_archive(batch, sealed.terminal(), input, limits, options)?;
-    Ok(PreparedMrtStore {
-        archive,
-        sealed,
-        input,
-    })
+    Ok(PreparedMrtStore { archive, sealed })
 }
 
 /// Verify and replay a sealed MRT source store without trusting saved state.

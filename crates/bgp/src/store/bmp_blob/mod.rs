@@ -210,8 +210,7 @@ pub fn create_with_options(
 /// An accepted BMP source: parsed, replayed and sealed, not yet written.
 pub struct PreparedBmpStore<'a> {
     archive: BmpReplayArchive,
-    sealed: sealed::Sealed,
-    input: &'a [u8],
+    sealed: sealed::Sealed<'a>,
 }
 
 impl PreparedBmpStore<'_> {
@@ -220,7 +219,7 @@ impl PreparedBmpStore<'_> {
     }
     /// Create `path`, which must not exist, and write the sealed store.
     pub fn write_new(self, path: &Path) -> Result<BmpReplayArchive> {
-        self.sealed.write_new(path, self.input)?;
+        self.sealed.write_new(path)?;
         Ok(self.archive)
     }
 }
@@ -248,11 +247,7 @@ pub fn prepare(
     let batch = BmpBatch::parse(input, source.clone(), &bmp_limits)?;
     let sealed = STORE.seal(&source.source_id, &source.checkpoint_id, input)?;
     let archive = build_archive(batch, sealed.terminal(), &bmp_limits, limits, options)?;
-    Ok(PreparedBmpStore {
-        archive,
-        sealed,
-        input,
-    })
+    Ok(PreparedBmpStore { archive, sealed })
 }
 pub fn replay(
     path: &Path,

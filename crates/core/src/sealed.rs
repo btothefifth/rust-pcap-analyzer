@@ -131,22 +131,25 @@ pub struct Opened<'a> {
     pub terminal: [u8; 32],
 }
 
-/// A header and seal ready to be written around a borrowed source.
-pub struct Sealed {
+/// A header and seal bound to the source they were computed over, ready to
+/// be written. The source is borrowed, so the written bytes are always the
+/// sealed ones.
+pub struct Sealed<'a> {
     header: Vec<u8>,
+    source: &'a [u8],
     terminal: [u8; 32],
 }
 
-impl Sealed {
+impl Sealed<'_> {
     pub fn terminal(&self) -> [u8; 32] {
         self.terminal
     }
     /// Create `path` (which must not exist), write header, source and seal,
     /// and sync the file.
-    pub fn write_new(&self, path: &Path, source: &[u8]) -> Result<()> {
+    pub fn write_new(&self, path: &Path) -> Result<()> {
         let mut file = OpenOptions::new().write(true).create_new(true).open(path)?;
         file.write_all(&self.header)?;
-        file.write_all(source)?;
+        file.write_all(self.source)?;
         file.write_all(&self.terminal)?;
         file.sync_all()?;
         Ok(())
@@ -178,7 +181,12 @@ impl Format {
 
     /// Frame and seal `source`. Labels are written as given; callers check
     /// them against their policy first.
-    pub fn seal(&self, source_id: &str, checkpoint_id: &str, source: &[u8]) -> Result<Sealed> {
+    pub fn seal<'a>(
+        &self,
+        source_id: &str,
+        checkpoint_id: &str,
+        source: &'a [u8],
+    ) -> Result<Sealed<'a>> {
         let size = self.encoded_size(source.len(), source_id.len(), checkpoint_id.len())?;
         let mut header = Vec::new();
         header
@@ -198,7 +206,11 @@ impl Format {
         header.extend_from_slice(&(source.len() as u64).to_le_bytes());
         header.extend_from_slice(&sha256::digest(source));
         let terminal = digest(&[self.domain, &header, source]);
-        Ok(Sealed { header, terminal })
+        Ok(Sealed {
+            header,
+            source,
+            terminal,
+        })
     }
 
     /// Verify the seal, then the frame, then the source digest, in that order.
