@@ -63,7 +63,7 @@ impl BmpReplayArchive {
             if index != 0 {
                 out.raw(",")?;
             }
-            out.value_ref(event)?;
+            out.value_ref(event.json())?;
         }
         out.raw("]")
     }
@@ -162,7 +162,7 @@ impl BmpReplayArchive {
             out.raw("\"}\n")?;
         }
         for event in &self.bmp_events {
-            out.value_ref(event)?;
+            out.value_ref(event.json())?;
             out.raw("\n")?;
         }
         for (index, observation) in self.state.observations().iter().enumerate() {

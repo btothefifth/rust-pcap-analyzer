@@ -1,13 +1,14 @@
 //! The imported observation-to-RIB join. The RIB owner defines replacement,
 //! withdrawal, reset, and history semantics; this seam supplies checked scope.
-use crate::import::mrt::container::MrtRecord;
+use crate::import::event::{Bgp4mpEvent, Bgp4mpEventKind, ParseStatus};
+use crate::import::mrt::container::{MrtRecord, MrtSource};
 use crate::model::source::{ImportContext, ImportPartition};
 use crate::rib::adj_rib_in::{
     AdjRibIn, PathId, RibAction, RibEvent, RibEventKind, RibScope, VersionDisposition,
 };
 use crate::rib::legacy::candidate_state::Observation;
 use crate::session::observer::SourcePartition;
-use crate::util::{number_at, text_at, value_at};
+use crate::util::{number_at, value_at};
 use crate::wire::RouteAction;
 use pcap_evidence_core::depth::{bad, Limits};
 use pcap_evidence_core::{json::Json, sha256, Error, Result};
@@ -132,33 +133,29 @@ pub(crate) fn end_of_rib_family(
 
 /// A rejected source message cannot prove continuity of older route candidates.
 /// This is an explicit gap, not a decoder reset or a manufactured withdrawal.
+/// `event` is the replay event of `record` (at `record_index` of the batch
+/// labelled `source`).
 pub(super) fn quarantine_event(
     rib: &mut AdjRibIn,
-    event: &Json,
+    event: &Bgp4mpEvent,
+    (source, record_index, record): (&MrtSource, usize, &MrtRecord),
     contexts: &BTreeMap<(String, ImportPartition), ImportContext>,
     native_continuity: &mut Vec<crate::import::context::ImportedNativeContinuity>,
     admission: (usize, usize),
     limits: &Limits,
 ) -> Result<usize> {
     let mut work = 0usize;
-    let Some(status) = text_at(event, "parse_status") else {
-        return Ok(0);
-    };
-    if status != "rejected" && !status.starts_with("quarantined") {
+    let status = event.status;
+    if !status.is_rejection() {
         return Ok(0);
     }
     // Reset dispositions already have an exact checked boundary. Ambiguous
     // and unknown-coverage events instead carry every affected real scope.
-    if status == "quarantined_session_reset" {
+    if status == ParseStatus::QuarantinedSessionReset {
         return Ok(0);
     }
-    let affected = if matches!(
-        status,
-        "quarantined_ambiguous_session" | "quarantined_coverage_unknown"
-    ) {
-        let scopes =
-            value_at(event, "detail").and_then(|detail| value_at(detail, "affected_scopes"));
-        let Some(Json::Array(scopes)) = scopes else {
+    let affected = if status.names_affected_scopes() {
+        let Some(scopes) = &event.affected_scopes else {
             return Err(bad(
                 "bgp_mrt_gap_scope",
                 0,
@@ -168,26 +165,15 @@ pub(super) fn quarantine_event(
         if scopes.len() > limits.elements {
             return Err(Error::limit("bgp_mrt_gap_scope"));
         }
-        for scope in scopes {
-            if text_at(scope, "session").is_none() || number_at(scope, "generation").is_none() {
-                return Err(bad(
-                    "bgp_mrt_gap_scope",
-                    0,
-                    "affected session identity or generation absent",
-                ));
-            }
-        }
         Some(scopes)
     } else {
         None
     };
-    let session = text_at(event, "session");
+    let session = event.session.as_deref();
     if session.is_none() && affected.is_none() {
         return Ok(0);
     }
-    let Some(record_id) = text_at(event, "record_sha256") else {
-        return Ok(0);
-    };
+    let record_id = &record.sha256;
     for ((known_session, _), context) in contexts {
         let generation = if let Some(scopes) = affected {
             work = work
@@ -196,10 +182,10 @@ pub(super) fn quarantine_event(
                 .ok_or_else(|| Error::limit("bgp_mrt_rib_work"))?;
             scopes
                 .iter()
-                .find(|scope| text_at(scope, "session") == Some(known_session.as_str()))
-                .and_then(|scope| number_at(scope, "generation"))
+                .find(|scope| scope.session == *known_session)
+                .map(|scope| scope.generation)
         } else if session == Some(known_session.as_str()) {
-            number_at(event, "generation")
+            event.generation
         } else {
             None
         };
@@ -207,8 +193,8 @@ pub(super) fn quarantine_event(
             continue;
         };
         if generation != context.generation
-            || text_at(event, "source_id") != Some(context.source_id.as_str())
-            || text_at(event, "checkpoint_id") != Some(context.checkpoint_id.as_str())
+            || source.source_id != context.source_id
+            || source.checkpoint_id != context.checkpoint_id
         {
             return Err(bad(
                 "bgp_mrt_gap_scope",
@@ -227,13 +213,9 @@ pub(super) fn quarantine_event(
                     direction: None,
                     peer: context.peer.clone(),
                 },
-                record_id: format!(
-                    "mrt-bgp4mp-quarantine:{}:{}",
-                    number_at(event, "record_index").unwrap_or(0),
-                    record_id
-                ),
+                record_id: format!("mrt-bgp4mp-quarantine:{record_index}:{record_id}"),
                 kind: RibEventKind::Gap {
-                    reason: format!("source_message_{status}"),
+                    reason: format!("source_message_{}", status.as_str()),
                 },
             },
             None,
@@ -314,12 +296,12 @@ pub(super) fn apply_continuity_cuts(
 
 /// Native gaps can initialize a scope without a shared-journal observation.
 /// Forward reset only for an actual admitted native predecessor; the shared
-/// journal retains its own stricter predecessor inventory.
+/// journal retains its own stricter predecessor inventory. `event` is the
+/// replay event of `record` (at `record_index` of the batch labelled `source`).
 pub(super) fn reset_native_scopes(
     rib: &mut AdjRibIn,
-    event: &Json,
-    record_index: usize,
-    record: &MrtRecord,
+    event: &Bgp4mpEvent,
+    (source, record_index, record): (&MrtSource, usize, &MrtRecord),
     native_continuity: &mut Vec<crate::import::context::ImportedNativeContinuity>,
     admission: (usize, usize),
     limits: &Limits,
@@ -327,7 +309,7 @@ pub(super) fn reset_native_scopes(
     let Some((generation, reason)) = bgp4mp_reset_generation(event, record_index)? else {
         return Ok(0);
     };
-    let Some(session) = text_at(event, "session") else {
+    let Some(session) = event.session.as_deref() else {
         return Ok(0);
     };
     let mut seen = std::collections::BTreeSet::new();
@@ -339,7 +321,7 @@ pub(super) fn reset_native_scopes(
             .filter(|n| *n <= limits.work)
             .ok_or_else(|| Error::limit("bgp_mrt_rib_work"))?;
         if prior.scope.session != session
-            || text_at(event, "source_id") != Some(prior.scope.source.source_id.as_str())
+            || source.source_id != prior.scope.source.source_id
             || !seen.insert(prior.scope.source.clone())
             || prior.scope.generation == generation
         {
@@ -536,25 +518,12 @@ pub(crate) fn rib_json(rib: &AdjRibIn, session: Option<&str>) -> Json {
 }
 
 pub(crate) fn bgp4mp_reset_generation(
-    event: &Json,
+    event: &Bgp4mpEvent,
     record_index: usize,
 ) -> Result<Option<(u64, &'static str)>> {
-    let event_kind = text_at(event, "event_kind").ok_or_else(|| {
-        bad(
-            "bgp_mrt_generation_boundary",
-            record_index,
-            "event kind is absent",
-        )
-    })?;
-    let parse_status = text_at(event, "parse_status").ok_or_else(|| {
-        bad(
-            "bgp_mrt_generation_boundary",
-            record_index,
-            "event status is absent",
-        )
-    })?;
-    match (event_kind, parse_status) {
-        ("state_change", _) => number_at(event, "generation")
+    match (event.kind, event.status) {
+        (Bgp4mpEventKind::StateChange, _) => event
+            .generation
             .map(|generation| Some((generation, "mrt_bgp4mp_state_generation_advance")))
             .ok_or_else(|| {
                 bad(
@@ -563,25 +532,18 @@ pub(crate) fn bgp4mp_reset_generation(
                     "state event generation is absent",
                 )
             }),
-        ("message", "decoded_notification_reset") => {
-            let detail = value_at(event, "detail").ok_or_else(|| {
+        (Bgp4mpEventKind::Message, ParseStatus::DecodedNotificationReset) => event
+            .next_generation
+            .map(|generation| Some((generation, "mrt_bgp4mp_notification_generation_advance")))
+            .ok_or_else(|| {
                 bad(
                     "bgp_mrt_generation_boundary",
                     record_index,
-                    "NOTIFICATION reset detail is absent",
+                    "NOTIFICATION next generation is absent",
                 )
-            })?;
-            number_at(detail, "next_generation")
-                .map(|generation| Some((generation, "mrt_bgp4mp_notification_generation_advance")))
-                .ok_or_else(|| {
-                    bad(
-                        "bgp_mrt_generation_boundary",
-                        record_index,
-                        "NOTIFICATION next generation is absent",
-                    )
-                })
-        }
-        ("message", "quarantined_session_reset") => number_at(event, "generation")
+            }),
+        (Bgp4mpEventKind::Message, ParseStatus::QuarantinedSessionReset) => event
+            .generation
             .and_then(|generation| generation.checked_add(1))
             .map(|generation| Some((generation, "mrt_bgp4mp_malformed_update_generation_advance")))
             .ok_or_else(|| {

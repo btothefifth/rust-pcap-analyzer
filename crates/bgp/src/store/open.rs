@@ -337,7 +337,7 @@ impl SourceReplay for mrt_blob::MrtReplayArchive {
             out.write_all(line(&record)?.as_bytes())?;
         }
         for event in &self.bgp4mp_events {
-            out.write_all(line(event)?.as_bytes())?;
+            out.write_all(line(event.json())?.as_bytes())?;
         }
         for (observation_index, observation) in self.state.observations().iter().enumerate() {
             out.write_all(

@@ -1,10 +1,10 @@
 //! Sealed raw BMP file evidence. Fresh replay always verifies and reparses bytes.
 use crate::import::bmp::container::{self as bgp_bmp, BmpBatch, BmpLimits, BmpSource};
+use crate::import::event::BmpEvent;
 use crate::model::source::ImportContext;
 use crate::rib::adj_rib_in::{AdjRibIn, RibEvent, RibEventKind, RibScope};
 use crate::rib::legacy::candidate_state::{CandidateState, Observation};
 use crate::session::observer::SourcePartition;
-use crate::util::value_at;
 use crate::wire::PeerRelationship;
 use pcap_evidence_core::depth::{bad, Limits};
 use pcap_evidence_core::sealed::{self, Fault, LabelPolicy};
@@ -50,7 +50,9 @@ pub struct BmpReplayArchive {
     pub receipt: BmpStoreReceipt,
     pub state: CandidateState,
     pub bmp_rib: AdjRibIn,
-    pub bmp_events: Vec<Json>,
+    /// BMP replay events in source order; each renders its `bmp-event.v1`
+    /// document through `json()`.
+    pub bmp_events: Vec<BmpEvent>,
     pub source_events: Vec<crate::import::context::ImportedSourceEvent>,
     pub peer_relationship: Option<PeerRelationship>,
     batch: BmpBatch,
@@ -66,7 +68,7 @@ impl BmpReplayArchive {
                 .ok_or_else(|| Error::limit("bmp_source_event_retained"))
         })?;
         let event_bytes = self.bmp_events.iter().try_fold(0usize, |used, event| {
-            used.checked_add(event.encoded_len_bounded(usize::MAX)?)
+            used.checked_add(event.json().encoded_len_bounded(usize::MAX)?)
                 .ok_or_else(|| Error::limit("bmp_replay_retained"))
         })?;
         self.state
@@ -112,7 +114,10 @@ impl BmpReplayArchive {
             ),
             ("candidate_state", self.state.json()),
             ("bmp_rib", self.bmp_rib_json(None)),
-            ("bmp_events", Json::array(self.bmp_events.iter().cloned())),
+            (
+                "bmp_events",
+                Json::array(self.bmp_events.iter().map(|event| event.json().clone())),
+            ),
         ])
     }
     /// Convenience tree construction; normal queries use the bounded writer.
@@ -141,7 +146,7 @@ impl BmpReplayArchive {
                     self.bmp_events
                         .iter()
                         .filter(|event| event_matches(event, session))
-                        .cloned(),
+                        .map(|event| event.json().clone()),
                 ),
             ),
             ("observations", Json::array(observations)),
@@ -150,24 +155,19 @@ impl BmpReplayArchive {
         ]))
     }
 }
-fn event_matches(event: &Json, session: &str) -> bool {
-    if let Some(Json::Array(scopes)) =
-        value_at(event, "detail").and_then(|detail| value_at(detail, "affected_scopes"))
-    {
+fn event_matches(event: &BmpEvent, session: &str) -> bool {
+    if let Some(scopes) = &event.affected_scopes {
         // An explicit inventory owns membership, including an empty inventory.
         // A base label must not admit a policy stream first seen after this cut.
         return scopes.iter().any(|scope| {
-            if let Some(Json::String(label)) = value_at(scope, "session") {
-                label == session
-                    || label
-                        .strip_prefix(session)
-                        .is_some_and(|suffix| matches!(suffix, ":pre" | ":post"))
-            } else {
-                false
-            }
+            scope.session == session
+                || scope
+                    .session
+                    .strip_prefix(session)
+                    .is_some_and(|suffix| matches!(suffix, ":pre" | ":post"))
         });
     }
-    if let Some(Json::String(label)) = value_at(event, "session") {
+    if let Some(label) = &event.session {
         label == session
             || session
                 .strip_prefix(label.as_str())
@@ -318,7 +318,10 @@ fn build_archive(
             bmp_limits.peers,
             &mut decoder,
         )?;
-        let event_bytes = replay.event.encoded_len_bounded(limits.output_bytes)?;
+        let event_bytes = replay
+            .event
+            .json()
+            .encoded_len_bounded(limits.output_bytes)?;
         retained = retained
             .checked_add(event_bytes)
             .filter(|n| *n <= limits.retained_bytes)
@@ -407,7 +410,7 @@ fn build_archive(
             None,
             cuts,
             Vec::new(),
-            replay.event.clone(),
+            replay.event.json().clone(),
         )?;
         retain_imported_event(
             container,
@@ -453,7 +456,10 @@ fn build_archive(
                 }
             };
             let clone_charge = imported_event_parts_charge(
-                replay.event.encoded_len_bounded(limits.input_bytes)?,
+                replay
+                    .event
+                    .json()
+                    .encoded_len_bounded(limits.input_bytes)?,
                 context
                     .retained_charge()?
                     .saturating_add(batch.source.source_id.len())
@@ -489,7 +495,7 @@ fn build_archive(
                 Some(context.clone()),
                 Vec::new(),
                 Vec::new(),
-                replay.event.clone(),
+                replay.event.json().clone(),
             )?;
             retain_imported_event(
                 source_event,

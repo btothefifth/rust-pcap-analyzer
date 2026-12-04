@@ -8,6 +8,7 @@ use super::{
     HeldBase, MrtReplayArchive, MrtReplayOptions, MrtStoreReceipt, SourceEventDraft,
 };
 use crate::import::context::ImportedSourceEvent;
+use crate::import::event::Bgp4mpEvent;
 use crate::import::mrt::container::{Bgp4mpPayload, MrtBatch, MrtBody};
 use crate::model::source::{
     ImportContext, ImportContinuityCut, ImportPartition, ImportedSourceEventKind,
@@ -17,7 +18,6 @@ use crate::rib::legacy::candidate_state::{CandidateState, Observation, Observati
 use crate::store::rib_support;
 use crate::wire::SourceKind;
 use pcap_evidence_core::depth::{bad, Limits};
-use pcap_evidence_core::json::Json;
 use pcap_evidence_core::{sha256, Error, Result};
 use std::collections::BTreeMap;
 
@@ -48,7 +48,7 @@ struct MrtArchiveBuilder<'source> {
     bgp4mp_rib_work: usize,
     candidates: Vec<CollectorCandidate>,
     bgp4mp_candidates: Vec<Bgp4mpCandidate>,
-    bgp4mp_events: Vec<Json>,
+    bgp4mp_events: Vec<Bgp4mpEvent>,
     bgp4mp_event_bytes: usize,
     source_events: Vec<ImportedSourceEvent>,
     source_event_bytes: usize,
@@ -501,8 +501,7 @@ impl<'source> MrtArchiveBuilder<'source> {
                     .checked_add(rib_support::reset_native_scopes(
                         &mut self.bgp4mp_rib,
                         event,
-                        record_index,
-                        record,
+                        (&self.batch.source, record_index, record),
                         &mut native_continuity,
                         admission.footprint(
                             &self.imported_sessions,
@@ -589,6 +588,7 @@ impl<'source> MrtArchiveBuilder<'source> {
                     .checked_add(rib_support::quarantine_event(
                         &mut self.bgp4mp_rib,
                         event,
+                        (&self.batch.source, record_index, record),
                         &self.bgp4mp_contexts,
                         &mut native_continuity,
                         admission.footprint(
@@ -673,35 +673,36 @@ impl<'source> MrtArchiveBuilder<'source> {
                     crate::rib::adj_rib_in::RibEventKind::Reset { .. }
                 )
             });
+        // A record without a replay event is referenced by its summary.
         let fallback = (events_before == self.bgp4mp_events.len()).then(|| record_json(record));
-        let references: &[Json] = fallback
-            .as_ref()
-            .map_or(&self.bgp4mp_events[events_before..], std::slice::from_ref);
-        for (reference_index, reference) in references.iter().enumerate() {
-            let context = if fallback.is_none() {
-                self.imported_sessions.source_context(
+        let references = fallback.iter().map(|summary| (summary, None)).chain(
+            self.bgp4mp_events[events_before..]
+                .iter()
+                .map(|event| (event.json(), Some(event))),
+        );
+        for (reference_index, (reference, event)) in references.enumerate() {
+            let context = match event {
+                Some(event) => self.imported_sessions.source_context(
                     &self.batch,
                     record_index,
                     record,
-                    reference,
+                    event,
                     &self.limits,
-                )?
-            } else {
-                None
+                )?,
+                None => None,
             };
-            let kind = if fallback.is_none() {
-                self.imported_sessions.source_event_kind(
+            let kind = match event {
+                Some(event) => self.imported_sessions.source_event_kind(
                     record,
-                    reference,
+                    event,
                     boundary,
                     context.is_some(),
-                )
-            } else {
-                match &record.body {
+                ),
+                None => match &record.body {
                     MrtBody::PeerIndex(_) => ImportedSourceEventKind::SessionMetadata,
                     MrtBody::Rib(_) => ImportedSourceEventKind::Update,
                     _ => ImportedSourceEventKind::Opaque,
-                }
+                },
             };
             let base = HeldBase {
                 retained: source_event_held_base(source_event_base, &record_cuts)?,

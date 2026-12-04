@@ -1,9 +1,9 @@
 //! Bounded, byte-compatible projections without an archive-sized JSON tree.
 use super::{record_json, MrtReplayArchive, REPLAY_SCHEMA};
+use crate::import::event::Bgp4mpEvent;
 use crate::rib::adj_rib_in::AdjRibIn;
 use crate::rib::legacy::candidate_state::PrefixIdentity;
 use crate::store::rib_support;
-use crate::util::{text_at, value_at};
 use pcap_evidence_core::depth::bad;
 use pcap_evidence_core::json::Json;
 use pcap_evidence_core::{Error, ErrorCode, Result};
@@ -12,24 +12,17 @@ use std::io::Write;
 
 /// Include the original source event without selecting a winner or rewriting
 /// its label when the queried real session belongs to its affected inventory.
-fn event_affects_session(event: &Json, session: &str) -> bool {
-    if text_at(event, "session") == Some(session) {
+fn event_affects_session(event: &Bgp4mpEvent, session: &str) -> bool {
+    if event.session.as_deref() == Some(session) {
         return true;
     }
-    if !matches!(
-        text_at(event, "parse_status"),
-        Some("quarantined_ambiguous_session" | "quarantined_coverage_unknown")
-    ) {
+    if !event.status.names_affected_scopes() {
         return false;
     }
-    let Some(Json::Array(scopes)) =
-        value_at(event, "detail").and_then(|detail| value_at(detail, "affected_scopes"))
-    else {
-        return false;
-    };
-    scopes
-        .iter()
-        .any(|scope| text_at(scope, "session") == Some(session))
+    event
+        .affected_scopes
+        .as_ref()
+        .is_some_and(|scopes| scopes.iter().any(|scope| scope.session == session))
 }
 
 pub(crate) struct Projection<'a> {
@@ -410,7 +403,7 @@ impl MrtReplayArchive {
             if index != 0 {
                 out.raw(",")?;
             }
-            out.value_ref(event)?;
+            out.value_ref(event.json())?;
         }
         out.raw("]")?;
         out.field("candidate_state", false)?;
@@ -589,7 +582,7 @@ impl MrtReplayArchive {
                 out.raw(",")?;
             }
             first = false;
-            out.value_ref(event)?;
+            out.value_ref(event.json())?;
         }
         out.raw("]")?;
         out.field("endpoint_state_claimed", false)?;

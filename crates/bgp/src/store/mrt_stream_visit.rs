@@ -325,7 +325,7 @@ pub fn visit_verified<R: Read + Seek, F: FnMut(StreamEvent<'_>) -> Result<()>>(
                         ordinal,
                         record,
                         entry: None,
-                        event: &replay.event,
+                        event: replay.event.json(),
                         observation: replay.observation.as_ref(),
                         continuity_cuts: &cuts,
                     };
@@ -343,7 +343,7 @@ pub fn visit_verified<R: Read + Seek, F: FnMut(StreamEvent<'_>) -> Result<()>>(
                         ordinal,
                         record,
                         entry: None,
-                        event: &event,
+                        event: event.json(),
                         observation: None,
                         continuity_cuts: &cuts,
                     };
@@ -365,7 +365,7 @@ pub fn visit_verified<R: Read + Seek, F: FnMut(StreamEvent<'_>) -> Result<()>>(
                     ordinal,
                     record,
                     entry: None,
-                    event: &event,
+                    event: event.json(),
                     observation: None,
                     continuity_cuts: &cuts,
                 };

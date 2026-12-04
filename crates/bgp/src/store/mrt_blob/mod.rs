@@ -12,6 +12,7 @@ pub(crate) mod output;
 pub use io_support::read_source;
 
 use crate::import::context::{ImportedSourceEvent, SourceEventIdentity};
+use crate::import::event::Bgp4mpEvent;
 use crate::import::mrt::container::{
     Bgp4mpPayload, MrtBatch, MrtBody, MrtLimits, MrtRecord, MrtSource, Rib,
 };
@@ -24,7 +25,7 @@ use crate::rib::legacy::candidate_state::{
     CandidateState, Observation, PrefixIdentity, RoutePathId,
 };
 use crate::store::rib_support::{self, bgp4mp_reset_generation};
-use crate::util::{require_sha256_hex, text_at};
+use crate::util::require_sha256_hex;
 use crate::wire::{self as bgp, RouteAction, SourceKind};
 use pcap_evidence_core::depth::{bad, Limits};
 use pcap_evidence_core::sealed::{self, Fault, Label, LabelPolicy, Part};
@@ -218,7 +219,9 @@ pub struct MrtReplayArchive {
     pub peer_relationship: Option<bgp::PeerRelationship>,
     pub candidates: Vec<CollectorCandidate>,
     pub bgp4mp_candidates: Vec<Bgp4mpCandidate>,
-    pub bgp4mp_events: Vec<Json>,
+    /// BGP4MP session events in source order; each renders its
+    /// `mrt-session-event.v1` document through `json()`.
+    pub bgp4mp_events: Vec<Bgp4mpEvent>,
     /// Producer-owned source occurrences, including route-free and rejected rows.
     pub source_events: Vec<ImportedSourceEvent>,
     pub opaque_records: u64,
@@ -272,7 +275,7 @@ impl MrtReplayArchive {
             ),
             (
                 "bgp4mp_events",
-                Json::array(self.bgp4mp_events.iter().cloned()),
+                Json::array(self.bgp4mp_events.iter().map(|event| event.json().clone())),
             ),
             ("candidate_state", self.state.json()),
             ("bgp4mp_adj_rib_in", self.bgp4mp_rib_json(None)),
@@ -985,7 +988,7 @@ struct Bgp4mpGenerationBoundaryInput<'a> {
     batch: &'a MrtBatch,
     record_index: usize,
     record: &'a crate::import::mrt::container::MrtRecord,
-    event: &'a Json,
+    event: &'a Bgp4mpEvent,
     limits: &'a Limits,
 }
 
@@ -1003,22 +1006,15 @@ fn append_bgp4mp_generation_boundaries(input: Bgp4mpGenerationBoundaryInput<'_>)
     let Some((generation, reason)) = bgp4mp_reset_generation(event, record_index)? else {
         return Ok(());
     };
-    let session = text_at(event, "session").ok_or_else(|| {
+    // The replay built `event` from this batch's record, so its source and
+    // checkpoint labels are this batch's.
+    let session = event.session.as_deref().ok_or_else(|| {
         bad(
             "bgp_mrt_generation_boundary",
             record_index,
             "reset event has no session identity",
         )
     })?;
-    if text_at(event, "source_id") != Some(batch.source.source_id.as_str())
-        || text_at(event, "checkpoint_id") != Some(batch.source.checkpoint_id.as_str())
-    {
-        return Err(bad(
-            "bgp_mrt_generation_boundary",
-            record_index,
-            "reset event does not belong to this exact source checkpoint",
-        ));
-    }
     let mut keys = Vec::new();
     keys.try_reserve(contexts.len())
         .map_err(|_| Error::limit("bgp_mrt_generation_contexts"))?;
@@ -1414,9 +1410,9 @@ fn retain_source_event(
 }
 
 fn retain_bgp4mp_event(
-    events: &mut Vec<Json>,
+    events: &mut Vec<Bgp4mpEvent>,
     total_bytes: &mut usize,
-    event: Json,
+    event: Bgp4mpEvent,
     limits: &Limits,
 ) -> Result<()> {
     if events.len() >= limits.elements {
@@ -1426,7 +1422,9 @@ fn retain_bgp4mp_event(
         .retained_bytes
         .checked_sub(*total_bytes)
         .ok_or_else(|| Error::limit("bgp_mrt_retained"))?;
-    let size = event.encoded_len_bounded(remaining.min(limits.output_bytes))?;
+    let size = event
+        .json()
+        .encoded_len_bounded(remaining.min(limits.output_bytes))?;
     *total_bytes = total_bytes
         .checked_add(size)
         .filter(|bytes| *bytes <= limits.retained_bytes)
@@ -2130,7 +2128,7 @@ mod source_event_budget_tests {
         }
         let event_bytes = std::mem::size_of::<ImportedSourceEvent>()
             + std::mem::size_of::<Json>()
-            + heap(&replay.event)
+            + heap(replay.event.json())
             + c.source_id.len()
             + c.checkpoint_id.len()
             + cut_bytes;
@@ -2182,7 +2180,7 @@ mod source_event_budget_tests {
                     context: None,
                     cuts: &cuts,
                     native_continuity: &[],
-                    reference: &replay.event,
+                    reference: replay.event.json(),
                 },
                 &Limits {
                     retained_bytes: cap,

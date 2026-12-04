@@ -4,6 +4,9 @@
 //! OPEN and UPDATE parsers as packet-derived evidence and never manufactures
 //! packet IDs or captured-evidence carriers.
 use crate::budget::{walk, JsonCharges, Meter};
+use crate::import::event::{
+    affected_scopes_json, AffectedScope, Bgp4mpEvent, Bgp4mpEventKind, ParseStatus,
+};
 use crate::import::mrt::container::{Bgp4mp, Bgp4mpPayload, MrtBatch, MrtBody, MrtRecord};
 use crate::model::source::{
     ClockPolicy, ImportContext, ImportContinuityCut, ImportPartition, ImportedSourceEventKind,
@@ -11,7 +14,6 @@ use crate::model::source::{
 };
 use crate::render::route_evidence_v1 as render;
 use crate::session::layout::SessionState;
-use crate::util::{number_at, text_at, value_at};
 use crate::wire::{
     capture_semantic_identity, envelope, parse_update, producer, AttributeRange, DecodedUpdate,
     EnvelopeDetails, Interpretation, OpaqueNlriKind, OpenState, PeerRelationship, RouteRecord,
@@ -91,7 +93,7 @@ impl ReplayState {
         batch: &MrtBatch,
         record_index: usize,
         record: &MrtRecord,
-        event: &Json,
+        event: &Bgp4mpEvent,
         opaque_gap: Option<&ImportContinuityCut>,
         limits: &Limits,
     ) -> Result<(Vec<ImportContinuityCut>, usize)> {
@@ -104,8 +106,8 @@ impl ReplayState {
                 .checked_mul(2)
                 .ok_or_else(|| Error::limit("bgp_mrt_gap_work"))?,
         )?;
-        let session = text_at(event, "session");
-        let generation = number_at(event, "generation");
+        let session = event.session.as_deref();
+        let generation = event.generation;
         let mut discovered = None;
         if let (Some(session), Some(generation)) = (session, generation) {
             let recovered;
@@ -175,16 +177,11 @@ impl ReplayState {
                 self.sessions[index].continuity_generation = Some(next);
             }
         }
-        let status = text_at(event, "parse_status").unwrap_or("");
-        let rejected = status != "quarantined_session_reset"
-            && (status == "rejected" || status.starts_with("quarantined"));
-        let affected = if rejected
-            && matches!(
-                status,
-                "quarantined_ambiguous_session" | "quarantined_coverage_unknown"
-            ) {
-            match value_at(event, "detail").and_then(|detail| value_at(detail, "affected_scopes")) {
-                Some(Json::Array(scopes)) if scopes.len() <= limits.elements => Some(scopes),
+        let status = event.status;
+        let rejected = status != ParseStatus::QuarantinedSessionReset && status.is_rejection();
+        let affected = if rejected && status.names_affected_scopes() {
+            match &event.affected_scopes {
+                Some(scopes) if scopes.len() <= limits.elements => Some(scopes),
                 _ => {
                     return Err(bad(
                         "bgp_mrt_gap_scope",
@@ -200,7 +197,7 @@ impl ReplayState {
             generation: generation.unwrap_or(0),
             direction: None,
             record_id: format!("mrt-bgp4mp-quarantine:{record_index}:{}", record.sha256),
-            reason: format!("source_message_{status}"),
+            reason: format!("source_message_{}", status.as_str()),
             provenance: record_source_range(record)?,
         };
         let opaque_original = if let Some(gap) = opaque_gap {
@@ -240,8 +237,7 @@ impl ReplayState {
                 && if let Some(scopes) = affected {
                     charge_cut_work(&mut work, scopes.len())?;
                     scopes.iter().any(|scope| {
-                        text_at(scope, "session") == Some(known.as_str())
-                            && number_at(scope, "generation") == Some(context.generation)
+                        scope.session == *known && scope.generation == context.generation
                     })
                 } else {
                     session == Some(known.as_str()) && generation == Some(context.generation)
@@ -418,18 +414,13 @@ impl ReplayState {
         batch: &MrtBatch,
         record_index: usize,
         record: &MrtRecord,
-        event: &Json,
+        event: &Bgp4mpEvent,
         limits: &Limits,
     ) -> Result<Option<ImportContext>> {
-        let (Some(session), Some(generation)) =
-            (text_at(event, "session"), number_at(event, "generation"))
-        else {
+        let (Some(session), Some(generation)) = (event.session.as_deref(), event.generation) else {
             return Ok(None);
         };
-        if matches!(
-            text_at(event, "parse_status"),
-            Some("quarantined_ambiguous_session" | "quarantined_coverage_unknown")
-        ) {
+        if event.status.names_affected_scopes() {
             return Ok(None);
         }
         let recovered;
@@ -447,7 +438,7 @@ impl ReplayState {
         let Some(outer) = outer else {
             return Ok(None);
         };
-        let direction = number_at(event, "direction").and_then(|n| u8::try_from(n).ok());
+        let direction = event.direction;
         let mut context = import_context(
             RecordContext::new(batch, record_index, record, outer).event(
                 session,
@@ -465,30 +456,27 @@ impl ReplayState {
     pub(crate) fn source_event_kind(
         &self,
         record: &MrtRecord,
-        event: &Json,
+        event: &Bgp4mpEvent,
         boundary: bool,
         selected: bool,
     ) -> ImportedSourceEventKind {
         use ImportedSourceEventKind as Kind;
+        let status = event.status;
         let state_advanced = selected
             && matches!(&record.body, MrtBody::Bgp4mp(outer)
             if matches!(&outer.payload, Bgp4mpPayload::State { old, new }
                 if *new == 1 || (*old == 4 && *new == 3)
-                    || matches!(text_at(event, "parse_status"), Some("rejected" | "quarantined"))));
+                    || matches!(status, ParseStatus::Rejected | ParseStatus::Quarantined)));
         if boundary
             || state_advanced
             || matches!(
-                text_at(event, "parse_status"),
-                Some("decoded_notification_reset" | "quarantined_session_reset")
+                status,
+                ParseStatus::DecodedNotificationReset | ParseStatus::QuarantinedSessionReset
             )
         {
             return Kind::GenerationBoundary;
         }
-        if text_at(event, "parse_status").is_some_and(|status| {
-            status == "rejected"
-                || status.starts_with("quarantined")
-                || status == "opaque_update_continuity_gap"
-        }) {
+        if status.is_rejection() || status == ParseStatus::OpaqueUpdateContinuityGap {
             return Kind::ContinuityGap;
         }
         match &record.body {
@@ -607,11 +595,6 @@ impl ImportedSession {
     }
 }
 
-struct AffectedScope {
-    session: String,
-    generation: u64,
-}
-
 enum SessionResolution {
     Selected(usize),
     Ambiguous(Vec<AffectedScope>),
@@ -653,38 +636,31 @@ fn affected_scopes(
     Ok(scopes)
 }
 
-fn affected_json(scopes: Vec<AffectedScope>) -> Json {
-    Json::array(scopes.into_iter().map(|scope| {
-        Json::object([
-            ("session", scope.session.into()),
-            ("generation", scope.generation.into()),
-        ])
-    }))
-}
-
 fn ambiguous_event(
     source: RecordContext<'_>,
     direction: Option<u8>,
-    kind: &str,
+    kind: Bgp4mpEventKind,
     scopes: Vec<AffectedScope>,
     range: Option<SourceRange>,
-) -> Json {
-    event_json(
+) -> Bgp4mpEvent {
+    let mut event = event_json(
         source.event(
             &ambiguous_session_key(source.batch, source.outer),
             direction,
             0,
         ),
         kind,
-        "quarantined_ambiguous_session",
+        ParseStatus::QuarantinedAmbiguousSession,
         vec!["ambiguous_bgp4mp_session_identity"],
         Some(Json::object([
             ("coverage_scope", "compatible_sessions".into()),
-            ("affected_scopes", affected_json(scopes)),
+            ("affected_scopes", affected_scopes_json(&scopes)),
             ("decoder_generation_advanced", false.into()),
         ])),
         range,
-    )
+    );
+    event.affected_scopes = Some(scopes);
+    event
 }
 
 #[derive(Default)]
@@ -741,7 +717,7 @@ fn compatible_value<T: Copy + Eq>(left: Option<T>, right: Option<T>) -> bool {
 }
 
 pub(crate) struct ReplayRecord {
-    pub event: Json,
+    pub event: Bgp4mpEvent,
     pub observation: Option<Json>,
     pub continuity_gap: Option<ImportContinuityCut>,
 }
@@ -795,7 +771,7 @@ pub(crate) fn replay_state_record(
     record: &MrtRecord,
     limits: &Limits,
     state: &mut ReplayState,
-) -> Result<Json> {
+) -> Result<Bgp4mpEvent> {
     let MrtBody::Bgp4mp(outer) = &record.body else {
         return Err(bad("bgp_mrt_state", record_index, "record is not BGP4MP"));
     };
@@ -812,29 +788,35 @@ pub(crate) fn replay_state_record(
     let session_index = match resolve_session(batch, outer, limits, state)? {
         SessionResolution::Selected(index) => index,
         SessionResolution::Ambiguous(scopes) => {
-            return Ok(ambiguous_event(source, None, "state_change", scopes, None))
+            return Ok(ambiguous_event(
+                source,
+                None,
+                Bgp4mpEventKind::StateChange,
+                scopes,
+                None,
+            ))
         }
     };
     let key = state.sessions[session_index].id.clone();
     let session = &mut state.sessions[session_index];
     let mut issues = Vec::new();
-    let mut parse_status = "reported_transition";
+    let mut parse_status = ParseStatus::ReportedTransition;
 
     if !(1..=6).contains(&old) || !(1..=6).contains(&new) {
         issues.push("invalid_fsm_state_value");
-        parse_status = "rejected";
+        parse_status = ParseStatus::Rejected;
         session.decoder.reset()?;
         session.fsm = None;
         session.state_conflict = true;
     } else if !valid_fsm_transition(old, new) {
         issues.push("illegal_reported_fsm_transition");
-        parse_status = "quarantined";
+        parse_status = ParseStatus::Quarantined;
         session.decoder.reset()?;
         session.fsm = None;
         session.state_conflict = true;
     } else if session.fsm.is_some_and(|prior| prior != old) {
         issues.push("reported_old_state_conflicts_with_prior_new_state");
-        parse_status = "quarantined";
+        parse_status = ParseStatus::Quarantined;
         session.decoder.reset()?;
         session.fsm = None;
         session.state_conflict = true;
@@ -860,7 +842,7 @@ pub(crate) fn replay_state_record(
     let generation = session.decoder.generation();
     Ok(event_json(
         source.event(&key, None, generation),
-        "state_change",
+        Bgp4mpEventKind::StateChange,
         parse_status,
         issues,
         Some(Json::object([
@@ -903,7 +885,7 @@ pub(crate) fn replay_message_record(
                 event: ambiguous_event(
                     source,
                     Some(direction),
-                    "message",
+                    Bgp4mpEventKind::Message,
                     scopes,
                     Some(message_range),
                 ),
@@ -929,7 +911,7 @@ pub(crate) fn replay_message_record(
                 event: rejected_message_event(
                     source.event(&key, Some(direction), session.decoder.generation()),
                     &message_range,
-                    "rejected",
+                    ParseStatus::Rejected,
                     "bgp4mp_message_frame_rejected",
                     &error,
                 ),
@@ -954,7 +936,7 @@ pub(crate) fn replay_message_record(
                             event: rejected_message_event(
                                 source.event(&key, Some(direction), generation),
                                 &message_range,
-                                "rejected",
+                                ParseStatus::Rejected,
                                 "bgp4mp_open_rejected",
                                 &error,
                             ),
@@ -1002,11 +984,11 @@ pub(crate) fn replay_message_record(
             let (_, basis) = crate::session::layout::layout_evidence(&session.decoder, true);
             let event = event_json(
                 source.event(&key, Some(direction), generation),
-                "message",
+                Bgp4mpEventKind::Message,
                 if opening_state_known {
-                    "decoded_open"
+                    ParseStatus::DecodedOpen
                 } else {
-                    "quarantined_open_fsm_state"
+                    ParseStatus::QuarantinedOpenFsmState
                 },
                 issues,
                 Some(Json::object([
@@ -1028,8 +1010,8 @@ pub(crate) fn replay_message_record(
                 return Ok(ReplayRecord {
                     event: event_json(
                         source.event(&key, Some(direction), generation),
-                        "message",
-                        "quarantined",
+                        Bgp4mpEventKind::Message,
+                        ParseStatus::Quarantined,
                         issues,
                         Some(Json::object([
                             ("capability_context_basis", capability_basis.into()),
@@ -1049,8 +1031,8 @@ pub(crate) fn replay_message_record(
                 return Ok(ReplayRecord {
                     event: event_json(
                         source.event(&key, Some(direction), generation),
-                        "message",
-                        "quarantined",
+                        Bgp4mpEventKind::Message,
+                        ParseStatus::Quarantined,
                         issues,
                         Some(Json::object([
                             ("capability_context_basis", capability_basis.into()),
@@ -1071,8 +1053,8 @@ pub(crate) fn replay_message_record(
                 return Ok(ReplayRecord {
                     event: event_json(
                         source.event(&key, Some(direction), generation),
-                        "message",
-                        "quarantined",
+                        Bgp4mpEventKind::Message,
+                        ParseStatus::Quarantined,
                         issues,
                         Some(Json::object([
                             ("capability_context_basis", capability_basis.into()),
@@ -1110,7 +1092,7 @@ pub(crate) fn replay_message_record(
                             event: rejected_message_event(
                                 source.event(&key, Some(direction), generation),
                                 &message_range,
-                                "rejected",
+                                ParseStatus::Rejected,
                                 "bgp4mp_update_rejected",
                                 &error,
                             ),
@@ -1148,8 +1130,8 @@ pub(crate) fn replay_message_record(
                 return Ok(ReplayRecord {
                     event: event_json(
                         source.event(&key, Some(direction), generation),
-                        "message",
-                        "quarantined",
+                        Bgp4mpEventKind::Message,
+                        ParseStatus::Quarantined,
                         issues,
                         Some(update_detail(
                             &parsed,
@@ -1170,8 +1152,8 @@ pub(crate) fn replay_message_record(
                 return Ok(ReplayRecord {
                     event: event_json(
                         source.event(&key, Some(direction), generation),
-                        "message",
-                        "quarantined_session_reset",
+                        Bgp4mpEventKind::Message,
+                        ParseStatus::QuarantinedSessionReset,
                         issues,
                         Some(update_detail(
                             &parsed,
@@ -1246,11 +1228,11 @@ pub(crate) fn replay_message_record(
             Ok(ReplayRecord {
                 event: event_json(
                     source.event(&key, Some(direction), generation),
-                    "message",
+                    Bgp4mpEventKind::Message,
                     if route_projection_incomplete(&parsed) {
-                        "opaque_update_continuity_gap"
+                        ParseStatus::OpaqueUpdateContinuityGap
                     } else {
-                        "decoded_update_candidate"
+                        ParseStatus::DecodedUpdateCandidate
                     },
                     event_issues,
                     Some(Json::object([
@@ -1283,7 +1265,7 @@ pub(crate) fn replay_message_record(
                     event: rejected_message_event(
                         source.event(&key, Some(direction), generation),
                         &message_range,
-                        "rejected",
+                        ParseStatus::Rejected,
                         "bgp4mp_notification_rejected",
                         &error,
                     ),
@@ -1293,23 +1275,26 @@ pub(crate) fn replay_message_record(
             }
             session.decoder.reset()?;
             session.fsm = None;
+            let next_generation = session.decoder.generation();
+            let mut event = event_json(
+                source.event(&key, Some(direction), generation),
+                Bgp4mpEventKind::Message,
+                ParseStatus::DecodedNotificationReset,
+                Vec::new(),
+                Some(Json::object([
+                    ("error_code", bytes[19].into()),
+                    ("error_subcode", bytes[20].into()),
+                    (
+                        "data_sha256",
+                        sha256::hex(&sha256::digest(&bytes[21..])).into(),
+                    ),
+                    ("next_generation", next_generation.into()),
+                ])),
+                Some(message_range),
+            );
+            event.next_generation = Some(next_generation);
             Ok(ReplayRecord {
-                event: event_json(
-                    source.event(&key, Some(direction), generation),
-                    "message",
-                    "decoded_notification_reset",
-                    Vec::new(),
-                    Some(Json::object([
-                        ("error_code", bytes[19].into()),
-                        ("error_subcode", bytes[20].into()),
-                        (
-                            "data_sha256",
-                            sha256::hex(&sha256::digest(&bytes[21..])).into(),
-                        ),
-                        ("next_generation", session.decoder.generation().into()),
-                    ])),
-                    Some(message_range),
-                ),
+                event,
                 observation: None,
                 continuity_gap: None,
             })
@@ -1321,7 +1306,7 @@ pub(crate) fn replay_message_record(
                     event: rejected_message_event(
                         source.event(&key, Some(direction), generation),
                         &message_range,
-                        "rejected",
+                        ParseStatus::Rejected,
                         "bgp4mp_keepalive_rejected",
                         &error,
                     ),
@@ -1345,11 +1330,11 @@ pub(crate) fn replay_message_record(
             Ok(ReplayRecord {
                 event: event_json(
                     source.event(&key, Some(direction), generation),
-                    "message",
+                    Bgp4mpEventKind::Message,
                     if accepted_state {
-                        "decoded_keepalive"
+                        ParseStatus::DecodedKeepalive
                     } else {
-                        "quarantined_keepalive_fsm_state"
+                        ParseStatus::QuarantinedKeepaliveFsmState
                     },
                     if accepted_state {
                         Vec::new()
@@ -1370,7 +1355,7 @@ pub(crate) fn replay_message_record(
                     event: rejected_message_event(
                         source.event(&key, Some(direction), generation),
                         &message_range,
-                        "rejected",
+                        ParseStatus::Rejected,
                         "bgp4mp_route_refresh_rejected",
                         &error,
                     ),
@@ -1389,14 +1374,14 @@ pub(crate) fn replay_message_record(
             let subtype = bytes[21];
             let parse_status = if subtype > 2 {
                 issues.push("unknown_route_refresh_subtype_ignored");
-                "ignored_unknown_route_refresh_subtype"
+                ParseStatus::IgnoredUnknownRouteRefreshSubtype
             } else if !accepted_state {
-                "quarantined_route_refresh_fsm_state"
+                ParseStatus::QuarantinedRouteRefreshFsmState
             } else if matches!(subtype, 1 | 2) && !receiver_capability70 {
                 issues.push("enhanced_route_refresh_unresolved_context");
-                "quarantined_route_refresh_capability_context"
+                ParseStatus::QuarantinedRouteRefreshCapabilityContext
             } else {
-                "decoded_route_refresh"
+                ParseStatus::DecodedRouteRefresh
             };
             if !accepted_state {
                 issues.push("route_refresh_outside_established");
@@ -1404,7 +1389,7 @@ pub(crate) fn replay_message_record(
             Ok(ReplayRecord {
                 event: event_json(
                     source.event(&key, Some(direction), generation),
-                    "message",
+                    Bgp4mpEventKind::Message,
                     parse_status,
                     issues,
                     Some(Json::object([
@@ -1429,8 +1414,8 @@ pub(crate) fn replay_message_record(
         _ => Ok(ReplayRecord {
             event: event_json(
                 source.event(&key, Some(direction), generation),
-                "message",
-                "rejected",
+                Bgp4mpEventKind::Message,
+                ParseStatus::Rejected,
                 vec!["unsupported_bgp_message_type"],
                 Some(Json::object([("message_type", message_type.into())])),
                 Some(message_range),
@@ -1529,7 +1514,7 @@ pub(crate) fn replay_malformed_record(
     record: &MrtRecord,
     limits: &Limits,
     state: &mut ReplayState,
-) -> Result<Json> {
+) -> Result<Bgp4mpEvent> {
     if let Some(outer) = crate::import::mrt::container::malformed_bgp4mp_scope(record)? {
         let source = RecordContext::new(batch, record_index, record, &outer);
         let index = match resolve_session(batch, &outer, limits, state)? {
@@ -1538,7 +1523,7 @@ pub(crate) fn replay_malformed_record(
                 return Ok(ambiguous_event(
                     source,
                     None,
-                    "malformed_record",
+                    Bgp4mpEventKind::MalformedRecord,
                     scopes,
                     None,
                 ))
@@ -1548,8 +1533,8 @@ pub(crate) fn replay_malformed_record(
         session.clear_grammar();
         return Ok(event_json(
             source.event(&session.id, None, session.decoder.generation()),
-            "malformed_record",
-            "rejected",
+            Bgp4mpEventKind::MalformedRecord,
+            ParseStatus::Rejected,
             vec!["malformed_bgp4mp_record"],
             Some(Json::object([
                 ("coverage_scope", "validated_header_session".into()),
@@ -1562,7 +1547,7 @@ pub(crate) fn replay_malformed_record(
     for session in &mut state.sessions {
         session.clear_grammar();
     }
-    Ok(Json::object([
+    let rendered = Json::object([
         ("schema", "pcap-evidence.bgp.mrt-session-event.v1".into()),
         ("source_id", batch.source.source_id.clone().into()),
         ("checkpoint_id", batch.source.checkpoint_id.clone().into()),
@@ -1570,8 +1555,14 @@ pub(crate) fn replay_malformed_record(
         ("record_offset", record.offset.into()),
         ("record_sha256", record.sha256.clone().into()),
         ("record_range", range_json(&record_source_range(record)?)),
-        ("event_kind", "malformed_record".into()),
-        ("parse_status", "quarantined_coverage_unknown".into()),
+        (
+            "event_kind",
+            Bgp4mpEventKind::MalformedRecord.as_str().into(),
+        ),
+        (
+            "parse_status",
+            ParseStatus::QuarantinedCoverageUnknown.as_str().into(),
+        ),
         ("session", Json::Null),
         ("generation", Json::Null),
         ("direction", Json::Null),
@@ -1598,13 +1589,23 @@ pub(crate) fn replay_malformed_record(
             "detail",
             Json::object([
                 ("coverage_scope", "source_checkpoint".into()),
-                ("affected_scopes", affected_json(affected)),
+                ("affected_scopes", affected_scopes_json(&affected)),
                 ("decoder_generation_advanced", false.into()),
             ]),
         ),
         ("source_authenticated", false.into()),
         ("endpoint_state_claimed", false.into()),
-    ]))
+    ]);
+    Ok(Bgp4mpEvent {
+        kind: Bgp4mpEventKind::MalformedRecord,
+        status: ParseStatus::QuarantinedCoverageUnknown,
+        session: None,
+        generation: None,
+        direction: None,
+        affected_scopes: Some(affected),
+        next_generation: None,
+        rendered,
+    })
 }
 
 fn valid_fsm_transition(old: u16, new: u16) -> bool {
@@ -2063,14 +2064,17 @@ fn range_json(range: &SourceRange) -> Json {
     ])
 }
 
+/// One BGP4MP session event: the typed record and its rendered document,
+/// built from the same values. Ambiguous and NOTIFICATION events then set
+/// their affected scopes and next generation from the values they rendered.
 fn event_json(
     context: EventContext<'_>,
-    event_kind: &str,
-    parse_status: &str,
+    event_kind: Bgp4mpEventKind,
+    parse_status: ParseStatus,
     issues: Vec<&'static str>,
     detail: Option<Json>,
     message_range: Option<SourceRange>,
-) -> Json {
+) -> Bgp4mpEvent {
     let EventContext {
         source:
             RecordContext {
@@ -2083,7 +2087,7 @@ fn event_json(
         direction,
         generation,
     } = context;
-    Json::object([
+    let rendered = Json::object([
         ("schema", "pcap-evidence.bgp.mrt-session-event.v1".into()),
         ("source_id", batch.source.source_id.clone().into()),
         ("checkpoint_id", batch.source.checkpoint_id.clone().into()),
@@ -2094,8 +2098,8 @@ fn event_json(
             "record_range",
             record_source_range(record).map_or(Json::Null, |r| range_json(&r)),
         ),
-        ("event_kind", event_kind.into()),
-        ("parse_status", parse_status.into()),
+        ("event_kind", event_kind.as_str().into()),
+        ("parse_status", parse_status.as_str().into()),
         ("session", key.into()),
         ("generation", generation.into()),
         ("direction", direction.map_or(Json::Null, Json::from)),
@@ -2121,19 +2125,29 @@ fn event_json(
         ("detail", detail.unwrap_or(Json::Null)),
         ("source_authenticated", false.into()),
         ("endpoint_state_claimed", false.into()),
-    ])
+    ]);
+    Bgp4mpEvent {
+        kind: event_kind,
+        status: parse_status,
+        session: Some(key.to_owned()),
+        generation: Some(generation),
+        direction,
+        affected_scopes: None,
+        next_generation: None,
+        rendered,
+    }
 }
 
 fn rejected_message_event(
     context: EventContext<'_>,
     range: &SourceRange,
-    status: &str,
+    status: ParseStatus,
     issue: &'static str,
     error: &Error,
-) -> Json {
+) -> Bgp4mpEvent {
     event_json(
         context,
-        "message",
+        Bgp4mpEventKind::Message,
         status,
         vec![issue],
         Some(Json::object([
@@ -2393,7 +2407,7 @@ mod continuity_budget_tests {
     use super::*;
     use crate::import::mrt::container::{MrtLimits, MrtSource};
 
-    fn fixture() -> (MrtBatch, ReplayState, Json) {
+    fn fixture() -> (MrtBatch, ReplayState, Bgp4mpEvent) {
         let mut body = vec![0; 8];
         body.extend(7u16.to_be_bytes());
         body.extend(1u16.to_be_bytes());
@@ -2421,7 +2435,11 @@ mod continuity_budget_tests {
         let replay =
             replay_message_record(&batch, 0, &batch.records[0], range, &limits, &mut state)
                 .unwrap();
-        assert_eq!(text_at(&replay.event, "parse_status"), Some("rejected"));
+        assert_eq!(
+            crate::util::text_at(replay.event.json(), "parse_status"),
+            Some("rejected")
+        );
+        assert_eq!(replay.event.status, ParseStatus::Rejected);
         (batch, state, replay.event)
     }
 
@@ -2483,6 +2501,177 @@ mod continuity_budget_tests {
             if let Err(error) = result {
                 assert_eq!(error.field, "bgp_mrt_gap_work");
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod typed_event_tests {
+    use super::*;
+    use crate::import::mrt::container::{MrtLimits, MrtSource};
+    use crate::util::{number_at, text_at, value_at};
+    use std::collections::BTreeSet;
+
+    /// One BGP4MP record of `subtype` for peer/local 198.51.100.1/.2.
+    fn record(subtype: u16, peer_asn: u32, tail: &[u8]) -> Vec<u8> {
+        let mut body = peer_asn.to_be_bytes().to_vec();
+        body.extend(65000u32.to_be_bytes());
+        body.extend([0, 0, 0, 1, 198, 51, 100, 1, 198, 51, 100, 2]);
+        body.extend(tail);
+        let mut raw = 1u32.to_be_bytes().to_vec();
+        raw.extend(16u16.to_be_bytes());
+        raw.extend(subtype.to_be_bytes());
+        raw.extend(u32::try_from(body.len()).unwrap().to_be_bytes());
+        raw.extend(body);
+        raw
+    }
+    fn state(peer_asn: u32, old: u16, new: u16) -> Vec<u8> {
+        record(
+            5,
+            peer_asn,
+            &[old.to_be_bytes(), new.to_be_bytes()].concat(),
+        )
+    }
+    fn frame(kind: u8, body: &[u8]) -> Vec<u8> {
+        let mut b = vec![0xff; 16];
+        b.extend(u16::try_from(19 + body.len()).unwrap().to_be_bytes());
+        b.push(kind);
+        b.extend(body);
+        b
+    }
+    fn open(asn: u32) -> Vec<u8> {
+        let mut body = vec![4];
+        body.extend(u16::try_from(asn).unwrap().to_be_bytes());
+        body.extend([0, 90, 192, 0, 2, 9, 8, 2, 6, 65, 4]);
+        body.extend(asn.to_be_bytes());
+        frame(1, &body)
+    }
+
+    /// Replay `records` and check that every event's typed fields are the
+    /// values its rendered document carries (the values the replay read back
+    /// from the document before they were typed). Returns the statuses seen.
+    fn replay_and_compare(records: &[u8]) -> BTreeSet<&'static str> {
+        let batch = MrtBatch::parse(
+            records,
+            MrtSource {
+                source_id: "typed-source".into(),
+                checkpoint_id: "typed-checkpoint".into(),
+            },
+            &MrtLimits::default(),
+        )
+        .unwrap();
+        let limits = Limits::default();
+        let mut state = ReplayState::default();
+        let mut statuses = BTreeSet::new();
+        for (index, record) in batch.records.iter().enumerate() {
+            let event = match &record.body {
+                MrtBody::Bgp4mp(outer) => match outer.payload {
+                    Bgp4mpPayload::State { .. } => {
+                        replay_state_record(&batch, index, record, &limits, &mut state).unwrap()
+                    }
+                    Bgp4mpPayload::Message(_) => {
+                        let range = batch.bgp4mp_message_source_range(index).unwrap().unwrap();
+                        replay_message_record(&batch, index, record, range, &limits, &mut state)
+                            .unwrap()
+                            .event
+                    }
+                },
+                _ => replay_malformed_record(&batch, index, record, &limits, &mut state).unwrap(),
+            };
+            let json = event.json();
+            assert_eq!(text_at(json, "event_kind"), Some(event.kind.as_str()));
+            assert_eq!(text_at(json, "parse_status"), Some(event.status.as_str()));
+            assert_eq!(text_at(json, "session"), event.session.as_deref());
+            assert_eq!(number_at(json, "generation"), event.generation);
+            assert_eq!(
+                number_at(json, "direction").map(|d| u8::try_from(d).unwrap()),
+                event.direction
+            );
+            let detail = value_at(json, "detail");
+            assert_eq!(
+                detail.and_then(|detail| value_at(detail, "affected_scopes")),
+                event
+                    .affected_scopes
+                    .as_deref()
+                    .map(affected_scopes_json)
+                    .as_ref(),
+            );
+            assert_eq!(
+                event.affected_scopes.is_some(),
+                event.status.names_affected_scopes()
+            );
+            assert_eq!(
+                detail.and_then(|detail| number_at(detail, "next_generation")),
+                event.next_generation
+            );
+            statuses.insert(event.status.as_str());
+        }
+        statuses
+    }
+
+    #[test]
+    fn typed_event_fields_match_the_rendered_event() {
+        const A: u32 = 65001;
+        let update = frame(
+            2,
+            &[
+                &[0, 0, 0, 20][..],
+                &[0x40, 1, 1, 0],
+                &[0x40, 2, 6, 2, 1, 0, 0, 0xfd, 0xe9],
+                &[0x40, 3, 4, 192, 0, 2, 1],
+                &[24, 203, 0, 113],
+            ]
+            .concat(),
+        );
+        let unrecoverable = {
+            let mut raw = 1u32.to_be_bytes().to_vec();
+            raw.extend(16u16.to_be_bytes());
+            raw.extend(4u16.to_be_bytes());
+            raw.extend(3u32.to_be_bytes());
+            raw.extend([0, 0, 1]);
+            raw
+        };
+        let statuses = replay_and_compare(
+            &[
+                state(A, 1, 2),
+                state(A, 2, 4),
+                record(4, A, &open(A)),
+                record(7, A, &open(65000)),
+                state(A, 4, 5),
+                state(A, 5, 6),
+                record(4, A, &update),
+                record(4, A, &frame(4, &[])),
+                record(4, A, &frame(5, &[0, 1, 0, 1])),
+                record(4, A, &frame(5, &[0, 1, 1, 1])),
+                record(4, A, &frame(9, &[])),
+                record(4, A, &frame(3, &[6, 2])),
+                state(A, 6, 3),
+                state(A, 9, 1),
+                state(65002, 1, 2),
+                state(0, 1, 2),
+                record(4, 0, &frame(4, &[])),
+                record(5, A, &[0, 1]),
+                unrecoverable,
+            ]
+            .concat(),
+        );
+        for status in [
+            "reported_transition",
+            "decoded_open",
+            "decoded_update_candidate",
+            "decoded_keepalive",
+            "decoded_route_refresh",
+            "quarantined_route_refresh_capability_context",
+            "decoded_notification_reset",
+            "quarantined",
+            "rejected",
+            "quarantined_ambiguous_session",
+            "quarantined_coverage_unknown",
+        ] {
+            assert!(
+                statuses.contains(status),
+                "{status} not reached: {statuses:?}"
+            );
         }
     }
 }

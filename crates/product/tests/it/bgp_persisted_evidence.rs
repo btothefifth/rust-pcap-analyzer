@@ -621,7 +621,7 @@ fn bmp_monitoring_container_never_claims_embedded_kind_without_bound_observation
     assert_eq!(fs::read(&path).unwrap(), unchanged_source);
     for archive in [&archive, &replay] {
         assert_eq!(
-            get(&archive.bmp_events[4], "status"),
+            get(archive.bmp_events[4].json(), "status"),
             &Json::from("reported_peer_up")
         );
         for ordinal in [1usize, 2, 3, 5] {
@@ -650,11 +650,11 @@ fn bmp_monitoring_container_never_claims_embedded_kind_without_bound_observation
                     assert_eq!(containers[0].kind, ImportedSourceEventKind::SessionMetadata);
                     assert!(observations.is_empty());
                     assert_eq!(
-                        get(&archive.bmp_events[ordinal], "status"),
+                        get(archive.bmp_events[ordinal].json(), "status"),
                         &Json::from("quarantined_route_monitoring")
                     );
                     assert_eq!(
-                        get(&archive.bmp_events[ordinal], "issues"),
+                        get(archive.bmp_events[ordinal].json(), "issues"),
                         &Json::array([Json::from("missing_unambiguous_reported_peer_up")])
                     );
                 }
@@ -671,7 +671,7 @@ fn bmp_monitoring_container_never_claims_embedded_kind_without_bound_observation
                     assert_eq!(observed.routes().len(), 1);
                     assert_eq!(observed.routes()[0].prefix().address, "203.0.113.0");
                     assert_eq!(
-                        get(&archive.bmp_events[ordinal], "status"),
+                        get(archive.bmp_events[ordinal].json(), "status"),
                         &Json::from("decoded_route_monitoring_candidate")
                     );
                 }

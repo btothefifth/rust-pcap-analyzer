@@ -105,7 +105,7 @@ fn replay_source(input: &[u8]) -> bgp_mrt_store::MrtReplayArchive {
     fresh
 }
 fn last(archive: &bgp_mrt_store::MrtReplayArchive) -> &Json {
-    archive.bgp4mp_events.last().unwrap()
+    archive.bgp4mp_events.last().unwrap().json()
 }
 fn assert_event(archive: &bgp_mrt_store::MrtReplayArchive, expected: &str, wire: &[u8]) {
     let event = last(archive);
@@ -261,8 +261,8 @@ fn identical_receiver_open_occurrences_preserve_directional_refresh_authority() 
                 member(member(last(&archive), "detail"), "receiver_open_direction"),
                 &Json::from(u8::from(advertising_local))
             );
-            let first = &archive.bgp4mp_events[if advertising_local { 2 } else { 1 }];
-            let repeated = &archive.bgp4mp_events[3];
+            let first = archive.bgp4mp_events[if advertising_local { 2 } else { 1 }].json();
+            let repeated = archive.bgp4mp_events[3].json();
             for event in [first, repeated] {
                 assert_eq!(member(event, "parse_status"), &Json::from("decoded_open"));
                 assert_eq!(
@@ -328,8 +328,8 @@ fn different_receiver_open_bytes_cannot_supply_refresh_capability_authority() {
                 member(member(last(&archive), "detail"), "sender_layout_basis"),
                 &Json::from("ambiguous_receiver_open")
             );
-            let first = &archive.bgp4mp_events[if advertising_local { 2 } else { 1 }];
-            let alternative = &archive.bgp4mp_events[3];
+            let first = archive.bgp4mp_events[if advertising_local { 2 } else { 1 }].json();
+            let alternative = archive.bgp4mp_events[3].json();
             assert_eq!(member(first, "parse_status"), &Json::from("decoded_open"));
             assert_eq!(
                 member(alternative, "parse_status"),
@@ -449,7 +449,7 @@ fn tracked_route_refresh_dispositions_preserve_history_and_qualify_continuity() 
             sha256::hex(&sha256::digest(&update))
         );
         assert_eq!(
-            member(&after.bgp4mp_events[5], "parse_status"),
+            member(after.bgp4mp_events[5].json(), "parse_status"),
             &Json::from("decoded_update_candidate")
         );
         assert!(matches!(
@@ -572,10 +572,10 @@ fn reported_bmp_opens_cannot_qualify_route_refresh_as_route_monitoring() {
         bgp_bmp_store::replay(&path, 1 << 20, BmpLimits::default(), Limits::default()).unwrap();
     assert_eq!(archive.bmp_events, fresh.bmp_events);
     assert_eq!(
-        member(&fresh.bmp_events[0], "status"),
+        member(fresh.bmp_events[0].json(), "status"),
         &Json::from("reported_peer_up")
     );
-    for event in &fresh.bmp_events[1..] {
+    for event in fresh.bmp_events[1..].iter().map(|e| e.json()) {
         assert_eq!(member(event, "status"), &Json::from("opaque_quarantine"));
     }
     assert!(fresh.state.observations().is_empty());

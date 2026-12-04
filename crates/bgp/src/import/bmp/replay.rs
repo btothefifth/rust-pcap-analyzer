@@ -2,6 +2,7 @@
 use crate::import::bmp::container::{
     self as bgp_bmp, BmpBatch, BmpBody, BmpPeer, BmpPeerIdentity, BmpRecord,
 };
+use crate::import::event::{affected_scopes_json, AffectedScope, BmpEvent};
 use crate::import::mrt::bgp4mp_replay as mrt;
 use crate::model::source::{
     ClockPolicy, GenerationBoundary, ImportContext, ObservationClock, SourceBatch, SourceRange,
@@ -32,7 +33,7 @@ struct PeerState {
     context_unresolved: bool,
 }
 pub(crate) struct ReplayRecord {
-    pub event: Json,
+    pub event: BmpEvent,
     pub observations: Vec<Json>,
     pub gaps: Vec<ImportContext>,
 }
@@ -425,16 +426,15 @@ pub(crate) fn replay_record(
         affected = Some(scope_inventory(
             gaps.iter(),
             |context| context.session.len(),
-            |context| {
-                Json::object([
-                    ("session", context.session.clone().into()),
-                    ("generation", context.generation.into()),
-                ])
+            |context| AffectedScope {
+                session: context.session.clone(),
+                generation: context.generation,
             },
             limits,
         )?);
     }
-    if let Some(scopes) = affected {
+    if let Some(scopes) = &affected {
+        let scopes = affected_scopes_json(scopes);
         if let Json::Object(fields) = &mut details {
             fields
                 .try_reserve(1)
@@ -444,7 +444,7 @@ pub(crate) fn replay_record(
             details = Json::object([("affected_scopes", scopes)]);
         }
     }
-    let event = Json::object([
+    let rendered = Json::object([
         ("schema", "pcap-evidence.bgp.bmp-event.v1".into()),
         ("source_id", batch.source.source_id.clone().into()),
         ("checkpoint_id", batch.source.checkpoint_id.clone().into()),
@@ -455,7 +455,10 @@ pub(crate) fn replay_record(
             bgp_bmp::range_json(&batch.record_range(record)),
         ),
         ("message_type", record.message_type.into()),
-        ("session", session_label.map_or(Json::Null, Json::String)),
+        (
+            "session",
+            session_label.clone().map_or(Json::Null, Json::String),
+        ),
         ("generation", generation.into()),
         (
             "peer",
@@ -471,7 +474,11 @@ pub(crate) fn replay_record(
         ("endpoint_state_established", false.into()),
     ]);
     Ok(ReplayRecord {
-        event,
+        event: BmpEvent {
+            session: session_label,
+            affected_scopes: affected,
+            rendered,
+        },
         observations,
         gaps,
     })
@@ -481,9 +488,9 @@ pub(crate) fn replay_record(
 fn scope_inventory<T>(
     scopes: impl Iterator<Item = T> + Clone,
     label_length: impl Fn(&T) -> usize,
-    project: impl Fn(T) -> Json,
+    project: impl Fn(T) -> AffectedScope,
     limits: &Limits,
-) -> Result<Json> {
+) -> Result<Vec<AffectedScope>> {
     let mut count = 0usize;
     let mut bytes = 0usize;
     for scope in scopes.clone() {
@@ -505,12 +512,12 @@ fn scope_inventory<T>(
         .try_reserve_exact(count)
         .map_err(|_| Error::limit("bmp_affected_scopes"))?;
     values.extend(scopes.map(project));
-    Ok(Json::Array(values))
+    Ok(values)
 }
 fn affected_scopes<'a>(
     sessions: impl Iterator<Item = &'a PeerState> + Clone,
     limits: &Limits,
-) -> Result<Json> {
+) -> Result<Vec<AffectedScope>> {
     let scopes = sessions.flat_map(|session| {
         (0..2)
             .filter(move |stream| session.used_streams[*stream])
@@ -523,11 +530,9 @@ fn affected_scopes<'a>(
             5 + session.index.checked_ilog10().unwrap_or(0) as usize
                 + if *stream == 0 { 4 } else { 5 }
         },
-        |(session, stream)| {
-            Json::object([
-                ("session", stream_id(session, stream).into()),
-                ("generation", session.decoder.generation().into()),
-            ])
+        |(session, stream)| AffectedScope {
+            session: stream_id(session, stream),
+            generation: session.decoder.generation(),
         },
         limits,
     )

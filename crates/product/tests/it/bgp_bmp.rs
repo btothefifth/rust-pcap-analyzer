@@ -929,7 +929,7 @@ fn peer_down_closes_only_its_peer_and_reason_five_reports_coverage() {
         }
     }
     assert_eq!((active, superseded), (1, 2));
-    let last = archive.bmp_events.last().unwrap();
+    let last = archive.bmp_events.last().unwrap().json();
     assert_eq!(
         field(last, "status"),
         &Json::String("reported_coverage_close".into())
@@ -1002,7 +1002,7 @@ fn missing_peer_identity_marks_monitor_uncertainty_without_fabricated_reset() {
         .all(|e| e.status == RouteStatus::Unresolved));
     assert_eq!(
         field(
-            archive.bmp_events.last().unwrap(),
+            archive.bmp_events.last().unwrap().json(),
             "monitor_coverage_uncertain"
         ),
         &Json::Bool(true)
@@ -1153,7 +1153,7 @@ fn eor_zero_clock_and_monitor_termination_have_explicit_semantics() {
         .values()
         .all(|entry| entry.status == RouteStatus::Superseded));
     assert_eq!(
-        field(archive.bmp_events.last().unwrap(), "status"),
+        field(archive.bmp_events.last().unwrap().json(), "status"),
         &Json::String("quarantined_route_monitoring".into())
     );
 }
@@ -1324,11 +1324,11 @@ fn malformed_termination_requires_reason_gaps_context_and_valid_up_recovers() {
             .values()
             .all(|entry| entry.status == RouteStatus::Unresolved));
         assert_eq!(
-            field(&archive.bmp_events[2], "monitor_coverage_uncertain"),
+            field(archive.bmp_events[2].json(), "monitor_coverage_uncertain"),
             &Json::Bool(true)
         );
         assert_eq!(
-            field(&archive.bmp_events[3], "status"),
+            field(archive.bmp_events[3].json(), "status"),
             &Json::String("quarantined_route_monitoring".into())
         );
         assert!(archive
@@ -1339,7 +1339,7 @@ fn malformed_termination_requires_reason_gaps_context_and_valid_up_recovers() {
         let recovered = append(&[bytes, up(1), rm(1, 0, 3, true)]);
         let (_, archive) = store(&recovered);
         assert_eq!(
-            field(archive.bmp_events.last().unwrap(), "status"),
+            field(archive.bmp_events.last().unwrap().json(), "status"),
             &Json::String("decoded_route_monitoring_candidate".into())
         );
         assert!(archive
@@ -1356,7 +1356,7 @@ fn malformed_termination_requires_reason_gaps_context_and_valid_up_recovers() {
         rm(1, 0, 4, true),
     ]));
     assert_eq!(
-        field(&valid.bmp_events[2], "status"),
+        field(valid.bmp_events[2].json(), "status"),
         &Json::String("reported_monitor_termination".into())
     );
     assert!(valid
@@ -1392,11 +1392,11 @@ fn malformed_termination_requires_reason_gaps_context_and_valid_up_recovers() {
         .values()
         .all(|entry| entry.status == RouteStatus::Unresolved));
     assert_eq!(
-        field(&unknown.bmp_events[2], "monitor_coverage_uncertain"),
+        field(unknown.bmp_events[2].json(), "monitor_coverage_uncertain"),
         &Json::Bool(true)
     );
     assert_eq!(
-        field(&unknown.bmp_events[3], "status"),
+        field(unknown.bmp_events[3].json(), "status"),
         &Json::String("quarantined_route_monitoring".into())
     );
     assert!(unknown
@@ -1414,7 +1414,7 @@ fn malformed_termination_requires_reason_gaps_context_and_valid_up_recovers() {
         rm(1, 0, 2, false),
     ]));
     assert_eq!(
-        field(recovered.bmp_events.last().unwrap(), "status"),
+        field(recovered.bmp_events.last().unwrap().json(), "status"),
         &Json::String("decoded_route_monitoring_candidate".into())
     );
     assert!(recovered
@@ -1494,6 +1494,7 @@ fn final_combined_retention_exact_floor_and_one_below_are_atomic() {
     let event_bytes = archive
         .bmp_events
         .iter()
+        .map(|e| e.json())
         .map(|e| e.encode().len())
         .sum::<usize>();
     let typed_bytes = typed_source_logical_units(&archive);
@@ -1701,7 +1702,7 @@ fn assert_session_retains_bmp_event(
     assert_eq!(
         events
             .iter()
-            .any(|event| event == &archive.bmp_events[index]),
+            .any(|event| event == archive.bmp_events[index].json()),
         expected,
         "{session}: {}",
         query.encode()
@@ -1751,7 +1752,7 @@ fn malformed_peer_and_monitor_events_retain_actual_affected_session_queries() {
             malformed.clone(),
         ]);
         let (scratch, archive) = store(&bytes);
-        let event = &archive.bmp_events[6];
+        let event = archive.bmp_events[6].json();
         assert_eq!(field(event, "record_index"), &Json::Number(6));
         let range = archive.batch().record_range(&archive.batch().records[6]);
         assert_eq!(
@@ -1842,7 +1843,10 @@ fn lifecycle_event_scope_inventory_excludes_untouched_and_future_policy_streams(
         assert_session_retains_bmp_event(&archive, "bmp:0:post", 3, false);
         assert_session_retains_bmp_event(&archive, "bmp:1:pre", 3, false);
         assert_eq!(
-            field(field(&archive.bmp_events[3], "detail"), "affected_scopes"),
+            field(
+                field(archive.bmp_events[3].json(), "detail"),
+                "affected_scopes"
+            ),
             &Json::array([Json::object([
                 ("session", "bmp:0:pre".into()),
                 ("generation", 0u64.into())
@@ -1900,15 +1904,18 @@ fn scoped_opaque_event_retains_nonzero_generation_and_unmatched_peer_isolation()
         rm(1, 0, 8, false),
     ]));
     assert_eq!(
-        field(&archive.bmp_events[5], "session"),
+        field(archive.bmp_events[5].json(), "session"),
         &Json::String("bmp:0".into())
     );
     assert_eq!(
-        field(&archive.bmp_events[5], "generation"),
+        field(archive.bmp_events[5].json(), "generation"),
         &Json::Number(1)
     );
     assert_eq!(
-        field(field(&archive.bmp_events[5], "detail"), "affected_scopes"),
+        field(
+            field(archive.bmp_events[5].json(), "detail"),
+            "affected_scopes"
+        ),
         &Json::array([Json::object([
             ("session", "bmp:0:pre".into()),
             ("generation", 1u64.into())
@@ -1919,7 +1926,7 @@ fn scoped_opaque_event_retains_nonzero_generation_and_unmatched_peer_isolation()
     assert_session_retains_bmp_event(&archive, "bmp:0:pre", 5, true);
     assert_session_retains_bmp_event(&archive, "bmp:0:post", 5, false);
     assert_eq!(
-        field(archive.bmp_events.last().unwrap(), "status"),
+        field(archive.bmp_events.last().unwrap().json(), "status"),
         &Json::String("quarantined_route_monitoring".into())
     );
     assert_fresh_bmp_replay(&scratch, &archive);
@@ -1936,7 +1943,10 @@ fn fresh_peer_up_open_context_remains_visible_in_later_policy_stream() {
     assert_session_retains_bmp_event(&archive, "bmp:0:pre", 2, true);
     assert_session_retains_bmp_event(&archive, "bmp:0:post", 2, true);
     assert_eq!(
-        field(field(&archive.bmp_events[2], "detail"), "context_basis"),
+        field(
+            field(archive.bmp_events[2].json(), "detail"),
+            "context_basis"
+        ),
         &Json::String("bmp_reported_peer_up_opens".into())
     );
     assert_fresh_bmp_replay(&scratch, &archive);
@@ -1963,13 +1973,16 @@ fn empty_context_gap_inventory_does_not_claim_future_streams() {
                 BmpBody::PeerUp { .. }
             ));
             assert_eq!(
-                field(&archive.bmp_events[1], "status"),
+                field(archive.bmp_events[1].json(), "status"),
                 &Json::String("quarantined_peer_up".into())
             );
         }
         assert!(archive.bmp_rib.gaps().is_empty());
         assert_eq!(
-            field(field(&archive.bmp_events[1], "detail"), "affected_scopes"),
+            field(
+                field(archive.bmp_events[1].json(), "detail"),
+                "affected_scopes"
+            ),
             &Json::array([])
         );
         assert_session_retains_bmp_event(&archive, "bmp:0:pre", 1, false);
@@ -2004,11 +2017,14 @@ fn unknown_peer_down_reason_six_blocks_first_update_until_fresh_peer_up() {
     assert!(archive.bmp_rib.entries().is_empty());
     assert!(archive.bmp_rib.gaps().is_empty());
     assert_eq!(
-        field(field(&archive.bmp_events[1], "detail"), "affected_scopes"),
+        field(
+            field(archive.bmp_events[1].json(), "detail"),
+            "affected_scopes"
+        ),
         &Json::array([])
     );
     assert_eq!(
-        field(&archive.bmp_events[2], "status"),
+        field(archive.bmp_events[2].json(), "status"),
         &Json::String("quarantined_route_monitoring".into())
     );
     assert_fresh_bmp_replay(&scratch, &archive);
@@ -2282,10 +2298,10 @@ fn reported_open_nonzero_integer_ids_survive_shared_parser_and_sealed_replay() {
         )
         .unwrap();
         assert_eq!(
-            field(&archive.bmp_events[0], "status"),
+            field(archive.bmp_events[0].json(), "status"),
             &Json::from("reported_peer_up")
         );
-        let detail = field(&archive.bmp_events[0], "detail");
+        let detail = field(archive.bmp_events[0].json(), "detail");
         for key in ["sent_open", "received_open"] {
             assert_eq!(
                 field(field(field(detail, key), "open"), "identifier"),
@@ -2317,7 +2333,7 @@ fn reported_open_nonzero_integer_ids_survive_shared_parser_and_sealed_replay() {
     zero[68 + 24..68 + 28].fill(0);
     let (_, rejected) = store(&zero);
     assert_eq!(
-        field(&rejected.bmp_events[0], "status"),
+        field(rejected.bmp_events[0].json(), "status"),
         &Json::from("quarantined_peer_up")
     );
 }
@@ -2405,7 +2421,7 @@ fn imported_unsupported_ipv6_next_hop_layout_cuts_continuity_on_sealed_replay() 
         let raw = append(&[peer_up, rm(1, 0, 101, true), monitored]);
         let (scratch, archive) = store(&raw);
         assert_eq!(
-            field(archive.bmp_events.last().unwrap(), "status"),
+            field(archive.bmp_events.last().unwrap().json(), "status"),
             &Json::from("opaque_route_monitoring_continuity_gap")
         );
         assert_eq!(archive.bmp_rib.entries().len(), 1);

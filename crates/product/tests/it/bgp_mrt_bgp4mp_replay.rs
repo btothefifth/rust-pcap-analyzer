@@ -705,7 +705,7 @@ fn feedback_identifiable_empty_and_one_byte_payloads_invalidate_only_their_peer(
                     && e.key.scope.peer.as_deref()
                         == Some(format!("{asn}@198.51.100.1").as_str())));
                 assert_exact_negative_partition_cuts(&archive, 2, 1);
-                let event = archive.bgp4mp_events.last().unwrap();
+                let event = archive.bgp4mp_events.last().unwrap().json();
                 assert_eq!(field_string(event, "parse_status"), Some("rejected"));
                 assert_eq!(
                     field_number(json_field(event, "record_range"), "start"),
@@ -799,7 +799,7 @@ fn feedback_unknown_interface_ambiguity_invalidates_all_compatible_real_scopes()
                 .count(),
             2
         );
-        let last = archive.bgp4mp_events.last().unwrap();
+        let last = archive.bgp4mp_events.last().unwrap().json();
         assert_eq!(
             field_string(last, "parse_status"),
             Some("quarantined_ambiguous_session")
@@ -975,7 +975,7 @@ fn feedback_unidentifiable_malformed_records_expose_conservative_coverage_gap() 
             .entries()
             .values()
             .all(|e| e.key.scope.generation == 0));
-        let event = archive.bgp4mp_events.last().unwrap();
+        let event = archive.bgp4mp_events.last().unwrap().json();
         assert_eq!(
             field_string(event, "parse_status"),
             Some("quarantined_coverage_unknown")
@@ -1241,7 +1241,7 @@ fn established_replay_uses_shared_update_parser_and_exact_et_message_provenance(
     assert!(candidate.session.contains("collector-fixture-a"));
     assert!(candidate.session.contains("checkpoint-7"));
     assert_eq!(
-        field_string(&archive.bgp4mp_events[0], "session"),
+        field_string(archive.bgp4mp_events[0].json(), "session"),
         Some(candidate.session.as_str()),
         "unknown peer-AS/interface fields enrich without splitting one source session"
     );
@@ -1325,11 +1325,12 @@ fn established_replay_uses_shared_update_parser_and_exact_et_message_provenance(
     let event_indexes: Vec<_> = archive
         .bgp4mp_events
         .iter()
+        .map(|e| e.json())
         .map(|event| field_number(event, "record_index").expect("event record index"))
         .collect();
     assert_eq!(event_indexes, vec![0, 1, 2, 3, 4, 5]);
     assert_eq!(
-        field_string(&archive.bgp4mp_events[5], "parse_status"),
+        field_string(archive.bgp4mp_events[5].json(), "parse_status"),
         Some("decoded_update_candidate")
     );
     assert!(archive
@@ -1580,10 +1581,15 @@ fn terminal_reset_without_notification_closes_only_its_peer_partition() {
         archive
             .bgp4mp_events
             .iter()
+            .map(|e| e.json())
             .all(|event| field_string(event, "parse_status") != Some("decoded_notification_reset")),
         "this fixture contains no NOTIFICATION"
     );
-    let reset_event = archive.bgp4mp_events.last().expect("terminal reset event");
+    let reset_event = archive
+        .bgp4mp_events
+        .last()
+        .expect("terminal reset event")
+        .json();
     assert_eq!(
         field_string(reset_event, "session"),
         Some(first_candidate.session.as_str())
@@ -1689,15 +1695,15 @@ fn open_seen_in_connect_survives_following_open_sent_transition() {
 
     assert_eq!(archive.bgp4mp_candidates.len(), 1);
     assert_eq!(
-        field_string(&archive.bgp4mp_events[1], "parse_status"),
+        field_string(archive.bgp4mp_events[1].json(), "parse_status"),
         Some("decoded_open")
     );
     assert_eq!(
-        field_string(&archive.bgp4mp_events[2], "parse_status"),
+        field_string(archive.bgp4mp_events[2].json(), "parse_status"),
         Some("reported_transition")
     );
     assert_eq!(
-        field_string(archive.bgp4mp_events.last().unwrap(), "parse_status"),
+        field_string(archive.bgp4mp_events.last().unwrap().json(), "parse_status"),
         Some("decoded_update_candidate")
     );
 }
@@ -1771,26 +1777,27 @@ fn opensent_to_active_transport_failure_clears_old_attempt_capabilities() {
         archive
             .bgp4mp_events
             .iter()
+            .map(|e| e.json())
             .map(Json::encode)
             .collect::<Vec<_>>()
             .join("\n")
     );
     assert_eq!(
-        field_number(&archive.bgp4mp_events[2], "generation"),
+        field_number(archive.bgp4mp_events[2].json(), "generation"),
         Some(0),
         "the first OPEN belongs to the failed transport attempt"
     );
     assert_eq!(
-        field_number(&archive.bgp4mp_events[3], "generation"),
+        field_number(archive.bgp4mp_events[3].json(), "generation"),
         Some(1),
         "OpenSent -> Active starts a fresh capability generation"
     );
     assert_eq!(
-        field_string(&archive.bgp4mp_events[3], "parse_status"),
+        field_string(archive.bgp4mp_events[3].json(), "parse_status"),
         Some("reported_transition")
     );
     assert_eq!(
-        field_string(archive.bgp4mp_events.last().unwrap(), "parse_status"),
+        field_string(archive.bgp4mp_events.last().unwrap().json(), "parse_status"),
         Some("decoded_update_candidate"),
         "the retry's two OPENs, not stale evidence, authorize decoding"
     );
@@ -1838,10 +1845,10 @@ fn update_without_established_state_and_unnegotiated_add_path_layout_are_quarant
     let orphan_archive = import(&scratch.file("orphan.mrt-store"), &orphan, "orphan");
     assert!(orphan_archive.bgp4mp_candidates.is_empty());
     assert_eq!(
-        field_string(&orphan_archive.bgp4mp_events[0], "parse_status"),
+        field_string(orphan_archive.bgp4mp_events[0].json(), "parse_status"),
         Some("quarantined")
     );
-    let orphan_session = field_string(&orphan_archive.bgp4mp_events[0], "session")
+    let orphan_session = field_string(orphan_archive.bgp4mp_events[0].json(), "session")
         .expect("orphan event session")
         .to_owned();
     let mut orphan_query = Vec::new();
@@ -1862,7 +1869,11 @@ fn update_without_established_state_and_unnegotiated_add_path_layout_are_quarant
         "addpath-mismatch",
     );
     assert!(add_path_archive.bgp4mp_candidates.is_empty());
-    let last = add_path_archive.bgp4mp_events.last().expect("UPDATE event");
+    let last = add_path_archive
+        .bgp4mp_events
+        .last()
+        .expect("UPDATE event")
+        .json();
     assert_eq!(field_string(last, "parse_status"), Some("quarantined"));
     assert!(last
         .encode()
@@ -1936,7 +1947,7 @@ fn illegal_fsm_transition_cannot_admit_an_update_after_two_open_messages() {
         assert!(archive.bgp4mp_candidates.is_empty(), "{case}");
         assert_eq!(
             field_string(
-                &archive.bgp4mp_events[archive.bgp4mp_events.len() - 2],
+                archive.bgp4mp_events[archive.bgp4mp_events.len() - 2].json(),
                 "parse_status"
             ),
             Some("quarantined"),
@@ -1944,12 +1955,13 @@ fn illegal_fsm_transition_cannot_admit_an_update_after_two_open_messages() {
         );
         assert!(
             archive.bgp4mp_events[archive.bgp4mp_events.len() - 2]
+                .json()
                 .encode()
                 .contains("illegal_reported_fsm_transition"),
             "{case}"
         );
         assert_eq!(
-            field_string(archive.bgp4mp_events.last().unwrap(), "parse_status"),
+            field_string(archive.bgp4mp_events.last().unwrap().json(), "parse_status"),
             Some("quarantined"),
             "{case} UPDATE"
         );
@@ -1967,7 +1979,7 @@ fn imported_update_event_preserves_capability_warnings_from_the_shared_parser() 
     );
 
     assert_eq!(archive.bgp4mp_candidates.len(), 1);
-    let update_event = archive.bgp4mp_events.last().expect("UPDATE event");
+    let update_event = archive.bgp4mp_events.last().expect("UPDATE event").json();
     assert_eq!(
         field_string(update_event, "parse_status"),
         Some("decoded_update_candidate")
@@ -2120,7 +2132,7 @@ fn cli_import_fresh_replay_query_and_export_retain_bgp4mp_events_and_routes() {
     assert!(export.contains("pcap-evidence.bgp.export-header.v4"));
     assert!(export.contains("pcap-evidence.bgp.mrt-session-event.v1"));
     assert!(export.contains("pcap-evidence.bgp.bgp4mp-candidate.v1"));
-    for event in &reference.bgp4mp_events {
+    for event in reference.bgp4mp_events.iter().map(|e| e.json()) {
         let expected_line = event.encode();
         assert!(
             export.lines().any(|line| line == expected_line),
@@ -2175,13 +2187,14 @@ fn reset_requires_fresh_open_evidence_and_extended_timestamp_offsets_are_full_wi
     let archive = import(&scratch.file("reset.mrt-store"), &after_reset, "reset");
     assert_eq!(archive.bgp4mp_candidates.len(), 1);
     assert_eq!(
-        field_string(archive.bgp4mp_events.last().unwrap(), "parse_status"),
+        field_string(archive.bgp4mp_events.last().unwrap().json(), "parse_status"),
         Some("quarantined")
     );
     assert!(archive
         .bgp4mp_events
         .last()
         .unwrap()
+        .json()
         .encode()
         .contains("capability_context_unresolved"));
 
@@ -2201,6 +2214,7 @@ fn reset_requires_fresh_open_evidence_and_extended_timestamp_offsets_are_full_wi
                 .bgp4mp_events
                 .last()
                 .unwrap()
+                .json()
                 .encode()
                 .contains("invalid_mrt_record_timestamp"),
             expected.is_none(),
@@ -2225,7 +2239,7 @@ fn as_trans_open_is_compared_at_container_width_but_as4_subtype_conflict_is_quar
     );
 
     assert!(archive.bgp4mp_candidates.is_empty());
-    for open_event in &archive.bgp4mp_events[1..=2] {
+    for open_event in archive.bgp4mp_events[1..=2].iter().map(|e| e.json()) {
         assert_eq!(
             field_string(open_event, "parse_status"),
             Some("decoded_open")
@@ -2238,6 +2252,7 @@ fn as_trans_open_is_compared_at_container_width_but_as4_subtype_conflict_is_quar
         .bgp4mp_events
         .last()
         .unwrap()
+        .json()
         .encode()
         .contains("container_asn_width_conflicts_with_bilateral_open"));
 }
@@ -2340,7 +2355,7 @@ fn malformed_complete_bgp4mp_messages_remain_sealed_and_quarantine_only_their_se
         let path = scratch.file(&format!("{case}.store"));
         let archive = import(&path, &bytes, case);
         assert_eq!(archive.bgp4mp_candidates.len(), 2);
-        let last = archive.bgp4mp_events.last().unwrap();
+        let last = archive.bgp4mp_events.last().unwrap().json();
         assert_eq!(field_string(last, "parse_status"), Some("rejected"));
         assert_eq!(
             field_number(last, "record_offset"),
@@ -3078,6 +3093,7 @@ fn rejected_bgp4mp_body_retains_gap_before_first_route_and_native_only_reset() {
                 let event = archive
                     .bgp4mp_events
                     .iter()
+                    .map(|e| e.json())
                     .find(|event| event.encode().contains(issue))
                     .expect("original semantic rejection survives");
                 let event_json = event.encode();
@@ -3350,7 +3366,7 @@ fn rejected_unknown_asn_header_transfers_original_gap_to_enriched_partition() {
             .unwrap_or_else(|| {
                 panic!(
                     "final route candidate absent; producer events={} native={}",
-                    Json::array(archive.bgp4mp_events.clone()).encode(),
+                    Json::array(archive.bgp4mp_events.iter().map(|e| e.json().clone())).encode(),
                     archive.bgp4mp_rib_json(None).encode()
                 )
             });
@@ -3468,7 +3484,8 @@ fn opaque_update_gap_transfers_exact_direction_and_witness_to_future_partition()
                 .unwrap_or_else(|| {
                     panic!(
                         "final route candidate absent; producer events={} native={}",
-                        Json::array(archive.bgp4mp_events.clone()).encode(),
+                        Json::array(archive.bgp4mp_events.iter().map(|e| e.json().clone()))
+                            .encode(),
                         archive.bgp4mp_rib_json(None).encode()
                     )
                 });
@@ -3582,7 +3599,7 @@ fn identical_repeated_receiver_open_qualifies_enhanced_refresh_sender_layout() {
         )
         .unwrap();
         assert_eq!(
-            json_field(archive.bgp4mp_events.last().unwrap(), "parse_status"),
+            json_field(archive.bgp4mp_events.last().unwrap().json(), "parse_status"),
             &Json::String(
                 if changed {
                     "quarantined_route_refresh_capability_context"
@@ -3596,6 +3613,7 @@ fn identical_repeated_receiver_open_qualifies_enhanced_refresh_sender_layout() {
             archive
                 .bgp4mp_events
                 .iter()
+                .map(|e| e.json())
                 .filter(|event| json_field(event, "parse_status")
                     == &Json::String("decoded_open".to_owned()))
                 .count(),
@@ -4028,7 +4046,7 @@ fn delay_open_and_sender_keepalive_preserve_negotiation_on_fresh_replay() {
                     .generation,
                 0
             );
-            let keepalive = &archive.bgp4mp_events[archive.bgp4mp_events.len() - 4];
+            let keepalive = archive.bgp4mp_events[archive.bgp4mp_events.len() - 4].json();
             assert_eq!(
                 field_string(keepalive, "parse_status"),
                 Some(if outgoing {
@@ -4132,7 +4150,7 @@ fn sender_keepalive_without_valid_bilateral_context_remains_quarantined() {
         let path = scratch.file(&format!("keepalive-context-{case}"));
         let archive = import(&path, &bytes, "keepalive-context");
         assert_eq!(
-            field_string(archive.bgp4mp_events.last().unwrap(), "parse_status"),
+            field_string(archive.bgp4mp_events.last().unwrap().json(), "parse_status"),
             Some("quarantined_keepalive_fsm_state")
         );
         assert!(archive.bgp4mp_candidates.is_empty());

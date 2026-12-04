@@ -590,6 +590,7 @@ fn output_and_combined_retention_failures_precede_destination_creation() {
         + archive
             .bgp4mp_events
             .iter()
+            .map(|e| e.json())
             .map(|event| event.encode().len())
             .sum::<usize>();
     // Unsupported evidence is an empty JSON array for this wholly normalized

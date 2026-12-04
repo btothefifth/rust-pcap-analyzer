@@ -973,7 +973,11 @@ fn mrt_unknown_relationship_never_admits_an_update_candidate() {
         archive.bgp4mp_candidates.is_empty(),
         "the replay adapter must not infer peer relationship from unequal ASNs or endpoint addresses"
     );
-    let update_event = archive.bgp4mp_events.last().expect("UPDATE replay event");
+    let update_event = archive
+        .bgp4mp_events
+        .last()
+        .expect("UPDATE replay event")
+        .json();
     assert_eq!(
         string_field(update_event, "parse_status"),
         Some("opaque_update_continuity_gap")

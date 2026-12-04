@@ -146,7 +146,7 @@ impl ReplayInputs {
                 let collector = collector_rows(&a, &namespace, limits)?;
                 // Finish archive-owned candidate validation before moving its vectors.
                 imported_source_events = a.source_events;
-                source_events = a.bgp4mp_events;
+                source_events = a.bgp4mp_events.into_iter().map(|e| e.rendered).collect();
                 let digest = sha256::hex(&a.receipt.terminal_sha256);
                 Self {
                     receipt: a.receipt.json(),
@@ -167,7 +167,7 @@ impl ReplayInputs {
             Replayed::Bmp(a) => {
                 preflight_native_clone(&a.bmp_rib, a.state.observations(), limits)?;
                 imported_source_events = a.source_events;
-                source_events = a.bmp_events;
+                source_events = a.bmp_events.into_iter().map(|e| e.rendered).collect();
                 let digest = sha256::hex(&a.receipt.terminal_sha256);
                 let namespace = format!(
                     "bmp-source-sha256:{}:checkpoint:{}",
