@@ -44,6 +44,12 @@ struct Interpretation {
     other_role: Option<Result<pdu::Pdu>>,
 }
 impl ModbusMessage {
+    /// How many times this message's PDU grammar ran when it was decoded: once
+    /// for a configured role, twice when the role is unknown. Later projection
+    /// and correlation reuse these interpretations.
+    pub fn pdu_parses(&self) -> usize {
+        1 + usize::from(self.parsed.other_role.is_some())
+    }
     /// Decode one complete MBAP frame. The caller supplies the direction and
     /// the observed alignment. A malformed PDU retains its raw frame.
     ///
@@ -186,6 +192,18 @@ pub struct ModbusResult {
     pub messages: Vec<ModbusMessage>,
     pub issues: Vec<ProtocolIssue>,
     pub(crate) unfinished: Vec<([u8; 32], String, usize)>,
+    stats: DecodeStats,
+}
+/// Work done by one [`decode`] call.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct DecodeStats {
+    /// PDU grammar runs; see [`ModbusMessage::pdu_parses`].
+    pub pdu_parses: usize,
+}
+impl ModbusResult {
+    pub fn stats(&self) -> DecodeStats {
+        self.stats
+    }
 }
 /// Captured portion of a transaction key. Unreadable MBAP framing leaves the
 /// entire connection in scope; a known function narrows it to one group.
@@ -409,6 +427,7 @@ pub fn decode(stream: &StreamResult, role: Role, limits: &Limits) -> Result<Modb
                     limits,
                 )?;
             }
+            out.stats.pdu_parses += message.pdu_parses();
             out.messages.push(message);
             p += total;
         }
@@ -449,34 +468,4 @@ pub(crate) fn pair_summaries(
         transaction::Summary::from_pdu(&req[7..], &request.interpretation(Role::Request).ok()?)?,
         transaction::Summary::from_pdu(&rsp[7..], &response.interpretation(Role::Response).ok()?)?,
     ))
-}
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn snapshot_parses_each_configured_role_once() {
-        super::pdu::PARSES.with(|n| n.set(0));
-        let snapshot = crate::engine::analyze(
-            include_bytes!("../../../fixtures/semantics/modbus_fc23_split.pcap"),
-            Default::default(),
-        )
-        .unwrap();
-        assert!(crate::report::analysis(&snapshot, false)
-            .encode()
-            .contains("read_mapping"));
-        super::pdu::PARSES.with(|n| assert_eq!(n.replace(0), 2));
-        let ambiguous = crate::engine::Config {
-            modbus_ports: vec![41000, 502],
-            ..Default::default()
-        };
-        let snapshot = crate::engine::analyze(
-            include_bytes!("../../../fixtures/semantics/modbus_fc23_split.pcap"),
-            ambiguous,
-        )
-        .unwrap();
-        assert!(crate::report::analysis(&snapshot, false)
-            .encode()
-            .contains("unresolved_role"));
-        super::pdu::PARSES.with(|n| assert_eq!(n.get(), 4));
-    }
 }

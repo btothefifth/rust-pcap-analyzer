@@ -2,9 +2,30 @@
 //! A candidate edge is NOT proof that an attack occurred or succeeded.
 mod dnp3_confirmations;
 pub use dnp3_confirmations::{
-    dnp3_confirmation_candidates, Dnp3ConfirmationCandidate, Dnp3ConfirmationFragment,
+    ConfirmationInput, Dnp3ConfirmationCandidate, Dnp3ConfirmationFragment,
     Dnp3ExcludedConfirmationTarget, FragmentRef,
 };
+
+/// Bounded, non-secure DNP3 confirmation candidates within caller-established
+/// flows; see [`dnp3_confirmations::confirmation_candidates`] for the rules.
+pub fn dnp3_confirmation_candidates(
+    applications: &[ApplicationAnalysis],
+    limits: &Limits,
+) -> Result<Vec<Dnp3ConfirmationCandidate>> {
+    let inputs: Vec<_> = applications
+        .iter()
+        .map(|application| ConfirmationInput {
+            flow: application.flow,
+            direction: application.direction,
+            protocol: application.protocol,
+            dnp3: match &application.data {
+                ApplicationData::Dnp3(result) => Some(result),
+                _ => None,
+            },
+        })
+        .collect();
+    dnp3_confirmations::confirmation_candidates(&inputs, limits)
+}
 
 use crate::dnp3::MessageClass;
 use crate::engine::{Analysis, ApplicationAnalysis, ApplicationData};

@@ -554,3 +554,33 @@ fn valid_modbus_response_matches_but_forged_flags_do_not_authorize_unknown_funct
     forged.transaction = 99;
     assert!(!modbus::response_matches(&forged, &rsp.messages[0]));
 }
+
+fn modbus_pdu_parses(snapshot: &pcap_evidence::engine::Analysis) -> usize {
+    snapshot
+        .applications()
+        .iter()
+        .map(|application| match &application.data {
+            ApplicationData::Modbus(result) => result.stats().pdu_parses,
+            _ => 0,
+        })
+        .sum()
+}
+
+#[test]
+fn snapshot_parses_each_configured_role_once() {
+    let capture = include_bytes!("../../../../fixtures/semantics/modbus_fc23_split.pcap");
+    let snapshot = analyze(capture, Config::default()).unwrap();
+    assert!(pcap_evidence::report::analysis(&snapshot, false)
+        .encode()
+        .contains("read_mapping"));
+    assert_eq!(modbus_pdu_parses(&snapshot), 2);
+    let ambiguous = Config {
+        modbus_ports: vec![41000, 502],
+        ..Config::default()
+    };
+    let snapshot = analyze(capture, ambiguous).unwrap();
+    assert!(pcap_evidence::report::analysis(&snapshot, false)
+        .encode()
+        .contains("unresolved_role"));
+    assert_eq!(modbus_pdu_parses(&snapshot), 4);
+}

@@ -40,12 +40,7 @@ pub fn packet_id(id: &PacketId) -> J {
     ])
 }
 pub fn error(error: &Error) -> J {
-    J::object([
-        ("code", error.code.as_str().into()),
-        ("offset", J::string(error.offset.to_string())),
-        ("field", error.field.into()),
-        ("detail", error.detail.clone().into()),
-    ])
+    crate::semantics::error_json(error)
 }
 pub fn timestamp(time: Option<Timestamp>) -> J {
     time.map_or(J::Null, |t| {

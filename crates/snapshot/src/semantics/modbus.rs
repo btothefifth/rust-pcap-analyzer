@@ -490,7 +490,7 @@ fn render<'a>(
         Err(e) => Json::object([
             ("schema", "pcap-evidence.modbus-alternatives.v1".into()),
             ("status", "limit_exceeded".into()),
-            ("error", crate::report::error(&e)),
+            ("error", super::error_json(&e)),
         ]),
     }
 }

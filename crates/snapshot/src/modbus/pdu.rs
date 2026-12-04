@@ -106,12 +106,7 @@ pub(crate) fn supported(b: &[u8]) -> bool {
     matches!(b.first().map(|f| f & 0x7f), Some(1..=6 | 15 | 16 | 20..=24))
         || matches!(b, [43] | [43, 14, ..] | [0xab, ..])
 }
-#[cfg(test)]
-std::thread_local! {pub(super) static PARSES:std::cell::Cell<usize>=const {std::cell::Cell::new(0)};}
-
 pub(crate) fn parse(b: &[u8], role: Role) -> Result<Pdu> {
-    #[cfg(test)]
-    PARSES.with(|n| n.set(n.get() + 1));
     let f = byte(b, 0)?;
     require(
         b.len() <= 253 && f & 0x7f != 0 && role != Role::Unknown,

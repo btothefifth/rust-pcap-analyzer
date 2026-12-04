@@ -536,6 +536,17 @@ pub(crate) fn uint(bytes: &[u8], at: usize, count: usize, little: bool) -> u64 {
     }
     n
 }
+/// The output object for an [`Error`]: `code`, `offset` as a decimal string,
+/// `field` and `detail`. Every report that carries an error uses this writer.
+pub fn error_json(error: &Error) -> Json {
+    Json::object([
+        ("code", error.code.as_str().into()),
+        ("offset", Json::string(error.offset.to_string())),
+        ("field", error.field.into()),
+        ("detail", error.detail.clone().into()),
+    ])
+}
+
 /// Safe nested JSON adapter: a failure is data, never a silently missing extension.
 pub fn as_json(result: Result<Report<'_>>) -> Json {
     match result.and_then(|r| r.json()) {
@@ -551,7 +562,7 @@ pub fn as_json(result: Result<Report<'_>>) -> Json {
                 }
                 .into(),
             ),
-            ("error", crate::report::error(&e)),
+            ("error", error_json(&e)),
             ("device_effect_established", false.into()),
         ]),
     }

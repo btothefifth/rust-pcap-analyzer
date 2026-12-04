@@ -1,8 +1,20 @@
 //! Fragment-level candidate identifiers, deliberately separate from transactions.
-use crate::engine::{ApplicationAnalysis, ApplicationData};
 use crate::semantics::dnp3_workflow::{verified_fragment_witness, FragmentWitness};
 use crate::{Error, ErrorCode, Limits, Result};
 use std::collections::BTreeMap;
+
+/// One application observation offered to confirmation correlation. `dnp3` is
+/// `None` for an application that is not a decoded DNP3 stream; it still counts
+/// against the work budget and keeps its index in [`FragmentRef::application`].
+#[derive(Clone, Copy, Debug)]
+pub struct ConfirmationInput<'a> {
+    pub flow: usize,
+    /// Caller-established capture direction (0 or 1); anything else is invalid.
+    pub direction: usize,
+    /// The protocol label the caller assigned to this application.
+    pub protocol: &'a str,
+    pub dnp3: Option<&'a crate::dnp3::Dnp3Result>,
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub struct FragmentRef {
@@ -100,8 +112,8 @@ fn charge(work: &mut usize, amount: usize, limits: &Limits) -> Result<()> {
 /// bucket. Unknown capture scope explicitly blocks this numeric flow.
 /// Work/retention/output growth is bounded by existing correlation/message limits;
 /// exhaustion returns Err, never a silently truncated or partially successful list.
-pub fn dnp3_confirmation_candidates(
-    applications: &[ApplicationAnalysis],
+pub fn confirmation_candidates(
+    applications: &[ConfirmationInput<'_>],
     limits: &Limits,
 ) -> Result<Vec<Dnp3ConfirmationCandidate>> {
     let mut groups: BTreeMap<Key, Group> = BTreeMap::new();
@@ -111,7 +123,7 @@ pub fn dnp3_confirmation_candidates(
     let mut fragments = 0usize;
     for (ai, application) in applications.iter().enumerate() {
         charge(&mut work, 1, limits)?;
-        let ApplicationData::Dnp3(result) = &application.data else {
+        let Some(result) = application.dnp3 else {
             continue;
         };
         for (fi, fragment) in result.fragments.iter().enumerate() {
