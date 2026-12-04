@@ -179,7 +179,7 @@
         "crates/bgp/src/persisted/mod.rs",
         "crates/bgp/src/persisted/query.rs",
         "crates/bgp/src/persisted/analysis.rs",
-        "crates/product/src/bin/pcap_depth_support/bgp_query_selectors.rs"
+        "crates/bgp/src/cli/selectors.rs"
       ],
       "tests": [
         "crates/product/tests/it/bgp_session_rib_policy.rs",
@@ -224,6 +224,8 @@
       "state": "partial",
       "code": [
         "crates/product/src/bin/pcap-depth.rs",
+        "crates/bgp/src/cli/stored.rs",
+        "crates/bgp/src/cli/replay.rs",
         "crates/product/src/deep/sink.rs",
         "crates/bgp/src/pipeline/captured.rs",
         "crates/bgp/src/pipeline/manager.rs",
@@ -234,7 +236,7 @@
         "crates/bgp/src/persisted/query.rs",
         "crates/bgp/src/persisted/analysis.rs",
         "crates/bgp/src/analysis/association.rs",
-        "crates/product/src/bin/pcap_depth_support/bgp_query_selectors.rs"
+        "crates/bgp/src/cli/selectors.rs"
       ],
       "tests": [
         "crates/product/tests/it/pcap_depth_cli.rs",
@@ -272,7 +274,8 @@
       "state": "partial",
       "code": [
         "crates/product/src/bin/pcap-depth.rs",
-        "crates/product/src/bin/pcap_depth_support/bgp_stream_commands.rs",
+        "crates/bgp/src/cli/import_mrt_stream.rs",
+        "crates/bgp/src/cli/sequence.rs",
         "crates/bgp/src/store/mrt_stream_visit.rs",
         "crates/bgp/src/store/mrt_stream.rs",
         "crates/bgp/src/persisted/evidence.rs",
