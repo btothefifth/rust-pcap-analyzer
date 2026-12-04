@@ -548,23 +548,3 @@ pub(crate) fn record_memory(record: &bgp_mrt::MrtRecord) -> usize {
         MrtBody::Opaque { bytes, .. } => bytes.capacity(),
     })
 }
-
-/// Retained JSON representation, including vector capacity and owned strings.
-/// This logical accounting is not a process RSS or allocator guarantee.
-pub(crate) fn json_memory(value: &Json) -> usize {
-    fn heap(value: &Json) -> usize {
-        match value {
-            Json::String(s) => s.capacity(),
-            Json::Array(v) => v
-                .capacity()
-                .saturating_mul(std::mem::size_of::<Json>())
-                .saturating_add(v.iter().map(heap).sum::<usize>()),
-            Json::Object(v) => v
-                .capacity()
-                .saturating_mul(std::mem::size_of::<(&str, Json)>())
-                .saturating_add(v.iter().map(|(_, j)| heap(j)).sum::<usize>()),
-            _ => 0,
-        }
-    }
-    std::mem::size_of::<Json>().saturating_add(heap(value))
-}

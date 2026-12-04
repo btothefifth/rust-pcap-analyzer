@@ -3,8 +3,13 @@
 //! This opt-in API does not change the existing BGP decoder or event contracts.
 //! Apply order is caller order. Provenance is retained and checked structurally,
 //! not authenticated or re-derived from packet bytes by this consumer.
+use crate::budget::{tree_budget, Work};
 use crate::model::source::{GenerationBoundary, ImportContext, ImportPartition};
 use crate::session::observer::Family;
+use crate::util::{
+    array, byte, checked_add as add, member, number, object, optional_direction, optional_text,
+    text,
+};
 use crate::wire::{RouteAction, SourceKind, SCHEMA as ROUTE_SCHEMA};
 use pcap_evidence_core::depth::{bad, Limits};
 use pcap_evidence_core::{json::Json, sha256, Error, Result};
@@ -3030,10 +3035,6 @@ fn captured_evidence(e: &Json, l: &Limits) -> Result<(usize, usize, String)> {
     Ok((extent, count, locator))
 }
 
-struct Work {
-    used: usize,
-    limit: usize,
-}
 fn observation_work(observation: &Observation, nodes: usize) -> Result<usize> {
     let mut bytes = 1usize;
     for value in [
@@ -3048,67 +3049,6 @@ fn observation_work(observation: &Observation, nodes: usize) -> Result<usize> {
     }
     Ok(bytes)
 }
-impl Work {
-    fn new(limit: usize) -> Self {
-        Self { used: 0, limit }
-    }
-    fn charge(&mut self, n: usize) -> Result<()> {
-        self.used = add(self.used, n, "bgp_state_work")?;
-        if self.used > self.limit {
-            return Err(Error::limit("bgp_state_work"));
-        }
-        Ok(())
-    }
-}
-pub(crate) struct Stats {
-    nodes: usize,
-}
-pub(crate) fn tree_budget(value: &Json, limits: &Limits) -> Result<Stats> {
-    fn visit(v: &Json, depth: usize, l: &Limits, nodes: &mut usize, work: &mut Work) -> Result<()> {
-        if depth > l.depth {
-            return Err(Error::limit("bgp_state_depth"));
-        }
-        *nodes = add(*nodes, 1, "bgp_state_fields")?;
-        if *nodes > l.fields {
-            return Err(Error::limit("bgp_state_fields"));
-        }
-        work.charge(1)?;
-        match v {
-            Json::String(s) => {
-                work.charge(s.len())?;
-                if s.len() > l.input_bytes {
-                    return Err(Error::limit("bgp_state_input"));
-                }
-            }
-            Json::Array(items) => {
-                if items.len() > l.fields {
-                    return Err(Error::limit("bgp_state_fields"));
-                }
-                for item in items {
-                    visit(item, depth + 1, l, nodes, work)?;
-                }
-            }
-            Json::Object(items) => {
-                if items.len() > l.fields {
-                    return Err(Error::limit("bgp_state_fields"));
-                }
-                let mut keys = BTreeSet::new();
-                for (key, item) in items {
-                    work.charge(key.len())?;
-                    if !keys.insert(*key) {
-                        return Err(bad("bgp_state_duplicate_field", 0, "duplicate JSON key"));
-                    }
-                    visit(item, depth + 1, l, nodes, work)?;
-                }
-            }
-            _ => {}
-        }
-        Ok(())
-    }
-    let mut nodes = 0;
-    visit(value, 1, limits, &mut nodes, &mut Work::new(limits.work))?;
-    Ok(Stats { nodes })
-}
 fn canonical(value: &Json) -> Json {
     match value {
         Json::Object(items) => {
@@ -3120,68 +3060,8 @@ fn canonical(value: &Json) -> Json {
         _ => value.clone(),
     }
 }
-fn object(v: &Json) -> Result<&[(&'static str, Json)]> {
-    match v {
-        Json::Object(items) => Ok(items),
-        _ => Err(bad("bgp_state_shape", 0, "expected object")),
-    }
-}
-pub(crate) fn member<'a>(v: &'a Json, name: &str) -> Result<&'a Json> {
-    object(v)?
-        .iter()
-        .find(|(key, _)| *key == name)
-        .map(|(_, value)| value)
-        .ok_or_else(|| bad("bgp_state_shape", 0, "required field absent"))
-}
-pub(crate) fn text(v: &Json) -> Result<&str> {
-    match v {
-        Json::String(s) => Ok(s),
-        _ => Err(bad("bgp_state_shape", 0, "expected string")),
-    }
-}
-pub(crate) fn array(v: &Json) -> Result<&[Json]> {
-    match v {
-        Json::Array(a) => Ok(a),
-        _ => Err(bad("bgp_state_shape", 0, "expected array")),
-    }
-}
-pub(crate) fn number(v: &Json) -> Result<u64> {
-    match v {
-        Json::Number(n) => Ok(*n),
-        Json::String(s) => s
-            .parse::<u64>()
-            .ok()
-            .filter(|n| n.to_string() == *s)
-            .ok_or_else(|| bad("bgp_state_number", 0, "expected exact unsigned decimal")),
-        _ => Err(bad("bgp_state_number", 0, "expected unsigned integer")),
-    }
-}
 fn position(v: &Json) -> Result<usize> {
     usize::try_from(number(v)?).map_err(|_| Error::limit("bgp_state_offset"))
-}
-fn byte(v: &Json) -> Result<u8> {
-    u8::try_from(number(v)?).map_err(|_| bad("bgp_state_byte", 0, "octet out of range"))
-}
-pub(crate) fn optional_direction(v: &Json) -> Result<Option<u8>> {
-    if v == &Json::Null {
-        return Ok(None);
-    }
-    let d = byte(v)?;
-    if d > 1 {
-        return Err(bad(
-            "bgp_state_direction",
-            0,
-            "direction must be zero or one",
-        ));
-    }
-    Ok(Some(d))
-}
-pub(crate) fn optional_text(v: &Json) -> Result<Option<String>> {
-    if v == &Json::Null {
-        Ok(None)
-    } else {
-        Ok(Some(text(v)?.into()))
-    }
 }
 fn identity_text(v: &Json) -> Result<String> {
     let s = text(v)?;
@@ -3213,9 +3093,6 @@ fn optional_time(v: &Json) -> Result<Option<i64>> {
         return Err(bad("bgp_state_time", 0, "noncanonical timestamp"));
     }
     Ok(Some(n))
-}
-fn add(a: usize, b: usize, field: &'static str) -> Result<usize> {
-    a.checked_add(b).ok_or_else(|| Error::limit(field))
 }
 
 fn optional_member<'a>(v: &'a Json, name: &str) -> Result<Option<&'a Json>> {

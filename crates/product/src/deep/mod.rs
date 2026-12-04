@@ -25,7 +25,6 @@ pub use pcap_evidence_bgp::analysis::policy as bgp_policy;
 pub use pcap_evidence_bgp::analysis::replay as bgp_replay;
 pub use pcap_evidence_bgp::import::bmp::container as bgp_bmp;
 pub use pcap_evidence_bgp::import::mrt::container as bgp_mrt;
-pub use pcap_evidence_bgp::model::source as bgp_import;
 pub use pcap_evidence_bgp::persisted as bgp_persisted;
 pub use pcap_evidence_bgp::persisted::evidence as bgp_evidence;
 pub use pcap_evidence_bgp::pipeline::captured as bgp_pipeline;
@@ -38,7 +37,14 @@ pub use pcap_evidence_bgp::store::captured as bgp_store;
 pub use pcap_evidence_bgp::store::mrt_blob as bgp_mrt_store;
 pub use pcap_evidence_bgp::store::mrt_stream as bgp_mrt_stream_store;
 pub use pcap_evidence_bgp::store::mrt_stream_visit as bgp_mrt_stream;
-pub use pcap_evidence_bgp::wire as bgp;
+pub mod bgp {
+    pub use pcap_evidence_bgp::import::context::normalize_imported;
+    pub use pcap_evidence_bgp::wire::*;
+}
+pub mod bgp_import {
+    pub use pcap_evidence_bgp::import::context::*;
+    pub use pcap_evidence_bgp::model::source::*;
+}
 
 pub use model::{Context, Field, Limits, Report, Status};
 use pcap_evidence_core::{provenance::EvidenceBytes, Result};

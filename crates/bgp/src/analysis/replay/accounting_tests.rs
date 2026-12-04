@@ -1,9 +1,7 @@
 //! Publication-boundary tests. Expected JSON literals and scalar work counts
 //! are independently specified; these tests do not imply source or RIB truth.
 use super::*;
-use crate::model::source::{
-    self as bgp_import, ClockPolicy, ObservationClock, SourceBatch, SourceRange,
-};
+use crate::model::source::{ClockPolicy, ObservationClock, SourceBatch, SourceRange};
 use crate::wire::{ImportedRouteObservation, PathAttributes, Prefix, RouteAction};
 use pcap_evidence_core::ErrorCode;
 
@@ -44,7 +42,7 @@ fn record(ordinal: u64, id: &str, med: u32) -> FeedRecord {
         end: 20,
         sha256: Some(digest(b"record")),
     }];
-    let value = bgp_import::normalize_with_context(
+    let value = crate::import::context::normalize_with_context(
         ImportedRouteObservation {
             source_id: context.source_id.clone(),
             record_id: id.into(),

@@ -1,6 +1,44 @@
 //! One archive-preparation owner: decode source records, apply native replay,
 //! retain source occurrences, then bind candidate ordinals to reduced state.
-use super::*;
+use super::append_bgp4mp_generation_boundaries;
+use super::append_opaque_source_cut;
+use super::as_u64;
+use super::decode_hex_32;
+use super::increment;
+use super::materialize_unsupported_rib_evidence;
+use super::native_external_retained;
+use super::preflight_unsupported_rib_evidence;
+use super::record_json;
+use super::retain_bgp4mp_event;
+use super::retain_source_event;
+use super::source_event_held_base;
+use super::Bgp4mpCandidate;
+use super::Bgp4mpGenerationBoundaryInput;
+use super::CollectorCandidate;
+use super::MrtReplayArchive;
+use super::MrtReplayOptions;
+use super::MrtStoreReceipt;
+use crate::import::context::ImportedSourceEvent;
+use crate::import::mrt::container::Bgp4mpPayload;
+use crate::import::mrt::container::MrtBatch;
+use crate::import::mrt::container::MrtBody;
+use crate::model::source::ImportContext;
+use crate::model::source::ImportContinuityCut;
+use crate::model::source::ImportPartition;
+use crate::model::source::ImportedSourceEventKind;
+use crate::rib::adj_rib_in::AdjRibIn;
+use crate::rib::legacy::candidate_state::CandidateState;
+use crate::rib::legacy::candidate_state::Observation;
+use crate::rib::legacy::candidate_state::ObservationKind;
+use crate::store::rib_support;
+use crate::wire::SourceKind;
+use pcap_evidence_core::depth::bad;
+use pcap_evidence_core::depth::Limits;
+use pcap_evidence_core::json::Json;
+use pcap_evidence_core::sha256;
+use pcap_evidence_core::Error;
+use pcap_evidence_core::Result;
+use std::collections::BTreeMap;
 
 pub(super) fn build_archive(
     batch: MrtBatch,
@@ -78,7 +116,7 @@ impl NativeRecordAdmission {
 }
 
 fn observation_retained_charge(observation: &Observation) -> Result<usize> {
-    let bytes = crate::store::mrt_stream::json_memory(observation.normalized())
+    let bytes = crate::budget::json_memory(observation.normalized())
         .checked_add(std::mem::size_of::<Observation>())
         .ok_or_else(|| Error::limit("bgp_mrt_source_events"))?;
     bytes
@@ -419,7 +457,7 @@ impl<'source> MrtArchiveBuilder<'source> {
         replay: &RecordReplay,
     ) -> Result<(
         Vec<ImportContinuityCut>,
-        Vec<bgp_import::ImportedNativeContinuity>,
+        Vec<crate::import::context::ImportedNativeContinuity>,
     )> {
         let record = &self.batch.records[record_index];
         let observations_before = replay.observations_before;
@@ -536,7 +574,7 @@ impl<'source> MrtArchiveBuilder<'source> {
                     } else {
                         None
                     };
-                    bgp_import::apply_native_event(
+                    crate::import::context::apply_native_event(
                         &mut self.bgp4mp_rib,
                         event,
                         origin,
@@ -593,7 +631,7 @@ impl<'source> MrtArchiveBuilder<'source> {
         record_index: usize,
         replay: &RecordReplay,
         mut record_cuts: Vec<ImportContinuityCut>,
-        native_continuity: &[bgp_import::ImportedNativeContinuity],
+        native_continuity: &[crate::import::context::ImportedNativeContinuity],
     ) -> Result<()> {
         let record = &self.batch.records[record_index];
         let observations_before = replay.observations_before;
@@ -612,8 +650,10 @@ impl<'source> MrtArchiveBuilder<'source> {
                 .filter(|n| *n <= self.limits.work)
                 .ok_or_else(|| Error::limit("bgp_mrt_source_event_work"))?;
         }
-        let native_bytes =
-            bgp_import::native_continuity_charge(native_continuity, "bgp_mrt_source_events")?;
+        let native_bytes = crate::import::context::native_continuity_charge(
+            native_continuity,
+            "bgp_mrt_source_events",
+        )?;
         self.bgp4mp_rib_work = self
             .bgp4mp_rib_work
             .checked_add(

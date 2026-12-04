@@ -54,7 +54,7 @@ impl ReplayState {
                     .checked_add(opens.capacity() * std::mem::size_of::<OpenState>())
                     .ok_or_else(|| Error::limit("bgp_mrt_sessions_retained"))?;
                 for open in opens {
-                    let add = crate::store::mrt_stream::json_memory(&open.witness.value)
+                    let add = crate::budget::json_memory(&open.witness.value)
                         + open.capabilities.mp.len() * 48
                         + open.capabilities.add_path.len() * 64
                         + open.capability_issues.capacity() * std::mem::size_of::<&str>();
@@ -136,10 +136,8 @@ impl ReplayState {
                 if old_bytes == 0 && self.continuity_contexts.len() >= limits.elements {
                     return Err(Error::limit("bgp_mrt_continuity_contexts"));
                 }
-                let bytes = crate::store::mrt_stream::json_memory(&context.json())
-                    .checked_add(crate::store::mrt_stream::json_memory(
-                        &context.partition().json(),
-                    ))
+                let bytes = crate::budget::json_memory(&context.json())
+                    .checked_add(crate::budget::json_memory(&context.partition().json()))
                     .and_then(|n| n.checked_add(context.session.len()))
                     .ok_or_else(|| Error::limit("bgp_mrt_continuity_retained"))?;
                 self.admit_continuity_retained(old_bytes, bytes, limits, &mut work)?;

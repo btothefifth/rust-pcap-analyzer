@@ -1,8 +1,42 @@
 //! Bounded source-occurrence analysis. Caller expectations are assertions,
 //! never authentication, route installation, or source-coverage certification.
-use super::*;
+use super::bounded_output;
+use super::bounded_read;
+use super::clock_json;
+use super::guard_projection;
+use super::identity;
+use super::imported_source_event_charge;
+use super::inspect_borrowed;
+use super::native_optional_identity;
+use super::observation_clock;
+use super::optional_ip;
+use super::optional_u32;
+use super::preflight_envelope;
+use super::preflight_store;
+use super::reference_spans;
+use super::Query;
+use super::VerifiedStore;
+use super::MAX_PROFILE_BYTES;
+use crate::model::source::ObservationClock;
 use crate::persisted::query::{AsnRole, AsnSelector, AttributeMatch};
+use crate::rib::adj_rib_in::PathId;
+use crate::rib::legacy::candidate_state::Observation;
+use crate::rib::legacy::candidate_state::PrefixIdentity;
 use crate::rib::legacy::candidate_state::{ObservationKind, RouteObservation, RoutePathId};
+use crate::session::observer::Family;
+use crate::session::observer::PartitionKind;
+use crate::wire as bgp;
+use pcap_evidence_core::depth::bad;
+use pcap_evidence_core::depth::Limits;
+use pcap_evidence_core::json::Json;
+use pcap_evidence_core::sha256;
+use pcap_evidence_core::Error;
+use pcap_evidence_core::ErrorCode;
+use pcap_evidence_core::Result;
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
+use std::fs::File;
+use std::path::Path;
 
 pub const EXPECTATION_PROFILE_SCHEMA: &str = "pcap-evidence.bgp.expectation-profile.v1";
 pub const EXPECTATION_PROFILE_SCHEMA_V2: &str = "pcap-evidence.bgp.expectation-profile.v2";
@@ -709,7 +743,7 @@ impl ScopeInventory {
     fn imported_effect_matches(
         &self,
         gi: usize,
-        effect: &crate::model::source::ImportedNativeContinuity,
+        effect: &crate::import::context::ImportedNativeContinuity,
         work: &mut usize,
         limits: &Limits,
     ) -> Result<bool> {
@@ -1878,7 +1912,7 @@ fn charge_work(total: &mut usize, additional: usize, limits: &Limits) -> Result<
     }
     Ok(())
 }
-fn imported_event_breaks_continuity(e: &crate::model::source::ImportedSourceEvent) -> bool {
+fn imported_event_breaks_continuity(e: &crate::import::context::ImportedSourceEvent) -> bool {
     use crate::model::source::ImportedSourceEventKind as K;
     matches!(
         e.kind,
@@ -1900,7 +1934,7 @@ fn import_context_scope(
     })
 }
 fn imported_effect_scope(
-    effect: &crate::model::source::ImportedNativeContinuity,
+    effect: &crate::import::context::ImportedNativeContinuity,
     checkpoint: &str,
 ) -> NativeScope {
     NativeScope {
@@ -1916,7 +1950,7 @@ fn imported_effect_scope(
 fn import_event_matches(
     inventory: &ScopeInventory,
     q: &Query,
-    e: &crate::model::source::ImportedSourceEvent,
+    e: &crate::import::context::ImportedSourceEvent,
     work: &mut usize,
     limits: &Limits,
 ) -> Result<bool> {

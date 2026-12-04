@@ -1,5 +1,20 @@
 //! Bounded, byte-compatible projections without an archive-sized JSON tree.
-use super::*;
+use super::peer_relationship_name;
+use super::record_json;
+use super::MrtReplayArchive;
+use super::REPLAY_SCHEMA;
+use crate::rib::adj_rib_in::AdjRibIn;
+use crate::rib::legacy::candidate_state::PrefixIdentity;
+use crate::store::rib_support;
+use crate::util::event_text;
+use crate::util::event_value;
+use pcap_evidence_core::depth::bad;
+use pcap_evidence_core::json::Json;
+use pcap_evidence_core::Error;
+use pcap_evidence_core::ErrorCode;
+use pcap_evidence_core::Result;
+use std::collections::HashSet;
+use std::io::Write;
 
 fn event_session(event: &Json) -> Option<&str> {
     match event {
@@ -707,6 +722,7 @@ mod tests {
     use super::*;
     use crate::rib::adj_rib_in::{PathId, RibAction, RibEvent, RibEventKind, RibScope};
     use crate::session::observer::{PartitionKind, SourcePartition};
+    use pcap_evidence_core::depth::Limits;
 
     #[test]
     fn large_native_rib_payload_rejects_small_remaining_budget_during_preflight() {

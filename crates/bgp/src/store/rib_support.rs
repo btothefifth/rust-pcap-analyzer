@@ -1,15 +1,13 @@
 //! The imported observation-to-RIB join. The RIB owner defines replacement,
 //! withdrawal, reset, and history semantics; this seam supplies checked scope.
 use crate::import::mrt::container::MrtRecord;
-use crate::model::source::{self as bgp_import, ImportContext, ImportPartition};
+use crate::model::source::{ImportContext, ImportPartition};
 use crate::rib::adj_rib_in::{
     AdjRibIn, PathId, RibAction, RibEvent, RibEventKind, RibScope, RouteStatus, VersionDisposition,
 };
-use crate::rib::legacy::candidate_state::{Observation, RoutePathId};
+use crate::rib::legacy::candidate_state::{Observation, PrefixIdentity, RoutePathId};
 use crate::session::observer::SourcePartition;
-use crate::store::mrt_blob::{
-    bgp4mp_reset_generation, event_number, event_text, event_value, prefix_json, MrtReplayArchive,
-};
+use crate::util::{event_number, event_text, event_value};
 use crate::wire::RouteAction;
 use pcap_evidence_core::depth::{bad, Limits};
 use pcap_evidence_core::{json::Json, sha256, Error, Result};
@@ -141,7 +139,7 @@ pub(super) fn quarantine_event(
     rib: &mut AdjRibIn,
     event: &Json,
     contexts: &BTreeMap<(String, ImportPartition), ImportContext>,
-    native_continuity: &mut Vec<bgp_import::ImportedNativeContinuity>,
+    native_continuity: &mut Vec<crate::import::context::ImportedNativeContinuity>,
     admission: (usize, usize),
     limits: &Limits,
 ) -> Result<usize> {
@@ -223,7 +221,7 @@ pub(super) fn quarantine_event(
             ));
         }
         let before = rib.accounted_work();
-        bgp_import::apply_native_event(
+        crate::import::context::apply_native_event(
             rib,
             RibEvent {
                 scope: RibScope {
@@ -270,7 +268,7 @@ pub(super) fn quarantine_event(
 pub(super) fn apply_continuity_cuts(
     rib: &mut AdjRibIn,
     cuts: &[crate::model::source::ImportContinuityCut],
-    native_continuity: &mut Vec<bgp_import::ImportedNativeContinuity>,
+    native_continuity: &mut Vec<crate::import::context::ImportedNativeContinuity>,
     admission: (usize, usize),
     limits: &Limits,
 ) -> Result<usize> {
@@ -278,7 +276,7 @@ pub(super) fn apply_continuity_cuts(
     for cut in cuts {
         let context = &cut.context;
         let before = rib.accounted_work();
-        bgp_import::apply_native_event(
+        crate::import::context::apply_native_event(
             rib,
             RibEvent {
                 scope: RibScope {
@@ -326,7 +324,7 @@ pub(super) fn reset_native_scopes(
     event: &Json,
     record_index: usize,
     record: &MrtRecord,
-    native_continuity: &mut Vec<bgp_import::ImportedNativeContinuity>,
+    native_continuity: &mut Vec<crate::import::context::ImportedNativeContinuity>,
     admission: (usize, usize),
     limits: &Limits,
 ) -> Result<usize> {
@@ -379,7 +377,7 @@ pub(super) fn reset_native_scopes(
     }
     for reset in resets {
         let before = rib.accounted_work();
-        bgp_import::apply_native_event(
+        crate::import::context::apply_native_event(
             rib,
             reset,
             None,
@@ -425,14 +423,6 @@ pub(super) fn version_status(status: VersionDisposition) -> &'static str {
         VersionDisposition::Withdrawn => "withdrawn",
         VersionDisposition::Superseded => "superseded",
         VersionDisposition::Conflicting => "conflicting",
-    }
-}
-
-impl MrtReplayArchive {
-    /// Offline session candidates rebuilt from exact source records. Context,
-    /// source clock, trust labels and full witnesses remain in candidate_state.
-    pub fn bgp4mp_rib_json(&self, session: Option<&str>) -> Json {
-        rib_json(&self.bgp4mp_rib, session)
     }
 }
 
@@ -564,5 +554,74 @@ pub(crate) fn rib_json(rib: &AdjRibIn, session: Option<&str>) -> Json {
                     }),
             ),
         ),
+    ])
+}
+
+pub(crate) fn bgp4mp_reset_generation(
+    event: &Json,
+    record_index: usize,
+) -> Result<Option<(u64, &'static str)>> {
+    let event_kind = event_text(event, "event_kind").ok_or_else(|| {
+        bad(
+            "bgp_mrt_generation_boundary",
+            record_index,
+            "event kind is absent",
+        )
+    })?;
+    let parse_status = event_text(event, "parse_status").ok_or_else(|| {
+        bad(
+            "bgp_mrt_generation_boundary",
+            record_index,
+            "event status is absent",
+        )
+    })?;
+    match (event_kind, parse_status) {
+        ("state_change", _) => event_number(event, "generation")
+            .map(|generation| Some((generation, "mrt_bgp4mp_state_generation_advance")))
+            .ok_or_else(|| {
+                bad(
+                    "bgp_mrt_generation_boundary",
+                    record_index,
+                    "state event generation is absent",
+                )
+            }),
+        ("message", "decoded_notification_reset") => {
+            let detail = event_value(event, "detail").ok_or_else(|| {
+                bad(
+                    "bgp_mrt_generation_boundary",
+                    record_index,
+                    "NOTIFICATION reset detail is absent",
+                )
+            })?;
+            event_number(detail, "next_generation")
+                .map(|generation| Some((generation, "mrt_bgp4mp_notification_generation_advance")))
+                .ok_or_else(|| {
+                    bad(
+                        "bgp_mrt_generation_boundary",
+                        record_index,
+                        "NOTIFICATION next generation is absent",
+                    )
+                })
+        }
+        ("message", "quarantined_session_reset") => event_number(event, "generation")
+            .and_then(|generation| generation.checked_add(1))
+            .map(|generation| Some((generation, "mrt_bgp4mp_malformed_update_generation_advance")))
+            .ok_or_else(|| {
+                bad(
+                    "bgp_mrt_generation_boundary",
+                    record_index,
+                    "malformed UPDATE reset generation overflows or is absent",
+                )
+            }),
+        _ => Ok(None),
+    }
+}
+
+pub(crate) fn prefix_json(prefix: &PrefixIdentity) -> Json {
+    Json::object([
+        ("afi", prefix.afi.into()),
+        ("safi", prefix.safi.into()),
+        ("length", prefix.length.into()),
+        ("address", prefix.address.clone().into()),
     ])
 }

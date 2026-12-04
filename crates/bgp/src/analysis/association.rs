@@ -4,7 +4,7 @@
 //! module does no I/O, source authentication, route selection or state mutation.
 use crate::model::source::{ClockPolicy, ObservationClock, SourceBatch, SourceRange};
 use crate::rib::legacy::candidate_state::{
-    self as bgp_state, ApplyStatus, CandidateState, Observation, PrefixIdentity, RoutePathId,
+    ApplyStatus, CandidateState, Observation, PrefixIdentity, RoutePathId,
 };
 use crate::wire::{RouteAction, SourceKind};
 use pcap_evidence_core::depth::{bad, Limits};
@@ -555,8 +555,8 @@ impl RouteEvidence {
         }
         // Unresolved producer semantics stay visible; the seam cannot decide
         // that a route is fully covered merely from a syntactically complete PDU.
-        for issue in bgp_state::array(bgp_state::member(o.normalized(), "issues")?)? {
-            let issue = bgp_state::text(issue)?;
+        for issue in crate::util::array(crate::util::member(o.normalized(), "issues")?)? {
+            let issue = crate::util::text(issue)?;
             if !matches!(
                 issue,
                 "route_candidates_are_not_endpoint_state"
@@ -571,11 +571,11 @@ impl RouteEvidence {
             .import_context()
             .map(|c| c.partition().json())
             .unwrap_or(Json::Null);
-        let evidence = bgp_state::member(o.normalized(), "evidence")?;
+        let evidence = crate::util::member(o.normalized(), "evidence")?;
         let locator = if source.kind == SourceKind::Captured {
             Json::object([
-                ("packets", bgp_state::member(evidence, "packets")?.clone()),
-                ("spans", bgp_state::member(evidence, "spans")?.clone()),
+                ("packets", crate::util::member(evidence, "packets")?.clone()),
+                ("spans", crate::util::member(evidence, "spans")?.clone()),
             ])
         } else {
             Json::Null
@@ -614,12 +614,12 @@ impl RouteEvidence {
         }
         let native_key =
             canonical(&Json::Object(native_key_fields)).encode_bounded(l.input_bytes)?;
-        let raw_routes = bgp_state::array(bgp_state::member(o.normalized(), "routes")?)?;
+        let raw_routes = crate::util::array(crate::util::member(o.normalized(), "routes")?)?;
         let raw_route = raw_routes
             .get(route)
             .ok_or_else(|| bad("bgp_association_route", 0, "missing normalized route"))?;
         let mut tokens = Vec::new();
-        for range in bgp_state::array(bgp_state::member(raw_route, "attribute_ranges")?)? {
+        for range in crate::util::array(crate::util::member(raw_route, "attribute_ranges")?)? {
             let Json::Object(fields) = range else {
                 return Err(bad(
                     "bgp_association_attributes",

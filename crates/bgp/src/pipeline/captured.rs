@@ -834,29 +834,32 @@ fn session_event(
             kind: ProtocolResetKind::Notification,
         },
         ObservationKind::RouteRefresh => {
-            let detail = bgp_state::member(normalized, "message_detail")?;
+            let detail = crate::util::member(normalized, "message_detail")?;
             EventKind::RouteRefresh {
                 family: Family {
-                    afi: u16::try_from(bgp_state::number(bgp_state::member(detail, "afi")?)?)
+                    afi: u16::try_from(crate::util::number(crate::util::member(detail, "afi")?)?)
                         .map_err(|_| bad("bgp_pipeline_family", 0, "AFI out of range"))?,
-                    safi: u8::try_from(bgp_state::number(bgp_state::member(detail, "safi")?)?)
+                    safi: u8::try_from(crate::util::number(crate::util::member(detail, "safi")?)?)
                         .map_err(|_| bad("bgp_pipeline_family", 0, "SAFI out of range"))?,
                 },
                 subtype: Some(
-                    u8::try_from(bgp_state::number(bgp_state::member(detail, "reserved")?)?)
-                        .map_err(|_| bad("bgp_pipeline_refresh", 0, "subtype out of range"))?,
+                    u8::try_from(crate::util::number(crate::util::member(
+                        detail, "reserved",
+                    )?)?)
+                    .map_err(|_| bad("bgp_pipeline_refresh", 0, "subtype out of range"))?,
                 ),
             }
         }
         ObservationKind::Routes => {
-            let detail = bgp_state::member(normalized, "message_detail")?;
-            if bgp_state::text(bgp_state::member(detail, "update_disposition")?)? == "session_reset"
+            let detail = crate::util::member(normalized, "message_detail")?;
+            if crate::util::text(crate::util::member(detail, "update_disposition")?)?
+                == "session_reset"
             {
                 EventKind::ProtocolReset {
                     next_generation: decoder_generation,
                     kind: ProtocolResetKind::UpdateError,
                 }
-            } else if !bgp_state::array(bgp_state::member(detail, "opaque_nlri")?)?.is_empty() {
+            } else if !crate::util::array(crate::util::member(detail, "opaque_nlri")?)?.is_empty() {
                 EventKind::Gap {
                     reason: "decoded_update_opaque_route_evidence".into(),
                 }
@@ -899,18 +902,21 @@ fn session_event(
 }
 
 fn open_advertisement(normalized: &Json) -> Result<OpenAdvertisement> {
-    let detail = bgp_state::member(normalized, "message_detail")?;
-    let ambiguous = match bgp_state::member(detail, "ambiguous")? {
+    let detail = crate::util::member(normalized, "message_detail")?;
+    let ambiguous = match crate::util::member(detail, "ambiguous")? {
         Json::Bool(value) => *value,
         _ => return Err(bad("bgp_pipeline_open", 0, "ambiguous must be boolean")),
     };
-    let capabilities = bgp_state::array(bgp_state::member(detail, "capability_occurrences")?)?
+    let capabilities = crate::util::array(crate::util::member(detail, "capability_occurrences")?)?
         .iter()
         .map(|occurrence| {
             Ok(Capability {
-                code: u8::try_from(bgp_state::number(bgp_state::member(occurrence, "code")?)?)
-                    .map_err(|_| bad("bgp_pipeline_capability", 0, "code out of range"))?,
-                value_sha256: bgp_state::text(bgp_state::member(occurrence, "sha256")?)?.to_owned(),
+                code: u8::try_from(crate::util::number(crate::util::member(
+                    occurrence, "code",
+                )?)?)
+                .map_err(|_| bad("bgp_pipeline_capability", 0, "code out of range"))?,
+                value_sha256: crate::util::text(crate::util::member(occurrence, "sha256")?)?
+                    .to_owned(),
             })
         })
         .collect::<Result<Vec<_>>>()?;

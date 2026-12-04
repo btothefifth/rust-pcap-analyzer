@@ -1,8 +1,7 @@
 //! Versioned, source-partitioned Adj-RIB-In *candidates*. No endpoint RIB is read.
 //! Input order is an explicit replay assertion; clocks and labels never order it.
-use crate::rib::legacy::candidate_state::{
-    tree_budget, CandidateState, PrefixIdentity, RoutePathId,
-};
+use crate::budget::tree_budget;
+use crate::rib::legacy::candidate_state::{CandidateState, PrefixIdentity, RoutePathId};
 use crate::session::observer::{Family, PartitionKind, SessionKey, SourcePartition, StaleKind};
 use pcap_evidence_core::depth::{bad, Limits};
 use pcap_evidence_core::{json::Json, sha256, Error, Result};

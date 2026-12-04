@@ -629,7 +629,7 @@ fn reset(
                 batch.record_range(record),
                 limits,
             )?;
-            observations.push(crate::model::source::normalize_boundary(
+            observations.push(crate::import::context::normalize_boundary(
                 context,
                 GenerationBoundary {
                     previous_generation: previous,

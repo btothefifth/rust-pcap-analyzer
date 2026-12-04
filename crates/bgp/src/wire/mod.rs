@@ -486,11 +486,6 @@ pub fn decode_pcap(
     producer::decode(bytes, metadata, state, limits)
 }
 
-/// Compatibility entry point: absent import context stays explicitly unknown.
-pub fn normalize_imported(input: ImportedRouteObservation, limits: &Limits) -> Result<Json> {
-    crate::model::source::normalize_legacy(input, limits)
-}
-
 // Used only after the bounded imported-context preflight; not a public bypass.
 pub(crate) fn normalize_imported_raw(
     input: ImportedRouteObservation,
@@ -2834,7 +2829,7 @@ mod tests {
     #[test]
     fn imported_observation_has_the_same_normalized_schema_but_different_source() {
         let prefix = Prefix::ipv4([203, 0, 113, 99], 24).unwrap();
-        let output = normalize_imported(
+        let output = crate::import::context::normalize_imported(
             ImportedRouteObservation {
                 source_id: "collector-a".into(),
                 record_id: "row-9".into(),

@@ -1,7 +1,32 @@
 //! Replay admission owns raw-store dispatch and exact archive/source bindings.
 //! Row consumers receive these inputs only after the source owner completes
 //! sealed replay; collector snapshots remain separate from native RIB entries.
-use super::*;
+use super::bmp_profile;
+use super::occurrence_reference;
+use super::preflight_native_clone;
+use super::RouteRow;
+use super::SelectorOccurrence;
+use super::SelectorVersion;
+use crate::import::mrt::container::MrtLimits;
+use crate::rib::adj_rib_in::PathId;
+use crate::rib::adj_rib_in::RouteKey;
+use crate::rib::adj_rib_in::RouteStatus;
+use crate::rib::adj_rib_in::VersionDisposition;
+use crate::rib::legacy::candidate_state::Observation;
+use crate::session::observer::Family;
+use crate::store::bmp_blob as bgp_bmp_store;
+use crate::store::captured as bgp_store;
+use crate::store::mrt_blob as bgp_mrt_store;
+use pcap_evidence_core::depth::bad;
+use pcap_evidence_core::depth::Limits;
+use pcap_evidence_core::json::Json;
+use pcap_evidence_core::sha256;
+use pcap_evidence_core::Error;
+use pcap_evidence_core::ErrorCode;
+use pcap_evidence_core::Result;
+use std::fs::File;
+use std::io::Read;
+use std::path::Path;
 
 pub(super) struct ReplayInputs {
     pub receipt: Json,
@@ -13,7 +38,7 @@ pub(super) struct ReplayInputs {
     pub collector: Vec<RouteRow>,
     pub source_events: Vec<Json>,
     pub captured_source_events: Vec<bgp_store::CapturedSourceEvent>,
-    pub imported_source_events: Vec<crate::model::source::ImportedSourceEvent>,
+    pub imported_source_events: Vec<crate::import::context::ImportedSourceEvent>,
     pub captured_rejections: Vec<bgp_store::CapturedRejection>,
     pub captured_entry_evidence: Vec<bgp_store::CapturedEntryEvidence>,
     pub captured_observation_evidence: Vec<bgp_store::CapturedObservationEvidence>,

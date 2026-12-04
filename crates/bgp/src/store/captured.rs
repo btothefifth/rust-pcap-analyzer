@@ -1868,7 +1868,7 @@ mod decoded_continuity_budget_tests {
             depth,
             ..Limits::default()
         };
-        crate::rib::legacy::candidate_state::tree_budget(&event.json(), &limits).unwrap();
+        crate::budget::tree_budget(&event.json(), &limits).unwrap();
         for l in [
             Limits {
                 fields: nodes - 1,
@@ -1880,7 +1880,7 @@ mod decoded_continuity_budget_tests {
             },
         ] {
             assert_eq!(
-                crate::rib::legacy::candidate_state::tree_budget(&event.json(), &l)
+                crate::budget::tree_budget(&event.json(), &l)
                     .err()
                     .expect("one-below projection must reject")
                     .code,
@@ -1942,11 +1942,9 @@ mod decoded_continuity_budget_tests {
                 assert!(event.projection_depth() > limits.depth - 1);
                 let reference = event.json();
                 assert_eq!(actual_depth(&reference), expected);
-                assert!(
-                    crate::rib::legacy::candidate_state::tree_budget(&reference, &limits).is_ok()
-                );
+                assert!(crate::budget::tree_budget(&reference, &limits).is_ok());
                 assert_eq!(
-                    crate::rib::legacy::candidate_state::tree_budget(
+                    crate::budget::tree_budget(
                         &reference,
                         &Limits {
                             depth: expected - 1,

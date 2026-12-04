@@ -1,7 +1,39 @@
 //! Transactional captured producer. All source identities are caller labels;
 //! advertisements and bounded layout interpretations are never negotiated truth.
-use super::*;
+use super::attribute_range_json;
+use super::attributes_json;
+use super::envelope;
+use super::notification_detail;
+use super::parse_as_path;
+use super::parse_update;
+use super::payload_sha256;
+use super::pcap_evidence;
+use super::route_refresh_detail;
+use super::AsPathSegment;
+use super::AttributeRange;
+use super::EnvelopeDetails;
+use super::LayoutContext;
+use super::OpenState;
+use super::PathAttributes;
+use super::PcapMetadata;
+use super::Prefix;
+use super::SessionState;
+use super::Source;
+use super::SourceKind;
+use pcap_evidence_core::depth::bad;
+use pcap_evidence_core::depth::be16;
+use pcap_evidence_core::depth::be32;
+use pcap_evidence_core::depth::need;
+use pcap_evidence_core::depth::Limits;
+use pcap_evidence_core::json::Json;
+use pcap_evidence_core::provenance::EvidenceBytes;
+use pcap_evidence_core::sha256;
+use pcap_evidence_core::Error;
 use pcap_evidence_core::ErrorCode;
+use pcap_evidence_core::Result;
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
+use std::net::Ipv4Addr;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct SessionScope {

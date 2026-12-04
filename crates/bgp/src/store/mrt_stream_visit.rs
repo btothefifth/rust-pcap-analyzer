@@ -91,8 +91,8 @@ impl VisitorBudget {
             .retained_base
             .checked_add(session_bytes)
             .and_then(|n| n.checked_add(cut_bytes))
-            .and_then(|n| n.checked_add(store::json_memory(event)))
-            .and_then(|n| n.checked_add(observation.map_or(0, store::json_memory)))
+            .and_then(|n| n.checked_add(crate::budget::json_memory(event)))
+            .and_then(|n| n.checked_add(observation.map_or(0, crate::budget::json_memory)))
             .filter(|n| *n <= self.retained_cap)
             .ok_or_else(|| Error::limit("mrt_stream_retained"))?;
         self.high = self.high.max(retained);

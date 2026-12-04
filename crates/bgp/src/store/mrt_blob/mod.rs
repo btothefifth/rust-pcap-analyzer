@@ -11,18 +11,20 @@ mod io_support;
 pub(crate) mod output;
 pub use io_support::read_source;
 
+use crate::import::context::ImportedSourceEvent;
 use crate::import::mrt::container::{
     Bgp4mpPayload, MrtBatch, MrtBody, MrtLimits, MrtRecord, MrtSource, Rib,
 };
 use crate::model::source::{
     self as bgp_import, GenerationBoundary, ImportContext, ImportContinuityCut, ImportPartition,
-    ImportedSourceEvent, ImportedSourceEventKind, SourceRange,
+    ImportedSourceEventKind, SourceRange,
 };
 use crate::rib::adj_rib_in::AdjRibIn;
 use crate::rib::legacy::candidate_state::{
-    CandidateState, Observation, ObservationKind, PrefixIdentity, RoutePathId,
+    CandidateState, Observation, PrefixIdentity, RoutePathId,
 };
-use crate::store::rib_support;
+use crate::store::rib_support::{self, bgp4mp_reset_generation, prefix_json};
+use crate::util::event_text;
 use crate::wire::{self as bgp, RouteAction, SourceKind};
 use pcap_evidence_core::depth::{bad, Limits};
 use pcap_evidence_core::{json::Json, sha256, Error, ErrorCode, Result};
@@ -30,7 +32,7 @@ use std::{
     collections::{BTreeMap, HashSet},
     fmt::Write as _,
     fs::{File, OpenOptions},
-    io::{Read, Write},
+    io::Write,
     net::{Ipv4Addr, Ipv6Addr},
     path::Path,
 };
@@ -1136,7 +1138,7 @@ fn append_bgp4mp_generation_boundaries(input: Bgp4mpGenerationBoundaryInput<'_>)
             "mrt-bgp4mp-reset:{}:{}:{}:{}",
             record.offset, record.subtype, record_index, record.sha256
         );
-        let normalized = bgp_import::normalize_boundary(
+        let normalized = crate::import::context::normalize_boundary(
             context.clone(),
             boundary,
             record_id,
@@ -1160,90 +1162,6 @@ fn append_bgp4mp_generation_boundaries(input: Bgp4mpGenerationBoundaryInput<'_>)
         contexts.insert(key, context);
     }
     Ok(())
-}
-
-pub(super) fn bgp4mp_reset_generation(
-    event: &Json,
-    record_index: usize,
-) -> Result<Option<(u64, &'static str)>> {
-    let event_kind = event_text(event, "event_kind").ok_or_else(|| {
-        bad(
-            "bgp_mrt_generation_boundary",
-            record_index,
-            "event kind is absent",
-        )
-    })?;
-    let parse_status = event_text(event, "parse_status").ok_or_else(|| {
-        bad(
-            "bgp_mrt_generation_boundary",
-            record_index,
-            "event status is absent",
-        )
-    })?;
-    match (event_kind, parse_status) {
-        ("state_change", _) => event_number(event, "generation")
-            .map(|generation| Some((generation, "mrt_bgp4mp_state_generation_advance")))
-            .ok_or_else(|| {
-                bad(
-                    "bgp_mrt_generation_boundary",
-                    record_index,
-                    "state event generation is absent",
-                )
-            }),
-        ("message", "decoded_notification_reset") => {
-            let detail = event_value(event, "detail").ok_or_else(|| {
-                bad(
-                    "bgp_mrt_generation_boundary",
-                    record_index,
-                    "NOTIFICATION reset detail is absent",
-                )
-            })?;
-            event_number(detail, "next_generation")
-                .map(|generation| Some((generation, "mrt_bgp4mp_notification_generation_advance")))
-                .ok_or_else(|| {
-                    bad(
-                        "bgp_mrt_generation_boundary",
-                        record_index,
-                        "NOTIFICATION next generation is absent",
-                    )
-                })
-        }
-        ("message", "quarantined_session_reset") => event_number(event, "generation")
-            .and_then(|generation| generation.checked_add(1))
-            .map(|generation| Some((generation, "mrt_bgp4mp_malformed_update_generation_advance")))
-            .ok_or_else(|| {
-                bad(
-                    "bgp_mrt_generation_boundary",
-                    record_index,
-                    "malformed UPDATE reset generation overflows or is absent",
-                )
-            }),
-        _ => Ok(None),
-    }
-}
-
-pub(super) fn event_value<'a>(event: &'a Json, name: &str) -> Option<&'a Json> {
-    match event {
-        Json::Object(fields) => fields
-            .iter()
-            .find(|(key, _)| *key == name)
-            .map(|(_, value)| value),
-        _ => None,
-    }
-}
-
-pub(super) fn event_text<'a>(event: &'a Json, name: &str) -> Option<&'a str> {
-    match event_value(event, name)? {
-        Json::String(value) => Some(value),
-        _ => None,
-    }
-}
-
-pub(super) fn event_number(event: &Json, name: &str) -> Option<u64> {
-    match event_value(event, name)? {
-        Json::Number(value) => Some(*value),
-        _ => None,
-    }
 }
 
 fn record_time_ns(record: &crate::import::mrt::container::MrtRecord) -> Option<i64> {
@@ -1329,15 +1247,6 @@ fn mrt_prefix_json(prefix: &crate::wire::Prefix) -> Json {
         ("safi", prefix.safi.into()),
         ("length", prefix.length.into()),
         ("address", address.into()),
-    ])
-}
-
-pub(super) fn prefix_json(prefix: &PrefixIdentity) -> Json {
-    Json::object([
-        ("afi", prefix.afi.into()),
-        ("safi", prefix.safi.into()),
-        ("length", prefix.length.into()),
-        ("address", prefix.address.clone().into()),
     ])
 }
 
@@ -1445,7 +1354,7 @@ fn retain_source_event(
     cuts: &[ImportContinuityCut],
     source_id: &str,
     checkpoint_id: &str,
-    native_continuity: &[bgp_import::ImportedNativeContinuity],
+    native_continuity: &[crate::import::context::ImportedNativeContinuity],
     reference: &Json,
     limits: &Limits,
 ) -> Result<()> {
@@ -1453,7 +1362,7 @@ fn retain_source_event(
         return Err(Error::limit("bgp_mrt_source_events"));
     }
     let mut bytes = std::mem::size_of::<ImportedSourceEvent>()
-        .checked_add(crate::store::mrt_stream::json_memory(reference))
+        .checked_add(crate::budget::json_memory(reference))
         .and_then(|n| n.checked_add(source_id.len()))
         .and_then(|n| n.checked_add(checkpoint_id.len()))
         .ok_or_else(|| Error::limit("bgp_mrt_source_events"))?;
@@ -1469,8 +1378,10 @@ fn retain_source_event(
             .and_then(|n| n.checked_add(cut.reason.len()))
             .ok_or_else(|| Error::limit("bgp_mrt_source_events"))?;
     }
-    let native_bytes =
-        bgp_import::native_continuity_charge(native_continuity, "bgp_mrt_source_events")?;
+    let native_bytes = crate::import::context::native_continuity_charge(
+        native_continuity,
+        "bgp_mrt_source_events",
+    )?;
     bytes = bytes
         .checked_add(native_bytes)
         .ok_or_else(|| Error::limit("bgp_mrt_source_events"))?;
@@ -1631,6 +1542,14 @@ impl<'bytes, 'limits> Decoder<'bytes, 'limits> {
             ));
         }
         Ok(())
+    }
+}
+
+impl MrtReplayArchive {
+    /// Offline session candidates rebuilt from exact source records. Context,
+    /// source clock, trust labels and full witnesses remain in candidate_state.
+    pub fn bgp4mp_rib_json(&self, session: Option<&str>) -> Json {
+        rib_support::rib_json(&self.bgp4mp_rib, session)
     }
 }
 
@@ -2128,7 +2047,7 @@ mod source_event_budget_tests {
         };
         let mut direct = AdjRibIn::for_embedded_projection(high.clone()).unwrap();
         direct.apply(event.clone()).unwrap();
-        let carrier = std::mem::size_of::<bgp_import::ImportedNativeContinuity>()
+        let carrier = std::mem::size_of::<crate::import::context::ImportedNativeContinuity>()
             + event.scope.source.source_id.len()
             + event.scope.source.partition_id.len()
             + event.scope.session.len()
@@ -2145,7 +2064,7 @@ mod source_event_budget_tests {
             assert_eq!(external, 17 + current + held);
             let mut rib = AdjRibIn::for_embedded_projection(high.clone()).unwrap();
             let mut effects = Vec::new();
-            let result = bgp_import::apply_native_event(
+            let result = crate::import::context::apply_native_event(
                 &mut rib,
                 event.clone(),
                 None,
@@ -2169,7 +2088,7 @@ mod source_event_budget_tests {
         let external = native_external_retained(17, &sessions, &cuts, &limits).unwrap();
         let mut rib = AdjRibIn::for_embedded_projection(Limits::default()).unwrap();
         let mut effects = Vec::new();
-        assert!(bgp_import::apply_native_event(
+        assert!(crate::import::context::apply_native_event(
             &mut rib,
             event,
             None,

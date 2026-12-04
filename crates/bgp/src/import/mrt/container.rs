@@ -3,7 +3,7 @@
 //! RIB attributes are kept in their MRT encoding, including abbreviated
 //! MP_REACH_NLRI, and must not be passed to an UPDATE decoder as wire bytes.
 use crate::model::source::{
-    self as bgp_import, ClockPolicy, ImportContext, ObservationClock, SourceBatch, SourceRange,
+    ClockPolicy, ImportContext, ObservationClock, SourceBatch, SourceRange,
 };
 use crate::wire::{AsPathSegment, ImportedRouteObservation, PathAttributes, Prefix, RouteAction};
 use pcap_evidence_core::depth::bad;
@@ -917,7 +917,8 @@ impl MrtBatch {
             prefix: rib.prefix.clone(),
             attributes: parsed_attributes.attributes.clone(),
         };
-        let mut normalized = bgp_import::normalize_with_context(input, context, limits)?;
+        let mut normalized =
+            crate::import::context::normalize_with_context(input, context, limits)?;
         let mut reasons = BTreeSet::new();
         if !matches!((rib.afi, rib.safi), (1, 1)) {
             reasons.insert("unsupported_mrt_route_family");

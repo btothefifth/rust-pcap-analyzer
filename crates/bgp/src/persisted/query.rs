@@ -1,8 +1,35 @@
 //! Selectors consume validated native observations. Legacy projections are output only.
-use super::*;
+use super::bounded_output;
+use super::guard_projection;
+use super::identity;
+use super::inspect_borrowed;
+use super::member;
+use super::native_optional_identity;
+use super::number;
+use super::preflight_envelope;
+use super::reference_spans;
+use super::RouteRow;
+use super::SelectorOccurrence;
+use super::SelectorVersion;
+use super::VerifiedStore;
 use crate::model::source::ClockPolicy;
+use crate::model::source::ObservationClock;
 pub use crate::persisted::evidence::{AsnRole, AsnSelector};
+use crate::rib::adj_rib_in::PathId;
+use crate::rib::adj_rib_in::RouteKey;
+use crate::rib::adj_rib_in::VersionDisposition;
+use crate::rib::legacy::candidate_state::Observation;
+use crate::rib::legacy::candidate_state::PrefixIdentity;
 use crate::rib::legacy::candidate_state::RouteObservation;
+use pcap_evidence_core::depth::bad;
+use pcap_evidence_core::depth::Limits;
+use pcap_evidence_core::json::Json;
+use pcap_evidence_core::sha256;
+use pcap_evidence_core::Error;
+use pcap_evidence_core::Result;
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
+use std::net::IpAddr;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PrefixRelation {

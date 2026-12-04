@@ -12,7 +12,7 @@ use crate::model::source::ObservationClock;
 use crate::rib::adj_rib_in::{PathId, RouteKey, RouteStatus, VersionDisposition};
 use crate::rib::legacy::candidate_state::{Observation, PrefixIdentity};
 use crate::session::observer::{Family, PartitionKind};
-use crate::store::{bmp_blob as bgp_bmp_store, captured as bgp_store, mrt_blob as bgp_mrt_store};
+use crate::store::{captured as bgp_store, mrt_blob as bgp_mrt_store};
 use crate::wire as bgp;
 use pcap_evidence_core::depth::{bad, Limits};
 use pcap_evidence_core::{json::Json, sha256, Error, ErrorCode, Result};
@@ -455,7 +455,7 @@ pub struct VerifiedStore {
     peer_relationship: Option<bgp::PeerRelationship>,
     source_events: Vec<Json>,
     captured_source_events: Vec<bgp_store::CapturedSourceEvent>,
-    imported_source_events: Vec<crate::model::source::ImportedSourceEvent>,
+    imported_source_events: Vec<crate::import::context::ImportedSourceEvent>,
     source_route_occurrences: Vec<SourceRouteOccurrence>,
 }
 type NativePolicyScope = (
@@ -1222,7 +1222,7 @@ impl VerifiedStore {
     pub fn captured_source_events(&self) -> &[bgp_store::CapturedSourceEvent] {
         &self.captured_source_events
     }
-    pub fn imported_source_events(&self) -> &[crate::model::source::ImportedSourceEvent] {
+    pub fn imported_source_events(&self) -> &[crate::import::context::ImportedSourceEvent] {
         &self.imported_source_events
     }
     pub fn captured_observation_evidence(&self) -> &[bgp_store::CapturedObservationEvidence] {
@@ -1870,7 +1870,7 @@ fn reference_spans(v: &Json) -> usize {
     }
 }
 fn imported_source_event_charge(
-    event: &crate::model::source::ImportedSourceEvent,
+    event: &crate::import::context::ImportedSourceEvent,
     limits: &Limits,
 ) -> Result<usize> {
     let mut charge = event
@@ -1959,7 +1959,7 @@ fn inspect_source_note_projection(
     receipt: &Json,
     reference: &Json,
     normalized: bool,
-    imported: Option<&crate::model::source::ImportedSourceEvent>,
+    imported: Option<&crate::import::context::ImportedSourceEvent>,
     nodes: &mut usize,
     spans: &mut usize,
     limits: &Limits,
@@ -2809,9 +2809,9 @@ mod persisted_status_tests {
 #[cfg(test)]
 mod prospective_note_tests {
     use super::*;
+    use crate::import::context::ImportedSourceEvent;
     use crate::model::source::{
-        ImportContext, ImportContinuityCut, ImportedSourceEvent, ImportedSourceEventKind,
-        SourceBatch, SourceRange,
+        ImportContext, ImportContinuityCut, ImportedSourceEventKind, SourceBatch, SourceRange,
     };
     fn source(events: Vec<ImportedSourceEvent>) -> VerifiedStore {
         VerifiedStore {

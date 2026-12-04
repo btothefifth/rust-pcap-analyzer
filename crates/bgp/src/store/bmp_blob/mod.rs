@@ -49,7 +49,7 @@ pub struct BmpReplayArchive {
     pub state: CandidateState,
     pub bmp_rib: AdjRibIn,
     pub bmp_events: Vec<Json>,
-    pub source_events: Vec<crate::model::source::ImportedSourceEvent>,
+    pub source_events: Vec<crate::import::context::ImportedSourceEvent>,
     pub peer_relationship: Option<PeerRelationship>,
     batch: BmpBatch,
 }
@@ -395,9 +395,8 @@ fn build_archive(
         events
             .try_reserve(1)
             .map_err(|_| Error::limit("bmp_replay_events"))?;
-        use crate::model::source::{
-            ImportContinuityCut, ImportedSourceEvent, ImportedSourceEventKind as K,
-        };
+        use crate::import::context::ImportedSourceEvent;
+        use crate::model::source::{ImportContinuityCut, ImportedSourceEventKind as K};
         // Preserve typed source scope before any JSON projection can reinterpret it.
         let cut_charge = replay
             .gaps
@@ -577,7 +576,7 @@ fn build_archive(
                                 .ok_or_else(|| Error::limit("bmp_replay_work"))?,
                         )
                         .ok_or_else(|| Error::limit("bmp_replay_work"))?;
-                    crate::model::source::apply_native_event(
+                    crate::import::context::apply_native_event(
                         &mut rib,
                         event,
                         Some(observation.sha256()),
@@ -603,7 +602,7 @@ fn build_archive(
                         .ok_or_else(|| Error::limit("bmp_replay_work"))?,
                 )
                 .ok_or_else(|| Error::limit("bmp_replay_work"))?;
-            crate::model::source::apply_native_event(
+            crate::import::context::apply_native_event(
                 &mut rib,
                 RibEvent {
                     scope: scope(&context, &limits)?,
@@ -618,7 +617,7 @@ fn build_archive(
                 &limits,
             )?;
         }
-        let native_bytes = crate::model::source::native_continuity_charge(
+        let native_bytes = crate::import::context::native_continuity_charge(
             &native_continuity,
             "bmp_source_event_retained",
         )?
@@ -693,11 +692,11 @@ fn imported_precopy_footprint(
     retained: usize,
     work: usize,
     rib: &AdjRibIn,
-    effects: &[crate::model::source::ImportedNativeContinuity],
+    effects: &[crate::import::context::ImportedNativeContinuity],
     native_work_before: usize,
 ) -> Result<(usize, usize)> {
     let carrier =
-        crate::model::source::native_continuity_charge(effects, "bmp_source_event_retained")?
+        crate::import::context::native_continuity_charge(effects, "bmp_source_event_retained")?
             .checked_mul(6)
             .ok_or_else(|| Error::limit("bmp_source_event_retained"))?;
     let retained = retained
@@ -724,7 +723,7 @@ fn imported_event_parts_charge(
         .and_then(|n| n.checked_mul(6))
         .ok_or_else(|| Error::limit("bmp_source_event_retained"))
 }
-fn imported_event_charge(event: &crate::model::source::ImportedSourceEvent) -> Result<usize> {
+fn imported_event_charge(event: &crate::import::context::ImportedSourceEvent) -> Result<usize> {
     let context_bytes = event
         .context
         .as_ref()
@@ -745,7 +744,7 @@ fn imported_event_charge(event: &crate::model::source::ImportedSourceEvent) -> R
         context_bytes
             .saturating_add(event.source_id.len())
             .saturating_add(event.checkpoint_id.len())
-            .saturating_add(crate::model::source::native_continuity_charge(
+            .saturating_add(crate::import::context::native_continuity_charge(
                 &event.native_continuity,
                 "bmp_source_event_retained",
             )?),
@@ -780,8 +779,8 @@ fn admit_imported_event(
     Ok((next_retained, next_work, next_spans))
 }
 fn retain_imported_event(
-    event: crate::model::source::ImportedSourceEvent,
-    events: &mut Vec<crate::model::source::ImportedSourceEvent>,
+    event: crate::import::context::ImportedSourceEvent,
+    events: &mut Vec<crate::import::context::ImportedSourceEvent>,
     spans: &mut usize,
     retained: &mut usize,
     work: &mut usize,
@@ -932,9 +931,10 @@ pub fn read_source(path: &Path, maximum: u64) -> Result<Vec<u8>> {
 #[cfg(test)]
 mod typed_source_charge_tests {
     use super::*;
+    use crate::import::context::ImportedSourceEvent;
     use crate::model::source::{
-        ClockPolicy, ImportContext, ImportContinuityCut, ImportedSourceEvent,
-        ImportedSourceEventKind, ObservationClock, SourceBatch, SourceRange,
+        ClockPolicy, ImportContext, ImportContinuityCut, ImportedSourceEventKind, ObservationClock,
+        SourceBatch, SourceRange,
     };
     #[test]
     fn borrowed_carrier_preflight_matches_independent_context_cut_floor() {
