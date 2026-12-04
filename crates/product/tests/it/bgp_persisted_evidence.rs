@@ -35,6 +35,10 @@ fn limits() -> Limits {
     }
 }
 fn wire(med: u32, opaque: bool) -> Vec<u8> {
+    wire_nlri(med, opaque, &prefix(24, &[203, 0, 113]))
+}
+/// [`wire`]'s attributes announcing `nlri` (encoded prefixes) instead.
+fn wire_nlri(med: u32, opaque: bool, nlri: &[u8]) -> Vec<u8> {
     let mut attrs = [
         attribute(0x40, ORIGIN, &[0]),
         attribute(
@@ -49,7 +53,7 @@ fn wire(med: u32, opaque: bool) -> Vec<u8> {
     if opaque {
         attrs.extend(attribute(0x80, 99, &[7]));
     }
-    bgp::update(&[], &attrs, &prefix(24, &[203, 0, 113]))
+    bgp::update(&[], &attrs, nlri)
 }
 /// The OPEN both directions exchange: AS 65001, hold 90, no parameters.
 fn open_message(identifier: u8) -> Vec<u8> {
@@ -555,49 +559,35 @@ fn mixed_route_and_gap_association_keeps_boundary_scope_without_synthetic_withdr
 
 #[test]
 fn bmp_monitoring_container_never_claims_embedded_kind_without_bound_observation() {
-    fn bgp_message(kind: u8, body: &[u8]) -> Vec<u8> {
-        bgp::message(kind, body)
-    }
     fn open(asn: u16, id: u8) -> Vec<u8> {
         Open::new(asn, [10, 0, 0, id]).message()
     }
-    fn peer(seconds: u32) -> Vec<u8> {
+    fn peer(seconds: u32) -> bmp::PeerHeader {
         bmp::PeerHeader::ipv4([192, 0, 2, 1], 65001, [10, 0, 0, 1])
             .flags(bmp::FLAG_TWO_OCTET_AS)
             .time(seconds, 7)
-            .bytes()
     }
-    fn bmp(kind: u8, body: &[u8]) -> Vec<u8> {
-        bmp::message(kind, body)
+    let up = bmp::PeerUp {
+        local_address: bmp::mapped([192, 0, 2, 254]),
+        local_port: 179,
+        remote_port: 40000,
+        sent_open: open(65000, 254),
+        received_open: open(65001, 1),
+        information: Vec::new(),
     }
-    let mut up = peer(100);
-    up.extend(
-        bmp::PeerUp {
-            local_address: bmp::mapped([192, 0, 2, 254]),
-            local_port: 179,
-            remote_port: 40000,
-            sent_open: open(65000, 254),
-            received_open: open(65001, 1),
-            information: Vec::new(),
-        }
-        .body(),
-    );
-    let mut raw = bmp(3, &up);
-    for (index, message) in [open(65001, 1), bgp_message(4, &[]), wire(10, false)]
+    .message(&peer(100));
+    let mut raw = up.clone();
+    for (index, message) in [open(65001, 1), bgp::keepalive(), wire(10, false)]
         .into_iter()
         .enumerate()
     {
-        let mut body = peer(101 + index as u32);
-        body.extend(message);
-        raw.extend(bmp(0, &body));
+        raw.extend(bmp::route_monitoring(&peer(101 + index as u32), &message));
     }
     // Preserve the adverse OPEN/KEEPALIVE + quarantined UPDATE prefix.
     // A new verified PeerUp owns restoration of the reported context; the
     // same two-octet UPDATE then supplies the positive bound occurrence.
-    raw.extend(bmp(3, &up));
-    let mut recovered = peer(105);
-    recovered.extend(wire(10, false));
-    raw.extend(bmp(0, &recovered));
+    raw.extend(up);
+    raw.extend(bmp::route_monitoring(&peer(105), &wire(10, false)));
     let scratch = scratch!("bgp-closure");
     let path = scratch.join("monitoring");
     let archive = bgp_bmp_store::create(
@@ -705,23 +695,15 @@ fn identical_attributes_under_conflicting_record_labels_keep_exact_version_occur
     let mut w = writer(&path, ns);
     opens(&mut w, ns, 1, 100);
     send(&mut w, ns, 1, 1, "same-label", wire(10, false));
-    let mut second = wire(10, false);
-    second.extend_from_slice(&[24, 204, 0, 113]);
-    let length = second.len() as u16;
-    second[16..18].copy_from_slice(&length.to_be_bytes());
-    send(&mut w, ns, 1, 2, "same-label", second);
-    send(
-        &mut w,
-        ns,
-        1,
-        3,
-        "after-conflict",
-        continuity_message(4, &[]),
+    let second = wire_nlri(
+        10,
+        false,
+        &[prefix(24, &[203, 0, 113]), prefix(24, &[204, 0, 113])].concat(),
     );
+    send(&mut w, ns, 1, 2, "same-label", second);
+    send(&mut w, ns, 1, 3, "after-conflict", bgp::keepalive());
     opens(&mut w, ns, 2, 200);
-    let mut sibling = wire(10, false);
-    let end = sibling.len();
-    sibling[end - 3] = 205;
+    let sibling = wire_nlri(10, false, &prefix(24, &[205, 0, 113]));
     send(&mut w, ns, 2, 201, "sibling", sibling);
     w.seal().unwrap();
     let store = load(&path);
@@ -997,8 +979,12 @@ fn captured_actual_receipt_output_is_exact_and_one_below_is_atomic() {
     }
 }
 
-fn continuity_message(kind: u8, body: &[u8]) -> Vec<u8> {
-    bgp::message(kind, body)
+/// The fixture OPEN (AS 65001, identifier 192.0.2.1) with hold time `hold_time`.
+fn continuity_open(hold_time: u16) -> Open {
+    Open {
+        hold_time,
+        ..Open::new(65001, [192, 0, 2, 1])
+    }
 }
 fn continuity_mp_gap() -> Vec<u8> {
     let attrs = [
@@ -1088,12 +1074,9 @@ fn decoded_continuity_family_preserves_actual_gap_reset_and_conflict_outcomes() 
                 1,
                 100,
                 "unilateral",
-                continuity_message(
-                    1,
-                    &[
-                        4, 0xfd, 0xe9, 0, 90, 192, 0, 2, 1, 8, 2, 6, 69, 4, 0, 1, 1, 2,
-                    ],
-                ),
+                continuity_open(90)
+                    .capabilities(&bgp::capability(bgp::CAPABILITY_ADD_PATH, &[0, 1, 1, 2]))
+                    .message(),
             );
         } else {
             opens(&mut writer, ns, 1, 100);
@@ -1101,17 +1084,14 @@ fn decoded_continuity_family_preserves_actual_gap_reset_and_conflict_outcomes() 
         }
         let (label, bytes) = match case {
             "ordinary" => ("boundary", wire(1, false)),
-            "contradictory-open" => (
-                "boundary",
-                continuity_message(1, &[4, 0xfd, 0xe9, 0, 91, 192, 0, 2, 1, 0]),
-            ),
-            "protocol-reset" => ("boundary", continuity_message(3, &[6, 0])),
+            "contradictory-open" => ("boundary", continuity_open(91).message()),
+            "protocol-reset" => ("boundary", bgp::message(bgp::NOTIFICATION, &[6, 0])),
             "identity-conflict" => ("before", wire(9, false)),
             "empty" => (
                 "boundary",
-                continuity_message(2, &[0, 0, 0, 4, 0x40, 1, 1, 0]),
+                bgp::update(&[], &attribute(0x40, ORIGIN, &[0]), &[]),
             ),
-            "eor" => ("boundary", continuity_message(2, &[0, 0, 0, 0])),
+            "eor" => ("boundary", bgp::update(&[], &[], &[])),
             _ => unreachable!(),
         };
         send(&mut writer, ns, 1, 2, label, bytes);
