@@ -3,9 +3,9 @@
 //! tunnels, wireless networks or label stacks never merge.
 //!
 //! Identity is built from header fields. [`TunnelHop::v1_label`] is the version 1
-//! string rendering that output schemas and the history journal store; ordering
-//! follows that rendering so map iteration, and therefore output order, is the
-//! same as when the path was a list of those strings.
+//! string rendering that output schemas print; ordering follows that rendering
+//! so map iteration, and therefore output order, is the same as when the path
+//! was a list of those strings.
 use std::cmp::Ordering;
 use std::fmt::Write as _;
 use std::net::IpAddr;
@@ -146,6 +146,10 @@ impl TunnelPath {
     }
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
+    }
+    /// A path of these hops, outermost first, as a store recorded it.
+    pub fn from_hops(hops: Vec<TunnelHop>) -> Self {
+        Self(hops)
     }
     pub(crate) fn push(&mut self, hop: TunnelHop) {
         self.0.push(hop);

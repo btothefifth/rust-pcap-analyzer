@@ -20,7 +20,7 @@ pub trait PrefixInspector<V> {
     fn inspect_disputed(&mut self, agreed: &Datagram, packets: &[PacketId]) -> Option<usize>;
 }
 
-/// The inspector of a [`super::Mode::Replay`] reassembler. It is never consulted.
+/// An inspector that classifies nothing: every prefix is settled at once.
 pub struct NoInspection;
 
 impl<V> PrefixInspector<V> for NoInspection {

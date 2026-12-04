@@ -77,12 +77,99 @@ pub struct Placement {
     pub offset: i64,
     pub selected: bool,
 }
+/// Why a decision is what it is. Persisted as its one-byte code, the
+/// position in [`REASONS`] plus one.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Reason {
+    RepeatedSyn,
+    SimultaneousOpen,
+    ObservedSyn,
+    MissingInitialSyn,
+    SynAckWithoutGeneration,
+    NearestFrontierAssumption,
+    MultipleCandidates,
+    OutsideGenerations,
+    ZeroWindow,
+    LateAfterClose,
+    ClockReversal,
+    TimestampUnavailable,
+    PayloadBeyondFin,
+    ConflictingFin,
+    TcpChecksumInvalid,
+    TcpChecksumUnchecked,
+}
+/// Every reason and its name, in code order.
+pub const REASONS: [(Reason, &str); 16] = [
+    (
+        Reason::RepeatedSyn,
+        "repeated_syn_candidate_not_endpoint_identity",
+    ),
+    (Reason::SimultaneousOpen, "simultaneous_open_candidate"),
+    (Reason::ObservedSyn, "observed_syn_generation_boundary"),
+    (Reason::MissingInitialSyn, "missing_initial_syn"),
+    (
+        Reason::SynAckWithoutGeneration,
+        "syn_ack_without_observed_generation",
+    ),
+    (
+        Reason::NearestFrontierAssumption,
+        "nearest_frontier_epoch_assumption_alternatives_retained",
+    ),
+    (
+        Reason::MultipleCandidates,
+        "multiple_generation_or_sequence_epoch_candidates",
+    ),
+    (
+        Reason::OutsideGenerations,
+        "outside_observed_generation_hypotheses",
+    ),
+    (
+        Reason::ZeroWindow,
+        "zero_advertised_window_no_scale_inference",
+    ),
+    (Reason::LateAfterClose, "late_packet_after_observed_close"),
+    (Reason::ClockReversal, "capture_clock_reversal"),
+    (Reason::TimestampUnavailable, "timestamp_unavailable"),
+    (Reason::PayloadBeyondFin, "payload_beyond_observed_fin"),
+    (Reason::ConflictingFin, "conflicting_fin_position"),
+    (
+        Reason::TcpChecksumInvalid,
+        "invalid_tcp_checksum_observed_not_repaired",
+    ),
+    (
+        Reason::TcpChecksumUnchecked,
+        "unsupported_transport_checksum_operands",
+    ),
+];
+/// The most reasons one decision carries.
+pub const MAX_REASONS: usize = 32;
+impl Reason {
+    pub fn as_str(self) -> &'static str {
+        REASONS
+            .iter()
+            .find(|(r, _)| *r == self)
+            .map_or("", |(_, s)| s)
+    }
+    fn code(self) -> u8 {
+        REASONS
+            .iter()
+            .position(|(r, _)| *r == self)
+            .map_or(0, |i| i as u8 + 1)
+    }
+    fn from_code(code: u8) -> Result<Self> {
+        usize::from(code)
+            .checked_sub(1)
+            .and_then(|i| REASONS.get(i))
+            .map(|(r, _)| *r)
+            .ok_or_else(|| bad("history_reason", "unknown decision reason"))
+    }
+}
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Decision {
     pub before: [u8; 32],
     pub after: [u8; 32],
     pub placements: Vec<Placement>,
-    pub reasons: Vec<String>,
+    pub reasons: Vec<Reason>,
     pub policy_assumption: bool,
 }
 impl Decision {
@@ -100,9 +187,12 @@ impl Decision {
             e.i64(p.offset);
             e.u8(u8::from(p.selected));
         }
-        e.u32(u32::try_from(self.reasons.len()).map_err(|_| Error::limit("history_reasons"))?);
-        for s in &self.reasons {
-            e.text(s)?;
+        if self.reasons.len() > MAX_REASONS {
+            return Err(Error::limit("history_reasons"));
+        }
+        e.u8(self.reasons.len() as u8);
+        for r in &self.reasons {
+            e.u8(r.code());
         }
         Ok(e.0)
     }
@@ -128,11 +218,13 @@ impl Decision {
             }
             placements.push(p);
         }
-        let n = d.u32()? as usize;
-        if n > 32 {
+        let n = usize::from(d.u8()?);
+        if n > MAX_REASONS {
             return Err(Error::limit("history_reasons"));
         }
-        let reasons = (0..n).map(|_| d.text(256)).collect::<Result<_>>()?;
+        let reasons = (0..n)
+            .map(|_| Reason::from_code(d.u8()?))
+            .collect::<Result<_>>()?;
         d.finish()?;
         Ok(Self {
             before,
@@ -242,11 +334,11 @@ impl TupleState {
         let candidates = match owner {
             Owner::Existing(found) => {
                 let reason = match basis {
-                    Basis::RepeatedSyn => Some("repeated_syn_candidate_not_endpoint_identity"),
-                    Basis::SimultaneousOpen => Some("simultaneous_open_candidate"),
+                    Basis::RepeatedSyn => Some(Reason::RepeatedSyn),
+                    Basis::SimultaneousOpen => Some(Reason::SimultaneousOpen),
                     _ => None,
                 };
-                reasons.extend(reason.map(String::from));
+                reasons.extend(reason);
                 found
                     .into_iter()
                     .map(|x| (x.generation, x.placement))
@@ -254,14 +346,11 @@ impl TupleState {
             }
             Owner::New { .. } => {
                 let i = self.create(p, s, c)?;
-                reasons.push(
-                    match basis {
-                        Basis::ObservedSyn => "observed_syn_generation_boundary",
-                        Basis::MissingInitialSyn => "missing_initial_syn",
-                        _ => "syn_ack_without_observed_generation",
-                    }
-                    .into(),
-                );
+                reasons.push(match basis {
+                    Basis::ObservedSyn => Reason::ObservedSyn,
+                    Basis::MissingInitialSyn => Reason::MissingInitialSyn,
+                    _ => Reason::SynAckWithoutGeneration,
+                });
                 vec![(i, 0)]
             }
             Owner::Unassigned(_) => {
@@ -284,34 +373,34 @@ impl TupleState {
             if ranked.len() == 1 || ranked[0].0 < ranked[1].0 {
                 selected = Some(ranked[0].1);
                 assumption = true;
-                reasons.push("nearest_frontier_epoch_assumption_alternatives_retained".into());
+                reasons.push(Reason::NearestFrontierAssumption);
             }
         }
         if candidates.len() > 1 {
-            reasons.push("multiple_generation_or_sequence_epoch_candidates".into());
+            reasons.push(Reason::MultipleCandidates);
         }
         if candidates.is_empty() {
-            reasons.push("outside_observed_generation_hypotheses".into());
+            reasons.push(Reason::OutsideGenerations);
         }
         if p.window() == 0 {
-            reasons.push("zero_advertised_window_no_scale_inference".into());
+            reasons.push(Reason::ZeroWindow);
         }
         if let Some(j) = selected {
             let (i, at) = candidates[j];
             let g = &mut self.generations[i];
             if g.closed() {
-                reasons.push("late_packet_after_observed_close".into());
+                reasons.push(Reason::LateAfterClose);
             }
             if p.when()
                 .zip(g.last_time)
                 .is_some_and(|(now, last)| now < last)
             {
-                reasons.push("capture_clock_reversal".into());
+                reasons.push(Reason::ClockReversal);
             }
             if let Some(t) = p.when() {
                 g.last_time = Some(g.last_time.map_or(t, |old| old.max(t)));
             } else {
-                reasons.push("timestamp_unavailable".into());
+                reasons.push(Reason::TimestampUnavailable);
             }
             if p.syn() {
                 g.syn[direction] = Some(p.sequence());
@@ -322,14 +411,14 @@ impl TupleState {
                 .ok_or_else(|| Error::limit("sequence_span"))?;
             if let Some(fin) = g.fin[direction] {
                 if end > fin && !p.payload().is_empty() {
-                    reasons.push("payload_beyond_observed_fin".into());
+                    reasons.push(Reason::PayloadBeyondFin);
                 }
             }
             g.low[direction] = g.low[direction].min(at);
             g.high[direction] = g.high[direction].max(end);
             if p.fin() {
                 if g.fin[direction].is_some_and(|old| old != end) {
-                    reasons.push("conflicting_fin_position".into());
+                    reasons.push(Reason::ConflictingFin);
                 } else {
                     g.fin[direction] = Some(end);
                 }

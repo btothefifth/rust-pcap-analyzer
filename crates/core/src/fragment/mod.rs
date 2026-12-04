@@ -5,7 +5,7 @@ mod set;
 
 pub use prefix::{NoInspection, PrefixInspector};
 pub use set::{
-    Disputed, FragmentNotice, FragmentOutcome, FragmentReassembler, Mode, Pushed, ReassemblyStats,
+    Disputed, FragmentNotice, FragmentOutcome, FragmentReassembler, Pushed, ReassemblyStats,
 };
 
 #[cfg(test)]

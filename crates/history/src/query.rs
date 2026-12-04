@@ -35,7 +35,7 @@ impl History {
     /// semantic replay. Use pipeline::verify_file for same-engine source-derived replay.
     pub fn open(source: &Path, workspace: &Path) -> Result<Self> {
         let mut reader = Reader::open(&workspace.join(JOURNAL))?;
-        let config = reader.header.config.clone();
+        let config = reader.header.profile.config.clone();
         if workspace::hash_file(source, config.max_source_bytes)? != reader.header.source {
             return Err(bad("history_source", "source identity mismatch"));
         }
@@ -543,7 +543,7 @@ impl RangeReport {
                 ("policy_assumption", o.decision.policy_assumption.into()),
                 (
                     "decision_reasons",
-                    Json::array(o.decision.reasons.iter().cloned().map(Json::from)),
+                    Json::array(o.decision.reasons.iter().map(|r| Json::from(r.as_str()))),
                 ),
                 (
                     "state_before_sha256",

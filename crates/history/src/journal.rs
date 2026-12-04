@@ -3,7 +3,7 @@ use crate::workspace::{regular, Quota};
 use crate::{
     bad,
     codec::{Decoder, Encoder},
-    model::{Config, SourceIdentity},
+    model::{ReplayProfile, SourceIdentity},
     Error, ErrorCode, Result,
 };
 use pcap_evidence_core::sha256::{self, Sha256};
@@ -13,26 +13,48 @@ use std::{
     path::Path,
 };
 
-pub const MAGIC: &[u8; 8] = b"PCHIST01";
+/// The history engine. It names the record layouts below, the notice and
+/// reason codes, the key encoding and the state policy; any change to what a
+/// build writes for the same capture and profile takes a new engine number.
+/// A journal of another engine is refused, never migrated: rebuild it from
+/// the original capture.
+pub const ENGINE: u8 = 3;
+/// `PCHIST` and the engine as two decimal digits.
+pub const MAGIC: [u8; 8] = [
+    b'P',
+    b'C',
+    b'H',
+    b'I',
+    b'S',
+    b'T',
+    b'0' + ENGINE / 10,
+    b'0' + ENGINE % 10,
+];
 pub const DOMAIN: &[u8] = b"pcap-evidence/history-record/v1\0";
+/// One capture packet: its index row, record length and digest, timestamp.
 pub const PACKET: u8 = 1;
+/// One TCP observation and the state decision it produced.
 pub const TCP: u8 = 2;
+/// A [`crate::notice::Notice`].
 pub const NOTICE: u8 = 3;
-pub const CHECKPOINT: u8 = 4;
+/// The build stopped; the body is the error's [`crate::notice`] error code.
 pub const ABORT: u8 = 254;
+/// A [`crate::workspace::Seal`]; the journal is complete.
 pub const SEAL: u8 = 255;
+const KINDS: [u8; 5] = [PACKET, TCP, NOTICE, ABORT, SEAL];
+const MAX_HEADER: usize = 4096;
 #[derive(Clone, Debug)]
 pub struct Header {
     pub source: SourceIdentity,
-    pub config: Config,
+    pub profile: ReplayProfile,
     pub digest: [u8; 32],
     pub bytes: u64,
 }
-fn header_bytes(source: &SourceIdentity, c: &Config) -> Result<(Vec<u8>, [u8; 32])> {
+fn header_bytes(source: &SourceIdentity, profile: &ReplayProfile) -> Result<(Vec<u8>, [u8; 32])> {
     let mut body = Encoder::default();
     body.hash(&source.sha256);
     body.u64(source.bytes);
-    body.bytes(&c.encode()?)?;
+    body.bytes(&profile.encode()?)?;
     let mut out = Vec::from(MAGIC.as_slice());
     out.extend_from_slice(&(body.0.len() as u32).to_le_bytes());
     out.extend_from_slice(&body.0);
@@ -54,11 +76,10 @@ impl Writer {
     pub fn create(
         path: &Path,
         source: SourceIdentity,
-        config: Config,
+        profile: ReplayProfile,
         quota: Quota,
     ) -> Result<Self> {
-        config.validate()?;
-        let (bytes, digest) = header_bytes(&source, &config)?;
+        let (bytes, digest) = header_bytes(&source, &profile)?;
         quota.borrow_mut().charge(bytes.len() as u64)?;
         let mut file = OpenOptions::new().write(true).create_new(true).open(path)?;
         file.write_all(&bytes)?;
@@ -68,7 +89,7 @@ impl Writer {
             file: BufWriter::with_capacity(65536, file),
             header: Header {
                 source,
-                config,
+                profile,
                 digest,
                 bytes: size,
             },
@@ -91,15 +112,15 @@ impl Writer {
         result
     }
     fn write_record(&mut self, kind: u8, body: &[u8]) -> Result<(u64, [u8; 32])> {
-        if ![PACKET, TCP, NOTICE, CHECKPOINT, ABORT, SEAL].contains(&kind) {
+        if !KINDS.contains(&kind) {
             return Err(bad("history_kind", "unknown record type"));
         }
         let len = body
             .len()
             .checked_add(9)
             .ok_or_else(|| Error::limit("history_record"))?;
-        if len > self.header.config.max_record_bytes || self.count >= self.header.config.max_records
-        {
+        let config = &self.header.profile.config;
+        if len > config.max_record_bytes || self.count >= config.max_records {
             return Err(Error::limit("history_record"));
         }
         let seq = self
@@ -131,7 +152,7 @@ impl Writer {
             .ok_or_else(|| Error::limit("history_position"))?;
         self.count = seq;
         self.previous = digest;
-        if [CHECKPOINT, ABORT, SEAL].contains(&kind) {
+        if [ABORT, SEAL].contains(&kind) {
             self.file.flush()?;
             self.file.get_ref().sync_all()?;
         }
@@ -188,11 +209,19 @@ impl Reader {
         regular(path)?;
         let mut file = File::open(path)?;
         let prefix = exact(&mut file, 12)?;
-        if &prefix[..8] != MAGIC {
-            return Err(bad("history_magic", "not a history-v1 journal"));
+        if prefix[..8] != MAGIC {
+            return Err(if prefix[..6] == MAGIC[..6] {
+                bad(
+                    "history_engine",
+                    "journal of another history engine; rebuild a new workspace from the \
+                     immutable original capture",
+                )
+            } else {
+                bad("history_magic", "not a history journal")
+            });
         }
         let len = u32::from_le_bytes([prefix[8], prefix[9], prefix[10], prefix[11]]) as usize;
-        if len > 4096 {
+        if len > MAX_HEADER {
             return Err(Error::limit("history_header"));
         }
         let body = exact(&mut file, len)?;
@@ -208,9 +237,9 @@ impl Reader {
             sha256: d.hash()?,
             bytes: d.u64()?,
         };
-        let config = Config::decode(d.bytes(2048)?)?;
+        let profile = ReplayProfile::decode(d.bytes(MAX_HEADER)?)?;
         d.finish()?;
-        if source.bytes > config.max_source_bytes {
+        if source.bytes > profile.config.max_source_bytes {
             return Err(Error::limit("source_bytes"));
         }
         let bytes = (12 + len + 32) as u64;
@@ -218,7 +247,7 @@ impl Reader {
             file,
             header: Header {
                 source,
-                config,
+                profile,
                 digest,
                 bytes,
             },
@@ -252,9 +281,8 @@ impl Reader {
         let rest = exact(&mut self.file, 3)?;
         let length = [first[0], rest[0], rest[1], rest[2]];
         let len = u32::from_le_bytes(length) as usize;
-        if !(9..=self.header.config.max_record_bytes).contains(&len)
-            || self.count >= self.header.config.max_records
-        {
+        let config = &self.header.profile.config;
+        if !(9..=config.max_record_bytes).contains(&len) || self.count >= config.max_records {
             return Err(Error::limit("history_record"));
         }
         let payload = exact(&mut self.file, len)?;
@@ -271,9 +299,7 @@ impl Reader {
         let mut d = Decoder::new(&payload);
         let kind = d.u8()?;
         let sequence = d.u64()?;
-        if sequence != self.count + 1
-            || ![PACKET, TCP, NOTICE, CHECKPOINT, ABORT, SEAL].contains(&kind)
-        {
+        if sequence != self.count + 1 || !KINDS.contains(&kind) {
             return Err(bad("history_sequence", "noncanonical record sequence/type"));
         }
         let body = d.take(len - 9)?.to_vec();
@@ -305,7 +331,7 @@ impl Reader {
         let previous = exact(&mut self.file, 32)?;
         let length = exact(&mut self.file, 4)?;
         let len = u32::from_le_bytes([length[0], length[1], length[2], length[3]]) as usize;
-        if !(9..=self.header.config.max_record_bytes).contains(&len) {
+        if !(9..=self.header.profile.config.max_record_bytes).contains(&len) {
             return Err(Error::limit("history_record"));
         }
         let payload = exact(&mut self.file, len)?;

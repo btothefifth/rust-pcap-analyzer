@@ -487,8 +487,8 @@ pub struct WalkConfig {
     pub checksum_policy: ChecksumPolicy,
     pub decoder: Decoder,
     /// Classify fragment prefixes and report TCP loss witnesses to the policy.
-    /// Without them fragments are replayed in the v1 history order: no prefix
-    /// inspection, no enclosing contributors.
+    /// Without them fragments are admitted without prefix classification
+    /// (history, whose policy keeps no loss state).
     pub loss_witnesses: bool,
     pub contexts: Contexts,
 }
@@ -969,7 +969,7 @@ impl LayerWalk {
             if !self.config.loss_witnesses {
                 Push {
                     retraction: None,
-                    outcome: context.reassembly.replay(d, at.frame),
+                    outcome: context.reassembly.admit(d, at.frame, level.ancestors),
                     events: Vec::new(),
                 }
             } else {

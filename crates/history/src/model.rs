@@ -3,10 +3,14 @@ use crate::{
     codec::{Decoder, Encoder},
     Error, Result,
 };
-use pcap_evidence_core::{sha256, tcp::ownership::Control, wire::Endpoint};
+use pcap_evidence_core::{
+    sha256,
+    tcp::ownership::Control,
+    tunnel::{TunnelEndpoints, TunnelHop, TunnelPath},
+    wire::Endpoint,
+};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
-pub const ENGINE: &str = "pcap-evidence-history/2;state-policy/1";
 pub const MODULUS: i64 = 1i64 << 32;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum EpochPolicy {
@@ -30,13 +34,14 @@ pub struct Config {
     pub max_query_bytes: usize,
     pub max_query_intervals: usize,
     pub max_query_work: u64,
-    pub checkpoint_records: u64,
 }
+/// One gibibyte, the largest byte budget any history default grants (AD-9).
+pub const GIB: u64 = 1024 * 1024 * 1024;
 impl Default for Config {
     fn default() -> Self {
         Self {
-            max_source_bytes: 1024u64 * 1024 * 1024 * 1024,
-            max_disk_bytes: 1024u64 * 1024 * 1024 * 1024,
+            max_source_bytes: GIB,
+            max_disk_bytes: GIB,
             max_records: 20_000_000_000,
             max_record_bytes: 2 * 1024 * 1024,
             hot_tuples: 64,
@@ -50,7 +55,6 @@ impl Default for Config {
             max_query_bytes: 65536,
             max_query_intervals: 4096,
             max_query_work: 128 * 1024 * 1024,
-            checkpoint_records: 10000,
         }
     }
 }
@@ -73,16 +77,12 @@ impl Config {
             || !(1..=1024 * 1024).contains(&self.max_query_bytes)
             || !(1..=65536).contains(&self.max_query_intervals)
             || self.max_query_work == 0
-            || self.checkpoint_records == 0
         {
             return Err(bad("history_config", "invalid or excessive resource limit"));
         }
         Ok(())
     }
-    pub fn encode(&self) -> Result<Vec<u8>> {
-        self.validate()?;
-        let mut e = Encoder::default();
-        e.text(ENGINE)?;
+    fn encode(&self, e: &mut Encoder) {
         for n in [
             self.max_source_bytes,
             self.max_disk_bytes,
@@ -98,7 +98,6 @@ impl Config {
             self.max_query_bytes as u64,
             self.max_query_intervals as u64,
             self.max_query_work,
-            self.checkpoint_records,
         ] {
             e.u64(n);
         }
@@ -106,17 +105,9 @@ impl Config {
             EpochPolicy::StrictAlternatives => 0,
             EpochPolicy::NearestFrontier => 1,
         });
-        Ok(e.0)
     }
-    pub fn decode(b: &[u8]) -> Result<Self> {
-        let mut d = Decoder::new(b);
-        if d.text(128)? != ENGINE {
-            return Err(bad(
-                "history_engine",
-                "unsupported engine/policy identity; rebuild a new workspace from the immutable original capture",
-            ));
-        }
-        let v: Vec<u64> = (0..15).map(|_| d.u64()).collect::<Result<_>>()?;
+    fn decode(d: &mut Decoder<'_>) -> Result<Self> {
+        let v: Vec<u64> = (0..14).map(|_| d.u64()).collect::<Result<_>>()?;
         let to_usize = |i: usize| usize::try_from(v[i]).map_err(|_| Error::limit("history_config"));
         let c = Self {
             max_source_bytes: v[0],
@@ -133,16 +124,157 @@ impl Config {
             max_query_bytes: to_usize(11)?,
             max_query_intervals: to_usize(12)?,
             max_query_work: v[13],
-            checkpoint_records: v[14],
             epoch_policy: match d.u8()? {
                 0 => EpochPolicy::StrictAlternatives,
                 1 => EpochPolicy::NearestFrontier,
                 _ => return Err(bad("history_policy", "unknown epoch policy")),
             },
         };
-        d.finish()?;
         c.validate()?;
         Ok(c)
+    }
+}
+
+/// How the capture container is read. Records beyond these limits end the
+/// build, so they decide which bytes a history holds.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CaptureLimits {
+    pub max_block_bytes: usize,
+    pub max_packet_bytes: usize,
+    pub max_interfaces: usize,
+    pub max_options: usize,
+}
+impl Default for CaptureLimits {
+    fn default() -> Self {
+        Self {
+            max_block_bytes: 16 * 1024 * 1024,
+            max_packet_bytes: 1024 * 1024,
+            max_interfaces: 1024,
+            max_options: 4096,
+        }
+    }
+}
+
+/// How packets are decoded and fragments reassembled: tunnel depth, scope
+/// length and the fragment reassembly budgets, which decide which datagrams
+/// reach the journal and which notices are written.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct WalkLimits {
+    pub max_tunnel_depth: usize,
+    pub max_scope_hops: usize,
+    /// Reassembly contexts (one per tunnel path); all are reset when one
+    /// more is needed.
+    pub fragment_contexts: usize,
+    pub fragment_sets: usize,
+    pub fragments_per_set: usize,
+    pub fragment_bytes: usize,
+    /// Frames after which an incomplete fragment set expires.
+    pub fragment_lifetime: u64,
+}
+impl Default for WalkLimits {
+    fn default() -> Self {
+        Self {
+            max_tunnel_depth: 4,
+            max_scope_hops: MAX_TUNNELS,
+            fragment_contexts: 16,
+            fragment_sets: 32,
+            fragments_per_set: 128,
+            fragment_bytes: 1024 * 1024,
+            fragment_lifetime: 100_000,
+        }
+    }
+}
+
+/// Every limit that decides the bytes of a history. The journal header
+/// persists it, and verification and recovery replay with the stored profile.
+/// Record layouts and their fixed bounds belong to the engine identity
+/// ([`crate::journal::ENGINE`]), not to the profile.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct ReplayProfile {
+    pub config: Config,
+    pub capture: CaptureLimits,
+    pub walk: WalkLimits,
+}
+impl From<Config> for ReplayProfile {
+    fn from(config: Config) -> Self {
+        Self {
+            config,
+            ..Self::default()
+        }
+    }
+}
+impl ReplayProfile {
+    pub fn validate(&self) -> Result<()> {
+        self.config.validate()?;
+        let (c, w) = (&self.capture, &self.walk);
+        if !(28..=GIB as usize).contains(&c.max_block_bytes)
+            || !(1..=c.max_block_bytes).contains(&c.max_packet_bytes)
+            || !(1..=65536).contains(&c.max_interfaces)
+            || !(1..=1_000_000).contains(&c.max_options)
+            || w.max_tunnel_depth > MAX_TUNNELS
+            || !(1..=MAX_TUNNELS).contains(&w.max_scope_hops)
+            || !(1..=4096).contains(&w.fragment_contexts)
+            || !(1..=65536).contains(&w.fragment_sets)
+            || !(1..=65536).contains(&w.fragments_per_set)
+            || !(1..=GIB as usize).contains(&w.fragment_bytes)
+            || w.fragment_lifetime == 0
+        {
+            return Err(bad("history_profile", "invalid or excessive replay limit"));
+        }
+        Ok(())
+    }
+    /// Layout: the fourteen u64 configuration budgets in field order, the
+    /// epoch policy (u8), then the capture and walk limits as u64 in field
+    /// order.
+    pub fn encode(&self) -> Result<Vec<u8>> {
+        self.validate()?;
+        let mut e = Encoder::default();
+        self.config.encode(&mut e);
+        let (c, w) = (&self.capture, &self.walk);
+        for n in [
+            c.max_block_bytes,
+            c.max_packet_bytes,
+            c.max_interfaces,
+            c.max_options,
+            w.max_tunnel_depth,
+            w.max_scope_hops,
+            w.fragment_contexts,
+            w.fragment_sets,
+            w.fragments_per_set,
+            w.fragment_bytes,
+        ] {
+            e.u64(n as u64);
+        }
+        e.u64(w.fragment_lifetime);
+        Ok(e.0)
+    }
+    pub fn decode(b: &[u8]) -> Result<Self> {
+        let mut d = Decoder::new(b);
+        let config = Config::decode(&mut d)?;
+        let v: Vec<usize> = (0..10)
+            .map(|_| usize::try_from(d.u64()?).map_err(|_| Error::limit("history_profile")))
+            .collect::<Result<_>>()?;
+        let profile = Self {
+            config,
+            capture: CaptureLimits {
+                max_block_bytes: v[0],
+                max_packet_bytes: v[1],
+                max_interfaces: v[2],
+                max_options: v[3],
+            },
+            walk: WalkLimits {
+                max_tunnel_depth: v[4],
+                max_scope_hops: v[5],
+                fragment_contexts: v[6],
+                fragment_sets: v[7],
+                fragments_per_set: v[8],
+                fragment_bytes: v[9],
+                fragment_lifetime: d.u64()?,
+            },
+        };
+        d.finish()?;
+        profile.validate()?;
+        Ok(profile)
     }
     pub fn digest(&self) -> Result<[u8; 32]> {
         Ok(sha256::digest(&self.encode()?))
@@ -160,12 +292,17 @@ pub struct Key {
     /// Link-header interface identity, independent of the capture container ID.
     pub link_interface: Option<u32>,
     pub vlans: Vec<u16>,
-    pub tunnels: Vec<String>,
+    pub tunnels: TunnelPath,
     pub a: Endpoint,
     pub b: Endpoint,
 }
-fn endpoint(e: &mut Encoder, p: Endpoint) {
-    match p.address {
+/// The most VLAN tags and tunnel hops a key holds.
+pub const MAX_VLANS: usize = 8;
+pub const MAX_TUNNELS: usize = 16;
+/// The most labels an MPLS hop holds.
+pub const MAX_MPLS_LABELS: usize = 16;
+fn address(e: &mut Encoder, a: IpAddr) {
+    match a {
         IpAddr::V4(a) => {
             e.u8(4);
             e.0.extend_from_slice(&a.octets());
@@ -175,10 +312,98 @@ fn endpoint(e: &mut Encoder, p: Endpoint) {
             e.0.extend_from_slice(&a.octets());
         }
     }
+}
+fn endpoint(e: &mut Encoder, p: Endpoint) {
+    address(e, p.address);
     e.u16(p.port);
 }
 fn read_endpoint(d: &mut Decoder<'_>) -> Result<Endpoint> {
-    let address = match d.u8()? {
+    Ok(Endpoint {
+        address: read_address(d)?,
+        port: d.u16()?,
+    })
+}
+/// Hop layout: kind u8 (1 wlan, 2 mpls, 3 gre, 4 vxlan, 5 geneve), then
+/// wlan: bssid[6]; mpls: u8 count, u32 labels; gre: option u32 key, outer;
+/// vxlan and geneve: u32 vni, outer. Outer is the low then the high address.
+fn tunnel_hop(e: &mut Encoder, hop: &TunnelHop) -> Result<()> {
+    let outer = |e: &mut Encoder, o: &TunnelEndpoints| {
+        address(e, o.low());
+        address(e, o.high());
+    };
+    match hop {
+        TunnelHop::Wlan { bssid } => {
+            e.u8(1);
+            e.0.extend_from_slice(bssid);
+        }
+        TunnelHop::Mpls { labels } => {
+            if labels.len() > MAX_MPLS_LABELS {
+                return Err(Error::limit("mpls_labels"));
+            }
+            e.u8(2);
+            e.u8(labels.len() as u8);
+            for label in labels {
+                e.u32(*label);
+            }
+        }
+        TunnelHop::Gre { key, outer: o } => {
+            e.u8(3);
+            e.option_u32(*key);
+            outer(e, o);
+        }
+        TunnelHop::Vxlan { vni, outer: o } => {
+            e.u8(4);
+            e.u32(*vni);
+            outer(e, o);
+        }
+        TunnelHop::Geneve { vni, outer: o } => {
+            e.u8(5);
+            e.u32(*vni);
+            outer(e, o);
+        }
+    }
+    Ok(())
+}
+fn read_tunnel_hop(d: &mut Decoder<'_>) -> Result<TunnelHop> {
+    let outer = |d: &mut Decoder<'_>| -> Result<TunnelEndpoints> {
+        let (low, high) = (read_address(d)?, read_address(d)?);
+        if low > high {
+            return Err(bad("history_tunnel", "noncanonical tunnel endpoints"));
+        }
+        Ok(TunnelEndpoints::canonical(low, high))
+    };
+    Ok(match d.u8()? {
+        1 => {
+            let mut bssid = [0; 6];
+            bssid.copy_from_slice(d.take(6)?);
+            TunnelHop::Wlan { bssid }
+        }
+        2 => {
+            let n = usize::from(d.u8()?);
+            if n > MAX_MPLS_LABELS {
+                return Err(Error::limit("mpls_labels"));
+            }
+            TunnelHop::Mpls {
+                labels: (0..n).map(|_| d.u32()).collect::<Result<_>>()?,
+            }
+        }
+        3 => TunnelHop::Gre {
+            key: d.option_u32()?,
+            outer: outer(d)?,
+        },
+        4 => TunnelHop::Vxlan {
+            vni: d.u32()?,
+            outer: outer(d)?,
+        },
+        5 => TunnelHop::Geneve {
+            vni: d.u32()?,
+            outer: outer(d)?,
+        },
+        _ => return Err(bad("history_tunnel", "unknown tunnel hop")),
+    })
+}
+fn read_address(d: &mut Decoder<'_>) -> Result<IpAddr> {
+    Ok(match d.u8()? {
         4 => {
             let b = d.take(4)?;
             IpAddr::V4(Ipv4Addr::new(b[0], b[1], b[2], b[3]))
@@ -189,22 +414,14 @@ fn read_endpoint(d: &mut Decoder<'_>) -> Result<Endpoint> {
             IpAddr::V6(Ipv6Addr::from(b))
         }
         _ => return Err(bad("history_address", "unknown family")),
-    };
-    Ok(Endpoint {
-        address,
-        port: d.u16()?,
     })
 }
 impl Key {
     pub fn encode(&self) -> Result<Vec<u8>> {
         if self.a > self.b
-            || self.vlans.len() > 8
+            || self.vlans.len() > MAX_VLANS
             || self.vlans.iter().any(|v| *v > 4095)
-            || self.tunnels.len() > 16
-            || self
-                .tunnels
-                .iter()
-                .any(|s| s.len() > 512 || s.chars().any(char::is_control))
+            || self.tunnels.len() > MAX_TUNNELS
         {
             return Err(bad(
                 "history_tuple",
@@ -223,8 +440,8 @@ impl Key {
             e.u16(*n);
         }
         e.u8(self.tunnels.len() as u8);
-        for s in &self.tunnels {
-            e.text(s)?;
+        for hop in self.tunnels.hops() {
+            tunnel_hop(&mut e, hop)?;
         }
         endpoint(&mut e, self.a);
         endpoint(&mut e, self.b);
@@ -236,15 +453,19 @@ impl Key {
         let interface = d.u32()?;
         let link_interface = if d.boolean()? { Some(d.u32()?) } else { None };
         let n = d.u8()? as usize;
-        if n > 8 {
+        if n > MAX_VLANS {
             return Err(Error::limit("vlans"));
         }
         let vlans = (0..n).map(|_| d.u16()).collect::<Result<_>>()?;
         let n = d.u8()? as usize;
-        if n > 16 {
+        if n > MAX_TUNNELS {
             return Err(Error::limit("tunnels"));
         }
-        let tunnels = (0..n).map(|_| d.text(512)).collect::<Result<_>>()?;
+        let tunnels = TunnelPath::from_hops(
+            (0..n)
+                .map(|_| read_tunnel_hop(&mut d))
+                .collect::<Result<_>>()?,
+        );
         let a = read_endpoint(&mut d)?;
         let b = read_endpoint(&mut d)?;
         d.finish()?;

@@ -1,5 +1,6 @@
 use pcap_evidence::{sha256, wire::Endpoint};
-use pcap_evidence_history::state::{epoch_candidates, TupleState};
+use pcap_evidence_core::tunnel::{TunnelEndpoints, TunnelHop, TunnelPath};
+use pcap_evidence_history::state::{epoch_candidates, Decision, Reason, TupleState, REASONS};
 use pcap_evidence_history::{Config, EpochPolicy, Key, SourceIdentity, TcpInput, Witness};
 fn source() -> SourceIdentity {
     SourceIdentity {
@@ -13,7 +14,7 @@ fn key() -> Key {
         interface: 0,
         link_interface: None,
         vlans: vec![8],
-        tunnels: vec![],
+        tunnels: Default::default(),
         a: Endpoint {
             address: "192.0.2.1".parse().unwrap(),
             port: 12000,
@@ -54,6 +55,95 @@ fn packet(frame: u64, seq: u32, flags: u8, payload: &[u8]) -> TcpInput {
     observed(frame, Some(frame as i128), segment(seq, flags, payload)).unwrap()
 }
 #[test]
+fn tunnel_paths_are_keyed_by_their_structured_hops() {
+    let outer = TunnelEndpoints::canonical(
+        "198.51.100.2".parse().unwrap(),
+        "2001:db8::1".parse().unwrap(),
+    );
+    let hops = vec![
+        TunnelHop::Wlan {
+            bssid: [2, 0, 0, 0, 0, 9],
+        },
+        TunnelHop::Mpls {
+            labels: vec![16, 17],
+        },
+        TunnelHop::Gre { key: None, outer },
+        TunnelHop::Gre {
+            key: Some(7),
+            outer,
+        },
+        TunnelHop::Vxlan { vni: 42, outer },
+        TunnelHop::Geneve { vni: 42, outer },
+    ];
+    let mut keys = vec![key()];
+    for hop in &hops {
+        let mut k = key();
+        k.tunnels = TunnelPath::from_hops(vec![hop.clone()]);
+        keys.push(k);
+    }
+    let mut all = key();
+    all.tunnels = TunnelPath::from_hops(hops);
+    keys.push(all);
+    for (i, k) in keys.iter().enumerate() {
+        assert_eq!(&Key::decode(&k.encode().unwrap()).unwrap(), k);
+        for other in &keys[..i] {
+            assert_ne!(k.digest().unwrap(), other.digest().unwrap());
+        }
+    }
+    // A hop of an unknown kind and endpoints out of canonical order are refused.
+    let plain = key().encode().unwrap();
+    let mut gre = key();
+    gre.tunnels = TunnelPath::from_hops(vec![TunnelHop::Gre {
+        key: None,
+        outer: TunnelEndpoints::canonical(
+            "192.0.2.9".parse().unwrap(),
+            "192.0.2.8".parse().unwrap(),
+        ),
+    }]);
+    let encoded = gre.encode().unwrap();
+    // section, interface, link flag, one VLAN: the tunnel count is at offset 12.
+    assert_eq!((plain[12], encoded[12], encoded[13]), (0, 1, 3));
+    let mut unknown = encoded.clone();
+    unknown[13] = 6;
+    assert_eq!(Key::decode(&unknown).unwrap_err().field, "history_tunnel");
+    let mut swapped = encoded.clone();
+    // gre: kind, no key, then low and high addresses (family byte and four octets).
+    let (low, high) = (15..20, 20..25);
+    let low_bytes = encoded[low.clone()].to_vec();
+    swapped[low].copy_from_slice(&encoded[high.clone()]);
+    swapped[high].copy_from_slice(&low_bytes);
+    assert_eq!(Key::decode(&swapped).unwrap_err().field, "history_tunnel");
+}
+#[test]
+fn decision_reasons_are_persisted_as_codes() {
+    let decision = Decision {
+        before: [1; 32],
+        after: [2; 32],
+        placements: vec![],
+        reasons: REASONS.iter().map(|(r, _)| *r).collect(),
+        policy_assumption: false,
+    };
+    let encoded = decision.encode().unwrap();
+    let c = Config::default();
+    assert_eq!(Decision::decode(&encoded, &c).unwrap(), decision);
+    // before, after, assumption, placement count: the reason count follows.
+    let at = 32 + 32 + 1 + 4;
+    assert_eq!(usize::from(encoded[at]), REASONS.len());
+    assert_eq!(
+        &encoded[at + 1..],
+        (1..=REASONS.len() as u8).collect::<Vec<_>>()
+    );
+    for (reason, name) in REASONS {
+        assert_eq!(reason.as_str(), name);
+    }
+    let mut unknown = encoded.clone();
+    unknown[at + 1] = REASONS.len() as u8 + 1;
+    assert_eq!(
+        Decision::decode(&unknown, &c).unwrap_err().field,
+        "history_reason"
+    );
+}
+#[test]
 fn link_header_interface_identity_round_trips_without_container_collision() {
     let base = key();
     let mut zero = base.clone();
@@ -70,17 +160,6 @@ fn link_header_interface_identity_round_trips_without_container_collision() {
             assert_ne!(key.digest().unwrap(), other.digest().unwrap());
         }
     }
-}
-#[test]
-fn earlier_history_engine_requires_rebuild_from_original_capture() {
-    let mut encoded = Config::default().encode().unwrap();
-    let legacy = b"pcap-evidence-history/1;state-policy/1";
-    encoded[4..4 + legacy.len()].copy_from_slice(legacy);
-    let error = Config::decode(&encoded).unwrap_err();
-    assert_eq!(error.field, "history_engine");
-    assert!(error
-        .to_string()
-        .contains("rebuild a new workspace from the immutable original capture"));
 }
 #[test]
 fn known_serial_aliases() {
@@ -155,7 +234,7 @@ fn clock_reversal_is_diagnostic_not_sequence_clock() {
     let b = s
         .ingest(&packet(2, 101, 16, b"abc"), &source(), &c)
         .unwrap();
-    assert!(b.reasons.iter().any(|s| s == "capture_clock_reversal"));
+    assert!(b.reasons.contains(&Reason::ClockReversal));
     assert_eq!(b.placements[0].offset, 0);
 }
 #[test]

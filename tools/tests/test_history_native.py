@@ -33,6 +33,25 @@ def key_wire(*, section=0, interface=0, link_interface=None, legacy=False):
     return struct.pack("<II", section, interface) + link + b"\0\0" + endpoints
 
 
+def encode_address(address):
+    family, raw = address
+    return bytes([family]) + raw
+
+
+def encode_hop(hop):
+    kind = hop[0]
+    if kind == "wlan":
+        return b"\1" + hop[1]
+    if kind == "mpls":
+        return b"\2" + bytes([len(hop[1])]) + struct.pack("<" + "I" * len(hop[1]), *hop[1])
+    _, value, low, high = hop
+    if kind == "gre":
+        head = b"\3" + (b"\0" if value is None else b"\1" + struct.pack("<I", value))
+    else:
+        head = (b"\4" if kind == "vxlan" else b"\5") + struct.pack("<I", value)
+    return head + encode_address(low) + encode_address(high)
+
+
 def encode_decoded_key(key):
     link = (
         b"\0" if key["link_interface"] is None else b"\1" + struct.pack("<I", key["link_interface"])
@@ -49,7 +68,7 @@ def encode_decoded_key(key):
         + struct.pack("<B", len(vlans))
         + struct.pack("<" + "H" * len(vlans), *vlans)
         + struct.pack("<B", len(tunnels))
-        + b"".join(blob(value.encode("utf-8")) for value in tunnels)
+        + b"".join(encode_hop(hop) for hop in tunnels)
         + endpoints
     )
 
@@ -65,7 +84,13 @@ def capture():
 
 
 def build_fixture(
-    root, *, mutate_row=False, mutate_witness=False, placement_duplicates=False, legacy=False
+    root,
+    *,
+    mutate_row=False,
+    mutate_witness=False,
+    placement_duplicates=False,
+    legacy=False,
+    notice=None,
 ):
     raw, record, packet, tcp = capture()
     source = root / "source.pcap"
@@ -73,8 +98,8 @@ def build_fixture(
     work = root / "history"
     work.mkdir()
     limits = [
-        1024**4,
-        1024**4,
+        1024**3,
+        1024**3,
         20_000_000_000,
         2 * 1024 * 1024,
         64,
@@ -87,12 +112,17 @@ def build_fixture(
         65536,
         4096,
         128 * 1024 * 1024,
-        10000,
     ]
-    engine = b"pcap-evidence-history/1;state-policy/1" if legacy else h.ENGINE
-    config = blob(engine) + struct.pack("<" + "Q" * 15, *limits) + b"\0"
-    body = hashlib.sha256(raw).digest() + struct.pack("<Q", len(raw)) + blob(config)
-    prefix = h.MAGIC + struct.pack("<I", len(body)) + body
+    capture_limits = [16 * 1024 * 1024, 1024 * 1024, 1024, 4096]
+    walk_limits = [4, 16, 16, 32, 128, 1024 * 1024, 100_000]
+    profile = (
+        struct.pack("<" + "Q" * 14, *limits)
+        + b"\0"
+        + struct.pack("<" + "Q" * 11, *capture_limits, *walk_limits)
+    )
+    body = hashlib.sha256(raw).digest() + struct.pack("<Q", len(raw)) + blob(profile)
+    magic = b"PCHIST02" if legacy else h.MAGIC
+    prefix = magic + struct.pack("<I", len(body)) + body
     previous = hashlib.sha256(prefix).digest()
     journal = bytearray(prefix + previous)
     sequence = 0
@@ -147,9 +177,11 @@ def build_fixture(
         + b"\0"
         + struct.pack("<I", 2 if placement_duplicates else 1)
         + placement * (2 if placement_duplicates else 1)
-        + struct.pack("<I", 0)
+        + b"\1\x0b"
     )
     at, digest, seq = emit(2, blob(inp) + blob(decision))
+    if notice is not None:
+        emit(3, notice)
     index = (
         gen
         + b"\0\1"
@@ -160,7 +192,7 @@ def build_fixture(
     )
     emit(
         255,
-        struct.pack("<QQQQ", 1, 1, 0, 1)
+        struct.pack("<QQQQ", 1, 1, 0 if notice is None else 1, 1)
         + hashlib.sha256(index).digest()
         + struct.pack("<Q", len(index))
         + hashlib.sha256(row).digest()
@@ -202,6 +234,53 @@ class IndependentJournal(unittest.TestCase):
             self.assertEqual(encode_decoded_key(key), raw)
         self.assertEqual(len(set(keys)), 5)
         self.assertEqual(keys[2][8:13], b"\1\7\0\0\0")
+
+    def test_structured_tunnel_hops_roundtrip_and_reject_noncanonical_endpoints(self):
+        low = (4, bytes([198, 51, 100, 1]))
+        high = (6, bytes(15) + b"\1")
+        hops = [
+            ("wlan", bytes([2, 0, 0, 0, 0, 9])),
+            ("mpls", (16, 17)),
+            ("gre", None, low, high),
+            ("gre", 7, low, high),
+            ("vxlan", 42, low, high),
+            ("geneve", 42, low, high),
+        ]
+        key = h.decode_key(key_wire())
+        key["tunnels"] = hops
+        raw = encode_decoded_key(key)
+        self.assertEqual(h.decode_key(raw), key)
+        key["tunnels"] = [("gre", None, high, low)]
+        with self.assertRaisesRegex(h.InvalidHistory, "noncanonical tunnel"):
+            h.decode_key(encode_decoded_key(key))
+        unknown = bytearray(encode_decoded_key(dict(key, tunnels=[hops[0]])))
+        # section, interface, link flag, VLAN count, tunnel count: the hop kind is at 11.
+        self.assertEqual(unknown[10:12], b"\1\1")
+        unknown[11] = 6
+        with self.assertRaisesRegex(h.InvalidHistory, "unknown tunnel hop"):
+            h.decode_key(bytes(unknown))
+
+    def test_structured_notices_verify_and_unknown_codes_fail_closed(self):
+        frames = struct.pack("<IQ", 1, 1)
+        # A TunnelRejected(ProtocolFraming) notice and a fragment notice.
+        for body in (b"\x0b\x13" + frames, b"\x10\x09" + frames, b"\x02" + frames):
+            with self.subTest(body=body.hex()):
+                temp = self.root / body.hex()
+                temp.mkdir()
+                s, w = build_fixture(temp, notice=body)
+                self.assertEqual(h.verify(s, w)["packets"], 1)
+        for body, message in (
+            (b"\x13" + frames, "unknown notice kind"),
+            (b"\x0b\x19" + frames, "unknown notice error kind"),
+            (b"\x11\x05" + frames, "unknown notice field"),
+            (b"\x02" + struct.pack("<IQ", 1, 2), "outside observed source"),
+        ):
+            with self.subTest(body=body.hex()):
+                temp = self.root / ("bad-" + body.hex())
+                temp.mkdir()
+                s, w = build_fixture(temp, notice=body)
+                with self.assertRaisesRegex(h.InvalidHistory, message):
+                    h.verify(s, w)
 
     def test_noncanonical_link_interface_presence_rejected(self):
         raw = bytearray(key_wire())
@@ -311,7 +390,7 @@ class IndependentJournal(unittest.TestCase):
         f = io.BytesIO(raw)
         hd = h.header(f)
         d = bytearray(raw[: hd["size"]])
-        start = 12 + 32 + 8 + 4 + 4 + len(h.ENGINE)
+        start = 12 + 32 + 8 + 4
         d[start + 5 * 8 : start + 6 * 8] = struct.pack("<Q", 2**63)
         d[-32:] = hashlib.sha256(d[:-32]).digest()
         with self.assertRaisesRegex(h.InvalidHistory, "configuration"):

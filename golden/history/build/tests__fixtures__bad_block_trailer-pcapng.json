@@ -2,8 +2,8 @@
  "exit": 2,
  "files": {
   "journal.bin": {
-   "bytes": 379,
-   "sha256": "866384ef22b61404fa15ddb68a3371294e04a9ffc5600a6e8484d577b95282e2"
+   "bytes": 335,
+   "sha256": "9ff8670ea03dc5120c516f6f00f34f9f440897107e33c5b1d3b6220b60090cad"
   },
   "packets.idx": "",
   "placements.raw": ""

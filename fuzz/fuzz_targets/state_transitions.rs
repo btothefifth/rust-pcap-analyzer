@@ -4,7 +4,7 @@ use pcap_evidence_history::{Config,EpochPolicy,Key,SourceIdentity,TcpInput,Witne
 use pcap_evidence_history::state::TupleState;
 use pcap_evidence::wire::Endpoint;
 fuzz_target!(|data: &[u8]| {
-    let key=Key{section:0,interface:0,link_interface:None,vlans:vec![],tunnels:vec![],
+    let key=Key{section:0,interface:0,link_interface:None,vlans:vec![],tunnels:Default::default(),
         a:Endpoint{address:"192.0.2.1".parse().unwrap(),port:1000},
         b:Endpoint{address:"192.0.2.2".parse().unwrap(),port:2000}};
     let source=SourceIdentity{sha256:[0;32],bytes:65536};

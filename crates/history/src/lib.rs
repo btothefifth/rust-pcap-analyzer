@@ -6,12 +6,16 @@ pub mod codec;
 pub mod index;
 pub mod journal;
 pub mod model;
+pub mod notice;
 pub mod pipeline;
 pub mod query;
 pub mod state;
 pub mod workspace;
 
-pub use model::{Config, EpochPolicy, Key, SourceIdentity, TcpInput, Witness};
+pub use model::{
+    CaptureLimits, Config, EpochPolicy, Key, ReplayProfile, SourceIdentity, TcpInput, WalkLimits,
+    Witness,
+};
 pub use pcap_evidence_core::{Error, ErrorCode, Result};
 pub use pipeline::{analyze_file, recover_file, verify_file, Cancellation, Summary};
 

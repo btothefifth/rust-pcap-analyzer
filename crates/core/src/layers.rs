@@ -425,7 +425,7 @@ fn peel_extent(d: &Datagram, extent: TunnelExtent) -> Result<Option<(Decoded, Tu
         if f & 0x8000 != 0 {
             need_extent(b, p + 4, "gre_checksum", partial)?;
             if u16be(b, p + 2) != 0 || (!partial && wire::internet_checksum(b) != 0) {
-                // The v1 history journal includes this diagnostic in its seal.
+                // One error for both causes: the stream output pins this text.
                 return Err(malformed(
                     "gre_checksum",
                     "invalid checksum or reserved field",
@@ -870,7 +870,7 @@ pub fn inspect_scheduled_tcp_path(
 mod tests {
     use super::*;
     use crate::{
-        fragment::{FragmentOutcome, FragmentReassembler, Mode, PrefixInspector},
+        fragment::{FragmentOutcome, FragmentReassembler, PrefixInspector},
         provenance::PacketId,
         wire::{Checksum, ChecksumContext, FragmentInfo},
         Limits,
@@ -961,13 +961,7 @@ mod tests {
             let d = fragment_input(&frame, range, true, sequence);
             assert!(matches!(
                 reassembler
-                    .admit(
-                        d,
-                        sequence,
-                        &[],
-                        Mode::Observing,
-                        &mut Classify(&mut inspect)
-                    )
+                    .admit(d, sequence, &[], &mut Classify(&mut inspect))
                     .outcome
                     .unwrap(),
                 FragmentOutcome::Pending
@@ -1031,7 +1025,6 @@ mod tests {
                             d,
                             sequence,
                             &[],
-                            Mode::Observing,
                             &mut Classify(|prefix: &Datagram, ids: &[PacketId]| {
                                 let mut next = None;
                                 let header = inspect_scheduled_tcp_path(
@@ -1121,15 +1114,9 @@ mod tests {
                     checksum_context: ChecksumContext::BaseAddresses,
                 };
                 assert!(matches!(
-                    ip.admit(
-                        datagram,
-                        frame,
-                        &[],
-                        Mode::Observing,
-                        &mut Classify(&mut inspect)
-                    )
-                    .outcome
-                    .unwrap(),
+                    ip.admit(datagram, frame, &[], &mut Classify(&mut inspect))
+                        .outcome
+                        .unwrap(),
                     FragmentOutcome::Pending
                 ));
             }
