@@ -2,19 +2,16 @@
 //! Row consumers receive these inputs only after the source owner completes
 //! sealed replay; collector snapshots remain separate from native RIB entries.
 use super::{
-    bmp_profile, occurrence_reference, preflight_native_clone, RouteRow, SelectorOccurrence,
-    SelectorVersion,
+    occurrence_reference, preflight_native_clone, RouteRow, SelectorOccurrence, SelectorVersion,
 };
 use crate::import::mrt::container::MrtLimits;
 use crate::rib::adj_rib_in::{PathId, RouteKey, RouteStatus, VersionDisposition};
 use crate::rib::legacy::candidate_state::Observation;
 use crate::session::observer::Family;
-use crate::store::{bmp_blob as bgp_bmp_store, captured as bgp_store, mrt_blob as bgp_mrt_store};
+use crate::store::{captured as bgp_store, mrt_blob as bgp_mrt_store, Replayed};
 use pcap_evidence_core::depth::{bad, Limits};
 use pcap_evidence_core::json::Json;
-use pcap_evidence_core::{sha256, Error, ErrorCode, Result};
-use std::fs::File;
-use std::io::Read;
+use pcap_evidence_core::{sha256, Error, Result};
 use std::path::Path;
 
 pub(super) struct ReplayInputs {
@@ -40,188 +37,159 @@ impl ReplayInputs {
         limits: &Limits,
         options: bgp_mrt_store::MrtReplayOptions,
     ) -> Result<Self> {
-        limits.validate()?;
-        let mut f = File::open(path)?;
-        if !f.metadata()?.is_file() || f.metadata()?.len() > maximum {
-            return Err(Error::limit("bgp_store_disk"));
-        }
-        let mut magic = [0u8; 8];
-        f.read_exact(&mut magic)?;
-        drop(f);
+        let replayed = crate::store::open(
+            path,
+            maximum,
+            &crate::store::ReplayLimits::new(mrt_limits, limits.clone()),
+            options,
+        )?;
         let mut source_events = Vec::new();
         let mut captured_source_events = Vec::new();
         let mut imported_source_events = Vec::new();
         let mut captured_rejections = Vec::new();
         let mut captured_entry_evidence = Vec::new();
         let mut captured_observation_evidence = Vec::new();
-        let inputs = if &magic == bgp_store::MAGIC {
-            if options.peer_relationship.is_some() {
-                return Err(bad(
-                    "bgp_persisted_options",
-                    0,
-                    "capture replay does not accept imported relationship override",
-                ));
-            }
-            let a = bgp_store::replay(path, maximum, limits.clone())?;
-            let mut event_bytes = 0usize;
-            let mut event_nodes = 0usize;
-            for event in &a.source_events {
-                if let Some(c) = &event.continuity {
-                    let o = a.observations.get(c.observation_index).ok_or_else(|| {
-                        bad("bgp_persisted_continuity", 0, "bound observation missing")
-                    })?;
-                    let evidence =
-                        a.observation_evidence
-                            .get(c.observation_index)
-                            .ok_or_else(|| {
-                                bad(
-                                    "bgp_persisted_continuity",
-                                    0,
-                                    "bound journal evidence missing",
+        let inputs = match replayed {
+            Replayed::Captured(a) => {
+                let mut event_bytes = 0usize;
+                let mut event_nodes = 0usize;
+                for event in &a.source_events {
+                    if let Some(c) = &event.continuity {
+                        let o = a.observations.get(c.observation_index).ok_or_else(|| {
+                            bad("bgp_persisted_continuity", 0, "bound observation missing")
+                        })?;
+                        let evidence =
+                            a.observation_evidence
+                                .get(c.observation_index)
+                                .ok_or_else(|| {
+                                    bad(
+                                        "bgp_persisted_continuity",
+                                        0,
+                                        "bound journal evidence missing",
+                                    )
+                                })?;
+                        if o.sha256() != c.observation_sha256
+                            || evidence.source_record_index != event.source_record_index
+                            || evidence.journal_record_sha256 != event.journal_record_sha256
+                            || evidence.source_start != event.source_start
+                            || evidence.source_end != event.source_end
+                            || event.scopes.len() != 1
+                            || event.scopes[0].lifecycle != evidence.lifecycle
+                            || o.source().session.as_deref()
+                                != Some(c.decision.scope.session.as_str())
+                            || c.decision.scope.session != event.scopes[0].session.to_string()
+                            || c.decision.scope.source.source_id != o.source().source_id
+                            || c.decision.scope.source.partition_id
+                                != format!(
+                                    "capture-namespace-sha256:{}",
+                                    sha256::hex(&a.receipt.capture_namespace)
                                 )
-                            })?;
-                    if o.sha256() != c.observation_sha256
-                        || evidence.source_record_index != event.source_record_index
-                        || evidence.journal_record_sha256 != event.journal_record_sha256
-                        || evidence.source_start != event.source_start
-                        || evidence.source_end != event.source_end
-                        || event.scopes.len() != 1
-                        || event.scopes[0].lifecycle != evidence.lifecycle
-                        || o.source().session.as_deref() != Some(c.decision.scope.session.as_str())
-                        || c.decision.scope.session != event.scopes[0].session.to_string()
-                        || c.decision.scope.source.source_id != o.source().source_id
-                        || c.decision.scope.source.partition_id
-                            != format!(
-                                "capture-namespace-sha256:{}",
-                                sha256::hex(&a.receipt.capture_namespace)
-                            )
-                    {
-                        return Err(bad(
-                            "bgp_persisted_continuity",
-                            0,
-                            "decoded boundary occurrence binding mismatch",
-                        ));
+                        {
+                            return Err(bad(
+                                "bgp_persisted_continuity",
+                                0,
+                                "decoded boundary occurrence binding mismatch",
+                            ));
+                        }
                     }
+                    // Typed archive bounds its own shape; admit consumer copy before serialization.
+                    let size = event.retained_charge();
+                    event_bytes = event_bytes
+                        .checked_add(size.saturating_mul(6))
+                        .ok_or_else(|| Error::limit("bgp_persisted_source_events"))?;
+                    if event_bytes > limits.retained_bytes
+                        || event_bytes > limits.work
+                        || source_events.len() >= limits.elements
+                    {
+                        return Err(Error::limit("bgp_persisted_source_events"));
+                    }
+                    event_nodes = event_nodes
+                        .checked_add(event.projection_nodes())
+                        .ok_or_else(|| Error::limit("bgp_persisted_source_events"))?;
+                    if event_nodes > limits.fields || event.projection_depth() > limits.depth {
+                        return Err(Error::limit("bgp_persisted_source_events"));
+                    }
+                    source_events.push(event.json());
                 }
-                // Typed archive bounds its own shape; admit consumer copy before serialization.
-                let size = event.retained_charge();
-                event_bytes = event_bytes
-                    .checked_add(size.saturating_mul(6))
-                    .ok_or_else(|| Error::limit("bgp_persisted_source_events"))?;
-                if event_bytes > limits.retained_bytes
-                    || event_bytes > limits.work
-                    || source_events.len() >= limits.elements
-                {
-                    return Err(Error::limit("bgp_persisted_source_events"));
+                captured_source_events = a.source_events;
+                captured_rejections = a.route_rejections;
+                captured_entry_evidence = a.route_entry_evidence;
+                captured_observation_evidence = a.observation_evidence;
+                let digest = sha256::hex(&a.receipt.terminal_sha256);
+                let namespace = format!(
+                    "capture-namespace-sha256:{}",
+                    sha256::hex(&a.receipt.capture_namespace)
+                );
+                Self {
+                    receipt: a.receipt.json(),
+                    digest,
+                    namespace,
+                    entries: a.route_entries,
+                    rejections: Vec::new(),
+                    observations: a.observations,
+                    collector: Vec::new(),
+                    source_events,
+                    captured_source_events,
+                    imported_source_events,
+                    captured_rejections,
+                    captured_entry_evidence,
+                    captured_observation_evidence,
                 }
-                event_nodes = event_nodes
-                    .checked_add(event.projection_nodes())
-                    .ok_or_else(|| Error::limit("bgp_persisted_source_events"))?;
-                if event_nodes > limits.fields || event.projection_depth() > limits.depth {
-                    return Err(Error::limit("bgp_persisted_source_events"));
+            }
+            Replayed::Mrt(a) => {
+                preflight_native_clone(&a.bgp4mp_rib, a.state.observations(), limits)?;
+                let namespace = format!(
+                    "mrt-source-sha256:{}:checkpoint:{}",
+                    sha256::hex(&a.receipt.source_sha256),
+                    a.receipt.checkpoint_id
+                );
+                let collector = collector_rows(&a, &namespace, limits)?;
+                // Finish archive-owned candidate validation before moving its vectors.
+                imported_source_events = a.source_events;
+                source_events = a.bgp4mp_events;
+                let digest = sha256::hex(&a.receipt.terminal_sha256);
+                Self {
+                    receipt: a.receipt.json(),
+                    digest,
+                    namespace,
+                    entries: a.bgp4mp_rib.entries().values().cloned().collect(),
+                    rejections: a.bgp4mp_rib.rejections().to_vec(),
+                    observations: a.state.observations().to_vec(),
+                    collector,
+                    source_events,
+                    captured_source_events,
+                    imported_source_events,
+                    captured_rejections,
+                    captured_entry_evidence,
+                    captured_observation_evidence,
                 }
-                source_events.push(event.json());
             }
-            captured_source_events = a.source_events;
-            captured_rejections = a.route_rejections;
-            captured_entry_evidence = a.route_entry_evidence;
-            captured_observation_evidence = a.observation_evidence;
-            let digest = sha256::hex(&a.receipt.terminal_sha256);
-            let namespace = format!(
-                "capture-namespace-sha256:{}",
-                sha256::hex(&a.receipt.capture_namespace)
-            );
-            Self {
-                receipt: a.receipt.json(),
-                digest,
-                namespace,
-                entries: a.route_entries,
-                rejections: Vec::new(),
-                observations: a.observations,
-                collector: Vec::new(),
-                source_events,
-                captured_source_events,
-                imported_source_events,
-                captured_rejections,
-                captured_entry_evidence,
-                captured_observation_evidence,
+            Replayed::Bmp(a) => {
+                preflight_native_clone(&a.bmp_rib, a.state.observations(), limits)?;
+                imported_source_events = a.source_events;
+                source_events = a.bmp_events;
+                let digest = sha256::hex(&a.receipt.terminal_sha256);
+                let namespace = format!(
+                    "bmp-source-sha256:{}:checkpoint:{}",
+                    sha256::hex(&a.receipt.source_sha256),
+                    a.receipt.checkpoint_id
+                );
+                Self {
+                    receipt: a.receipt.json(),
+                    digest,
+                    namespace,
+                    entries: a.bmp_rib.entries().values().cloned().collect(),
+                    rejections: a.bmp_rib.rejections().to_vec(),
+                    observations: a.state.observations().to_vec(),
+                    collector: Vec::new(),
+                    source_events,
+                    captured_source_events,
+                    imported_source_events,
+                    captured_rejections,
+                    captured_entry_evidence,
+                    captured_observation_evidence,
+                }
             }
-        } else if &magic == bgp_mrt_store::MAGIC {
-            let a = bgp_mrt_store::replay_with_options(
-                path,
-                maximum,
-                mrt_limits,
-                limits.clone(),
-                options,
-            )?;
-            preflight_native_clone(&a.bgp4mp_rib, a.state.observations(), limits)?;
-            let namespace = format!(
-                "mrt-source-sha256:{}:checkpoint:{}",
-                sha256::hex(&a.receipt.source_sha256),
-                a.receipt.checkpoint_id
-            );
-            let collector = collector_rows(&a, &namespace, limits)?;
-            // Finish archive-owned candidate validation before moving its vectors.
-            imported_source_events = a.source_events;
-            source_events = a.bgp4mp_events;
-            let digest = sha256::hex(&a.receipt.terminal_sha256);
-            Self {
-                receipt: a.receipt.json(),
-                digest,
-                namespace,
-                entries: a.bgp4mp_rib.entries().values().cloned().collect(),
-                rejections: a.bgp4mp_rib.rejections().to_vec(),
-                observations: a.state.observations().to_vec(),
-                collector,
-                source_events,
-                captured_source_events,
-                imported_source_events,
-                captured_rejections,
-                captured_entry_evidence,
-                captured_observation_evidence,
-            }
-        } else if &magic == bgp_bmp_store::MAGIC {
-            let bmp_limits = bmp_profile(&mrt_limits);
-            let a = bgp_bmp_store::replay_with_options(
-                path,
-                maximum,
-                bmp_limits,
-                limits.clone(),
-                bgp_bmp_store::BmpReplayOptions {
-                    peer_relationship: options.peer_relationship,
-                },
-            )?;
-            preflight_native_clone(&a.bmp_rib, a.state.observations(), limits)?;
-            imported_source_events = a.source_events;
-            source_events = a.bmp_events;
-            let digest = sha256::hex(&a.receipt.terminal_sha256);
-            let namespace = format!(
-                "bmp-source-sha256:{}:checkpoint:{}",
-                sha256::hex(&a.receipt.source_sha256),
-                a.receipt.checkpoint_id
-            );
-            Self {
-                receipt: a.receipt.json(),
-                digest,
-                namespace,
-                entries: a.bmp_rib.entries().values().cloned().collect(),
-                rejections: a.bmp_rib.rejections().to_vec(),
-                observations: a.state.observations().to_vec(),
-                collector: Vec::new(),
-                source_events,
-                captured_source_events,
-                imported_source_events,
-                captured_rejections,
-                captured_entry_evidence,
-                captured_observation_evidence,
-            }
-        } else {
-            return Err(Error::new(
-                ErrorCode::BadMagic,
-                0,
-                "bgp_store_magic",
-                "sealed captured/MRT/BMP source store required",
-            ));
         };
         Ok(inputs)
     }

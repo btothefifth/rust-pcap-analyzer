@@ -752,7 +752,7 @@ fn observation_reference(store: &VerifiedStore, index: usize) -> Json {
     let c = store.captured_observation_evidence.get(index);
     Json::object([
         ("observation_index", index.into()),
-        ("source_occurrence_id", store.occurrence_id(o).into()),
+        ("source_occurrence_id", store.occurrence_id(index).into()),
         ("record_id", o.source().record_id.clone().into()),
         (
             "normalized_observation_sha256",

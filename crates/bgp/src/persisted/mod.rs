@@ -587,10 +587,18 @@ impl VerifiedStore {
                 .checked_add(row.encoded_len(limits.retained_bytes)?.saturating_mul(3))
                 .ok_or_else(|| Error::limit("bgp_persisted_rows"))?;
         }
+        // Observations that can match an entry share its scope; every other
+        // observation fails `occurrence_matches` on scope alone, without error.
+        let by_scope = scope_buckets(&observations);
+        // Both scan sums depend only on the observations. They are computed
+        // where the first entry charged them, so errors keep their order.
+        let mut scan_sums: Option<(usize, usize)> = None;
         for (index, entry) in entries.iter().enumerate() {
             if rows.len() >= limits.elements {
                 return Err(Error::limit("bgp_persisted_routes"));
             }
+            let scope = entry_scope(entry);
+            let candidates = by_scope.get(&scope).map_or(&[][..], Vec::as_slice);
             materialized_bytes = materialized_bytes
                 .checked_add(entry_charge(entry, &limits)?.saturating_mul(4))
                 .ok_or_else(|| Error::limit("bgp_persisted_rows"))?;
@@ -599,7 +607,8 @@ impl VerifiedStore {
             }
             let capture_evidence = captured_entry_evidence.get(index);
             let mut observation = None;
-            for (oi, o) in observations.iter().enumerate().rev() {
+            for &oi in candidates.iter().rev() {
+                let o = &observations[oi];
                 if o.source().record_id == entry.last_witness
                     && occurrence_matches(
                         entry,
@@ -616,24 +625,14 @@ impl VerifiedStore {
                 }
             }
             let context = observation.and_then(Observation::import_context);
-            let scan_charge = observations
-                .iter()
-                .try_fold(0usize, |sum, o| {
-                    sum.checked_add(
-                        o.normalized()
-                            .encoded_len_bounded(limits.input_bytes)?
-                            .saturating_add(1024),
-                    )
-                    .ok_or_else(|| Error::limit("bgp_persisted_occurrence_work"))
-                })?
+            let (scan_bytes, route_count) = match scan_sums {
+                Some(sums) => sums,
+                None => *scan_sums.insert(observation_scan_sums(&observations, &limits)?),
+            };
+            let scan_charge = scan_bytes
                 .checked_mul(entry.versions.len().saturating_add(1))
                 .ok_or_else(|| Error::limit("bgp_persisted_occurrence_work"))?;
-            let origin_comparisons = observations
-                .iter()
-                .try_fold(0usize, |n, o| {
-                    n.checked_add(o.routes().len())
-                        .ok_or_else(|| Error::limit("bgp_persisted_occurrence_work"))
-                })?
+            let origin_comparisons = route_count
                 .checked_mul(entry.versions.iter().try_fold(0usize, |n, version| {
                     n.checked_add(version.occurrences.len())
                         .ok_or_else(|| Error::limit("bgp_persisted_occurrence_work"))
@@ -650,7 +649,8 @@ impl VerifiedStore {
             let mut current_witnesses = Vec::new();
             for (version_index, version) in entry.versions.iter().enumerate() {
                 let mut occurrences = Vec::new();
-                for (oi, o) in observations.iter().enumerate() {
+                for &oi in candidates {
+                    let o = &observations[oi];
                     if !occurrence_matches(
                         entry,
                         oi,
@@ -962,7 +962,8 @@ impl VerifiedStore {
         preflight_store(&result, &limits)?;
         Ok(result)
     }
-    fn is_current(&self, o: &Observation, index: usize) -> bool {
+    fn is_current(&self, oi: usize, index: usize) -> bool {
+        let o = &self.observations[oi];
         let Some(route) = o.routes().get(index) else {
             return false;
         };
@@ -979,21 +980,17 @@ impl VerifiedStore {
                 && r.key.path_id == PathId::from(route.path_id())
                 && r.witnesses.contains(&sha256::hex(&o.sha256()))
                 && r.lifecycle.is_none_or(|life| {
-                    self.observations
-                        .iter()
-                        .position(|candidate| std::ptr::eq(candidate, o))
-                        .and_then(|oi| self.captured_observation_evidence.get(oi))
+                    self.captured_observation_evidence
+                        .get(oi)
                         .is_some_and(|e| e.lifecycle == life)
                 })
         })
     }
-    fn occurrence_id(&self, o: &Observation) -> String {
-        let life = self
-            .observations
-            .iter()
-            .position(|candidate| std::ptr::eq(candidate, o))
-            .and_then(|i| self.captured_observation_evidence.get(i));
-        observation_occurrence_id(o, life)
+    fn occurrence_id(&self, oi: usize) -> String {
+        observation_occurrence_id(
+            &self.observations[oi],
+            self.captured_observation_evidence.get(oi),
+        )
     }
 
     pub fn reference(&self) -> Json {
@@ -1531,7 +1528,7 @@ impl VerifiedStore {
                 ("source_store", self.reference()),
                 ("note_plane", "normalized_observation".into()),
                 ("observation_index", index.into()),
-                ("source_occurrence_id", self.occurrence_id(o).into()),
+                ("source_occurrence_id", self.occurrence_id(index).into()),
                 (
                     "normalized_observation_sha256",
                     sha256::hex(&o.sha256()).into(),
@@ -1702,7 +1699,7 @@ impl VerifiedStore {
         };
         let mut routes = Vec::new();
         let mut internal = Vec::new();
-        for o in &self.observations {
+        for (oi, o) in self.observations.iter().enumerate() {
             for i in 0..o.routes().len() {
                 if routes.len() >= limits.elements {
                     return Err(Error::limit("bgp_persisted_association"));
@@ -1719,16 +1716,16 @@ impl VerifiedStore {
                         &observation_context,
                         limits,
                     )?
-                    .with_source_occurrence(&self.occurrence_id(o), limits)?
+                    .with_source_occurrence(&self.occurrence_id(oi), limits)?
                     .with_store_selection(
-                        self.is_current(o, i),
+                        self.is_current(oi, i),
                         &self.digest,
                         limits,
                     )?,
                 );
             }
         }
-        for o in &other.observations {
+        for (oi, o) in other.observations.iter().enumerate() {
             for (index, r) in o.routes().iter().enumerate() {
                 if internal.len() >= limits.elements {
                     return Err(Error::limit("bgp_persisted_association"));
@@ -1739,7 +1736,7 @@ impl VerifiedStore {
                         kind: association::InternalKind::RouteEvidence,
                         source: association::SourceIdentity {
                             source_id: o.source().source_id.clone(),
-                            record_id: format!("{}:route:{index}", other.occurrence_id(o)),
+                            record_id: format!("{}:route:{index}", other.occurrence_id(oi)),
                             schema: "pcap-evidence.bgp.persisted-route-projection.v1".into(),
                             version: None,
                             batch: c.map(|c| c.batch.clone()),
@@ -1769,10 +1766,10 @@ impl VerifiedStore {
                                 ("normalized_observation", o.normalized().clone()),
                                 ("route_index", index.into()),
                                 ("original_record_id", o.source().record_id.clone().into()),
-                                ("source_occurrence", other.occurrence_id(o).into()),
+                                ("source_occurrence", other.occurrence_id(oi).into()),
                                 (
                                     "native_candidate_current",
-                                    other.is_current(o, index).into(),
+                                    other.is_current(oi, index).into(),
                                 ),
                                 ("source_store", other.reference()),
                             ]),
@@ -1782,7 +1779,7 @@ impl VerifiedStore {
                 )?
                 .with_native_disposition(
                     r.action(),
-                    other.is_current(o, index),
+                    other.is_current(oi, index),
                     limits,
                 )?;
                 internal.push(if evidence_profile {
@@ -2127,6 +2124,65 @@ fn observation_route_key(
         path_id: PathId::from(route.path_id()),
     })
 }
+/// The fields `occurrence_matches` compares first: source, session,
+/// generation, direction and peer.
+type ScopeKey<'a> = (
+    &'a str,
+    Option<&'a str>,
+    Option<u64>,
+    Option<u8>,
+    Option<&'a str>,
+);
+
+fn observation_scope(o: &Observation) -> ScopeKey<'_> {
+    let source = o.source();
+    (
+        source.source_id.as_str(),
+        source.session.as_deref(),
+        source.generation,
+        source.direction,
+        source.peer.as_deref(),
+    )
+}
+
+fn entry_scope(entry: &crate::rib::adj_rib_in::RouteEntry) -> ScopeKey<'_> {
+    let scope = &entry.key.scope;
+    (
+        scope.source.source_id.as_str(),
+        Some(scope.session.as_str()),
+        Some(scope.generation),
+        scope.direction,
+        scope.peer.as_deref(),
+    )
+}
+
+/// Observation indexes by scope, ascending within each scope.
+fn scope_buckets(observations: &[Observation]) -> BTreeMap<ScopeKey<'_>, Vec<usize>> {
+    let mut buckets = BTreeMap::<ScopeKey<'_>, Vec<usize>>::new();
+    for (oi, o) in observations.iter().enumerate() {
+        buckets.entry(observation_scope(o)).or_default().push(oi);
+    }
+    buckets
+}
+
+/// Per-entry occurrence scans are charged as if every observation were
+/// scanned: encoded bytes plus 1024 each, and every route.
+fn observation_scan_sums(observations: &[Observation], limits: &Limits) -> Result<(usize, usize)> {
+    let bytes = observations.iter().try_fold(0usize, |sum, o| {
+        sum.checked_add(
+            o.normalized()
+                .encoded_len_bounded(limits.input_bytes)?
+                .saturating_add(1024),
+        )
+        .ok_or_else(|| Error::limit("bgp_persisted_occurrence_work"))
+    })?;
+    let routes = observations.iter().try_fold(0usize, |n, o| {
+        n.checked_add(o.routes().len())
+            .ok_or_else(|| Error::limit("bgp_persisted_occurrence_work"))
+    })?;
+    Ok((bytes, routes))
+}
+
 fn occurrence_matches(
     entry: &crate::rib::adj_rib_in::RouteEntry,
     oi: usize,
