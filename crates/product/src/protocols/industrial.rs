@@ -1,29 +1,7 @@
 //! Conservative envelope subsets. Recognition never establishes device semantics.
-use super::{common::*, Decoded, Protocol};
+use super::{common::*, Frame};
 use pcap_evidence_core::{Error, ErrorCode, Result};
-pub fn decode(p: Protocol, b: &[u8]) -> Result<Decoded> {
-    match p {
-        Protocol::BacnetIp => bacnet_ip(b),
-        Protocol::BacnetMstp => mstp(b),
-        Protocol::Enip => enip(b),
-        Protocol::Goose | Protocol::SampledValues => iec61850(p, b),
-        Protocol::Mms => mms(b),
-        Protocol::Iec104 => iec104(b),
-        Protocol::S7 => s7(b),
-        Protocol::HartIp => hart(b),
-        Protocol::FinsUdp => fins_udp(b),
-        Protocol::FinsTcp => fins_tcp(b),
-        Protocol::Ads => ads(b),
-        Protocol::OpcUa => opc(b),
-        Protocol::Melsec => melsec(b),
-        Protocol::Synchrophasor => phasor(b),
-        Protocol::Ethercat => ethercat(b),
-        Protocol::Profinet => profinet(b),
-        Protocol::Powerlink => powerlink(b),
-        _ => Err(bad("industrial", "wrong dispatch")),
-    }
-}
-fn bacnet_ip(b: &[u8]) -> Result<Decoded> {
+pub fn bacnet_ip(b: &[u8]) -> Result<Frame> {
     need(b, 4, "bvlc")?;
     if b[0] != 0x81 || b[1] > 11 {
         return Err(bad("bvlc", "unsupported BVLC type/function"));
@@ -33,7 +11,7 @@ fn bacnet_ip(b: &[u8]) -> Result<Decoded> {
         return Err(bad("bvlc", "length below header"));
     }
     need(b, n, "bvlc")?;
-    let mut d = Decoded::new(Protocol::BacnetIp, n)
+    let mut d = Frame::new(n)
         .num("bvlc_function", b[1], 1, 2)
         .num("bvlc_length", n as u64, 2, 4);
     let mut at = match b[1] {
@@ -125,7 +103,7 @@ fn header_crc(b: &[u8]) -> u8 {
     }
     c ^ 0xff
 }
-fn mstp(b: &[u8]) -> Result<Decoded> {
+pub fn mstp(b: &[u8]) -> Result<Frame> {
     need(b, 8, "mstp_header")?;
     if b[..2] != [0x55, 0xff] {
         return Err(bad("mstp", "bad preamble"));
@@ -160,13 +138,13 @@ fn mstp(b: &[u8]) -> Result<Decoded> {
             "CRC mismatch",
         ));
     }
-    Ok(Decoded::new(Protocol::BacnetMstp, n)
+    Ok(Frame::new(n)
         .num("frame_type", b[2], 2, 3)
         .num("destination", b[3], 3, 4)
         .num("source", b[4], 4, 5)
         .num("data_length", len as u64, 5, 7))
 }
-fn enip(b: &[u8]) -> Result<Decoded> {
+pub fn enip(b: &[u8]) -> Result<Frame> {
     need(b, 24, "enip_header")?;
     let cmd = le16(b, 0);
     if ![0x63, 0x64, 0x65, 0x66, 0x6f, 0x70, 0x72, 0x73].contains(&cmd) {
@@ -177,7 +155,7 @@ fn enip(b: &[u8]) -> Result<Decoded> {
     }
     let n = 24 + usize::from(le16(b, 2));
     need(b, n, "enip_length")?;
-    let mut d = Decoded::new(Protocol::Enip, n)
+    let mut d = Frame::new(n)
         .num("command", cmd, 0, 2)
         .num("session_handle", le32(b, 4), 4, 8)
         .num("status", le32(b, 8), 8, 12);
@@ -224,7 +202,8 @@ fn enip(b: &[u8]) -> Result<Decoded> {
     }
     Ok(d)
 }
-fn iec61850(p: Protocol, b: &[u8]) -> Result<Decoded> {
+/// GOOSE (`goose`) or sampled values.
+pub fn iec61850(goose: bool, b: &[u8]) -> Result<Frame> {
     need(b, 8, "iec61850_header")?;
     let n = usize::from(be16(b, 2));
     if n < 10 {
@@ -241,19 +220,19 @@ fn iec61850(p: Protocol, b: &[u8]) -> Result<Decoded> {
         ));
     }
     let tree = ber(&b[8..n])?;
-    let tag = if p == Protocol::Goose { 0x61 } else { 0x60 };
+    let tag = if goose { 0x61 } else { 0x60 };
     if tree.tag != tag || tree.end != n - 8 {
         return Err(bad("iec61850_ber", "wrong tag or trailing bytes"));
     }
-    let mut d = Decoded::new(p, n)
+    let mut d = Frame::new(n)
         .num("app_id", be16(b, 0), 0, 2)
         .num("length", n as u64, 2, 4)
         .num("ber_children", tree.children.len() as u64, 8, n);
     for c in &tree.children {
-        let name = match (p, c.tag) {
-            (Protocol::Goose, 0x85) => Some("state_number"),
-            (Protocol::Goose, 0x86) => Some("sequence_number"),
-            (Protocol::SampledValues, 0x80) => Some("asdu_count"),
+        let name = match (goose, c.tag) {
+            (true, 0x85) => Some("state_number"),
+            (true, 0x86) => Some("sequence_number"),
+            (false, 0x80) => Some("asdu_count"),
             _ => None,
         };
         if let Some(name) = name {
@@ -264,12 +243,12 @@ fn iec61850(p: Protocol, b: &[u8]) -> Result<Decoded> {
         .push("constrained_ber_envelope_not_complete_iec61850_semantics");
     Ok(d)
 }
-fn mms(b: &[u8]) -> Result<Decoded> {
+pub fn mms(b: &[u8]) -> Result<Frame> {
     let t = ber(b)?;
     if !(0xa0..=0xad).contains(&t.tag) {
         return Err(bad("mms_pdu", "MMS envelope tag outside subset"));
     }
-    let mut d = Decoded::new(Protocol::Mms, t.end).num("pdu_tag", t.tag, 0, 1);
+    let mut d = Frame::new(t.end).num("pdu_tag", t.tag, 0, 1);
     if let Some(c) = t.children.first().filter(|c| c.tag == 2) {
         d = d.num("invoke_id", ber_uint(b, c)?, c.value_start, c.end);
     }
@@ -277,7 +256,7 @@ fn mms(b: &[u8]) -> Result<Decoded> {
         .push("mms_service_and_iso_presentation_layers_not_decoded");
     Ok(d)
 }
-fn iec104(b: &[u8]) -> Result<Decoded> {
+pub fn iec104(b: &[u8]) -> Result<Frame> {
     need(b, 6, "iec104_header")?;
     let len = usize::from(b[1]);
     if b[0] != 0x68 || !(4..=253).contains(&len) {
@@ -285,7 +264,7 @@ fn iec104(b: &[u8]) -> Result<Decoded> {
     }
     let n = len + 2;
     need(b, n, "iec104_apdu")?;
-    let mut d = Decoded::new(Protocol::Iec104, n);
+    let mut d = Frame::new(n);
     if b[2] & 1 == 0 {
         if b[4] & 1 != 0 {
             return Err(bad("iec104_sequence", "odd receive sequence"));
@@ -310,7 +289,7 @@ fn iec104(b: &[u8]) -> Result<Decoded> {
     }
     Ok(d)
 }
-fn s7(b: &[u8]) -> Result<Decoded> {
+pub fn s7(b: &[u8]) -> Result<Frame> {
     need(b, 7, "tpkt_cotp")?;
     if b[0] != 3 || b[1] != 0 {
         return Err(bad("tpkt", "version/reserved invalid"));
@@ -348,7 +327,7 @@ fn s7(b: &[u8]) -> Result<Decoded> {
     if at + header + par + data != n {
         return Err(bad("s7_lengths", "parameter/data lengths disagree"));
     }
-    let mut d = Decoded::new(Protocol::S7, n)
+    let mut d = Frame::new(n)
         .num("rosctr", b[at + 1], at + 1, at + 2)
         .num("pdu_reference", be16(b, at + 4), at + 4, at + 6)
         .num("parameter_length", par as u64, at + 6, at + 8)
@@ -356,7 +335,7 @@ fn s7(b: &[u8]) -> Result<Decoded> {
     d.issues.push("s7_function_parameters_opaque");
     Ok(d)
 }
-fn hart(b: &[u8]) -> Result<Decoded> {
+pub fn hart(b: &[u8]) -> Result<Frame> {
     need(b, 8, "hart_ip")?;
     if b[0] != 1 || b[1] > 2 {
         return Err(bad("hart_ip", "version/type outside subset"));
@@ -366,14 +345,14 @@ fn hart(b: &[u8]) -> Result<Decoded> {
         return Err(bad("hart_ip_length", "length below header"));
     }
     need(b, n, "hart_ip_body")?;
-    Ok(Decoded::new(Protocol::HartIp, n)
+    Ok(Frame::new(n)
         .num("version", b[0], 0, 1)
         .num("message_type", b[1], 1, 2)
         .num("message_id", b[2], 2, 3)
         .num("status", b[3], 3, 4)
         .num("sequence", be16(b, 4), 4, 6))
 }
-fn fins_udp(b: &[u8]) -> Result<Decoded> {
+pub fn fins_udp(b: &[u8]) -> Result<Frame> {
     need(b, 12, "fins_udp")?;
     if b[0] & 0x80 == 0 || b[1] != 0 || b[2] > 7 {
         return Err(bad("fins_udp", "invalid fixed FINS header"));
@@ -382,14 +361,14 @@ fn fins_udp(b: &[u8]) -> Result<Decoded> {
     if response {
         need(b, 14, "fins_response")?;
     }
-    let mut d = Decoded::new(Protocol::FinsUdp, b.len())
+    let mut d = Frame::new(b.len())
         .num("control", b[0], 0, 1)
         .num("service_id", b[9], 9, 10)
         .num("command", be16(b, 10), 10, 12);
     d.issues.push("fins_command_body_opaque");
     Ok(d)
 }
-fn fins_tcp(b: &[u8]) -> Result<Decoded> {
+pub fn fins_tcp(b: &[u8]) -> Result<Frame> {
     need(b, 16, "fins_tcp")?;
     if &b[..4] != b"FINS" {
         return Err(bad("fins_tcp", "signature mismatch"));
@@ -402,11 +381,11 @@ fn fins_tcp(b: &[u8]) -> Result<Decoded> {
         .checked_add(8)
         .ok_or_else(|| Error::limit("fins_length"))?;
     need(b, n, "fins_body")?;
-    Ok(Decoded::new(Protocol::FinsTcp, n)
+    Ok(Frame::new(n)
         .num("command", be32(b, 8), 8, 12)
         .num("error_code", be32(b, 12), 12, 16))
 }
-fn ads(b: &[u8]) -> Result<Decoded> {
+pub fn ads(b: &[u8]) -> Result<Frame> {
     need(b, 38, "ams_tcp")?;
     if le16(b, 0) != 0 {
         return Err(bad("ams_tcp", "reserved field nonzero"));
@@ -425,13 +404,13 @@ fn ads(b: &[u8]) -> Result<Decoded> {
     if !(1..=9).contains(&le16(b, 22)) {
         return Err(bad("ams_command", "command outside subset"));
     }
-    Ok(Decoded::new(Protocol::Ads, n)
+    Ok(Frame::new(n)
         .num("command", le16(b, 22), 22, 24)
         .num("state_flags", le16(b, 24), 24, 26)
         .num("error_code", le32(b, 30), 30, 34)
         .num("invoke_id", le32(b, 34), 34, 38))
 }
-fn opc(b: &[u8]) -> Result<Decoded> {
+pub fn opc(b: &[u8]) -> Result<Frame> {
     need(b, 8, "opcua_tcp")?;
     if !matches!(
         &b[..3],
@@ -445,7 +424,7 @@ fn opc(b: &[u8]) -> Result<Decoded> {
         return Err(bad("opcua_length", "length below header"));
     }
     need(b, n, "opcua_chunk")?;
-    let mut d = Decoded::new(Protocol::OpcUa, n)
+    let mut d = Frame::new(n)
         .text(
             "message_type",
             String::from_utf8_lossy(&b[..3]).to_string(),
@@ -465,7 +444,7 @@ fn opc(b: &[u8]) -> Result<Decoded> {
         .push("no_secure_channel_decryption_or_message_assembly");
     Ok(d)
 }
-fn melsec(b: &[u8]) -> Result<Decoded> {
+pub fn melsec(b: &[u8]) -> Result<Frame> {
     need(b, 11, "melsec_3e")?;
     if b[..2] != [0x50, 0] && b[..2] != [0xd0, 0] {
         return Err(bad("melsec_3e", "only binary 3E supported"));
@@ -478,7 +457,7 @@ fn melsec(b: &[u8]) -> Result<Decoded> {
     } else if n < 11 {
         return Err(bad("melsec_response", "missing end code"));
     }
-    let d = Decoded::new(Protocol::Melsec, n)
+    let d = Frame::new(n)
         .num("network", b[2], 2, 3)
         .num("station", b[6], 6, 7);
     Ok(if req {
@@ -488,7 +467,7 @@ fn melsec(b: &[u8]) -> Result<Decoded> {
         d.num("end_code", le16(b, 9), 9, 11)
     })
 }
-fn phasor(b: &[u8]) -> Result<Decoded> {
+pub fn phasor(b: &[u8]) -> Result<Frame> {
     need(b, 16, "c37118")?;
     if b[0] != 0xaa || b[1] & 0x80 != 0 || b[1] & 15 == 0 {
         return Err(bad("c37118", "sync/version outside subset"));
@@ -506,14 +485,14 @@ fn phasor(b: &[u8]) -> Result<Decoded> {
             "CRC mismatch",
         ));
     }
-    Ok(Decoded::new(Protocol::Synchrophasor, n)
+    Ok(Frame::new(n)
         .num("frame_type", (b[1] >> 4) & 7, 1, 2)
         .num("version", b[1] & 15, 1, 2)
         .num("id_code", be16(b, 4), 4, 6)
         .num("seconds", be32(b, 6), 6, 10)
         .num("fraction_word", be32(b, 10), 10, 14))
 }
-fn ethercat(b: &[u8]) -> Result<Decoded> {
+pub fn ethercat(b: &[u8]) -> Result<Frame> {
     need(b, 2, "ethercat")?;
     let hdr = le16(b, 0);
     if hdr >> 12 != 1 || hdr & 0x0800 != 0 {
@@ -541,11 +520,11 @@ fn ethercat(b: &[u8]) -> Result<Decoded> {
         count += 1;
         at = end;
     }
-    Ok(Decoded::new(Protocol::Ethercat, n)
+    Ok(Frame::new(n)
         .num("datagrams", count, 2, n)
         .num("frame_length", (n - 2) as u64, 0, 2))
 }
-fn profinet(b: &[u8]) -> Result<Decoded> {
+pub fn profinet(b: &[u8]) -> Result<Frame> {
     need(b, 6, "profinet_rt")?;
     let id = be16(b, 0);
     if !(0x8000..=0xfbff).contains(&id) {
@@ -557,7 +536,7 @@ fn profinet(b: &[u8]) -> Result<Decoded> {
         ));
     }
     let n = b.len();
-    let mut d = Decoded::new(Protocol::Profinet, n)
+    let mut d = Frame::new(n)
         .num("frame_id", id, 0, 2)
         .num("cycle_counter", be16(b, n - 4), n - 4, n - 2)
         .num("data_status", b[n - 2], n - 2, n - 1)
@@ -566,13 +545,13 @@ fn profinet(b: &[u8]) -> Result<Decoded> {
         .push("device_layout_and_padding_require_external_configuration");
     Ok(d)
 }
-fn powerlink(b: &[u8]) -> Result<Decoded> {
+pub fn powerlink(b: &[u8]) -> Result<Frame> {
     need(b, 3, "powerlink")?;
     let ty = b[0] & 0x7f;
     if ![1, 3, 4, 5, 6, 7].contains(&ty) {
         return Err(bad("powerlink", "message type outside subset"));
     }
-    let mut d = Decoded::new(Protocol::Powerlink, b.len())
+    let mut d = Frame::new(b.len())
         .num("message_type", ty, 0, 1)
         .num("destination", b[1], 1, 2)
         .num("source", b[2], 2, 3);

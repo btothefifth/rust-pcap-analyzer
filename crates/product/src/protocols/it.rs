@@ -1,8 +1,8 @@
 use super::common::*;
-use super::{Decoded, Protocol};
+use super::Frame;
 use pcap_evidence_core::{Error, Result};
 
-pub fn bgp(b: &[u8]) -> Result<Decoded> {
+pub fn bgp(b: &[u8]) -> Result<Frame> {
     need(b, 19, "bgp_header")?;
     if b[..16] != [255; 16] {
         return Err(bad("bgp_marker", "invalid marker"));
@@ -12,9 +12,10 @@ pub fn bgp(b: &[u8]) -> Result<Decoded> {
         return Err(bad("bgp_length", "length outside BGP header range"));
     }
     need(b, n, "bgp_message")?;
-    let mut d = Decoded::new(Protocol::Bgp, n)
-        .num("message_type", b[18], 18, 19)
-        .num("message_length", n as u64, 16, 18);
+    let mut d =
+        Frame::new(n)
+            .num("message_type", b[18], 18, 19)
+            .num("message_length", n as u64, 16, 18);
     // The common header owns stream boundaries. Complete message bodies must
     // reach the source-bound deep producer even when their grammar is invalid:
     // otherwise one rejected body erases coalesced successors in Stream::drain.
@@ -104,7 +105,7 @@ fn bgp_attribute_count(b: &[u8], mut p: usize, end: usize) -> Option<u64> {
     Some(count)
 }
 
-pub fn netflow(b: &[u8]) -> Result<Decoded> {
+pub fn netflow(b: &[u8]) -> Result<Frame> {
     need(b, 20, "netflow9")?;
     if be16(b, 0) != 9 {
         return Err(bad("netflow_version", "not v9"));
@@ -163,7 +164,7 @@ pub fn netflow(b: &[u8]) -> Result<Decoded> {
         p += n;
         sets += 1;
     }
-    let mut d = Decoded::new(Protocol::Netflow9, b.len())
+    let mut d = Frame::new(b.len())
         .num("declared_record_count", be16(b, 2), 2, 4)
         .num("system_uptime", be32(b, 4), 4, 8)
         .num("export_unix_seconds", be32(b, 8), 8, 12)
@@ -176,7 +177,7 @@ pub fn netflow(b: &[u8]) -> Result<Decoded> {
     Ok(d)
 }
 
-pub fn snmp(b: &[u8]) -> Result<Decoded> {
+pub fn snmp(b: &[u8]) -> Result<Frame> {
     let tree = ber(b)?;
     if tree.tag != 0x30 || tree.children.len() < 3 {
         return Err(bad(
@@ -192,7 +193,7 @@ pub fn snmp(b: &[u8]) -> Result<Decoded> {
     if ![0, 1, 3].contains(&version) {
         return Err(bad("snmp_version", "unsupported version"));
     }
-    let mut d = Decoded::new(Protocol::Snmp, tree.end).num("version", version, ver.start, ver.end);
+    let mut d = Frame::new(tree.end).num("version", version, ver.start, ver.end);
     if version == 3 {
         d.issues
             .push("snmpv3_security_parameters_and_scoped_data_opaque");
@@ -254,7 +255,14 @@ fn line(b: &[u8]) -> Result<(&[u8], usize)> {
     }
     Ok((s, end + 2))
 }
-pub fn text_protocol(p: Protocol, b: &[u8]) -> Result<Decoded> {
+/// The line-oriented text protocols framed by [`text_protocol`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TextProtocol {
+    Ftp,
+    Pop3,
+    Imap,
+}
+pub fn text_protocol(p: TextProtocol, b: &[u8]) -> Result<Frame> {
     let (s, n) = line(b)?;
     if s.first().is_some_and(u8::is_ascii_whitespace) {
         return Err(bad(
@@ -271,9 +279,9 @@ pub fn text_protocol(p: Protocol, b: &[u8]) -> Result<Decoded> {
         return Err(bad("text_command", "empty line"));
     }
     let keyword = |x: &[u8]| String::from_utf8_lossy(x).to_ascii_uppercase();
-    let mut d = Decoded::new(p, n);
+    let mut d = Frame::new(n);
     match p {
-        Protocol::Ftp => {
+        TextProtocol::Ftp => {
             let token = keyword(words[0]);
             if words[0].len() >= 3
                 && words[0][..3].iter().all(u8::is_ascii_digit)
@@ -298,7 +306,7 @@ pub fn text_protocol(p: Protocol, b: &[u8]) -> Result<Decoded> {
                 return Err(bad("ftp", "unknown command/reply prefix"));
             }
         }
-        Protocol::Pop3 => {
+        TextProtocol::Pop3 => {
             let t = keyword(words[0]);
             if ["+OK", "-ERR"].contains(&t.as_str()) {
                 d = d.text("response", t, 0, words[0].len());
@@ -313,7 +321,7 @@ pub fn text_protocol(p: Protocol, b: &[u8]) -> Result<Decoded> {
                 return Err(bad("pop3", "unknown command/reply"));
             }
         }
-        Protocol::Imap => {
+        TextProtocol::Imap => {
             if words.len() < 2 || words[0].len() > 64 {
                 return Err(bad("imap", "missing tag/verb"));
             }
@@ -377,16 +385,15 @@ pub fn text_protocol(p: Protocol, b: &[u8]) -> Result<Decoded> {
             d = d.text("verb", verb, start, start + token.len());
             d.issues.push("literal_and_multiline_data_not_reassembled");
         }
-        _ => return Err(bad("text_protocol", "not a supported text protocol")),
     }
     d.issues.push("arguments_and_credentials_not_exported");
     Ok(d)
 }
 
-pub fn tftp(b: &[u8]) -> Result<Decoded> {
+pub fn tftp(b: &[u8]) -> Result<Frame> {
     need(b, 2, "tftp")?;
     let op = be16(b, 0);
-    let mut d = Decoded::new(Protocol::Tftp, b.len()).num("opcode", op, 0, 2);
+    let mut d = Frame::new(b.len()).num("opcode", op, 0, 2);
     match op {
         1 | 2 => {
             let mut p = 2;
@@ -470,7 +477,7 @@ pub fn tftp(b: &[u8]) -> Result<Decoded> {
     Ok(d)
 }
 
-pub fn telnet(b: &[u8]) -> Result<Decoded> {
+pub fn telnet(b: &[u8]) -> Result<Frame> {
     need(b, 2, "telnet_iac")?;
     if b[0] != 255 {
         return Err(bad("telnet", "no IAC framing evidence"));
@@ -503,14 +510,14 @@ pub fn telnet(b: &[u8]) -> Result<Decoded> {
         240..=249 => 2,
         _ => return Err(bad("telnet_iac", "unsupported command")),
     };
-    let mut d = Decoded::new(Protocol::Telnet, n).num("iac_command", b[1], 1, 2);
+    let mut d = Frame::new(n).num("iac_command", b[1], 1, 2);
     if n >= 3 {
         d = d.num("option", b[2], 2, 3);
     }
     Ok(d)
 }
 
-pub fn sip(b: &[u8]) -> Result<Decoded> {
+pub fn sip(b: &[u8]) -> Result<Frame> {
     let end = b
         .windows(4)
         .position(|p| p == b"\r\n\r\n")
@@ -524,7 +531,7 @@ pub fn sip(b: &[u8]) -> Result<Decoded> {
     if words.len() < 3 {
         return Err(bad("sip_line", "invalid start line"));
     }
-    let mut d = Decoded::new(Protocol::Sip, end);
+    let mut d = Frame::new(end);
     if words[0] == b"SIP/2.0" {
         if words[1].len() != 3 || !words[1].iter().all(u8::is_ascii_digit) {
             return Err(bad("sip_status", "invalid status code"));
@@ -624,7 +631,7 @@ pub fn sip(b: &[u8]) -> Result<Decoded> {
     Ok(d)
 }
 
-pub fn rtp(b: &[u8]) -> Result<Decoded> {
+pub fn rtp(b: &[u8]) -> Result<Frame> {
     need(b, 12, "rtp")?;
     if b[0] >> 6 != 2 {
         return Err(bad("rtp_version", "not RTP v2"));
@@ -647,7 +654,7 @@ pub fn rtp(b: &[u8]) -> Result<Decoded> {
     if (b[0] & 0x20 != 0 && padding == 0) || padding > b.len() - p {
         return Err(bad("rtp_padding", "invalid RTP padding"));
     }
-    let mut d = Decoded::new(Protocol::Rtp, b.len())
+    let mut d = Frame::new(b.len())
         .num("version", 2u64, 0, 1)
         .num("payload_type", b[1] & 0x7f, 1, 2)
         .num("sequence", be16(b, 2), 2, 4)
@@ -663,7 +670,7 @@ pub fn rtp(b: &[u8]) -> Result<Decoded> {
         .push("structural_rtp_candidate_not_authenticated_media");
     Ok(d)
 }
-pub fn pptp(b: &[u8]) -> Result<Decoded> {
+pub fn pptp(b: &[u8]) -> Result<Frame> {
     need(b, 12, "pptp")?;
     let n = usize::from(be16(b, 0));
     if n < 12 || be16(b, 2) != 1 || be32(b, 4) != 0x1a2b3c4d || be16(b, 10) != 0 {
@@ -674,11 +681,11 @@ pub fn pptp(b: &[u8]) -> Result<Decoded> {
     if !(1..=15).contains(&ty) {
         return Err(bad("pptp_type", "unknown control message"));
     }
-    Ok(Decoded::new(Protocol::Pptp, n)
+    Ok(Frame::new(n)
         .num("control_type", ty, 8, 10)
         .num("message_length", n as u64, 0, 2))
 }
-pub fn stp(b: &[u8]) -> Result<Decoded> {
+pub fn stp(b: &[u8]) -> Result<Frame> {
     need(b, 4, "stp")?;
     if be16(b, 0) != 0 {
         return Err(bad("stp", "invalid protocol identifier"));
@@ -690,7 +697,7 @@ pub fn stp(b: &[u8]) -> Result<Decoded> {
         _ => return Err(bad("stp", "unsupported BPDU variant")),
     };
     need(b, n, "stp_bpdu")?;
-    let mut d = Decoded::new(Protocol::Stp, n)
+    let mut d = Frame::new(n)
         .num("version", b[2], 2, 3)
         .num("bpdu_type", b[3], 3, 4);
     if n >= 35 {

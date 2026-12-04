@@ -1,4 +1,59 @@
-use pcap_evidence_core::{Error, ErrorCode, Result};
+//! The framing result model and the byte helpers shared by the framers.
+use pcap_evidence_core::{json::Json, Error, ErrorCode, Result};
+
+/// The largest unit a framer accepts.
+pub const MAX_FRAME: usize = 65536;
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Field {
+    pub name: &'static str,
+    pub value: Json,
+    pub start: usize,
+    pub end: usize,
+}
+/// One framed unit: its extent, its fields with unit-relative ranges, and the
+/// issues that stay open. It names no protocol; the caller selected one.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Frame {
+    pub consumed: usize,
+    pub fields: Vec<Field>,
+    pub issues: Vec<&'static str>,
+    /// Framing is decoded. Application/device/object semantics are not complete.
+    pub support: &'static str,
+}
+impl Frame {
+    pub fn new(consumed: usize) -> Self {
+        Self {
+            consumed,
+            fields: Vec::new(),
+            issues: Vec::new(),
+            support: "metadata-only",
+        }
+    }
+    pub fn num(mut self, name: &'static str, n: impl Into<u64>, start: usize, end: usize) -> Self {
+        self.fields.push(Field {
+            name,
+            value: n.into().to_string().into(),
+            start,
+            end,
+        });
+        self
+    }
+    pub fn text(
+        mut self,
+        name: &'static str,
+        value: impl Into<String>,
+        start: usize,
+        end: usize,
+    ) -> Self {
+        self.fields.push(Field {
+            name,
+            value: Json::String(value.into()),
+            start,
+            end,
+        });
+        self
+    }
+}
 pub fn bad(field: &'static str, detail: &'static str) -> Error {
     Error::new(ErrorCode::ProtocolFraming, 0, field, detail)
 }
@@ -11,7 +66,7 @@ pub fn short(field: &'static str, need: usize) -> Error {
     )
 }
 pub fn need(b: &[u8], n: usize, f: &'static str) -> Result<()> {
-    if n > super::MAX_FRAME {
+    if n > MAX_FRAME {
         return Err(Error::limit("protocol_frame"));
     }
     if b.len() < n {
@@ -43,7 +98,7 @@ pub struct BerElement {
 /// Definite-length BER subset. Indefinite encoding is UNSUPPORTED, not malformed.
 /// Constructed data is walked with independent depth/node/work limits.
 pub fn ber(b: &[u8]) -> Result<BerElement> {
-    if b.len() > super::MAX_FRAME {
+    if b.len() > MAX_FRAME {
         return Err(Error::limit("ber_input"));
     }
     fn element(

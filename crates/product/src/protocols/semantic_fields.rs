@@ -1,6 +1,6 @@
 //! Additional bounded service/path fields, not device execution or conformance.
 //! Public contract: docs/product/SERVICE_FIELDS.md. Unknown variants stay opaque.
-use super::{Decoded, Field, Protocol};
+use super::{Field, Frame};
 use pcap_evidence_core::{json::Json, sha256, Error, ErrorCode, Result};
 
 fn invalid(field: &'static str, detail: &'static str) -> Error {
@@ -21,7 +21,7 @@ fn number(b: &[u8]) -> Result<u64> {
     }
     Ok(b.iter().fold(0u64, |n, v| (n << 8) | u64::from(*v)))
 }
-fn add(d: &mut Decoded, name: &'static str, value: Json, start: usize, end: usize) {
+fn add(d: &mut Frame, name: &'static str, value: Json, start: usize, end: usize) {
     d.fields.push(Field {
         name,
         value,
@@ -29,7 +29,7 @@ fn add(d: &mut Decoded, name: &'static str, value: Json, start: usize, end: usiz
         end,
     });
 }
-fn n(d: &mut Decoded, name: &'static str, value: u64, start: usize, end: usize) {
+fn n(d: &mut Frame, name: &'static str, value: u64, start: usize, end: usize) {
     add(d, name, value.to_string().into(), start, end);
 }
 
@@ -121,7 +121,7 @@ fn expected(b: &[u8], at: &mut usize, number: u8, context: bool) -> Result<Tag> 
 fn tagged_number(b: &[u8], t: &Tag) -> Result<u64> {
     number(take(b, t.value, t.end - t.value)?)
 }
-fn object_id(d: &mut Decoded, b: &[u8], t: &Tag) -> Result<()> {
+fn object_id(d: &mut Frame, b: &[u8], t: &Tag) -> Result<()> {
     if t.end - t.value != 4 {
         return Err(invalid(
             "bacnet_object",
@@ -174,7 +174,7 @@ fn value_container(b: &[u8], at: &mut usize) -> Result<(usize, usize, Vec<Json>)
     }
     Err(invalid("bacnet_value", "unclosed property value"))
 }
-fn bacnet(b: &[u8], d: &mut Decoded) -> Result<()> {
+fn bacnet(b: &[u8], d: &mut Frame) -> Result<()> {
     let function = take(b, 1, 1)?[0];
     let mut at = match function {
         4 => 10,
@@ -426,7 +426,7 @@ fn epath(b: &[u8], base: usize) -> Result<(Vec<Json>, bool)> {
     }
     Ok((segments, true))
 }
-fn cip(b: &[u8], d: &mut Decoded) -> Result<()> {
+fn cip(b: &[u8], d: &mut Frame) -> Result<()> {
     let command = le16(b, 0)?;
     if ![0x6f, 0x70].contains(&command) {
         return Ok(());
@@ -515,13 +515,15 @@ fn cip(b: &[u8], d: &mut Decoded) -> Result<()> {
     }
     Ok(())
 }
-/// Invoked by the existing Protocol::decode facade before its range/duplicate-key
-/// checks. Thus the plugin, JSON/TLV and GUI receive the SAME new field records.
-pub(super) fn extend(protocol: Protocol, bytes: &[u8], decoded: &mut Decoded) -> Result<()> {
+/// BACnet/IP service fields over a framed envelope. Invoked by the Protocol::decode
+/// facade before its range/duplicate-key checks. Thus the plugin, JSON/TLV and GUI
+/// receive the SAME new field records.
+pub fn extend_bacnet_ip(bytes: &[u8], decoded: &mut Frame) -> Result<()> {
     let b = take(bytes, 0, decoded.consumed)?;
-    match protocol {
-        Protocol::BacnetIp => bacnet(b, decoded),
-        Protocol::Enip => cip(b, decoded),
-        _ => Ok(()),
-    }
+    bacnet(b, decoded)
+}
+/// CIP service and path fields over a framed EtherNet/IP envelope.
+pub fn extend_enip(bytes: &[u8], decoded: &mut Frame) -> Result<()> {
+    let b = take(bytes, 0, decoded.consumed)?;
+    cip(b, decoded)
 }
