@@ -5,8 +5,9 @@
 //! explicit; it does not infer endpoint identity or physical connection truth.
 use crate::pipeline::captured::{ApplyReceipt, BoundaryReceipt, CapturedSessionPipeline};
 use crate::rib::adj_rib_in::{PathId, RouteStatus, VersionDisposition};
+use crate::session::layout::SessionState;
 use crate::session::observer::{CapabilityContext, PartitionKind};
-use crate::wire::{PcapMetadata, SessionState};
+use crate::wire::PcapMetadata;
 use pcap_evidence_core::depth::Limits;
 use pcap_evidence_core::{json::Json, provenance::EvidenceBytes, Error, Result};
 use std::collections::BTreeMap;

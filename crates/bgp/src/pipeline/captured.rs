@@ -6,12 +6,14 @@ use crate::rib::adj_rib_in::{
 use crate::rib::legacy::candidate_state::{
     self as bgp_state, Observation, ObservationKind, RoutePathId,
 };
+use crate::session::decode::decode_pcap;
+use crate::session::layout::SessionState;
 use crate::session::observer::{
     ApplyStatus as SessionApplyStatus, Capability, Event, EventKind, Family, OpenAdvertisement,
     OpenContinuityVerdict, PartitionKind, ProtocolResetKind, SessionKey, SessionObserver,
     SourcePartition,
 };
-use crate::wire::{self as bgp, PcapMetadata, RouteAction, SessionState, SourceKind};
+use crate::wire::{PcapMetadata, RouteAction, SourceKind};
 use pcap_evidence_core::depth::{bad, Limits};
 use pcap_evidence_core::{json::Json, provenance::EvidenceBytes, sha256, Error, Result};
 use std::collections::{BTreeMap, HashMap};
@@ -303,7 +305,7 @@ impl CapturedSessionPipeline {
         self.require_usable()?;
 
         let mut wire = self.wire.clone();
-        let normalized = bgp::decode_pcap(bytes, metadata.clone(), &mut wire, &self.limits)?;
+        let normalized = decode_pcap(bytes, metadata.clone(), &mut wire, &self.limits)?;
         let observation = Observation::from_normalized(&normalized, None, &self.limits)?;
         let mut event = session_event(
             &observation,

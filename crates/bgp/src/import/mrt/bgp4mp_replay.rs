@@ -8,11 +8,11 @@ use crate::model::source::{
     ClockPolicy, ImportContext, ImportContinuityCut, ImportPartition, ImportedSourceEventKind,
     ObservationClock, SourceBatch, SourceRange,
 };
+use crate::session::layout::SessionState;
 use crate::util::{number_at, text_at, value_at};
 use crate::wire::{
     attribute_range_json, capture_semantic_identity, envelope, parse_update, producer,
-    AttributeRange, EnvelopeDetails, OpenState, PeerRelationship, RouteRecord, SessionState,
-    Source, SourceKind,
+    AttributeRange, EnvelopeDetails, OpenState, PeerRelationship, RouteRecord, Source, SourceKind,
 };
 use pcap_evidence_core::depth::{bad, be16, Limits};
 use pcap_evidence_core::{json::Json, sha256, Error, ErrorCode, Result};
@@ -856,7 +856,7 @@ pub(crate) fn replay_state_record(
         session.fsm = Some(new);
         session.state_conflict = false;
         if new == 6 {
-            let (_, basis) = producer::layout_evidence(&session.decoder, true);
+            let (_, basis) = crate::session::layout::layout_evidence(&session.decoder, true);
             if basis != "both_four_octet_advertisements"
                 && basis != "two_octet_bilateral_advertisements"
             {
@@ -922,7 +922,7 @@ pub(crate) fn replay_message_record(
     };
     let key = state.sessions[session_index].id.clone();
     let session = &mut state.sessions[session_index];
-    let (negotiated, capability_basis) = producer::layout_evidence(
+    let (negotiated, capability_basis) = crate::session::layout::layout_evidence(
         &session.decoder,
         session.fsm == Some(6) && !session.state_conflict,
     );
@@ -1007,7 +1007,7 @@ pub(crate) fn replay_message_record(
             } else {
                 issues.push("open_outside_opening_fsm_state_not_used_for_layout");
             }
-            let (_, basis) = producer::layout_evidence(&session.decoder, true);
+            let (_, basis) = crate::session::layout::layout_evidence(&session.decoder, true);
             let event = event_json(
                 source.event(&key, Some(direction), generation),
                 "message",
@@ -1339,7 +1339,8 @@ pub(crate) fn replay_message_record(
             // RFC 4271 sends the local KEEPALIVE before entering OpenConfirm,
             // including DelayOpen paths. This does not authorize incoming controls
             // in an opening state or infer negotiation from one OPEN.
-            let (_, opening_basis) = producer::layout_evidence(&session.decoder, true);
+            let (_, opening_basis) =
+                crate::session::layout::layout_evidence(&session.decoder, true);
             let opening_sender = outer.locally_generated
                 && matches!(session.fsm, Some(2..=4))
                 && matches!(

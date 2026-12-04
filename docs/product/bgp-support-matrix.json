@@ -31,6 +31,7 @@
       "code": [
         "crates/bgp/src/wire/producer.rs",
         "crates/bgp/src/wire/mod.rs",
+        "crates/bgp/src/session/decode.rs",
         "crates/product/src/protocols/it.rs"
       ],
       "tests": [
@@ -46,7 +47,8 @@
       "feature": "source-bound typed declared OPEN capability occurrences, bilateral MP and ADD-PATH grammar, and receiver-directional extended-message authority",
       "state": "partial",
       "code": [
-        "crates/bgp/src/wire/producer.rs"
+        "crates/bgp/src/wire/producer.rs",
+        "crates/bgp/src/session/layout.rs"
       ],
       "tests": [
         "crates/product/tests/it/bgp_producer.rs",

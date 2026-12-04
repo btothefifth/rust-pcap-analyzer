@@ -7,7 +7,7 @@
 use crate::util::canonical_json;
 use pcap_evidence_core::depth::{bad, be16, be32, need, Limits};
 use pcap_evidence_core::{json::Json, provenance::EvidenceBytes, sha256, Error, Result};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::net::{Ipv4Addr, Ipv6Addr};
 
 pub(crate) mod producer;
@@ -234,14 +234,6 @@ pub struct PcapMetadata {
     pub local: Option<String>,
 }
 
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub struct SessionState {
-    generation: u64,
-    pub(crate) opens: BTreeMap<u8, Vec<OpenState>>,
-    scope: Option<producer::SessionScope>,
-    peer_relationship: PeerRelationship,
-    peer_relationship_configured: bool,
-}
 /// A grammar hypothesis supported by one unambiguous OPEN content per direction.
 /// It is not a claim that an endpoint accepted or used the capabilities.
 #[derive(Clone, Debug, Default)]
@@ -272,52 +264,6 @@ pub(crate) struct OpenState {
     pub(crate) capability_issues: Vec<&'static str>,
     pub(crate) ambiguous: bool,
     pub(crate) witness: producer::OpenWitness,
-}
-
-impl SessionState {
-    /// Configure RFC 7606 handling for attributes whose disposition depends on
-    /// whether this is an internal or external peer. The default is `Unknown`.
-    pub fn set_peer_relationship(&mut self, relationship: PeerRelationship) {
-        self.peer_relationship = relationship;
-        self.peer_relationship_configured = true;
-    }
-
-    /// Returns the explicitly configured peer relationship, or `Unknown`.
-    pub fn peer_relationship(&self) -> PeerRelationship {
-        self.peer_relationship
-    }
-
-    pub fn reset(&mut self) -> Result<()> {
-        self.generation = self
-            .generation
-            .checked_add(1)
-            .ok_or_else(|| Error::limit("bgp_generation"))?;
-        self.opens.clear();
-        Ok(())
-    }
-    /// Caller-visible generation counter, not an inferred endpoint epoch.
-    pub fn generation(&self) -> u64 {
-        self.generation
-    }
-
-    /// Compatibility helper for the advertised width, NOT negotiated width.
-    /// Production parsing uses producer::width_evidence instead.
-    fn asn_width(&self, direction: u8) -> usize {
-        self.unambiguous_open(direction)
-            .and_then(|open| open.four_octet_asn)
-            .map_or(2, |_| 4)
-    }
-
-    /// Distinct source witnesses may repeat identical accepted wire content.
-    /// Different complete OPEN bytes remain alternatives within this generation.
-    pub(crate) fn unambiguous_open(&self, direction: u8) -> Option<&OpenState> {
-        let opens = self.opens.get(&direction)?;
-        let first = opens.first()?;
-        opens
-            .iter()
-            .all(|open| !open.ambiguous && open.message_sha256 == first.message_sha256)
-            .then_some(first)
-    }
 }
 
 #[derive(Clone, Debug)]
@@ -356,15 +302,6 @@ pub(crate) struct RouteRecord {
     pub(crate) path_id: Option<u32>,
     pub(crate) attributes: PathAttributes,
     pub(crate) attribute_ranges: Vec<AttributeRange>,
-}
-
-pub fn decode_pcap(
-    bytes: &EvidenceBytes,
-    metadata: PcapMetadata,
-    state: &mut SessionState,
-    limits: &Limits,
-) -> Result<Json> {
-    producer::decode(bytes, metadata, state, limits)
 }
 
 // Used only after the bounded imported-context preflight; not a public bypass.
@@ -755,11 +692,11 @@ fn attributes_json(a: &PathAttributes) -> Json {
     ])
 }
 
-fn pcap_evidence(bytes: &EvidenceBytes) -> Json {
+pub(crate) fn pcap_evidence(bytes: &EvidenceBytes) -> Json {
     pcap_evidence_core::provenance::Evidence::bytes(bytes).json()
 }
 
-fn notification_detail(b: &[u8]) -> Json {
+pub(crate) fn notification_detail(b: &[u8]) -> Json {
     let data_len = u64::try_from(b.len().saturating_sub(21)).map_or(u64::MAX, |n| n);
     Json::object([
         ("code", u64::from(b[19]).into()),
@@ -769,7 +706,7 @@ fn notification_detail(b: &[u8]) -> Json {
     ])
 }
 
-fn route_refresh_detail(b: &[u8]) -> Result<Json> {
+pub(crate) fn route_refresh_detail(b: &[u8]) -> Result<Json> {
     Ok(Json::object([
         ("afi", u64::from(be16(b, 19)?).into()),
         ("reserved", u64::from(b[21]).into()),
@@ -2428,6 +2365,8 @@ fn payload_sha256(data: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::session::decode::decode_pcap;
+    use crate::session::layout::SessionState;
     use pcap_evidence_core::{
         provenance::{EvidenceBytes, PacketId},
         sha256,
@@ -2591,7 +2530,7 @@ mod tests {
         assert_eq!(open.message_sha256, sha256::digest(&b));
         assert!(open.ambiguous);
         assert!(state.unambiguous_open(0).is_none());
-        let (layout, basis) = producer::layout_evidence(&state, true);
+        let (layout, basis) = crate::session::layout::layout_evidence(&state, true);
         assert_eq!(layout.asn_width, 0);
         assert_eq!(basis, "ambiguous_open_evidence");
         assert_eq!(state.generation, 0);

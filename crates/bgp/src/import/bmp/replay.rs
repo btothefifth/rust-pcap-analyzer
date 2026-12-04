@@ -6,9 +6,10 @@ use crate::import::mrt::bgp4mp_replay as mrt;
 use crate::model::source::{
     ClockPolicy, GenerationBoundary, ImportContext, ObservationClock, SourceBatch, SourceRange,
 };
+use crate::session::layout::SessionState;
 use crate::wire::{
     attribute_range_json, envelope, parse_update, producer, EnvelopeDetails, ParsedUpdate,
-    PeerRelationship, SessionState, Source, SourceKind,
+    PeerRelationship, Source, SourceKind,
 };
 use pcap_evidence_core::depth::{bad, Limits};
 use pcap_evidence_core::{json::Json, Error, ErrorCode, Result};
@@ -266,7 +267,8 @@ pub(crate) fn replay_record(
                         status = "quarantined_route_monitoring";
                         issues.push("missing_unambiguous_reported_peer_up");
                     } else {
-                        let (mut layout, basis) = producer::layout_evidence(&session.decoder, true);
+                        let (mut layout, basis) =
+                            crate::session::layout::layout_evidence(&session.decoder, true);
                         if !matches!(
                             basis,
                             "both_four_octet_advertisements" | "two_octet_bilateral_advertisements"
