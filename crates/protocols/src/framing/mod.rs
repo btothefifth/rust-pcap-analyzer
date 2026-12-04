@@ -67,6 +67,14 @@ pub fn short(field: &'static str, need: usize) -> Error {
         format!("need at least {need} contiguous octets"),
     )
 }
+/// The error [`need`] gives when fewer than `n` octets are available.
+pub fn shortfall(f: &'static str, n: usize) -> Error {
+    if n > MAX_FRAME {
+        Error::limit("protocol_frame")
+    } else {
+        short(f, n)
+    }
+}
 pub fn need(b: &[u8], n: usize, f: &'static str) -> Result<()> {
     if n > MAX_FRAME {
         return Err(Error::limit("protocol_frame"));

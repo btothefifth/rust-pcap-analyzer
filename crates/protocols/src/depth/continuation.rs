@@ -3,6 +3,7 @@
 //! history adjudication so a late TCP conflict cannot invalidate earlier output.
 use super::{model::*, reassembly::StreamBuffer, Context};
 use crate::{
+    cip::{EncapsulationFramer, ENCAPSULATION_LEN},
     dnp3::link::LinkFramer,
     iec104::ApduFramer,
     iso::{TpktDefect, TpktFramer, TPKT_HEADER_LEN},
@@ -99,12 +100,11 @@ impl Parser {
                 Framing::Invalid(_) => return Err(bad("iec104", 0, "lost APCI boundary")),
                 Framing::NeedMore { minimum_total: n } | Framing::Unit { length: n } => n,
             },
-            "enip_cip" => {
-                if b.len() < 24 {
-                    return Ok(None);
-                }
-                24 + usize::from(le16(b, 2)?)
-            }
+            "enip_cip" => match EncapsulationFramer.frame(b) {
+                Framing::NeedMore { .. } if b.len() < ENCAPSULATION_LEN => return Ok(None),
+                Framing::NeedMore { minimum_total: n } | Framing::Unit { length: n } => n,
+                Framing::Invalid(never) => match never {},
+            },
             "opcua_tcp" => match ChunkFramer.frame(b) {
                 Framing::NeedMore { .. } if b.len() < opcua::HEADER_LEN => return Ok(None),
                 Framing::Invalid(ChunkDefect::Unaddressable) => {

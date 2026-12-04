@@ -1,5 +1,6 @@
 //! CIP service and path fields over a framed EtherNet/IP envelope, not device
 //! execution or conformance. Public contract: docs/product/SERVICE_FIELDS.md.
+use super::cpf_item;
 use crate::framing::service::*;
 use crate::framing::Frame;
 use pcap_evidence_core::{json::Json, sha256, Error, Result};
@@ -96,11 +97,11 @@ fn cip(b: &[u8], d: &mut Frame) -> Result<()> {
     let mut messages = Vec::new();
     let mut all_paths = true;
     for ordinal in 0..count {
-        let ty = le16(b, at)?;
-        let length = usize::from(le16(b, at + 2)?);
-        at += 4;
-        let end = at + length;
-        take(b, at, length)?;
+        let item = cpf_item(b, at)
+            .map_err(|_| invalid("service_extent", "field extends beyond framed message"))?;
+        let (ty, length) = (item.type_id, item.data.len());
+        at = item.data.start;
+        let end = item.data.end;
         // Connected data item 0xB1 may contain implicit I/O, not a CIP message
         // router payload. Do not interpret it without captured connection state.
         if ty == 0xb1 {

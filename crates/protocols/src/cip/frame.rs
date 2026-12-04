@@ -1,5 +1,7 @@
 //! EtherNet/IP encapsulation framing.
+use super::{cpf_item, CpfDefect, EncapsulationFramer};
 use crate::framing::*;
+use crate::{Framer, Framing};
 use pcap_evidence_core::{Error, Result};
 pub fn enip(b: &[u8]) -> Result<Frame> {
     need(b, 24, "enip_header")?;
@@ -10,7 +12,10 @@ pub fn enip(b: &[u8]) -> Result<Frame> {
     if le32(b, 20) != 0 {
         return Err(bad("enip_options", "reserved options set"));
     }
-    let n = 24 + usize::from(le16(b, 2));
+    let n = match EncapsulationFramer.frame(b) {
+        Framing::NeedMore { minimum_total: n } | Framing::Unit { length: n } => n,
+        Framing::Invalid(never) => match never {},
+    };
     need(b, n, "enip_length")?;
     let mut d = Frame::new(n)
         .num("command", cmd, 0, 2)
@@ -25,13 +30,14 @@ pub fn enip(b: &[u8]) -> Result<Frame> {
         let mut at = 32;
         let mut cip = 0;
         for _ in 0..count {
-            need(&b[..n], at + 4, "cpf_item")?;
-            let ty = le16(b, at);
-            let len = usize::from(le16(b, at + 2));
-            at += 4;
-            need(&b[..n], at + len, "cpf_data")?;
-            if ty == 0xb2 {
-                let c = &b[at..at + len];
+            let item = cpf_item(&b[..n], at).map_err(|defect| match defect {
+                CpfDefect::ShortHeader => shortfall("cpf_item", at + 4),
+                CpfDefect::ShortData { end } => shortfall("cpf_data", end),
+            })?;
+            let len = item.data.len();
+            at = item.data.start;
+            if item.type_id == 0xb2 {
+                let c = &b[item.data];
                 need(c, 2, "cip_header")?;
                 if c[0] & 0x80 != 0 {
                     need(c, 4, "cip_response")?;
