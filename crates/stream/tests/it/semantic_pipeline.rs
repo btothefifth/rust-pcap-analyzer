@@ -1229,6 +1229,9 @@ fn ipv6_tunnel_loss_survives_fragment_set_refusal() {
         };
         config.base.limits.max_fragment_sets = slots;
         config.base.checksum_policy = pcap_evidence_core::wire::ChecksumPolicy::RequireValid;
+        // The pair is on the untunnelled flow to port 1502; a Modbus role comes
+        // from configuration only.
+        config.base.modbus_ports = vec![502, 1502];
         let events = run(capture, config).events;
         let refused = events
             .iter()

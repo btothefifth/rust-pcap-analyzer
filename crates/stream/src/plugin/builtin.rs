@@ -696,19 +696,12 @@ fn emit_modbus(
     let function = bytes[7];
     let source_server = out.ports.contains(&out.context.source.port);
     let destination_server = out.ports.contains(&out.context.destination.port);
+    // A role comes from the configured server port only, never from the PDU shape.
     let configured = source_server != destination_server;
-    let role = if configured {
-        if source_server {
-            Role::Response
-        } else {
-            Role::Request
-        }
-    } else {
-        match (request_valid, response_valid) {
-            (true, false) => Role::Request,
-            (false, true) => Role::Response,
-            _ => Role::Unknown,
-        }
+    let role = match (configured, source_server) {
+        (false, _) => Role::Unknown,
+        (true, true) => Role::Response,
+        (true, false) => Role::Request,
     };
     let valid = match role {
         Role::Request => request_valid,

@@ -201,9 +201,6 @@ fn verdict(status: &str, reason: &str) -> Expect {
         reason: reason.to_owned(),
     }))
 }
-fn roles(roles: &[Role]) -> Expect {
-    Expect::Is(Value::Roles(roles.to_vec()))
-}
 
 /// Ports `engine::Config::default()` treats as Modbus and DNP3.
 const MODBUS_PORT: u16 = 502;
@@ -347,21 +344,6 @@ pub fn rows() -> Vec<Row> {
             KnownDivergence(P5),
             "the HTTP/1 analyzer then fails on the SIP request line",
         ),
-        row(
-            &[Facet::ModbusRoles],
-            roles(&[Role::Unknown]),
-            roles(&[Role::Request]),
-            KnownDivergence(P5),
-            "Modbus role with no configured port on the flow: snapshot leaves it unknown, \
-             stream infers a request from the PDU shape",
-        ),
-        row(
-            &[Facet::ModbusRoles],
-            roles(&[Role::Unknown]),
-            roles(&[Role::Response]),
-            KnownDivergence(P5),
-            "same, for a response",
-        ),
         Row {
             subjects: OFF_MODBUS_PORT,
             ..row(
@@ -373,28 +355,6 @@ pub fn rows() -> Vec<Row> {
                 Absent,
                 KnownDivergence(P5),
                 "consequence of the role rule: snapshot lists the message as unpairable",
-            )
-        },
-        Row {
-            subjects: OFF_MODBUS_PORT,
-            ..row(
-                &[Facet::ModbusPair],
-                Absent,
-                verdict("incomplete", "unanswered_in_window"),
-                KnownDivergence(P5),
-                "consequence of the role rule: stream reports the inferred request as \
-                 unanswered",
-            )
-        },
-        Row {
-            subjects: OFF_MODBUS_PORT,
-            ..row(
-                &[Facet::ModbusPair],
-                Absent,
-                verdict("candidate", "matching_identifiers_not_causality"),
-                KnownDivergence(P5),
-                "consequence of the role rule: stream pairs the inferred request and \
-                 response",
             )
         },
         Row {

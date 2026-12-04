@@ -50,8 +50,6 @@ allowlist row so it cannot change silently.
 - Snapshot reports a DNP3 request as unanswered across a transport gap or
   rejected overlap, while it treats the same discontinuity as ambiguous for
   Modbus (`fixtures/semantics/dnp3_split_gap.pcap`, `dnp3_split_conflict.pcap`).
-- The engines disagree on Modbus roles for flows off the configured port:
-  snapshot leaves the role unknown, streaming infers it from the PDU shape.
 - Streaming merges "timestamp absent" and "timestamp not exact in nanoseconds"
   into one diagnostic name.
 - Snapshot does not decapsulate GRE; streaming does.
