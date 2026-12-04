@@ -5,19 +5,17 @@ use crate::{
     events::{Event, EventKind, EventSink, Evidence, EvidenceStatus},
     malformed, protocols, Error, Result,
 };
-use pcap_evidence::{
-    dnp3, modbus,
-    protocol::{
-        Dnp3Probe, ModbusProbe, ProbeInput, ProbeResult, ProbeStrength, ProbeTransport,
-        ProtocolProbe,
-    },
-};
 use pcap_evidence_core::{
     json::Json,
     provenance::EvidenceBytes,
     tcp::{StreamChunk, StreamResult},
     wire::Endpoint,
     Limits,
+};
+use pcap_evidence_protocols::{
+    dnp3::{self, probe::Dnp3Probe},
+    modbus::{self, mbap, probe::ModbusProbe},
+    Framing, Probe as ProtocolProbe, ProbeInput, ProbeResult, ProbeStrength, ProbeTransport,
 };
 use std::collections::BTreeMap;
 
@@ -75,7 +73,7 @@ pub struct Dnp3StreamingConfirmationRecord {
     pub direction: u8,
     pub source: u16,
     pub destination: u16,
-    pub witness: pcap_evidence::semantics::dnp3_workflow::FragmentWitness,
+    pub witness: pcap_evidence_protocols::dnp3::workflow::FragmentWitness,
     pub raw: EvidenceBytes,
     pub ambiguous: bool,
     pub boundary_verified: bool,
@@ -171,7 +169,7 @@ impl Output<'_> {
     pub fn dnp3_confirmation_fragment(
         &mut self,
         raw: &EvidenceBytes,
-        witness: pcap_evidence::semantics::dnp3_workflow::FragmentWitness,
+        witness: pcap_evidence_protocols::dnp3::workflow::FragmentWitness,
         function_name: &'static str,
     ) -> Result<u64> {
         if self.context.transport != ProbeTransport::Tcp {
@@ -449,7 +447,7 @@ impl TransactionCorrelator for IdentifierCorrelator {
             let unique = req.len() == 1 && rsp.len() == 1;
             let compatible = unique
                 && if protocol == "modbus" {
-                    pcap_evidence::semantics::modbus::compatibility_matches(
+                    pcap_evidence_protocols::modbus::fields::compatibility_matches(
                         &req[0].hint.compatibility,
                         &rsp[0].hint.compatibility,
                     )
@@ -1502,16 +1500,11 @@ impl Framer {
                     }
                     (2, n)
                 }
-                Kind::Modbus => {
-                    if b.len() < 6 {
-                        break;
-                    }
-                    let n = usize::from(protocols::be16(b, 4));
-                    if protocols::be16(b, 2) != 0 || !(2..=254).contains(&n) {
-                        return Err(malformed("modbus", "invalid MBAP framing"));
-                    }
-                    (0, 6 + n)
-                }
+                Kind::Modbus => match mbap::frame(b) {
+                    Framing::NeedMore { .. } if b.len() < mbap::HEADER_LEN => break,
+                    Framing::Invalid(_) => return Err(malformed("modbus", "invalid MBAP framing")),
+                    Framing::NeedMore { minimum_total: n } | Framing::Unit { length: n } => (0, n),
+                },
                 Kind::Tls => {
                     if b.len() < 5 {
                         break;
@@ -1743,7 +1736,7 @@ fn emit_modbus(
     let mut native = out.native.clone();
     native.max_application_bytes = native.max_application_bytes.min(l.max_buffer_bytes);
     native.max_protocol_messages = native.max_protocol_messages.min(l.max_messages);
-    let parsed = pcap_evidence::semantics::modbus::FramedAdu::new(raw)?;
+    let parsed = pcap_evidence_protocols::modbus::fields::FramedAdu::new(raw)?;
     let (request_valid, response_valid) = parsed.shapes();
     let supported = parsed.supported();
     let bytes = raw.data();
@@ -1819,7 +1812,7 @@ fn emit_modbus(
                 "semantic_subset",
                 parsed.fields(
                     decoded_role,
-                    pcap_evidence::semantics::Limits::from_capture(&native),
+                    pcap_evidence_protocols::report::Limits::from_capture(&native),
                 ),
             ),
         ]),

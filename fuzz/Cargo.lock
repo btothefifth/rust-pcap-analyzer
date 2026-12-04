@@ -113,6 +113,7 @@ dependencies = [
  "pcap-evidence",
  "pcap-evidence-bgp",
  "pcap-evidence-core",
+ "pcap-evidence-protocols",
  "pcap-evidence-stream",
 ]
 
@@ -129,6 +130,7 @@ version = "0.1.0"
 dependencies = [
  "pcap-evidence",
  "pcap-evidence-core",
+ "pcap-evidence-protocols",
 ]
 
 [[package]]

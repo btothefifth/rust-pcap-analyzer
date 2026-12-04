@@ -48,17 +48,16 @@ use crate::modbus::{
 
 pub(crate) fn envelope(b: &[u8]) -> Result<()> {
     need(b, 0, 8, "modbus_mbap_truncated")?;
-    let len = uint(b, 4, 2, false) as usize;
-    if uint(b, 2, 2, false) != 0 || !(2..=254).contains(&len) {
-        return Err(invalid(2, "modbus_mbap_fields"));
+    match super::mbap::frame(b) {
+        crate::Framing::Invalid(_) => Err(invalid(2, "modbus_mbap_fields")),
+        crate::Framing::NeedMore { .. } => {
+            Err(fail(ErrorCode::Truncated, b.len(), "modbus_adu_truncated"))
+        }
+        crate::Framing::Unit { length } if length != b.len() => {
+            Err(invalid(4, "modbus_exactly_one_adu_required"))
+        }
+        crate::Framing::Unit { .. } => Ok(()),
     }
-    if b.len() < len + 6 {
-        return Err(fail(ErrorCode::Truncated, b.len(), "modbus_adu_truncated"));
-    }
-    if b.len() != len + 6 {
-        return Err(invalid(4, "modbus_exactly_one_adu_required"));
-    }
-    Ok(())
 }
 
 fn decode_body(

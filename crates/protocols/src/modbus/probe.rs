@@ -1,6 +1,8 @@
 //! Advisory Modbus/TCP content probe: a plausible complete MBAP frame. A match is
 //! not a unique protocol signature.
-use crate::{Probe as ProtocolProbe, ProbeInput, ProbeResult, ProbeStrength, ProbeTransport};
+use crate::{
+    Framing, Probe as ProtocolProbe, ProbeInput, ProbeResult, ProbeStrength, ProbeTransport,
+};
 
 pub struct ModbusProbe;
 impl ProtocolProbe for ModbusProbe {
@@ -18,19 +20,11 @@ impl ProtocolProbe for ModbusProbe {
         if b[2..4] != [0, 0] {
             return ProbeResult::NoMatch;
         }
-        if b.len() < 6 {
-            return ProbeResult::NeedMore { minimum_total: 6 };
-        }
-        let length = usize::from(u16::from_be_bytes([b[4], b[5]]));
-        if !(2..=254).contains(&length) {
-            return ProbeResult::NoMatch;
-        }
-        let total = 6 + length;
-        if b.len() < total {
-            return ProbeResult::NeedMore {
-                minimum_total: total,
-            };
-        }
+        let total = match super::mbap::frame(b) {
+            Framing::NeedMore { minimum_total } => return ProbeResult::NeedMore { minimum_total },
+            Framing::Invalid(_) => return ProbeResult::NoMatch,
+            Framing::Unit { length } => length,
+        };
         let function = b[7] & 0x7f;
         if function == 0 {
             return ProbeResult::NoMatch;

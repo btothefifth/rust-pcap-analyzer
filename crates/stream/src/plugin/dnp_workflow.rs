@@ -5,11 +5,12 @@ use crate::{
     events::{Event, EventKind, Evidence, EvidenceStatus},
     Error, Result,
 };
-use pcap_evidence::{
-    protocol::ProbeTransport,
-    semantics::{self, dnp3_workflow as workflow},
-};
 use pcap_evidence_core::{json::Json, provenance::EvidenceBytes};
+use pcap_evidence_protocols::{
+    dnp3::{objects, workflow},
+    report::{self as semantics},
+    ProbeTransport,
+};
 
 pub(super) fn decode(
     raw: &EvidenceBytes,
@@ -224,7 +225,7 @@ pub(super) fn decode(
                 ),
                 (
                     "object_semantic_subset",
-                    semantics::dnp3::assembled_message_json(
+                    objects::assembled_message_json(
                         message.objects(),
                         message.function(),
                         message.complete(),
@@ -238,10 +239,7 @@ pub(super) fn decode(
                             ("fragment_index", (*index).into()),
                             (
                                 "object_fields",
-                                semantics::dnp3::fragment_json(
-                                    &d.fragments()[*index],
-                                    semantic.clone(),
-                                ),
+                                objects::fragment_json(&d.fragments()[*index], semantic.clone()),
                             ),
                             (
                                 "application_workflow",
@@ -302,7 +300,7 @@ pub(super) fn decode(
                     ),
                     (
                         "object_fields",
-                        semantics::dnp3::fragment_json(fragment, semantic.clone()),
+                        objects::fragment_json(fragment, semantic.clone()),
                     ),
                     (
                         "application_workflow",

@@ -1,13 +1,14 @@
 //! Modbus/TCP MBAP framing with bounded common-function validation.
 //! Roles are explicit configuration, not guesses based on TCP initiator.
 pub mod fields;
+pub mod mbap;
 pub(crate) mod pdu;
 pub mod probe;
 pub mod transaction;
 use crate::dnp3::ProtocolIssue;
 use crate::provenance::EvidenceBytes;
 use crate::tcp::StreamResult;
-use crate::{Error, ErrorCode, Limits, Result};
+use crate::{Error, ErrorCode, Framing, Limits, Result};
 pub use transaction::{correlation_token, mismatch_fields, pair_projection};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -377,19 +378,23 @@ pub fn decode(stream: &StreamResult, role: Role, limits: &Limits) -> Result<Modb
                 )?;
                 break;
             }
-            let length = usize::from(be16(&bytes[4..6]));
-            if be16(&bytes[2..4]) != 0 || !(2..=254).contains(&length) {
-                incomplete(
-                    &mut out,
-                    "modbus_framing_lost",
-                    &chunk.bytes.slice(p..chunk.bytes.len())?,
-                    at,
-                    limits,
-                    role,
-                )?;
-                break; // No safe arbitrary resynchronization signature exists.
-            }
-            let total = length + 6;
+            // Seven or more bytes hold a whole header, so `NeedMore` carries
+            // the ADU length here.
+            let total = match mbap::frame(bytes) {
+                Framing::Invalid(_) => {
+                    incomplete(
+                        &mut out,
+                        "modbus_framing_lost",
+                        &chunk.bytes.slice(p..chunk.bytes.len())?,
+                        at,
+                        limits,
+                        role,
+                    )?;
+                    break; // No safe arbitrary resynchronization signature exists.
+                }
+                Framing::NeedMore { minimum_total } => minimum_total,
+                Framing::Unit { length } => length,
+            };
             if total > limits.max_application_bytes {
                 return Err(Error::limit("modbus_adu_bytes"));
             }
