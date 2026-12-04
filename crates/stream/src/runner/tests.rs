@@ -1,5 +1,7 @@
 use super::*;
-use pcap_evidence_core::reassembly::PrefixVerdict;
+use pcap_evidence_core::layers::{self as network, Decoded};
+use pcap_evidence_core::provenance::EvidenceBytes;
+use pcap_evidence_core::reassembly::{PrefixVerdict, TunnelledTcp};
 
 #[derive(Default)]
 struct Events(Vec<Event>);
@@ -26,21 +28,30 @@ fn provisional_rejection_and_quarantine_keep_the_original_transaction_witness() 
         let mut reader =
             CaptureReader::new(&input[..], config.reader_limits(), config.base.parse_mode).unwrap();
         let mut events = Events::default();
-        let mut state = State::new(&config, &registry, &mut events, namespace);
+        let mut walk = LayerWalk::new(walk_config(&config, namespace));
+        let mut em = Emitter::new(&config, &registry, &mut events);
+        let mut windows = Windows::new(&config);
         let mut observed = None;
         let mut original_session = None;
         while let Some(record) = reader.next_record().unwrap() {
             let Some((meta, bytes)) = record.packet() else {
                 continue;
             };
-            state
-                .packet(meta, bytes, record.offset(), Vec::new())
-                .unwrap();
+            let packet = Packet {
+                meta,
+                data: bytes,
+                record: &[],
+                record_offset: record.offset(),
+                warnings: &[],
+            };
+            walk.packet(&packet, &mut em, &mut windows).unwrap();
             let mut sibling = meta.clone();
             sibling.interface += 1;
-            state
-                .packet(&sibling, bytes, record.offset(), Vec::new())
-                .unwrap();
+            let packet = Packet {
+                meta: &sibling,
+                ..packet
+            };
+            walk.packet(&packet, &mut em, &mut windows).unwrap();
             if meta.frame == 4 {
                 let id = PacketId {
                     capture: namespace,
@@ -76,15 +87,16 @@ fn provisional_rejection_and_quarantine_keep_the_original_transaction_witness() 
                     ..
                 } = &header.witness;
                 let (key, _) = Key::new(scope.clone(), 6, segment.source, segment.destination);
-                original_session = state.active[&key].flow_ids.get(&0).copied();
+                original_session = windows.active[&key].flow_ids.get(&0).copied();
                 observed = Some(header);
             }
         }
         let header = observed.unwrap();
         let id = header.witness.packet;
         let packets = [id];
-        state
+        windows
             .observe_tcp_header(
+                &mut em,
                 header.witness.clone(),
                 id.frame,
                 None,
@@ -103,7 +115,7 @@ fn provisional_rejection_and_quarantine_keep_the_original_transaction_witness() 
                 disposition: HeaderDisposition::RejectedPrefix,
             };
             for event in [refine, observe] {
-                state.reassembly_event(event, 9, None).unwrap();
+                windows.reassembly_event(&mut em, event, 9, None).unwrap();
             }
             PrefixVerdict::Rejected(header)
         } else {
@@ -111,10 +123,12 @@ fn provisional_rejection_and_quarantine_keep_the_original_transaction_witness() 
         };
         if quarantined {
             if let Some(retraction) = verdict.retraction(&packets) {
-                state.reassembly_event(retraction, 9, None).unwrap();
+                windows
+                    .reassembly_event(&mut em, retraction, 9, None)
+                    .unwrap();
             }
         }
-        state.finish().unwrap();
+        finish(&mut walk, &mut em, &mut windows).unwrap();
         let session = original_session.unwrap();
         let mappings: Vec<_> = events
             .0
