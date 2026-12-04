@@ -25,7 +25,6 @@ mod builtin;
 mod correlate;
 mod dnp_workflow;
 pub use correlate::IdentifierCorrelator;
-pub use dnp_workflow::{correlate_dnp3_confirmations, Dnp3StreamingConfirmationRecord};
 /// A stream plugin's detector is the protocol registry's entry trait.
 pub use pcap_evidence_protocols::registry::Detector as ProtocolDetector;
 
@@ -421,12 +420,12 @@ pub trait AnalyzerPlugin: ProtocolDetector {
         Err(malformed("plugin", "deferred unit without an emitter"))
     }
     /// Projects the state this plugin [`Retained`] in a window that is closing, in
-    /// the order it was retained.
+    /// the order it was retained, under the run's configuration.
     fn close_window(
         &self,
         _retained: &[&Retained],
         _sink: &mut dyn EventSink,
-        _limits: &Limits,
+        _config: &StreamConfig,
     ) -> Result<()> {
         Ok(())
     }
@@ -495,12 +494,12 @@ impl Registry {
         &self,
         retained: &[Retained],
         sink: &mut dyn EventSink,
-        limits: &Limits,
+        config: &StreamConfig,
     ) -> Result<()> {
         for (index, plugin) in self.plugins.entries().iter().enumerate() {
             let own: Vec<&Retained> = retained.iter().filter(|r| r.plugin == index).collect();
             if !own.is_empty() {
-                plugin.close_window(&own, sink, limits)?;
+                plugin.close_window(&own, sink, config)?;
             }
         }
         Ok(())

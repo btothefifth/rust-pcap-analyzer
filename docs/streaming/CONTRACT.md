@@ -112,6 +112,20 @@ should retain events whose types they do not yet interpret. A future incompatibl
 contract must change the schema identifier; v1 is still a release-review
 candidate, not a promised Rust ABI.
 
+The DNP3 projection and the snapshot report's DNP3 confirmation candidates come
+from one correlator (`pcap_evidence_protocols::dnp3::confirm`) with one rule set.
+A flow here is one session, window and TCP generation. A fragment in the flow that
+cannot be verified blocks every group of the flow (`ambiguous`; the event's
+`unverified_fragments` counts such fragments). A target from an ambiguous context
+or without a verified start boundary is excluded, and a confirmation without a
+verified boundary makes its group `ambiguous`. Work and fragment budgets are the
+configured `max_correlation_checks` and `max_protocol_messages`; the DNP3 decoder
+also starts from the configured limits. The verdict uses the streaming status
+vocabulary: the snapshot's `candidate_confirmation` is `candidate` with reason
+`unique_verified_stream_fragment_identifiers_not_receipt_or_causality`,
+`unmatched_confirmation` is `incomplete`, and `ambiguous` keeps its name and
+reason.
+
 ## Provenance and relations
 
 `evidence.spans` maps a reconstructed half-open `[start,end)` interval to a source

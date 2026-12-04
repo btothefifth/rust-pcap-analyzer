@@ -561,8 +561,7 @@ impl<'a> Emitter<'a> {
             self.sink,
             self.c.base.limits.max_correlation_checks,
         )?;
-        self.registry
-            .close_window(&a.retained, self.sink, &self.c.base.limits)?;
+        self.registry.close_window(&a.retained, self.sink, self.c)?;
         let status = if reason == "eof" {
             EvidenceStatus::Observed
         } else {

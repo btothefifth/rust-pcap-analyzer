@@ -5,6 +5,7 @@ use super::{
     StreamAnalyzer, StreamInput,
 };
 use crate::{
+    config::StreamConfig,
     events::{EventSink, EvidenceStatus},
     malformed, protocols, Error, Result,
 };
@@ -229,10 +230,10 @@ impl AnalyzerPlugin for Builtin {
         &self,
         retained: &[&Retained],
         sink: &mut dyn EventSink,
-        limits: &Limits,
+        config: &StreamConfig,
     ) -> Result<()> {
         match self.0 {
-            Kind::Dnp3 => dnp_workflow::close_window(retained, sink, limits),
+            Kind::Dnp3 => dnp_workflow::close_window(retained, sink, config),
             _ => Ok(()),
         }
     }
@@ -646,11 +647,12 @@ impl StreamAnalyzer for Framer {
         self.buffer.len() + self.handshake.len()
     }
 }
-pub(super) fn native_limits(l: &AnalyzerLimits) -> Limits {
+/// The configured native limits with the analyzer's byte and message budgets.
+pub(super) fn native_limits(l: &AnalyzerLimits, configured: &Limits) -> Limits {
     Limits {
         max_application_bytes: l.max_buffer_bytes,
         max_protocol_messages: l.max_messages,
-        ..Limits::default()
+        ..configured.clone()
     }
 }
 pub(super) fn one_stream(raw: &EvidenceBytes, at: i64, boundary: bool) -> StreamResult {

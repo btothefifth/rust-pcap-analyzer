@@ -29,9 +29,9 @@
 //!
 //! What configuration cannot align: the stream engine tracks at most 256 TCP generations
 //! per key, allows `limits.max_fragment_sets / 32` fragment sets per tunnel context,
-//! cuts a window after `idle_timeout_ns` without traffic on its key, and gives its DNP3
-//! decoder `Limits::default().max_correlation_checks` whatever `limits` says. A cut for
-//! any reason is the `WindowCuts` facet, so it cannot pass unnoticed.
+//! and cuts a window after `idle_timeout_ns` without traffic on its key. A cut for any
+//! reason is the `WindowCuts` facet, so it cannot pass unnoticed. Both engines run the
+//! same DNP3 confirmation correlator under the configured `limits`.
 mod allowlist;
 mod diff;
 mod snapshot;

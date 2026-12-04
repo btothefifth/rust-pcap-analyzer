@@ -1,4 +1,10 @@
 //! Fragment-level candidate identifiers, deliberately separate from transactions.
+//!
+//! The one DNP3 confirmation correlator: the snapshot engine calls it over a
+//! capture's applications, the stream engine over the DNP3 applications of one
+//! analysis window. A driver states what it knows about each application's
+//! context ([`ConfirmationInput::ambiguous`], [`ConfirmationInput::boundary_verified`]);
+//! the rules are the same for both.
 use super::workflow::{fragment_witness, FragmentWitness};
 use crate::{Correlator, Error, ErrorCode, Limits, Result};
 use std::collections::BTreeMap;
@@ -28,6 +34,15 @@ pub struct ConfirmationInput<'a> {
     /// The protocol label the caller assigned to this application.
     pub protocol: &'a str,
     pub dnp3: Option<&'a crate::dnp3::Dnp3Result>,
+    /// The caller found the bytes open to more than one interpretation (competing
+    /// protocol selections, gaps, conflicts, anomalies or reconstruction errors on
+    /// the flow). A group with any such fragment is ambiguous; such a target is
+    /// excluded.
+    pub ambiguous: bool,
+    /// The caller verified the application's start boundary (a SYN anchor and no
+    /// gap, conflict or reconstruction error). A target without it is excluded,
+    /// and a group whose confirmation lacks it is ambiguous.
+    pub boundary_verified: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
@@ -42,6 +57,10 @@ pub struct Dnp3ConfirmationFragment {
     /// Caller-established capture direction (0 or 1), not an inferred DNP3 role.
     pub direction: usize,
     pub witness: FragmentWitness,
+    /// [`ConfirmationInput::ambiguous`] of the fragment's application.
+    pub ambiguous: bool,
+    /// [`ConfirmationInput::boundary_verified`] of the fragment's application.
+    pub boundary_verified: bool,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -118,6 +137,10 @@ fn charge(work: &mut usize, amount: usize, limits: &Limits) -> Result<()> {
 /// Verifies fragments independently of complete-message membership. A target
 /// must request confirmation and match reversed individual addresses, opposite
 /// capture directions AND link DIRs, fragment sequence and UNS namespace.
+///
+/// A target from an ambiguous context or without a verified start boundary is
+/// excluded; a group with any ambiguous fragment, or whose confirmation lacks a
+/// verified boundary, is ambiguous.
 ///
 /// No timestamp, ordering, port, FCB/FCV or endpoint-state heuristic selects a
 /// partner. Identifier reuse anywhere in this query remains ambiguous. Invalid
@@ -204,6 +227,8 @@ pub fn confirmation_candidates(
                 reference,
                 direction: application.direction,
                 witness,
+                ambiguous: application.ambiguous,
+                boundary_verified: application.boundary_verified,
             };
             if confirm {
                 group.confirms.push(observed);
@@ -234,6 +259,10 @@ pub fn confirmation_candidates(
             }
             let reason = if !response.witness.header().confirm_requested() {
                 Some("target_does_not_request_confirmation")
+            } else if response.ambiguous {
+                Some("ambiguous_stream_context")
+            } else if !response.boundary_verified {
+                Some("unverified_stream_boundary")
             } else if !opposite_capture {
                 Some("captured_application_directions_not_opposite")
             } else if !opposite_link {
@@ -260,7 +289,12 @@ pub fn confirmation_candidates(
                 unclassified_fragments.extend_from_slice(refs);
             }
         }
-        let (status, reason) = if invalid.contains_key(&unknown_scope) {
+        // An ambiguous response is never a target, only an excluded one.
+        let ambiguous = group.confirms.iter().any(|f| f.ambiguous)
+            || excluded_targets.iter().any(|t| t.fragment.ambiguous);
+        let (status, reason) = if ambiguous {
+            ("ambiguous", "ambiguous_stream_context")
+        } else if invalid.contains_key(&unknown_scope) {
             (
                 "ambiguous",
                 "unverified_fragment_capture_scope_unknown_in_same_flow",
@@ -274,6 +308,8 @@ pub fn confirmation_candidates(
                 "unmatched_confirmation",
                 "no_verified_response_fragment_matches_all_confirmation_fields",
             )
+        } else if !group.confirms.iter().all(|f| f.boundary_verified) {
+            ("ambiguous", "unverified_stream_boundary")
         } else if targets.len() > 1 || !excluded_targets.is_empty() {
             ("ambiguous", "duplicate_or_reused_response_identifier")
         } else {

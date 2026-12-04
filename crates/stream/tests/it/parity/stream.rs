@@ -687,7 +687,7 @@ fn confirmation(facts: &mut Facts, sessions: &Sessions, event: &Event) {
             confirms,
             targets: sorted("targets"),
             excluded,
-            unclassified: 0,
+            unclassified: narrow(data, "unverified_fragments"),
         }),
     );
     put(

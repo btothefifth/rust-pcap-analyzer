@@ -22,6 +22,11 @@ pub fn dnp3_confirmation_candidates(
                 ApplicationData::Dnp3(result) => Some(result),
                 _ => None,
             },
+            // Competing selections never reach DNP3 decoding, and the snapshot
+            // engine's blocking rules for gaps and unverified fragments are the
+            // scope rules of the correlator itself.
+            ambiguous: false,
+            boundary_verified: true,
         })
         .collect();
     pcap_evidence_protocols::Correlator::correlate(

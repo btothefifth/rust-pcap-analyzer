@@ -1,53 +1,60 @@
 //! DNP3 projections share the root evidence and workflow decoders. In particular,
 //! fragment-local object bytes never masquerade as a complete application body.
+//! Confirmation candidates come from the one DNP3 confirmation correlator,
+//! [`Confirmations`], which the snapshot engine also calls; here it runs over the
+//! TCP decodes of a closing analysis window.
 use super::{
     builtin::{native_limits, one_stream},
     AnalyzerLimits, CorrelationHint, Output, Retained, Role,
 };
 use crate::{
+    config::StreamConfig,
     events::{Event, EventKind, EventSink, Evidence, EvidenceStatus},
-    Error, Result,
+    Error, ErrorCode, Result,
 };
 use pcap_evidence_core::{json::Json, provenance::EvidenceBytes, Limits};
-use pcap_evidence_protocols::dnp3;
-use pcap_evidence_protocols::dnp3::workflow;
+use pcap_evidence_protocols::dnp3::{
+    self,
+    confirm::{
+        ConfirmationInput, Confirmations, Dnp3ConfirmationCandidate, Dnp3ConfirmationFragment,
+    },
+    objects,
+    workflow::{self, FragmentWitness},
+};
 use pcap_evidence_protocols::{
-    dnp3::{objects, workflow::FragmentWitness},
     report::{self as semantics},
-    ProbeTransport,
+    Correlator, ProbeTransport,
 };
 use std::collections::BTreeMap;
 
-/// A verified DNP3 application fragment retained for the streaming-only
-/// confirmation projection. This is intentionally separate from
-/// `MessageRecord`: generic `transaction.candidate` correlation must not gain
-/// DNP3-specific semantics as the protocol grows.
+/// One TCP decode of a window, retained for the confirmation correlator. The
+/// correlator verifies every fragment of the decode again, so a fragment that
+/// cannot be verified blocks its flow exactly as in the snapshot engine.
 #[derive(Clone, Debug)]
-pub struct Dnp3StreamingConfirmationRecord {
-    pub event: u64,
-    pub session: u64,
-    pub window: u64,
-    pub generation: Option<usize>,
-    pub direction: u8,
-    pub source: u16,
-    pub destination: u16,
-    pub witness: FragmentWitness,
-    pub raw: EvidenceBytes,
-    pub ambiguous: bool,
-    pub boundary_verified: bool,
+struct Decoded {
+    session: u64,
+    window: u64,
+    generation: Option<usize>,
+    direction: u8,
+    ambiguous: bool,
+    boundary_verified: bool,
+    result: dnp3::Dnp3Result,
+    /// Per fragment, the index in [`Retained::events`] of its fragment event.
+    events: Vec<Option<usize>>,
 }
 
-/// Emits one confirmation-relevant fragment and retains it for the window's
-/// confirmation projection. Datagrams are not paired.
+fn retained_state(detail: &'static str) -> Error {
+    Error::new(ErrorCode::Invariant, 0, "dnp3_retained_state", detail)
+}
+
+/// Emits one confirmation-relevant fragment of a TCP decode. Datagrams are not
+/// paired.
 fn confirmation_fragment(
     out: &mut Output<'_>,
     raw: &EvidenceBytes,
-    witness: FragmentWitness,
+    witness: &FragmentWitness,
     function_name: &'static str,
 ) -> Result<u64> {
-    if out.context.transport != ProbeTransport::Tcp {
-        return Ok(0);
-    }
     if *out.remaining == 0 {
         return Err(Error::limit("plugin_events"));
     }
@@ -82,44 +89,181 @@ fn confirmation_fragment(
     event.direction = Some(out.context.direction);
     event.protocol = Some("dnp3".into());
     event.evidence = Evidence::bytes(raw);
-    let id = out.emit(&event)?;
-    let record = Dnp3StreamingConfirmationRecord {
-        event: id,
-        session: out.context.session,
-        window: out.context.window,
-        generation: out.context.generation,
-        direction: out.context.direction,
-        source: witness.source(),
-        destination: witness.destination(),
-        witness,
-        raw: raw.clone(),
-        ambiguous: out.context.ambiguous,
-        boundary_verified: out.context.boundary_verified,
-    };
-    out.retain(vec![id], Box::new(record));
-    Ok(id)
+    out.emit(&event)
 }
 
-/// The DNP3 plugin's window-close projection over the fragments it retained.
+/// The DNP3 plugin's window-close projection: the confirmation correlator over
+/// the TCP decodes the window retained, under the configured limits. One flow is
+/// one session, window and TCP generation. Every candidate is computed before
+/// any event is emitted, so budget exhaustion cannot leave a partial projection.
 pub(super) fn close_window(
     retained: &[&Retained],
     sink: &mut dyn EventSink,
-    limits: &Limits,
+    config: &StreamConfig,
 ) -> Result<()> {
-    let mut records = Vec::with_capacity(retained.len());
+    let mut decoded = Vec::with_capacity(retained.len());
     for item in retained {
-        let (Some(record), [event]) = (
-            item.state::<Dnp3StreamingConfirmationRecord>(),
-            item.events(),
-        ) else {
-            return Err(Error::limit("dnp3_retained_state"));
-        };
-        records.push(Dnp3StreamingConfirmationRecord {
-            event: *event,
-            ..record.clone()
-        });
+        let state = item
+            .state::<Decoded>()
+            .ok_or_else(|| retained_state("DNP3 state of another type"))?;
+        decoded.push((state, item.events()));
     }
-    correlate_dnp3_confirmations(&records, sink, limits.max_correlation_checks)
+    let mut flows: BTreeMap<(u64, u64, Option<usize>), usize> = BTreeMap::new();
+    for (d, _) in &decoded {
+        flows
+            .entry((d.session, d.window, d.generation))
+            .or_default();
+    }
+    for (index, flow) in flows.values_mut().enumerate() {
+        *flow = index;
+    }
+    let inputs: Vec<_> = decoded
+        .iter()
+        .map(|(d, _)| ConfirmationInput {
+            flow: flows[&(d.session, d.window, d.generation)],
+            direction: usize::from(d.direction),
+            protocol: "dnp3",
+            dnp3: Some(&d.result),
+            ambiguous: d.ambiguous,
+            boundary_verified: d.boundary_verified,
+        })
+        .collect();
+    // The decoder's application byte budget, so that a fragment the decoder
+    // verified is verified again.
+    let limits = Limits {
+        max_application_bytes: config.max_plugin_bytes,
+        ..config.base.limits.clone()
+    };
+    let candidates = Confirmations { limits: &limits }.correlate(&inputs)?;
+    let mut events = Vec::new();
+    for candidate in &candidates {
+        if !candidate.confirms.is_empty() {
+            events.push(confirmation_event(candidate, &decoded)?);
+        }
+    }
+    for event in &events {
+        sink.emit(event)?;
+    }
+    Ok(())
+}
+
+fn confirmation_event(
+    candidate: &Dnp3ConfirmationCandidate,
+    decoded: &[(&Decoded, &[u64])],
+) -> Result<Event> {
+    let participant = |f: &Dnp3ConfirmationFragment| -> Result<(u64, Json)> {
+        let (d, ids) = decoded[f.reference.application];
+        let event = d
+            .events
+            .get(f.reference.fragment)
+            .copied()
+            .flatten()
+            .and_then(|index| ids.get(index))
+            .copied()
+            .ok_or_else(|| retained_state("verified fragment without a fragment event"))?;
+        let raw = d.result.fragments()[f.reference.fragment].raw();
+        let header = f.witness.header();
+        Ok((
+            event,
+            Json::object([
+                ("event", event.to_string().into()),
+                ("session", d.session.to_string().into()),
+                ("window", d.window.to_string().into()),
+                (
+                    "generation",
+                    d.generation
+                        .map_or(Json::Null, |generation| generation.to_string().into()),
+                ),
+                ("direction", d.direction.into()),
+                ("source", f.witness.source().into()),
+                ("destination", f.witness.destination().into()),
+                ("function", header.function().into()),
+                ("sequence", header.sequence().into()),
+                ("unsolicited_namespace", header.unsolicited().into()),
+                ("confirmation_requested", header.confirm_requested().into()),
+                ("link_direction", f.witness.link_direction().into()),
+                ("ambiguous_context", d.ambiguous.into()),
+                ("boundary_verified", d.boundary_verified.into()),
+                ("evidence", Evidence::bytes(raw).json()),
+            ]),
+        ))
+    };
+    let (status, reason) = match candidate.status {
+        "candidate_confirmation" => (
+            EvidenceStatus::Candidate,
+            "unique_verified_stream_fragment_identifiers_not_receipt_or_causality",
+        ),
+        "unmatched_confirmation" => (EvidenceStatus::Incomplete, candidate.reason),
+        "ambiguous" => (EvidenceStatus::Ambiguous, candidate.reason),
+        _ => return Err(retained_state("unclassified confirmation group")),
+    };
+    let mut related = Vec::new();
+    let mut confirms = Vec::new();
+    for f in &candidate.confirms {
+        let (event, json) = participant(f)?;
+        related.push(event);
+        confirms.push(json);
+    }
+    // Responses in fragment order, whether or not they were excluded.
+    let mut responses = Vec::new();
+    let mut targets = Vec::new();
+    for f in &candidate.targets {
+        let (event, json) = participant(f)?;
+        responses.push((f.reference, event));
+        targets.push(json);
+    }
+    let mut excluded = Vec::new();
+    for target in &candidate.excluded_targets {
+        let (event, json) = participant(&target.fragment)?;
+        responses.push((target.fragment.reference, event));
+        excluded.push(Json::object([
+            ("reason", target.reason.into()),
+            ("participant", json),
+        ]));
+    }
+    responses.sort();
+    related.extend(responses.into_iter().map(|(_, event)| event));
+    let mut packets = Vec::new();
+    for f in candidate
+        .confirms
+        .iter()
+        .chain(&candidate.targets)
+        .chain(candidate.excluded_targets.iter().map(|t| &t.fragment))
+    {
+        packets.extend(f.witness.packets().iter().copied());
+    }
+    packets.sort();
+    packets.dedup();
+    let mut e = Event::new(
+        EventKind::Dnp3Confirmation,
+        status,
+        Json::object([
+            ("projection", "dnp3_confirmation_candidate".into()),
+            ("reason", reason.into()),
+            (
+                "scope",
+                "one_analysis_window_one_stream_session_one_tcp_generation".into(),
+            ),
+            ("confirms", Json::array(confirms)),
+            ("targets", Json::array(targets)),
+            ("excluded_targets", Json::array(excluded)),
+            (
+                "unverified_fragments",
+                candidate.unclassified_fragments.len().into(),
+            ),
+            ("generic_transaction_untouched", true.into()),
+            ("source_binding", "capture_complete_required".into()),
+        ]),
+    );
+    e.session = Some(
+        decoded[candidate.confirms[0].reference.application]
+            .0
+            .session,
+    );
+    e.protocol = Some("dnp3".into());
+    e.related_events = related;
+    e.evidence = Evidence::packets(packets);
+    Ok(e)
 }
 
 pub(super) fn decode(
@@ -129,7 +273,7 @@ pub(super) fn decode(
     out: &mut Output<'_>,
     limits: &AnalyzerLimits,
 ) -> Result<()> {
-    let native = native_limits(limits);
+    let native = native_limits(limits, out.native());
     let semantic = semantics::Limits::from_capture(&native);
     let d = dnp3::decode(&one_stream(raw, at, boundary), &native)?;
     for issue in d.issues() {
@@ -237,19 +381,23 @@ pub(super) fn decode(
     }
     let mut referenced = vec![false; d.fragments().len()];
     let mut verification_work = 0usize;
+    let mut fragment_events = Vec::new();
+    let mut ids = Vec::new();
     if out.context.transport == ProbeTransport::Tcp {
+        fragment_events = vec![None; d.fragments().len()];
         for (index, fragment) in d.fragments().iter().enumerate() {
             if !matches!(fragment.function(), 0 | 0x81 | 0x82) {
                 continue;
             }
             match workflow::fragment_witness(&d, index, &native, &mut verification_work) {
                 Ok(witness) => {
-                    confirmation_fragment(
+                    ids.push(confirmation_fragment(
                         out,
                         fragment.raw(),
-                        witness,
+                        &witness,
                         dnp3::function_code(fragment.function()).as_str(),
-                    )?;
+                    )?);
+                    fragment_events[index] = Some(ids.len() - 1);
                 }
                 Err(error) if error.code == pcap_evidence_core::ErrorCode::LimitExceeded => {
                     return Err(error);
@@ -423,222 +571,25 @@ pub(super) fn decode(
             )?;
         }
     }
-    Ok(())
-}
-
-#[derive(Default)]
-struct Dnp3ConfirmationGroup {
-    confirms: Vec<Dnp3StreamingConfirmationRecord>,
-    responses: Vec<Dnp3StreamingConfirmationRecord>,
-}
-
-type Dnp3ConfirmationKey = ([u8; 32], u64, u64, Option<usize>, u16, u16, u8, bool);
-
-fn dnp3_confirmation_key(r: &Dnp3StreamingConfirmationRecord) -> Dnp3ConfirmationKey {
-    let (source, destination) = if r.witness.header().function() == 0 {
-        (r.source, r.destination)
-    } else {
-        (r.destination, r.source)
-    };
-    let capture = r
-        .witness
-        .packets()
-        .first()
-        .map_or([0; 32], |packet| packet.capture);
-    (
-        capture,
-        r.session,
-        r.window,
-        r.generation,
-        source,
-        destination,
-        r.witness.header().sequence(),
-        r.witness.header().unsolicited(),
-    )
-}
-
-fn dnp3_participant_json(r: &Dnp3StreamingConfirmationRecord) -> Json {
-    Json::object([
-        ("event", r.event.to_string().into()),
-        ("session", r.session.to_string().into()),
-        ("window", r.window.to_string().into()),
-        (
-            "generation",
-            r.generation
-                .map_or(Json::Null, |generation| generation.to_string().into()),
-        ),
-        ("direction", r.direction.into()),
-        ("source", r.source.into()),
-        ("destination", r.destination.into()),
-        ("function", r.witness.header().function().into()),
-        ("sequence", r.witness.header().sequence().into()),
-        (
-            "unsolicited_namespace",
-            r.witness.header().unsolicited().into(),
-        ),
-        (
-            "confirmation_requested",
-            r.witness.header().confirm_requested().into(),
-        ),
-        ("link_direction", r.witness.link_direction().into()),
-        ("ambiguous_context", r.ambiguous.into()),
-        ("boundary_verified", r.boundary_verified.into()),
-        ("evidence", Evidence::bytes(&r.raw).json()),
-    ])
-}
-
-/// Emit a DNP3-specific projection without changing generic transaction
-/// semantics. Pairing is limited to one active window, one session and one
-/// TCP generation; no timestamp, port, order or endpoint-state heuristic is
-/// used. The work estimate is charged before any candidate event is emitted,
-/// so budget exhaustion cannot return a partial projection.
-pub fn correlate_dnp3_confirmations(
-    records: &[Dnp3StreamingConfirmationRecord],
-    sink: &mut dyn EventSink,
-    max_checks: usize,
-) -> Result<()> {
-    let mut required = records.len();
-    let mut groups: BTreeMap<Dnp3ConfirmationKey, Dnp3ConfirmationGroup> = BTreeMap::new();
-    for record in records {
-        if !matches!(record.witness.header().function(), 0 | 0x81 | 0x82) {
-            continue;
-        }
-        required = required
-            .checked_add(1)
-            .ok_or_else(|| Error::limit("dnp3_confirmation_checks"))?;
-        let group = groups.entry(dnp3_confirmation_key(record)).or_default();
-        if record.witness.header().function() == 0 {
-            group.confirms.push(record.clone());
-        } else {
-            group.responses.push(record.clone());
-        }
-    }
-    for group in groups.values() {
-        required = required
-            .checked_add(
-                group
-                    .confirms
-                    .len()
-                    .checked_mul(group.responses.len())
-                    .ok_or_else(|| Error::limit("dnp3_confirmation_checks"))?,
-            )
-            .and_then(|n| n.checked_add(group.responses.len()))
-            .ok_or_else(|| Error::limit("dnp3_confirmation_checks"))?;
-    }
-    if required > max_checks {
-        return Err(Error::limit("dnp3_confirmation_checks"));
-    }
-
-    for (_, group) in groups {
-        if group.confirms.is_empty() {
-            continue;
-        }
-        let mut eligible = Vec::new();
-        let mut excluded = Vec::new();
-        for response in &group.responses {
-            let reason = if !response.witness.header().confirm_requested() {
-                "target_does_not_request_confirmation"
-            } else if response.ambiguous {
-                "ambiguous_stream_context"
-            } else if !response.boundary_verified {
-                "unverified_stream_boundary"
-            } else if !group.confirms.iter().any(|confirm| {
-                confirm.direction != response.direction
-                    && confirm.witness.link_direction() != response.witness.link_direction()
-            }) {
-                "direction_evidence_not_jointly_compatible"
-            } else {
-                ""
-            };
-            if reason.is_empty() {
-                eligible.push(response.clone());
-            } else {
-                excluded.push((response.clone(), reason));
-            }
-        }
-        let ambiguous_context = group.confirms.iter().any(|r| r.ambiguous)
-            || group.responses.iter().any(|r| r.ambiguous);
-        let boundary_ok = group.confirms.iter().all(|r| r.boundary_verified)
-            && eligible.iter().all(|r| r.boundary_verified);
-        let (status, reason) = if ambiguous_context {
-            (EvidenceStatus::Ambiguous, "ambiguous_stream_context")
-        } else if group.confirms.len() > 1 {
-            (
-                EvidenceStatus::Ambiguous,
-                "duplicate_or_reused_confirmation_identifier",
-            )
-        } else if eligible.is_empty() {
-            (
-                EvidenceStatus::Incomplete,
-                "no_verified_response_fragment_matches_all_confirmation_fields",
-            )
-        } else if !boundary_ok {
-            (EvidenceStatus::Ambiguous, "unverified_stream_boundary")
-        } else if eligible.len() > 1 || !excluded.is_empty() {
-            (
-                EvidenceStatus::Ambiguous,
-                "duplicate_or_reused_response_identifier",
-            )
-        } else {
-            (
-                EvidenceStatus::Candidate,
-                "unique_verified_stream_fragment_identifiers_not_receipt_or_causality",
-            )
+    if out.context.transport == ProbeTransport::Tcp {
+        let state = Decoded {
+            session: out.context.session,
+            window: out.context.window,
+            generation: out.context.generation,
+            direction: out.context.direction,
+            ambiguous: out.context.ambiguous,
+            boundary_verified: out.context.boundary_verified,
+            result: d,
+            events: fragment_events,
         };
-        let mut related = group.confirms.iter().map(|r| r.event).collect::<Vec<_>>();
-        related.extend(group.responses.iter().map(|r| r.event));
-        let mut packets = Vec::new();
-        for r in group.confirms.iter().chain(group.responses.iter()) {
-            packets.extend(r.witness.packets().iter().copied());
-        }
-        packets.sort();
-        packets.dedup();
-        let mut e = Event::new(
-            EventKind::Dnp3Confirmation,
-            status,
-            Json::object([
-                ("projection", "dnp3_confirmation_candidate".into()),
-                ("reason", reason.into()),
-                (
-                    "scope",
-                    "one_analysis_window_one_stream_session_one_tcp_generation".into(),
-                ),
-                (
-                    "confirms",
-                    Json::array(group.confirms.iter().map(dnp3_participant_json)),
-                ),
-                (
-                    "targets",
-                    Json::array(eligible.iter().map(dnp3_participant_json)),
-                ),
-                (
-                    "excluded_targets",
-                    Json::array(excluded.iter().map(|(r, reason)| {
-                        Json::object([
-                            ("reason", (*reason).into()),
-                            ("participant", dnp3_participant_json(r)),
-                        ])
-                    })),
-                ),
-                ("generic_transaction_untouched", true.into()),
-                ("source_binding", "capture_complete_required".into()),
-            ]),
-        );
-        e.session = group.confirms.first().map(|r| r.session);
-        e.protocol = Some("dnp3".into());
-        e.related_events = related;
-        e.evidence = Evidence::packets(packets);
-        sink.emit(&e)?;
+        out.retain(ids, Box::new(state));
     }
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
-    use super::super::{
-        correlate_dnp3_confirmations, Context, Dnp3StreamingConfirmationRecord,
-        IdentifierCorrelator, MessageRecord, TransactionCorrelator,
-    };
+    use super::super::{Context, IdentifierCorrelator, MessageRecord, TransactionCorrelator};
     use super::*;
     use crate::events::EventSink;
     use pcap_evidence_core::{provenance::PacketId, wire::Endpoint};
@@ -695,7 +646,7 @@ mod tests {
         direction: u8,
         sink: &mut Sink,
         records: &mut Vec<MessageRecord>,
-        dnp3_confirmations: &mut Vec<Dnp3StreamingConfirmationRecord>,
+        retained: &mut Vec<Retained>,
     ) {
         let context = Context {
             session: 7,
@@ -716,7 +667,6 @@ mod tests {
         };
         let mut remaining = 1000;
         let native = pcap_evidence_core::Limits::default();
-        let mut retained = Vec::new();
         let mut out = Output {
             context: &context,
             sink,
@@ -725,7 +675,7 @@ mod tests {
             max_message_bytes: 65536,
             ports: &[],
             native: &native,
-            retained: &mut retained,
+            retained,
             deferred: None,
             plugin: 0,
             pairing: &super::super::GenericPairing,
@@ -737,20 +687,37 @@ mod tests {
             max_work_bytes: 1048576,
         };
         decode(&raw(names), 0, true, &mut out, &limits).unwrap();
-        for item in &retained {
-            dnp3_confirmations.push(Dnp3StreamingConfirmationRecord {
-                event: item.events()[0],
-                ..item
-                    .state::<Dnp3StreamingConfirmationRecord>()
-                    .unwrap()
-                    .clone()
-            });
-        }
     }
 
     fn observe(names: &[&str], direction: u8, sink: &mut Sink, records: &mut Vec<MessageRecord>) {
-        let mut dnp3_confirmations = Vec::new();
-        observe_with_projection(names, direction, sink, records, &mut dnp3_confirmations);
+        let mut retained = Vec::new();
+        observe_with_projection(names, direction, sink, records, &mut retained);
+    }
+
+    /// The window-close projection with the decoder's limits and `max_checks`.
+    fn project(retained: &[Retained], sink: &mut Sink, max_checks: usize) -> Result<()> {
+        let mut config = StreamConfig {
+            max_plugin_bytes: 65536,
+            ..StreamConfig::default()
+        };
+        config.base.limits.max_correlation_checks = max_checks;
+        let own: Vec<&Retained> = retained.iter().collect();
+        close_window(&own, sink, &config)
+    }
+
+    /// A copy of a retained decode, edited by `change`, whose events are renumbered.
+    fn copy(item: &Retained, change: impl FnOnce(&mut Decoded)) -> Retained {
+        let mut state = item.state::<Decoded>().unwrap().clone();
+        change(&mut state);
+        Retained {
+            plugin: item.plugin,
+            events: item
+                .events()
+                .iter()
+                .map(|e| e.saturating_add(1000))
+                .collect(),
+            state: Box::new(state),
+        }
     }
 
     #[test]
@@ -838,22 +805,22 @@ mod tests {
     fn dnp3_projection_is_separate_and_carries_both_participant_witnesses() {
         let mut sink = Sink::default();
         let mut records = Vec::new();
-        let mut confirmations = Vec::new();
+        let mut retained = Vec::new();
         observe_with_projection(
             &["solicited_confirm"],
             0,
             &mut sink,
             &mut records,
-            &mut confirmations,
+            &mut retained,
         );
         observe_with_projection(
             &["solicited_target"],
             1,
             &mut sink,
             &mut records,
-            &mut confirmations,
+            &mut retained,
         );
-        correlate_dnp3_confirmations(&confirmations, &mut sink, 1000).unwrap();
+        project(&retained, &mut sink, 100_000).unwrap();
         let event = sink
             .0
             .iter()
@@ -877,15 +844,15 @@ mod tests {
     fn dnp3_projection_retains_unmatched_ambiguous_and_scope_separated_evidence() {
         let mut sink = Sink::default();
         let mut records = Vec::new();
-        let mut confirmations = Vec::new();
+        let mut retained = Vec::new();
         observe_with_projection(
             &["solicited_confirm"],
             0,
             &mut sink,
             &mut records,
-            &mut confirmations,
+            &mut retained,
         );
-        correlate_dnp3_confirmations(&confirmations, &mut sink, 1000).unwrap();
+        project(&retained, &mut sink, 100_000).unwrap();
         let unmatched = sink
             .0
             .iter()
@@ -897,25 +864,24 @@ mod tests {
 
         let mut sink = Sink::default();
         let mut records = Vec::new();
-        let mut confirmations = Vec::new();
+        let mut retained = Vec::new();
         observe_with_projection(
             &["solicited_confirm"],
             0,
             &mut sink,
             &mut records,
-            &mut confirmations,
+            &mut retained,
         );
         observe_with_projection(
             &["solicited_target"],
             1,
             &mut sink,
             &mut records,
-            &mut confirmations,
+            &mut retained,
         );
-        let mut duplicate = confirmations[1].clone();
-        duplicate.event = duplicate.event.saturating_add(1000);
-        confirmations.push(duplicate);
-        correlate_dnp3_confirmations(&confirmations, &mut sink, 1000).unwrap();
+        let duplicate = copy(&retained[1], |_| {});
+        retained.push(duplicate);
+        project(&retained, &mut sink, 100_000).unwrap();
         assert_eq!(
             sink.0
                 .iter()
@@ -925,10 +891,12 @@ mod tests {
             EvidenceStatus::Ambiguous
         );
 
-        let mut separated = confirmations[..2].to_vec();
-        separated[1].session = separated[1].session.saturating_add(1);
+        let separated = [
+            copy(&retained[0], |_| {}),
+            copy(&retained[1], |d| d.session = d.session.saturating_add(1)),
+        ];
         let before = sink.0.len();
-        correlate_dnp3_confirmations(&separated, &mut sink, 1000).unwrap();
+        project(&separated, &mut sink, 100_000).unwrap();
         assert_eq!(sink.0.len(), before + 1);
         assert!(sink.0[before..]
             .iter()
@@ -940,16 +908,16 @@ mod tests {
     fn dnp3_projection_budget_failure_precedes_output() {
         let mut sink = Sink::default();
         let mut records = Vec::new();
-        let mut confirmations = Vec::new();
+        let mut retained = Vec::new();
         observe_with_projection(
             &["solicited_confirm"],
             0,
             &mut sink,
             &mut records,
-            &mut confirmations,
+            &mut retained,
         );
         let before = sink.0.len();
-        assert!(correlate_dnp3_confirmations(&confirmations, &mut sink, 1).is_err());
+        assert!(project(&retained, &mut sink, 1).is_err());
         assert_eq!(sink.0.len(), before);
     }
 
@@ -987,5 +955,117 @@ mod tests {
             .encode()
             .contains("unmatched_or_conflicting_application_fragment")));
         assert!(records.is_empty());
+    }
+
+    fn confirmation_events(sink: &Sink) -> Vec<&Event> {
+        sink.0
+            .iter()
+            .filter(|e| e.kind == EventKind::Dnp3Confirmation)
+            .collect()
+    }
+
+    #[test]
+    fn dnp3_projection_unverifiable_fragment_blocks_its_flow_as_in_snapshot() {
+        let mut sink = Sink::default();
+        let mut records = Vec::new();
+        let mut retained = Vec::new();
+        observe_with_projection(
+            &["solicited_confirm"],
+            0,
+            &mut sink,
+            &mut records,
+            &mut retained,
+        );
+        observe_with_projection(
+            &["solicited_target"],
+            1,
+            &mut sink,
+            &mut records,
+            &mut retained,
+        );
+        observe_with_projection(
+            &["broadcast_fffd"],
+            0,
+            &mut sink,
+            &mut records,
+            &mut retained,
+        );
+        project(&retained, &mut sink, 100_000).unwrap();
+        let events = confirmation_events(&sink);
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].status, EvidenceStatus::Ambiguous);
+        let data = events[0].data.encode();
+        assert!(data.contains("\"reason\":\"unverified_fragment_identifier_in_same_flow\""));
+        assert!(data.contains("\"unverified_fragments\":1"));
+
+        // The same fragment in another TCP generation does not block this one.
+        let mut sink = Sink::default();
+        let other = copy(&retained[2], |d| d.generation = Some(2));
+        retained[2] = other;
+        project(&retained, &mut sink, 100_000).unwrap();
+        let events = confirmation_events(&sink);
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].status, EvidenceStatus::Candidate);
+        assert!(events[0]
+            .data
+            .encode()
+            .contains("\"unverified_fragments\":0"));
+    }
+
+    #[test]
+    fn dnp3_projection_context_rules_exclude_targets_and_qualify_the_group() {
+        let mut sink = Sink::default();
+        let mut records = Vec::new();
+        let mut retained = Vec::new();
+        observe_with_projection(
+            &["solicited_confirm"],
+            0,
+            &mut sink,
+            &mut records,
+            &mut retained,
+        );
+        observe_with_projection(
+            &["solicited_target"],
+            1,
+            &mut sink,
+            &mut records,
+            &mut retained,
+        );
+        let verdict = |retained: &[Retained]| {
+            let mut sink = Sink::default();
+            project(retained, &mut sink, 100_000).unwrap();
+            let events = confirmation_events(&sink);
+            assert_eq!(events.len(), 1);
+            (events[0].status, events[0].data.encode())
+        };
+
+        let unbounded_target = [
+            copy(&retained[0], |_| {}),
+            copy(&retained[1], |d| d.boundary_verified = false),
+        ];
+        let (status, data) = verdict(&unbounded_target);
+        assert_eq!(status, EvidenceStatus::Incomplete);
+        assert!(data.contains(
+            "\"reason\":\"no_verified_response_fragment_matches_all_confirmation_fields\""
+        ));
+        assert!(data.contains("\"excluded_targets\":[{\"reason\":\"unverified_stream_boundary\""));
+        assert!(data.contains("\"targets\":[]"));
+
+        let unbounded_confirm = [
+            copy(&retained[0], |d| d.boundary_verified = false),
+            copy(&retained[1], |_| {}),
+        ];
+        let (status, data) = verdict(&unbounded_confirm);
+        assert_eq!(status, EvidenceStatus::Ambiguous);
+        assert!(data.contains("\"reason\":\"unverified_stream_boundary\""));
+
+        let ambiguous_target = [
+            copy(&retained[0], |_| {}),
+            copy(&retained[1], |d| d.ambiguous = true),
+        ];
+        let (status, data) = verdict(&ambiguous_target);
+        assert_eq!(status, EvidenceStatus::Ambiguous);
+        assert!(data.contains("\"reason\":\"ambiguous_stream_context\""));
+        assert!(data.contains("\"targets\":[]"));
     }
 }

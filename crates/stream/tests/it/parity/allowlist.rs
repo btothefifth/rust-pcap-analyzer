@@ -250,6 +250,20 @@ pub fn rows() -> Vec<Row> {
             "packet identifiers: snapshot binds them to the capture SHA-256, stream to a \
              provisional run namespace until capture.complete",
         ),
+        row(
+            &[Facet::Dnp3ConfirmationVerdict],
+            verdict(
+                "candidate_confirmation",
+                "unique_verified_fragment_identifiers_not_receipt_or_causality",
+            ),
+            verdict(
+                "candidate",
+                "unique_verified_stream_fragment_identifiers_not_receipt_or_causality",
+            ),
+            Documented("115-127"),
+            "verdict name: one DNP3 confirmation correlator, whose candidate the stream \
+             engine states in its status vocabulary",
+        ),
         // ---- Transport: removed by P4 ----
         row(
             &[Facet::Frame],
@@ -470,19 +484,6 @@ pub fn rows() -> Vec<Row> {
             Absent,
             KnownDivergence(P5),
             "DNP3 CONFIRM: snapshot emits a one-message transaction, stream emits none",
-        ),
-        row(
-            &[Facet::Dnp3ConfirmationVerdict],
-            verdict(
-                "candidate_confirmation",
-                "unique_verified_fragment_identifiers_not_receipt_or_causality",
-            ),
-            verdict(
-                "candidate",
-                "unique_verified_stream_fragment_identifiers_not_receipt_or_causality",
-            ),
-            KnownDivergence(P5),
-            "verdict name: a unique DNP3 confirmation candidate",
         ),
         row(
             &[Facet::ProtocolIssues],

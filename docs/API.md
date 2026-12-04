@@ -128,7 +128,12 @@ The streaming crate adds a separate
 scoped by capture hash, session, flow window/generation, reversed individual
 addresses, sequence and UNS namespace, and carries exact participant witnesses.
 It never renames or mutates generic `transaction.candidate` events and never
-pairs separate UDP datagrams. The worker lacked Rust, but the implementation has
+pairs separate UDP datagrams. Since P5.6 it is computed by the same correlator as
+`dnp3_confirmation_candidates` (`pcap_evidence_protocols::dnp3::confirm::Confirmations`,
+whose `ConfirmationInput` states each application's `ambiguous` and
+`boundary_verified` context), under the configured limits; the stream-only
+`correlate_dnp3_confirmations` and `Dnp3StreamingConfirmationRecord` are removed.
+See `streaming/CONTRACT.md` for the rules and the verdict vocabulary. The worker lacked Rust, but the implementation has
 been validated locally with the Windows native toolchain; Linux/macOS runner
 evidence and live/scale/fuzz qualification remain open.
 
