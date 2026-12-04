@@ -1,12 +1,9 @@
 //! Bounded independently implemented framing subsets; no endpoint simulation.
 //! Per-field offsets describe the current message, never an invented packet.
-mod common;
-mod industrial;
-mod it;
-mod semantic_fields;
-pub use common::{ber, BerElement, Field, Frame, MAX_FRAME};
-use it::TextProtocol;
 use pcap_evidence_core::{json::Json, Error, ErrorCode, Result};
+use pcap_evidence_protocols::framing::{self as common, industrial, semantic_fields};
+pub use pcap_evidence_protocols::framing::{ber, BerElement, Field, Frame, MAX_FRAME};
+use pcap_evidence_protocols::it::{self, TextProtocol};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Protocol {

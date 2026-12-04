@@ -1,5 +1,4 @@
-use super::common::*;
-use super::Frame;
+use crate::framing::*;
 use pcap_evidence_core::{Error, Result};
 
 pub fn bgp(b: &[u8]) -> Result<Frame> {

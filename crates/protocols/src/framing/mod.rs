@@ -1,4 +1,7 @@
 //! The framing result model and the byte helpers shared by the framers.
+pub mod industrial;
+pub mod semantic_fields;
+
 use pcap_evidence_core::{json::Json, Error, ErrorCode, Result};
 
 /// The largest unit a framer accepts.

@@ -1,5 +1,5 @@
 //! Conservative envelope subsets. Recognition never establishes device semantics.
-use super::{common::*, Frame};
+use super::*;
 use pcap_evidence_core::{Error, ErrorCode, Result};
 pub fn bacnet_ip(b: &[u8]) -> Result<Frame> {
     need(b, 4, "bvlc")?;
