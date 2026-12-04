@@ -12,29 +12,12 @@ use pcap_evidence_bgp::{
     wire::PcapMetadata,
 };
 use pcap_evidence_core::depth::Limits;
-use std::{
-    fs,
-    path::PathBuf,
-    sync::atomic::{AtomicU64, Ordering},
+use pcap_evidence_testkit::{
+    json::{self, Value},
+    scratch,
+    scratch::Scratch,
 };
-static NEXT: AtomicU64 = AtomicU64::new(0);
-struct Scratch(PathBuf);
-impl Scratch {
-    fn new() -> Self {
-        let p = std::env::temp_dir().join(format!(
-            "bgp-analysis-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        fs::create_dir(&p).unwrap();
-        Self(p)
-    }
-}
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
+use std::fs;
 fn message(kind: u8, body: &[u8]) -> Vec<u8> {
     let mut v = vec![255; 16];
     v.extend_from_slice(&((19 + body.len()) as u16).to_be_bytes());
@@ -92,8 +75,8 @@ fn append_optional_time(
     .unwrap();
 }
 fn fixture(updates: &[(u32, bool)], gap: bool) -> (Scratch, VerifiedStore) {
-    let s = Scratch::new();
-    let path = s.0.join("source.store");
+    let s = scratch!("bgp-analysis");
+    let path = s.join("source.store");
     let mut w = JournalWriter::create(
         &path,
         "capture-a".into(),
@@ -137,23 +120,41 @@ fn profile(presence: &str, prefix: &str, asn: &str, coverage: &str) -> String {
 fn repeated_occurrences_and_complete_changes_follow_source_order() {
     let (_s, v) = fixture(&[(1, false), (1, false), (9, false)], false);
     let out = v.changes(&Query::default(), &Limits::default()).unwrap();
-    let python = std::env::var("PYTHON").unwrap_or_else(|_| {
-        if cfg!(windows) {
-            "python".into()
-        } else {
-            "python3".into()
-        }
-    });
-    let program = "import json,sys; d=json.loads(sys.argv[1]); e=[x for x in d['events'] if x['kind']=='announce']; assert [x['reference']['record_id'] for x in e]==['update-0','update-1','update-2']; assert [x['difference'] for x in e]==['first_announcement_in_observed_segment','unchanged_repeated_announcement','complete_attribute_identity_changed']; assert e[0]['before_reference'] is None; assert [x['before_reference']['observation']['record_id'] for x in e[1:]]==['update-0','update-1']; assert all(x['native_scope']['session']=='1' and x['native_scope']['generation']==0 and x['native_scope']['direction']==0 and x['native_scope']['peer']=='192.0.2.1' and x['native_scope']['captured_lifecycle']==0 for x in e); assert d['route_installation_claimed'] is False";
-    let run = std::process::Command::new(python)
-        .args(["-c", program, &out])
-        .output()
-        .unwrap();
-    assert!(
-        run.status.success(),
-        "{}\n{out}",
-        String::from_utf8_lossy(&run.stderr)
+    let document = json::document(&out);
+    let e: Vec<&Value> = document
+        .array_at("events")
+        .iter()
+        .filter(|x| x.at("kind") == "announce")
+        .collect();
+    let record_ids = |events: &[&Value], path: &str| -> Vec<String> {
+        events.iter().map(|x| x.str_at(path).to_string()).collect()
+    };
+    assert_eq!(
+        record_ids(&e, "reference.record_id"),
+        ["update-0", "update-1", "update-2"]
     );
+    assert_eq!(
+        record_ids(&e, "difference"),
+        [
+            "first_announcement_in_observed_segment",
+            "unchanged_repeated_announcement",
+            "complete_attribute_identity_changed"
+        ]
+    );
+    assert!(e[0].at("before_reference").is_null());
+    assert_eq!(
+        record_ids(&e[1..], "before_reference.observation.record_id"),
+        ["update-0", "update-1"]
+    );
+    assert!(e.iter().all(|x| {
+        let scope = x.at("native_scope");
+        scope.at("session") == "1"
+            && *scope.at("generation") == 0u64
+            && *scope.at("direction") == 0u64
+            && scope.at("peer") == "192.0.2.1"
+            && *scope.at("captured_lifecycle") == 0u64
+    }));
+    assert_eq!(document.at("route_installation_claimed"), &false, "{out}");
 }
 #[test]
 fn observed_match_supports_present_and_contradicts_absent_with_all_repeats() {
@@ -242,8 +243,8 @@ fn gaps_break_comparisons_and_block_conditional_absence() {
 }
 #[test]
 fn empty_sealed_store_cannot_establish_absence() {
-    let s = Scratch::new();
-    let path = s.0.join("empty.store");
+    let s = scratch!("bgp-analysis");
+    let path = s.join("empty.store");
     JournalWriter::create(&path, "capture-a".into(), [7; 32], 4096, Limits::default())
         .unwrap()
         .seal()
@@ -312,8 +313,8 @@ fn exact_output_byte_boundary_and_one_below_are_distinct() {
 }
 #[test]
 fn explicit_eor_reset_end_and_lifecycle_reuse_are_retained() {
-    let s = Scratch::new();
-    let path = s.0.join("boundaries.store");
+    let s = scratch!("bgp-analysis");
+    let path = s.join("boundaries.store");
     let mut w = JournalWriter::create(
         &path,
         "capture-a".into(),
@@ -561,8 +562,8 @@ fn native_import_fixture(format: &str, gap: bool, sibling: bool) -> (Scratch, Ve
         store::mrt_blob as bgp_mrt_store,
         wire::PeerRelationship,
     };
-    let scratch = Scratch::new();
-    let path = scratch.0.join("source.store");
+    let scratch = scratch!("bgp-analysis");
+    let path = scratch.join("source.store");
     let bytes = imported_source(format, gap, sibling);
     let options = MrtReplayOptions {
         peer_relationship: Some(PeerRelationship::Internal),
@@ -734,8 +735,8 @@ fn captured_partition_profile_copies_query_native_partition_exactly() {
 }
 #[test]
 fn unknown_generation_boundary_remains_uncertain_after_first_observed_generation() {
-    let scratch = Scratch::new();
-    let path = scratch.0.join("initial-gap.store");
+    let scratch = scratch!("bgp-analysis");
+    let path = scratch.join("initial-gap.store");
     let mut writer = JournalWriter::create(
         &path,
         "capture-a".into(),
@@ -786,8 +787,8 @@ fn unknown_generation_boundary_remains_uncertain_after_first_observed_generation
 #[test]
 fn changes_preserves_unknown_field_availability_despite_another_known_no() {
     use pcap_evidence_bgp::persisted::evidence::{AsnRole, AsnSelector};
-    let scratch = Scratch::new();
-    let path = scratch.0.join("as-set.store");
+    let scratch = scratch!("bgp-analysis");
+    let path = scratch.join("as-set.store");
     let mut writer = JournalWriter::create(
         &path,
         "capture-a".into(),
@@ -838,8 +839,8 @@ fn changes_preserves_unknown_field_availability_despite_another_known_no() {
 }
 #[test]
 fn profile_file_read_admits_input_work_and_retained_before_reading() {
-    let scratch = Scratch::new();
-    let path = scratch.0.join("profile.txt");
+    let scratch = scratch!("bgp-analysis");
+    let path = scratch.join("profile.txt");
     let text = profile("present", "203.0.113.0/24", "origin:65001", "unknown");
     fs::write(&path, &text).unwrap();
     for target in ["input", "work", "retained"] {
@@ -863,30 +864,31 @@ fn profile_file_read_admits_input_work_and_retained_before_reading() {
         assert!(ExpectationProfile::read(&path, &limit).is_err());
     }
 }
+/// The total length of every array held by a member called `spans`, `packets`,
+/// `provenance` or `ranges`, at any depth.
 fn aggregate_spans(output: &str) -> usize {
-    use std::process::Command;
-    let python = std::env::var("PYTHON").unwrap_or_else(|_| {
-        if cfg!(windows) {
-            "python".into()
-        } else {
-            "python3".into()
+    fn count(value: &Value) -> usize {
+        match value {
+            Value::Array(items) => items.iter().map(count).sum(),
+            Value::Object(members) => members
+                .iter()
+                .map(|(name, item)| {
+                    let carried = match item {
+                        Value::Array(items)
+                            if ["spans", "packets", "provenance", "ranges"]
+                                .contains(&name.as_str()) =>
+                        {
+                            items.len()
+                        }
+                        _ => 0,
+                    };
+                    count(item) + carried
+                })
+                .sum(),
+            _ => 0,
         }
-    });
-    let program="import json,sys\ndef count(v):\n if isinstance(v,list): return sum(map(count,v))\n if isinstance(v,dict): return sum(count(x)+(len(x) if k in ('spans','packets','provenance','ranges') and isinstance(x,list) else 0) for k,x in v.items())\n return 0\nprint(count(json.loads(sys.argv[1])))";
-    let run = Command::new(python)
-        .args(["-c", program, output])
-        .output()
-        .unwrap();
-    assert!(
-        run.status.success(),
-        "{}",
-        String::from_utf8_lossy(&run.stderr)
-    );
-    String::from_utf8(run.stdout)
-        .unwrap()
-        .trim()
-        .parse()
-        .unwrap()
+    }
+    count(&json::document(output))
 }
 #[test]
 fn both_outputs_admit_aggregate_span_references_at_exact_and_one_below() {
@@ -948,8 +950,8 @@ fn both_outputs_admit_aggregate_span_references_at_exact_and_one_below() {
 #[test]
 fn selected_a_unselected_b_selected_a_uses_b_as_exact_predecessor() {
     use pcap_evidence_bgp::persisted::evidence::{AsnRole, AsnSelector};
-    let scratch = Scratch::new();
-    let path = scratch.0.join("filtered-predecessor.store");
+    let scratch = scratch!("bgp-analysis");
+    let path = scratch.join("filtered-predecessor.store");
     let mut writer = JournalWriter::create(
         &path,
         "capture-a".into(),
@@ -995,23 +997,21 @@ fn selected_a_unselected_b_selected_a_uses_b_as_exact_predecessor() {
         )
         .unwrap();
     assert!(!output.contains("unchanged_repeated_announcement"));
-    let python = std::env::var("PYTHON").unwrap_or_else(|_| {
-        if cfg!(windows) {
-            "python".into()
-        } else {
-            "python3".into()
-        }
-    });
-    let program="import json,sys; e=[x for x in json.loads(sys.argv[1])['events'] if x['kind']=='announce']; assert len(e)==2; assert e[-1]['reference']['record_id']=='selected-a2'; assert e[-1]['before_reference']['observation']['record_id']=='unselected-b'; assert e[-1]['before_reference']['route_index']==0; assert e[-1]['difference']=='complete_attribute_identity_changed'";
-    let run = std::process::Command::new(python)
-        .args(["-c", program, &output])
-        .output()
-        .unwrap();
-    assert!(
-        run.status.success(),
-        "{}\n{output}",
-        String::from_utf8_lossy(&run.stderr)
+    let document = json::document(&output);
+    let e: Vec<&Value> = document
+        .array_at("events")
+        .iter()
+        .filter(|x| x.at("kind") == "announce")
+        .collect();
+    assert_eq!(e.len(), 2, "{output}");
+    let last = e[1];
+    assert_eq!(last.at("reference.record_id"), "selected-a2");
+    assert_eq!(
+        last.at("before_reference.observation.record_id"),
+        "unselected-b"
     );
+    assert_eq!(last.at("before_reference.route_index"), &0u64);
+    assert_eq!(last.at("difference"), "complete_attribute_identity_changed");
 }
 #[test]
 fn missing_reported_time_and_attribute_no_preserve_availability_without_fabricating_mismatches() {
@@ -1019,8 +1019,8 @@ fn missing_reported_time_and_attribute_no_preserve_availability_without_fabricat
         model::source::ClockPolicy,
         persisted::query::{PrefixRelation, PrefixSelector, ReportedTimeWindow},
     };
-    let scratch = Scratch::new();
-    let path = scratch.0.join("no-time.store");
+    let scratch = scratch!("bgp-analysis");
+    let path = scratch.join("no-time.store");
     let mut writer = JournalWriter::create(
         &path,
         "capture-a".into(),
@@ -1157,8 +1157,8 @@ fn sealed_captured_effect_fixture(
     use pcap_evidence_bgp::{
         pipeline::captured::CapturedSessionPipeline, rib::adj_rib_in::RibEventKind,
     };
-    let scratch = Scratch::new();
-    let path = scratch.0.join("native-effects.store");
+    let scratch = scratch!("bgp-analysis");
+    let path = scratch.join("native-effects.store");
     let mut writer = JournalWriter::create(
         &path,
         "capture-a".into(),
@@ -1454,22 +1454,21 @@ fn captured_decoded_gap_immutable_replay_does_not_reapply_old_barrier() {
         1,
         "only post-gap immutable replay repeat remains comparable: {output}"
     );
-    let python = std::env::var("PYTHON").unwrap_or_else(|_| {
-        if cfg!(windows) {
-            "python".into()
-        } else {
-            "python3".into()
-        }
-    });
-    let program="import json,sys; e={x['reference']['record_id']:x for x in json.loads(sys.argv[1])['events'] if x['kind']=='announce'}; assert e['after-first-gap']['before_reference'] is None; assert e['after-inert-replay']['before_reference']['observation']['record_id']=='after-first-gap'";
-    let run = std::process::Command::new(python)
-        .args(["-c", program, &output])
-        .output()
-        .unwrap();
-    assert!(
-        run.status.success(),
-        "{}\n{output}",
-        String::from_utf8_lossy(&run.stderr)
+    let document = json::document(&output);
+    // Keyed by record ID; a later event replaces an earlier one with the same ID.
+    let mut e = std::collections::BTreeMap::new();
+    for x in document
+        .array_at("events")
+        .iter()
+        .filter(|x| x.at("kind") == "announce")
+    {
+        e.insert(x.at("reference.record_id").to_string(), x);
+    }
+    let event = |id: &str| e[&Value::String(id.into()).to_string()];
+    assert!(event("after-first-gap").at("before_reference").is_null());
+    assert_eq!(
+        event("after-inert-replay").at("before_reference.observation.record_id"),
+        "after-first-gap"
     );
 }
 #[test]
