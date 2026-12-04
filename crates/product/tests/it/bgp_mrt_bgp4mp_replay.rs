@@ -12,8 +12,9 @@ use pcap_evidence_testkit::bgp::{
     self, as_path_segment, attribute, mrt, prefix, Open, AS_PATH, AS_SEQUENCE, AS_TRANS,
     ATOMIC_AGGREGATE, FLAG_OPTIONAL, FLAG_TRANSITIVE, LOCAL_PREF, MP_REACH_NLRI, NEXT_HOP, ORIGIN,
 };
-use pcap_evidence_testkit::scratch;
-use std::{fs, path::PathBuf, process::Command};
+use pcap_evidence_testkit::json::{self, Value};
+use pcap_evidence_testkit::{cli, scratch};
+use std::{ffi::OsString, fs, path::PathBuf};
 
 struct Scratch(pcap_evidence_testkit::scratch::Scratch);
 
@@ -524,36 +525,40 @@ fn feedback_fresh_selection(
             &Limits::default(),
         )
         .unwrap();
-    assert_eq!(
-        selection.matches("\"native_current\":true").count(),
-        expected
-    );
+    assert_eq!(native_current_routes(&selection), expected);
     let query_path = path.with_extension("active.json");
-    let result = Command::new(env!("CARGO_BIN_EXE_pcap-depth"))
-        .args(["bgp", "query"])
-        .arg(path)
-        .arg("--output")
-        .arg(&query_path)
-        .args([
+    let mut arguments: Vec<OsString> = vec!["bgp".into(), "query".into(), path.into()];
+    arguments.push("--output".into());
+    arguments.push(query_path.clone().into());
+    arguments.extend(
+        [
             "--status",
             "active",
             "--max-journal-bytes",
             "4194304",
             "--max-output-bytes",
             "4194304",
-        ])
-        .output()
-        .unwrap();
+        ]
+        .map(OsString::from),
+    );
+    let result = depth(&arguments);
     assert!(
-        result.status.success(),
+        result.success(),
         "fresh persisted query: {}",
         String::from_utf8_lossy(&result.stderr)
     );
     let selection = fs::read_to_string(query_path).unwrap();
-    assert_eq!(
-        selection.matches("\"native_current\":true").count(),
-        expected
-    );
+    assert_eq!(native_current_routes(&selection), expected);
+}
+
+/// Runs the `pcap-depth` binary with `arguments`.
+fn depth(arguments: &[OsString]) -> cli::Run {
+    cli::run(env!("CARGO_BIN_EXE_pcap-depth"), arguments)
+}
+
+/// How many `native_current` members anywhere in the query document are `true`.
+fn native_current_routes(query: &str) -> usize {
+    json::count_members(&[json::document(query)], "native_current", &true)
 }
 
 fn feedback_session_event(
@@ -567,10 +572,12 @@ fn feedback_session_event(
         .write_session_query_bounded_line(session, &mut bytes, 4 * 1024 * 1024)
         .unwrap();
     assert_eq!(size, bytes.len());
+    let event = json::document(event.encode_bounded(1024 * 1024).unwrap());
     assert_eq!(
-        std::str::from_utf8(&bytes)
-            .unwrap()
-            .contains(&event.encode_bounded(1024 * 1024).unwrap()),
+        json::document(&bytes)
+            .descendants()
+            .into_iter()
+            .any(|value| *value == event),
         included,
         "complete original event belongs only to each affected session"
     );
@@ -1267,14 +1274,15 @@ fn established_replay_uses_shared_update_parser_and_exact_et_message_provenance(
     );
     assert_eq!(observation.routes()[0].prefix().address, "198.51.100.0");
     assert!(observation.import_context().is_some());
-    let normalized = observation.normalized().encode();
-    assert!(normalized.contains("\"import_context\":{"));
-    assert!(normalized.contains("\"message_type\":0"));
-    assert!(normalized.contains("\"field_start\":0"));
-    assert!(normalized.contains("\"field_end\":0"));
-    assert!(normalized.contains("\"attribute_ranges\":[]"));
-    assert!(normalized.contains("\"evidence\":null"));
-    assert!(!normalized.contains("pcap_packet"));
+    let normalized_text = observation.normalized().encode();
+    let normalized = json::document(&normalized_text);
+    assert!(normalized.at("import_context").as_object().is_some());
+    assert_eq!(normalized.u64_at("message_type"), 0);
+    assert_eq!(normalized.u64_at("routes[0].field_start"), 0);
+    assert_eq!(normalized.u64_at("routes[0].field_end"), 0);
+    assert!(normalized.array_at("routes[0].attribute_ranges").is_empty());
+    assert!(normalized.at("evidence").is_null());
+    assert!(!normalized_text.contains("pcap_packet"));
     let Json::Object(envelope) = observation.normalized() else {
         panic!("envelope")
     };
@@ -1843,7 +1851,9 @@ fn update_without_established_state_and_unnegotiated_add_path_layout_are_quarant
     let orphan_query = String::from_utf8(orphan_query).expect("query UTF-8");
     assert!(orphan_query.contains("quarantined"));
     assert!(orphan_query.contains("bgp4mp_events"));
-    assert!(orphan_query.contains("\"bgp4mp_candidates\":[]"));
+    assert!(
+        json::document(&orphan_query).any_member("bgp4mp_candidates", &Value::Array(Vec::new()))
+    );
 
     let add_path_bytes = established_flow(8, true, 654_321);
     let add_path_archive = import(
@@ -1995,29 +2005,34 @@ fn cli_import_fresh_replay_query_and_export_retain_bgp4mp_events_and_routes() {
     .expect("explicitly configured reference replay");
     fs::write(&source_path, &bytes).expect("write source fixture");
 
-    let imported = Command::new(env!("CARGO_BIN_EXE_pcap-depth"))
-        .args(["bgp", "import-mrt"])
-        .arg(&source_path)
-        .args(["--workspace"])
-        .arg(&workspace)
-        .args([
+    let mut arguments: Vec<OsString> = vec![
+        "bgp".into(),
+        "import-mrt".into(),
+        source_path.clone().into(),
+        "--workspace".into(),
+        workspace.clone().into(),
+    ];
+    arguments.extend(
+        [
             "--source-id",
             "collector-fixture-a",
             "--checkpoint",
             "cli-checkpoint",
             "--peer-relationship",
             "internal",
-        ])
-        .output()
-        .expect("run MRT import process");
+        ]
+        .map(OsString::from),
+    );
+    let imported = depth(&arguments);
     assert!(
-        imported.status.success(),
+        imported.success(),
         "import failed: {}",
         String::from_utf8_lossy(&imported.stderr)
     );
     let receipt = fs::read_to_string(workspace.join("receipt.json")).expect("import receipt");
-    assert!(receipt.contains("\"bgp4mp_route_candidates\":\"2\""));
-    assert!(receipt.contains("\"bgp4mp_events\":\"14\""));
+    let receipt = json::document(&receipt);
+    assert_eq!(receipt.str_at("bgp4mp_route_candidates"), "2", "{receipt}");
+    assert_eq!(receipt.str_at("bgp4mp_events"), "14", "{receipt}");
 
     let store = workspace.join("bgp.mrt");
     assert!(
@@ -2027,23 +2042,24 @@ fn cli_import_fresh_replay_query_and_export_retain_bgp4mp_events_and_routes() {
     let session = reference.bgp4mp_candidates[0].session.clone();
 
     let state_path = scratch.file("state.json");
-    let state = Command::new(env!("CARGO_BIN_EXE_pcap-depth"))
-        .args(["bgp", "state"])
-        .arg(&store)
-        .args(["--peer-relationship", "internal"])
-        .args(["--output"])
-        .arg(&state_path)
-        .output()
-        .expect("run fresh state process");
+    let state = depth(&[
+        "bgp".into(),
+        "state".into(),
+        store.clone().into(),
+        "--peer-relationship".into(),
+        "internal".into(),
+        "--output".into(),
+        state_path.clone().into(),
+    ]);
     assert!(
-        state.status.success(),
+        state.success(),
         "state: {}",
         String::from_utf8_lossy(&state.stderr)
     );
     let state = fs::read_to_string(state_path).expect("state report");
     assert!(state.contains("pcap-evidence.bgp.mrt-replay.v4"));
     assert!(
-        state.contains("\"fresh_process_reduction\":true"),
+        json::document(&state).bool_at("fresh_process_reduction"),
         "the state command replayed the persisted store in its own pcap-depth process"
     );
     let mut expected_state = Vec::new();
@@ -2057,18 +2073,19 @@ fn cli_import_fresh_replay_query_and_export_retain_bgp4mp_events_and_routes() {
     );
 
     let query_path = scratch.file("query.json");
-    let query = Command::new(env!("CARGO_BIN_EXE_pcap-depth"))
-        .args(["bgp", "query"])
-        .arg(&store)
-        .args(["--session"])
-        .arg(&session)
-        .args(["--peer-relationship", "internal"])
-        .args(["--output"])
-        .arg(&query_path)
-        .output()
-        .expect("run fresh query process");
+    let query = depth(&[
+        "bgp".into(),
+        "query".into(),
+        store.clone().into(),
+        "--session".into(),
+        session.clone().into(),
+        "--peer-relationship".into(),
+        "internal".into(),
+        "--output".into(),
+        query_path.clone().into(),
+    ]);
     assert!(
-        query.status.success(),
+        query.success(),
         "query: {}",
         String::from_utf8_lossy(&query.stderr)
     );
@@ -2085,16 +2102,17 @@ fn cli_import_fresh_replay_query_and_export_retain_bgp4mp_events_and_routes() {
     );
 
     let export_path = scratch.file("export.ndjson");
-    let exported = Command::new(env!("CARGO_BIN_EXE_pcap-depth"))
-        .args(["bgp", "export"])
-        .arg(&store)
-        .args(["--peer-relationship", "internal"])
-        .args(["--output"])
-        .arg(&export_path)
-        .output()
-        .expect("run fresh export process");
+    let exported = depth(&[
+        "bgp".into(),
+        "export".into(),
+        store.clone().into(),
+        "--peer-relationship".into(),
+        "internal".into(),
+        "--output".into(),
+        export_path.clone().into(),
+    ]);
     assert!(
-        exported.status.success(),
+        exported.success(),
         "export: {}",
         String::from_utf8_lossy(&exported.stderr)
     );
@@ -2667,12 +2685,15 @@ fn cli_malformed_source_roundtrip_keeps_exact_ranges_and_quarantined_rib() {
     let source_path = scratch.file("malformed.mrt");
     fs::write(&source_path, &bytes).unwrap();
     let workspace = scratch.file("workspace");
-    let output = Command::new(env!("CARGO_BIN_EXE_pcap-depth"))
-        .args(["bgp", "import-mrt"])
-        .arg(&source_path)
-        .arg("--workspace")
-        .arg(&workspace)
-        .args([
+    let mut arguments: Vec<OsString> = vec![
+        "bgp".into(),
+        "import-mrt".into(),
+        source_path.clone().into(),
+        "--workspace".into(),
+        workspace.clone().into(),
+    ];
+    arguments.extend(
+        [
             "--source-id",
             "collector-fixture-a",
             "--checkpoint",
@@ -2681,11 +2702,12 @@ fn cli_malformed_source_roundtrip_keeps_exact_ranges_and_quarantined_rib() {
             "65536",
             "--max-journal-bytes",
             "65536",
-        ])
-        .output()
-        .unwrap();
+        ]
+        .map(OsString::from),
+    );
+    let output = depth(&arguments);
     assert!(
-        output.status.success(),
+        output.success(),
         "import: {}",
         String::from_utf8_lossy(&output.stderr)
     );
@@ -2696,24 +2718,29 @@ fn cli_malformed_source_roundtrip_keeps_exact_ranges_and_quarantined_rib() {
     let malformed_digest = sha256::hex(&sha256::digest(&malformed));
     for command in ["state", "replay", "query", "export"] {
         let path = scratch.file(&format!("{command}.json"));
-        let mut child = Command::new(env!("CARGO_BIN_EXE_pcap-depth"));
-        child
-            .args(["bgp", command])
-            .arg(&store)
-            .arg("--output")
-            .arg(&path)
-            .args([
+        let mut arguments: Vec<OsString> = vec![
+            "bgp".into(),
+            command.into(),
+            store.clone().into(),
+            "--output".into(),
+            path.clone().into(),
+        ];
+        arguments.extend(
+            [
                 "--max-journal-bytes",
                 "65536",
                 "--max-output-bytes",
                 "1048576",
-            ]);
+            ]
+            .map(OsString::from),
+        );
         if command == "query" {
-            child.arg("--session").arg(&session);
+            arguments.push("--session".into());
+            arguments.push(session.clone().into());
         }
-        let output = child.output().unwrap();
+        let output = depth(&arguments);
         assert!(
-            output.status.success(),
+            output.success(),
             "{command}: {}",
             String::from_utf8_lossy(&output.stderr)
         );
@@ -2722,10 +2749,12 @@ fn cli_malformed_source_roundtrip_keeps_exact_ranges_and_quarantined_rib() {
             report.contains(&malformed_digest),
             "{command} preserves malformed exact message binding"
         );
-        assert!(report.contains("\"parse_status\":\"rejected\""));
-        assert!(report.contains("\"source_authenticated\":false"));
+        // `export` writes one document per line; the others write one document.
+        let documents = json::lines(&report);
+        assert!(json::count_members(&documents, "parse_status", "rejected") > 0);
+        assert!(json::count_members(&documents, "source_authenticated", &false) > 0);
         assert!(
-            report.contains("\"status\":\"unresolved\""),
+            json::count_members(&documents, "status", "unresolved") > 0,
             "{command} retains native session uncertainty"
         );
     }
@@ -2847,10 +2876,8 @@ fn opaque_internal_update_preserves_mrt_gap_evidence_and_fresh_policy_currency()
                 })
                 .expect("opaque UPDATE remains journal evidence");
             assert!(opaque.routes().is_empty());
-            assert!(opaque
-                .normalized()
-                .encode()
-                .contains("\"internal_local_pref_missing\":true"));
+            assert!(json::document(opaque.normalized().encode())
+                .any_member("internal_local_pref_missing", &true));
             let session = opaque.source().session.clone().unwrap();
             let replay = bgp_mrt_store::replay_with_options(
                 &path,
@@ -2880,7 +2907,7 @@ fn opaque_internal_update_preserves_mrt_gap_evidence_and_fresh_policy_currency()
                 )
                 .unwrap();
             assert_eq!(
-                output.matches("\"native_current\":true").count(),
+                native_current_routes(&output),
                 1 + usize::from(recover),
                 "{output}"
             );
@@ -2895,7 +2922,11 @@ fn opaque_internal_update_preserves_mrt_gap_evidence_and_fresh_policy_currency()
                     &Limits::default(),
                 )
                 .unwrap();
-            assert_eq!(policy.contains("\"selected\":\""), recover, "{policy}");
+            let selected = json::document(&policy)
+                .find_all("selected")
+                .into_iter()
+                .any(|value| value.as_str().is_some());
+            assert_eq!(selected, recover, "{policy}");
         }
     }
 }
@@ -3050,13 +3081,14 @@ fn rejected_bgp4mp_body_retains_gap_before_first_route_and_native_only_reset() {
                     .find(|event| event.encode().contains(issue))
                     .expect("original semantic rejection survives");
                 let event_json = event.encode();
+                let event_document = json::document(&event_json);
                 assert!(
-                    event_json.contains("\"parse_status\":\"rejected\""),
+                    event_document.str_at("parse_status") == "rejected",
                     "{event_json}"
                 );
                 assert!(event_json.contains(&message_hash), "{event_json}");
                 assert!(event_json.contains(&rejected_hash), "{event_json}");
-                assert!(event_json.contains("\"generation\":0"), "{event_json}");
+                assert!(event_document.u64_at("generation") == 0, "{event_json}");
                 let session = match event {
                     Json::Object(fields) => fields.iter().find_map(|(key, value)| {
                         if *key == "session" {
