@@ -15,8 +15,9 @@ without one, the object must carry an id of its own.
 
 The samples Rust tests pin under crates/*/tests/fixtures/schema_samples are
 checked the same way. Coverage is per id: every id a schema file holds must have
-at least one golden instance. The ids of SAMPLE_ONLY files and the ids in
-SAMPLE_ONLY_IDS (library outputs no CLI writes) need a pinned sample instead;
+at least one golden instance. The ids of SAMPLE_ONLY files (library outputs no
+CLI writes) and the ids in SAMPLE_ONLY_IDS (outputs no golden case reaches) need
+a pinned sample instead;
 the files in VECTOR_ONLY, which no Rust output produces, are covered by their
 tools/tests vectors.
 Schema ids in the outputs without a schema file are listed, not failed.
@@ -139,8 +140,9 @@ SAMPLE_ONLY = {
     "bgp.replay-receipt.v2.schema.json": "crates/product/tests/it/bgp_replay.rs",
     "register-model.v1.schema.json": "crates/protocols/tests/it/modbus_register_map.rs",
 }
-# Library-only ids in a file whose other ids a CLI writes -> the test that pins
-# their samples.
+# Ids no golden case reaches, in a file whose other ids the goldens carry -> the
+# test that pins their samples. `bgp associate` writes the flow report
+# (association.v5) only when the other store yields no internal evidence.
 SAMPLE_ONLY_IDS = {
     "pcap-evidence.bgp.association.v5": "crates/product/tests/it/bgp_association.rs",
 }
@@ -215,17 +217,39 @@ def named_ids(value):
             yield from named_ids(item)
 
 
+def own_ids(file: str, schema: dict) -> set[str]:
+    """The ids a schema file is for: those BY_ID sends to it (a file may hold
+    several, as alternatives); otherwise the id it declares."""
+    own = {sid for sid, name in BY_ID.items() if name == file}
+    if not own:
+        own = set(named_ids(schema.get("properties", {}).get("schema", {})))
+    if not own and ID.fullmatch(schema.get("$id", "").removeprefix("urn:")):
+        own = {schema["$id"].removeprefix("urn:")}
+    return own
+
+
 def nested_ids(schemas: dict) -> dict[str, list[str]]:
-    """Document id -> the ids its schema file names for nested objects."""
+    """Document id -> the ids its schema file names for nested objects. A file
+    whose root alternatives each declare their own id is read per alternative,
+    with the file's shared parts counted for every one."""
     carried: dict[str, list[str]] = {}
     for file, schema in schemas.items():
-        # A file's own ids are the ids BY_ID sends to it (a file may hold
-        # several, as alternatives); otherwise the id it declares.
-        own = {sid for sid, name in BY_ID.items() if name == file}
-        if not own:
-            own = set(named_ids(schema.get("properties", {}).get("schema", {})))
-        if not own and ID.fullmatch(schema.get("$id", "").removeprefix("urn:")):
-            own = {schema["$id"].removeprefix("urn:")}
+        own = own_ids(file, schema)
+        branches = schema.get("oneOf") or schema.get("anyOf") or []
+        declared = [
+            set(named_ids(branch.get("properties", {}).get("schema", {}))) & own
+            for branch in branches
+        ]
+        if branches and all(declared):
+            shared = {key: value for key, value in schema.items() if key not in ("oneOf", "anyOf")}
+            common = {name for name in named_ids(shared) if ID.fullmatch(name)}
+            per_id: dict[str, set[str]] = {}
+            for branch, ids in zip(branches, declared, strict=True):
+                inside = {name for name in named_ids(branch) if ID.fullmatch(name)}
+                for name in ids:
+                    per_id.setdefault(name, set()).update((inside | common) - own)
+            carried.update((name, sorted(nested)) for name, nested in per_id.items())
+            continue
         nested = sorted({name for name in named_ids(schema) if ID.fullmatch(name)} - own)
         for name in own:
             carried[name] = nested

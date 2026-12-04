@@ -446,7 +446,31 @@
             ]
           },
           "witness": {
-            "type": "object"
+            "anyOf": [
+              {
+                "type": "object",
+                "required": [
+                  "schema"
+                ],
+                "properties": {
+                  "schema": {
+                    "const": "pcap-evidence.bgp.route-evidence.v2"
+                  }
+                }
+              },
+              {
+                "type": "object",
+                "required": [
+                  "schema"
+                ],
+                "properties": {
+                  "schema": {
+                    "const": "pcap-evidence.bgp.candidate-boundary.v1"
+                  }
+                }
+              }
+            ],
+            "$comment": "A candidate-state observation without routes: route evidence or a caller boundary."
           }
         }
       }

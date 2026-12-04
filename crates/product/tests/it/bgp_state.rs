@@ -296,6 +296,31 @@ fn add_path_identifiers_are_part_of_the_candidate_and_withdrawal_key() {
     assert_eq!(outcome.effects[0].path_id, PathId::Present(1));
     assert_eq!(state.routes().len(), 1);
     assert_eq!(state.routes()[0].path_id, PathId::Present(2));
+    // The schema gate validates the ADD-PATH members of routes and effects.
+    crate::bgp_replay::pin_library_sample("candidate-state-add-path.json", state.encode());
+}
+
+/// The depth sink's receipts the goldens do not show whole: unscoped and
+/// rejected records, and accepted and rejected transport boundaries.
+#[test]
+fn pipeline_receipts_match_their_pinned_samples() {
+    use pcap_evidence_bgp::pipeline::{self, captured::BoundaryReceipt};
+    let error = pcap_evidence_core::Error::limit("bgp_sample");
+    let accepted = BoundaryReceipt {
+        session_status: ApplyStatus::Applied,
+        rib_status: Some(ApplyStatus::Applied),
+        previous_generation: 1,
+        generation: 2,
+        replayed: false,
+    };
+    let lines = [
+        pipeline::unscoped_receipt("record-a"),
+        pipeline::rejected_receipt("record-b", &error),
+        pipeline::boundary_receipt("boundary-a", Ok(accepted)),
+        pipeline::boundary_receipt("boundary-b", Err(error.clone())),
+    ];
+    let text: String = lines.iter().map(|line| line.encode() + "\n").collect();
+    crate::bgp_replay::pin_library_sample("pipeline-receipts.ndjson", &text);
 }
 
 #[test]

@@ -823,27 +823,26 @@ fn malformed_cursor_hash_ordinal_overflow_and_overlong_metadata_fail() {
     assert!(FeedReplay::new(c, Limits::default()).is_err());
 }
 #[test]
-fn unsupported_fields_and_incomplete_coverage_survive_canonical_replay() {
+fn unknown_members_are_refused_and_incomplete_coverage_survives_replay() {
     let c = declaration();
     let mut value = normalized(&c, "a", Some(0), 7, RouteAction::Announce, None, 5);
+    let item =
+        FeedRecord::from_normalized(0, &value, Coverage::Unknown, &Limits::default()).unwrap();
+    let mut r = FeedReplay::new(c.clone(), Limits::default()).unwrap();
+    r.apply(&page(&c, r.cursor(), vec![item], Completion::Final))
+        .unwrap();
+    assert_eq!(r.effective_coverage(), Coverage::Unknown);
+    // Route evidence is closed: a member no writer renders is not carried.
     set(
         &mut value,
         "uninterpreted_extension",
         Json::object([("numbers", Json::array([3u8.into(), 1u8.into(), 3u8.into()]))]),
     );
-    let mut r = FeedReplay::new(c.clone(), Limits::default()).unwrap();
-    let item =
-        FeedRecord::from_normalized(0, &value, Coverage::Unknown, &Limits::default()).unwrap();
-    r.apply(&page(&c, r.cursor(), vec![item], Completion::Final))
-        .unwrap();
-    assert_eq!(r.effective_coverage(), Coverage::Unknown);
-    assert_eq!(
-        get(
-            r.records()[0].original().observation().normalized(),
-            "uninterpreted_extension"
-        ),
-        get(&value, "uninterpreted_extension")
-    );
+    let Err(error) = FeedRecord::from_normalized(0, &value, Coverage::Unknown, &Limits::default())
+    else {
+        panic!("an unknown member is refused");
+    };
+    assert_eq!(error.field, "bgp_state_schema");
 }
 #[test]
 fn authority_claims_are_false_and_positive_nested_claims_are_rejected() {
@@ -1562,7 +1561,7 @@ fn conflict_alternative_retention_exhaustion_is_atomic() {
 /// Writes `output` to `name` under the pinned schema samples with
 /// `UPDATE_SCHEMA_SAMPLES=1`, and otherwise requires it to be unchanged.
 #[track_caller]
-fn pin_library_sample(name: &str, output: &str) {
+pub(crate) fn pin_library_sample(name: &str, output: &str) {
     let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures/schema_samples/library")
         .join(name);

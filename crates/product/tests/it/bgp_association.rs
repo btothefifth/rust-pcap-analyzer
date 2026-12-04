@@ -1261,15 +1261,54 @@ fn flow_report_matches_its_pinned_sample() {
         "{}",
         r.encode()
     );
-    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/schema_samples/library/association-flow.json");
-    if std::env::var("UPDATE_SCHEMA_SAMPLES").as_deref() == Ok("1") {
-        std::fs::write(&path, r.encode()).unwrap();
+    crate::bgp_replay::pin_library_sample("association-flow.json", r.encode());
+}
+
+/// A candidate state that retains a caller boundary (`Observation::reset`)
+/// gives a selection note whose witness is that boundary, in the flow report
+/// (v5) and the evidence report (v7); the schema gate validates both.
+#[test]
+fn caller_boundary_notes_match_their_pinned_samples() {
+    let mut state = CandidateState::new(Limits::default()).unwrap();
+    state
+        .apply(observation(
+            &import_context(),
+            "r",
+            5,
+            RouteAction::Announce,
+        ))
+        .unwrap();
+    let source = pcap_evidence_bgp::rib::legacy::candidate_state::Source {
+        kind: bgp::SourceKind::Imported,
+        source_id: "source-a".into(),
+        record_id: "boundary".into(),
+        session: Some("7".into()),
+        generation: Some(9),
+        direction: None,
+        observed_at_ns: None,
+        peer: None,
+        local: None,
+    };
+    let reset =
+        Observation::reset(source, "input boundary", Json::Null, &Limits::default()).unwrap();
+    state.apply(reset).unwrap();
+    let batch =
+        RouteBatch::from_candidate_state(&state, &route_context(), &Limits::default()).unwrap();
+    assert_eq!(batch.notes().len(), 1);
+    let flow = associate(&batch, &[internal("i")], &policy(), &Limits::default()).unwrap();
+    let evidence =
+        associate_evidence(&batch, &[internal("i")], &policy(), &Limits::default()).unwrap();
+    for (report, schema) in [
+        (&flow, "pcap-evidence.bgp.association.v5"),
+        (&evidence, "pcap-evidence.bgp.association.v7"),
+    ] {
+        assert!(json::document(report.encode()).member_is("schema", schema));
+        assert!(report
+            .encode()
+            .contains("pcap-evidence.bgp.candidate-boundary.v1"));
     }
-    let pinned = std::fs::read_to_string(&path).unwrap_or_default();
-    assert!(
-        pinned == r.encode(),
-        "{} differs from this output; rerun with UPDATE_SCHEMA_SAMPLES=1 if intended",
-        path.display()
+    crate::bgp_replay::pin_library_sample(
+        "association-boundary-notes.ndjson",
+        &format!("{}\n{}\n", flow.encode(), evidence.encode()),
     );
 }

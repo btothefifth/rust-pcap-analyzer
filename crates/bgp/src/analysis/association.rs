@@ -422,7 +422,11 @@ pub struct SelectionNote {
 }
 impl SelectionNote {
     /// Caller owns verified source admission; this note grants no route disposition.
-    pub fn from_source_event(kind: SourceEventKind, witness: &Json, l: &Limits) -> Result<Self> {
+    pub(crate) fn from_source_event(
+        kind: SourceEventKind,
+        witness: &Json,
+        l: &Limits,
+    ) -> Result<Self> {
         inspect(witness, l)?;
         let size = witness.encoded_len_bounded(l.input_bytes)?;
         if size.saturating_mul(4) > l.retained_bytes || size.saturating_mul(4) > l.work {
@@ -959,7 +963,11 @@ impl RouteBatch {
         value.validate(l)?;
         Ok(value)
     }
-    pub fn with_source_notes(mut self, notes: Vec<SelectionNote>, l: &Limits) -> Result<Self> {
+    pub(crate) fn with_source_notes(
+        mut self,
+        notes: Vec<SelectionNote>,
+        l: &Limits,
+    ) -> Result<Self> {
         self.notes.extend(notes);
         self.validate(l)?;
         Ok(self)

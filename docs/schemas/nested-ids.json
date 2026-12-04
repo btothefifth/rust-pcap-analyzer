@@ -15,15 +15,20 @@
   "pcap-evidence.bgp.adj-rib-in-candidate.v1": [],
   "pcap-evidence.bgp.association.v5": [
     "pcap-evidence.association-input.v3",
-    "pcap-evidence.association-input.v4"
+    "pcap-evidence.association-input.v4",
+    "pcap-evidence.bgp.candidate-boundary.v1",
+    "pcap-evidence.bgp.route-evidence.v2"
   ],
   "pcap-evidence.bgp.association.v6": [
     "pcap-evidence.association-input.v3",
-    "pcap-evidence.association-input.v4"
+    "pcap-evidence.association-input.v4",
+    "pcap-evidence.bgp.candidate-boundary.v1",
+    "pcap-evidence.bgp.route-evidence.v2"
   ],
   "pcap-evidence.bgp.association.v7": [
     "pcap-evidence.association-input.v3",
     "pcap-evidence.association-input.v4",
+    "pcap-evidence.bgp.candidate-boundary.v1",
     "pcap-evidence.bgp.route-evidence.v2"
   ],
   "pcap-evidence.bgp.bgp4mp-candidate.v2": [],
@@ -208,10 +213,14 @@
   ],
   "pcap-evidence.bgp.route-field-availability.v1": [],
   "pcap-evidence.bgp.route-occurrence-reference.v3": [
-    "pcap-evidence.bgp.route-evidence.v2"
+    "pcap-evidence.bgp.import-context.v1",
+    "pcap-evidence.bgp.route-evidence.v2",
+    "pcap-evidence.bgp.semantic-route-identity.v2"
   ],
   "pcap-evidence.bgp.route-occurrence-reference.v4": [
-    "pcap-evidence.bgp.route-evidence.v2"
+    "pcap-evidence.bgp.import-context.v1",
+    "pcap-evidence.bgp.route-evidence.v2",
+    "pcap-evidence.bgp.semantic-route-identity.v2"
   ],
   "pcap-evidence.bgp.semantic-route-identity.v2": [],
   "pcap-evidence.bgp.session-query.v2": [
@@ -224,7 +233,9 @@
   "pcap-evidence.bgp.source-journal.v1": [],
   "pcap-evidence.bgp.source-sequence.v1": [],
   "pcap-evidence.container-inspection.v1": [],
-  "pcap-evidence.depth-run.v1": [],
+  "pcap-evidence.depth-run.v1": [
+    "pcap-evidence.bgp.source-journal.v1"
+  ],
   "pcap-evidence.depth.v2": [
     "pcap-evidence.modbus-alternatives.v2",
     "pcap-evidence.semantic-subset.v2"

@@ -556,21 +556,19 @@ fn association_receipt_exact_output_and_work_boundaries_are_read_only() {
 }
 
 #[test]
-fn partial_final_and_nested_source_values_survive_association_without_clock_upgrade() {
+fn partial_and_final_receipts_survive_association_without_clock_upgrade() {
     let mut replay = FeedReplay::new(declaration(), Limits::default()).unwrap();
     let mut normalized = record(0, "nested", 5).observation().normalized().clone();
+    let item =
+        FeedRecord::from_normalized(0, &normalized, Coverage::Unknown, &Limits::default()).unwrap();
+    // A member no route-evidence writer renders is refused, not carried.
     let Json::Object(fields) = &mut normalized else {
         panic!("normalized object")
     };
-    fields.push((
-        "uninterpreted_extension",
-        Json::object([
-            ("z", Json::array(["é".into(), "quote\"slash\\".into()])),
-            ("a", Json::Number(u64::MAX)),
-        ]),
-    ));
-    let item =
-        FeedRecord::from_normalized(0, &normalized, Coverage::Unknown, &Limits::default()).unwrap();
+    fields.push(("uninterpreted_extension", Json::Number(u64::MAX)));
+    assert!(
+        FeedRecord::from_normalized(0, &normalized, Coverage::Unknown, &Limits::default()).is_err()
+    );
     replay
         .apply(&envelope(replay.cursor(), vec![item], Completion::Partial))
         .unwrap();
@@ -588,8 +586,7 @@ fn partial_final_and_nested_source_values_survive_association_without_clock_upgr
         .association_receipt(&route_context(), &Limits::default())
         .unwrap();
     assert_eq!(receipt.coverage(), Coverage::Unknown);
-    assert!(receipt.encode().contains("uninterpreted_extension"));
-    assert!(receipt.encode().contains("18446744073709551615"));
+    assert!(!receipt.encode().contains("uninterpreted_extension"));
     assert!(receipt
         .encode()
         .contains("\"reported_uncertainty_ns\":null"));

@@ -21,7 +21,7 @@ around the event (`event`, `previous_sha256`, `event_sha256`).
 | `history-generations.v2.schema.json` | `pcap-evidence.history-generations.v2` | `pcap-history generations` |
 | `history-range.v2.schema.json` | `pcap-evidence.history-range.v2` | `pcap-history range` |
 | `product-framing.v2.schema.json` | `decoder_version` `product-framing/2` (no `schema` member) | product framing in `network.observed` data |
-| `bgp.association.schema.json` | `pcap-evidence.bgp.association.v5`, `.v2` | BGP association reports |
+| `bgp.association.schema.json` | `pcap-evidence.bgp.association.v5`, `.v6` | BGP association reports (v5: no route-evidence internal input; v6: route evidence on both sides) |
 | `bgp.association.v7.schema.json` | `pcap-evidence.bgp.association.v7` | BGP association evidence reports |
 | `bgp.captured-source-event.v6.schema.json` | `pcap-evidence.bgp.captured-source-event.v6` | captured BGP source events with decoded continuity |
 | `bgp.route-occurrence-reference.schema.json` | `pcap-evidence.bgp.route-occurrence-reference.v3`, `.v4` | BGP route occurrence references |
@@ -151,9 +151,11 @@ outputs whole, and validates every object whose id has a file here with
 files use; any other keyword is refused. It also validates the samples Rust
 tests pin under `crates/*/tests/fixtures/schema_samples`. Coverage is per id:
 every id a file holds needs at least one golden instance, with two exceptions.
-Library-only ids need a pinned sample instead: those of the five library-only
-files (`SAMPLE_ONLY` in the gate) and the flow report `bgp.association.v5`
-(`SAMPLE_ONLY_IDS`). The two Python-tool files (`VECTOR_ONLY`) are validated by
+Some ids need a pinned sample instead. The first group is the ids of the five
+library-only files (`SAMPLE_ONLY` in the gate). The second is the flow report
+`bgp.association.v5` (`SAMPLE_ONLY_IDS`). `bgp associate` writes that report
+only when the other store yields no internal evidence, and no golden case
+reaches that. The two Python-tool files (`VECTOR_ONLY`) are validated by
 `tools/tests` against vectors. Ids in
 the outputs without a file here are listed by the gate, not failed; none is
 listed now.

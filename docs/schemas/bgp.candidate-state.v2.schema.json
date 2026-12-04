@@ -256,6 +256,9 @@
                   "items": {
                     "$ref": "#/$defs/dec"
                   }
+                },
+                "path_id": {
+                  "$ref": "#/$defs/u32"
                 }
               },
               "additionalProperties": false
@@ -885,6 +888,9 @@
               },
               "additionalProperties": false
             }
+          },
+          "path_id": {
+            "$ref": "#/$defs/u32"
           }
         },
         "additionalProperties": false

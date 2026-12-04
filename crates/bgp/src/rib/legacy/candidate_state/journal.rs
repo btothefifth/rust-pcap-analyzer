@@ -19,6 +19,41 @@ use pcap_evidence_core::{json::Json, sha256, Error, Result};
 use std::collections::BTreeSet;
 use std::net::{Ipv4Addr, Ipv6Addr};
 
+/// Every top-level member a route-evidence document's writers render
+/// (`docs/schemas/bgp.route-evidence.v2.schema.json`).
+const ROUTE_EVIDENCE_MEMBERS: [&str; 31] = [
+    "attack_established",
+    "best_path_selected",
+    "causality_established",
+    "code",
+    "direction",
+    "endpoint_state_established",
+    "evidence",
+    "field",
+    "generation",
+    "import_boundary",
+    "import_context",
+    "issues",
+    "local",
+    "message_detail",
+    "message_type",
+    "negotiation_established",
+    "normative_conformance_certified",
+    "observed_at_ns",
+    "offset",
+    "peer",
+    "producer_context",
+    "reachability_established",
+    "record_id",
+    "rib_established",
+    "routes",
+    "schema",
+    "session",
+    "source_authority_established",
+    "source_id",
+    "source_kind",
+    "status",
+];
 impl Observation {
     pub fn from_normalized(
         value: &Json,
@@ -34,6 +69,14 @@ impl Observation {
                 0,
                 "expected normalized route evidence",
             ));
+        }
+        // The document is closed: a member no route-evidence writer renders is
+        // refused, not carried along as uninterpreted data.
+        if object(value)?
+            .iter()
+            .any(|(name, _)| !ROUTE_EVIDENCE_MEMBERS.contains(name))
+        {
+            return Err(bad("bgp_state_schema", 0, "unknown route-evidence member"));
         }
         // Stored documents are untrusted: every claim a route-evidence
         // document carries must hold its renderer's value. Only documents

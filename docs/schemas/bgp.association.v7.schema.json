@@ -457,6 +457,17 @@
               },
               {
                 "type": "object",
+                "required": [
+                  "schema"
+                ],
+                "properties": {
+                  "schema": {
+                    "const": "pcap-evidence.bgp.candidate-boundary.v1"
+                  }
+                }
+              },
+              {
+                "type": "object",
                 "additionalProperties": false,
                 "required": [
                   "side",

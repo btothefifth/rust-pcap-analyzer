@@ -70,6 +70,9 @@
     },
     "offset": {
       "$ref": "#/$defs/dec"
+    },
+    "session": {
+      "type": "null"
     }
   },
   "additionalProperties": false,

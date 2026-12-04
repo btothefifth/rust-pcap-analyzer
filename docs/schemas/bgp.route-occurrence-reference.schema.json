@@ -225,10 +225,18 @@
         "semantic_identity": {
           "anyOf": [
             {
-              "type": "object"
+              "type": "null"
             },
             {
-              "type": "null"
+              "type": "object",
+              "required": [
+                "schema"
+              ],
+              "properties": {
+                "schema": {
+                  "const": "pcap-evidence.bgp.semantic-route-identity.v2"
+                }
+              }
             }
           ]
         },
@@ -244,10 +252,18 @@
             "import_context": {
               "anyOf": [
                 {
-                  "type": "object"
+                  "type": "null"
                 },
                 {
-                  "type": "null"
+                  "type": "object",
+                  "required": [
+                    "schema"
+                  ],
+                  "properties": {
+                    "schema": {
+                      "const": "pcap-evidence.bgp.import-context.v1"
+                    }
+                  }
                 }
               ]
             },
@@ -525,10 +541,18 @@
         "semantic_identity": {
           "anyOf": [
             {
-              "type": "object"
+              "type": "null"
             },
             {
-              "type": "null"
+              "type": "object",
+              "required": [
+                "schema"
+              ],
+              "properties": {
+                "schema": {
+                  "const": "pcap-evidence.bgp.semantic-route-identity.v2"
+                }
+              }
             }
           ]
         },
@@ -544,10 +568,18 @@
             "import_context": {
               "anyOf": [
                 {
-                  "type": "object"
+                  "type": "null"
                 },
                 {
-                  "type": "null"
+                  "type": "object",
+                  "required": [
+                    "schema"
+                  ],
+                  "properties": {
+                    "schema": {
+                      "const": "pcap-evidence.bgp.import-context.v1"
+                    }
+                  }
                 }
               ]
             },

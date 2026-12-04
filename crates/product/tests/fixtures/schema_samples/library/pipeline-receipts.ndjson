@@ -1,0 +1,4 @@
+{"schema":"pcap-evidence.bgp.pipeline-receipt.v2","record_id":"record-a","status":"unscoped","session":null,"endpoint_state_claimed":false}
+{"schema":"pcap-evidence.bgp.pipeline-receipt.v2","record_id":"record-b","status":"rejected","code":"limit_exceeded","field":"bgp_sample","offset":"0","endpoint_state_claimed":false}
+{"schema":"pcap-evidence.bgp.pipeline-boundary.v2","record_id":"boundary-a","session_status":"applied","rib_status":"applied","previous_generation":"1","generation":"2","replayed":false,"endpoint_state_claimed":false}
+{"schema":"pcap-evidence.bgp.pipeline-boundary.v2","record_id":"boundary-b","status":"rejected","code":"limit_exceeded","field":"bgp_sample","offset":"0","endpoint_state_claimed":false}

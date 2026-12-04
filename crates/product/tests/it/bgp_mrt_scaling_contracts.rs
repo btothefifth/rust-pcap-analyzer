@@ -130,7 +130,11 @@ fn exact_replays_and_conflicting_identities_preserve_quarantine_semantics() {
     let Json::Object(fields) = &mut changed else {
         panic!("object");
     };
-    fields.push(("fixture_annotation", "different record content".into()));
+    // Same record identity, different content: one more issue string.
+    let Some((_, Json::Array(issues))) = fields.iter_mut().find(|(key, _)| *key == "issues") else {
+        panic!("issues");
+    };
+    issues.push("different record content".into());
     let conflict = Observation::from_normalized(&changed, None, &limits()).unwrap();
     let values = vec![original.clone(), original.clone(), conflict, original];
     let mut sequential = CandidateState::new(limits()).unwrap();
@@ -1032,7 +1036,11 @@ fn mixed_batch_receipts_use_final_conflict_classification_but_keep_replay_status
     let Json::Object(fields) = &mut changed else {
         panic!("object");
     };
-    fields.push(("fixture_annotation", "conflicting content".into()));
+    // Same record identity, different content: one more issue string.
+    let Some((_, Json::Array(issues))) = fields.iter_mut().find(|(key, _)| *key == "issues") else {
+        panic!("issues");
+    };
+    issues.push("conflicting content".into());
     let conflict = Observation::from_normalized(&changed, None, &limits()).unwrap();
     let mut legacy = observations(2, false).remove(1).normalized().clone();
     let Json::Object(fields) = &mut legacy else {
