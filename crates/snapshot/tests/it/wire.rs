@@ -490,7 +490,7 @@ fn real_engine_reports_unsupported_checksum_operands_without_false_invalid_warni
     )
     .unwrap();
     assert!(
-        matches!(&strict.packets[0].disposition, Disposition::Rejected { code, detail } if *code == "unsupported_network" && detail.contains("transport_checksum_operands"))
+        matches!(&strict.packets[0].disposition, Disposition::Rejected { reason: "transport_rejected", error: Some(error) } if error.code.as_str() == "unsupported_network" && error.field == "transport_checksum_operands")
     );
 }
 
@@ -537,7 +537,7 @@ fn tunnel_decoding_is_configured_and_reports_tunnelled_tcp_flows() {
             && p.tunnel_path[0].starts_with("gre:")
     }));
     let report = pcap_evidence::report::analysis(&layered, false).encode();
-    assert!(report.contains("\"tunnels\":{\"max_depth\":4,\"max_contexts\":32}"));
+    assert!(report.contains("\"tunnels\":{\"max_depth\":\"4\",\"max_contexts\":\"32\"}"));
     assert!(report.contains("\"tunnel_path\":[\"gre:"));
     let direct_report = pcap_evidence::report::analysis(&direct, false).encode();
     assert!(!direct_report.contains("tunnel"));
@@ -583,9 +583,12 @@ fn a_rejected_udp_tunnel_candidate_stays_on_the_delivered_packet() {
     let layered = analyze(&capture, tunnel_config()).unwrap();
     let packet = &layered.packets[0];
     assert!(matches!(packet.disposition, Disposition::Udp), "{packet:?}");
-    assert_eq!(packet.warnings.len(), 1, "{packet:?}");
-    assert!(packet.warnings[0].starts_with("tunnel_candidate_rejected:"));
-    assert!(packet.warnings[0].contains("vxlan"), "{packet:?}");
+    assert!(packet.warnings.is_empty(), "{packet:?}");
+    let rejection = packet
+        .tunnel_rejection
+        .as_ref()
+        .expect("the rejected candidate");
+    assert!(rejection.field.contains("vxlan"), "{packet:?}");
 }
 
 #[test]

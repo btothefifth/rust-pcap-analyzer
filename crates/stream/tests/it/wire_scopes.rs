@@ -193,11 +193,11 @@ fn stream_checksum_diagnostics_distinguish_unsupported_operands_from_invalid_byt
             && event
                 .data_json()
                 .encode()
-                .contains("unsupported_transport_checksum_operands")));
+                .contains("unsupported_udp_checksum_operands")));
     assert!(!output.0.iter().any(|event| event
         .data_json()
         .encode()
-        .contains("invalid_transport_checksum_observed")));
+        .contains("invalid_udp_checksum_observed")));
 
     let mut config = StreamConfig::default();
     config.base.checksum_policy = ChecksumPolicy::RequireValid;
@@ -250,10 +250,14 @@ fn icmpv6_metadata_does_not_validate_unsupported_checksum_operands() {
         if !strict {
             assert_eq!(metadata[1].status, EvidenceStatus::Unsupported);
         }
+        // `DiagnosticKind::MetadataChecksumUnsupported`, or its refusal.
+        let name = if strict {
+            "transport_checksum_operands_rejected"
+        } else {
+            "unsupported_transport_checksum_operands"
+        };
         assert!(output.0.iter().any(|e| e.kind() == EventKind::Diagnostic
-            && e.data_json()
-                .encode()
-                .contains("unsupported_transport_checksum_operands")
+            && e.data_json().encode().contains(name)
             && e.status
                 == if strict {
                     EvidenceStatus::Rejected

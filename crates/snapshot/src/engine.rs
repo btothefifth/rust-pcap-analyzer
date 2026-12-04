@@ -135,9 +135,12 @@ pub enum Disposition {
     FragmentIncomplete {
         reason: &'static str,
     },
+    /// A packet the walk refused: `reason` is a diagnostic name
+    /// ([`pcap_evidence_core::pipeline::DiagnosticKind::as_str`]) or a TCP
+    /// assignment reason, `error` the decoder's error when there is one.
     Rejected {
-        code: &'static str,
-        detail: String,
+        reason: &'static str,
+        error: Option<Error>,
     },
     Ambiguous {
         flows: Vec<usize>,
@@ -172,9 +175,11 @@ pub struct PacketObservation {
     pub destination: Option<Endpoint>,
     pub transport: Option<&'static str>,
     pub disposition: Disposition,
-    /// Warning codes, and for a rejected tunnel candidate whose datagram was
-    /// still delivered as UDP, the rejection with its reason.
-    pub warnings: Vec<std::borrow::Cow<'static, str>>,
+    /// Warning names: capture record warnings and diagnostic names.
+    pub warnings: Vec<&'static str>,
+    /// For a rejected tunnel candidate whose datagram was still delivered as
+    /// UDP, the rejection's error.
+    pub tunnel_rejection: Option<Error>,
     /// The tunnel hops decapsulated from this packet, outermost first, as
     /// `TunnelHop::v1_label`. Empty without tunnel decoding.
     pub tunnel_path: Vec<String>,
@@ -448,10 +453,10 @@ pub fn analyze(input: &[u8], config: Config) -> Result<Analysis> {
     let mut selections = Vec::with_capacity(flows.len());
     for flow in &flows {
         each_packet(&mut packets, &flow.outside_syn_span, |p| {
+            // A later handshake excludes this segment from the candidate generation.
             p.disposition = Disposition::Rejected {
-                code: "stream_position_outside_syn_span",
-                detail: "later handshake excludes this segment from the candidate generation"
-                    .into(),
+                reason: "stream_position_outside_syn_span",
+                error: None,
             };
         })?;
         let selection = crate::detection::classify(&registry, flow, &config)?;

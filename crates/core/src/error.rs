@@ -95,6 +95,16 @@ impl Error {
             "configured resource budget exceeded",
         )
     }
+    /// The error as every v2 output carries it: `{"code", "field"}`, the code
+    /// from [`ErrorCode::as_str`] and the stable field label. The offset and
+    /// the free-form detail are for people and never reach a schema'd byte;
+    /// [`crate::cli::error_line`] shows them on stderr.
+    pub fn json(&self) -> crate::json::Json {
+        crate::json::Json::object([
+            ("code", self.code.as_str().into()),
+            ("field", self.field.into()),
+        ])
+    }
 }
 
 impl fmt::Display for Error {

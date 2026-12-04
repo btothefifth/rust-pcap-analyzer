@@ -32,7 +32,7 @@ from .common import (
     unsigned,
 )
 
-DOMAIN = b"pcap-evidence/event/v1\0"
+DOMAIN = b"pcap-evidence/event/v2\0"
 SCHEMA_ID = "pcap-evidence.analytics.v1"
 # SQLite keeps this text in sqlite_master and it is compared when an index is opened, so
 # its bytes are part of the format. A trailing backslash joins two source lines without
@@ -106,7 +106,7 @@ class ChainReader:
             }:
                 raise InvalidEvidence("invalid hash-chain wrapper")
             event = wrapper["event"]
-            if type(event) is not dict or event.get("schema") != "pcap-evidence.event.v1":
+            if type(event) is not dict or event.get("schema") != "pcap-evidence.event.v2":
                 raise InvalidEvidence("unsupported event schema")
             if digest_hex(wrapper["previous_sha256"]) != self.previous:
                 raise InvalidEvidence("broken previous-event link")
@@ -264,7 +264,12 @@ def _project(
             and hashlib.sha256(packet_at(source, offset, cap)).digest() != expected
         ):
             raise InvalidEvidence("packet bytes disagree with source")
-        ns = data.get("timestamp_ns")
+        # One packet time: the exact Unix nanoseconds, when the clock has them,
+        # and the raw capture clock.
+        timestamp = data["timestamp"]
+        if not isinstance(timestamp, dict) or set(timestamp) != {"unix_ns", "raw"}:
+            raise InvalidEvidence("invalid packet timestamp")
+        ns = timestamp["unix_ns"]
         db.execute(
             "INSERT INTO packets VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (
@@ -280,7 +285,7 @@ def _project(
                 expected.hex(),
                 ns,
                 time_key(ns),
-                canonical(data.get("raw_timestamp")).decode(),
+                canonical(timestamp["raw"]).decode(),
             ),
         )
         frame_count += 1
@@ -537,7 +542,7 @@ def replay_args(config: dict, source: Path, run_id: str) -> list[str]:
         (config["include_payload"], "include-payload"),
         (config["allow_port_hints"], "allow-port-hints"),
         (config["parse_mode"] == "evidence", "evidence"),
-        (config["checksums"] == "RequireValid", "strict-checksums"),
+        (config["checksums"] == "require_valid", "strict-checksums"),
     ):
         if enabled:
             args.append("--" + option)

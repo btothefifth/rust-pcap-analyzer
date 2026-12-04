@@ -8,7 +8,7 @@ use crate::provenance::EvidenceBytes;
 use crate::{sha256, Error, ErrorCode, Result};
 use std::ops::Range;
 
-pub const SCHEMA: &str = "pcap-evidence.semantic-subset.v1";
+pub const SCHEMA: &str = "pcap-evidence.semantic-subset.v2";
 
 /// Logical work/output bounds, not a process-level memory sandbox.
 #[derive(Clone, Debug)]
@@ -488,16 +488,12 @@ fn witness(source: &EvidenceBytes, range: &Range<usize>) -> Json {
                     .map(|s| {
                         let a = range.start.max(s.start);
                         let b = range.end.min(s.end);
-                        Json::object([
-                            ("frame", s.packet.frame.to_string().into()),
-                            ("record_offset", s.packet.record_offset.to_string().into()),
-                            (
-                                "packet_start",
-                                (s.packet_start + (a - s.start)).to_string().into(),
-                            ),
-                            ("start", (a - range.start).to_string().into()),
-                            ("end", (b - range.start).to_string().into()),
-                        ])
+                        crate::provenance::span(
+                            &s.packet,
+                            s.packet_start + (a - s.start),
+                            a - range.start,
+                            b - range.start,
+                        )
                     }),
             ),
         ),
@@ -532,15 +528,10 @@ pub(crate) fn uint(bytes: &[u8], at: usize, count: usize, little: bool) -> u64 {
     }
     n
 }
-/// The output object for an [`Error`]: `code`, `offset` as a decimal string,
-/// `field` and `detail`. Every report that carries an error uses this writer.
+/// The output object for an [`Error`], [`Error::json`]: `code` and `field`.
+/// Every report that carries an error uses this writer.
 pub fn error_json(error: &Error) -> Json {
-    Json::object([
-        ("code", error.code.as_str().into()),
-        ("offset", Json::string(error.offset.to_string())),
-        ("field", error.field.into()),
-        ("detail", error.detail.clone().into()),
-    ])
+    error.json()
 }
 
 /// Safe nested JSON adapter: a failure is data, never a silently missing extension.

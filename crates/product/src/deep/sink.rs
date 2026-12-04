@@ -873,7 +873,6 @@ mod tests {
                 link_type: link,
                 section: 0,
                 interface: 0,
-                timestamp_ns: time,
                 raw_timestamp: timestamp,
                 packet_sha256: sha256::digest(bytes),
                 warnings: Vec::new(),

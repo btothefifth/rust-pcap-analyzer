@@ -143,7 +143,7 @@ fn pending_checksum_verdict_keeps_its_capture_witness_until_retirement() {
         let pairs: Vec<_> = snapshot
             .transactions
             .iter()
-            .filter(|t| t.status == "candidate_pair")
+            .filter(|t| t.verdict == crate::correlate::Verdict::Pair)
             .map(|t| t.flow)
             .collect();
         let rendered = crate::report::analysis(&snapshot, false).encode();

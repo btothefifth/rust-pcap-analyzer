@@ -195,8 +195,9 @@ pub struct Packet {
     pub sha256: Sha,
 }
 
-/// What an engine observed about one frame. Diagnostic kinds keep each engine's own
-/// spelling, so a renamed diagnostic shows up as a difference on that frame.
+/// What an engine observed about one frame. Diagnostic names are the one vocabulary
+/// both engines render ([`pcap_evidence_core::pipeline::DiagnosticKind::as_str`]), so a
+/// renamed diagnostic shows up as a difference on that frame.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Observation {
     Tcp {
@@ -302,9 +303,8 @@ pub struct Dnp3Message {
     pub objects_sha256: Sha,
 }
 
-/// A status and reason in the reporting engine's own vocabulary. The two engines share
-/// no verdict vocabulary today, so every verdict is a difference and the allowlist names
-/// each pair of spellings that was observed together.
+/// A status and reason in the one verdict vocabulary both engines render
+/// (`Verdict::status`/`Verdict::reason` in `pcap_evidence_protocols`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Verdict {
     pub status: String,
@@ -385,29 +385,12 @@ pub fn observe(facts: &mut Facts, frame: u64, observation: Observation) {
     }
 }
 
-/// `Error`'s `Display` is `"{code} at byte {offset} ({field}): {detail}"`. Both engines
-/// put that rendering into diagnostics. The view keeps the code and the field and drops
-/// the offset and the prose, optionally behind a `prefix:` the engine added.
-pub fn diagnostic_kind(text: &str) -> String {
-    fn rendered_error(text: &str) -> Option<String> {
-        let (code, rest) = text.split_once(" at byte ")?;
-        let (offset, rest) = rest.split_once(" (")?;
-        let (field, _) = rest.split_once("): ")?;
-        let plain = |s: &str| {
-            !s.is_empty()
-                && s.bytes()
-                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
-        };
-        (plain(code) && plain(field) && offset.bytes().all(|b| b.is_ascii_digit()))
-            .then(|| format!("{code}({field})"))
+/// A diagnostic or issue name: the engine's reason, then the error it carries as
+/// `code(field)`. Both engines render the same structured reason and error; neither
+/// is parsed from text.
+pub fn named(reason: &str, error: Option<(&str, &str)>) -> String {
+    match error {
+        Some((code, field)) => format!("{reason}:{code}({field})"),
+        None => reason.to_owned(),
     }
-    if let Some(kind) = rendered_error(text) {
-        return kind;
-    }
-    if let Some((prefix, rest)) = text.split_once(':') {
-        if let Some(kind) = rendered_error(rest) {
-            return format!("{prefix}:{kind}");
-        }
-    }
-    text.to_owned()
 }

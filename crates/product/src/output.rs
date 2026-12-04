@@ -116,8 +116,9 @@ impl ProductSink<'_> {
                     } else {
                         EvidenceStatus::Rejected
                     },
-                    Diagnostic::new(
-                        err.to_string(),
+                    Diagnostic::error(
+                        pcap_evidence_core::pipeline::DiagnosticKind::LinkDecode.as_str(),
+                        err,
                         DiagnosticDetail::Layer("product_link_subset"),
                     ),
                 );

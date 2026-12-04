@@ -126,3 +126,33 @@ impl Timestamp {
         Ok((seconds, if nanos { fraction } else { fraction / 1000 }))
     }
 }
+
+/// The one packet time of the v2 outputs:
+/// `{"unix_ns": "<dec>"|null, "raw": {"ticks", "resolution_code", "offset_seconds"}|null}`.
+/// `raw` is the capture's clock as recorded (policy decision 2: ticks, the
+/// pcapng `if_tsresol` octet and the signed offset in seconds); `unix_ns` is
+/// its exact projection, `null` when there is no timestamp or the ticks are
+/// not a whole number of nanoseconds. `resolution_code` is `null` only for an
+/// exponent no `if_tsresol` octet can carry.
+pub fn json(time: Option<Timestamp>) -> crate::json::Json {
+    use crate::json::Json;
+    Json::object([
+        (
+            "unix_ns",
+            Json::opt_int(time.and_then(|t| t.unix_nanos().ok())),
+        ),
+        (
+            "raw",
+            time.map_or(Json::Null, |t| {
+                Json::object([
+                    ("ticks", Json::int(t.ticks)),
+                    (
+                        "resolution_code",
+                        Json::opt_int(t.resolution.to_pcapng().ok()),
+                    ),
+                    ("offset_seconds", Json::int(t.offset_seconds)),
+                ])
+            }),
+        ),
+    ])
+}

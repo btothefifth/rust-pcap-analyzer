@@ -87,7 +87,9 @@ fn candidates(apps: &[ApplicationAnalysis]) -> Vec<Dnp3ConfirmationCandidate> {
     correlate::dnp3_confirmation_candidates(apps, &Limits::default(), ATTESTED).unwrap()
 }
 fn no_candidate(rows: &[Dnp3ConfirmationCandidate]) {
-    assert!(rows.iter().all(|r| r.status != "candidate_confirmation"));
+    assert!(rows
+        .iter()
+        .all(|r| r.verdict.status().as_str() != "candidate"));
 }
 fn capture() -> Vec<u8> {
     let text = include_str!("../fixtures/dnp3_confirmations_capture.hex");
@@ -115,9 +117,9 @@ fn solicited_candidate_has_exact_fragment_and_crc_checked_header_witnesses() {
     let rows = candidates(&pair());
     assert_eq!(rows.len(), 1);
     let row = &rows[0];
-    assert_eq!(row.status, "candidate_confirmation");
+    assert_eq!(row.verdict.status().as_str(), "candidate");
     assert_eq!(
-        row.reason,
+        row.verdict.reason(),
         "unique_verified_fragment_identifiers_not_receipt_or_causality"
     );
     assert_eq!(row.flow, 0);
@@ -203,7 +205,7 @@ fn unsolicited_confirm_pairs_only_inside_its_separate_namespace() {
     let rows = candidates(&apps);
     assert_eq!(rows.len(), 2);
     for (i, row) in rows.iter().enumerate() {
-        assert_eq!(row.status, "candidate_confirmation");
+        assert_eq!(row.verdict.status().as_str(), "candidate");
         assert_eq!(row.confirms[0].witness.header().unsolicited(), i == 1);
         assert_eq!(row.targets[0].witness.header().unsolicited(), i == 1);
         assert_eq!(
@@ -218,7 +220,7 @@ fn unmatched_confirm_is_retained_and_legacy_transaction_output_is_unchanged() {
     let apps = [app(&["solicited_confirm"], 0)];
     let rows = candidates(&apps);
     assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0].status, "unmatched_confirmation");
+    assert_eq!(rows[0].verdict.status().as_str(), "incomplete");
     assert_eq!(rows[0].confirms.len(), 1);
     assert!(rows[0].targets.is_empty());
     let old = correlate::transactions(
@@ -228,9 +230,9 @@ fn unmatched_confirm_is_retained_and_legacy_transaction_output_is_unchanged() {
     )
     .unwrap();
     assert_eq!(old.len(), 1);
-    assert_eq!(old[0].status, "confirmation");
+    assert_eq!(old[0].verdict.status().as_str(), "observed");
     assert_eq!(
-        old[0].reason,
+        old[0].verdict.reason(),
         "fragment_confirmation_observed_pairing_not_implemented"
     );
 }
@@ -243,7 +245,7 @@ fn equal_not_reversed_addresses_and_other_flows_do_not_match() {
     ] {
         let rows = candidates(&[app(&["solicited_confirm"], 0), target]);
         assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].status, "unmatched_confirmation");
+        assert_eq!(rows[0].verdict.status().as_str(), "incomplete");
         assert!(rows[0].targets.is_empty());
     }
 }
@@ -258,7 +260,7 @@ fn same_capture_direction_or_same_link_dir_is_not_a_candidate() {
         (app(&["target_same_dir"], 1), "link_dir_not_opposite"),
     ] {
         let rows = candidates(&[app(&["solicited_confirm"], 0), target]);
-        assert_eq!(rows[0].status, "unmatched_confirmation");
+        assert_eq!(rows[0].verdict.status().as_str(), "incomplete");
         assert!(rows[0].targets.is_empty());
         assert_eq!(rows[0].excluded_targets[0].reason, reason);
     }
@@ -270,7 +272,7 @@ fn observed_opposite_dir_is_used_without_inventing_a_role_mapping() {
         app(&["confirm_inverse_dir"], 0),
         app(&["target_same_dir"], 1),
     ]);
-    assert_eq!(rows[0].status, "candidate_confirmation");
+    assert_eq!(rows[0].verdict.status().as_str(), "candidate");
     assert!(!rows[0].confirms[0].witness.link_direction());
     assert!(rows[0].targets[0].witness.link_direction());
 }
@@ -278,7 +280,7 @@ fn observed_opposite_dir_is_used_without_inventing_a_role_mapping() {
 #[test]
 fn target_without_con_is_excluded_not_promoted() {
     let rows = candidates(&[app(&["solicited_confirm"], 0), app(&["target_no_con"], 1)]);
-    assert_eq!(rows[0].status, "unmatched_confirmation");
+    assert_eq!(rows[0].verdict.status().as_str(), "incomplete");
     assert_eq!(
         rows[0].excluded_targets[0].reason,
         "target_does_not_request_confirmation"
@@ -298,7 +300,7 @@ fn sequence_and_uns_namespace_mismatches_remain_unmatched() {
         ("unsolicited_confirm", "solicited_target"),
     ] {
         let rows = candidates(&[app(&[confirm], 0), app(&[target], 1)]);
-        assert_eq!(rows[0].status, "unmatched_confirmation");
+        assert_eq!(rows[0].verdict.status().as_str(), "incomplete");
         assert!(rows[0].targets.is_empty());
     }
 }
@@ -309,8 +311,11 @@ fn duplicate_targets_are_all_retained_without_selecting_one() {
         app(&["solicited_confirm"], 0),
         app(&["solicited_target", "solicited_target"], 1),
     ]);
-    assert_eq!(rows[0].status, "ambiguous");
-    assert_eq!(rows[0].reason, "duplicate_or_reused_response_identifier");
+    assert_eq!(rows[0].verdict.status().as_str(), "ambiguous");
+    assert_eq!(
+        rows[0].verdict.reason(),
+        "duplicate_or_reused_response_identifier"
+    );
     assert_eq!(rows[0].targets.len(), 2);
     assert_eq!(rows[0].targets[0].witness.packets(), vec![id(20)]);
     assert_eq!(rows[0].targets[1].witness.packets(), vec![id(21)]);
@@ -324,9 +329,9 @@ fn duplicate_confirms_remain_ambiguous_even_without_a_target() {
             apps.push(app(&["solicited_target"], 1));
         }
         let rows = candidates(&apps);
-        assert_eq!(rows[0].status, "ambiguous");
+        assert_eq!(rows[0].verdict.status().as_str(), "ambiguous");
         assert_eq!(
-            rows[0].reason,
+            rows[0].verdict.reason(),
             "duplicate_or_reused_confirmation_identifier"
         );
         assert_eq!(rows[0].confirms.len(), 2);
@@ -340,7 +345,7 @@ fn conflicting_con_or_direction_headers_cannot_make_a_unique_target_win() {
             app(&["solicited_confirm"], 0),
             app(&["solicited_target", extra], 1),
         ]);
-        assert_eq!(rows[0].status, "ambiguous");
+        assert_eq!(rows[0].verdict.status().as_str(), "ambiguous");
         assert_eq!(rows[0].targets.len(), 1);
         assert_eq!(rows[0].excluded_targets.len(), 1);
     }
@@ -354,7 +359,7 @@ fn multiple_outstations_remain_separate() {
     ]);
     assert_eq!(rows.len(), 2);
     for row in rows {
-        assert_eq!(row.status, "candidate_confirmation");
+        assert_eq!(row.verdict.status().as_str(), "candidate");
         assert_eq!(
             row.confirms[0].witness.destination(),
             row.targets[0].witness.source()
@@ -374,7 +379,7 @@ fn confirmation_targets_one_application_fragment_not_the_message_first_sequence(
     assert_eq!(result.messages()[0].first_sequence(), 15);
     assert_eq!(result.fragments().len(), 2);
     let rows = candidates(&apps);
-    assert_eq!(rows[0].status, "candidate_confirmation");
+    assert_eq!(rows[0].verdict.status().as_str(), "candidate");
     assert_eq!(rows[0].targets[0].reference.fragment, 1);
     assert_eq!(rows[0].targets[0].witness.header().sequence(), 0);
     assert_eq!(
@@ -404,7 +409,7 @@ fn a_transport_complete_target_does_not_require_a_complete_application_message()
         let apps = [app(&[confirm], 0), app(&[target], 1)];
         assert!(data(&apps[1]).messages().iter().all(|m| !m.complete()));
         let rows = candidates(&apps);
-        assert_eq!(rows[0].status, "candidate_confirmation");
+        assert_eq!(rows[0].verdict.status().as_str(), "candidate");
         assert_eq!(rows[0].targets[0].reference.fragment, 0);
     }
 }
@@ -431,8 +436,8 @@ fn sequence_rollover_is_not_an_invented_transaction_epoch() {
         .iter()
         .find(|r| r.confirms[0].witness.header().sequence() == 15)
         .unwrap();
-    assert_eq!(zero.status, "candidate_confirmation");
-    assert_eq!(fifteen.status, "ambiguous");
+    assert_eq!(zero.verdict.status().as_str(), "candidate");
+    assert_eq!(fifteen.verdict.status().as_str(), "ambiguous");
     assert_eq!(fifteen.confirms.len(), 2);
     assert_eq!(fifteen.targets.len(), 2);
 }
@@ -447,13 +452,17 @@ fn malformed_confirm_controls_broadcast_and_bad_uns_remain_unclassified() {
     ] {
         let rows = candidates(&[app(&[bad], 0), app(&["solicited_target"], 1)]);
         no_candidate(&rows);
-        assert!(rows.iter().any(|r| r.status == "unclassified"), "{bad}");
+        assert!(
+            rows.iter()
+                .any(|r| r.verdict.status().as_str() == "unsupported"),
+            "{bad}"
+        );
     }
     let rows = candidates(&[app(&["solicited_confirm"], 0), app(&["target_bad_uns"], 1)]);
     no_candidate(&rows);
     assert!(rows
         .iter()
-        .any(|r| r.reason == "dnp3_application_control_function_conflict"));
+        .any(|r| r.verdict.reason() == "dnp3_application_control_function_conflict"));
 }
 
 #[test]
@@ -503,7 +512,7 @@ fn transport_wrap_and_reordered_duplicates_preserve_selected_header_and_all_pack
         ),
     ];
     let rows = candidates(&apps);
-    assert_eq!(rows[0].status, "candidate_confirmation");
+    assert_eq!(rows[0].verdict.status().as_str(), "candidate");
     let w = &rows[0].targets[0].witness;
     assert_eq!(w.header_bytes().data(), &[0xe5, 0x81, 0, 0]);
     assert_eq!(w.packets(), vec![id(20), id(21), id(22), id(23)]);
@@ -552,7 +561,7 @@ fn missing_or_conflicting_transport_bytes_never_create_a_target() {
         assert!(data(&apps[1]).fragments().is_empty());
         assert!(!data(&apps[1]).issues().is_empty());
         let rows = candidates(&apps);
-        assert_eq!(rows[0].status, "unmatched_confirmation");
+        assert_eq!(rows[0].verdict.status().as_str(), "incomplete");
     }
 }
 
@@ -564,15 +573,17 @@ fn invalid_witness_taints_only_its_flow_without_using_its_forged_key() {
     apps.push(app_at(&["target_bad_uns"], 1, 30, 0));
     let rows = candidates(&apps);
     no_candidate(&rows);
-    assert!(rows.iter().any(|r| r.status == "ambiguous"));
+    assert!(rows
+        .iter()
+        .any(|r| r.verdict.status().as_str() == "ambiguous"));
     apps[2].flow = 1;
     let rows = candidates(&apps);
     assert!(rows
         .iter()
-        .any(|r| r.flow == 0 && r.status == "candidate_confirmation"));
+        .any(|r| r.flow == 0 && r.verdict.status().as_str() == "candidate"));
     assert!(rows
         .iter()
-        .any(|r| r.flow == 1 && r.status == "unclassified"));
+        .any(|r| r.flow == 1 && r.verdict.status().as_str() == "unsupported"));
 }
 
 #[test]
@@ -583,7 +594,7 @@ fn unsupported_secure_context_is_not_silently_removed_from_the_identifier_pool()
     no_candidate(&rows);
     assert!(rows
         .iter()
-        .any(|r| r.reason == "dnp3_authentication_workflow_opaque"));
+        .any(|r| r.verdict.reason() == "dnp3_authentication_workflow_opaque"));
 }
 
 #[test]
@@ -593,7 +604,7 @@ fn object_payload_does_not_become_a_decoded_value_through_confirmation_correlati
         app(&["target_unknown_objects"], 1),
     ];
     let rows = candidates(&apps);
-    assert_eq!(rows[0].status, "candidate_confirmation");
+    assert_eq!(rows[0].verdict.status().as_str(), "candidate");
     assert_eq!(
         rows[0].targets[0].witness.header_bytes().data(),
         &[0xe5, 0x81, 0, 0]
@@ -615,7 +626,7 @@ fn fcb_and_fcv_do_not_select_a_partner_or_infer_link_state() {
         ("confirm_link_confirmed", "target_link_confirmed"),
     ] {
         let rows = candidates(&[app(&[confirm], 0), app(&[target], 1)]);
-        assert_eq!(rows[0].status, "candidate_confirmation");
+        assert_eq!(rows[0].verdict.status().as_str(), "candidate");
     }
 }
 
@@ -628,7 +639,7 @@ fn invalid_capture_direction_and_outer_protocol_label_are_explicit() {
         no_candidate(&rows);
         assert!(rows
             .iter()
-            .any(|r| r.reason == "dnp3_confirmation_application_scope_invalid"));
+            .any(|r| r.verdict.reason() == "dnp3_confirmation_application_scope_invalid"));
     }
     let mut apps = pair();
     apps[1].protocol = "modbus";
@@ -660,7 +671,7 @@ fn the_same_numeric_flow_from_different_captures_cannot_pair() {
     };
     apps[1].data = ApplicationData::Dnp3(dnp3::decode(&stream, &Limits::default()).unwrap());
     let rows = candidates(&apps);
-    assert_eq!(rows[0].status, "unmatched_confirmation");
+    assert_eq!(rows[0].verdict.status().as_str(), "incomplete");
 }
 
 #[test]
@@ -708,7 +719,7 @@ fn all_budget_values_below_the_first_success_are_explicit_limits() {
             };
             match correlate::dnp3_confirmation_candidates(&apps, &limits, ATTESTED) {
                 Ok(rows) => {
-                    assert_eq!(rows[0].status, "candidate_confirmation");
+                    assert_eq!(rows[0].verdict.status().as_str(), "candidate");
                     true
                 }
                 Err(error) => {
@@ -733,7 +744,10 @@ fn application_list_order_does_not_change_candidate_selection() {
     let a = candidates(&apps);
     apps.reverse();
     let b = candidates(&apps);
-    assert_eq!(a[0].status, b[0].status);
+    assert_eq!(
+        a[0].verdict.status().as_str(),
+        b[0].verdict.status().as_str()
+    );
     assert_eq!(a[0].confirms[0].witness, b[0].confirms[0].witness);
     assert_eq!(a[0].targets[0].witness, b[0].targets[0].witness);
     assert_eq!(b[0].confirms[0].reference.application, 1);
@@ -751,7 +765,7 @@ fn fixed_capture_reaches_engine_and_deterministic_root_json_with_exact_timestamp
     assert!(a.dnp3_confirmation_error.is_none());
     assert_eq!(a.dnp3_confirmation_candidates.len(), 1);
     let row = &a.dnp3_confirmation_candidates[0];
-    assert_eq!(row.status, "candidate_confirmation");
+    assert_eq!(row.verdict.status().as_str(), "candidate");
     assert_eq!(row.targets[0].witness.packets()[0].frame, 4);
     assert_eq!(row.confirms[0].witness.packets()[0].frame, 5);
     assert_eq!(row.targets[0].witness.packets()[0].record_offset, 234);
@@ -762,8 +776,11 @@ fn fixed_capture_reaches_engine_and_deterministic_root_json_with_exact_timestamp
     );
     assert_eq!(a.packets[3].metadata.timestamp.unwrap().ticks, 4_000_000);
     assert_eq!(a.packets[4].metadata.timestamp.unwrap().ticks, 5_000_000);
-    assert!(a.transactions.iter().any(|t| t.status == "confirmation"
-        && t.reason == "fragment_confirmation_observed_pairing_not_implemented"));
+    assert!(a
+        .transactions
+        .iter()
+        .any(|t| t.verdict.status().as_str() == "observed"
+            && t.verdict.reason() == "fragment_confirmation_observed_pairing_not_implemented"));
     let json = report::analysis(&a, false);
     assert_eq!(json, report::analysis(&b, false));
     let encoded = json::document(json.encode());
@@ -790,12 +807,21 @@ fn timestamps_and_capture_order_are_not_confirmation_matching_inputs() {
     changed[321..325].copy_from_slice(&1u32.to_le_bytes());
     let reversed = engine::analyze(&changed, Config::default()).unwrap();
     assert_eq!(
-        baseline.dnp3_confirmation_candidates[0].status,
-        reversed.dnp3_confirmation_candidates[0].status
+        baseline.dnp3_confirmation_candidates[0]
+            .verdict
+            .status()
+            .as_str(),
+        reversed.dnp3_confirmation_candidates[0]
+            .verdict
+            .status()
+            .as_str()
     );
     assert_eq!(
-        reversed.dnp3_confirmation_candidates[0].status,
-        "candidate_confirmation"
+        reversed.dnp3_confirmation_candidates[0]
+            .verdict
+            .status()
+            .as_str(),
+        "candidate"
     );
 }
 
@@ -839,7 +865,7 @@ fn real_cli_emits_the_additive_section_without_changing_the_capture() {
     let report = json::document(&output.stdout);
     assert_eq!(
         report.str_at("dnp3_confirmation_candidates[0].status"),
-        "candidate_confirmation"
+        "candidate"
     );
     report.array_at("transaction_candidates");
     assert_eq!(std::fs::read(&path).unwrap(), bytes);
@@ -872,19 +898,19 @@ fn invalid_fragment_taints_only_its_capture_and_numeric_flow() {
     let rows = candidates(&apps);
     assert_eq!(
         rows.iter()
-            .filter(|row| row.status == "candidate_confirmation")
+            .filter(|row| row.verdict.status().as_str() == "candidate")
             .count(),
         1
     );
     assert_eq!(
         rows.iter()
-            .filter(|row| row.status == "unclassified")
+            .filter(|row| row.verdict.status().as_str() == "unsupported")
             .count(),
         1
     );
     assert!(rows
         .iter()
-        .find(|row| row.status == "candidate_confirmation")
+        .find(|row| row.verdict.status().as_str() == "candidate")
         .unwrap()
         .unclassified_fragments
         .is_empty());
@@ -933,12 +959,12 @@ fn invalid_fragment_with_unknown_capture_scope_is_explicit_and_conservative() {
     apps.push(bad);
     let rows = candidates(&apps);
     no_candidate(&rows);
+    assert!(rows.iter().any(
+        |row| row.verdict.reason() == "unverified_fragment_capture_scope_unknown_in_same_flow"
+    ));
     assert!(rows
         .iter()
-        .any(|row| row.reason == "unverified_fragment_capture_scope_unknown_in_same_flow"));
-    assert!(rows
-        .iter()
-        .any(|row| row.status == "unclassified" && row.error.is_some()));
+        .any(|row| row.verdict.status().as_str() == "unsupported" && row.error.is_some()));
 }
 
 #[test]
@@ -950,6 +976,6 @@ fn without_its_flow_a_confirmation_context_is_ambiguous() {
     )
     .unwrap();
     assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0].status, "ambiguous");
+    assert_eq!(rows[0].verdict.status().as_str(), "ambiguous");
     no_candidate(&rows);
 }

@@ -29,6 +29,9 @@ fn frames(packets: &[PacketId]) -> Frames {
 fn error_kind(error: &Error) -> String {
     format!("{}({})", error.code.as_str(), error.field)
 }
+fn error_parts(error: &Error) -> (&'static str, &'static str) {
+    (error.code.as_str(), error.field)
+}
 fn flow_id(flow: &FlowResult) -> FlowId {
     FlowId {
         section: flow.key.scope.section,
@@ -178,7 +181,14 @@ fn packets(facts: &mut Facts, analysis: &Analysis) {
             }),
         );
         for warning in &packet.warnings {
-            observe(facts, frame, Observation::Diagnostic(warning.to_string()));
+            observe(facts, frame, Observation::Diagnostic((*warning).to_owned()));
+        }
+        if let Some(error) = &packet.tunnel_rejection {
+            let name = named(
+                pcap_evidence_core::pipeline::DiagnosticKind::TunnelRejected.as_str(),
+                Some(error_parts(error)),
+            );
+            observe(facts, frame, Observation::Diagnostic(name));
         }
         for hop in &packet.tunnel_path {
             observe(facts, frame, Observation::Tunnel(hop.clone()));
@@ -217,14 +227,8 @@ fn packets(facts: &mut Facts, analysis: &Analysis) {
                 );
                 continue;
             }
-            // A rejection carries either a rendered `Error` or a bare reason code.
-            Disposition::Rejected { code, detail } => {
-                let kind = diagnostic_kind(detail);
-                if kind == *detail {
-                    (*code).to_owned()
-                } else {
-                    kind
-                }
+            Disposition::Rejected { reason, error } => {
+                named(reason, error.as_ref().map(error_parts))
             }
             Disposition::FragmentIncomplete { reason } => (*reason).to_owned(),
             disposition @ Disposition::Ambiguous { .. } => disposition.as_str().to_owned(),
@@ -537,8 +541,8 @@ fn transactions(facts: &mut Facts, analysis: &Analysis, flows: &[FlowId]) {
                 unclassified,
             },
             Value::Verdict(Verdict {
-                status: transaction.status.to_owned(),
-                reason: transaction.reason.to_owned(),
+                status: transaction.verdict.status().as_str().to_owned(),
+                reason: transaction.verdict.reason().to_owned(),
             }),
         );
     }
@@ -570,7 +574,7 @@ fn confirmations(facts: &mut Facts, analysis: &Analysis, flows: &[FlowId]) {
             let key = (Facet::Dnp3UnverifiedFragments, Subject::Flow(flow));
             match facts.entry(key).or_insert_with(|| Value::List(Vec::new())) {
                 Value::List(reasons) => {
-                    reasons.push(candidate.reason.to_owned());
+                    reasons.push(candidate.verdict.reason().to_owned());
                     reasons.sort();
                 }
                 other => panic!("snapshot view: {other:?}"),
@@ -611,8 +615,8 @@ fn confirmations(facts: &mut Facts, analysis: &Analysis, flows: &[FlowId]) {
             Facet::Dnp3ConfirmationVerdict,
             subject,
             Value::Verdict(Verdict {
-                status: candidate.status.to_owned(),
-                reason: candidate.reason.to_owned(),
+                status: candidate.verdict.status().as_str().to_owned(),
+                reason: candidate.verdict.reason().to_owned(),
             }),
         );
     }

@@ -29,20 +29,23 @@ def provenance(node: object, packets: list[dict]) -> int:
     """Independently reconstruct every exported byte range from original packets."""
     checked = 0
     if isinstance(node, dict):
-        if {"length", "sha256", "spans"}.issubset(node):
+        if {"byte_length", "reconstructed_sha256", "spans"}.issubset(node):
+            # v2 evidence: every integer of a span is a decimal string.
             rebuilt = bytearray()
             cursor = 0
             for span in node["spans"]:
-                assert span["start"] == cursor < span["end"]
-                packet = packets[span["packet"]["frame"] - 1]
-                assert int(span["packet"]["record_offset"]) == packet["offset"]
-                count = span["end"] - span["start"]
-                raw = packet["data"][span["packet_start"] : span["packet_start"] + count]
+                start, end = int(span["start"]), int(span["end"])
+                packet_start = int(span["packet_start"])
+                assert start == cursor < end
+                packet = packets[int(span["frame"]) - 1]
+                assert int(span["record_offset"]) == packet["offset"]
+                count = end - start
+                raw = packet["data"][packet_start : packet_start + count]
                 assert len(raw) == count
                 rebuilt.extend(raw)
-                cursor = span["end"]
-            assert cursor == node["length"]
-            assert hashlib.sha256(rebuilt).hexdigest() == node["sha256"]
+                cursor = end
+            assert cursor == int(node["byte_length"])
+            assert hashlib.sha256(rebuilt).hexdigest() == node["reconstructed_sha256"]
             if "hex" in node:
                 assert rebuilt.hex() == node["hex"]
             checked += 1
@@ -81,8 +84,7 @@ def check(binary: Path) -> dict:
                 a["metadata"]["interface"] == b["interface"]
                 and a["metadata"]["section"] == b["section"]
             )
-            stamp = a["metadata"]["timestamp"]
-            assert (stamp["unix_ns_exact"] if stamp else None) == b["ns"]
+            assert a["metadata"]["timestamp"]["unix_ns"] == b["ns"]
         inspected += 1
     proof_spans = 0
     for name in ["dnp3_tcp.pcap", "modbus_tcp.pcap", "ipv4_fragments.pcap", "conflicting_tcp.pcap"]:
@@ -97,7 +99,10 @@ def check(binary: Path) -> dict:
         if name == "dnp3_tcp.pcap":
             messages = [m for a in native["applications"] for m in a["data"].get("messages", [])]
             assert sorted(m["class"] for m in messages) == ["request", "response", "unsolicited"]
-            assert any(t["status"] == "candidate_pair" for t in native["transaction_candidates"])
+            assert any(
+                (t["status"], t["reason"]) == ("candidate", "matching_identifiers_not_causality")
+                for t in native["transaction_candidates"]
+            )
             labeled = run(
                 binary,
                 "analyze",

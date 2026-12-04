@@ -22,7 +22,7 @@ fn real_cli_inspects_and_does_not_modify_source() {
     out.expect_success();
     let report = json::document(&out.stdout);
     assert_eq!(
-        report.str_at("records[1].body.metadata.timestamp.unix_ns_exact"),
+        report.str_at("records[1].body.metadata.timestamp.unix_ns"),
         "1700000000123456789"
     );
     assert_eq!(std::fs::read(&capture).unwrap(), data);
@@ -82,7 +82,7 @@ fn cli_index_verify_and_packet_lookup() {
         "1",
     ]);
     assert!(packet.success());
-    assert_eq!(json::document(&packet.stdout).u64_at("length"), 50);
+    assert_eq!(json::document(&packet.stdout).str_at("length"), "50");
 }
 #[test]
 fn require_clean_returns_diagnostic_status_without_hiding_report() {

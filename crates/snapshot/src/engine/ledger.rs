@@ -14,91 +14,64 @@ use pcap_evidence_core::tunnel::TunnelHop;
 use pcap_evidence_core::wire::Datagram;
 use pcap_evidence_core::wire::UdpDatagram;
 use pcap_evidence_core::{Error, ErrorCode, Result};
-use std::borrow::Cow;
 
-/// How the snapshot reports a diagnostic kind.
+/// How the snapshot reports a diagnostic kind. Names come from the one
+/// vocabulary, [`DiagnosticKind::as_str`].
 enum Rendering {
     /// A warning on each packet.
     Warning(&'static str),
-    /// A rejecting disposition for each packet.
-    Rejected { code: &'static str, detail: String },
+    /// A rejecting disposition for each packet, with the decoder's error.
+    Rejected {
+        reason: &'static str,
+        error: Option<Error>,
+    },
     /// An incomplete fragment set.
     Fragment(&'static str),
 }
 
-/// The snapshot's v1 names. Kinds that only a layered walk produces (with
-/// `Config::tunnels`) use the stream engine's names; kinds of a resetting or
-/// history walk are errors.
+/// Which kinds the snapshot reports, and how. Kinds of a resetting or history
+/// walk are errors.
 fn render(diagnostic: &Diagnostic) -> Result<Rendering> {
     use DiagnosticKind as K;
-    let rejected = || -> Result<Rendering> {
-        let error = diagnostic
-            .error
-            .as_ref()
-            .ok_or_else(|| diagnostic.kind.unexpected())?;
-        Ok(Rendering::Rejected {
-            code: error.code.as_str(),
-            detail: error.to_string(),
-        })
+    let kind = diagnostic.kind;
+    let rejected = |error: Option<Error>| Rendering::Rejected {
+        reason: kind.as_str(),
+        error,
     };
-    Ok(match diagnostic.kind {
-        // Parity row "diagnostic name: a packet without a timestamp".
-        K::TimestampAbsent => Rendering::Warning("capture_timestamp_absent"),
-        // Parity row "diagnostic name: a timestamp that is not a whole number
-        // of nanoseconds".
-        K::TimestampNotExact => Rendering::Warning("timestamp_not_exact_in_nanoseconds"),
-        K::SnaplenTruncated => Rendering::Warning("snaplen_truncated_packet"),
-        K::LinkDecode | K::TransportRejected => rejected()?,
-        K::IpChecksumInvalid => Rendering::Warning("invalid_ipv4_checksum_observed"),
-        K::IpChecksumRejected => Rendering::Rejected {
-            code: "checksum",
-            detail: "IPv4 checksum rejected by configured policy".into(),
-        },
-        K::FragmentIncomplete => Rendering::Fragment(
-            diagnostic
-                .fragment
-                .ok_or_else(|| diagnostic.kind.unexpected())?,
-        ),
-        K::TcpChecksumInvalid => Rendering::Warning("invalid_tcp_checksum_observed"),
-        K::TcpChecksumUnchecked => Rendering::Warning("unsupported_tcp_checksum_operands"),
-        K::UdpChecksumInvalid => Rendering::Warning("invalid_udp_checksum_observed"),
-        K::UdpChecksumUnchecked => Rendering::Warning("unsupported_udp_checksum_operands"),
-        K::Normalization | K::OuterUdpRejected | K::MetadataRejected => rejected()?,
-        K::OuterUdpChecksumInvalid => Rendering::Warning("invalid_outer_udp_checksum_observed"),
-        K::OuterUdpChecksumUnchecked => {
-            Rendering::Warning("unsupported_outer_udp_checksum_operands")
+    let with_error = || -> Result<Rendering> {
+        let error = diagnostic.error.clone().ok_or_else(|| kind.unexpected())?;
+        Ok(rejected(Some(error)))
+    };
+    Ok(match kind {
+        K::TimestampAbsent
+        | K::TimestampNotExact
+        | K::SnaplenTruncated
+        | K::IpChecksumInvalid
+        | K::TcpChecksumInvalid
+        | K::TcpChecksumUnchecked
+        | K::UdpChecksumInvalid
+        | K::UdpChecksumUnchecked
+        | K::OuterUdpChecksumInvalid
+        | K::OuterUdpChecksumUnchecked
+        | K::MetadataChecksumUnsupported
+        | K::FragmentContextEvicted => Rendering::Warning(kind.as_str()),
+        K::LinkDecode
+        | K::TransportRejected
+        | K::Normalization
+        | K::OuterUdpRejected
+        | K::MetadataRejected
+        | K::TunnelRejected => with_error()?,
+        K::IpChecksumRejected | K::TunnelDepthLimit | K::MetadataChecksumRejected => rejected(None),
+        K::FragmentIncomplete => {
+            Rendering::Fragment(diagnostic.fragment.ok_or_else(|| kind.unexpected())?)
         }
-        K::TunnelDepthLimit => Rendering::Rejected {
-            code: "tunnel_depth_limit",
-            detail: "tunnel_depth_limit".into(),
-        },
-        K::TunnelRejected => Rendering::Rejected {
-            code: TUNNEL_REJECTED,
-            detail: format!(
-                "tunnel_candidate_rejected:{}",
-                diagnostic
-                    .error
-                    .as_ref()
-                    .ok_or_else(|| diagnostic.kind.unexpected())?
-            ),
-        },
-        K::MetadataChecksumUnsupported => {
-            Rendering::Warning("unsupported_transport_checksum_operands")
-        }
-        K::MetadataChecksumRejected => Rendering::Rejected {
-            code: "unsupported_transport_checksum_operands",
-            detail: "unsupported_transport_checksum_operands".into(),
-        },
-        K::FragmentContextEvicted => Rendering::Warning("fragment_context_evicted"),
         K::TunnelScopeLimit
         | K::FragmentContextsReset
         | K::FragmentContextReset
         | K::NotTcp
-        | K::TransportNotTcp => return Err(diagnostic.kind.unexpected()),
+        | K::TransportNotTcp => return Err(kind.unexpected()),
     })
 }
-
-const TUNNEL_REJECTED: &str = "tunnel_candidate_rejected";
 
 fn warning(kind: DiagnosticKind) -> Result<&'static str> {
     let diagnostic = Diagnostic {
@@ -166,17 +139,13 @@ impl PacketObserver for Ledger<'_> {
                 "noncontiguous packet numbering",
             ));
         }
-        let mut warnings: Vec<Cow<'static, str>> = start
-            .packet
-            .warnings
-            .iter()
-            .map(|w| Cow::Borrowed(w.code))
-            .collect();
+        let mut warnings: Vec<&'static str> =
+            start.packet.warnings.iter().map(|w| w.code).collect();
         if start.snaplen_truncated() {
-            warnings.push(Cow::Borrowed(warning(DiagnosticKind::SnaplenTruncated)?));
+            warnings.push(warning(DiagnosticKind::SnaplenTruncated)?);
         }
         if let Some(kind) = start.timestamp_diagnostic() {
-            warnings.push(Cow::Borrowed(warning(kind)?));
+            warnings.push(warning(kind)?);
         }
         self.packets.push(PacketObservation {
             id: start.id,
@@ -188,6 +157,7 @@ impl PacketObserver for Ledger<'_> {
             disposition: Disposition::Pending,
             warnings,
             tunnel_path: Vec::new(),
+            tunnel_rejection: None,
         });
         Ok(())
     }
@@ -207,13 +177,13 @@ impl PacketObserver for Ledger<'_> {
     fn diagnostic(&mut self, diagnostic: Diagnostic) -> Result<()> {
         match render(&diagnostic)? {
             Rendering::Warning(name) => each_packet(&mut self.packets, &diagnostic.packets, |p| {
-                p.warnings.push(Cow::Borrowed(name));
+                p.warnings.push(name);
             }),
-            Rendering::Rejected { code, detail } => {
+            Rendering::Rejected { reason, error } => {
                 each_packet(&mut self.packets, &diagnostic.packets, |p| {
                     p.disposition = Disposition::Rejected {
-                        code,
-                        detail: detail.clone(),
+                        reason,
+                        error: error.clone(),
                     };
                 })
             }
@@ -287,9 +257,10 @@ impl PacketObserver for Ledger<'_> {
                 Assignment::Ambiguous { candidate_flow_ids } => Disposition::Ambiguous {
                     flows: candidate_flow_ids.clone(),
                 },
+                // No connection generation can safely take the segment.
                 Assignment::Unassigned { reason } => Disposition::Rejected {
-                    code: reason,
-                    detail: "cannot safely assign a connection generation".into(),
+                    reason,
+                    error: None,
                 },
             };
         })
@@ -302,12 +273,13 @@ impl PacketObserver for Ledger<'_> {
             p.transport = Some("udp");
             // A layered walk still delivers a UDP datagram whose tunnel
             // candidate it rejected; the rejection stays on the packet.
-            if let Disposition::Rejected {
-                code: TUNNEL_REJECTED,
-                detail,
-            } = std::mem::replace(&mut p.disposition, Disposition::Udp)
-            {
-                p.warnings.push(Cow::Owned(detail));
+            match std::mem::replace(&mut p.disposition, Disposition::Udp) {
+                Disposition::Rejected { reason, error }
+                    if reason == DiagnosticKind::TunnelRejected.as_str() =>
+                {
+                    p.tunnel_rejection = error;
+                }
+                _ => {}
             }
         })?;
         // Parity row "UDP payload evidence": only a datagram on a configured

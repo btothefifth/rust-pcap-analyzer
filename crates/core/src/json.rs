@@ -23,6 +23,14 @@ impl Json {
     pub fn string(value: impl Into<String>) -> Self {
         Self::String(value.into())
     }
+    /// An integer under the output integer rule ([`Integer`]).
+    pub fn int<T: Integer>(value: T) -> Self {
+        value.json()
+    }
+    /// [`Json::int`], or `null` for `None`.
+    pub fn opt_int<T: Integer>(value: Option<T>) -> Self {
+        value.map_or(Self::Null, Integer::json)
+    }
     pub fn encode(&self) -> String {
         let mut out = String::new();
         self.render(&mut out);
@@ -147,6 +155,40 @@ fn escape(value: &str, out: &mut String) {
     }
     out.push('"');
 }
+/// The output integer rule of the v2 schemas: a value whose Rust type is at
+/// most 32 bits wide is a JSON number; every wider integer (`u64`, `i64`,
+/// `usize`, `i128`, ...) is a decimal string, because JSON consumers such as
+/// JavaScript cannot hold a 64-bit integer exactly. The rule follows the type,
+/// not the value: a `usize` index is a string even when it is small.
+pub trait Integer: Copy {
+    fn json(self) -> Json;
+}
+macro_rules! narrow {
+    ($($t:ty),*) => {$(
+        impl Integer for $t {
+            fn json(self) -> Json {
+                Json::Number(u64::from(self))
+            }
+        }
+    )*};
+}
+macro_rules! wide {
+    ($($t:ty),*) => {$(
+        impl Integer for $t {
+            fn json(self) -> Json {
+                Json::String(self.to_string())
+            }
+        }
+    )*};
+}
+narrow!(u8, u16, u32);
+wide!(u64, usize, i64, i128, u128, isize);
+impl<T: Integer> Integer for &T {
+    fn json(self) -> Json {
+        (*self).json()
+    }
+}
+
 impl From<u64> for Json {
     fn from(v: u64) -> Self {
         Self::Number(v)

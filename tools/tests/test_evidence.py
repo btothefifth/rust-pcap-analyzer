@@ -65,7 +65,7 @@ def event(
     kind, data, *, session=None, protocol=None, evidence=None, related=None, status="observed"
 ):
     return dict(
-        schema="pcap-evidence.event.v1",
+        schema="pcap-evidence.event.v2",
         run_id="test",
         sequence="0",
         kind=kind,
@@ -87,10 +87,13 @@ def event_fixture(source):
     data.pop("ticks")
     data.pop("resolution")
     data.pop("offset_seconds")
-    data["raw_timestamp"] = {
-        "ticks": str(packet.ticks),
-        "resolution_code": packet.resolution,
-        "offset_seconds": str(packet.offset),
+    data["timestamp"] = {
+        "unix_ns": data.pop("timestamp_ns"),
+        "raw": {
+            "ticks": str(packet.ticks),
+            "resolution_code": packet.resolution,
+            "offset_seconds": str(packet.offset),
+        },
     }
     ref = dict(frame="1", record_offset="24")
     ev = dict(
@@ -370,7 +373,7 @@ class IndexTests(unittest.TestCase):
 
     def test_time_exact_above_javascript_integer_limit(self):
         self.make()
-        ns = self.events[1]["data"]["timestamp_ns"]
+        ns = self.events[1]["data"]["timestamp"]["unix_ns"]
         self.assertEqual(len(list(query(self.db, protocol="dns", start_ns=ns, end_ns=ns))), 2)
         self.assertEqual(list(query(self.db, protocol="dns", start_ns=str(int(ns) + 1))), [])
 

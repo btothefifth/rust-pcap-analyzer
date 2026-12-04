@@ -183,8 +183,8 @@ fn modbus_read_mapping_retains_conditional_boundary_and_both_witnesses() {
     // Keep the original monotonic record timestamps after the permutation.
     mid[106..114].copy_from_slice(&full[316..324]);
     mid[181..189].copy_from_slice(&full[392..400]);
-    for (bytes, status) in [
-        (&full, "candidate_pair"),
+    for (bytes, reason) in [
+        (&full, "matching_identifiers_not_causality"),
         (&mid, "candidate_unverified_boundary"),
     ] {
         let out = run(bytes, StreamConfig::default());
@@ -198,7 +198,8 @@ fn modbus_read_mapping_retains_conditional_boundary_and_both_witnesses() {
         assert!(json
             .find_all("read_mapping")
             .iter()
-            .any(|mapping| mapping.member_is("status", status)));
+            .any(|mapping| mapping.member_is("status", "candidate")
+                && mapping.member_is("reason", reason)));
         assert!(json.any_member("quantity", &9u64));
         assert!(json.any_member("padding_checked", &true));
     }
@@ -215,9 +216,9 @@ fn competing_modbus_observations_withhold_only_the_affected_group() {
         let root = pcap_evidence::engine::analyze(&bytes, Default::default()).unwrap();
         assert!(
             root.transactions.iter().any(|tx| if paired {
-                tx.status == "candidate_pair"
+                tx.verdict == pcap_evidence::correlate::Verdict::Pair
             } else {
-                tx.reason == "competing_modbus_observation"
+                tx.verdict.reason() == "competing_observation"
             }),
             "{fixture}"
         );
@@ -300,17 +301,17 @@ fn modbus_mapping_references_resolve_to_both_wire_values() {
                 assert_eq!(field(&event.data, "role"), &Json::from(role));
                 &event.evidence.spans
             } else {
-                let Json::Number(app) = field(reference, "application") else {
+                let Json::String(app) = field(reference, "application") else {
                     panic!("missing application")
                 };
-                let Json::Number(index) = field(reference, "message") else {
+                let Json::String(index) = field(reference, "message") else {
                     panic!("missing message")
                 };
-                let ApplicationData::Modbus(data) = &snapshot.applications()[*app as usize].data
-                else {
+                let (app, index): (usize, usize) = (app.parse().unwrap(), index.parse().unwrap());
+                let ApplicationData::Modbus(data) = &snapshot.applications()[app].data else {
                     panic!("wrong protocol")
                 };
-                let message = &data.messages[*index as usize];
+                let message = &data.messages[index];
                 assert_eq!(message.role.as_str(), role);
                 message.raw.spans()
             };
@@ -346,7 +347,7 @@ fn uncertain_tcp_data_blocks_affected_generations_and_preserves_a_successor() {
     let pairs: Vec<_> = snapshot
         .transactions
         .iter()
-        .filter(|tx| tx.status == "candidate_pair")
+        .filter(|tx| tx.verdict == pcap_evidence::correlate::Verdict::Pair)
         .collect();
     assert_eq!(pairs.len(), 1);
     assert_eq!(
@@ -403,7 +404,7 @@ fn device_competitors_and_echo_disagreements_reach_both_correlators() {
     };
     let root_groups: Vec<_> = root_txs
         .iter()
-        .filter(|t| field(t, "status") != &Json::from("unclassified"))
+        .filter(|t| field(t, "status") != &Json::from("unsupported"))
         .collect();
     let stream = run(&bytes, Default::default());
     let groups: Vec<_> = stream
@@ -427,8 +428,8 @@ fn device_competitors_and_echo_disagreements_reach_both_correlators() {
     }
     for i in [4, 5, 7] {
         assert_eq!(
-            field(root_groups[i], "status"),
-            &Json::from("candidate_pair")
+            field(root_groups[i], "reason"),
+            &Json::from("matching_identifiers_not_causality")
         );
         assert_eq!(groups[i].status, EvidenceStatus::Candidate);
     }
@@ -1256,9 +1257,11 @@ fn ipv6_tunnel_loss_survives_fragment_set_refusal() {
         // from configuration only.
         config.base.modbus_ports = vec![502, 1502];
         let events = run(capture, config).events;
-        let refused = events
-            .iter()
-            .any(|e| e.data_json().encode().contains("(fragment_sets)"));
+        let refused = events.iter().any(|e| {
+            e.data_json()
+                .encode()
+                .contains("\"field\":\"fragment_sets\"")
+        });
         assert_eq!(refused, slots == 1);
         let mappings: Vec<_> = events
             .iter()
@@ -1753,7 +1756,7 @@ fn late_server_syn_excludes_predecessor_data_without_losing_the_response() {
         assert!(root
             .transactions
             .iter()
-            .any(|t| t.status == "candidate_pair"));
+            .any(|t| t.verdict == pcap_evidence::correlate::Verdict::Pair));
         let events = run(&raw, c).events;
         assert!(events
             .iter()
@@ -1798,7 +1801,7 @@ fn fin_uses_the_stream_lower_bound_before_and_after_the_syn_ack() {
             assert!(snapshot
                 .transactions
                 .iter()
-                .any(|t| t.status == "candidate_pair"));
+                .any(|t| t.verdict == pcap_evidence::correlate::Verdict::Pair));
             let events = run(&source, config).events;
             assert!(events
                 .iter()
@@ -2078,14 +2081,14 @@ mod provisional_transport {
                     assert_eq!(
                         root.transactions
                             .iter()
-                            .any(|t| t.status == "candidate_pair"),
+                            .any(|t| t.verdict == pcap_evidence::correlate::Verdict::Pair),
                         verified
                     );
                     assert_eq!(
                         run(&source, c).events.iter().any(|e| {
                             e.kind() == EventKind::Transaction
                                 && json::document(e.data_json().encode())
-                                    .any_member("status", "candidate_pair")
+                                    .any_member("reason", "matching_identifiers_not_causality")
                         }),
                         verified
                     );
@@ -2298,7 +2301,7 @@ mod provisional_transport {
             assert_eq!(
                 root.transactions
                     .iter()
-                    .any(|t| t.status == "candidate_pair"),
+                    .any(|t| t.verdict == pcap_evidence::correlate::Verdict::Pair),
                 paired
             );
         }
@@ -2872,33 +2875,20 @@ fn both_engines_apply_one_confirmation_context_rule() {
             .iter()
             .find(|e| e.kind() == EventKind::Dnp3Confirmation)
             .unwrap_or_else(|| panic!("{name}: a stream confirmation event"));
-        let expected = match candidate.status {
-            "candidate_confirmation" => EvidenceStatus::Candidate,
-            "unmatched_confirmation" => EvidenceStatus::Incomplete,
-            "ambiguous" => EvidenceStatus::Ambiguous,
-            other => panic!("{name}: {other}"),
-        };
-        assert_eq!(event.status, expected, "{name}");
-        if candidate.status != "candidate_confirmation" {
-            assert!(
-                event
-                    .data
-                    .encode()
-                    .contains(&format!("\"reason\":\"{}\"", candidate.reason)),
-                "{name}: {}",
-                candidate.reason
-            );
-        }
-        seen.push(candidate.status);
+        // One vocabulary: the stream event carries the snapshot verdict's
+        // status and reason.
+        assert_eq!(event.status, candidate.verdict.status(), "{name}");
+        assert!(
+            event
+                .data
+                .encode()
+                .contains(&format!("\"reason\":\"{}\"", candidate.verdict.reason())),
+            "{name}: {}",
+            candidate.verdict.reason()
+        );
+        seen.push(candidate.verdict.status().as_str());
     }
-    assert_eq!(
-        seen,
-        [
-            "candidate_confirmation",
-            "ambiguous",
-            "candidate_confirmation"
-        ]
-    );
+    assert_eq!(seen, ["candidate", "ambiguous", "candidate"]);
 }
 
 /// A DNP3 decoder budget failure aborts the run instead of leaving the

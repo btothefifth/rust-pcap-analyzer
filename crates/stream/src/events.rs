@@ -1,9 +1,14 @@
-//! Versioned events. All 64/128-bit identities, positions and times are decimal
-//! strings so JavaScript/JSON consumers cannot silently round them.
+//! Versioned events (`pcap-evidence.event.v2`). Integers follow the output
+//! integer rule ([`pcap_evidence_core::json::Integer`]): types of at most 32
+//! bits are JSON numbers, every wider integer (identities, positions, times,
+//! counters, budgets) is a decimal string so JavaScript/JSON consumers cannot
+//! silently round it.
 use crate::{Error, ErrorCode, Result};
 /// The evidence record and its JSON projection live in the kernel so that sinks
 /// which only project bytes do not need this crate.
 pub use pcap_evidence_core::provenance::{packet_ref, Evidence};
+/// The one status vocabulary, shared with the snapshot report.
+pub use pcap_evidence_core::status::EvidenceStatus;
 use pcap_evidence_core::time::Timestamp;
 use pcap_evidence_core::{json::Json, provenance::PacketId, sha256};
 use std::io::Write;
@@ -13,30 +18,9 @@ mod payload;
 pub use message::*;
 pub use payload::*;
 
-pub const SCHEMA: &str = "pcap-evidence.event.v1";
-pub const HASH_DOMAIN: &[u8] = b"pcap-evidence/event/v1\0";
+pub const SCHEMA: &str = "pcap-evidence.event.v2";
+pub const HASH_DOMAIN: &[u8] = b"pcap-evidence/event/v2\0";
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum EvidenceStatus {
-    Observed,
-    Candidate,
-    Ambiguous,
-    Incomplete,
-    Unsupported,
-    Rejected,
-}
-impl EvidenceStatus {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Observed => "observed",
-            Self::Candidate => "candidate",
-            Self::Ambiguous => "ambiguous",
-            Self::Incomplete => "incomplete",
-            Self::Unsupported => "unsupported",
-            Self::Rejected => "rejected",
-        }
-    }
-}
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum EventKind {
     CaptureStart,
@@ -337,7 +321,7 @@ impl<'a> CapturedPacket<'a> {
                         && p.data_offset == self.data_offset
                         && p.link_type == self.link_type
                         && p.raw_timestamp == self.timestamp
-                        && p.timestamp_ns == self.time
+                        && p.timestamp_ns() == self.time
                         && p.packet_sha256 == self.sha256
                         && usize::try_from(p.captured_length).is_ok_and(|n| n == self.data.len())
                 }

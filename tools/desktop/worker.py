@@ -18,7 +18,7 @@ from .resources import ResourceGuard, WorkerStopped, publish_state
 from .storage import MIN_JOB_BUDGET
 from .store import initialize
 
-DOMAIN = b"pcap-evidence/event/v1\0"
+DOMAIN = b"pcap-evidence/event/v2\0"
 
 
 def state(path, value):
@@ -38,7 +38,7 @@ def inspection_lines(source, run_id):
         nonlocal seq, previous
         seq += 1
         ev = dict(
-            schema="pcap-evidence.event.v1",
+            schema="pcap-evidence.event.v2",
             run_id=run_id,
             sequence=str(seq),
             kind=kind,
@@ -89,13 +89,15 @@ def inspection_lines(source, run_id):
                     "link_type": p.link,
                     "section": p.section,
                     "interface": p.interface,
-                    "timestamp_ns": r["timestamp_ns"],
-                    "raw_timestamp": None
-                    if p.ticks is None
-                    else {
-                        "ticks": str(p.ticks),
-                        "resolution_code": p.resolution,
-                        "offset_seconds": str(p.offset),
+                    "timestamp": {
+                        "unix_ns": r["timestamp_ns"],
+                        "raw": None
+                        if p.ticks is None
+                        else {
+                            "ticks": str(p.ticks),
+                            "resolution_code": p.resolution,
+                            "offset_seconds": str(p.offset),
+                        },
                     },
                     "packet_sha256": r["packet_sha256"],
                     "warnings": [],

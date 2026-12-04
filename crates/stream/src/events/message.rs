@@ -82,7 +82,7 @@ impl Dnp3FragmentSemantics {
     /// The fragment as one of its message's `object_semantic_subsets`.
     pub fn json(&self) -> Json {
         Json::object([
-            ("fragment_index", self.fragment_index.into()),
+            ("fragment_index", Json::int(self.fragment_index)),
             ("object_fields", self.object_fields.clone()),
             ("application_workflow", self.application_workflow.clone()),
         ])
@@ -91,7 +91,7 @@ impl Dnp3FragmentSemantics {
     pub fn unmatched_json(&self) -> Json {
         Json::object([
             ("layer", "application_fragment".into()),
-            ("fragment_index", self.fragment_index.into()),
+            ("fragment_index", Json::int(self.fragment_index)),
             (
                 "reason",
                 "unmatched_or_conflicting_application_fragment".into(),
@@ -119,7 +119,7 @@ pub struct Dnp3FragmentEvidence {
 impl Dnp3FragmentEvidence {
     pub fn json(&self) -> Json {
         Json::object([
-            ("fragment_index", self.fragment_index.into()),
+            ("fragment_index", Json::int(self.fragment_index)),
             ("control", self.control.into()),
             ("function", self.function.into()),
             ("sequence", self.sequence.into()),

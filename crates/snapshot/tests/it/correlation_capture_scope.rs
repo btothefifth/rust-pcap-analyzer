@@ -59,7 +59,9 @@ fn modbus_transaction_candidates_separate_capture_identity_from_flow_numbers() {
     )
     .unwrap();
     assert_eq!(cross.len(), 2);
-    assert!(cross.iter().all(|row| row.status != "candidate_pair"));
+    assert!(cross
+        .iter()
+        .all(|row| row.verdict != pcap_evidence::correlate::Verdict::Pair));
     let same = correlate::transactions(
         &[request_a, response_a, request_b, response_b],
         &Limits::default(),
@@ -67,7 +69,9 @@ fn modbus_transaction_candidates_separate_capture_identity_from_flow_numbers() {
     )
     .unwrap();
     assert_eq!(same.len(), 2);
-    assert!(same.iter().all(|row| row.status == "candidate_pair"));
+    assert!(same
+        .iter()
+        .all(|row| row.verdict == pcap_evidence::correlate::Verdict::Pair));
 }
 
 #[test]
@@ -90,10 +94,12 @@ fn mixed_or_absent_modbus_capture_scope_is_unclassified() {
             correlate::BoundaryEvidence::AttestedByCaller,
         )
         .unwrap();
-        assert!(rows.iter().all(|row| row.status != "candidate_pair"));
         assert!(rows
             .iter()
-            .any(|row| row.reason == "modbus_transaction_capture_scope_invalid"));
+            .all(|row| row.verdict != pcap_evidence::correlate::Verdict::Pair));
+        assert!(rows
+            .iter()
+            .any(|row| row.verdict.reason() == "modbus_transaction_capture_scope_invalid"));
     }
 }
 
@@ -109,21 +115,21 @@ fn modbus_pairing_requires_consistent_application_metadata() {
         let valid = correlate::transactions(
             &[request.clone(), response.clone()],
             &Limits::default(),
-            correlate::BoundaryEvidence::AttestedByCaller,
+            pcap_evidence::correlate::BoundaryEvidence::AttestedByCaller,
         )
         .unwrap();
-        assert_eq!(valid[0].status, "candidate_pair");
+        assert_eq!(valid[0].verdict, pcap_evidence::correlate::Verdict::Pair);
         response.direction = direction;
         let same = correlate::transactions(
             &[request, response],
             &Limits::default(),
-            correlate::BoundaryEvidence::AttestedByCaller,
+            pcap_evidence::correlate::BoundaryEvidence::AttestedByCaller,
         )
         .unwrap();
-        assert_eq!(same[0].status, "ambiguous");
+        assert_eq!(same[0].verdict.status().as_str(), "ambiguous");
         assert_eq!(
-            same[0].reason,
-            "modbus_request_response_capture_directions_not_opposite"
+            same[0].verdict.reason(),
+            "request_response_capture_directions_not_opposite"
         );
     }
     for request_side in [false, true] {
@@ -138,11 +144,15 @@ fn modbus_pairing_requires_consistent_application_metadata() {
             let rows = correlate::transactions(
                 &pair,
                 &Limits::default(),
-                correlate::BoundaryEvidence::AttestedByCaller,
+                pcap_evidence::correlate::BoundaryEvidence::AttestedByCaller,
             )
             .unwrap();
-            assert!(rows.iter().all(|row| row.status != "candidate_pair"));
-            assert!(rows.iter().any(|row| row.status == "unclassified"));
+            assert!(rows
+                .iter()
+                .all(|row| row.verdict != pcap_evidence::correlate::Verdict::Pair));
+            assert!(rows
+                .iter()
+                .any(|row| row.verdict.status().as_str() == "unsupported"));
         }
     }
 }

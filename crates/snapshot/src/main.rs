@@ -276,25 +276,25 @@ fn run(args: Args) -> Result<i32> {
                 let frame = args.frame.ok_or_else(|| usage("missing frame"))?;
                 let data = index.packet(frame)?;
                 Json::object([
-                    ("schema", "pcap-evidence.packet.v1".into()),
+                    ("schema", "pcap-evidence.packet.v2".into()),
                     (
                         "capture_sha256",
                         sha256::hex(&sha256::digest(&input)).into(),
                     ),
-                    ("frame", frame.into()),
-                    ("length", data.len().into()),
+                    ("frame", Json::int(frame)),
+                    ("length", Json::int(data.len())),
                     ("packet_sha256", sha256::hex(&sha256::digest(data)).into()),
                     ("packet_hex", sha256::hex(data).into()),
                 ])
             } else {
                 Json::object([
-                    ("schema", "pcap-evidence.index-verification.v1".into()),
+                    ("schema", "pcap-evidence.index-verification.v2".into()),
                     ("verified", true.into()),
                     (
                         "capture_sha256",
                         sha256::hex(&index.index().source_sha256()).into(),
                     ),
-                    ("packets", index.index().entries().len().into()),
+                    ("packets", Json::int(index.index().entries().len())),
                 ])
             };
             emit(value, args.output.as_deref())?;
@@ -326,7 +326,7 @@ fn main() {
     let code = match parse_args(args).and_then(run) {
         Ok(code) => code,
         Err(e) => {
-            eprintln!("{}", Json::object([("error", report::error(&e))]).encode());
+            eprintln!("{}", pcap_evidence_core::cli::error_line(&e));
             match e.code {
                 ErrorCode::Usage | ErrorCode::InvalidLabel => 2,
                 ErrorCode::Io | ErrorCode::OutputExists => 3,

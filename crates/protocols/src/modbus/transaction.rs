@@ -154,7 +154,7 @@ impl Summary {
     pub fn read_mapping(
         &self,
         response: &Self,
-        status: &str,
+        verdict: crate::transaction::Verdict,
         request_ref: Json,
         response_ref: Json,
     ) -> Option<Json> {
@@ -173,7 +173,7 @@ impl Summary {
             *function <= 2,
             *start,
             *count,
-            status,
+            verdict,
             request_ref,
             response_ref,
         ))
@@ -369,7 +369,7 @@ fn matches_v2(request: &str, response: &str) -> bool {
 pub fn pair_projection(
     request: &str,
     response: &str,
-    status: &str,
+    verdict: crate::transaction::Verdict,
     request_ref: Json,
     response_ref: Json,
 ) -> Option<Json> {
@@ -382,7 +382,7 @@ pub fn pair_projection(
         bits,
         start,
         count,
-        status,
+        verdict,
         request_ref,
         response_ref,
     ))
@@ -392,12 +392,13 @@ fn read_mapping_json(
     bits: bool,
     start: u16,
     count: u16,
-    status: &str,
+    verdict: crate::transaction::Verdict,
     request_ref: Json,
     response_ref: Json,
 ) -> Json {
     Json::object([
-        ("status", status.into()),
+        ("status", verdict.status().as_str().into()),
+        ("reason", verdict.reason().into()),
         ("request", request_ref),
         ("response", response_ref),
         ("starting_address_zero_based", start.into()),

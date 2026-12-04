@@ -473,7 +473,7 @@ fn render<'a>(
         })
         .collect();
     let result = Json::object([
-        ("schema", "pcap-evidence.modbus-alternatives.v1".into()),
+        ("schema", "pcap-evidence.modbus-alternatives.v2".into()),
         (
             "selection",
             if role == Role::Unknown {
@@ -489,7 +489,7 @@ fn render<'a>(
     match result.encoded_len_bounded(limits.max_json_bytes) {
         Ok(_) => result,
         Err(e) => Json::object([
-            ("schema", "pcap-evidence.modbus-alternatives.v1".into()),
+            ("schema", "pcap-evidence.modbus-alternatives.v2".into()),
             ("status", "limit_exceeded".into()),
             ("error", crate::report::error_json(&e)),
         ]),

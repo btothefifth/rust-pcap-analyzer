@@ -16,6 +16,14 @@ pub enum ProbeStrength {
     /// A complete frame with every link CRC checked; still not authentication.
     CompleteFrameChecksums,
 }
+impl ProbeStrength {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::HeaderStructure => "header_structure",
+            Self::CompleteFrameChecksums => "complete_frame_checksums",
+        }
+    }
+}
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ProbeResult {
     NoMatch,

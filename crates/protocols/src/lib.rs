@@ -42,3 +42,4 @@ pub use api::probe::{
 pub use api::reader::{Reader, Short};
 pub use api::traits::{Correlator, Decoder, Framer, Framing, Projection, Session};
 pub use api::ProtocolId;
+pub use pcap_evidence_core::status::EvidenceStatus;

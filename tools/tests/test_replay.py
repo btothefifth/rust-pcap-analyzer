@@ -97,7 +97,7 @@ class ReplayTests(unittest.TestCase):
     def test_forged_timestamp_rehashed_log_disagrees_with_canonical_producer(self):
         self.database.unlink()
         forged = copy.deepcopy(self.events)
-        forged[1]["data"]["timestamp_ns"] = "123"
+        forged[1]["data"]["timestamp"]["unix_ns"] = "123"
         build(io.BytesIO(chain(forged)), self.database, source=self.source)
         with (
             patch("tools.evidence.index.subprocess.run", side_effect=self.mock),

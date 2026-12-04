@@ -8,11 +8,12 @@
 //! with a group. A driver states what it knows about each message's context
 //! ([`Context`]); the rules are the same for every driver.
 //!
-//! The result is a typed [`Verdict`] per transaction. Each driver renders it in
-//! its own output vocabulary; nothing here is an output string. A candidate is
-//! an identifier relation inside one flow, never proof of receipt, causality or
-//! an attack.
+//! The result is a typed [`Verdict`] per transaction. [`Verdict::status`] and
+//! [`Verdict::reason`] are its one output vocabulary, which both engines
+//! render. A candidate is an identifier relation inside one flow, never proof
+//! of receipt, causality or an attack.
 use crate::{Error, Limits, Result};
+use pcap_evidence_core::status::EvidenceStatus;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Which list of a transaction a message belongs to.
@@ -102,6 +103,69 @@ pub enum Verdict {
     MissingInTransportLoss(Side),
     /// One message that does not enter pairing.
     Single(Single),
+}
+
+impl Verdict {
+    /// The verdict's status, from the one status vocabulary.
+    pub fn status(self) -> EvidenceStatus {
+        self.vocabulary().0
+    }
+    /// The verdict's reason: one name per verdict, the same for every engine
+    /// and protocol. A [`Single::Unverified`] reason is the failed check's
+    /// field label.
+    pub fn reason(self) -> &'static str {
+        self.vocabulary().1
+    }
+    /// The one table from verdict to status and reason.
+    fn vocabulary(self) -> (EvidenceStatus, &'static str) {
+        use EvidenceStatus::{Ambiguous, Candidate, Incomplete, Observed, Rejected, Unsupported};
+        match self {
+            Self::Pair => (Candidate, "matching_identifiers_not_causality"),
+            Self::PairUnverifiedBoundary => (Candidate, "candidate_unverified_boundary"),
+            Self::Inconsistent => (Rejected, "inconsistent_response"),
+            Self::Ambiguous(Ambiguity::CompetingObservation) => {
+                (Ambiguous, "competing_observation")
+            }
+            Self::Ambiguous(Ambiguity::IdentifierReuse) => (Ambiguous, "identifier_reuse"),
+            Self::Ambiguous(Ambiguity::DirectionsNotOpposite) => (
+                Ambiguous,
+                "request_response_capture_directions_not_opposite",
+            ),
+            Self::Unanswered => (Incomplete, "response_not_observed"),
+            Self::Orphan => (Incomplete, "request_not_observed"),
+            Self::MissingInTransportLoss(Side::Response) => {
+                (Incomplete, "response_may_lie_in_transport_loss")
+            }
+            Self::MissingInTransportLoss(Side::Request) => {
+                (Incomplete, "request_may_lie_in_transport_loss")
+            }
+            Self::Single(single) => match single {
+                Single::Incomplete => (Incomplete, "application_fragments_missing"),
+                Single::Unverified(field) => (Unsupported, field),
+                Single::NoResponseExpected => {
+                    (Observed, "captured_function_explicitly_suppresses_response")
+                }
+                Single::Unsolicited => (Observed, "no_request_required"),
+                Single::Confirmation => (
+                    Observed,
+                    "fragment_confirmation_observed_pairing_not_implemented",
+                ),
+                Single::UnsupportedFunctionOrRole => {
+                    (Unsupported, "function_or_role_not_supported")
+                }
+                Single::TransportDiscontinuity => (Incomplete, "transport_discontinuity"),
+                Single::CaptureScopeInvalid => {
+                    (Unsupported, "modbus_transaction_capture_scope_invalid")
+                }
+                Single::MetadataMismatch => (Unsupported, "modbus_mbap_metadata_mismatch"),
+                Single::UnpairableShapeOrRole => (
+                    Unsupported,
+                    "invalid_or_unsupported_pdu_shape_or_endpoint_role",
+                ),
+                Single::AmbiguousContext => (Ambiguous, "ambiguous_stream_context"),
+            },
+        }
+    }
 }
 
 /// What the driver knows about one message's context.

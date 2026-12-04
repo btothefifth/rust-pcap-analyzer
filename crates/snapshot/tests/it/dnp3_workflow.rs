@@ -175,12 +175,12 @@ fn all_broadcast_addresses_are_explicit_and_not_pairable() {
         let transactions = correlate::transactions(
             &[application(&[name], 0)],
             &Limits::default(),
-            correlate::BoundaryEvidence::AttestedByCaller,
+            pcap_evidence::correlate::BoundaryEvidence::AttestedByCaller,
         )
         .unwrap();
-        assert_eq!(transactions[0].status, "unclassified");
+        assert_eq!(transactions[0].verdict.status().as_str(), "unsupported");
         assert_eq!(
-            transactions[0].reason,
+            transactions[0].verdict.reason(),
             "dnp3_pairing_non_individual_address"
         );
     }
@@ -381,7 +381,9 @@ fn request_response_pairs_require_addresses_sequence_function_and_directions() {
     )
     .unwrap();
     assert_eq!(t.len(), 2);
-    assert!(t.iter().all(|t| t.status == "candidate_pair"));
+    assert!(t
+        .iter()
+        .all(|t| t.verdict == pcap_evidence::correlate::Verdict::Pair));
     let same_direction = [
         application(&["class_scan_15"], 0),
         application(&["event_response_15"], 0),
@@ -389,13 +391,13 @@ fn request_response_pairs_require_addresses_sequence_function_and_directions() {
     let t = correlate::transactions(
         &same_direction,
         &Limits::default(),
-        correlate::BoundaryEvidence::AttestedByCaller,
+        pcap_evidence::correlate::BoundaryEvidence::AttestedByCaller,
     )
     .unwrap();
-    assert_eq!(t[0].status, "ambiguous");
+    assert_eq!(t[0].verdict.status().as_str(), "ambiguous");
     assert_eq!(
-        t[0].reason,
-        "dnp3_request_response_capture_directions_not_opposite"
+        t[0].verdict.reason(),
+        "request_response_capture_directions_not_opposite"
     );
 }
 
@@ -412,7 +414,9 @@ fn multiple_outstations_do_not_share_sequence_namespaces() {
     )
     .unwrap();
     assert_eq!(t.len(), 2);
-    assert!(t.iter().all(|t| t.status == "candidate_pair"));
+    assert!(t
+        .iter()
+        .all(|t| t.verdict == pcap_evidence::correlate::Verdict::Pair));
 }
 
 #[test]
@@ -424,10 +428,15 @@ fn sequence_rollover_is_valid_but_reuse_stays_ambiguous() {
     let t = correlate::transactions(
         &a,
         &Limits::default(),
-        correlate::BoundaryEvidence::AttestedByCaller,
+        pcap_evidence::correlate::BoundaryEvidence::AttestedByCaller,
     )
     .unwrap();
-    assert_eq!(t.iter().filter(|t| t.status == "candidate_pair").count(), 2);
+    assert_eq!(
+        t.iter()
+            .filter(|t| t.verdict == pcap_evidence::correlate::Verdict::Pair)
+            .count(),
+        2
+    );
     let a = [
         application(&["class_scan_15", "event_scan_0", "class_scan_15"], 0),
         application(&["event_response_15", "empty_response_0"], 1),
@@ -435,21 +444,49 @@ fn sequence_rollover_is_valid_but_reuse_stays_ambiguous() {
     let t = correlate::transactions(
         &a,
         &Limits::default(),
-        correlate::BoundaryEvidence::AttestedByCaller,
+        pcap_evidence::correlate::BoundaryEvidence::AttestedByCaller,
     )
     .unwrap();
-    assert_eq!(t.iter().filter(|t| t.status == "candidate_pair").count(), 1);
-    assert_eq!(t.iter().filter(|t| t.status == "ambiguous").count(), 1);
+    assert_eq!(
+        t.iter()
+            .filter(|t| t.verdict == pcap_evidence::correlate::Verdict::Pair)
+            .count(),
+        1
+    );
+    assert_eq!(
+        t.iter()
+            .filter(|t| t.verdict.status().as_str() == "ambiguous")
+            .count(),
+        1
+    );
 }
 
 #[test]
 fn unmatched_no_response_confirm_and_unsolicited_are_not_fabricated_pairs() {
     for (name, direction, expected) in [
-        ("class_scan_15", 0, "unanswered"),
-        ("event_response_15", 1, "orphan_response"),
-        ("no_response_control", 0, "no_response_expected"),
-        ("confirm_unsolicited", 0, "confirmation"),
-        ("unsolicited_event", 1, "unsolicited"),
+        ("class_scan_15", 0, ("incomplete", "response_not_observed")),
+        (
+            "event_response_15",
+            1,
+            ("incomplete", "request_not_observed"),
+        ),
+        (
+            "no_response_control",
+            0,
+            (
+                "observed",
+                "captured_function_explicitly_suppresses_response",
+            ),
+        ),
+        (
+            "confirm_unsolicited",
+            0,
+            (
+                "observed",
+                "fragment_confirmation_observed_pairing_not_implemented",
+            ),
+        ),
+        ("unsolicited_event", 1, ("observed", "no_request_required")),
     ] {
         let t = correlate::transactions(
             &[application(&[name], direction)],
@@ -458,7 +495,11 @@ fn unmatched_no_response_confirm_and_unsolicited_are_not_fabricated_pairs() {
         )
         .unwrap();
         assert_eq!(t.len(), 1);
-        assert_eq!(t[0].status, expected, "{name}");
+        assert_eq!(
+            (t[0].verdict.status().as_str(), t[0].verdict.reason()),
+            expected,
+            "{name}"
+        );
     }
 }
 
@@ -481,7 +522,9 @@ fn forged_metadata_or_link_direction_cannot_authorize_pairing() {
         correlate::BoundaryEvidence::AttestedByCaller,
     )
     .unwrap();
-    assert!(t.iter().all(|t| t.status != "candidate_pair"));
+    assert!(t
+        .iter()
+        .all(|t| t.verdict != pcap_evidence::correlate::Verdict::Pair));
 }
 
 #[test]
@@ -713,10 +756,10 @@ fn complete_message_pairing_preserves_in_assembly_transport_retransmissions() {
     let rows = correlate::transactions(
         &[response],
         &Limits::default(),
-        correlate::BoundaryEvidence::AttestedByCaller,
+        pcap_evidence::correlate::BoundaryEvidence::AttestedByCaller,
     )
     .unwrap();
-    assert_eq!(rows[0].status, "orphan_response");
+    assert_eq!(rows[0].verdict.status().as_str(), "incomplete");
 }
 
 fn application_from_capture(
@@ -764,7 +807,9 @@ fn transaction_keys_separate_capture_hashes_even_with_identical_numeric_flows() 
     )
     .unwrap();
     assert_eq!(mismatch.len(), 2);
-    assert!(mismatch.iter().all(|row| row.status != "candidate_pair"));
+    assert!(mismatch
+        .iter()
+        .all(|row| row.verdict != pcap_evidence::correlate::Verdict::Pair));
     let complete = correlate::transactions(
         &[request_a, response_a, request_b, response_b],
         &Limits::default(),
@@ -772,7 +817,9 @@ fn transaction_keys_separate_capture_hashes_even_with_identical_numeric_flows() 
     )
     .unwrap();
     assert_eq!(complete.len(), 2);
-    assert!(complete.iter().all(|row| row.status == "candidate_pair"));
+    assert!(complete
+        .iter()
+        .all(|row| row.verdict == pcap_evidence::correlate::Verdict::Pair));
 }
 
 #[test]
@@ -827,7 +874,7 @@ fn without_its_flow_an_application_has_no_verified_boundary() {
         correlate::BoundaryEvidence::AttestedByCaller,
     )
     .unwrap();
-    assert_eq!(attested[0].status, "candidate_pair");
+    assert_eq!(attested[0].verdict, correlate::Verdict::Pair);
     let missing = correlate::transactions(
         &a,
         &Limits::default(),
@@ -835,7 +882,9 @@ fn without_its_flow_an_application_has_no_verified_boundary() {
     )
     .unwrap();
     assert!(
-        missing.iter().all(|t| t.status != "candidate_pair"),
+        missing
+            .iter()
+            .all(|t| t.verdict != correlate::Verdict::Pair),
         "{missing:?}"
     );
 }

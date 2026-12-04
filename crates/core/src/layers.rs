@@ -195,6 +195,7 @@ fn mpls(raw: &EvidenceBytes, mut scope: Scope, partial: bool) -> Result<Decoded>
 fn wireless(link: u32, raw: &EvidenceBytes, mut scope: Scope, partial: bool) -> Result<Decoded> {
     let b = raw.data();
     let mut start = 0usize;
+    let mut radiotap_length = 0u16;
     let mut end = b.len();
     let mut flags = 0u8;
     if link == 127 {
@@ -202,7 +203,8 @@ fn wireless(link: u32, raw: &EvidenceBytes, mut scope: Scope, partial: bool) -> 
         if b[0] != 0 {
             return Err(malformed("radiotap", "unsupported version"));
         }
-        start = usize::from(u16::from_le_bytes([b[2], b[3]]));
+        radiotap_length = u16::from_le_bytes([b[2], b[3]]);
+        start = usize::from(radiotap_length);
         if start < 8 {
             return Err(malformed("radiotap", "invalid header length"));
         }
@@ -252,7 +254,7 @@ fn wireless(link: u32, raw: &EvidenceBytes, mut scope: Scope, partial: bool) -> 
             data: Json::object([
                 ("reason", reason.into()),
                 ("frame_control", fc.into()),
-                ("radiotap_length", start.into()),
+                ("radiotap_length", radiotap_length.into()),
             ]),
         })
     };
@@ -572,7 +574,8 @@ pub fn transport_metadata(d: &Datagram) -> Result<Option<(&'static str, Json)>> 
                     return Err(Error::limit("sctp_chunks"));
                 }
                 need(b, p + 4, "sctp_chunk")?;
-                let n = usize::from(u16be(b, p + 2));
+                let length = u16be(b, p + 2);
+                let n = usize::from(length);
                 if n < 4 {
                     return Err(malformed("sctp_chunk", "length smaller than header"));
                 }
@@ -593,7 +596,7 @@ pub fn transport_metadata(d: &Datagram) -> Result<Option<(&'static str, Json)>> 
                 chunks.push(Json::object([
                     ("type", b[p].into()),
                     ("flags", b[p + 1].into()),
-                    ("length", n.into()),
+                    ("length", length.into()),
                     ("data_header", data),
                 ]));
                 p += (n + 3) & !3;

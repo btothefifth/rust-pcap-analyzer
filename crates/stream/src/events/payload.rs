@@ -1,5 +1,7 @@
 //! Typed event data, one type per event kind. [`Payload::json`] renders the
-//! v1 `data` member: the field names, order and JSON types are the schema's.
+//! v2 `data` member: the field names, order and JSON types are the schema's.
+//! Integers follow the output integer rule
+//! ([`pcap_evidence_core::json::Integer`]); errors are `{"code", "field"}`.
 //!
 //! Fields hold the values the stream computed. A nested projection made by
 //! another crate's typed decoder (core's link and transport metadata, the
@@ -17,6 +19,7 @@ use pcap_evidence_core::{
     time::Timestamp,
     tunnel::TunnelPath,
     wire::{Endpoint, Scope},
+    Error,
 };
 use pcap_evidence_protocols::ProbeStrength;
 use std::net::IpAddr;
@@ -74,7 +77,7 @@ impl Payload {
         }
     }
 
-    /// The v1 `data` member.
+    /// The v2 `data` member.
     pub fn json(&self) -> Json {
         match self {
             Self::CaptureStart(p) => p.json(),
@@ -153,14 +156,8 @@ payload_from!(
     Boundary(Boundary),
 );
 
-fn decimal(n: impl ToString) -> Json {
-    n.to_string().into()
-}
-fn optional_decimal<T: ToString>(n: Option<T>) -> Json {
-    n.map_or(Json::Null, decimal)
-}
 fn decimals<'a>(ids: impl IntoIterator<Item = &'a u64>) -> Json {
-    Json::array(ids.into_iter().map(decimal))
+    Json::array(ids.into_iter().map(Json::int))
 }
 
 /// `capture.start`.
@@ -206,17 +203,17 @@ pub struct CaptureComplete {
 impl CaptureComplete {
     pub fn json(&self) -> Json {
         Json::object([
-            ("source_bytes", decimal(self.source_bytes)),
+            ("source_bytes", Json::int(self.source_bytes)),
             ("source_sha256", sha256::hex(&self.source_sha256).into()),
-            ("records", decimal(self.records)),
-            ("packets", decimal(self.packets)),
-            ("events", decimal(self.events)),
-            ("degraded_events", decimal(self.degraded_events)),
-            ("windows", decimal(self.windows)),
-            ("peak_active_keys", self.peak_active_keys.into()),
+            ("records", Json::int(self.records)),
+            ("packets", Json::int(self.packets)),
+            ("events", Json::int(self.events)),
+            ("degraded_events", Json::int(self.degraded_events)),
+            ("windows", Json::int(self.windows)),
+            ("peak_active_keys", Json::int(self.peak_active_keys)),
             (
                 "peak_retained_tcp_payload",
-                self.peak_retained_tcp_payload.into(),
+                Json::int(self.peak_retained_tcp_payload),
             ),
             ("complete_container_read", true.into()),
             ("complete_protocol_history", false.into()),
@@ -227,15 +224,16 @@ impl CaptureComplete {
 /// `capture.aborted`: binds only the consumed prefix.
 #[derive(Clone, Debug)]
 pub struct CaptureAborted {
-    pub reason: String,
+    /// The error that stopped the run.
+    pub error: Error,
     pub consumed_bytes: u64,
     pub consumed_prefix_sha256: [u8; 32],
 }
 impl CaptureAborted {
     pub fn json(&self) -> Json {
         Json::object([
-            ("reason", self.reason.clone().into()),
-            ("consumed_bytes", decimal(self.consumed_bytes)),
+            ("error", self.error.json()),
+            ("consumed_bytes", Json::int(self.consumed_bytes)),
             (
                 "consumed_prefix_sha256",
                 sha256::hex(&self.consumed_prefix_sha256).into(),
@@ -250,17 +248,18 @@ impl CaptureAborted {
 pub struct Metadata {
     pub record_offset: u64,
     pub record_length: usize,
-    /// The record kind as v1 renders it (its `Debug` form).
-    pub kind: String,
+    /// The record kind's name
+    /// ([`pcap_evidence_core::capture::RecordKind::as_str`]).
+    pub kind: &'static str,
     pub record_sha256: [u8; 32],
     pub secrets_redacted: bool,
 }
 impl Metadata {
     pub fn json(&self) -> Json {
         Json::object([
-            ("record_offset", decimal(self.record_offset)),
-            ("record_length", decimal(self.record_length)),
-            ("kind", self.kind.clone().into()),
+            ("record_offset", Json::int(self.record_offset)),
+            ("record_length", Json::int(self.record_length)),
+            ("kind", self.kind.into()),
             ("record_sha256", sha256::hex(&self.record_sha256).into()),
             ("secrets_redacted", self.secrets_redacted.into()),
         ])
@@ -279,36 +278,34 @@ pub struct PacketObserved {
     pub link_type: u32,
     pub section: u32,
     pub interface: u32,
-    /// Exact Unix nanoseconds, when the timestamp has them.
-    pub timestamp_ns: Option<i128>,
+    /// The capture's clock for the packet, as recorded.
     pub raw_timestamp: Option<Timestamp>,
     pub packet_sha256: [u8; 32],
     pub warnings: Vec<&'static str>,
     pub snaplen_truncated: bool,
 }
 impl PacketObserved {
+    /// Exact Unix nanoseconds, when the timestamp has them.
+    pub fn timestamp_ns(&self) -> Option<i128> {
+        self.raw_timestamp.and_then(|t| t.unix_nanos().ok())
+    }
+    /// `timestamp` is the one packet time ([`pcap_evidence_core::time::json`]):
+    /// the raw clock and its exact projection, whose `unix_ns` is
+    /// [`Self::timestamp_ns`].
     pub fn json(&self) -> Json {
-        let raw_timestamp = self.raw_timestamp.map_or(Json::Null, |t| {
-            Json::object([
-                ("ticks", decimal(t.ticks)),
-                (
-                    "resolution_code",
-                    t.resolution.to_pcapng().map_or(Json::Null, Json::from),
-                ),
-                ("offset_seconds", decimal(t.offset_seconds)),
-            ])
-        });
         Json::object([
-            ("frame", decimal(self.frame)),
-            ("record_offset", decimal(self.record_offset)),
-            ("data_offset", decimal(self.data_offset)),
+            ("frame", Json::int(self.frame)),
+            ("record_offset", Json::int(self.record_offset)),
+            ("data_offset", Json::int(self.data_offset)),
             ("captured_length", self.captured_length.into()),
             ("original_length", self.original_length.into()),
             ("link_type", self.link_type.into()),
             ("section", self.section.into()),
             ("interface", self.interface.into()),
-            ("timestamp_ns", optional_decimal(self.timestamp_ns)),
-            ("raw_timestamp", raw_timestamp),
+            (
+                "timestamp",
+                pcap_evidence_core::time::json(self.raw_timestamp),
+            ),
             ("packet_sha256", sha256::hex(&self.packet_sha256).into()),
             (
                 "warnings",
@@ -388,7 +385,7 @@ impl Network {
                 ("destination_port", destination.port.into()),
                 ("disposition", (*disposition).into()),
                 ("candidate_sessions", decimals(candidate_sessions)),
-                ("window_id", decimal(window_id)),
+                ("window_id", Json::int(window_id)),
             ]),
             Self::Udp {
                 source,
@@ -400,7 +397,7 @@ impl Network {
                 ("source_port", source.port.into()),
                 ("destination_ip", destination.address.to_string().into()),
                 ("destination_port", destination.port.into()),
-                ("window_id", decimal(window_id)),
+                ("window_id", Json::int(window_id)),
                 ("datagram_local", true.into()),
             ]),
         }
@@ -501,7 +498,7 @@ impl FlowStart {
     pub fn json(&self) -> Json {
         let mut fields = vec![
             ("key", self.key.json()),
-            ("window_id", decimal(self.window_id)),
+            ("window_id", Json::int(self.window_id)),
             ("identity_basis", self.identity_basis.into()),
         ];
         fields.extend(
@@ -549,14 +546,14 @@ impl FlowEnd {
                 ("reason", (*reason).into()),
                 ("closed_observed", (*closed_observed).into()),
                 ("midstream", (*midstream).into()),
-                ("window_id", decimal(window_id)),
-                ("local_generation", decimal(local_generation)),
-                ("first_timestamp_ns", optional_decimal(*first_timestamp_ns)),
-                ("last_timestamp_ns", optional_decimal(*last_timestamp_ns)),
+                ("window_id", Json::int(window_id)),
+                ("local_generation", Json::int(local_generation)),
+                ("first_timestamp_ns", Json::opt_int(*first_timestamp_ns)),
+                ("last_timestamp_ns", Json::opt_int(*last_timestamp_ns)),
             ]),
             Self::Udp { reason, window_id } => Json::object([
                 ("reason", (*reason).into()),
-                ("window_id", decimal(window_id)),
+                ("window_id", Json::int(window_id)),
                 ("transport", "udp".into()),
             ]),
         }
@@ -646,7 +643,7 @@ impl DetectorResult {
             } => Json::object([
                 ("detector", (*detector).into()),
                 ("result", "need_more".into()),
-                ("minimum_total", (*minimum_total).into()),
+                ("minimum_total", Json::int(*minimum_total)),
                 ("probe_budget_exceeded", (*probe_budget_exceeded).into()),
             ]),
             Self::Match {
@@ -657,9 +654,8 @@ impl DetectorResult {
             } => Json::object([
                 ("detector", (*protocol).into()),
                 ("result", "match".into()),
-                // v1 renders the strength's `Debug` form.
-                ("strength", format!("{strength:?}").into()),
-                ("examined_bytes", (*examined_bytes).into()),
+                ("strength", strength.as_str().into()),
+                ("examined_bytes", Json::int(*examined_bytes)),
                 ("reason", (*reason).into()),
             ]),
         }
@@ -714,7 +710,7 @@ impl ProtocolIssue {
             IssueDetail::Fields(fields) => data.extend(fields.iter().cloned()),
             IssueDetail::Dnp3Link { declared_length } => data.extend([
                 ("layer", "link".into()),
-                ("declared_length", optional_decimal(*declared_length)),
+                ("declared_length", Json::opt_int(*declared_length)),
                 (
                     "resynchronization",
                     "not_performed_within_failed_boundary".into(),
@@ -793,10 +789,10 @@ pub struct Dnp3Participant {
 impl Dnp3Participant {
     pub fn json(&self) -> Json {
         Json::object([
-            ("event", decimal(self.event)),
-            ("session", decimal(self.session)),
-            ("window", decimal(self.window)),
-            ("generation", optional_decimal(self.generation)),
+            ("event", Json::int(self.event)),
+            ("session", Json::int(self.session)),
+            ("window", Json::int(self.window)),
+            ("generation", Json::opt_int(self.generation)),
             ("direction", self.direction.into()),
             ("source", self.source.into()),
             ("destination", self.destination.into()),
@@ -845,7 +841,7 @@ impl Dnp3Confirmation {
                     Json::object([("reason", (*reason).into()), ("participant", p.json())])
                 })),
             ),
-            ("unverified_fragments", self.unverified_fragments.into()),
+            ("unverified_fragments", Json::int(self.unverified_fragments)),
             ("generic_transaction_untouched", true.into()),
             ("source_binding", "capture_complete_required".into()),
         ])
@@ -855,7 +851,12 @@ impl Dnp3Confirmation {
 /// `diagnostic`.
 #[derive(Clone, Debug)]
 pub struct Diagnostic {
-    pub reason: String,
+    /// A diagnostic name: a walk diagnostic's
+    /// [`pcap_evidence_core::pipeline::DiagnosticKind::as_str`] or one of the
+    /// stream's own names.
+    pub reason: &'static str,
+    /// The decoder's error, when the diagnostic carries one.
+    pub error: Option<Error>,
     pub detail: DiagnosticDetail,
 }
 /// What a diagnostic carries besides its reason.
@@ -871,23 +872,34 @@ pub enum DiagnosticDetail {
     },
 }
 impl Diagnostic {
-    pub fn new(reason: impl Into<String>, detail: DiagnosticDetail) -> Self {
+    pub fn new(reason: &'static str, detail: DiagnosticDetail) -> Self {
         Self {
-            reason: reason.into(),
+            reason,
+            error: None,
             detail,
         }
     }
+    /// A diagnostic that carries the decoder's `error`.
+    pub fn error(reason: &'static str, error: Error, detail: DiagnosticDetail) -> Self {
+        Self {
+            error: Some(error),
+            ..Self::new(reason, detail)
+        }
+    }
     pub fn json(&self) -> Json {
-        let reason = ("reason", Json::from(self.reason.clone()));
+        let mut data = vec![
+            ("reason", Json::from(self.reason)),
+            ("error", self.error.as_ref().map_or(Json::Null, Error::json)),
+        ];
         match self.detail {
-            DiagnosticDetail::None => Json::object([reason]),
-            DiagnosticDetail::Layer(layer) => Json::object([reason, ("layer", layer.into())]),
-            DiagnosticDetail::Window { window, generation } => Json::object([
-                reason,
-                ("window", window.into()),
-                ("generation", generation.into()),
+            DiagnosticDetail::None => {}
+            DiagnosticDetail::Layer(layer) => data.push(("layer", layer.into())),
+            DiagnosticDetail::Window { window, generation } => data.extend([
+                ("window", Json::int(window)),
+                ("generation", Json::int(generation)),
             ]),
         }
+        Json::object(data)
     }
 }
 
@@ -902,8 +914,8 @@ impl Boundary {
     pub fn json(&self) -> Json {
         Json::object([
             ("reason", self.reason.into()),
-            ("window_id", decimal(self.window_id)),
-            ("last_frame", decimal(self.last_frame)),
+            ("window_id", Json::int(self.window_id)),
+            ("last_frame", Json::int(self.last_frame)),
             ("cross_window_protocol_state_retained", false.into()),
             ("cross_window_retransmission_history_retained", false.into()),
             ("physical_connection_may_continue", true.into()),

@@ -1,71 +1,18 @@
 //! Window-close transaction events from the one transaction correlator,
-//! `pcap_evidence_protocols::transaction`. [`stream_v1`] is the one table from
-//! its typed verdicts to the stream status and reason; [`RecordPairing`] holds
+//! `pcap_evidence_protocols::transaction`, named by the verdict's own
+//! [`Verdict::status`](pcap_evidence_protocols::transaction::Verdict::status) and
+//! [`Verdict::reason`](pcap_evidence_protocols::transaction::Verdict::reason); [`RecordPairing`] holds
 //! the rules for the [`MessageRecord`]s of plugins without typed rules in
 //! `protocols`.
 use super::{MessageRecord, Role, Spent, TransactionCorrelator};
 use crate::{
-    events::{Event, EventSink, EvidenceStatus, Transaction, TransactionDetail},
+    events::{Event, EventSink, Transaction, TransactionDetail},
     Error, Result,
 };
 use pcap_evidence_core::Limits;
 use pcap_evidence_protocols::transaction::{
-    self, Admission, Admitted, Ambiguity, Budget, Context, Input, Pairing, Side, Single, Verdict,
+    self, Admission, Admitted, Budget, Context, Input, Pairing, Side, Single,
 };
-
-/// The stream event v1 status and reason for a correlator verdict.
-pub(super) fn stream_v1(protocol: &str, verdict: Verdict) -> (EvidenceStatus, &'static str) {
-    use EvidenceStatus::{Ambiguous, Candidate, Incomplete, Observed, Rejected, Unsupported};
-    match verdict {
-        Verdict::Pair => (Candidate, "matching_identifiers_not_causality"),
-        Verdict::PairUnverifiedBoundary => (Candidate, "candidate_unverified_boundary"),
-        Verdict::Inconsistent => (Rejected, "inconsistent_response"),
-        Verdict::Ambiguous(Ambiguity::CompetingObservation) => {
-            (Ambiguous, "competing_modbus_observation")
-        }
-        Verdict::Ambiguous(Ambiguity::IdentifierReuse | Ambiguity::DirectionsNotOpposite) => {
-            (Ambiguous, "identifier_reuse_or_direction_conflict")
-        }
-        Verdict::Unanswered => (Incomplete, "unanswered_in_window"),
-        Verdict::Orphan => (Incomplete, "orphan_response"),
-        Verdict::MissingInTransportLoss(Side::Response) => {
-            (Incomplete, "response_may_lie_in_transport_loss")
-        }
-        Verdict::MissingInTransportLoss(Side::Request) => {
-            (Incomplete, "request_may_lie_in_transport_loss")
-        }
-        Verdict::Single(single) => match single {
-            Single::Incomplete => (Incomplete, "application_fragments_missing"),
-            Single::Unverified(field) => (Unsupported, field),
-            Single::NoResponseExpected => {
-                (Observed, "captured_function_explicitly_suppresses_response")
-            }
-            Single::Unsolicited => (Observed, "no_request_required"),
-            Single::Confirmation => (
-                Observed,
-                "fragment_confirmation_observed_pairing_not_implemented",
-            ),
-            Single::UnsupportedFunctionOrRole => (Unsupported, "function_or_role_not_supported"),
-            Single::TransportDiscontinuity => (
-                Incomplete,
-                if protocol == "modbus" {
-                    "modbus_transport_discontinuity"
-                } else {
-                    "transport_discontinuity"
-                },
-            ),
-            Single::CaptureScopeInvalid => {
-                (Unsupported, "modbus_transaction_capture_scope_invalid")
-            }
-            Single::MetadataMismatch => (Unsupported, "modbus_mbap_metadata_mismatch"),
-            Single::UnpairableShapeOrRole => (
-                Unsupported,
-                "invalid_or_unsupported_pdu_shape_or_endpoint_role",
-            ),
-            Single::AmbiguousContext => (Ambiguous, "ambiguous_stream_context"),
-        },
-    }
-}
 
 /// One transaction event. `requests` and `responses` are message event ids,
 /// `competing` the ids of competing observations; `detail` is the pair's
@@ -77,11 +24,10 @@ pub(super) fn transaction_event(
     transaction: &transaction::Transaction<impl Sized, u64, u64>,
     detail: TransactionDetail,
 ) -> Event {
-    let (status, reason) = stream_v1(protocol, transaction.verdict);
     let mut e = Event::new(
-        status,
+        transaction.verdict.status(),
         Transaction {
-            reason,
+            reason: transaction.verdict.reason(),
             correlation_key: key,
             requests: transaction.requests.clone(),
             responses: transaction.responses.clone(),

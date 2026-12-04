@@ -384,13 +384,13 @@ def event_normalize(
                     **kwargs,
                 )
             )
-            time = d.get("raw_timestamp")
+            time = d["timestamp"]["raw"]
             rows.append(
                 observation(
                     "timestamp",
                     key,
                     {
-                        "unix_ns": d.get("timestamp_ns"),
+                        "unix_ns": d["timestamp"]["unix_ns"],
                         "ticks": time["ticks"] if time else None,
                         "resolution": str(time["resolution_code"]) if time else None,
                         "offset_seconds": time["offset_seconds"] if time else None,

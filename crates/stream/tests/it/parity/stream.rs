@@ -90,6 +90,13 @@ fn optional_decimal<T: std::str::FromStr>(json: &Json, key: &str) -> Option<T> {
         other => panic!("stream view: `{key}` is {other:?}"),
     }
 }
+/// The `error` member as `(code, field)`, when present and not null.
+fn error_parts(json: &Json) -> Option<(&str, &str)> {
+    match find(json, "error") {
+        None | Some(Json::Null) => None,
+        Some(error) => Some((text(error, "code"), text(error, "field"))),
+    }
+}
 fn sha_from_hex(hex: &str) -> Sha {
     assert_eq!(hex.len(), 64, "stream view: `{hex}` is not a SHA-256");
     let mut out = [0; 32];
@@ -396,7 +403,7 @@ pub fn reduce(input: &[u8], config: &StreamConfig) -> Facts {
                 if reason == "tcp_generation_payload_uncertain" {
                     continue; // carried by the TcpFlow fact
                 }
-                let kind = diagnostic_kind(reason);
+                let kind = named(reason, error_parts(data));
                 if event.evidence.packets.is_empty() {
                     add_name(&mut facts, Facet::CaptureDiagnostics, capture.clone(), kind);
                 } else {
@@ -480,7 +487,9 @@ pub fn reduce(input: &[u8], config: &StreamConfig) -> Facts {
             EventKind::ProtocolIssue => {
                 let reason = text(data, "reason");
                 let protocol = event.protocol.as_deref().expect("issue protocol");
-                if let Some(cause) = reason.strip_prefix("dnp3_confirmation_fragment_unverified:") {
+                let error = error_parts(data);
+                if reason == "dnp3_confirmation_fragment_unverified" {
+                    let (_, cause) = error.expect("an unverified fragment carries its error");
                     let subject = Subject::Flow(sessions.flow(event));
                     let key = (Facet::Dnp3UnverifiedFragments, subject);
                     match facts.entry(key).or_insert_with(|| Value::List(Vec::new())) {
@@ -491,11 +500,19 @@ pub fn reduce(input: &[u8], config: &StreamConfig) -> Facts {
                         other => panic!("stream view: {other:?}"),
                     }
                 } else {
+                    // An analyzer failure is the error alone, as the snapshot
+                    // engine's failed application is.
+                    let kind = match (reason, error) {
+                        (pcap_evidence_stream::plugin::ANALYZER_REJECTED, Some((code, field))) => {
+                            format!("{code}({field})")
+                        }
+                        _ => named(reason, error),
+                    };
                     add_name(
                         &mut facts,
                         Facet::ProtocolIssues,
                         Subject::Scope(sessions.scope(event)),
-                        format!("{protocol}:{}", diagnostic_kind(reason)),
+                        format!("{protocol}:{kind}"),
                     );
                 }
             }
@@ -712,7 +729,7 @@ fn confirmation(facts: &mut Facts, sessions: &Sessions, event: &Recorded) {
             confirms,
             targets: sorted("targets"),
             excluded,
-            unclassified: narrow(data, "unverified_fragments"),
+            unclassified: decimal(text(data, "unverified_fragments")),
         }),
     );
     put(

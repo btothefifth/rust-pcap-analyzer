@@ -37,7 +37,12 @@ def rust_rows(path: Path):
     with path.open("rb") as f:
         for _, e in ChainReader(f):
             if e["kind"] == "packet.observed":
-                yield {k: e["data"][k] for k in EXACT}
+                data = e["data"]
+                # The event's one packet time carries the exact nanoseconds.
+                yield {
+                    k: data["timestamp"]["unix_ns"] if k == "timestamp_ns" else data[k]
+                    for k in EXACT
+                }
 
 
 def json_rows(path: Path):

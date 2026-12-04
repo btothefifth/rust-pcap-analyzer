@@ -2,10 +2,10 @@
 //!
 //! A row names the captures it applies to (or `*`), the facets, optionally which
 //! subjects, and what each engine reports. `Documented` rows cite
-//! `docs/streaming/CONTRACT.md`. `KnownDivergence` rows were found by running this
-//! harness; they name the package of `docs/implementation/ARCHITECTURE_PLAN.md` that
-//! removes them. Since P4 and P5 every such row differs only in names, which P8
-//! unifies. Delete a row when the test reports that it matches nothing any more.
+//! `docs/streaming/CONTRACT.md`. P8 removed the last undocumented rows, which differed
+//! only in names: both engines now render one diagnostic and one verdict vocabulary, so
+//! those facts compare directly. Delete a row when the test reports that it matches
+//! nothing any more.
 //!
 //! Matching. A difference is accepted when exactly one row matches both of its values.
 //! Set-valued facts (frame observations, issue kinds, selected protocols) reach the
@@ -20,17 +20,9 @@ use super::view::*;
 use std::collections::BTreeSet;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Package {
-    /// One output vocabulary: the two engines' names for the same fact.
-    P8,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Class {
     /// Stated by `docs/streaming/CONTRACT.md` at these lines.
     Documented(&'static str),
-    /// Not documented; the package removes it.
-    KnownDivergence(Package),
 }
 
 pub enum Expect {
@@ -159,18 +151,6 @@ pub fn explain(rows: &[Row], capture: &str, difference: &Difference) -> Result<V
         .ok_or_else(|| "not in the allowlist".to_owned())
 }
 
-/// Whether a P8 naming row accepts `difference` for some capture: the two
-/// engines' names for one verdict, wherever it occurs. For captures outside
-/// the corpus, whose rows could not name them.
-pub fn is_naming(rows: &[Row], difference: &Difference) -> bool {
-    rows.iter().any(|row| {
-        row.class == Class::KnownDivergence(Package::P8)
-            && row.facets.contains(&difference.facet)
-            && row.snapshot.matches(difference.snapshot.as_ref())
-            && row.stream.matches(difference.stream.as_ref())
-    })
-}
-
 fn row(
     facets: &'static [Facet],
     snapshot: Expect,
@@ -188,33 +168,18 @@ fn row(
         note,
     }
 }
-fn diagnostics(kinds: &[&str]) -> Expect {
-    Expect::Is(Value::Observations(
-        kinds
-            .iter()
-            .map(|kind| Observation::Diagnostic((*kind).to_owned()))
-            .collect(),
-    ))
-}
 fn names(names: &[&str]) -> Expect {
     Expect::Is(Value::Names(
         names.iter().map(|name| (*name).to_owned()).collect(),
     ))
-}
-fn verdict(status: &str, reason: &str) -> Expect {
-    Expect::Is(Value::Verdict(Verdict {
-        status: status.to_owned(),
-        reason: reason.to_owned(),
-    }))
 }
 
 /// The port `engine::Config::default()` treats as DNP3.
 const DNP3_PORT: u16 = 20000;
 
 pub fn rows() -> Vec<Row> {
-    use Class::{Documented, KnownDivergence};
+    use Class::Documented;
     use Expect::{Absent, Is, Where};
-    use Package::P8;
     let rows = vec![
         // ---- Documented ----
         row(
@@ -224,20 +189,6 @@ pub fn rows() -> Vec<Row> {
             Documented("62-67"),
             "packet identifiers: snapshot binds them to the capture SHA-256, stream to a \
              provisional run namespace until capture.complete",
-        ),
-        row(
-            &[Facet::Dnp3ConfirmationVerdict],
-            verdict(
-                "candidate_confirmation",
-                "unique_verified_fragment_identifiers_not_receipt_or_causality",
-            ),
-            verdict(
-                "candidate",
-                "unique_verified_stream_fragment_identifiers_not_receipt_or_causality",
-            ),
-            Documented("115-127"),
-            "verdict name: one DNP3 confirmation correlator, whose candidate the stream \
-             engine states in its status vocabulary",
         ),
         row(
             &[Facet::UdpDatagram],
@@ -264,96 +215,6 @@ pub fn rows() -> Vec<Row> {
             names(&["http1:protocol_framing(http)"]),
             Documented("217-221"),
             "the HTTP/1 analyzer then fails on the SIP request line",
-        ),
-        // ---- Names: removed by P8 ----
-        row(
-            &[Facet::Frame],
-            diagnostics(&["capture_timestamp_absent"]),
-            diagnostics(&["timestamp_absent_or_not_exact_nanoseconds"]),
-            KnownDivergence(P8),
-            "diagnostic name: a packet without a timestamp",
-        ),
-        row(
-            &[Facet::Frame],
-            diagnostics(&["timestamp_not_exact_in_nanoseconds"]),
-            diagnostics(&["timestamp_absent_or_not_exact_nanoseconds"]),
-            KnownDivergence(P8),
-            "diagnostic name: a timestamp that is not a whole number of nanoseconds; the \
-             stream name does not say which of the two cases occurred",
-        ),
-        row(
-            &[Facet::ModbusPair],
-            verdict(
-                "unclassified",
-                "invalid_or_unsupported_pdu_shape_or_endpoint_role",
-            ),
-            verdict(
-                "unsupported",
-                "invalid_or_unsupported_pdu_shape_or_endpoint_role",
-            ),
-            KnownDivergence(P8),
-            "verdict name: an unpairable Modbus message",
-        ),
-        row(
-            &[Facet::ModbusPair],
-            verdict("unclassified", "modbus_transport_discontinuity"),
-            verdict("incomplete", "modbus_transport_discontinuity"),
-            KnownDivergence(P8),
-            "verdict name: a Modbus message on a flow with possible transport loss",
-        ),
-        row(
-            &[Facet::ModbusPair, Facet::Dnp3Pair],
-            verdict(
-                "candidate_pair",
-                "matching_protocol_identifiers_not_attack_proof",
-            ),
-            verdict("candidate", "matching_identifiers_not_causality"),
-            KnownDivergence(P8),
-            "verdict name: a unique request/response pair",
-        ),
-        row(
-            &[Facet::ModbusPair],
-            verdict(
-                "inconsistent_response",
-                "request_response_pdu_fields_disagree",
-            ),
-            verdict("rejected", "inconsistent_response"),
-            KnownDivergence(P8),
-            "verdict name: a response whose PDU fields contradict the request",
-        ),
-        row(
-            &[Facet::Dnp3Pair],
-            verdict("unanswered", "response_not_observed"),
-            verdict("incomplete", "unanswered_in_window"),
-            KnownDivergence(P8),
-            "verdict name: a request without a response",
-        ),
-        row(
-            &[Facet::Dnp3Pair],
-            verdict("orphan_response", "request_not_observed"),
-            verdict("incomplete", "orphan_response"),
-            KnownDivergence(P8),
-            "verdict name: a response without a request",
-        ),
-        row(
-            &[Facet::Dnp3Pair],
-            verdict("unsolicited", "no_request_required"),
-            verdict("observed", "no_request_required"),
-            KnownDivergence(P8),
-            "verdict name: an unsolicited DNP3 response",
-        ),
-        row(
-            &[Facet::Dnp3Pair],
-            verdict(
-                "confirmation",
-                "fragment_confirmation_observed_pairing_not_implemented",
-            ),
-            verdict(
-                "observed",
-                "fragment_confirmation_observed_pairing_not_implemented",
-            ),
-            KnownDivergence(P8),
-            "verdict name: a DNP3 CONFIRM",
         ),
     ];
     for (index, row) in rows.iter().enumerate() {

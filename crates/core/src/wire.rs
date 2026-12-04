@@ -34,6 +34,14 @@ pub enum ChecksumPolicy {
     Observe,
     RequireValid,
 }
+impl ChecksumPolicy {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Observe => "observe",
+            Self::RequireValid => "require_valid",
+        }
+    }
+}
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ChecksumContext {
     BaseAddresses,

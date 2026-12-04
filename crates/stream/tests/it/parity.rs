@@ -352,21 +352,8 @@ fn dnp3_clock_reversal(repository: &Path) -> Vec<u8> {
     bytes
 }
 
-/// The two names of a pair with an unverified boundary (CONTRACT.md, the
-/// transaction verdict table), which no corpus capture produces for DNP3.
-fn unverified_pair_names(difference: &diff::Difference) -> bool {
-    use view::Value;
-    matches!(
-        (&difference.snapshot, &difference.stream),
-        (Some(Value::Verdict(snapshot)), Some(Value::Verdict(stream)))
-            if snapshot.status == "candidate_unverified_boundary"
-                && stream.status == "candidate"
-                && stream.reason == "candidate_unverified_boundary"
-    )
-}
-
 /// Review reproductions outside the fixture corpus: both engines reach the same
-/// verdicts, differing only in the names P8 unifies.
+/// verdicts under the same names.
 #[test]
 fn review_reproductions_differ_only_where_the_allowlist_says() {
     let repository = repository();
@@ -391,28 +378,27 @@ fn review_reproductions_differ_only_where_the_allowlist_says() {
         assert!(comparison.subjects > 0, "{name}: nothing compared");
         for difference in comparison.differences {
             assert!(
-                allowlist::explain(&rows, name, &difference).is_ok()
-                    || allowlist::is_naming(&rows, &difference)
-                    || unverified_pair_names(&difference),
+                allowlist::explain(&rows, name, &difference).is_ok(),
                 "{name}: {difference:?}"
             );
         }
     }
-    // The verdicts themselves, in the snapshot's names.
+    // The verdicts themselves.
     let verdicts = |bytes: &[u8]| {
         let analysis = pcap_evidence::engine::analyze(bytes, base.clone()).unwrap();
-        let transactions: Vec<_> = analysis.transactions.iter().map(|t| t.reason).collect();
+        let transactions: Vec<_> = analysis
+            .transactions
+            .iter()
+            .map(|t| t.verdict.reason())
+            .collect();
         let confirmations: Vec<_> = analysis
             .dnp3_confirmation_candidates
             .iter()
-            .map(|c| c.reason)
+            .map(|c| c.verdict.reason())
             .collect();
         (transactions, confirmations)
     };
-    assert_eq!(
-        verdicts(&cases[0].1).0,
-        ["stream_start_boundary_not_verified"]
-    );
+    assert_eq!(verdicts(&cases[0].1).0, ["candidate_unverified_boundary"]);
     assert_eq!(verdicts(&cases[1].1).1, ["unverified_stream_boundary"]);
     // The request and response no longer pair; the unsolicited response keeps
     // its own reason.

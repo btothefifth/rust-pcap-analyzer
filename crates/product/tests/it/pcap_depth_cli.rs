@@ -368,9 +368,9 @@ fn assert_capture_bgp_omission(mode: &str) {
         .into_iter()
         .map(|line| line.at("event").clone())
         .collect();
-    assert!(!events.iter().any(|e| e
-        .to_string()
-        .contains("invalid_transport_checksum_observed")));
+    assert!(!events
+        .iter()
+        .any(|e| e.to_string().contains("invalid_tcp_checksum_observed")));
     let messages: Vec<&Value> = events
         .iter()
         .filter(|e| e.member_is("protocol", "bgp") && e.str_at("kind") == "protocol.message")
@@ -773,7 +773,7 @@ fn bgp_pcap_depth_emits_normalized_route_evidence() {
         reverse_open < update,
         "BGP stateful output must preserve cross-direction capture order"
     );
-    assert!(!events.contains("invalid_transport_checksum_observed"));
+    assert!(!events.contains("invalid_tcp_checksum_observed"));
 
     let receipt = fs::read_to_string(workspace.join("receipt.json")).expect("depth receipt");
     assert!(receipt.contains("pcap-evidence.bgp.source-journal.v1"));

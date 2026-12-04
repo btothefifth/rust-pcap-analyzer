@@ -160,7 +160,7 @@ fn end_to_end_dnp_reorders_tcp_deduplicates_and_separates_unsolicited() {
         analysis
             .transactions
             .iter()
-            .filter(|t| t.status == "candidate_pair")
+            .filter(|t| t.verdict == pcap_evidence::correlate::Verdict::Pair)
             .count(),
         1
     );
@@ -168,7 +168,7 @@ fn end_to_end_dnp_reorders_tcp_deduplicates_and_separates_unsolicited() {
         analysis
             .transactions
             .iter()
-            .filter(|t| t.status == "unsolicited")
+            .filter(|t| t.verdict.reason() == "no_request_required")
             .count(),
         1
     );
@@ -235,7 +235,10 @@ fn modbus_server_initiated_tcp_does_not_invert_protocol_roles() {
         messages.iter().filter(|m| m.role == Role::Response).count(),
         1
     );
-    assert_eq!(analysis.transactions[0].status, "candidate_pair");
+    assert_eq!(
+        analysis.transactions[0].verdict,
+        pcap_evidence::correlate::Verdict::Pair
+    );
 }
 #[test]
 fn modbus_inconsistent_mbap_stops_not_speculatively_resynchronizes() {
@@ -272,9 +275,9 @@ fn unsupported_link_is_retained_as_evidence_not_dropped() {
     assert!(matches!(
         &analysis.packets[0].disposition,
         Disposition::Rejected {
-            code: "unsupported_link",
-            ..
-        }
+            reason: "link_decode_rejected",
+            error: Some(error),
+        } if error.code.as_str() == "unsupported_link"
     ));
     assert!(analysis.has_diagnostics());
 }
@@ -402,11 +405,11 @@ fn modbus_pairing_checks_response_size_not_just_transaction_id() {
         correlate::transactions(
             &apps,
             &Limits::default(),
-            correlate::BoundaryEvidence::AttestedByCaller
+            pcap_evidence::correlate::BoundaryEvidence::AttestedByCaller
         )
         .unwrap()[0]
-            .status,
-        "inconsistent_response"
+            .verdict,
+        correlate::Verdict::Inconsistent
     );
 }
 

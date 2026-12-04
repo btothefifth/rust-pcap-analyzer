@@ -153,6 +153,10 @@ pub struct Deferred {
     pub boundary: bool,
 }
 
+/// The `protocol.issue` reason for an analyzer that returned an error
+/// ([`Output::error_issue`]).
+pub const ANALYZER_REJECTED: &str = "analyzer_rejected";
+
 pub struct Output<'a> {
     pub context: &'a Context,
     pub sink: &'a mut dyn EventSink,
@@ -343,6 +347,22 @@ impl Output<'_> {
         bytes: &EvidenceBytes,
     ) -> Result<()> {
         self.issue_with(protocol, code, bytes, Vec::new())
+    }
+    /// The issue for an analyzer that failed on `bytes`: reason
+    /// [`ANALYZER_REJECTED`] with the error as `{"code", "field"}`, never its
+    /// text.
+    pub fn error_issue(
+        &mut self,
+        protocol: &'static str,
+        error: &Error,
+        bytes: &EvidenceBytes,
+    ) -> Result<()> {
+        self.issue_with(
+            protocol,
+            ANALYZER_REJECTED,
+            bytes,
+            vec![("error", error.json())],
+        )
     }
     /// [`Output::issue`] with `fields` added to the issue's data.
     pub fn issue_with(
@@ -721,7 +741,7 @@ impl Registry {
                         if out.fatal || error.code == pcap_evidence_core::ErrorCode::LimitExceeded {
                             return Err(error);
                         }
-                        out.issue(factory.protocol(), error.to_string(), &chunk.bytes)?;
+                        out.error_issue(factory.protocol(), &error, &chunk.bytes)?;
                     }
                     if analyzer.retained_bytes() > c.max_plugin_bytes {
                         return Err(Error::limit("plugin_retained_bytes"));
@@ -897,7 +917,7 @@ impl Registry {
                 if out.fatal || e.code == pcap_evidence_core::ErrorCode::LimitExceeded {
                     return Err(e);
                 }
-                out.issue(factory.protocol(), e.to_string(), bytes)?;
+                out.error_issue(factory.protocol(), &e, bytes)?;
             }
             if analyzer.retained_bytes() > c.max_plugin_bytes {
                 return Err(Error::limit("plugin_retained_bytes"));

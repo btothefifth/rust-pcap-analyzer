@@ -153,7 +153,8 @@ pub fn dns(b: &[u8]) -> Result<DnsMessage> {
             let kind = be16(b, p);
             let class = be16(b, p + 2);
             let ttl = be32(b, p + 4);
-            let len = usize::from(be16(b, p + 8));
+            let rdlength = be16(b, p + 8);
+            let len = usize::from(rdlength);
             p += 10;
             need(b, p + len, "dns_rdata")?;
             let data = &b[p..p + len];
@@ -186,7 +187,7 @@ pub fn dns(b: &[u8]) -> Result<DnsMessage> {
                 }
                 _ => Json::object([
                     ("opaque_sha256", sha256::hex(&sha256::digest(data)).into()),
-                    ("length", len.into()),
+                    ("length", rdlength.into()),
                 ]),
             };
             records.push(Json::object([
@@ -270,7 +271,8 @@ pub fn dhcp(b: &[u8]) -> Result<Json> {
             return Err(Error::limit("dhcp_options"));
         }
         need(b, p + 1, "dhcp_option_length")?;
-        let n = usize::from(b[p]);
+        let length = b[p];
+        let n = usize::from(length);
         p += 1;
         need(b, p + n, "dhcp_option")?;
         let v = &b[p..p + n];
@@ -284,7 +286,7 @@ pub fn dhcp(b: &[u8]) -> Result<Json> {
                 text(v)
             }
             _ => Json::object([
-                ("length", n.into()),
+                ("length", length.into()),
                 ("sha256", sha256::hex(&sha256::digest(v)).into()),
             ]),
         };
@@ -323,12 +325,13 @@ pub fn dhcpv6(b: &[u8]) -> Result<Json> {
         }
         need(b, p + 4, "dhcpv6_option")?;
         let code = be16(b, p);
-        let n = usize::from(be16(b, p + 2));
+        let length = be16(b, p + 2);
+        let n = usize::from(length);
         p += 4;
         need(b, p + n, "dhcpv6_option")?;
         options.push(Json::object([
             ("code", code.into()),
-            ("length", n.into()),
+            ("length", length.into()),
             (
                 "opaque_sha256",
                 sha256::hex(&sha256::digest(&b[p..p + n])).into(),
@@ -651,7 +654,7 @@ pub fn smb2(b: &[u8]) -> Result<Json> {
         ("flags", le32(b, 16).into()),
         ("message_id", le64(b, 24).to_string().into()),
         ("session_id", le64(b, 40).to_string().into()),
-        ("next_command_offset", next.into()),
+        ("next_command_offset", le32(b, 20).into()),
         ("compound_tail_decoded", false.into()),
         ("scope", "first_smb2_header_only".into()),
     ]))

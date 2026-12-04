@@ -167,54 +167,37 @@ fn walk_config(c: &StreamConfig, namespace: [u8; 32]) -> WalkConfig {
     }
 }
 
-/// The stream's v1 reason and status for a diagnostic kind, or None for a
-/// kind the stream does not report. Kinds only a history walk produces are
-/// errors.
-fn render(d: &Diagnostic) -> Result<Option<(String, EvidenceStatus)>> {
+/// The stream's status for a diagnostic kind, or None for a kind the stream
+/// does not report. The name is the kind's own ([`DiagnosticKind::as_str`]);
+/// a kind that carries an error reports it. Kinds only a history walk
+/// produces are errors.
+fn render(d: &Diagnostic) -> Result<Option<EvidenceStatus>> {
     use DiagnosticKind as K;
     use EvidenceStatus::{Incomplete, Rejected, Unsupported};
-    let error = || {
+    let with_error = |status| {
         d.error
             .as_ref()
-            .map(ToString::to_string)
+            .map(|_| Some(status))
             .ok_or_else(|| d.kind.unexpected())
     };
-    let fixed = |reason: &str, status| Ok(Some((reason.to_owned(), status)));
     match d.kind {
-        // Parity rows "diagnostic name: a packet without a timestamp" and "...
-        // a timestamp that is not a whole number of nanoseconds": one name for both.
-        K::TimestampAbsent | K::TimestampNotExact => {
-            fixed("timestamp_absent_or_not_exact_nanoseconds", Incomplete)
-        }
-        K::SnaplenTruncated => fixed("snaplen_truncated_packet", Incomplete),
-        K::LinkDecode | K::Normalization | K::TransportRejected => {
-            Ok(Some((error()?, Unsupported)))
-        }
-        K::IpChecksumInvalid => fixed("invalid_ipv4_checksum_observed", Incomplete),
+        K::TimestampAbsent | K::TimestampNotExact | K::SnaplenTruncated => Ok(Some(Incomplete)),
+        K::LinkDecode | K::Normalization | K::TransportRejected => with_error(Unsupported),
+        K::IpChecksumInvalid => Ok(Some(Incomplete)),
         // The invalid checksum was reported; the stream adds nothing for the refusal.
         K::IpChecksumRejected => Ok(None),
-        K::FragmentContextEvicted => fixed("fragment_context_evicted", Incomplete),
-        K::FragmentContextReset => Ok(Some((
-            format!("fragment_context_reset:{}", error()?),
-            Incomplete,
-        ))),
-        K::OuterUdpChecksumInvalid => fixed("invalid_outer_udp_checksum_observed", Incomplete),
-        K::OuterUdpChecksumUnchecked => {
-            fixed("unsupported_outer_udp_checksum_operands", Unsupported)
-        }
-        K::OuterUdpRejected | K::MetadataRejected => Ok(Some((error()?, Rejected))),
-        K::TunnelDepthLimit => fixed("tunnel_depth_limit", Unsupported),
-        K::TunnelRejected => Ok(Some((
-            format!("tunnel_candidate_rejected:{}", error()?),
-            Unsupported,
-        ))),
+        K::FragmentContextEvicted => Ok(Some(Incomplete)),
+        K::FragmentContextReset => with_error(Incomplete),
+        K::OuterUdpChecksumInvalid => Ok(Some(Incomplete)),
+        K::OuterUdpChecksumUnchecked => Ok(Some(Unsupported)),
+        K::OuterUdpRejected | K::MetadataRejected => with_error(Rejected),
+        K::TunnelDepthLimit => Ok(Some(Unsupported)),
+        K::TunnelRejected => with_error(Unsupported),
         K::MetadataChecksumUnsupported | K::TcpChecksumUnchecked | K::UdpChecksumUnchecked => {
-            fixed("unsupported_transport_checksum_operands", Unsupported)
+            Ok(Some(Unsupported))
         }
-        K::MetadataChecksumRejected => fixed("unsupported_transport_checksum_operands", Rejected),
-        K::TcpChecksumInvalid | K::UdpChecksumInvalid => {
-            fixed("invalid_transport_checksum_observed", Incomplete)
-        }
+        K::MetadataChecksumRejected => Ok(Some(Rejected)),
+        K::TcpChecksumInvalid | K::UdpChecksumInvalid => Ok(Some(Incomplete)),
         K::FragmentIncomplete
         | K::TunnelScopeLimit
         | K::FragmentContextsReset
@@ -285,11 +268,23 @@ impl<'a> Emitter<'a> {
     }
     fn diagnostic(
         &mut self,
-        reason: impl Into<String>,
+        reason: &'static str,
         packets: Vec<PacketId>,
         status: EvidenceStatus,
     ) -> Result<()> {
-        let mut e = Event::new(status, DiagnosticData::new(reason, DiagnosticDetail::None));
+        self.diagnostic_data(
+            DiagnosticData::new(reason, DiagnosticDetail::None),
+            packets,
+            status,
+        )
+    }
+    fn diagnostic_data(
+        &mut self,
+        data: DiagnosticData,
+        packets: Vec<PacketId>,
+        status: EvidenceStatus,
+    ) -> Result<()> {
+        let mut e = Event::new(status, data);
         e.evidence = Evidence::packets(packets);
         self.sink.emit(&e)?;
         Ok(())
@@ -354,14 +349,18 @@ impl<'a> Emitter<'a> {
                 .any(|stream| !stream.gaps.is_empty() || !stream.conflicts.is_empty());
         let mut protocol_inputs = Vec::new();
         for error in &flow.reconstruction_errors {
-            self.diagnostic(
-                format!("stream_reconstruction:{error}"),
+            self.diagnostic_data(
+                DiagnosticData::error(
+                    "stream_reconstruction",
+                    error.clone(),
+                    DiagnosticDetail::None,
+                ),
                 flow.packets.clone(),
                 EvidenceStatus::Incomplete,
             )?;
         }
         for anomaly in &flow.anomalies {
-            self.diagnostic(*anomaly, flow.packets.clone(), EvidenceStatus::Ambiguous)?;
+            self.diagnostic(anomaly, flow.packets.clone(), EvidenceStatus::Ambiguous)?;
         }
         for direction in 0..2 {
             let Some(stream) = &flow.streams[direction] else {
@@ -537,7 +536,6 @@ impl PacketObserver for Emitter<'_> {
                 link_type: meta.link_type,
                 section: meta.section,
                 interface: meta.interface,
-                timestamp_ns: exact,
                 raw_timestamp: meta.timestamp,
                 packet_sha256: *packet.sha256(),
                 warnings: start.packet.warnings.iter().map(|w| w.code).collect(),
@@ -561,7 +559,14 @@ impl PacketObserver for Emitter<'_> {
             return self.fragment_notice(code, d.packets);
         }
         match render(&d)? {
-            Some((reason, status)) => self.diagnostic(reason, d.packets, status),
+            Some(status) => {
+                let data = DiagnosticData {
+                    reason: d.kind.as_str(),
+                    error: d.error,
+                    detail: DiagnosticDetail::None,
+                };
+                self.diagnostic_data(data, d.packets, status)
+            }
             None => Ok(()),
         }
     }
@@ -1010,8 +1015,12 @@ impl<'a> Windows<'a> {
                         return Err(error)
                     }
                     Err(error) => {
-                        em.diagnostic(
-                            format!("tcp_window_reset:{error}"),
+                        em.diagnostic_data(
+                            DiagnosticData::error(
+                                "tcp_window_reset",
+                                error,
+                                DiagnosticDetail::None,
+                            ),
                             packets.clone(),
                             EvidenceStatus::Incomplete,
                         )?;
@@ -1249,7 +1258,7 @@ pub fn analyze_reader<R: Read>(
                     Metadata {
                         record_offset: record.offset(),
                         record_length: record.raw().len(),
-                        kind: format!("{:?}", record.kind()),
+                        kind: record.kind().as_str(),
                         record_sha256: sha256::digest(record.raw()),
                         secrets_redacted: secrets,
                     },
@@ -1268,7 +1277,7 @@ pub fn analyze_reader<R: Read>(
         let _ = meter.emit(&Event::new(
             EvidenceStatus::Rejected,
             CaptureAborted {
-                reason: error.to_string(),
+                error: error.clone(),
                 consumed_bytes: summary.source_bytes,
                 consumed_prefix_sha256: summary.source_sha256,
             },

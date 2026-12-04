@@ -258,36 +258,46 @@ impl Evidence {
             ..Self::default()
         }
     }
+    /// The evidence object of the v2 outputs: the byte length, the digest of
+    /// the reconstructed bytes, every contributing packet ([`packet_ref`]) and
+    /// the byte mapping ([`span`]).
     pub fn json(&self) -> Json {
         Json::object([
-            ("byte_length", self.byte_length.to_string().into()),
+            ("byte_length", Json::int(self.byte_length)),
             (
                 "reconstructed_sha256",
                 self.reconstructed_sha256
                     .map_or(Json::Null, |h| sha256::hex(&h).into()),
             ),
             ("packets", Json::array(self.packets.iter().map(packet_ref))),
-            (
-                "spans",
-                Json::array(self.spans.iter().map(|s| {
-                    Json::object([
-                        ("frame", s.packet.frame.to_string().into()),
-                        ("record_offset", s.packet.record_offset.to_string().into()),
-                        ("packet_start", s.packet_start.to_string().into()),
-                        ("start", s.start.to_string().into()),
-                        ("end", s.end.to_string().into()),
-                    ])
-                })),
-            ),
+            ("spans", Json::array(self.spans.iter().map(span_json))),
         ])
     }
 }
+/// The one packet reference of the v2 outputs: `{"frame", "record_offset"}`,
+/// both decimal strings. The document names the capture it is bound to.
 pub fn packet_ref(p: &PacketId) -> Json {
     // PacketId.capture is a provisional namespace internally, never a source hash.
     Json::object([
-        ("frame", p.frame.to_string().into()),
-        ("record_offset", p.record_offset.to_string().into()),
+        ("frame", Json::int(p.frame)),
+        ("record_offset", Json::int(p.record_offset)),
     ])
+}
+/// The one span of the v2 outputs: reconstructed bytes `start..end` came from
+/// the captured packet's bytes starting at `packet_start`. All five members
+/// are decimal strings.
+pub fn span(packet: &PacketId, packet_start: usize, start: usize, end: usize) -> Json {
+    Json::object([
+        ("frame", Json::int(packet.frame)),
+        ("record_offset", Json::int(packet.record_offset)),
+        ("packet_start", Json::int(packet_start)),
+        ("start", Json::int(start)),
+        ("end", Json::int(end)),
+    ])
+}
+/// [`span`] for a source span.
+pub fn span_json(s: &SourceSpan) -> Json {
+    span(&s.packet, s.packet_start, s.start, s.end)
 }
 
 #[cfg(test)]

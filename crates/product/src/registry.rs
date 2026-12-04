@@ -167,9 +167,9 @@ impl Stream {
                     }
                     Err(e) if e.code == ErrorCode::Truncated && !final_input => break,
                     Err(e) => {
-                        out.issue(
+                        out.error_issue(
                             self.p.name(),
-                            e.to_string(),
+                            &e,
                             &self.pending.slice(cursor..self.pending.len())?,
                         )?;
                         cursor = self.pending.len();

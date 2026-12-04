@@ -1,8 +1,10 @@
-//! Each typed event payload renders the bytes the stream built as a JSON tree
-//! before payloads were typed. The `old_*` functions are that construction,
-//! kept verbatim as the oracle; every shape is compared over values that
-//! reach each branch. The goldens pin the same bytes end to end for the
-//! shapes their captures produce.
+//! Each typed event payload renders the `pcap-evidence.event.v2` shape
+//! (`docs/streaming/CONTRACT.md`). The expected trees are written out field by
+//! field, from the construction the stream used before payloads were typed
+//! with the v2 rules applied (wide integers as decimal strings, one timestamp,
+//! errors as `{"code", "field"}`, codes instead of `Debug` text); every shape
+//! is compared over values that reach each branch. The goldens pin the same
+//! bytes end to end for the shapes their captures produce.
 use pcap_evidence_core::{
     json::Json,
     provenance::{Evidence, EvidenceBytes, PacketId},
@@ -133,20 +135,26 @@ fn capture_lifecycle_payloads_render_as_before() {
             ("events", ((1u64 << 53) + 1).to_string().into()),
             ("degraded_events", 4u64.to_string().into()),
             ("windows", 5u64.to_string().into()),
-            ("peak_active_keys", 6usize.into()),
-            ("peak_retained_tcp_payload", 7usize.into()),
+            ("peak_active_keys", "6".into()),
+            ("peak_retained_tcp_payload", "7".into()),
             ("complete_container_read", true.into()),
             ("complete_protocol_history", false.into()),
         ]),
     );
     same(
         CaptureAborted {
-            reason: "limit exceeded: records".into(),
+            error: pcap_evidence_core::Error::limit("records"),
             consumed_bytes: 99,
             consumed_prefix_sha256: digest,
         },
         Json::object([
-            ("reason", "limit exceeded: records".into()),
+            (
+                "error",
+                Json::object([
+                    ("code", "limit_exceeded".into()),
+                    ("field", "records".into()),
+                ]),
+            ),
             ("consumed_bytes", 99u64.to_string().into()),
             ("consumed_prefix_sha256", sha256::hex(&digest).into()),
             ("complete_source_binding", false.into()),
@@ -157,14 +165,14 @@ fn capture_lifecycle_payloads_render_as_before() {
             Metadata {
                 record_offset: 24,
                 record_length: 28,
-                kind: "Secrets { kind: 1 }".into(),
+                kind: "secrets_redacted",
                 record_sha256: digest,
                 secrets_redacted: secrets,
             },
             Json::object([
                 ("record_offset", 24u64.to_string().into()),
                 ("record_length", 28usize.to_string().into()),
-                ("kind", "Secrets { kind: 1 }".into()),
+                ("kind", "secrets_redacted".into()),
                 ("record_sha256", sha256::hex(&digest).into()),
                 ("secrets_redacted", secrets.into()),
             ]),
@@ -203,6 +211,13 @@ fn packet_payloads_render_as_before() {
                 ("offset_seconds", t.offset_seconds.to_string().into()),
             ])
         });
+        let time = Json::object([
+            (
+                "unix_ns",
+                exact.map_or(Json::Null, |n| n.to_string().into()),
+            ),
+            ("raw", raw_time),
+        ]);
         Json::object([
             ("frame", 9u64.to_string().into()),
             ("record_offset", 640u64.to_string().into()),
@@ -212,11 +227,7 @@ fn packet_payloads_render_as_before() {
             ("link_type", 1u32.into()),
             ("section", 0u32.into()),
             ("interface", 1u32.into()),
-            (
-                "timestamp_ns",
-                exact.map_or(Json::Null, |n| n.to_string().into()),
-            ),
-            ("raw_timestamp", raw_time),
+            ("timestamp", time),
             ("packet_sha256", sha256::hex(&digest).into()),
             (
                 "warnings",
@@ -225,7 +236,7 @@ fn packet_payloads_render_as_before() {
             ("snaplen_truncated", true.into()),
         ])
     };
-    let typed = |exact, timestamp, warnings: &[&'static str]| PacketObserved {
+    let typed = |timestamp, warnings: &[&'static str]| PacketObserved {
         frame: 9,
         record_offset: 640,
         data_offset: 656,
@@ -234,7 +245,6 @@ fn packet_payloads_render_as_before() {
         link_type: 1,
         section: 0,
         interface: 1,
-        timestamp_ns: exact,
         raw_timestamp: timestamp,
         packet_sha256: sha256::digest(b"frame"),
         warnings: warnings.to_vec(),
@@ -243,7 +253,7 @@ fn packet_payloads_render_as_before() {
     for (exact, timestamp, warnings) in [
         (None, None, &[][..]),
         (
-            Some(-1_500_000_000i128),
+            Some(-1_999_999_993i128),
             Some(Timestamp {
                 ticks: 7,
                 resolution: Resolution::Decimal(9),
@@ -262,10 +272,7 @@ fn packet_payloads_render_as_before() {
             &["a", "b"][..],
         ),
     ] {
-        same(
-            typed(exact, timestamp, warnings),
-            old(exact, timestamp, warnings),
-        );
+        same(typed(timestamp, warnings), old(exact, timestamp, warnings));
     }
 }
 
@@ -497,17 +504,14 @@ fn stream_and_detection_payloads_render_as_before() {
         Json::object([
             ("detector", "tls".into()),
             ("result", "need_more".into()),
-            ("minimum_total", 5usize.into()),
+            ("minimum_total", "5".into()),
             ("probe_budget_exceeded", false.into()),
         ]),
         Json::object([
             ("detector", "modbus".into()),
             ("result", "match".into()),
-            (
-                "strength",
-                format!("{:?}", ProbeStrength::HeaderStructure).into(),
-            ),
-            ("examined_bytes", 8usize.into()),
+            ("strength", ProbeStrength::HeaderStructure.as_str().into()),
+            ("examined_bytes", "8".into()),
             ("reason", "mbap".into()),
         ]),
     ];
@@ -529,12 +533,16 @@ fn stream_and_detection_payloads_render_as_before() {
     );
     same(
         Diagnostic::new("snaplen_truncated_packet", DiagnosticDetail::None),
-        Json::object([("reason", "snaplen_truncated_packet".to_owned().into())]),
+        Json::object([
+            ("reason", "snaplen_truncated_packet".into()),
+            ("error", Json::Null),
+        ]),
     );
     same(
         Diagnostic::new("fragment_overlap", DiagnosticDetail::Layer("ip_fragments")),
         Json::object([
             ("reason", "fragment_overlap".into()),
+            ("error", Json::Null),
             ("layer", "ip_fragments".into()),
         ]),
     );
@@ -548,8 +556,9 @@ fn stream_and_detection_payloads_render_as_before() {
         ),
         Json::object([
             ("reason", "tcp_generation_payload_uncertain".into()),
-            ("window", 3u64.into()),
-            ("generation", 1usize.into()),
+            ("error", Json::Null),
+            ("window", "3".into()),
+            ("generation", "1".into()),
         ]),
     );
 }
@@ -710,7 +719,7 @@ fn dnp3_payloads_render_as_before() {
                     ("participant", excluded_json),
                 ])]),
             ),
-            ("unverified_fragments", 2usize.into()),
+            ("unverified_fragments", "2".into()),
             ("generic_transaction_untouched", true.into()),
             ("source_binding", "capture_complete_required".into()),
         ]),
@@ -773,7 +782,7 @@ fn dnp3_payloads_render_as_before() {
     };
     let old_semantics = |index: usize| {
         Json::object([
-            ("fragment_index", index.into()),
+            ("fragment_index", Json::int(index)),
             (
                 "object_fields",
                 Json::object([("objects", Json::array([]))]),
@@ -798,7 +807,7 @@ fn dnp3_payloads_render_as_before() {
                 raw: raw.clone(),
             },
             Json::object([
-                ("fragment_index", index.into()),
+                ("fragment_index", Json::int(index)),
                 ("control", 0xc0u8.into()),
                 ("function", 1u8.into()),
                 ("sequence", 0u8.into()),
@@ -866,7 +875,7 @@ fn dnp3_payloads_render_as_before() {
         Message::Dnp3Fragment(semantics(3)),
         Json::object([
             ("layer", "application_fragment".into()),
-            ("fragment_index", 3usize.into()),
+            ("fragment_index", "3".into()),
             (
                 "reason",
                 "unmatched_or_conflicting_application_fragment".into(),
@@ -1043,7 +1052,6 @@ fn a_captured_packet_is_bound_to_each_typed_field_of_its_event() {
         link_type: 1,
         section: 0,
         interface: 0,
-        timestamp_ns: Some(42),
         raw_timestamp: Some(timestamp),
         packet_sha256: sha256::digest(bytes),
         warnings: Vec::new(),
@@ -1055,12 +1063,11 @@ fn a_captured_packet_is_bound_to_each_typed_field_of_its_event() {
         e
     };
     packet.check(&event(payload.clone())).unwrap();
-    let changes: [fn(&mut PacketObserved); 10] = [
+    let changes: [fn(&mut PacketObserved); 9] = [
         |p| p.frame += 1,
         |p| p.record_offset += 1,
         |p| p.data_offset += 1,
         |p| p.link_type = 101,
-        |p| p.timestamp_ns = None,
         // The raw clock is bound too, not only its projection.
         |p| p.raw_timestamp.as_mut().unwrap().ticks += 1,
         |p| p.raw_timestamp.as_mut().unwrap().resolution = Resolution::Decimal(6),

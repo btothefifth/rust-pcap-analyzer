@@ -5,6 +5,7 @@ use pcap_evidence_core::json::Json;
 use pcap_evidence_protocols::modbus::{
     fields::compatibility_matches, mismatch_fields, pair_projection, transaction::Summary,
 };
+use pcap_evidence_protocols::transaction::Verdict;
 
 fn corpus() -> Vec<Summary> {
     let read = |function, start, count| Summary::Read {
@@ -68,10 +69,10 @@ fn typed_summaries_and_their_tokens_project_identically() {
             let (x, y) = (a.clone().token(), b.clone().token());
             assert_eq!(a.compatible(b), compatibility_matches(&x, &y), "{x} {y}");
             assert_eq!(a.disagreeing_fields(b), mismatch_fields(&x, &y), "{x} {y}");
-            let typed = a.read_mapping(b, "candidate_pair", Json::from("q"), Json::from("r"));
+            let typed = a.read_mapping(b, Verdict::Pair, Json::from("q"), Json::from("r"));
             assert_eq!(
                 typed,
-                pair_projection(&x, &y, "candidate_pair", Json::from("q"), Json::from("r")),
+                pair_projection(&x, &y, Verdict::Pair, Json::from("q"), Json::from("r")),
                 "{x} {y}"
             );
             compatible += usize::from(a.compatible(b));

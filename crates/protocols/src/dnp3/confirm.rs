@@ -79,9 +79,80 @@ pub struct Dnp3ConfirmationCandidate {
     pub targets: Vec<Dnp3ConfirmationFragment>,
     pub excluded_targets: Vec<Dnp3ExcludedConfirmationTarget>,
     pub unclassified_fragments: Vec<FragmentRef>,
-    pub status: &'static str,
-    pub reason: &'static str,
+    pub verdict: ConfirmationVerdict,
     pub error: Option<Error>,
+}
+
+/// The outcome for one confirmation group, or for one fragment that could not
+/// be verified. [`Self::status`] and [`Self::reason`] are its one output
+/// vocabulary, which both engines render.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ConfirmationVerdict {
+    /// Exactly one confirm and one eligible target, without alternatives.
+    Candidate,
+    /// One verified confirm and no eligible target.
+    Unmatched,
+    Ambiguous(ConfirmationAmbiguity),
+    /// A fragment whose witness could not be verified; the field label names
+    /// the check that failed.
+    Unverified(&'static str),
+}
+
+/// Why a confirmation group is ambiguous.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ConfirmationAmbiguity {
+    /// A confirm or a response came from an ambiguous context.
+    StreamContext,
+    /// A fragment of the flow could not be verified and its capture is unknown.
+    UnverifiedFragmentCaptureUnknown,
+    /// A fragment of the flow could not be verified.
+    UnverifiedFragment,
+    /// Several confirms share the identifiers.
+    DuplicateConfirmation,
+    /// The confirm's start boundary was not verified.
+    UnverifiedBoundary,
+    /// Several responses, or excluded alternatives, share the identifiers.
+    DuplicateResponse,
+}
+
+impl ConfirmationVerdict {
+    pub fn status(self) -> crate::EvidenceStatus {
+        self.vocabulary().0
+    }
+    pub fn reason(self) -> &'static str {
+        self.vocabulary().1
+    }
+    /// The one table from confirmation verdict to status and reason.
+    fn vocabulary(self) -> (crate::EvidenceStatus, &'static str) {
+        use crate::EvidenceStatus::{Ambiguous, Candidate, Incomplete, Unsupported};
+        use ConfirmationAmbiguity as A;
+        match self {
+            Self::Candidate => (
+                Candidate,
+                "unique_verified_fragment_identifiers_not_receipt_or_causality",
+            ),
+            Self::Unmatched => (
+                Incomplete,
+                "no_verified_response_fragment_matches_all_confirmation_fields",
+            ),
+            Self::Ambiguous(A::StreamContext) => (Ambiguous, "ambiguous_stream_context"),
+            Self::Ambiguous(A::UnverifiedFragmentCaptureUnknown) => (
+                Ambiguous,
+                "unverified_fragment_capture_scope_unknown_in_same_flow",
+            ),
+            Self::Ambiguous(A::UnverifiedFragment) => {
+                (Ambiguous, "unverified_fragment_identifier_in_same_flow")
+            }
+            Self::Ambiguous(A::DuplicateConfirmation) => {
+                (Ambiguous, "duplicate_or_reused_confirmation_identifier")
+            }
+            Self::Ambiguous(A::UnverifiedBoundary) => (Ambiguous, "unverified_stream_boundary"),
+            Self::Ambiguous(A::DuplicateResponse) => {
+                (Ambiguous, "duplicate_or_reused_response_identifier")
+            }
+            Self::Unverified(field) => (Unsupported, field),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -198,8 +269,7 @@ pub fn confirmation_candidates(
                         targets: Vec::new(),
                         excluded_targets: Vec::new(),
                         unclassified_fragments: vec![reference],
-                        status: "unclassified",
-                        reason: error.field,
+                        verdict: ConfirmationVerdict::Unverified(error.field),
                         error: Some(error),
                     });
                     continue;
@@ -292,33 +362,24 @@ pub fn confirmation_candidates(
         // An ambiguous response is never a target, only an excluded one.
         let ambiguous = group.confirms.iter().any(|f| f.ambiguous)
             || excluded_targets.iter().any(|t| t.fragment.ambiguous);
-        let (status, reason) = if ambiguous {
-            ("ambiguous", "ambiguous_stream_context")
+        let verdict = if ambiguous {
+            ConfirmationVerdict::Ambiguous(ConfirmationAmbiguity::StreamContext)
         } else if invalid.contains_key(&unknown_scope) {
-            (
-                "ambiguous",
-                "unverified_fragment_capture_scope_unknown_in_same_flow",
-            )
+            ConfirmationVerdict::Ambiguous(ConfirmationAmbiguity::UnverifiedFragmentCaptureUnknown)
         } else if !unclassified_fragments.is_empty() {
-            ("ambiguous", "unverified_fragment_identifier_in_same_flow")
+            ConfirmationVerdict::Ambiguous(ConfirmationAmbiguity::UnverifiedFragment)
         } else if group.confirms.len() > 1 {
-            ("ambiguous", "duplicate_or_reused_confirmation_identifier")
+            ConfirmationVerdict::Ambiguous(ConfirmationAmbiguity::DuplicateConfirmation)
         } else if !group.confirms.iter().all(|f| f.boundary_verified) {
             // A confirmation without a verified boundary is neither matched
             // nor unmatched.
-            ("ambiguous", "unverified_stream_boundary")
+            ConfirmationVerdict::Ambiguous(ConfirmationAmbiguity::UnverifiedBoundary)
         } else if targets.is_empty() {
-            (
-                "unmatched_confirmation",
-                "no_verified_response_fragment_matches_all_confirmation_fields",
-            )
+            ConfirmationVerdict::Unmatched
         } else if targets.len() > 1 || !excluded_targets.is_empty() {
-            ("ambiguous", "duplicate_or_reused_response_identifier")
+            ConfirmationVerdict::Ambiguous(ConfirmationAmbiguity::DuplicateResponse)
         } else {
-            (
-                "candidate_confirmation",
-                "unique_verified_fragment_identifiers_not_receipt_or_causality",
-            )
+            ConfirmationVerdict::Candidate
         };
         output.push(Dnp3ConfirmationCandidate {
             flow,
@@ -326,8 +387,7 @@ pub fn confirmation_candidates(
             targets,
             excluded_targets,
             unclassified_fragments,
-            status,
-            reason,
+            verdict,
             error: None,
         });
     }

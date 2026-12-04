@@ -247,15 +247,15 @@ fn confirmation_event(
             },
         ))
     };
-    let (status, reason) = match candidate.status {
-        "candidate_confirmation" => (
-            EvidenceStatus::Candidate,
-            "unique_verified_stream_fragment_identifiers_not_receipt_or_causality",
-        ),
-        "unmatched_confirmation" => (EvidenceStatus::Incomplete, candidate.reason),
-        "ambiguous" => (EvidenceStatus::Ambiguous, candidate.reason),
-        _ => return Err(retained_state("unclassified confirmation group")),
-    };
+    // A group always has a confirm; an unverified fragment is a group's
+    // ambiguity, never a group of its own.
+    if matches!(
+        candidate.verdict,
+        confirm::ConfirmationVerdict::Unverified(_)
+    ) {
+        return Err(retained_state("unclassified confirmation group"));
+    }
+    let (status, reason) = (candidate.verdict.status(), candidate.verdict.reason());
     let mut related = Vec::new();
     let mut confirms = Vec::new();
     for f in &candidate.confirms {
@@ -447,10 +447,11 @@ pub(super) fn decode(
                     return Err(out.abort(error));
                 }
                 Err(error) => {
-                    out.issue(
+                    out.issue_with(
                         "dnp3",
-                        format!("dnp3_confirmation_fragment_unverified:{}", error.field),
+                        "dnp3_confirmation_fragment_unverified",
                         fragment.raw(),
+                        vec![("error", error.json())],
                     )?;
                 }
             }
@@ -1037,7 +1038,7 @@ mod tests {
         assert_eq!(events[0].status, EvidenceStatus::Ambiguous);
         let data = events[0].data_json().encode();
         assert!(data.contains("\"reason\":\"unverified_fragment_identifier_in_same_flow\""));
-        assert!(data.contains("\"unverified_fragments\":1"));
+        assert!(data.contains("\"unverified_fragments\":\"1\""));
 
         // The same fragment in another TCP generation does not block this one.
         let mut sink = Sink::default();
@@ -1050,7 +1051,7 @@ mod tests {
         assert!(events[0]
             .data_json()
             .encode()
-            .contains("\"unverified_fragments\":0"));
+            .contains("\"unverified_fragments\":\"0\""));
     }
 
     #[test]

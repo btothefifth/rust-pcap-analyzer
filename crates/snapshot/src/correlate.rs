@@ -1,8 +1,8 @@
 //! Conservative protocol candidate pairing and externally supplied attempt labels.
 //! A candidate edge is NOT proof that an attack occurred or succeeded.
 pub use dnp3_confirmations::{
-    ConfirmationInput, Dnp3ConfirmationCandidate, Dnp3ConfirmationFragment,
-    Dnp3ExcludedConfirmationTarget, FragmentRef,
+    ConfirmationAmbiguity, ConfirmationInput, ConfirmationVerdict, Dnp3ConfirmationCandidate,
+    Dnp3ConfirmationFragment, Dnp3ExcludedConfirmationTarget, FragmentRef,
 };
 use pcap_evidence_protocols::dnp3::confirm as dnp3_confirmations;
 
@@ -69,9 +69,8 @@ use pcap_evidence_core::wire::Endpoint;
 use pcap_evidence_core::{Error, ErrorCode, Limits, Result};
 use pcap_evidence_protocols::dnp3::pairing::{Dnp3Pairing, MessageAt};
 use pcap_evidence_protocols::modbus::pairing::ModbusPairing;
-use pcap_evidence_protocols::transaction::{
-    self, Ambiguity, Budget, Competitor, Context, Input, Side, Single, Verdict,
-};
+pub use pcap_evidence_protocols::transaction::Verdict;
+use pcap_evidence_protocols::transaction::{self, Budget, Competitor, Context, Input};
 use pcap_evidence_protocols::ProtocolId;
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::IpAddr;
@@ -89,10 +88,11 @@ pub struct Transaction {
     pub responses: Vec<MessageRef>,
     /// A single message whose role is unknown.
     pub unclassified: Vec<MessageRef>,
-    pub status: &'static str,
-    pub reason: &'static str,
+    /// The correlator's verdict; [`Verdict::status`] and [`Verdict::reason`]
+    /// name it.
+    pub verdict: Verdict,
     pub(crate) competing: Vec<(usize, &'static str, usize)>,
-    pub(crate) modbus_pair: Option<(&'static str, &'static str, ModbusPair)>,
+    pub(crate) modbus_pair: Option<(Verdict, ModbusPair)>,
 }
 #[derive(Clone, Debug)]
 pub(crate) struct ModbusPair {
@@ -119,76 +119,6 @@ pub fn transactions(
 /// A competing observation: an application and the index of an issue or a
 /// message in it.
 type Witness = (usize, &'static str, usize);
-
-/// The snapshot report's v1 status and reason for a correlator verdict.
-fn v1_vocabulary(protocol: &'static str, verdict: Verdict) -> (&'static str, &'static str) {
-    let dnp3 = protocol == ProtocolId::Dnp3.as_str();
-    match verdict {
-        Verdict::Pair => (
-            "candidate_pair",
-            "matching_protocol_identifiers_not_attack_proof",
-        ),
-        Verdict::PairUnverifiedBoundary => (
-            "candidate_unverified_boundary",
-            if dnp3 {
-                "stream_start_boundary_not_verified"
-            } else {
-                "midstream_mbap_alignment_not_independently_proven"
-            },
-        ),
-        Verdict::Inconsistent => (
-            "inconsistent_response",
-            "request_response_pdu_fields_disagree",
-        ),
-        Verdict::Ambiguous(Ambiguity::CompetingObservation) => {
-            ("ambiguous", "competing_modbus_observation")
-        }
-        Verdict::Ambiguous(Ambiguity::IdentifierReuse) => (
-            "ambiguous",
-            "identifier_reuse_or_duplicate_application_messages",
-        ),
-        Verdict::Ambiguous(Ambiguity::DirectionsNotOpposite) => (
-            "ambiguous",
-            if dnp3 {
-                "dnp3_request_response_capture_directions_not_opposite"
-            } else {
-                "modbus_request_response_capture_directions_not_opposite"
-            },
-        ),
-        Verdict::Unanswered => ("unanswered", "response_not_observed"),
-        Verdict::Orphan => ("orphan_response", "request_not_observed"),
-        Verdict::MissingInTransportLoss(Side::Response) => {
-            ("incomplete", "response_may_lie_in_transport_loss")
-        }
-        Verdict::MissingInTransportLoss(Side::Request) => {
-            ("incomplete", "request_may_lie_in_transport_loss")
-        }
-        Verdict::Single(single) => match single {
-            Single::Incomplete => ("incomplete", "application_fragments_missing"),
-            Single::Unverified(field) => ("unclassified", field),
-            Single::NoResponseExpected => (
-                "no_response_expected",
-                "captured_function_explicitly_suppresses_response",
-            ),
-            Single::Unsolicited => ("unsolicited", "no_request_required"),
-            Single::Confirmation => (
-                "confirmation",
-                "fragment_confirmation_observed_pairing_not_implemented",
-            ),
-            Single::UnsupportedFunctionOrRole => ("unclassified", "function_or_role_not_supported"),
-            Single::TransportDiscontinuity => ("unclassified", "modbus_transport_discontinuity"),
-            Single::CaptureScopeInvalid => {
-                ("unclassified", "modbus_transaction_capture_scope_invalid")
-            }
-            Single::MetadataMismatch => ("unclassified", "modbus_mbap_metadata_mismatch"),
-            Single::UnpairableShapeOrRole => (
-                "unclassified",
-                "invalid_or_unsupported_pdu_shape_or_endpoint_role",
-            ),
-            Single::AmbiguousContext => ("ambiguous", "ambiguous_stream_context"),
-        },
-    }
-}
 
 /// The stream engine's rule for a verified start boundary: a SYN anchor and no
 /// gap, conflict or reconstruction error in the application's direction.
@@ -315,15 +245,13 @@ pub(crate) fn transactions_with_flows(
     let mut groups = Vec::new();
     for transaction in dnp3 {
         let single = matches!(transaction.verdict, Verdict::Single(_));
-        let (status, reason) = v1_vocabulary("dnp3", transaction.verdict);
         let output = Transaction {
             protocol: "dnp3",
             flow: transaction.flow,
             requests: transaction.requests,
             responses: transaction.responses,
             unclassified: transaction.unclassified,
-            status,
-            reason,
+            verdict: transaction.verdict,
             competing: transaction.competing,
             modbus_pair: None,
         };
@@ -335,7 +263,6 @@ pub(crate) fn transactions_with_flows(
     }
     for transaction in modbus {
         let single = matches!(transaction.verdict, Verdict::Single(_));
-        let (status, reason) = v1_vocabulary("modbus", transaction.verdict);
         let modbus_pair = match (
             transaction.verdict,
             transaction.requests.as_slice(),
@@ -355,7 +282,7 @@ pub(crate) fn transactions_with_flows(
                 *request,
                 *response,
             )
-            .map(|pair| (status, reason, pair)),
+            .map(|pair| (transaction.verdict, pair)),
             _ => None,
         };
         let output = Transaction {
@@ -364,8 +291,7 @@ pub(crate) fn transactions_with_flows(
             requests: transaction.requests,
             responses: transaction.responses,
             unclassified: transaction.unclassified,
-            status,
-            reason,
+            verdict: transaction.verdict,
             competing: transaction.competing,
             modbus_pair,
         };

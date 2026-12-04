@@ -12,6 +12,12 @@ pub enum Endian {
     Big,
 }
 impl Endian {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Little => "little",
+            Self::Big => "big",
+        }
+    }
     /// Panics if `b` is shorter than two bytes; callers check the length first.
     pub fn u16(self, b: &[u8]) -> u16 {
         match self {
@@ -68,6 +74,14 @@ pub enum ParseMode {
     Strict,
     /// Preserve structurally readable contradictions and emit warnings; never repair bytes.
     Evidence,
+}
+impl ParseMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Strict => "strict",
+            Self::Evidence => "evidence",
+        }
+    }
 }
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Warning {
@@ -134,6 +148,22 @@ pub enum RecordKind {
     Unknown {
         block_type: u32,
     },
+}
+impl RecordKind {
+    /// The kind's name in every v2 output.
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::LegacyHeader(_) => "pcap_header",
+            Self::Section { .. } => "section",
+            Self::Interface(_) => "interface",
+            Self::Packet(_) => "packet",
+            Self::Names { .. } => "names",
+            Self::Statistics { .. } => "statistics",
+            Self::Secrets { .. } => "secrets_redacted",
+            Self::Custom { .. } => "custom",
+            Self::Unknown { .. } => "unknown",
+        }
+    }
 }
 
 /// Immutable raw bytes plus validated offsets. Unknown bytes remain untouched.

@@ -651,7 +651,7 @@ fn packet_events_carry_the_bytes_the_stream_read() {
         );
         assert_eq!(projected.u64_at("data.link_type"), u64::from(p.link_type));
         assert_eq!(
-            projected.str_at("data.timestamp_ns"),
+            projected.str_at("data.timestamp.unix_ns"),
             p.time.unwrap().to_string()
         );
         assert_eq!(p.id.capture, namespace);

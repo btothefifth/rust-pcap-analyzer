@@ -1,6 +1,6 @@
 use crate::{malformed, Result};
 use pcap_evidence::engine::Config;
-use pcap_evidence_core::{capture::ParseMode, json::Json, Limits};
+use pcap_evidence_core::{json::Json, Limits};
 
 /// Finite budgets on retained state, independent of total capture size.
 /// Counts/bytes are logical limits, not an allocator/RSS reservation or sandbox.
@@ -137,39 +137,26 @@ impl StreamConfig {
     /// Exact policy snapshot for deterministic replay, not a confidence claim.
     pub fn json(&self) -> Json {
         Json::object([
-            ("max_active_keys", self.max_active_keys.into()),
-            ("max_active_payload", self.max_active_payload.into()),
-            ("window_payload", self.window_payload.into()),
-            ("window_packets", self.window_packets.into()),
-            ("idle_frames", self.idle_frames.to_string().into()),
-            ("max_tunnel_contexts", self.max_tunnel_contexts.into()),
-            ("max_tunnel_depth", self.max_tunnel_depth.into()),
-            ("fragment_payload", self.fragment_payload.into()),
-            ("max_event_bytes", self.max_event_bytes.into()),
-            ("max_plugin_bytes", self.max_plugin_bytes.into()),
-            ("max_plugin_events", self.max_plugin_events.into()),
-            ("max_detectors", self.max_detectors.into()),
-            ("max_probe_bytes", self.max_probe_bytes.into()),
-            ("max_source_bytes", self.max_source_bytes.to_string().into()),
+            ("max_active_keys", Json::int(self.max_active_keys)),
+            ("max_active_payload", Json::int(self.max_active_payload)),
+            ("window_payload", Json::int(self.window_payload)),
+            ("window_packets", Json::int(self.window_packets)),
+            ("idle_frames", Json::int(self.idle_frames)),
+            ("max_tunnel_contexts", Json::int(self.max_tunnel_contexts)),
+            ("max_tunnel_depth", Json::int(self.max_tunnel_depth)),
+            ("fragment_payload", Json::int(self.fragment_payload)),
+            ("max_event_bytes", Json::int(self.max_event_bytes)),
+            ("max_plugin_bytes", Json::int(self.max_plugin_bytes)),
+            ("max_plugin_events", Json::int(self.max_plugin_events)),
+            ("max_detectors", Json::int(self.max_detectors)),
+            ("max_probe_bytes", Json::int(self.max_probe_bytes)),
+            ("max_source_bytes", Json::int(self.max_source_bytes)),
             ("include_payload", self.include_payload.into()),
             ("allow_port_hints", self.allow_port_hints.into()),
-            (
-                "parse_mode",
-                match self.base.parse_mode {
-                    ParseMode::Strict => "strict",
-                    ParseMode::Evidence => "evidence",
-                }
-                .into(),
-            ),
+            ("parse_mode", self.base.parse_mode.as_str().into()),
             ("overlap", self.base.overlap_policy.as_str().into()),
-            (
-                "checksums",
-                format!("{:?}", self.base.checksum_policy).into(),
-            ),
-            (
-                "idle_timeout_ns",
-                self.base.idle_timeout_ns.to_string().into(),
-            ),
+            ("checksums", self.base.checksum_policy.as_str().into()),
+            ("idle_timeout_ns", Json::int(self.base.idle_timeout_ns)),
             (
                 "dnp3_ports",
                 Json::array(self.base.dnp3_ports.iter().copied().map(Json::from)),
@@ -181,34 +168,43 @@ impl StreamConfig {
             (
                 "container_limits",
                 Json::object([
-                    ("max_block_bytes", self.base.limits.max_block_bytes.into()),
-                    ("max_packet_bytes", self.base.limits.max_packet_bytes.into()),
-                    ("max_interfaces", self.base.limits.max_interfaces.into()),
-                    ("max_options", self.base.limits.max_options.into()),
-                    ("max_stream_span", self.base.limits.max_stream_span.into()),
+                    (
+                        "max_block_bytes",
+                        Json::int(self.base.limits.max_block_bytes),
+                    ),
+                    (
+                        "max_packet_bytes",
+                        Json::int(self.base.limits.max_packet_bytes),
+                    ),
+                    ("max_interfaces", Json::int(self.base.limits.max_interfaces)),
+                    ("max_options", Json::int(self.base.limits.max_options)),
+                    (
+                        "max_stream_span",
+                        Json::int(self.base.limits.max_stream_span),
+                    ),
                     (
                         "max_fragment_sets",
-                        self.base.limits.max_fragment_sets.into(),
+                        Json::int(self.base.limits.max_fragment_sets),
                     ),
                     (
                         "max_fragments_per_set",
-                        self.base.limits.max_fragments_per_set.into(),
+                        Json::int(self.base.limits.max_fragments_per_set),
                     ),
                     (
                         "fragment_frame_lifetime",
-                        self.base.limits.fragment_frame_lifetime.to_string().into(),
+                        Json::int(self.base.limits.fragment_frame_lifetime),
                     ),
                     (
                         "max_protocol_messages",
-                        self.base.limits.max_protocol_messages.into(),
+                        Json::int(self.base.limits.max_protocol_messages),
                     ),
                     (
                         "max_application_bytes",
-                        self.base.limits.max_application_bytes.into(),
+                        Json::int(self.base.limits.max_application_bytes),
                     ),
                     (
                         "max_correlation_checks",
-                        self.base.limits.max_correlation_checks.into(),
+                        Json::int(self.base.limits.max_correlation_checks),
                     ),
                 ]),
             ),

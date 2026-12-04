@@ -116,7 +116,7 @@ pub(crate) fn flow_records(analysis: &Analysis) -> impl Iterator<Item = Result<J
         .zip(analysis.selections())
         .map(|(flow, s)| {
             Ok(Json::object([
-                ("flow", flow.id.into()),
+                ("flow", Json::int(flow.id)),
                 ("basis", s.basis.into()),
                 (
                     "matches",

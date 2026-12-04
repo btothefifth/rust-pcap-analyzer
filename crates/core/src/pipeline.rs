@@ -27,8 +27,11 @@ use crate::wire::{
 use crate::{Error, ErrorCode, Limits, Result};
 use std::collections::BTreeMap;
 
-/// What the walk observed about a packet or datagram. Each driver renders a
-/// kind through its own table; [`Self::as_str`] is the kind's name only.
+/// What the walk observed about a packet or datagram. [`Self::as_str`] is the
+/// one diagnostic vocabulary: every driver names a kind by it (a snapshot
+/// packet warning or rejection, a stream `diagnostic` event). A driver still
+/// decides which kinds it reports and how (a warning, a rejection, an event
+/// status); a kind that carries an [`Error`] renders it as `{"code", "field"}`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub enum DiagnosticKind {
     /// The capture record has no timestamp.
@@ -84,32 +87,32 @@ impl DiagnosticKind {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::TimestampAbsent => "timestamp_absent",
-            Self::TimestampNotExact => "timestamp_not_exact",
-            Self::SnaplenTruncated => "snaplen_truncated",
-            Self::LinkDecode => "link_decode",
-            Self::IpChecksumInvalid => "ip_checksum_invalid",
-            Self::IpChecksumRejected => "ip_checksum_rejected",
+            Self::TimestampNotExact => "timestamp_not_exact_nanoseconds",
+            Self::SnaplenTruncated => "snaplen_truncated_packet",
+            Self::LinkDecode => "link_decode_rejected",
+            Self::IpChecksumInvalid => "invalid_ipv4_checksum_observed",
+            Self::IpChecksumRejected => "ipv4_checksum_rejected",
             Self::TunnelScopeLimit => "tunnel_scope_limit",
             Self::FragmentIncomplete => "fragment_incomplete",
             Self::FragmentContextEvicted => "fragment_context_evicted",
             Self::FragmentContextsReset => "fragment_contexts_reset",
             Self::FragmentContextReset => "fragment_context_reset",
-            Self::Normalization => "normalization",
-            Self::OuterUdpChecksumInvalid => "outer_udp_checksum_invalid",
-            Self::OuterUdpChecksumUnchecked => "outer_udp_checksum_unchecked",
+            Self::Normalization => "normalization_rejected",
+            Self::OuterUdpChecksumInvalid => "invalid_outer_udp_checksum_observed",
+            Self::OuterUdpChecksumUnchecked => "unsupported_outer_udp_checksum_operands",
             Self::OuterUdpRejected => "outer_udp_rejected",
             Self::TunnelDepthLimit => "tunnel_depth_limit",
-            Self::TunnelRejected => "tunnel_rejected",
-            Self::MetadataChecksumUnsupported => "metadata_checksum_unsupported",
-            Self::MetadataChecksumRejected => "metadata_checksum_rejected",
-            Self::MetadataRejected => "metadata_rejected",
+            Self::TunnelRejected => "tunnel_candidate_rejected",
+            Self::MetadataChecksumUnsupported => "unsupported_transport_checksum_operands",
+            Self::MetadataChecksumRejected => "transport_checksum_operands_rejected",
+            Self::MetadataRejected => "transport_metadata_rejected",
             Self::NotTcp => "not_tcp",
             Self::TransportRejected => "transport_rejected",
             Self::TransportNotTcp => "transport_not_tcp",
-            Self::TcpChecksumInvalid => "tcp_checksum_invalid",
-            Self::TcpChecksumUnchecked => "tcp_checksum_unchecked",
-            Self::UdpChecksumInvalid => "udp_checksum_invalid",
-            Self::UdpChecksumUnchecked => "udp_checksum_unchecked",
+            Self::TcpChecksumInvalid => "invalid_tcp_checksum_observed",
+            Self::TcpChecksumUnchecked => "unsupported_tcp_checksum_operands",
+            Self::UdpChecksumInvalid => "invalid_udp_checksum_observed",
+            Self::UdpChecksumUnchecked => "unsupported_udp_checksum_operands",
         }
     }
 

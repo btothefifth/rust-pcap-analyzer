@@ -14,9 +14,12 @@ fn capture(name: &str) -> Vec<u8> {
 #[test]
 fn snapshot_modbus_semantic_fields_reach_actual_report() {
     let a = engine::analyze(&capture("modbus_bits_valid.pcap"), Config::default()).unwrap();
-    assert!(a.transactions.iter().any(|t| t.status == "candidate_pair"));
+    assert!(a
+        .transactions
+        .iter()
+        .any(|t| t.verdict == pcap_evidence::correlate::Verdict::Pair));
     let j = report::analysis(&a, false).encode();
-    assert!(j.contains("pcap-evidence.modbus-alternatives.v1"));
+    assert!(j.contains("pcap-evidence.modbus-alternatives.v2"));
     assert!(j.contains("starting_address_zero_based"));
     assert!(j.contains("packed_lsb_first"));
 }
@@ -26,8 +29,11 @@ fn snapshot_padding_bad_response_does_not_pair_as_consistent() {
     assert!(a
         .transactions
         .iter()
-        .any(|t| t.status == "inconsistent_response"));
-    assert!(!a.transactions.iter().any(|t| t.status == "candidate_pair"));
+        .any(|t| t.verdict.status().as_str() == "rejected"));
+    assert!(!a
+        .transactions
+        .iter()
+        .any(|t| t.verdict == pcap_evidence::correlate::Verdict::Pair));
 }
 #[test]
 fn snapshot_dnp_split_reordered_duplicate_retains_semantic_objects() {
@@ -69,20 +75,24 @@ fn modbus_read_mapping_retains_conditional_boundary_and_both_witnesses() {
     // Keep the original monotonic record timestamps after the permutation.
     mid[106..114].copy_from_slice(&full[316..324]);
     mid[181..189].copy_from_slice(&full[392..400]);
-    for (bytes, status) in [
-        (&full, "candidate_pair"),
+    for (bytes, reason) in [
+        (&full, "matching_identifiers_not_causality"),
         (&mid, "candidate_unverified_boundary"),
     ] {
         let analysis = engine::analyze(bytes, Config::default()).unwrap();
         assert!(
-            analysis.transactions.iter().any(|t| t.status == status),
-            "{status}"
+            analysis
+                .transactions
+                .iter()
+                .any(|t| t.verdict.reason() == reason),
+            "{reason}"
         );
         let report = json::document(report::analysis(&analysis, false).encode());
         assert!(report
             .find_all("read_mapping")
             .iter()
-            .any(|mapping| mapping.member_is("status", status)));
+            .any(|mapping| mapping.member_is("status", "candidate")
+                && mapping.member_is("reason", reason)));
         assert!(report.any_member("quantity", &9u64));
         assert!(report.any_member("padding_checked", &true));
     }
@@ -95,7 +105,7 @@ fn changed_modbus_references_cannot_retarget_a_mapping() {
     let index = analysis
         .transactions
         .iter()
-        .position(|t| t.status == "candidate_pair")
+        .position(|t| t.verdict == pcap_evidence::correlate::Verdict::Pair)
         .unwrap();
     let reference = analysis.transactions[index].requests[0];
     let response = analysis.transactions[index].responses[0];
@@ -139,7 +149,7 @@ fn modbus_decoder_failure_applies_only_to_its_capture_and_generation() {
     )
     .unwrap()
     .iter()
-    .any(|tx| tx.status == "candidate_pair"));
+    .any(|tx| tx.verdict == pcap_evidence::correlate::Verdict::Pair));
     failure.data = engine::ApplicationData::ModbusFailed {
         capture: analysis.capture_sha256,
         error: Error::limit("test"),
@@ -152,7 +162,7 @@ fn modbus_decoder_failure_applies_only_to_its_capture_and_generation() {
     )
     .unwrap()
     .iter()
-    .any(|tx| tx.status == "candidate_pair"));
+    .any(|tx| tx.verdict == pcap_evidence::correlate::Verdict::Pair));
 }
 
 #[test]
@@ -172,7 +182,7 @@ fn moving_a_pair_to_another_flow_or_capture_invalidates_its_mapping() {
     let pair = snapshot
         .transactions
         .iter_mut()
-        .find(|t| t.status == "candidate_pair")
+        .find(|t| t.verdict == pcap_evidence::correlate::Verdict::Pair)
         .unwrap();
     assert_ne!(pair.flow, 0);
     pair.flow = 0;
@@ -192,7 +202,7 @@ fn partial_mbap_requires_one_capture_to_compete_with_a_pair() {
     let pair = snapshot
         .transactions
         .iter()
-        .find(|t| t.status == "candidate_pair")
+        .find(|t| t.verdict == pcap_evidence::correlate::Verdict::Pair)
         .unwrap();
     let app = &snapshot.applications()[pair.requests[0].application];
     let engine::ApplicationData::Modbus(data) = &app.data else {
@@ -230,7 +240,9 @@ fn partial_mbap_requires_one_capture_to_compete_with_a_pair() {
         )
         .unwrap();
         assert_eq!(
-            groups.iter().any(|t| t.status == "candidate_pair"),
+            groups
+                .iter()
+                .any(|t| t.verdict == pcap_evidence::correlate::Verdict::Pair),
             expect_pair
         );
     }
@@ -360,19 +372,22 @@ fn edited_mbap_fields_compete_under_the_observed_key() {
             assert_eq!(rows.len(), 3);
             let pair = rows
                 .iter()
-                .find(|row| row.status == "candidate_pair")
+                .find(|row| row.verdict == pcap_evidence::correlate::Verdict::Pair)
                 .unwrap();
             assert_eq!(pair.requests, [at(0, 1)]);
             assert_eq!(pair.responses, [at(1, 1)]);
-            let ambiguous = rows.iter().find(|row| row.status == "ambiguous").unwrap();
-            assert_eq!(ambiguous.reason, "competing_modbus_observation");
+            let ambiguous = rows
+                .iter()
+                .find(|row| row.verdict.status().as_str() == "ambiguous")
+                .unwrap();
+            assert_eq!(ambiguous.verdict.reason(), "competing_observation");
             assert_eq!(ambiguous.requests, [at(0, 0)]);
             assert_eq!(ambiguous.responses, [at(1, 0)]);
             let edited = rows
                 .iter()
-                .find(|row| row.status == "unclassified")
+                .find(|row| row.verdict.status().as_str() == "unsupported")
                 .unwrap();
-            assert_eq!(edited.reason, "modbus_mbap_metadata_mismatch");
+            assert_eq!(edited.verdict.reason(), "modbus_mbap_metadata_mismatch");
             let witness = at(usize::from(role == Role::Response), 2);
             assert_eq!(
                 edited
@@ -450,21 +465,26 @@ fn edited_pdu_shape_is_classified_like_a_fresh_observation() {
                     pcap_evidence::correlate::BoundaryEvidence::AttestedByCaller,
                 )
                 .unwrap();
-                let statuses: Vec<_> = rows.iter().map(|r| r.status).collect();
-                assert_eq!(statuses.iter().filter(|&&s| s == "unclassified").count(), 1);
+                let statuses: Vec<_> = rows.iter().map(|r| r.verdict.status().as_str()).collect();
+                assert_eq!(statuses.iter().filter(|&&s| s == "unsupported").count(), 1);
                 assert_eq!(
-                    statuses.iter().filter(|&&s| s == "candidate_pair").count(),
+                    rows.iter()
+                        .filter(|r| r.verdict == pcap_evidence::correlate::Verdict::Pair)
+                        .count(),
                     1
                 );
-                let pair = rows.iter().find(|r| r.status == "candidate_pair").unwrap();
+                let pair = rows
+                    .iter()
+                    .find(|r| r.verdict == pcap_evidence::correlate::Verdict::Pair)
+                    .unwrap();
                 assert_eq!(pair.requests[0].message, 0);
                 assert_eq!(pair.responses[0].message, 0);
                 assert_eq!(rows.len(), if peer_present { 3 } else { 2 });
                 if peer_present {
                     assert!(rows
                         .iter()
-                        .any(|r| r.reason == "competing_modbus_observation"
-                            && r.status == "ambiguous"));
+                        .any(|r| r.verdict.reason() == "competing_observation"
+                            && r.verdict.status().as_str() == "ambiguous"));
                 }
             }
         }

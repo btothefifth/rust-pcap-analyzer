@@ -1,5 +1,13 @@
-//! Deterministic JSON projections. Never emits decryption-secret bytes.
-//! Nanosecond times and signed sequence offsets use decimal strings, not floats.
+//! Deterministic JSON projections (`pcap-evidence.analysis.v2`,
+//! `pcap-evidence.inspect.v2`). Never emits decryption-secret bytes.
+//!
+//! Every integer follows the output integer rule
+//! ([`pcap_evidence_core::json::Integer`]): types of at most 32 bits are JSON
+//! numbers, wider ones (frames, offsets, indexes, counts, budgets, times) are
+//! decimal strings. Packets, spans and times use the encodings every v2 output
+//! shares ([`pcap_evidence_core::provenance::packet_ref`],
+//! [`pcap_evidence_core::provenance::span`], [`pcap_evidence_core::time::json`]);
+//! errors are `{"code", "field"}` ([`Error::json`]).
 use crate::correlate::MessageRef;
 use crate::engine::{Analysis, ApplicationData, Disposition};
 use pcap_evidence_core::capture::{CaptureIter, PacketMeta, ParseMode, RecordKind};
@@ -7,10 +15,11 @@ use pcap_evidence_core::json::Json as J;
 use pcap_evidence_core::provenance::{EvidenceBytes, PacketId};
 use pcap_evidence_core::sha256;
 use pcap_evidence_core::tcp::StreamResult;
-use pcap_evidence_core::time::{Resolution, Timestamp};
+use pcap_evidence_core::time::Timestamp;
 use pcap_evidence_core::wire::Endpoint;
 use pcap_evidence_core::{Error, Limits, Result};
 use pcap_evidence_protocols::dnp3::ProtocolIssue;
+use pcap_evidence_protocols::transaction::Verdict;
 mod projection;
 use projection::{Output, Projection as P};
 
@@ -19,9 +28,6 @@ fn ids(packets: &[PacketId]) -> P<'_> {
 }
 fn strings<'a>(values: &'a [&'static str]) -> P<'a> {
     P::array(values.iter().map(|s| J::from(*s)))
-}
-fn texts<'a>(values: &'a [std::borrow::Cow<'static, str>]) -> P<'a> {
-    P::array(values.iter().map(|s| J::from(s.as_ref())))
 }
 fn labels(values: &[String]) -> P<'_> {
     P::array(values.iter().map(|s| J::from(s.as_str())))
@@ -40,52 +46,44 @@ fn optional_u32(value: Option<u32>) -> J {
     value.map_or(J::Null, J::from)
 }
 fn exact(value: Option<i128>) -> J {
-    value.map_or(J::Null, |n| J::string(n.to_string()))
+    J::opt_int(value)
+}
+/// A capture direction. Directions are 0 or 1 by construction and are
+/// rendered as numbers, as the stream renders its `u8` direction; any other
+/// value is a bug, not output.
+fn direction(value: usize) -> J {
+    u8::try_from(value).map_or(J::Null, J::from)
+}
+fn ints<'a, T: pcap_evidence_core::json::Integer + 'a>(
+    values: impl IntoIterator<Item = &'a T> + 'a,
+) -> P<'a> {
+    P::array(values.into_iter().map(|v| J::int(*v)))
 }
 fn reference(value: &MessageRef) -> J {
     J::object([
-        ("application", value.application.into()),
-        ("message", value.message.into()),
+        ("application", J::int(value.application)),
+        ("message", J::int(value.message)),
     ])
 }
 pub fn packet_id(id: &PacketId) -> J {
     // The document-level capture SHA scopes every nested packet reference.
-    J::object([
-        ("frame", id.frame.into()),
-        ("record_offset", J::string(id.record_offset.to_string())),
-    ])
+    pcap_evidence_core::provenance::packet_ref(id)
 }
 pub fn error(error: &Error) -> J {
-    pcap_evidence_protocols::report::error_json(error)
+    error.json()
 }
 pub fn timestamp(time: Option<Timestamp>) -> J {
-    time.map_or(J::Null, |t| {
-        let (base, exponent) = match t.resolution {
-            Resolution::Decimal(n) => (10u8, n),
-            Resolution::Binary(n) => (2u8, n),
-        };
-        J::object([
-            ("ticks", J::string(t.ticks.to_string())),
-            ("resolution_base", base.into()),
-            ("resolution_exponent", exponent.into()),
-            ("offset_seconds", J::string(t.offset_seconds.to_string())),
-            ("unix_ns_exact", exact(t.unix_nanos().ok())),
-            (
-                "conversion_error",
-                t.unix_nanos().err().as_ref().map_or(J::Null, error),
-            ),
-        ])
-    })
+    pcap_evidence_core::time::json(time)
 }
 pub fn metadata(packet: &PacketMeta) -> J {
     J::object([
-        ("frame", packet.frame.into()),
+        ("frame", J::int(packet.frame)),
         ("section", packet.section.into()),
         ("interface", packet.interface.into()),
         ("link_type", packet.link_type.into()),
         ("captured_len", packet.captured_len.into()),
         ("original_len", packet.original_len.into()),
-        ("data_offset_in_record", packet.data_offset.into()),
+        ("data_offset_in_record", J::int(packet.data_offset)),
         ("timestamp", timestamp(packet.timestamp)),
     ])
 }
@@ -95,20 +93,28 @@ fn endpoint(value: Endpoint) -> J {
         ("port", value.port.into()),
     ])
 }
+/// The evidence object every v2 output shares
+/// ([`pcap_evidence_core::provenance::Evidence::json`]), with the bytes as
+/// `hex` when the payload is included.
 fn evidence(bytes: &EvidenceBytes, include_payload: bool) -> P<'_> {
     let mut fields = vec![
-        ("length", bytes.len().into()),
-        ("sha256", sha256::hex(&sha256::digest(bytes.data())).into()),
+        ("byte_length", J::int(bytes.len()).into()),
+        (
+            "reconstructed_sha256",
+            sha256::hex(&sha256::digest(bytes.data())).into(),
+        ),
+        (
+            "packets",
+            P::array(bytes.packets().into_iter().map(|p| packet_id(&p))),
+        ),
         (
             "spans",
-            P::array(bytes.spans().iter().map(move |span| {
-                P::object([
-                    ("start", span.start.into()),
-                    ("end", span.end.into()),
-                    ("packet", packet_id(&span.packet).into()),
-                    ("packet_start", span.packet_start.into()),
-                ])
-            })),
+            P::array(
+                bytes
+                    .spans()
+                    .iter()
+                    .map(pcap_evidence_core::provenance::span_json),
+            ),
         ),
     ];
     if include_payload {
@@ -122,7 +128,7 @@ fn stream(value: &StreamResult, include_payload: bool) -> P<'_> {
         ("anchored_by_syn", value.anchored_by_syn.into()),
         (
             "duplicate_observed_bytes",
-            value.duplicate_observed_bytes.into(),
+            J::int(value.duplicate_observed_bytes).into(),
         ),
         (
             "chunks",
@@ -166,8 +172,8 @@ fn issues(values: &[ProtocolIssue]) -> P<'_> {
 }
 fn fragment_reference(value: &crate::correlate::FragmentRef) -> J {
     J::object([
-        ("application", value.application.into()),
-        ("fragment", value.fragment.into()),
+        ("application", J::int(value.application)),
+        ("fragment", J::int(value.fragment)),
     ])
 }
 fn confirmation_fragment(value: &crate::correlate::Dnp3ConfirmationFragment) -> P<'_> {
@@ -175,7 +181,7 @@ fn confirmation_fragment(value: &crate::correlate::Dnp3ConfirmationFragment) -> 
     let h = witness.header();
     P::object([
         ("reference", fragment_reference(&value.reference).into()),
-        ("captured_direction", value.direction.into()),
+        ("captured_direction", direction(value.direction).into()),
         ("source", witness.source().into()),
         ("destination", witness.destination().into()),
         ("link_dir", witness.link_direction().into()),
@@ -194,12 +200,12 @@ fn confirmation_fragment(value: &crate::correlate::Dnp3ConfirmationFragment) -> 
             "link_witnesses",
             P::array(witness.links().iter().map(move |link| {
                 P::object([
-                    ("frame", link.frame().into()),
+                    ("frame", J::int(link.frame()).into()),
                     ("raw_control", link.control().into()),
                     ("header", evidence(link.header(), true)),
                     ("transport_control", link.transport_control().into()),
                     ("transport_header", evidence(link.transport_header(), true)),
-                    ("frame_length", link.frame_length().into()),
+                    ("frame_length", J::int(link.frame_length()).into()),
                     ("frame_sha256", sha256::hex(&link.frame_sha256()).into()),
                 ])
             })),
@@ -208,9 +214,9 @@ fn confirmation_fragment(value: &crate::correlate::Dnp3ConfirmationFragment) -> 
 }
 fn confirmation_candidate(value: &crate::correlate::Dnp3ConfirmationCandidate) -> P<'_> {
     P::object([
-        ("flow", value.flow.into()),
-        ("status", value.status.into()),
-        ("reason", value.reason.into()),
+        ("flow", J::int(value.flow).into()),
+        ("status", value.verdict.status().as_str().into()),
+        ("reason", value.verdict.reason().into()),
         (
             "interpretation",
             "fragment_identifiers_not_receipt_or_causality".into(),
@@ -246,13 +252,12 @@ fn bound_modbus_pair<'a>(
     value: &Analysis,
     t: &'a crate::correlate::Transaction,
 ) -> Option<&'a crate::correlate::ModbusPair> {
-    let (status, reason, pair) = t.modbus_pair.as_ref()?;
+    let (verdict, pair) = t.modbus_pair.as_ref()?;
     let ([req], [rsp]) = (t.requests.as_slice(), t.responses.as_slice()) else {
         return None;
     };
     if t.protocol != "modbus"
-        || t.status != *status
-        || t.reason != *reason
+        || t.verdict != *verdict
         || pair.refs != [*req, *rsp]
         || pair.capture != value.capture_sha256
         || pair.flow != t.flow
@@ -285,15 +290,15 @@ fn bound_modbus_pair<'a>(
 
 fn modbus_pair_fields(
     pair: &crate::correlate::ModbusPair,
-    status: &'static str,
+    verdict: Verdict,
 ) -> Option<(&'static str, J)> {
     let [a, b] = &pair.summaries;
     let [req, rsp] = &pair.refs;
-    match status {
-        "inconsistent_response" => Some(("disagreeing_fields", a.disagreeing_fields(b)?)),
-        "candidate_pair" | "candidate_unverified_boundary" => Some((
+    match verdict {
+        Verdict::Inconsistent => Some(("disagreeing_fields", a.disagreeing_fields(b)?)),
+        Verdict::Pair | Verdict::PairUnverifiedBoundary => Some((
             "read_mapping",
-            a.read_mapping(b, status, reference(req), reference(rsp))?,
+            a.read_mapping(b, verdict, reference(req), reference(rsp))?,
         )),
         _ => None,
     }
@@ -305,10 +310,10 @@ fn snapshot_fields(
     let config = value.config();
     let limits = &config.limits;
     [
-        ("schema", "pcap-evidence.analysis.v1".into()),
+        ("schema", "pcap-evidence.analysis.v2".into()),
         ("implementation_version", env!("CARGO_PKG_VERSION").into()),
         ("capture_sha256", sha256::hex(&value.capture_sha256).into()),
-        ("capture_bytes", value.capture_bytes.into()),
+        ("capture_bytes", J::int(value.capture_bytes).into()),
         (
             "labels_sha256",
             value
@@ -332,12 +337,9 @@ fn snapshot_fields(
         (
             "config",
             P::object([
-                ("parse_mode", format!("{:?}", config.parse_mode).into()),
+                ("parse_mode", config.parse_mode.as_str().into()),
                 ("overlap_policy", config.overlap_policy.as_str().into()),
-                (
-                    "checksum_policy",
-                    format!("{:?}", config.checksum_policy).into(),
-                ),
+                ("checksum_policy", config.checksum_policy.as_str().into()),
                 ("idle_timeout_ns", config.idle_timeout_ns.to_string().into()),
                 (
                     "dnp3_ports",
@@ -350,26 +352,26 @@ fn snapshot_fields(
                 (
                     "limits",
                     P::object([
-                        ("input_bytes", limits.max_input_bytes.into()),
-                        ("block_bytes", limits.max_block_bytes.into()),
-                        ("packet_bytes", limits.max_packet_bytes.into()),
-                        ("records", limits.max_records.into()),
-                        ("interfaces", limits.max_interfaces.into()),
-                        ("options", limits.max_options.into()),
-                        ("flows", limits.max_flows.into()),
-                        ("segments_per_flow", limits.max_segments_per_flow.into()),
-                        ("stream_span", limits.max_stream_span.into()),
-                        ("retained_payload", limits.max_retained_payload.into()),
-                        ("fragment_sets", limits.max_fragment_sets.into()),
-                        ("fragments_per_set", limits.max_fragments_per_set.into()),
+                        ("input_bytes", J::int(limits.max_input_bytes).into()),
+                        ("block_bytes", J::int(limits.max_block_bytes).into()),
+                        ("packet_bytes", J::int(limits.max_packet_bytes).into()),
+                        ("records", J::int(limits.max_records).into()),
+                        ("interfaces", J::int(limits.max_interfaces).into()),
+                        ("options", J::int(limits.max_options).into()),
+                        ("flows", J::int(limits.max_flows).into()),
+                        ("segments_per_flow", J::int(limits.max_segments_per_flow).into()),
+                        ("stream_span", J::int(limits.max_stream_span).into()),
+                        ("retained_payload", J::int(limits.max_retained_payload).into()),
+                        ("fragment_sets", J::int(limits.max_fragment_sets).into()),
+                        ("fragments_per_set", J::int(limits.max_fragments_per_set).into()),
                         (
                             "fragment_frame_lifetime",
-                            limits.fragment_frame_lifetime.into(),
+                            J::int(limits.fragment_frame_lifetime).into(),
                         ),
-                        ("protocol_messages", limits.max_protocol_messages.into()),
-                        ("application_bytes", limits.max_application_bytes.into()),
-                        ("labels", limits.max_labels.into()),
-                        ("correlation_checks", limits.max_correlation_checks.into()),
+                        ("protocol_messages", J::int(limits.max_protocol_messages).into()),
+                        ("application_bytes", J::int(limits.max_application_bytes).into()),
+                        ("labels", J::int(limits.max_labels).into()),
+                        ("correlation_checks", J::int(limits.max_correlation_checks).into()),
                     ]),
                 ),
             ]
@@ -379,33 +381,33 @@ fn snapshot_fields(
                 (
                     "tunnels",
                     P::object([
-                        ("max_depth", tunnels.max_depth.into()),
-                        ("max_contexts", tunnels.max_contexts.into()),
+                        ("max_depth", J::int(tunnels.max_depth).into()),
+                        ("max_contexts", J::int(tunnels.max_contexts).into()),
                     ]),
                 )
             })),
             ),
         ),
-        ("records", value.records.into()),
-        ("metadata_records", value.metadata_records.into()),
-        ("secret_blocks_redacted", value.secret_blocks.into()),
+        ("records", J::int(value.records).into()),
+        ("metadata_records", J::int(value.metadata_records).into()),
+        ("secret_blocks_redacted", J::int(value.secret_blocks).into()),
         (
             "packets",
             P::array(value.packets.iter().map(move |packet| {
                 let assignment = match &packet.disposition {
-                    Disposition::Tcp { flow, direction } => {
-                        P::object([("flow", (*flow).into()), ("direction", (*direction).into())])
+                    Disposition::Tcp { flow, direction: d } => {
+                        P::object([("flow", J::int(*flow).into()), ("direction", direction(*d).into())])
                     }
-                    Disposition::Rejected { code, detail } => {
-                        P::object([("code", (*code).into()), ("detail", detail.clone().into())])
-                    }
+                    Disposition::Rejected { reason, error: e } => P::object([
+                        ("reason", (*reason).into()),
+                        ("error", e.as_ref().map_or(J::Null, error).into()),
+                    ]),
                     Disposition::FragmentIncomplete { reason } => {
                         P::object([("reason", (*reason).into())])
                     }
-                    Disposition::Ambiguous { flows } => P::object([(
-                        "candidate_flows",
-                        P::array(flows.iter().map(move |f| J::from(*f))),
-                    )]),
+                    Disposition::Ambiguous { flows } => {
+                        P::object([("candidate_flows", ints(flows))])
+                    }
                     Disposition::Metadata {
                         protocol,
                         supported,
@@ -430,11 +432,15 @@ fn snapshot_fields(
                     ),
                     ("disposition", packet.disposition.as_str().into()),
                     ("assignment", assignment),
-                    ("warnings", texts(&packet.warnings)),
+                    ("warnings", strings(&packet.warnings)),
                 ];
                 // Only with tunnel decoding (`config.tunnels`).
                 if !packet.tunnel_path.is_empty() {
                     fields.push(("tunnel_path", labels(&packet.tunnel_path)));
+                }
+                // A tunnel candidate rejected on a datagram still delivered as UDP.
+                if let Some(e) = &packet.tunnel_rejection {
+                    fields.push(("tunnel_rejection", error(e).into()));
                 }
                 P::object(fields)
             })),
@@ -443,8 +449,8 @@ fn snapshot_fields(
             "flows",
             P::array(value.flows().iter().map(move |flow| {
                 P::object([
-                    ("id", flow.id.into()),
-                    ("generation", flow.generation.into()),
+                    ("id", J::int(flow.id).into()),
+                    ("generation", J::int(flow.generation).into()),
                     (
                         "scope",
                         P::object([
@@ -545,9 +551,9 @@ fn snapshot_fields(
                             ]),
                         };
                         P::object([
-                            ("id", index.into()),
-                            ("flow", application.flow.into()),
-                            ("direction", application.direction.into()),
+                            ("id", J::int(index).into()),
+                            ("flow", J::int(application.flow).into()),
+                            ("direction", direction(application.direction).into()),
                             ("protocol", application.protocol.into()),
                             ("data", data),
                         ])
@@ -562,7 +568,7 @@ fn snapshot_fields(
                     Err(e) => P::object([("error", error(e).into())]),
                 };
                 P::object([
-                    ("id", id.into()),
+                    ("id", J::int(id).into()),
                     ("transport", "udp".into()),
                     ("protocol", "dnp3".into()),
                     ("selection", "configured_port".into()),
@@ -610,17 +616,17 @@ fn snapshot_fields(
                 let pair = bound_modbus_pair(value, t);
                 let needs_binding = t.modbus_pair.is_some()
                     || (t.protocol == "modbus"
-                        && matches!(t.status, "candidate_pair" | "candidate_unverified_boundary"));
+                        && matches!(t.verdict, Verdict::Pair | Verdict::PairUnverifiedBoundary));
                 if needs_binding && pair.is_none() {
                     return None;
                 }
                 let mut fields = vec![
                     ("protocol", t.protocol.into()),
-                    ("flow", t.flow.into()),
+                    ("flow", J::int(t.flow).into()),
                     ("requests", P::array(t.requests.iter().map(reference))),
                     ("responses", P::array(t.responses.iter().map(reference))),
-                    ("status", t.status.into()),
-                    ("reason", t.reason.into()),
+                    ("status", t.verdict.status().as_str().into()),
+                    ("reason", t.verdict.reason().into()),
                 ];
                 if !t.unclassified.is_empty() {
                     fields.push((
@@ -632,11 +638,11 @@ fn snapshot_fields(
                     fields.push((
                         "competing_observations",
                         P::array(t.competing.iter().map(move |(app, kind, index)| {
-                            P::object([("application", (*app).into()), (*kind, (*index).into())])
+                            P::object([("application", J::int(*app).into()), (*kind, J::int(*index).into())])
                         })),
                     ));
                 }
-                if let Some((key, field)) = pair.and_then(|p| modbus_pair_fields(p, t.status)) {
+                if let Some((key, field)) = pair.and_then(|p| modbus_pair_fields(p, t.verdict)) {
                     fields.push((key, field.into()));
                 }
                 Some(P::Object(fields))
@@ -675,7 +681,7 @@ fn snapshot_fields(
                     ("status", m.status.into()),
                     ("matched_packets", ids(&m.matched_packets)),
                     ("unresolved_time_packets", ids(&m.unresolved_time_packets)),
-                    ("flows", P::array(m.flows.iter().map(move |f| J::from(*f)))),
+                    ("flows", ints(&m.flows)),
                     ("messages", P::array(m.messages.iter().map(reference))),
                 ])
             })),
@@ -750,11 +756,10 @@ pub fn inspect(source: &[u8], limits: Limits, mode: ParseMode, include_payload: 
                 ("snaplen", i.snaplen.into()),
                 (
                     "clock",
-                    timestamp(Some(Timestamp {
-                        ticks: 0,
-                        resolution: i.resolution,
-                        offset_seconds: i.offset_seconds,
-                    })),
+                    J::object([
+                        ("resolution_code", J::opt_int(i.resolution.to_pcapng().ok())),
+                        ("offset_seconds", J::int(i.offset_seconds)),
+                    ]),
                 ),
             ]),
             RecordKind::Packet(p) => {
@@ -776,10 +781,9 @@ pub fn inspect(source: &[u8], limits: Limits, mode: ParseMode, include_payload: 
                 }
                 J::object(fields)
             }
-            RecordKind::Names { records } => J::object([
-                ("kind", "names".into()),
-                ("name_records", (*records).into()),
-            ]),
+            RecordKind::Names { records } => {
+                J::object([("kind", "names".into()), ("name_records", J::int(*records))])
+            }
             RecordKind::Statistics {
                 interface,
                 timestamp: t,
@@ -807,37 +811,35 @@ pub fn inspect(source: &[u8], limits: Limits, mode: ParseMode, include_payload: 
             ]),
         };
         records.push(J::object([
-            ("offset", J::string(record.offset().to_string())),
-            ("length", record.raw().len().into()),
-            ("endian", format!("{:?}", record.endian()).into()),
+            ("offset", J::int(record.offset())),
+            ("length", J::int(record.raw().len())),
+            ("endian", record.endian().as_str().into()),
             ("body", body),
             (
                 "options",
                 J::array(
-                    record
-                        .options()
-                        .iter()
-                        .map(|o| J::object([("code", o.code.into()), ("length", o.length.into())])),
+                    record.options().iter().map(|o| {
+                        J::object([("code", o.code.into()), ("length", J::int(o.length))])
+                    }),
                 ),
             ),
             (
                 "warnings",
-                J::array(record.warnings().iter().map(|w| {
-                    J::object([
-                        ("code", w.code.into()),
-                        ("offset", J::string(w.offset.to_string())),
-                    ])
-                })),
+                J::array(
+                    record.warnings().iter().map(|w| {
+                        J::object([("code", w.code.into()), ("offset", J::int(w.offset))])
+                    }),
+                ),
             ),
         ]));
     }
     Ok(J::object([
-        ("schema", "pcap-evidence.inspect.v1".into()),
+        ("schema", "pcap-evidence.inspect.v2".into()),
         (
             "capture_sha256",
             sha256::hex(&sha256::digest(source)).into(),
         ),
-        ("capture_bytes", source.len().into()),
+        ("capture_bytes", J::int(source.len())),
         ("records", J::Array(records)),
     ]))
 }
@@ -858,13 +860,10 @@ fn dnp3_data<'a>(
             P::array(d.rejected_link_ranges().iter().map(move |range| {
                 P::object([
                     ("stream_offset", range.stream_offset().to_string().into()),
-                    ("captured_length", range.raw().len().to_string().into()),
+                    ("captured_length", J::int(range.raw().len()).into()),
                     (
                         "declared_length",
-                        range
-                            .declared_length()
-                            .map_or(J::Null, |n| n.to_string().into())
-                            .into(),
+                        J::opt_int(range.declared_length()).into(),
                     ),
                     (
                         "status",
@@ -967,10 +966,7 @@ fn dnp3_data<'a>(
                         "confirmation_requested",
                         fragment.confirmation_requested().into(),
                     ),
-                    (
-                        "link_frames",
-                        P::array(fragment.frames().iter().map(move |f| J::from(*f))),
-                    ),
+                    ("link_frames", ints(fragment.frames())),
                     ("raw", evidence(fragment.raw(), include_payload)),
                     (
                         "application_workflow",
@@ -1009,10 +1005,7 @@ fn dnp3_data<'a>(
                     ("first_sequence", message.first_sequence().into()),
                     ("class", message.class().as_str().into()),
                     ("complete", message.complete().into()),
-                    (
-                        "fragments",
-                        P::array(message.fragments().iter().map(move |f| J::from(*f))),
-                    ),
+                    ("fragments", ints(message.fragments())),
                     ("packets", ids(message.packets())),
                     ("objects", evidence(message.objects(), include_payload)),
                     (

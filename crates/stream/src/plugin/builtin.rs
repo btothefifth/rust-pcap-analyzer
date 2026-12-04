@@ -397,20 +397,14 @@ fn modbus_pair_fields(
         return TransactionDetail::None;
     };
     let detail = match verdict {
-        Verdict::Pair | Verdict::PairUnverifiedBoundary => {
-            let status = if verdict == Verdict::Pair {
-                "candidate_pair"
-            } else {
-                "candidate_unverified_boundary"
-            };
-            a.read_mapping(
+        Verdict::Pair | Verdict::PairUnverifiedBoundary => a
+            .read_mapping(
                 &b,
-                status,
+                verdict,
                 request.to_string().into(),
                 response.to_string().into(),
             )
-            .map(TransactionDetail::ReadMapping)
-        }
+            .map(TransactionDetail::ReadMapping),
         Verdict::Inconsistent => a
             .disagreeing_fields(&b)
             .map(TransactionDetail::DisagreeingFields),
