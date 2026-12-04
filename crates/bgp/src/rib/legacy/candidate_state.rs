@@ -26,7 +26,6 @@ pub use crate::model::path_id::RoutePathId;
 pub use crate::model::prefix::PrefixIdentity;
 
 pub const SCHEMA: &str = "pcap-evidence.bgp.candidate-state.v1";
-const BOUNDARY_SCHEMA: &str = "pcap-evidence.bgp.candidate-boundary.v1";
 
 /// Imported scope is an explicit caller assertion, never inferred from a peer,
 /// timestamp, port, source preference, or the normalizer's placeholder zero.
@@ -59,7 +58,7 @@ pub enum ObservationKind {
     Reset,
 }
 impl ObservationKind {
-    fn name(self) -> &'static str {
+    pub(crate) fn as_str(self) -> &'static str {
         match self {
             Self::Routes => "routes",
             Self::Open => "open",
@@ -498,16 +497,7 @@ impl Observation {
                 "reset requires session/generation and no direction",
             ));
         }
-        let raw = Json::object([
-            ("schema", BOUNDARY_SCHEMA.into()),
-            ("source", source_json(&source)),
-            ("reason", reason.into()),
-            ("evidence", evidence),
-            (
-                "basis",
-                "caller_asserted_boundary_not_wire_notification".into(),
-            ),
-        ]);
+        let raw = render::caller_boundary(&source, reason, evidence);
         limits.validate()?;
         let stats = tree_budget(&raw, limits)?;
         raw.encode_bounded(limits.input_bytes)?;
@@ -547,12 +537,8 @@ impl Observation {
             source.record_id.clone(),
             locator,
         );
-        let encoded = Json::object([
-            ("source", source_json(&source)),
-            ("kind", kind.name().into()),
-            ("normalized", normalized.clone()),
-        ])
-        .encode_bounded(limits.retained_bytes)?;
+        let encoded = render::observation_commitment(&source, kind, &normalized)
+            .encode_bounded(limits.retained_bytes)?;
         Ok(Self {
             source,
             kind,
@@ -640,14 +626,6 @@ impl Observation {
             )
         })
     }
-    fn json(&self) -> Json {
-        Json::object([
-            ("source", source_json(&self.source)),
-            ("kind", self.kind.name().into()),
-            ("observation_sha256", sha256::hex(&self.sha256()).into()),
-            ("normalized", self.normalized.clone()),
-        ])
-    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -690,7 +668,7 @@ pub enum EffectKind {
     UnsupportedPrefix,
 }
 impl EffectKind {
-    fn name(self) -> &'static str {
+    pub(crate) fn as_str(self) -> &'static str {
         match self {
             Self::Announced => "announced_candidate",
             Self::RepeatedAnnouncement => "repeated_announcement",
@@ -784,7 +762,7 @@ pub struct CandidateState {
 impl CandidateState {
     pub fn new(limits: Limits) -> Result<Self> {
         limits.validate()?;
-        let encoded = snapshot_json(&[], &[], &[], &[]).encode_bounded(limits.output_bytes)?;
+        let encoded = render::snapshot(&[], &[], &[], &[]).encode_bounded(limits.output_bytes)?;
         if encoded.len() > limits.retained_bytes {
             return Err(Error::limit("bgp_state_retained_bytes"));
         }
@@ -820,7 +798,7 @@ impl CandidateState {
     /// bounded parent output. This is the same representation as `encode`;
     /// callers must still apply their own enclosing output budget.
     pub fn json(&self) -> Json {
-        snapshot_json(
+        render::snapshot(
             &self.observations,
             &self.routes,
             &self.sessions,
@@ -1115,7 +1093,7 @@ impl CandidateState {
                 .saturating_mul(3)
                 .saturating_add(route_count.saturating_mul(32)),
         )?;
-        let json = snapshot_json(&next, &routes, &sessions, &reduced_outcomes);
+        let json = render::snapshot(&next, &routes, &sessions, &reduced_outcomes);
         let encoded =
             json.encode_bounded(l.output_bytes.min(l.retained_bytes.saturating_sub(storage)))?;
         let retained = add(storage, encoded.len(), "bgp_state_retained_bytes")?;
@@ -1238,7 +1216,7 @@ impl CandidateState {
                 .saturating_mul(3)
                 .saturating_add(route_count.saturating_mul(32)),
         )?;
-        let json = snapshot_json(&next, &routes, &sessions, &outcomes);
+        let json = render::snapshot(&next, &routes, &sessions, &outcomes);
         let encoded =
             json.encode_bounded(l.output_bytes.min(l.retained_bytes.saturating_sub(storage)))?;
         let retained = add(storage, encoded.len(), "bgp_state_retained_bytes")?;
@@ -1453,167 +1431,6 @@ fn session_view(o: &Observation, generation: u64, index: usize) -> SessionView {
         generation_witness: index,
         import_partition: o.import_context.as_ref().map(ImportContext::partition),
     }
-}
-fn snapshot_json(
-    observations: &[Observation],
-    routes: &[CandidateRoute],
-    sessions: &[SessionView],
-    outcomes: &[ApplyOutcome],
-) -> Json {
-    Json::object([
-        ("schema", SCHEMA.into()),
-        ("endpoint_state_established", false.into()),
-        ("rib_established", false.into()),
-        ("best_path_selected", false.into()),
-        ("causality_established", false.into()),
-        ("source_authority_established", false.into()),
-        ("reachability_established", false.into()),
-        ("normative_conformance_certified", false.into()),
-        (
-            "issues",
-            Json::array(
-                [
-                    "candidate_state_is_not_endpoint_rib",
-                    "caller_order_is_not_causality",
-                    "input_provenance_inherited_not_independently_verified",
-                    "attribute_identity_tokens_are_opaque_not_verified_digests",
-                    "upstream_unknown_or_lossy_semantics_not_repaired",
-                    "import_context_is_caller_asserted_not_wire_evidence",
-                    "legacy_import_context_is_unknown_when_present",
-                ]
-                .into_iter()
-                .map(Json::from),
-            ),
-        ),
-        (
-            "observations",
-            Json::array(observations.iter().map(Observation::json)),
-        ),
-        (
-            "outcomes",
-            Json::array(outcomes.iter().map(|o| {
-                Json::object([
-                    ("observation", o.observation.to_string().into()),
-                    ("status", o.status.as_str().into()),
-                    ("effects", Json::array(o.effects.iter().map(effect_json))),
-                ])
-            })),
-        ),
-        (
-            "sessions",
-            Json::array(sessions.iter().map(|s| {
-                Json::object([
-                    ("source_kind", s.source_kind.as_str().into()),
-                    ("source_id", s.source_id.clone().into()),
-                    ("session", s.session.clone().into()),
-                    ("generation", s.generation.to_string().into()),
-                    ("closed", s.closed.into()),
-                    ("identity_conflict", s.identity_conflict.into()),
-                    (
-                        "generation_witness",
-                        s.generation_witness.to_string().into(),
-                    ),
-                    (
-                        "import_partition",
-                        s.import_partition
-                            .as_ref()
-                            .map_or(Json::Null, ImportPartition::json),
-                    ),
-                ])
-            })),
-        ),
-        ("routes", Json::array(routes.iter().map(candidate_json))),
-    ])
-}
-fn effect_json(effect: &RouteEffect) -> Json {
-    let mut fields = vec![
-        ("prefix", effect.prefix.json()),
-        ("status", effect.kind.name().into()),
-        (
-            "routes",
-            Json::array(effect.routes.iter().map(|route| route.to_string().into())),
-        ),
-    ];
-    if let RoutePathId::Present(path_id) = effect.path_id {
-        fields.push(("path_id", path_id.into()));
-    }
-    Json::Object(fields)
-}
-fn candidate_json(route: &CandidateRoute) -> Json {
-    let mut fields = vec![
-        ("source_kind", route.source_kind.as_str().into()),
-        ("source_id", route.source_id.clone().into()),
-        ("session", route.session.clone().into()),
-        ("generation", route.generation.to_string().into()),
-        ("direction", route.direction.into()),
-        ("prefix", route.prefix.json()),
-        (
-            "import_partition",
-            route
-                .import_partition
-                .as_ref()
-                .map_or(Json::Null, ImportPartition::json),
-        ),
-        (
-            "status",
-            if route.conflicting() {
-                "conflict"
-            } else {
-                "candidate"
-            }
-            .into(),
-        ),
-        (
-            "alternatives",
-            Json::array(route.alternatives.iter().map(|alternative| {
-                Json::object([
-                    ("action", alternative.action.as_str().into()),
-                    ("attributes", alternative.attributes.clone()),
-                    ("attribute_identity", alternative.attribute_identity.clone()),
-                    (
-                        "ambiguous_attributes",
-                        alternative.ambiguous_attributes.into(),
-                    ),
-                    (
-                        "witnesses",
-                        Json::array(alternative.witnesses.iter().map(|witness| {
-                            Json::object([
-                                ("observation", witness.observation.to_string().into()),
-                                ("route", witness.route.to_string().into()),
-                            ])
-                        })),
-                    ),
-                ])
-            })),
-        ),
-    ];
-    if let RoutePathId::Present(path_id) = route.path_id {
-        fields.push(("path_id", path_id.into()));
-    }
-    Json::Object(fields)
-}
-fn source_json(s: &Source) -> Json {
-    Json::object([
-        ("source_kind", s.kind.as_str().into()),
-        ("source_id", s.source_id.clone().into()),
-        ("record_id", s.record_id.clone().into()),
-        ("session", optional_string(&s.session)),
-        (
-            "generation",
-            s.generation.map_or(Json::Null, |n| n.to_string().into()),
-        ),
-        ("direction", s.direction.map_or(Json::Null, Json::from)),
-        (
-            "observed_at_ns",
-            s.observed_at_ns
-                .map_or(Json::Null, |n| n.to_string().into()),
-        ),
-        ("peer", optional_string(&s.peer)),
-        ("local", optional_string(&s.local)),
-    ])
-}
-fn optional_string(s: &Option<String>) -> Json {
-    s.clone().map_or(Json::Null, Json::String)
 }
 fn source_code(k: SourceKind) -> u8 {
     match k {
