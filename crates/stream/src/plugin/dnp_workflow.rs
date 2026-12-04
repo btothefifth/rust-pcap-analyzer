@@ -1177,11 +1177,7 @@ mod tests {
             frame,
             record_offset: frame * 100,
         };
-        let mut chunk = EvidenceBytes::from_packet(
-            &raw(&["class_scan_15"]).data().to_vec(),
-            packet(8),
-            54,
-        );
+        let mut chunk = EvidenceBytes::from_packet(raw(&["class_scan_15"]).data(), packet(8), 54);
         let wire = pcap_evidence_testkit::dnp3::link_frame(0x44, 1, 10, &[0x40, 0xcf, 0x81, 0, 0]);
         chunk
             .append(&EvidenceBytes::from_packet(&wire, packet(9), 54), 65536)
@@ -1200,7 +1196,9 @@ mod tests {
             .find(|e| e.evidence.packets == vec![packet(9)])
             .expect("the unfinished fragment's issue cites its own packet");
         assert_eq!(unfinished.evidence.byte_length, wire.len());
-        assert!(issues.iter().all(|e| !e.evidence.packets.contains(&packet(8))));
+        assert!(issues
+            .iter()
+            .all(|e| !e.evidence.packets.contains(&packet(8))));
     }
 
     #[test]
