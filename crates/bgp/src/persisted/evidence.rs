@@ -544,10 +544,17 @@ pub fn export_sequence<W: Write>(
 ) -> Result<EvidenceManifest> {
     let mut budget = Budget::new(limits)?;
     let sequence = create_sequence_inner(paths, stream, limits, &mut budget)?;
-    export_inner(
-        &sequence, paths, stream, deep, limits, options, window, writer, budget,
-    )
+    let plan = ExportPlan {
+        paths,
+        stream,
+        deep,
+        limits,
+        options,
+        window,
+    };
+    export_inner(&sequence, &plan, writer, budget)
 }
+// The positional signature is kept for its callers in the product crate's tests.
 #[allow(clippy::too_many_arguments)]
 pub fn export_verified_sequence<W: Write>(
     sequence: &SourceSequence,
@@ -559,31 +566,42 @@ pub fn export_verified_sequence<W: Write>(
     window: Option<&WindowQuery>,
     writer: &mut W,
 ) -> Result<EvidenceManifest> {
-    export_inner(
-        sequence,
+    let plan = ExportPlan {
         paths,
         stream,
         deep,
         limits,
         options,
         window,
-        writer,
-        Budget::new(limits)?,
-    )
+    };
+    export_inner(sequence, &plan, writer, Budget::new(limits)?)
 }
 
-#[allow(clippy::too_many_arguments)]
+/// The sources, limits, replay options and window of one export.
+#[derive(Clone, Copy)]
+struct ExportPlan<'a> {
+    paths: &'a [PathBuf],
+    stream: &'a MrtStreamLimits,
+    deep: &'a Limits,
+    limits: &'a EvidenceLimits,
+    options: &'a MrtReplayOptions,
+    window: Option<&'a WindowQuery>,
+}
+
 fn export_inner<W: Write>(
     sequence: &SourceSequence,
-    paths: &[PathBuf],
-    stream: &MrtStreamLimits,
-    deep: &Limits,
-    limits: &EvidenceLimits,
-    options: &MrtReplayOptions,
-    window: Option<&WindowQuery>,
+    plan: &ExportPlan<'_>,
     writer: &mut W,
     mut budget: Budget,
 ) -> Result<EvidenceManifest> {
+    let ExportPlan {
+        paths,
+        stream,
+        deep,
+        limits,
+        options,
+        window,
+    } = *plan;
     sequence.validate(limits)?;
     deep.validate()?;
     if paths.len() != sequence.entries.len() {
@@ -752,17 +770,14 @@ fn export_inner<W: Write>(
             {
                 return Err(Error::limit("bgp_evidence_retained_bytes"));
             }
-            let row = row_json(
-                entry,
-                &event,
+            let class = RowClass {
                 observation_time,
                 originated,
                 time_disposition,
                 asn_disposition,
                 selected,
-                limits.comparison_fields,
-                deep,
-            )?;
+            };
+            let row = row_json(entry, &event, &class, limits.comparison_fields, deep)?;
             // Declaration and original evidence coexist before encoding.
             let row_size = row.encoded_len_bounded(limits.row_bytes)?;
             if limits.comparison_fields == ComparisonFields::PerFieldV2
@@ -825,18 +840,29 @@ fn export_inner<W: Write>(
     Ok(manifest)
 }
 
-#[allow(clippy::too_many_arguments)]
+/// One row's derived times and its window classification.
+struct RowClass {
+    observation_time: Option<i128>,
+    originated: Option<i128>,
+    time_disposition: Option<&'static str>,
+    asn_disposition: Option<&'static str>,
+    selected: bool,
+}
+
 fn row_json(
     entry: &SequenceEntry,
     event: &StreamEvent<'_>,
-    observation_time: Option<i128>,
-    originated: Option<i128>,
-    time_disposition: Option<&str>,
-    asn_disposition: Option<&str>,
-    selected: bool,
+    class: &RowClass,
     mode: ComparisonFields,
     limits: &Limits,
 ) -> Result<Json> {
+    let RowClass {
+        observation_time,
+        originated,
+        time_disposition,
+        asn_disposition,
+        selected,
+    } = *class;
     let mut row = Json::object([
         (
             "schema",

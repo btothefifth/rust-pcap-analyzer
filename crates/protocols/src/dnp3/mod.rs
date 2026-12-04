@@ -21,7 +21,7 @@ use crate::provenance::PacketId;
 use crate::tcp::StreamResult;
 use crate::{Error, ErrorCode, Limits, Result};
 use app::Applications;
-use transport::Transport;
+use transport::{Segment, Transport};
 
 #[derive(Clone, Debug)]
 pub struct ProtocolIssue {
@@ -268,16 +268,16 @@ pub fn decode(stream: &StreamResult, limits: &Limits) -> Result<Dnp3Result> {
                 transport.remove(key);
                 applications.interrupt(&mut out, key, limits)?;
             }
-            let Some(complete) = transport.push(
+            let segment = Segment {
                 key,
                 direction,
                 frame_id,
-                &data,
+                data: &data,
                 at,
-                &mut out,
-                limits,
-                &mut |out| applications.interrupt(out, key, limits),
-            )?
+            };
+            let Some(complete) = transport.push(segment, &mut out, limits, &mut |out| {
+                applications.interrupt(out, key, limits)
+            })?
             else {
                 continue;
             };

@@ -333,7 +333,7 @@ fn build_archive(
         events
             .try_reserve(1)
             .map_err(|_| Error::limit("bmp_replay_events"))?;
-        use crate::import::context::ImportedSourceEvent;
+        use crate::import::context::{ImportedSourceEvent, SourceEventIdentity};
         use crate::model::source::{ImportContinuityCut, ImportedSourceEventKind as K};
         // Preserve typed source scope before any JSON projection can reinterpret it.
         let cut_charge = replay
@@ -367,15 +367,12 @@ fn build_archive(
         })?;
         let (copy_retained, copy_work) =
             imported_precopy_footprint(retained, work, &rib, &native_continuity, rib_work_before)?;
-        admit_imported_event(
-            prospective,
-            source_events.len(),
-            source_event_spans,
-            references,
-            copy_retained,
-            copy_work,
-            &limits,
-        )?;
+        EventTotals {
+            retained: copy_retained,
+            work: copy_work,
+            spans: source_event_spans,
+        }
+        .admit(prospective, source_events.len(), references, &limits)?;
         let cuts = replay
             .gaps
             .iter()
@@ -400,10 +397,12 @@ fn build_archive(
         };
         let container_index = source_events.len();
         let container = ImportedSourceEvent::new(
-            batch.source.source_id.clone(),
-            batch.source.checkpoint_id.clone(),
-            index,
-            None,
+            SourceEventIdentity {
+                source_id: batch.source.source_id.clone(),
+                checkpoint_id: batch.source.checkpoint_id.clone(),
+                source_record_index: index,
+                observation_index: None,
+            },
             container_kind,
             None,
             cuts,
@@ -468,20 +467,24 @@ fn build_archive(
                 &native_continuity,
                 rib_work_before,
             )?;
-            admit_imported_event(
+            EventTotals {
+                retained: copy_retained,
+                work: copy_work,
+                spans: source_event_spans,
+            }
+            .admit(
                 clone_charge,
                 source_events.len(),
-                source_event_spans,
                 context.provenance.len(),
-                copy_retained,
-                copy_work,
                 &limits,
             )?;
             let source_event = ImportedSourceEvent::new(
-                batch.source.source_id.clone(),
-                batch.source.checkpoint_id.clone(),
-                index,
-                Some(observations.len()),
+                SourceEventIdentity {
+                    source_id: batch.source.source_id.clone(),
+                    checkpoint_id: batch.source.checkpoint_id.clone(),
+                    source_record_index: index,
+                    observation_index: Some(observations.len()),
+                },
                 source_kind,
                 Some(context.clone()),
                 Vec::new(),
@@ -689,32 +692,41 @@ fn imported_event_charge(event: &crate::import::context::ImportedSourceEvent) ->
         cut_bytes,
     )
 }
-#[allow(clippy::too_many_arguments)]
-fn admit_imported_event(
-    size: usize,
-    events: usize,
-    spans: usize,
-    references: usize,
+/// Retained bytes, work and provenance spans held by imported source events.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct EventTotals {
     retained: usize,
     work: usize,
-    limits: &Limits,
-) -> Result<(usize, usize, usize)> {
-    let next_spans = spans
-        .checked_add(references)
-        .filter(|v| *v <= limits.spans)
-        .ok_or_else(|| Error::limit("bmp_source_event_spans"))?;
-    let next_retained = retained
-        .checked_add(size)
-        .filter(|v| *v <= limits.retained_bytes)
-        .ok_or_else(|| Error::limit("bmp_source_event_retained"))?;
-    let next_work = work
-        .checked_add(size)
-        .filter(|v| *v <= limits.work)
-        .ok_or_else(|| Error::limit("bmp_source_event_work"))?;
-    if events >= limits.elements {
-        return Err(Error::limit("bmp_source_events"));
+    spans: usize,
+}
+impl EventTotals {
+    /// The totals after one more event of `size` bytes carrying `references`
+    /// provenance spans, joining an inventory of `events` events.
+    fn admit(self, size: usize, events: usize, references: usize, limits: &Limits) -> Result<Self> {
+        let spans = self
+            .spans
+            .checked_add(references)
+            .filter(|v| *v <= limits.spans)
+            .ok_or_else(|| Error::limit("bmp_source_event_spans"))?;
+        let retained = self
+            .retained
+            .checked_add(size)
+            .filter(|v| *v <= limits.retained_bytes)
+            .ok_or_else(|| Error::limit("bmp_source_event_retained"))?;
+        let work = self
+            .work
+            .checked_add(size)
+            .filter(|v| *v <= limits.work)
+            .ok_or_else(|| Error::limit("bmp_source_event_work"))?;
+        if events >= limits.elements {
+            return Err(Error::limit("bmp_source_events"));
+        }
+        Ok(Self {
+            retained,
+            work,
+            spans,
+        })
     }
-    Ok((next_retained, next_work, next_spans))
 }
 fn retain_imported_event(
     event: crate::import::context::ImportedSourceEvent,
@@ -729,18 +741,15 @@ fn retain_imported_event(
     for cut in &event.continuity_cuts {
         references = references.saturating_add(cut.context.provenance.len());
     }
-    let (next_retained, next_work, next_spans) = admit_imported_event(
-        size,
-        events.len(),
-        *spans,
-        references,
-        *retained,
-        *work,
-        limits,
-    )?;
-    *retained = next_retained;
-    *work = next_work;
-    *spans = next_spans;
+    let next = EventTotals {
+        retained: *retained,
+        work: *work,
+        spans: *spans,
+    }
+    .admit(size, events.len(), references, limits)?;
+    *retained = next.retained;
+    *work = next.work;
+    *spans = next.spans;
     events.push(event);
     Ok(())
 }
@@ -1022,9 +1031,18 @@ mod typed_source_charge_tests {
             elements: 1,
             ..Limits::default()
         };
+        let held = EventTotals {
+            retained: 17,
+            work: 19,
+            spans: 1,
+        };
         assert_eq!(
-            admit_imported_event(borrowed, 0, 1, 2, 17, 19, &limits).unwrap(),
-            (17 + exact, 19 + exact, 3)
+            held.admit(borrowed, 0, 2, &limits).unwrap(),
+            EventTotals {
+                retained: 17 + exact,
+                work: 19 + exact,
+                spans: 3,
+            }
         );
         for l in [
             Limits {
@@ -1041,13 +1059,11 @@ mod typed_source_charge_tests {
             },
         ] {
             assert_eq!(
-                admit_imported_event(borrowed, 0, 1, 2, 17, 19, &l)
-                    .unwrap_err()
-                    .code,
+                held.admit(borrowed, 0, 2, &l).unwrap_err().code,
                 pcap_evidence_core::ErrorCode::LimitExceeded
             );
         }
-        assert!(admit_imported_event(borrowed, 1, 1, 2, 17, 19, &limits).is_err());
+        assert!(held.admit(borrowed, 1, 2, &limits).is_err());
     }
     #[test]
     fn prospective_cut_label_length_matches_literal_source_ordinals() {

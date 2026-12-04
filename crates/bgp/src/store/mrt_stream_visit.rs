@@ -59,22 +59,34 @@ struct VisitorBudget {
     retained_base: usize,
     retained_cap: usize,
 }
+/// One row's evidence from one source record, before it is charged.
+struct Row<'a> {
+    receipt: &'a StreamReceipt,
+    ordinal: u64,
+    record: &'a MrtRecord,
+    /// The RIB entry this row describes, if any.
+    entry: Option<usize>,
+    event: &'a Json,
+    observation: Option<&'a Json>,
+    continuity_cuts: &'a [ImportContinuityCut],
+}
 impl VisitorBudget {
-    #[allow(clippy::too_many_arguments)]
     fn emit<F: FnMut(StreamEvent<'_>) -> Result<()>>(
         &mut self,
-        receipt: &StreamReceipt,
-        ordinal: u64,
-        record: &MrtRecord,
-        entry: Option<usize>,
-        event: &Json,
-        observation: Option<&Json>,
-        continuity_cuts: &[ImportContinuityCut],
-        l: &MrtStreamLimits,
-        visitor: &mut F,
+        row: Row<'_>,
         state: &crate::import::mrt::bgp4mp_replay::ReplayState,
         deep: &Limits,
+        visitor: &mut F,
     ) -> Result<()> {
+        let Row {
+            receipt,
+            ordinal,
+            record,
+            entry,
+            event,
+            observation,
+            continuity_cuts,
+        } = row;
         let mut cut_bytes = 0usize;
         for cut in continuity_cuts {
             cut_bytes = cut_bytes
@@ -102,7 +114,7 @@ impl VisitorBudget {
                 .checked_mul(8)
                 .ok_or_else(|| Error::limit("mrt_stream_work"))?,
         )?;
-        let remaining = l.output_bytes.saturating_sub(self.output.used());
+        let remaining = self.output.limit().saturating_sub(self.output.used());
         let cap = usize::try_from(remaining).unwrap_or(usize::MAX);
         let mut size = event.encoded_len_bounded(cap)? as u64;
         if let Some(observation) = observation {
@@ -235,19 +247,16 @@ pub fn visit_verified<R: Read + Seek, F: FnMut(StreamEvent<'_>) -> Result<()>>(
                             "unsupported_rib_entry"
                         },
                     );
-                    budget.emit(
-                        &verified,
+                    let row = Row {
+                        receipt: &verified,
                         ordinal,
                         record,
-                        Some(entry),
-                        &event,
-                        observation.as_ref(),
-                        &[],
-                        limits,
-                        &mut visitor,
-                        &state,
-                        &effective,
-                    )?;
+                        entry: Some(entry),
+                        event: &event,
+                        observation: observation.as_ref(),
+                        continuity_cuts: &[],
+                    };
+                    budget.emit(row, &state, &effective, &mut visitor)?;
                 }
             }
             MrtBody::Bgp4mp(b) => match &b.payload {
@@ -311,19 +320,16 @@ pub fn visit_verified<R: Read + Seek, F: FnMut(StreamEvent<'_>) -> Result<()>>(
                         cuts.push(gap);
                     }
                     budget.work.charge(cut_work as u64)?;
-                    budget.emit(
-                        &verified,
+                    let row = Row {
+                        receipt: &verified,
                         ordinal,
                         record,
-                        None,
-                        &replay.event,
-                        replay.observation.as_ref(),
-                        &cuts,
-                        limits,
-                        &mut visitor,
-                        &state,
-                        &effective,
-                    )?;
+                        entry: None,
+                        event: &replay.event,
+                        observation: replay.observation.as_ref(),
+                        continuity_cuts: &cuts,
+                    };
+                    budget.emit(row, &state, &effective, &mut visitor)?;
                 }
                 Bgp4mpPayload::State { .. } => {
                     let event = crate::import::mrt::bgp4mp_replay::replay_state_record(
@@ -332,19 +338,16 @@ pub fn visit_verified<R: Read + Seek, F: FnMut(StreamEvent<'_>) -> Result<()>>(
                     let (cuts, cut_work) =
                         state.continuity_cuts(&batch, index, record, &event, None, &effective)?;
                     budget.work.charge(cut_work as u64)?;
-                    budget.emit(
-                        &verified,
+                    let row = Row {
+                        receipt: &verified,
                         ordinal,
                         record,
-                        None,
-                        &event,
-                        None,
-                        &cuts,
-                        limits,
-                        &mut visitor,
-                        &state,
-                        &effective,
-                    )?;
+                        entry: None,
+                        event: &event,
+                        observation: None,
+                        continuity_cuts: &cuts,
+                    };
+                    budget.emit(row, &state, &effective, &mut visitor)?;
                 }
             },
             MrtBody::Opaque {
@@ -357,19 +360,16 @@ pub fn visit_verified<R: Read + Seek, F: FnMut(StreamEvent<'_>) -> Result<()>>(
                 let (cuts, cut_work) =
                     state.continuity_cuts(&batch, index, record, &event, None, &effective)?;
                 budget.work.charge(cut_work as u64)?;
-                budget.emit(
-                    &verified,
+                let row = Row {
+                    receipt: &verified,
                     ordinal,
                     record,
-                    None,
-                    &event,
-                    None,
-                    &cuts,
-                    limits,
-                    &mut visitor,
-                    &state,
-                    &effective,
-                )?;
+                    entry: None,
+                    event: &event,
+                    observation: None,
+                    continuity_cuts: &cuts,
+                };
+                budget.emit(row, &state, &effective, &mut visitor)?;
             }
             _ => {
                 let kind = match &record.body {
@@ -378,19 +378,16 @@ pub fn visit_verified<R: Read + Seek, F: FnMut(StreamEvent<'_>) -> Result<()>>(
                     _ => "opaque_record",
                 };
                 let event = record_event(record, kind);
-                budget.emit(
-                    &verified,
+                let row = Row {
+                    receipt: &verified,
                     ordinal,
                     record,
-                    None,
-                    &event,
-                    None,
-                    &[],
-                    limits,
-                    &mut visitor,
-                    &state,
-                    &effective,
-                )?;
+                    entry: None,
+                    event: &event,
+                    observation: None,
+                    continuity_cuts: &[],
+                };
+                budget.emit(row, &state, &effective, &mut visitor)?;
             }
         }
         if matches!(batch.records[record_index].body, MrtBody::PeerIndex(_)) {

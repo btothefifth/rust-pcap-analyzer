@@ -5,7 +5,7 @@ use super::{
     increment, materialize_unsupported_rib_evidence, native_external_retained,
     preflight_unsupported_rib_evidence, record_json, retain_bgp4mp_event, retain_source_event,
     source_event_held_base, Bgp4mpCandidate, Bgp4mpGenerationBoundaryInput, CollectorCandidate,
-    MrtReplayArchive, MrtReplayOptions, MrtStoreReceipt,
+    HeldBase, MrtReplayArchive, MrtReplayOptions, MrtStoreReceipt, SourceEventDraft,
 };
 use crate::import::context::ImportedSourceEvent;
 use crate::import::mrt::container::{Bgp4mpPayload, MrtBatch, MrtBody};
@@ -703,27 +703,34 @@ impl<'source> MrtArchiveBuilder<'source> {
                     _ => ImportedSourceEventKind::Opaque,
                 }
             };
-            retain_source_event(
-                &mut self.source_events,
-                &mut self.source_event_bytes,
-                &mut self.source_event_work,
-                source_event_held_base(source_event_base, &record_cuts)?,
-                self.observations_work
+            let base = HeldBase {
+                retained: source_event_held_base(source_event_base, &record_cuts)?,
+                work: self
+                    .observations_work
                     .checked_add(self.bgp4mp_rib_work)
                     .ok_or_else(|| Error::limit("bgp_mrt_source_event_work"))?,
-                record_index,
-                None,
+            };
+            let draft = SourceEventDraft {
+                source_id: &self.batch.source.source_id,
+                checkpoint_id: &self.batch.source.checkpoint_id,
+                source_record_index: record_index,
+                observation_index: None,
                 kind,
-                context.as_ref(),
-                &record_cuts,
-                &self.batch.source.source_id,
-                &self.batch.source.checkpoint_id,
-                if reference_index == 0 {
+                context: context.as_ref(),
+                cuts: &record_cuts,
+                native_continuity: if reference_index == 0 {
                     native_continuity
                 } else {
                     &[]
                 },
                 reference,
+            };
+            retain_source_event(
+                &mut self.source_events,
+                &mut self.source_event_bytes,
+                &mut self.source_event_work,
+                base,
+                draft,
                 &self.limits,
             )?;
             for (offset, observation) in self.observations[observations_before..].iter().enumerate()
@@ -742,23 +749,30 @@ impl<'source> MrtArchiveBuilder<'source> {
                     ObservationKind::Keepalive => ImportedSourceEventKind::Keepalive,
                     ObservationKind::RouteRefresh => ImportedSourceEventKind::RouteRefresh,
                 };
+                let base = HeldBase {
+                    retained: source_event_held_base(source_event_base, &record_cuts)?,
+                    work: self
+                        .observations_work
+                        .checked_add(self.bgp4mp_rib_work)
+                        .ok_or_else(|| Error::limit("bgp_mrt_source_event_work"))?,
+                };
+                let draft = SourceEventDraft {
+                    source_id: &self.batch.source.source_id,
+                    checkpoint_id: &self.batch.source.checkpoint_id,
+                    source_record_index: record_index,
+                    observation_index: Some(observations_before + offset),
+                    kind,
+                    context: observation.import_context(),
+                    cuts: &[],
+                    native_continuity: &[],
+                    reference,
+                };
                 retain_source_event(
                     &mut self.source_events,
                     &mut self.source_event_bytes,
                     &mut self.source_event_work,
-                    source_event_held_base(source_event_base, &record_cuts)?,
-                    self.observations_work
-                        .checked_add(self.bgp4mp_rib_work)
-                        .ok_or_else(|| Error::limit("bgp_mrt_source_event_work"))?,
-                    record_index,
-                    Some(observations_before + offset),
-                    kind,
-                    observation.import_context(),
-                    &[],
-                    &self.batch.source.source_id,
-                    &self.batch.source.checkpoint_id,
-                    &[],
-                    reference,
+                    base,
+                    draft,
                     &self.limits,
                 )?;
             }

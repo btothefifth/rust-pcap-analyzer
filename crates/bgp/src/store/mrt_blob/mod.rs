@@ -11,7 +11,7 @@ mod io_support;
 pub(crate) mod output;
 pub use io_support::read_source;
 
-use crate::import::context::ImportedSourceEvent;
+use crate::import::context::{ImportedSourceEvent, SourceEventIdentity};
 use crate::import::mrt::container::{
     Bgp4mpPayload, MrtBatch, MrtBody, MrtLimits, MrtRecord, MrtSource, Rib,
 };
@@ -1303,24 +1303,50 @@ fn native_external_retained(
         .ok_or_else(|| Error::limit("bgp_mrt_source_events"))
 }
 
-#[allow(clippy::too_many_arguments)]
+/// One source event's borrowed parts. Nothing is copied until the event's
+/// retained bytes and work are admitted.
+struct SourceEventDraft<'a> {
+    source_id: &'a str,
+    checkpoint_id: &'a str,
+    source_record_index: usize,
+    observation_index: Option<usize>,
+    kind: ImportedSourceEventKind,
+    context: Option<&'a ImportContext>,
+    cuts: &'a [ImportContinuityCut],
+    native_continuity: &'a [crate::import::context::ImportedNativeContinuity],
+    reference: &'a Json,
+}
+
+/// Retained bytes and work already held outside the source-event inventory.
+#[derive(Clone, Copy)]
+struct HeldBase {
+    retained: usize,
+    work: usize,
+}
+
 fn retain_source_event(
     events: &mut Vec<ImportedSourceEvent>,
     retained: &mut usize,
     work: &mut usize,
-    base_retained: usize,
-    base_work: usize,
-    source_record_index: usize,
-    observation_index: Option<usize>,
-    kind: ImportedSourceEventKind,
-    context: Option<&ImportContext>,
-    cuts: &[ImportContinuityCut],
-    source_id: &str,
-    checkpoint_id: &str,
-    native_continuity: &[crate::import::context::ImportedNativeContinuity],
-    reference: &Json,
+    base: HeldBase,
+    draft: SourceEventDraft<'_>,
     limits: &Limits,
 ) -> Result<()> {
+    let HeldBase {
+        retained: base_retained,
+        work: base_work,
+    } = base;
+    let SourceEventDraft {
+        source_id,
+        checkpoint_id,
+        source_record_index,
+        observation_index,
+        kind,
+        context,
+        cuts,
+        native_continuity,
+        reference,
+    } = draft;
     if events.len() >= limits.elements {
         return Err(Error::limit("bgp_mrt_source_events"));
     }
@@ -1370,10 +1396,12 @@ fn retain_source_event(
         .try_reserve(1)
         .map_err(|_| Error::limit("bgp_mrt_source_events"))?;
     events.push(ImportedSourceEvent::new(
-        source_id.into(),
-        checkpoint_id.into(),
-        source_record_index,
-        observation_index,
+        SourceEventIdentity {
+            source_id: source_id.into(),
+            checkpoint_id: checkpoint_id.into(),
+            source_record_index,
+            observation_index,
+        },
         kind,
         context.cloned(),
         cuts.to_vec(),
@@ -2141,17 +2169,21 @@ mod source_event_budget_tests {
                 &mut events,
                 &mut bytes,
                 &mut work,
-                held,
-                0,
-                0,
-                None,
-                ImportedSourceEventKind::ContinuityGap,
-                None,
-                &cuts,
-                &c.source_id,
-                &c.checkpoint_id,
-                &[],
-                &replay.event,
+                HeldBase {
+                    retained: held,
+                    work: 0,
+                },
+                SourceEventDraft {
+                    source_id: &c.source_id,
+                    checkpoint_id: &c.checkpoint_id,
+                    source_record_index: 0,
+                    observation_index: None,
+                    kind: ImportedSourceEventKind::ContinuityGap,
+                    context: None,
+                    cuts: &cuts,
+                    native_continuity: &[],
+                    reference: &replay.event,
+                },
                 &Limits {
                     retained_bytes: cap,
                     ..high.clone()
@@ -2202,21 +2234,27 @@ mod source_event_budget_tests {
         let mut events = Vec::new();
         let mut retained = 0;
         let mut work = 0;
+        let draft = || SourceEventDraft {
+            source_id: "finite-source",
+            checkpoint_id: "finite-checkpoint",
+            source_record_index: 0,
+            observation_index: None,
+            kind: ImportedSourceEventKind::ContinuityGap,
+            context: Some(&context),
+            cuts: &cuts,
+            native_continuity: &[],
+            reference: &reference,
+        };
+        let base = HeldBase {
+            retained: 0,
+            work: 0,
+        };
         retain_source_event(
             &mut events,
             &mut retained,
             &mut work,
-            0,
-            0,
-            0,
-            None,
-            ImportedSourceEventKind::ContinuityGap,
-            Some(&context),
-            &cuts,
-            "finite-source",
-            "finite-checkpoint",
-            &[],
-            &reference,
+            base,
+            draft(),
             &Limits::default(),
         )
         .unwrap();
@@ -2240,17 +2278,8 @@ mod source_event_budget_tests {
                     &mut events,
                     &mut bytes,
                     &mut units,
-                    0,
-                    0,
-                    0,
-                    None,
-                    ImportedSourceEventKind::ContinuityGap,
-                    Some(&context),
-                    &cuts,
-                    "finite-source",
-                    "finite-checkpoint",
-                    &[],
-                    &reference,
+                    base,
+                    draft(),
                     &limits,
                 );
                 assert_eq!(result.is_ok(), !below);
