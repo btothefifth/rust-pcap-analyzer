@@ -308,6 +308,9 @@ prefix probes. Built-in DNP3 and Modbus probes report a structural observation a
 their examined extent; they do not select the engine protocol, assign probability,
 authenticate a peer, or authorize transaction correlation. A caller must provide a
 contiguous prefix and inspect all returned observations when multiple probes match.
+The engine's own dispatch table is `ProbeRegistry::applications()`, whose entries
+(`protocol::Application`) pair each protocol's probe with its decoder; the
+selection it makes for each flow is kept in `Analysis::selections()`.
 
 ## Sidecar index
 

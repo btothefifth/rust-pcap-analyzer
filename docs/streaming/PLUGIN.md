@@ -17,10 +17,23 @@ bytes; a marker is not authentication. Always propagate `Output` errors.
 
 The registry supplies `plugin::Output` to each analyzer. To invoke a plugin in a
 Rust test or another application, register its factory with `Registry::register`.
-Construct `plugin::RegistryOutput` with the event sink, message records, DNP3
-confirmations and remaining message budget. Pass it to `Registry::datagram`
+Construct `plugin::RegistryOutput` with the event sink, message records, the
+retained window state and remaining message budget. Pass it to `Registry::datagram`
 for UDP, `Registry::stream` for one TCP direction, or `Registry::streams` for
-both directions of a window.
+both directions of a window. When the window closes, `Registry::correlate` runs
+the transaction correlator and `Registry::close_window` gives each plugin the
+state it kept with `Output::retain`.
+
+The stream `Registry` keeps its plugins in `pcap_evidence_protocols::registry`,
+the registry the snapshot engine dispatches through; `ProtocolDetector` is that
+registry's `Detector` trait. The registry never names a protocol. A plugin says
+what its identifiers mean to the generic correlator through
+`AnalyzerPlugin::pairing` (a `Pairing`: compatibility, competing evidence,
+verdict fields), keeps state for a window-close projection with `Output::retain`
+and `AnalyzerPlugin::close_window`, and may defer units with `Output::defer` so
+that a per-flow message allowance is spent in capture completion order
+(`AnalyzerPlugin::emit_deferred`). Configured server ports reach a built-in
+protocol's analyzer as `Output::ports`.
 
 For TCP, implement `StreamAnalyzer` with a bounded buffer and explicit `push`,
 `gap`, `finish` and `retained_bytes`. Data is only contiguous within a supplied

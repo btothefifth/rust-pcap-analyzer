@@ -4,7 +4,7 @@
 use crate::{
     config::StreamConfig,
     events::{Event, EventKind, EventSink, Evidence, EvidenceStatus},
-    plugin::{Context, Dnp3StreamingConfirmationRecord, MessageRecord, Registry, RegistryOutput},
+    plugin::{Context, MessageRecord, Registry, RegistryOutput, Retained},
     Error, Result,
 };
 use pcap_evidence_core::{
@@ -152,7 +152,7 @@ struct Active {
     last_frame: u64,
     last_ns: Option<i128>,
     messages: Vec<MessageRecord>,
-    dnp3_confirmations: Vec<Dnp3StreamingConfirmationRecord>,
+    retained: Vec<Retained>,
     remaining: usize,
 }
 impl Active {
@@ -356,7 +356,7 @@ impl<'a> Emitter<'a> {
         window: u64,
         flow: &FlowResult,
         messages: &mut Vec<MessageRecord>,
-        dnp3_confirmations: &mut Vec<Dnp3StreamingConfirmationRecord>,
+        retained: &mut Vec<Retained>,
         remaining: &mut usize,
     ) -> Result<()> {
         if !flow.outside_syn_span.is_empty() {
@@ -476,7 +476,6 @@ impl<'a> Emitter<'a> {
                     && stream.gaps.is_empty()
                     && stream.conflicts.is_empty()
                     && flow.reconstruction_errors.is_empty(),
-                modbus_ports: self.c.base.modbus_ports.clone(),
             };
             protocol_inputs.push((ctx, stream));
         }
@@ -484,14 +483,14 @@ impl<'a> Emitter<'a> {
         let mut output = RegistryOutput {
             sink: self.sink,
             records: messages,
-            dnp3_confirmations,
+            retained,
             remaining,
         };
         self.registry
             .streams(&protocol_inputs, self.c, &mut output)?;
         if flow.uncertain_payload.is_some() {
             for r in &mut messages[first_record..] {
-                if r.protocol == "modbus" {
+                if r.pairing.uncertain_payload_is_ambiguous() {
                     r.ambiguous = true;
                 }
             }
@@ -514,7 +513,7 @@ impl<'a> Emitter<'a> {
                 a.window,
                 &flow,
                 &mut a.messages,
-                &mut a.dnp3_confirmations,
+                &mut a.retained,
                 &mut a.remaining,
             )?;
             let mut e = Event::new(
@@ -562,11 +561,8 @@ impl<'a> Emitter<'a> {
             self.sink,
             self.c.base.limits.max_correlation_checks,
         )?;
-        crate::plugin::correlate_dnp3_confirmations(
-            &a.dnp3_confirmations,
-            self.sink,
-            self.c.base.limits.max_correlation_checks,
-        )?;
+        self.registry
+            .close_window(&a.retained, self.sink, &self.c.base.limits)?;
         let status = if reason == "eof" {
             EvidenceStatus::Observed
         } else {
@@ -789,7 +785,7 @@ impl<'a> Windows<'a> {
             last_frame: frame,
             last_ns: None,
             messages: Vec::new(),
-            dnp3_confirmations: Vec::new(),
+            retained: Vec::new(),
             remaining: self.c.max_plugin_events,
         };
         if let Some(id) = udp_id {
@@ -1233,12 +1229,11 @@ impl<'a> Windows<'a> {
                         transport: ProbeTransport::Udp,
                         ambiguous: false,
                         boundary_verified: true,
-                        modbus_ports: self.c.base.modbus_ports.clone(),
                     };
                     let mut output = RegistryOutput {
                         sink: em.sink,
                         records: &mut a.messages,
-                        dnp3_confirmations: &mut a.dnp3_confirmations,
+                        retained: &mut a.retained,
                         remaining: &mut a.remaining,
                     };
                     em.registry

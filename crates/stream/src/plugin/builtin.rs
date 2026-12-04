@@ -1,9 +1,13 @@
 //! The built-in analyzers: DNP3, Modbus, DNS, HTTP/1, TLS, QUIC, DHCP, DHCPv6, SMB2.
 use super::{
-    dnp_workflow, AnalyzerLimits, AnalyzerPlugin, CorrelationHint, DatagramAnalyzer, DatagramInput,
-    Output, PendingModbus, ProtocolDetector, Role, StreamAnalyzer, StreamInput,
+    dnp_workflow, AnalyzerLimits, AnalyzerPlugin, Competing, CorrelationHint, DatagramAnalyzer,
+    DatagramInput, Deferred, MessageRecord, Output, Pairing, ProtocolDetector, Retained, Role,
+    StreamAnalyzer, StreamInput,
 };
-use crate::{events::EvidenceStatus, malformed, protocols, Error, Result};
+use crate::{
+    events::{EventSink, EvidenceStatus},
+    malformed, protocols, Error, Result,
+};
 use pcap_evidence_core::{
     json::Json,
     provenance::EvidenceBytes,
@@ -11,9 +15,8 @@ use pcap_evidence_core::{
     Limits,
 };
 use pcap_evidence_protocols::{
-    dnp3::probe::Dnp3Probe,
-    modbus::{self, mbap, probe::ModbusProbe},
-    Framing, Probe as ProtocolProbe, ProbeInput, ProbeResult, ProbeStrength, ProbeTransport,
+    modbus::{self, mbap},
+    Framing, ProbeInput, ProbeResult, ProbeStrength, ProbeTransport, ProtocolId,
 };
 
 #[derive(Clone, Copy)]
@@ -32,8 +35,8 @@ pub(super) struct Builtin(pub(super) Kind);
 impl Builtin {
     fn name(&self) -> &'static str {
         match self.0 {
-            Kind::Dnp3 => "dnp3",
-            Kind::Modbus => "modbus",
+            Kind::Dnp3 => ProtocolId::Dnp3.as_str(),
+            Kind::Modbus => ProtocolId::Modbus.as_str(),
             Kind::Dns => "dns",
             Kind::Http => "http1",
             Kind::Tls => "tls",
@@ -60,8 +63,8 @@ impl ProtocolDetector for Builtin {
         let b = i.prefix;
         let tcp = i.transport == ProbeTransport::Tcp;
         match self.0 {
-            Kind::Dnp3 => Dnp3Probe.probe(i),
-            Kind::Modbus => ModbusProbe.probe(i),
+            Kind::Dnp3 => ProtocolId::Dnp3.detect(i),
+            Kind::Modbus => ProtocolId::Modbus.detect(i),
             Kind::Dns => {
                 let (body, n) = if tcp {
                     if b.len() < 2 {
@@ -200,6 +203,133 @@ impl AnalyzerPlugin for Builtin {
             }
             _ => None,
         }
+    }
+    fn pairing(&self) -> &'static dyn Pairing {
+        match self.0 {
+            Kind::Modbus => &ModbusPairing,
+            _ => &super::GenericPairing,
+        }
+    }
+    fn emit_deferred(
+        &self,
+        unit: &Deferred,
+        admitted: bool,
+        limits: &AnalyzerLimits,
+        out: &mut Output<'_>,
+    ) -> Result<()> {
+        match self.0 {
+            Kind::Modbus if admitted => {
+                emit_modbus(&unit.raw, unit.offset, unit.boundary, out, limits)
+            }
+            Kind::Modbus => out.issue(self.name(), "modbus_protocol_messages", &unit.raw),
+            _ => Err(malformed("plugin", "deferred unit without an emitter")),
+        }
+    }
+    fn close_window(
+        &self,
+        retained: &[&Retained],
+        sink: &mut dyn EventSink,
+        limits: &Limits,
+    ) -> Result<()> {
+        match self.0 {
+            Kind::Dnp3 => dnp_workflow::close_window(retained, sink, limits),
+            _ => Ok(()),
+        }
+    }
+}
+
+/// Modbus identifiers: unpairable observations of a transaction key compete with
+/// its group, PDU summaries decide agreement, and a unique pair carries its read
+/// mapping or disagreeing fields.
+#[derive(Debug)]
+struct ModbusPairing;
+impl Pairing for ModbusPairing {
+    fn compatible(&self, request: &str, response: &str) -> bool {
+        modbus::fields::compatibility_matches(request, response)
+    }
+    fn competing_evidence(&self) -> Option<Box<dyn Competing>> {
+        Some(Box::new(ModbusCompeting::default()))
+    }
+    fn reuse_is_ambiguous(&self) -> bool {
+        true
+    }
+    fn verdict_fields(
+        &self,
+        status: EvidenceStatus,
+        reason: &'static str,
+        request: &MessageRecord,
+        response: &MessageRecord,
+    ) -> Vec<(&'static str, Json)> {
+        let mut fields = Vec::new();
+        if status == EvidenceStatus::Candidate {
+            let boundary = if reason == "candidate_unverified_boundary" {
+                reason
+            } else {
+                "candidate_pair"
+            };
+            if let Some(mapping) = modbus::pair_projection(
+                &request.hint.compatibility,
+                &response.hint.compatibility,
+                boundary,
+                request.event.to_string().into(),
+                response.event.to_string().into(),
+            ) {
+                fields.push(("read_mapping", mapping));
+            }
+        }
+        if reason == "inconsistent_response" {
+            if let Some(names) =
+                modbus::mismatch_fields(&request.hint.compatibility, &response.hint.compatibility)
+            {
+                fields.push(("disagreeing_fields", names));
+            }
+        }
+        fields
+    }
+    fn issue_key(&self, code: &str, bytes: &EvidenceBytes, out: &Output<'_>) -> Option<String> {
+        if !matches!(
+            code,
+            "incomplete_application_at_gap_or_window_end"
+                | "modbus_application_bytes"
+                | "modbus_protocol_messages"
+        ) {
+            return Some(String::new());
+        }
+        let role = if out.ports.contains(&out.context.source.port)
+            && !out.ports.contains(&out.context.destination.port)
+        {
+            modbus::Role::Response
+        } else {
+            modbus::Role::Unknown
+        };
+        Some(modbus::observation_prefix(bytes.data(), role))
+    }
+    fn uncertain_payload_is_ambiguous(&self) -> bool {
+        true
+    }
+}
+
+/// Unpairable Modbus observations by transaction prefix; an exception response
+/// also competes with opaque requests of its key.
+#[derive(Default)]
+struct ModbusCompeting(modbus::CompetingEvidence<u64>);
+impl Competing for ModbusCompeting {
+    fn record(&mut self, key: String, event: u64) {
+        self.0.record(key, event);
+    }
+    fn witnesses(
+        &self,
+        key: &str,
+        responses: &[&&MessageRecord],
+        budget: &mut usize,
+    ) -> Result<Vec<u64>> {
+        let exception = responses
+            .iter()
+            .any(|r| r.hint.compatibility == "modbus-pdu-v2:");
+        self.0.witnesses(key, exception, budget)
+    }
+    fn reason(&self) -> &'static str {
+        "competing_modbus_observation"
     }
 }
 struct UdpBuiltin {
@@ -369,18 +499,14 @@ impl Framer {
             match self.kind {
                 Kind::Dns => emit_dns(&raw, range, out)?,
                 Kind::Modbus => {
-                    if raw.len() > out.native.max_application_bytes {
+                    if raw.len() > out.native().max_application_bytes {
                         out.issue("modbus", "modbus_application_bytes", &raw)?;
-                    } else if let Some(queue) = &mut out.modbus_queue {
-                        *out.remaining = out
-                            .remaining
-                            .checked_sub(1)
-                            .ok_or_else(|| Error::limit("plugin_events"))?;
-                        queue.push(PendingModbus {
+                    } else if out.deferring() {
+                        out.defer(Deferred {
                             raw,
                             offset: at,
                             boundary: self.boundary,
-                        });
+                        })?;
                     } else {
                         emit_modbus(&raw, at, self.boundary, out, &self.limits)?;
                     }
@@ -549,14 +675,14 @@ fn decode_dnp(
 ) -> Result<()> {
     dnp_workflow::decode(raw, at, boundary, out, l)
 }
-pub(super) fn emit_modbus(
+fn emit_modbus(
     raw: &EvidenceBytes,
     at: i64,
     boundary: bool,
     out: &mut Output<'_>,
     l: &AnalyzerLimits,
 ) -> Result<()> {
-    let mut native = out.native.clone();
+    let mut native = out.native().clone();
     native.max_application_bytes = native.max_application_bytes.min(l.max_buffer_bytes);
     native.max_protocol_messages = native.max_protocol_messages.min(l.max_messages);
     let parsed = pcap_evidence_protocols::modbus::fields::FramedAdu::new(raw)?;
@@ -566,11 +692,8 @@ pub(super) fn emit_modbus(
     let transaction = protocols::be16(bytes, 0);
     let unit = bytes[6];
     let function = bytes[7];
-    let source_server = out.context.modbus_ports.contains(&out.context.source.port);
-    let destination_server = out
-        .context
-        .modbus_ports
-        .contains(&out.context.destination.port);
+    let source_server = out.ports.contains(&out.context.source.port);
+    let destination_server = out.ports.contains(&out.context.destination.port);
     let configured = source_server != destination_server;
     let role = if configured {
         if source_server {

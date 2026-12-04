@@ -133,7 +133,6 @@ fn run(raw: &[u8], piece: usize, profile: bool, buffer: usize, p: Protocol) -> V
         transport: ProbeTransport::Tcp,
         ambiguous: false,
         boundary_verified: true,
-        modbus_ports: vec![],
     };
     let registry = if profile {
         registry::registry(&config, "it-full").unwrap()
@@ -155,7 +154,7 @@ fn run(raw: &[u8], piece: usize, profile: bool, buffer: usize, p: Protocol) -> V
             &mut RegistryOutput {
                 sink: &mut events,
                 records: &mut vec![],
-                dnp3_confirmations: &mut vec![],
+                retained: &mut vec![],
                 remaining: &mut 10000,
             },
         )

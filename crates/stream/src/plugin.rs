@@ -1,20 +1,33 @@
 //! In-process, trusted-code extension API. Limits constrain built-ins and outputs;
 //! they are not a CPU/memory sandbox for arbitrary third-party Rust code.
+//!
+//! The [`Registry`] keeps its plugins in `pcap_evidence_protocols::registry::Registry`,
+//! the registry the snapshot engine dispatches through. Nothing here names a
+//! protocol: what a protocol's identifiers mean to the generic correlator is its
+//! plugin's [`Pairing`], and protocol state kept until a window closes is
+//! [`Retained`] by the plugin that projects it.
 use crate::{
     config::StreamConfig,
     events::{Event, EventKind, EventSink, Evidence, EvidenceStatus},
     malformed, Error, Result,
 };
-use builtin::{emit_modbus, Builtin, Kind};
+use builtin::{Builtin, Kind};
 use pcap_evidence_core::{
     json::Json, provenance::EvidenceBytes, tcp::StreamResult, wire::Endpoint, Limits,
 };
-use pcap_evidence_protocols::{modbus, ProbeInput, ProbeResult, ProbeTransport};
+use pcap_evidence_protocols::{
+    registry::{self, Refusal, Violation},
+    ProbeInput, ProbeResult, ProbeTransport, ProtocolId,
+};
+use std::any::Any;
 
 mod builtin;
 mod correlate;
 mod dnp_workflow;
-pub use correlate::{correlate_dnp3_confirmations, IdentifierCorrelator};
+pub use correlate::IdentifierCorrelator;
+pub use dnp_workflow::{correlate_dnp3_confirmations, Dnp3StreamingConfirmationRecord};
+/// A stream plugin's detector is the protocol registry's entry trait.
+pub use pcap_evidence_protocols::registry::Detector as ProtocolDetector;
 
 #[derive(Clone, Debug)]
 pub struct AnalyzerLimits {
@@ -53,26 +66,69 @@ pub struct MessageRecord {
     pub complete: bool,
     pub ambiguous: bool,
     pub boundary_verified: bool,
+    /// The rules of the plugin that produced the record.
+    pub pairing: &'static dyn Pairing,
 }
 
-/// A verified DNP3 application fragment retained for the streaming-only
-/// confirmation projection. This is intentionally separate from
-/// `MessageRecord`: generic `transaction.candidate` correlation must not gain
-/// DNP3-specific semantics as the protocol grows.
-#[derive(Clone, Debug)]
-pub struct Dnp3StreamingConfirmationRecord {
-    pub event: u64,
-    pub session: u64,
-    pub window: u64,
-    pub generation: Option<usize>,
-    pub direction: u8,
-    pub source: u16,
-    pub destination: u16,
-    pub witness: pcap_evidence_protocols::dnp3::workflow::FragmentWitness,
-    pub raw: EvidenceBytes,
-    pub ambiguous: bool,
-    pub boundary_verified: bool,
+/// What a protocol's identifiers mean to the generic transaction correlator. Every
+/// method has the generic rule as its default; a plugin overrides what its
+/// protocol defines.
+pub trait Pairing: Send + Sync + std::fmt::Debug {
+    /// Whether a unique request and response agree.
+    fn compatible(&self, request: &str, response: &str) -> bool {
+        request.is_empty() || response.is_empty() || request == response
+    }
+    /// A store for this protocol's unpairable observations (incomplete, ambiguous
+    /// or without a role) that compete with a group of the same key, or `None`
+    /// when the protocol keeps no such evidence.
+    fn competing_evidence(&self) -> Option<Box<dyn Competing>> {
+        None
+    }
+    /// Whether several requests or responses under one key are ambiguous before a
+    /// missing partner is reported.
+    fn reuse_is_ambiguous(&self) -> bool {
+        false
+    }
+    /// Fields added to the verdict of a unique request and response.
+    fn verdict_fields(
+        &self,
+        _status: EvidenceStatus,
+        _reason: &'static str,
+        _request: &MessageRecord,
+        _response: &MessageRecord,
+    ) -> Vec<(&'static str, Json)> {
+        Vec::new()
+    }
+    /// The key under which a protocol issue is kept as competing evidence, if any.
+    fn issue_key(&self, _code: &str, _bytes: &EvidenceBytes, _out: &Output<'_>) -> Option<String> {
+        None
+    }
+    /// Whether uncertain TCP generation payload makes this protocol's records ambiguous.
+    fn uncertain_payload_is_ambiguous(&self) -> bool {
+        false
+    }
 }
+
+/// Unpairable observations of one protocol in one session, by correlation key.
+pub trait Competing {
+    fn record(&mut self, key: String, event: u64);
+    /// The events that compete with the group of `key`, charging each reference
+    /// to `budget`.
+    fn witnesses(
+        &self,
+        key: &str,
+        responses: &[&&MessageRecord],
+        budget: &mut usize,
+    ) -> Result<Vec<u64>>;
+    /// The verdict reason when witnesses exist.
+    fn reason(&self) -> &'static str;
+}
+
+/// The generic rules.
+#[derive(Debug)]
+pub struct GenericPairing;
+impl Pairing for GenericPairing {}
+
 #[derive(Clone, Debug)]
 pub struct Context {
     pub session: u64,
@@ -84,7 +140,6 @@ pub struct Context {
     pub transport: ProbeTransport,
     pub ambiguous: bool,
     pub boundary_verified: bool,
-    pub modbus_ports: Vec<u16>,
 }
 pub struct StreamInput<'a> {
     pub offset: i64,
@@ -94,32 +149,56 @@ pub struct StreamInput<'a> {
 pub struct DatagramInput<'a> {
     pub bytes: &'a EvidenceBytes,
 }
+
+/// Protocol state an analyzer keeps after its chunk for a projection made when the
+/// analysis window closes. `events` are the ids of events the state refers to;
+/// the registry rewrites them to sink ids before the window closes.
+pub struct Retained {
+    plugin: usize,
+    events: Vec<u64>,
+    state: Box<dyn Any + Send>,
+}
+impl Retained {
+    pub fn events(&self) -> &[u64] {
+        &self.events
+    }
+    /// The state, if it has type `T`.
+    pub fn state<T: Any>(&self) -> Option<&T> {
+        self.state.downcast_ref()
+    }
+}
+
+/// A unit an analyzer defers until every direction of the flow is framed, so that
+/// a per-flow message allowance is spent in capture completion order.
+pub struct Deferred {
+    pub raw: EvidenceBytes,
+    pub offset: i64,
+    pub boundary: bool,
+}
+
 pub struct Output<'a> {
     pub context: &'a Context,
     pub sink: &'a mut dyn EventSink,
     pub records: &'a mut Vec<MessageRecord>,
-    pub dnp3_confirmations: &'a mut Vec<Dnp3StreamingConfirmationRecord>,
     pub remaining: &'a mut usize,
     pub max_message_bytes: usize,
+    /// Configured server ports of this plugin's protocol, if it has any.
+    pub ports: &'a [u16],
     native: &'a Limits,
-    modbus_queue: Option<&'a mut Vec<PendingModbus>>,
+    retained: &'a mut Vec<Retained>,
+    deferred: Option<&'a mut Vec<(usize, Deferred)>>,
+    plugin: usize,
+    pairing: &'static dyn Pairing,
     sink_failed: bool,
 }
 
 /// Mutable sinks shared by one registry invocation. Keeping these together
-/// prevents the registry entry points from accumulating unrelated arguments as
-/// additional protocol-specific projections are added.
+/// prevents the registry entry points from accumulating unrelated arguments.
 pub struct RegistryOutput<'a> {
     pub sink: &'a mut dyn EventSink,
     pub records: &'a mut Vec<MessageRecord>,
-    pub dnp3_confirmations: &'a mut Vec<Dnp3StreamingConfirmationRecord>,
+    pub retained: &'a mut Vec<Retained>,
     pub remaining: &'a mut usize,
-}
-
-struct PendingModbus {
-    raw: EvidenceBytes,
-    offset: i64,
-    boundary: bool,
 }
 
 struct BufferedSink {
@@ -161,71 +240,48 @@ fn remap_buffered_event(local_id: u64, actual_ids: &[Option<u64>]) -> Result<u64
         .ok_or_else(|| Error::limit("buffered_plugin_event_id"))
 }
 impl Output<'_> {
-    pub fn dnp3_confirmation_fragment(
-        &mut self,
-        raw: &EvidenceBytes,
-        witness: pcap_evidence_protocols::dnp3::workflow::FragmentWitness,
-        function_name: &'static str,
-    ) -> Result<u64> {
-        if self.context.transport != ProbeTransport::Tcp {
-            return Ok(0);
-        }
-        if *self.remaining == 0 {
-            return Err(Error::limit("plugin_events"));
-        }
-        if raw.len() > self.max_message_bytes || !raw.validate() {
-            return Err(Error::limit("plugin_message"));
-        }
-        *self.remaining -= 1;
-        let status = if self.context.ambiguous {
-            EvidenceStatus::Ambiguous
-        } else {
-            EvidenceStatus::Observed
-        };
-        let mut event = Event::new(
-            EventKind::Message,
-            status,
-            Json::object([
-                ("projection", "dnp3_confirmation_fragment".into()),
-                ("function_name", function_name.into()),
-                ("function", witness.header().function().into()),
-                ("sequence", witness.header().sequence().into()),
-                (
-                    "unsolicited_namespace",
-                    witness.header().unsolicited().into(),
-                ),
-                ("source", witness.source().into()),
-                ("destination", witness.destination().into()),
-                ("link_direction", witness.link_direction().into()),
-                ("scope", "one_stream_session_generation".into()),
-            ]),
-        );
-        event.session = Some(self.context.session);
-        event.direction = Some(self.context.direction);
-        event.protocol = Some("dnp3".into());
-        event.evidence = Evidence::bytes(raw);
-        let id = match self.sink.emit(&event) {
-            Ok(id) => id,
+    /// The configured native limits of the run.
+    pub fn native(&self) -> &Limits {
+        self.native
+    }
+
+    /// Emits a prepared event. A sink failure ends the analysis instead of
+    /// becoming a protocol issue.
+    pub fn emit(&mut self, event: &Event) -> Result<u64> {
+        match self.sink.emit(event) {
+            Ok(id) => Ok(id),
             Err(error) => {
                 self.sink_failed = true;
-                return Err(error);
+                Err(error)
             }
+        }
+    }
+
+    /// Keeps protocol state for this plugin's window-close projection.
+    pub fn retain(&mut self, events: Vec<u64>, state: Box<dyn Any + Send>) {
+        self.retained.push(Retained {
+            plugin: self.plugin,
+            events,
+            state,
+        });
+    }
+
+    /// Whether units are deferred in this invocation; see [`Deferred`].
+    pub fn deferring(&self) -> bool {
+        self.deferred.is_some()
+    }
+
+    /// Defers a unit and reserves the event it will produce.
+    pub fn defer(&mut self, unit: Deferred) -> Result<()> {
+        let Some(queue) = &mut self.deferred else {
+            return Err(malformed("plugin", "deferral is not active"));
         };
-        self.dnp3_confirmations
-            .push(Dnp3StreamingConfirmationRecord {
-                event: id,
-                session: self.context.session,
-                window: self.context.window,
-                generation: self.context.generation,
-                direction: self.context.direction,
-                source: witness.source(),
-                destination: witness.destination(),
-                witness,
-                raw: raw.clone(),
-                ambiguous: self.context.ambiguous,
-                boundary_verified: self.context.boundary_verified,
-            });
-        Ok(id)
+        *self.remaining = self
+            .remaining
+            .checked_sub(1)
+            .ok_or_else(|| Error::limit("plugin_events"))?;
+        queue.push((self.plugin, unit));
+        Ok(())
     }
 
     pub fn message(
@@ -273,13 +329,7 @@ impl Output<'_> {
         e.protocol = Some(protocol.into());
         e.evidence = Evidence::bytes(bytes);
         e.stream_range = range;
-        let id = match self.sink.emit(&e) {
-            Ok(id) => id,
-            Err(error) => {
-                self.sink_failed = true;
-                return Err(error);
-            }
-        };
+        let id = self.emit(&e)?;
         if let Some(hint) = hint {
             if hint.key.len() > 2048 || hint.compatibility.len() > 2048 {
                 return Err(Error::limit("correlation_hint"));
@@ -293,6 +343,7 @@ impl Output<'_> {
                 complete,
                 ambiguous: self.context.ambiguous,
                 boundary_verified: self.context.boundary_verified,
+                pairing: self.pairing,
             });
         }
         Ok(id)
@@ -308,31 +359,7 @@ impl Output<'_> {
         }
         *self.remaining -= 1;
         let code: String = code.into();
-        let prefix = (protocol == "modbus").then(|| {
-            if matches!(
-                code.as_str(),
-                "incomplete_application_at_gap_or_window_end"
-                    | "modbus_application_bytes"
-                    | "modbus_protocol_messages"
-            ) {
-                let role = if self
-                    .context
-                    .modbus_ports
-                    .contains(&self.context.source.port)
-                    && !self
-                        .context
-                        .modbus_ports
-                        .contains(&self.context.destination.port)
-                {
-                    modbus::Role::Response
-                } else {
-                    modbus::Role::Unknown
-                };
-                modbus::observation_prefix(bytes.data(), role)
-            } else {
-                String::new()
-            }
-        });
+        let key = self.pairing.issue_key(&code, bytes, self);
         let mut e = Event::new(
             EventKind::ProtocolIssue,
             EvidenceStatus::Incomplete,
@@ -342,36 +369,26 @@ impl Output<'_> {
         e.direction = Some(self.context.direction);
         e.protocol = Some(protocol.into());
         e.evidence = Evidence::bytes(bytes);
-        match self.sink.emit(&e) {
-            Ok(event) => {
-                if let Some(key) = prefix {
-                    self.records.push(MessageRecord {
-                        event,
-                        session: self.context.session,
-                        direction: self.context.direction,
-                        protocol,
-                        hint: CorrelationHint {
-                            key,
-                            role: Role::Unknown,
-                            compatibility: String::new(),
-                        },
-                        complete: false,
-                        ambiguous: self.context.ambiguous,
-                        boundary_verified: false,
-                    });
-                }
-                Ok(())
-            }
-            Err(error) => {
-                self.sink_failed = true;
-                Err(error)
-            }
+        let event = self.emit(&e)?;
+        if let Some(key) = key {
+            self.records.push(MessageRecord {
+                event,
+                session: self.context.session,
+                direction: self.context.direction,
+                protocol,
+                hint: CorrelationHint {
+                    key,
+                    role: Role::Unknown,
+                    compatibility: String::new(),
+                },
+                complete: false,
+                ambiguous: self.context.ambiguous,
+                boundary_verified: false,
+                pairing: self.pairing,
+            });
         }
+        Ok(())
     }
-}
-pub trait ProtocolDetector: Send + Sync {
-    fn protocol(&self) -> &'static str;
-    fn detect(&self, input: &ProbeInput<'_>) -> ProbeResult;
 }
 pub trait StreamAnalyzer: Send {
     fn push(&mut self, input: &StreamInput<'_>, out: &mut Output<'_>) -> Result<()>;
@@ -388,6 +405,31 @@ pub trait DatagramAnalyzer: Send {
 pub trait AnalyzerPlugin: ProtocolDetector {
     fn stream(&self, limits: AnalyzerLimits) -> Option<Box<dyn StreamAnalyzer>>;
     fn datagram(&self, limits: AnalyzerLimits) -> Option<Box<dyn DatagramAnalyzer>>;
+    /// The rules the generic transaction correlator applies to this plugin's records.
+    fn pairing(&self) -> &'static dyn Pairing {
+        &GenericPairing
+    }
+    /// Emits a [`Deferred`] unit; `admitted` is false once the flow's native message
+    /// allowance is spent.
+    fn emit_deferred(
+        &self,
+        _unit: &Deferred,
+        _admitted: bool,
+        _limits: &AnalyzerLimits,
+        _out: &mut Output<'_>,
+    ) -> Result<()> {
+        Err(malformed("plugin", "deferred unit without an emitter"))
+    }
+    /// Projects the state this plugin [`Retained`] in a window that is closing, in
+    /// the order it was retained.
+    fn close_window(
+        &self,
+        _retained: &[&Retained],
+        _sink: &mut dyn EventSink,
+        _limits: &Limits,
+    ) -> Result<()> {
+        Ok(())
+    }
 }
 pub trait TransactionCorrelator: Send + Sync {
     fn correlate(
@@ -398,9 +440,10 @@ pub trait TransactionCorrelator: Send + Sync {
     ) -> Result<()>;
 }
 
+/// The stream engine's plugins, kept in the protocol registry, with the
+/// replaceable transaction correlator.
 pub struct Registry {
-    plugins: Vec<Box<dyn AnalyzerPlugin>>,
-    max: usize,
+    plugins: registry::Registry<dyn AnalyzerPlugin>,
     correlator: Box<dyn TransactionCorrelator>,
 }
 impl Registry {
@@ -409,8 +452,7 @@ impl Registry {
             return Err(Error::limit("detectors"));
         }
         Ok(Self {
-            plugins: Vec::new(),
-            max,
+            plugins: registry::Registry::new(max),
             correlator: Box::new(IdentifierCorrelator),
         })
     }
@@ -432,20 +474,9 @@ impl Registry {
         Ok(r)
     }
     pub fn register(&mut self, p: Box<dyn AnalyzerPlugin>) -> Result<()> {
-        if self.plugins.len() >= self.max
-            || p.protocol().is_empty()
-            || self
-                .plugins
-                .iter()
-                .any(|old| old.protocol() == p.protocol())
-        {
-            return Err(malformed(
-                "registry",
-                "duplicate/empty protocol name or registry full",
-            ));
-        }
-        self.plugins.push(p);
-        Ok(())
+        self.plugins.register(p).map_err(|_: Refusal| {
+            malformed("registry", "duplicate/empty protocol name or registry full")
+        })
     }
     pub fn set_correlator(&mut self, c: Box<dyn TransactionCorrelator>) {
         self.correlator = c;
@@ -458,8 +489,31 @@ impl Registry {
     ) -> Result<()> {
         self.correlator.correlate(records, sink, max)
     }
+    /// Gives each plugin the state it retained in a closing window, in
+    /// registration order.
+    pub fn close_window(
+        &self,
+        retained: &[Retained],
+        sink: &mut dyn EventSink,
+        limits: &Limits,
+    ) -> Result<()> {
+        for (index, plugin) in self.plugins.entries().iter().enumerate() {
+            let own: Vec<&Retained> = retained.iter().filter(|r| r.plugin == index).collect();
+            if !own.is_empty() {
+                plugin.close_window(&own, sink, limits)?;
+            }
+        }
+        Ok(())
+    }
     pub fn names(&self) -> Vec<&'static str> {
-        self.plugins.iter().map(|p| p.protocol()).collect()
+        self.plugins.names()
+    }
+    fn plugin(&self, index: usize) -> &dyn AnalyzerPlugin {
+        &*self.plugins.entries()[index]
+    }
+    /// The configured server ports of a plugin's protocol, if it is a built-in one.
+    fn ports<'c>(&self, index: usize, c: &'c StreamConfig) -> &'c [u16] {
+        ProtocolId::from_name(self.plugin(index).protocol()).map_or(&[], |id| c.base.ports(id))
     }
     fn selection(
         &self,
@@ -477,42 +531,36 @@ impl Registry {
         };
         let mut selected = Vec::new();
         let mut observations = Vec::new();
-        for (i, p) in self.plugins.iter().enumerate() {
-            let result = p.detect(&input);
+        for (i, (p, result)) in self.plugins.detect(&input).enumerate() {
             let data = match result {
-                ProbeResult::NoMatch => Json::object([
+                Err(Violation::NeedMoreWithinPrefix) => {
+                    return Err(malformed("detector", "invalid NeedMore contract"));
+                }
+                Err(Violation::InvalidMatch) => {
+                    return Err(malformed(
+                        "detector",
+                        "invalid successful extent or protocol identity",
+                    ));
+                }
+                Ok(ProbeResult::NoMatch) => Json::object([
                     ("detector", p.protocol().into()),
                     ("result", "no_match".into()),
                 ]),
-                ProbeResult::NeedMore { minimum_total } => {
-                    if minimum_total <= prefix.len() {
-                        return Err(malformed("detector", "invalid NeedMore contract"));
-                    }
-                    Json::object([
-                        ("detector", p.protocol().into()),
-                        ("result", "need_more".into()),
-                        ("minimum_total", minimum_total.into()),
-                        (
-                            "probe_budget_exceeded",
-                            (minimum_total > c.max_probe_bytes).into(),
-                        ),
-                    ])
-                }
-                ProbeResult::Match {
+                Ok(ProbeResult::NeedMore { minimum_total }) => Json::object([
+                    ("detector", p.protocol().into()),
+                    ("result", "need_more".into()),
+                    ("minimum_total", minimum_total.into()),
+                    (
+                        "probe_budget_exceeded",
+                        (minimum_total > c.max_probe_bytes).into(),
+                    ),
+                ]),
+                Ok(ProbeResult::Match {
                     protocol,
                     strength,
                     examined_bytes,
                     reason,
-                } => {
-                    if protocol != p.protocol()
-                        || examined_bytes == 0
-                        || examined_bytes > prefix.len()
-                    {
-                        return Err(malformed(
-                            "detector",
-                            "invalid successful extent or protocol identity",
-                        ));
-                    }
+                }) => {
                     selected.push(i);
                     Json::object([
                         ("detector", protocol.into()),
@@ -527,12 +575,8 @@ impl Registry {
         }
         let mut hinted = false;
         if selected.is_empty() && c.allow_port_hints {
-            for (i, p) in self.plugins.iter().enumerate() {
-                let ports = match p.protocol() {
-                    "dnp3" => &c.base.dnp3_ports,
-                    "modbus" => &c.base.modbus_ports,
-                    _ => continue,
-                };
+            for i in 0..self.plugins.entries().len() {
+                let ports = self.ports(i, c);
                 if ports.contains(&ctx.source.port) || ports.contains(&ctx.destination.port) {
                     selected.push(i);
                     hinted = true;
@@ -553,7 +597,7 @@ impl Registry {
                 ("results", Json::Array(observations)),
                 (
                     "selected",
-                    Json::array(selected.iter().map(|i| self.plugins[*i].protocol().into())),
+                    Json::array(selected.iter().map(|i| self.plugin(*i).protocol().into())),
                 ),
                 ("configured_port_fallback", hinted.into()),
                 ("every_match_retained", true.into()),
@@ -593,7 +637,7 @@ impl Registry {
             sink: BufferedSink,
             context: Context,
             records: Vec<MessageRecord>,
-            confirmations: Vec<Dnp3StreamingConfirmationRecord>,
+            retained: Vec<Retained>,
             fallback_frame: u64,
             fallback_record_offset: u64,
         }
@@ -607,9 +651,9 @@ impl Registry {
         }
 
         let run_id = output.sink.run_id().to_owned();
-        // A frame consumes at least one plugin event. Only defer decoding if
-        // the native allowance can actually exclude a frame in this window.
-        let schedule_modbus = c.base.limits.max_protocol_messages < *output.remaining;
+        // A unit consumes at least one plugin event. Only defer decoding if
+        // the native allowance can actually exclude a unit in this window.
+        let defer = c.base.limits.max_protocol_messages < *output.remaining;
         let mut pending = Vec::new();
         let mut analyses = Vec::new();
         let mut buffered_bytes = 0usize;
@@ -627,7 +671,7 @@ impl Registry {
                     .packets()
                     .into_iter()
                     .max_by_key(|packet| (packet.frame, packet.record_offset));
-                let mut frames = Vec::new();
+                let mut units = Vec::new();
                 let mut analysis = BufferedAnalysis {
                     context,
                     sink: BufferedSink {
@@ -641,13 +685,13 @@ impl Registry {
                         per_event_limit: c.max_event_bytes,
                     },
                     records: Vec::new(),
-                    confirmations: Vec::new(),
+                    retained: Vec::new(),
                     fallback_frame: fallback.map_or(u64::MAX, |packet| packet.frame),
                     fallback_record_offset: fallback
                         .map_or(u64::MAX, |packet| packet.record_offset),
                 };
                 for index in indices {
-                    let factory = &self.plugins[index];
+                    let factory = self.plugin(index);
                     let Some(mut analyzer) = factory.stream(AnalyzerLimits::from_config(c)) else {
                         continue;
                     };
@@ -655,11 +699,14 @@ impl Registry {
                         context: &analysis.context,
                         sink: &mut analysis.sink,
                         records: &mut analysis.records,
-                        dnp3_confirmations: &mut analysis.confirmations,
                         remaining: output.remaining,
                         max_message_bytes: c.max_plugin_bytes,
+                        ports: self.ports(index, c),
                         native: &c.base.limits,
-                        modbus_queue: schedule_modbus.then_some(&mut frames),
+                        retained: &mut analysis.retained,
+                        deferred: defer.then_some(&mut units),
+                        plugin: index,
+                        pairing: factory.pairing(),
                         sink_failed: false,
                     };
                     let result = analyzer
@@ -682,8 +729,12 @@ impl Registry {
                         return Err(Error::limit("plugin_retained_bytes"));
                     }
                 }
-                if !frames.is_empty() || !analysis.sink.events.is_empty() {
-                    pending.extend(frames.into_iter().map(|frame| (analyses.len(), frame)));
+                if !units.is_empty() || !analysis.sink.events.is_empty() {
+                    pending.extend(
+                        units
+                            .into_iter()
+                            .map(|(plugin, unit)| (analyses.len(), plugin, unit)),
+                    );
                     buffered_bytes = buffered_bytes
                         .checked_add(analysis.sink.retained_bytes)
                         .filter(|bytes| *bytes <= c.max_event_bytes)
@@ -693,8 +744,8 @@ impl Registry {
             }
         }
 
-        pending.sort_by_cached_key(|(index, frame)| {
-            let completion = frame
+        pending.sort_by_cached_key(|(index, _, unit)| {
+            let completion = unit
                 .raw
                 .spans()
                 .iter()
@@ -702,35 +753,39 @@ impl Registry {
                 .max();
             (
                 completion,
-                frame.offset,
+                unit.offset,
                 analyses[*index].context.direction,
                 *index,
             )
         });
         let native_limit = c.base.limits.max_protocol_messages;
         let limits = AnalyzerLimits::from_config(c);
-        for (ordinal, (index, frame)) in pending.into_iter().enumerate() {
+        // The allowance is counted per plugin, in completion order.
+        let mut ordinals = vec![0usize; self.plugins.entries().len()];
+        for (index, plugin, unit) in pending {
+            let ordinal = ordinals[plugin];
+            ordinals[plugin] += 1;
+            let factory = self.plugin(plugin);
             let analysis = &mut analyses[index];
             let previous = analysis.sink.retained_bytes;
             analysis.sink.byte_limit = previous + (c.max_event_bytes - buffered_bytes);
-            // The framer reserved this event when it retained the ADU.
+            // The analyzer reserved this event when it deferred the unit.
             let mut reserved = 1;
             let mut out = Output {
                 context: &analysis.context,
                 sink: &mut analysis.sink,
                 records: &mut analysis.records,
-                dnp3_confirmations: &mut analysis.confirmations,
                 remaining: &mut reserved,
                 max_message_bytes: c.max_plugin_bytes,
+                ports: self.ports(plugin, c),
                 native: &c.base.limits,
-                modbus_queue: None,
+                retained: &mut analysis.retained,
+                deferred: None,
+                plugin,
+                pairing: factory.pairing(),
                 sink_failed: false,
             };
-            if ordinal < native_limit {
-                emit_modbus(&frame.raw, frame.offset, frame.boundary, &mut out, &limits)?;
-            } else {
-                out.issue("modbus", "modbus_protocol_messages", &frame.raw)?;
-            }
+            factory.emit_deferred(&unit, ordinal < native_limit, &limits, &mut out)?;
             buffered_bytes += analysis.sink.retained_bytes - previous;
         }
 
@@ -793,10 +848,11 @@ impl Registry {
                 record.event = remap_buffered_event(record.event, &actual_ids[analysis_index])?;
                 output.records.push(record);
             }
-            for mut confirmation in analysis.confirmations {
-                confirmation.event =
-                    remap_buffered_event(confirmation.event, &actual_ids[analysis_index])?;
-                output.dnp3_confirmations.push(confirmation);
+            for mut retained in analysis.retained {
+                for event in &mut retained.events {
+                    *event = remap_buffered_event(*event, &actual_ids[analysis_index])?;
+                }
+                output.retained.push(retained);
             }
         }
         Ok(())
@@ -813,7 +869,7 @@ impl Registry {
         context.ambiguous = ctx.ambiguous || indices.len() > 1;
         context.boundary_verified = true;
         for index in indices {
-            let factory = &self.plugins[index];
+            let factory = self.plugin(index);
             let Some(mut analyzer) = factory.datagram(AnalyzerLimits::from_config(c)) else {
                 continue;
             };
@@ -821,11 +877,14 @@ impl Registry {
                 context: &context,
                 sink: output.sink,
                 records: output.records,
-                dnp3_confirmations: output.dnp3_confirmations,
                 remaining: output.remaining,
                 max_message_bytes: c.max_plugin_bytes,
+                ports: self.ports(index, c),
                 native: &c.base.limits,
-                modbus_queue: None,
+                retained: output.retained,
+                deferred: None,
+                plugin: index,
+                pairing: factory.pairing(),
                 sink_failed: false,
             };
             if let Err(e) = analyzer.analyze(&DatagramInput { bytes }, &mut out) {
