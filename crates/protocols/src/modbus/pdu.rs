@@ -107,6 +107,8 @@ pub(crate) fn supported(b: &[u8]) -> bool {
         || matches!(b, [43] | [43, 14, ..] | [0xab, ..])
 }
 pub(crate) fn parse(b: &[u8], role: Role) -> Result<Pdu> {
+    #[cfg(feature = "test-instrumentation")]
+    super::instrumentation::PARSES.with(|n| n.set(n.get() + 1));
     let f = byte(b, 0)?;
     require(
         b.len() <= 253 && f & 0x7f != 0 && role != Role::Unknown,

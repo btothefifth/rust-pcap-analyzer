@@ -21,6 +21,7 @@ pcap-evidence-core = { path = "../core" }
 pcap-evidence-protocols = { path = "../protocols" }
 
 [dev-dependencies]
+pcap-evidence-protocols = { path = "../protocols", features = ["test-instrumentation"] }
 pcap-evidence-testkit = { path = "../testkit" }
 
 [[test]]

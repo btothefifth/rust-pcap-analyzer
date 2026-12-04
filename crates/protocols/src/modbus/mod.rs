@@ -1,6 +1,18 @@
 //! Modbus/TCP MBAP framing with bounded common-function validation.
 //! Roles are explicit configuration, not guesses based on TCP initiator.
 pub mod fields;
+#[cfg(feature = "test-instrumentation")]
+pub mod instrumentation {
+    //! Grammar runs on this thread, for tests that must show a PDU is parsed
+    //! once per role however many times it is projected or correlated.
+    std::thread_local! {
+        pub(super) static PARSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+    /// PDU grammar runs on this thread since the last call; resets the count.
+    pub fn take_pdu_parses() -> usize {
+        PARSES.with(|n| n.replace(0))
+    }
+}
 pub mod mbap;
 pub(crate) mod pdu;
 pub mod probe;

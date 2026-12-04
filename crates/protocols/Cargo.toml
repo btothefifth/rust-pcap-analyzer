@@ -15,6 +15,11 @@ path = "src/lib.rs"
 [dependencies]
 pcap-evidence-core = { path = "../core" }
 
+[features]
+# Counts grammar runs on the current thread for tests in dependent crates
+# (`modbus::instrumentation`). Never enabled by a production build.
+test-instrumentation = []
+
 [dev-dependencies]
 pcap-evidence-testkit = { path = "../testkit" }
 

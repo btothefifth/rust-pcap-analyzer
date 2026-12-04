@@ -566,13 +566,19 @@ fn modbus_pdu_parses(snapshot: &pcap_evidence::engine::Analysis) -> usize {
         .sum()
 }
 
+/// The grammar runs once per configured role (twice for an unknown role),
+/// counted at the grammar itself through decoding, correlation and report
+/// rendering, and the reported statistic agrees.
 #[test]
 fn snapshot_parses_each_configured_role_once() {
+    use pcap_evidence_protocols::modbus::instrumentation::take_pdu_parses;
     let capture = include_bytes!("../../../../fixtures/semantics/modbus_fc23_split.pcap");
+    take_pdu_parses();
     let snapshot = analyze(capture, Config::default()).unwrap();
     assert!(pcap_evidence::report::analysis(&snapshot, false)
         .encode()
         .contains("read_mapping"));
+    assert_eq!(take_pdu_parses(), 2);
     assert_eq!(modbus_pdu_parses(&snapshot), 2);
     let ambiguous = Config {
         modbus_ports: vec![41000, 502],
@@ -582,5 +588,6 @@ fn snapshot_parses_each_configured_role_once() {
     assert!(pcap_evidence::report::analysis(&snapshot, false)
         .encode()
         .contains("unresolved_role"));
+    assert_eq!(take_pdu_parses(), 4);
     assert_eq!(modbus_pdu_parses(&snapshot), 4);
 }
