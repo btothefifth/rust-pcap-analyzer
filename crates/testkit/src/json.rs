@@ -617,6 +617,19 @@ impl Value {
         *self == Value::Null
     }
 
+    /// Python truthiness, for assertions ported from Python: null, false, zero, and
+    /// empty strings, arrays and objects are false; everything else is true.
+    pub fn truthy(&self) -> bool {
+        match self {
+            Value::Null => false,
+            Value::Bool(value) => *value,
+            Value::Number(_) => self.as_f64() != Some(0.0),
+            Value::String(text) => !text.is_empty(),
+            Value::Array(items) => !items.is_empty(),
+            Value::Object(members) => !members.is_empty(),
+        }
+    }
+
     pub fn as_str(&self) -> Option<&str> {
         match self {
             Value::String(text) => Some(text),
@@ -1278,5 +1291,19 @@ mod tests {
         let long = Value::String("é".repeat(500));
         let shown = excerpt(&long.to_string());
         assert!(shown.ends_with("... (1002 bytes)") && shown.len() < 430);
+    }
+
+    #[test]
+    fn truthiness_matches_python() {
+        let value =
+            parse(r#"[null,false,0,0.0,-0,"",[],{},true,1,-1,0.5,"0",[0],{"":null}]"#).unwrap();
+        let truthy: Vec<bool> = value
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(Value::truthy)
+            .collect();
+        assert_eq!(truthy[..8], [false; 8]);
+        assert_eq!(truthy[8..], [true; 7]);
     }
 }

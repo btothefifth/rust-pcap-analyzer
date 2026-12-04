@@ -107,19 +107,6 @@ fn int_at(value: &Value, path: &str) -> u64 {
         .unwrap_or_else(|| panic!("{path} is not an integer: {found}"))
 }
 
-/// Python truthiness: null, false, zero, and empty strings, arrays and objects are false.
-#[cfg(all(feature = "standard", feature = "binary"))]
-fn truthy(value: &Value) -> bool {
-    match value {
-        Value::Null => false,
-        Value::Bool(value) => *value,
-        Value::Number(_) => value.as_f64() != Some(0.0),
-        Value::String(text) => !text.is_empty(),
-        Value::Array(items) => !items.is_empty(),
-        Value::Object(members) => !members.is_empty(),
-    }
-}
-
 #[cfg(all(feature = "standard", feature = "binary"))]
 fn capture_ordered_bgp_session() -> Vec<u8> {
     let left = [10, 0, 0, 1];
@@ -480,7 +467,7 @@ fn assert_capture_bgp_omission(mode: &str) {
             "{mode}: immediate/replay summary mismatch"
         );
         assert_eq!(immediate[sid].at("generation"), &0u64);
-        assert!(!truthy(snapshots[sid].at("state.reset_records")));
+        assert!(!snapshots[sid].at("state.reset_records").truthy());
     }
     assert_eq!(immediate["2"].at("gaps"), &0u64);
     assert_eq!(immediate["2"].at("active_routes"), &1u64);
@@ -490,7 +477,7 @@ fn assert_capture_bgp_omission(mode: &str) {
     let rows = all.array_at("routes");
     assert_eq!(rich.array_at("routes").len(), 2);
     assert!(
-        rows.iter().all(|r| !truthy(r.at("native_current"))),
+        rows.iter().all(|r| !r.at("native_current").truthy()),
         "END is historical, not selectable"
     );
     let original = rows

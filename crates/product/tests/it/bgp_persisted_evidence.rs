@@ -19,34 +19,13 @@ use pcap_evidence_bgp::{
     wire::PcapMetadata,
 };
 use pcap_evidence_core::depth::Limits;
-use std::{
-    fs,
-    io::Write,
-    path::{Path, PathBuf},
-    process::{Command, Stdio},
-    sync::atomic::{AtomicU64, Ordering},
+use pcap_evidence_testkit::bgp::{
+    self, as_path_segment, attribute, bmp, mrt, prefix, Open, AS_PATH, AS_SEQUENCE, KEEPALIVE,
+    MP_REACH_NLRI, MULTI_EXIT_DISC, NEXT_HOP, ORIGIN,
 };
-static NEXT: AtomicU64 = AtomicU64::new(0);
-struct Scratch(PathBuf);
-impl Scratch {
-    fn new() -> Self {
-        let p = std::env::temp_dir().join(format!(
-            "bgp-closure-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        fs::create_dir(&p).unwrap();
-        Self(p)
-    }
-    fn path(&self, n: &str) -> PathBuf {
-        self.0.join(n)
-    }
-}
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
+use pcap_evidence_testkit::json::{self, Value};
+use pcap_evidence_testkit::scratch;
+use std::{collections::BTreeSet, fs, path::Path};
 fn limits() -> Limits {
     Limits {
         fields: 65536,
@@ -56,22 +35,25 @@ fn limits() -> Limits {
     }
 }
 fn wire(med: u32, opaque: bool) -> Vec<u8> {
-    let mut attrs = vec![
-        0x40, 1, 1, 0, 0x40, 2, 4, 2, 1, 0xfd, 0xe9, 0x40, 3, 4, 192, 0, 2, 9, 0x80, 4, 4,
-    ];
-    attrs.extend_from_slice(&med.to_be_bytes());
+    let mut attrs = [
+        attribute(0x40, ORIGIN, &[0]),
+        attribute(
+            0x40,
+            AS_PATH,
+            &as_path_segment(AS_SEQUENCE, false, &[65001]),
+        ),
+        attribute(0x40, NEXT_HOP, &[192, 0, 2, 9]),
+        attribute(0x80, MULTI_EXIT_DISC, &med.to_be_bytes()),
+    ]
+    .concat();
     if opaque {
-        attrs.extend_from_slice(&[0x80, 99, 1, 7]);
+        attrs.extend(attribute(0x80, 99, &[7]));
     }
-    let mut body = vec![0, 0];
-    body.extend_from_slice(&(attrs.len() as u16).to_be_bytes());
-    body.extend(attrs);
-    body.extend_from_slice(&[24, 203, 0, 113]);
-    let mut out = vec![0xff; 16];
-    out.extend_from_slice(&((19 + body.len()) as u16).to_be_bytes());
-    out.push(2);
-    out.extend(body);
-    out
+    bgp::update(&[], &attrs, &prefix(24, &[203, 0, 113]))
+}
+/// The OPEN both directions exchange: AS 65001, hold 90, no parameters.
+fn open_message(identifier: u8) -> Vec<u8> {
+    Open::new(65001, [192, 0, 2, identifier]).message()
 }
 fn send(
     w: &mut JournalWriter,
@@ -107,10 +89,7 @@ fn send(
 }
 fn opens(w: &mut JournalWriter, ns: [u8; 32], session: u64, base: u64) {
     for d in [0u8, 1] {
-        let mut b = vec![0xff; 16];
-        b.extend_from_slice(&29u16.to_be_bytes());
-        b.push(1);
-        b.extend_from_slice(&[4, 0xfd, 0xe9, 0, 90, 192, 0, 2, d + 1, 0]);
+        let b = open_message(d + 1);
         let e = EvidenceBytes::from_packet(
             &b,
             PacketId {
@@ -155,24 +134,67 @@ fn get<'a>(v: &'a Json, k: &str) -> &'a Json {
     };
     &f.iter().find(|(n, _)| *n == k).unwrap().1
 }
-fn parsed_assert(value: &str, assertion: &str) {
-    let py = std::env::var("PYTHON").unwrap_or_else(|_| "python3".into());
-    let code = format!("import json,sys\nx=json.load(sys.stdin)\n{assertion}\n");
-    let mut c = Command::new(py)
-        .args(["-B", "-c", &code])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    c.stdin.take().unwrap().write_all(value.as_bytes()).unwrap();
-    let r = c.wait_with_output().unwrap();
-    assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
+/// A member that must hold a JSON integer or a decimal string holding one.
+#[track_caller]
+fn int_at(value: &Value, path: &str) -> i128 {
+    let found = value.at(path);
+    found
+        .as_i64()
+        .map(i128::from)
+        .or_else(|| found.as_str().and_then(|text| text.trim().parse().ok()))
+        .unwrap_or_else(|| panic!("{path} is not an integer: {found}"))
 }
-fn validate_occurrence_refs(value: &str) {
-    let schema = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../docs/product/bgp-route-occurrence-reference.schema.json");
-    parsed_assert(value, &format!("import jsonschema\ns=json.load(open({:?}))\nrefs=[o for r in x.get('routes',x.get('alternatives',[])) for v in r['version_occurrences'] for o in v['occurrences']]\nassert refs\nfor o in refs: jsonschema.validate(o,s)", schema.to_str().unwrap()));
+/// How many distinct JSON values `values` holds.
+fn distinct<'a>(values: impl IntoIterator<Item = &'a Value>) -> usize {
+    values
+        .into_iter()
+        .map(Value::to_string)
+        .collect::<BTreeSet<_>>()
+        .len()
+}
+/// The route whose prefix is `wanted`; panics if there is none.
+#[track_caller]
+fn route<'a>(x: &'a Value, wanted: &str) -> &'a Value {
+    x.array_at("routes")
+        .iter()
+        .find(|r| r.at("prefix") == wanted)
+        .unwrap_or_else(|| panic!("no route for {wanted}"))
+}
+/// Every occurrence reference under `routes` (or, without them, `alternatives`).
+fn occurrence_refs(x: &Value) -> Vec<&Value> {
+    let rows = x
+        .member("routes")
+        .or_else(|| x.member("alternatives"))
+        .map_or(&[][..], |rows| rows.as_array().expect("rows are an array"));
+    rows.iter()
+        .flat_map(|r| r.array_at("version_occurrences"))
+        .flat_map(|v| v.array_at("occurrences"))
+        .collect()
+}
+/// Pins `output` as `tests/fixtures/schema_samples/<name>.json`.
+/// `tools/tests/test_product_schemas.py` validates every occurrence reference in
+/// the pinned samples against `docs/product/bgp-route-occurrence-reference.schema.json`;
+/// pinning keeps that validation on exactly these outputs. Set
+/// `UPDATE_SCHEMA_SAMPLES=1` to rewrite the samples after an intended output change.
+#[track_caller]
+fn schema_sample(name: &str, output: &str) {
+    assert!(
+        !occurrence_refs(&json::document(output)).is_empty(),
+        "{name} has no occurrence references"
+    );
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/schema_samples")
+        .join(format!("{name}.json"));
+    if std::env::var_os("UPDATE_SCHEMA_SAMPLES").is_some() {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, output).unwrap();
+    }
+    let pinned = fs::read_to_string(&path).unwrap_or_default();
+    assert!(
+        pinned == output,
+        "{} differs from this output; rerun with UPDATE_SCHEMA_SAMPLES=1 if intended",
+        path.display()
+    );
 }
 fn policy() -> Policy {
     Policy {
@@ -197,8 +219,8 @@ fn single(path: &Path, n: u8, med: u32, opaque: bool) {
 
 #[test]
 fn accepted_versions_keep_exact_occurrences_across_reused_labels_and_lifecycles() {
-    let s = Scratch::new();
-    let path = s.path("history");
+    let s = scratch!("bgp-closure");
+    let path = s.join("history");
     let ns = [10; 32];
     let mut w = writer(&path, ns);
     opens(&mut w, ns, 1, 100);
@@ -239,13 +261,27 @@ fn accepted_versions_keep_exact_occurrences_across_reused_labels_and_lifecycles(
     }
     assert_eq!(occurrence_ids.len(), 4);
     let full = store.query_evidence(&Query::default(), &limits()).unwrap();
-    parsed_assert(&full,"assert x['schema']=='pcap-evidence.bgp.persisted-query.v2'\nrefs=[o for r in x['routes'] for v in r['version_occurrences'] for o in v['occurrences']]\nassert len(refs)==4\nassert all(o['provenance']['coordinate_system']=='captured_packet' and o['provenance']['captured_evidence']['spans'] for o in refs)\nassert all(o['clock']['clock_id']=='capture:'+('0a'*32) for o in refs)");
+    let x = json::document(&full);
+    assert_eq!(x.str_at("schema"), "pcap-evidence.bgp.persisted-query.v2");
+    let refs: Vec<&Value> = x
+        .array_at("routes")
+        .iter()
+        .flat_map(|r| r.array_at("version_occurrences"))
+        .flat_map(|v| v.array_at("occurrences"))
+        .collect();
+    assert_eq!(refs.len(), 4);
+    assert!(refs.iter().all(|o| {
+        o.str_at("provenance.coordinate_system") == "captured_packet"
+            && o.at("provenance.captured_evidence.spans").truthy()
+    }));
+    let clock = format!("capture:{}", "0a".repeat(32));
+    assert!(refs.iter().all(|o| o.str_at("clock.clock_id") == clock));
 }
 
 #[test]
 fn policy_preserves_withdrawn_and_superseded_exclusions_and_suppresses_historical_active() {
-    let s = Scratch::new();
-    let path = s.path("history");
+    let s = scratch!("bgp-closure");
+    let path = s.join("history");
     let ns = [11; 32];
     let mut w = writer(&path, ns);
     opens(&mut w, ns, 1, 100);
@@ -253,10 +289,7 @@ fn policy_preserves_withdrawn_and_superseded_exclusions_and_suppresses_historica
     w.end_session(1).unwrap();
     opens(&mut w, ns, 1, 200);
     send(&mut w, ns, 1, 2, "before-withdraw", wire(20, false));
-    let mut withdrawal = vec![0xff; 16];
-    withdrawal.extend_from_slice(&27u16.to_be_bytes());
-    withdrawal.push(2);
-    withdrawal.extend_from_slice(&[0, 4, 24, 203, 0, 113, 0, 0]);
+    let withdrawal = bgp::update(&prefix(24, &[203, 0, 113]), &[], &[]);
     send(&mut w, ns, 1, 3, "withdraw", withdrawal);
     w.end_session(1).unwrap();
     opens(&mut w, ns, 1, 300);
@@ -269,16 +302,33 @@ fn policy_preserves_withdrawn_and_superseded_exclusions_and_suppresses_historica
     let result = load(&path)
         .policy(&Query::default(), &p, &limits())
         .unwrap();
-    parsed_assert(&result,"excluded=[e for p in x['policy_results'] for e in p['excluded']]\nassert {'withdrawn','superseded','unresolved'} <= {e['status'] for e in excluded}\nassert len(x['alternatives'])-len({e['id'] for e in excluded})==1");
+    let x = json::document(&result);
+    let excluded: Vec<&Value> = x
+        .array_at("policy_results")
+        .iter()
+        .flat_map(|p| p.array_at("excluded"))
+        .collect();
+    let statuses = excluded
+        .iter()
+        .map(|e| e.at("status").to_string())
+        .collect::<BTreeSet<_>>();
+    for status in ["withdrawn", "superseded", "unresolved"] {
+        assert!(statuses.contains(&format!("{status:?}")), "{status}");
+    }
+    assert_eq!(
+        x.array_at("alternatives").len() as i64
+            - distinct(excluded.iter().map(|e| e.at("id"))) as i64,
+        1
+    );
 }
 
 #[test]
 fn semantic_relation_is_separate_from_current_admission_and_keeps_source_occurrences() {
-    let s = Scratch::new();
-    let a = s.path("a");
-    let b = s.path("b");
-    let c = s.path("c");
-    let d = s.path("d");
+    let s = scratch!("bgp-closure");
+    let a = s.join("a");
+    let b = s.join("b");
+    let c = s.join("c");
+    let d = s.join("d");
     single(&a, 12, 10, false);
     single(&b, 13, 10, false);
     single(&c, 14, 20, false);
@@ -289,27 +339,56 @@ fn semantic_relation_is_separate_from_current_admission_and_keeps_source_occurre
         let full = left
             .associate_evidence(&right, "explicit-shared", &policy(), &limits())
             .unwrap();
-        parsed_assert(&full,&format!("r=x['association_report']\nassert r['schema']=='pcap-evidence.bgp.association.v3'\nassert [a['semantic_relation'] for a in r['associations']]==['{expected}']\nassert x['occurrences_merged'] is False\nassert r['best_path_selected'] is False and r['source_authority_established'] is False\nassert len(r['route_evidence'])==1 and len(r['internal_evidence'])==1\nassert {{n['witness']['side'] for n in r['selection_notes']}}=={{'left','right'}}"));
+        let x = json::document(&full);
+        let r = x.at("association_report");
+        assert_eq!(r.str_at("schema"), "pcap-evidence.bgp.association.v3");
+        let relations: Vec<&Value> = r
+            .array_at("associations")
+            .iter()
+            .map(|a| a.at("semantic_relation"))
+            .collect();
+        assert_eq!(relations, [&Value::String(expected.into())]);
+        assert_eq!(x.at("occurrences_merged"), &false);
+        assert_eq!(r.at("best_path_selected"), &false);
+        assert_eq!(r.at("source_authority_established"), &false);
+        assert_eq!(r.array_at("route_evidence").len(), 1);
+        assert_eq!(r.array_at("internal_evidence").len(), 1);
+        let sides = r
+            .array_at("selection_notes")
+            .iter()
+            .map(|n| n.at("witness.side").to_string())
+            .collect::<BTreeSet<_>>();
+        assert_eq!(
+            sides,
+            BTreeSet::from(["\"left\"".into(), "\"right\"".into()])
+        );
     }
     let legacy = left
         .associate(&load(&b), "explicit-shared", &policy(), &limits())
         .unwrap();
-    parsed_assert(&legacy,"assert x['association_report']['schema']=='pcap-evidence.bgp.association.v2'\nassert all('semantic_relation' not in a for a in x['association_report']['associations'])");
+    let x = json::document(&legacy);
+    assert_eq!(
+        x.str_at("association_report.schema"),
+        "pcap-evidence.bgp.association.v2"
+    );
+    assert!(x
+        .array_at("association_report.associations")
+        .iter()
+        .all(|a| a.member("semantic_relation").is_none()));
 }
 
 #[test]
 fn route_free_and_rejected_container_notes_preserve_boundaries_without_routes() {
-    let s = Scratch::new();
-    let a = s.path("a");
-    let b = s.path("b");
+    let s = scratch!("bgp-closure");
+    let a = s.join("a");
+    let b = s.join("b");
     let ns = [16; 32];
     let mut w = writer(&a, ns);
     opens(&mut w, ns, 1, 100);
     w.gap(1, "gap", "source-gap").unwrap();
     w.reset(1, "reset", "source-reset").unwrap();
-    let mut bad = vec![0xff; 16];
-    bad.extend_from_slice(&20u16.to_be_bytes());
-    bad.extend_from_slice(&[4, 0]);
+    // A KEEPALIVE declaring one body byte.
+    let bad = bgp::message_with_length(KEEPALIVE, 20, &[0]);
     send(&mut w, ns, 1, 1, "rejected", bad);
     w.end_session(1).unwrap();
     w.clear().unwrap();
@@ -330,7 +409,26 @@ fn route_free_and_rejected_container_notes_preserve_boundaries_without_routes() 
     let full = load(&a)
         .associate_evidence(&load(&b), "route-free", &policy(), &limits())
         .unwrap();
-    parsed_assert(&full,"r=x['association_report']\nassert r['route_evidence']==[] and r['internal_evidence']==[]\nassert {'open','gap','reset','rejected_container','end_session','clear'} <= {n['source_event_kind'] for n in r['selection_notes']}\nassert r['associations'][0]['semantic_relation']=='unavailable'");
+    let x = json::document(&full);
+    let r = x.at("association_report");
+    assert!(r.array_at("route_evidence").is_empty());
+    assert!(r.array_at("internal_evidence").is_empty());
+    let kinds = r
+        .array_at("selection_notes")
+        .iter()
+        .map(|n| n.at("source_event_kind").to_string())
+        .collect::<BTreeSet<_>>();
+    for kind in [
+        "open",
+        "gap",
+        "reset",
+        "rejected_container",
+        "end_session",
+        "clear",
+    ] {
+        assert!(kinds.contains(&format!("{kind:?}")), "{kind}");
+    }
+    assert_eq!(r.at("associations[0].semantic_relation"), "unavailable");
     let mut exact = limits();
     exact.output_bytes = full.len();
     assert_eq!(
@@ -361,28 +459,32 @@ fn route_free_and_rejected_container_notes_preserve_boundaries_without_routes() 
 #[test]
 fn imported_collector_refs_keep_source_ranges_and_exact_output_limit() {
     fn record(subtype: u16, body: &[u8]) -> Vec<u8> {
-        let mut v = 12u32.to_be_bytes().to_vec();
-        v.extend_from_slice(&13u16.to_be_bytes());
-        v.extend_from_slice(&subtype.to_be_bytes());
-        v.extend_from_slice(&(body.len() as u32).to_be_bytes());
-        v.extend_from_slice(body);
-        v
+        mrt::record(12, mrt::TABLE_DUMP_V2, subtype, body)
     }
-    let mut peers = vec![
-        192, 0, 2, 1, 0, 1, b'v', 0, 1, 2, 192, 0, 2, 2, 203, 0, 113, 9,
-    ];
-    peers.extend_from_slice(&65551u32.to_be_bytes());
-    let mut attrs = vec![0x40, 1, 1, 0, 0x40, 2, 6, 2, 1];
-    attrs.extend_from_slice(&65551u32.to_be_bytes());
-    attrs.extend_from_slice(&[0x40, 3, 4, 192, 0, 2, 9]);
-    let mut rib = vec![0, 0, 0, 7, 24, 203, 0, 113, 0, 1];
-    rib.extend_from_slice(&0u16.to_be_bytes());
-    rib.extend_from_slice(&10u32.to_be_bytes());
-    rib.extend_from_slice(&(attrs.len() as u16).to_be_bytes());
-    rib.extend(attrs);
+    let peers = mrt::peer_index_table(
+        [192, 0, 2, 1],
+        b"v",
+        &[mrt::peer_entry(
+            mrt::PEER_AS4,
+            [192, 0, 2, 2],
+            &[203, 0, 113, 9],
+            65551,
+        )],
+    );
+    let attrs = [
+        attribute(0x40, ORIGIN, &[0]),
+        attribute(0x40, AS_PATH, &as_path_segment(AS_SEQUENCE, true, &[65551])),
+        attribute(0x40, NEXT_HOP, &[192, 0, 2, 9]),
+    ]
+    .concat();
+    let rib = mrt::rib(
+        7,
+        &prefix(24, &[203, 0, 113]),
+        &[mrt::rib_entry(0, 10, &attrs)],
+    );
     let raw = [record(1, &peers), record(2, &rib)].concat();
-    let s = Scratch::new();
-    let path = s.path("import");
+    let s = scratch!("bgp-closure");
+    let path = s.join("import");
     bgp_mrt_store::create(
         &path,
         &raw,
@@ -397,8 +499,17 @@ fn imported_collector_refs_keep_source_ranges_and_exact_output_limit() {
     .unwrap();
     let store = load(&path);
     let full = store.query_evidence(&Query::default(), &limits()).unwrap();
-    validate_occurrence_refs(&full);
-    parsed_assert(&full,"o=x['routes'][0]['version_occurrences'][0]['occurrences'][0]\nassert o['captured_lifecycle'] is None\nassert o['provenance']['coordinate_system']=='source_relative'\nassert o['provenance']['captured_evidence'] is None\nassert o['provenance']['import_context']['provenance']\nassert all(int(s['start'])<int(s['end']) for s in o['provenance']['import_context']['provenance'])");
+    schema_sample("imported-collector-query", &full);
+    let x = json::document(&full);
+    let o = x.at("routes[0].version_occurrences[0].occurrences[0]");
+    assert!(o.at("captured_lifecycle").is_null());
+    assert_eq!(o.str_at("provenance.coordinate_system"), "source_relative");
+    assert!(o.at("provenance.captured_evidence").is_null());
+    assert!(o.at("provenance.import_context.provenance").truthy());
+    assert!(o
+        .array_at("provenance.import_context.provenance")
+        .iter()
+        .all(|s| int_at(s, "start") < int_at(s, "end")));
     let mut exact = limits();
     exact.output_bytes = full.len();
     assert_eq!(
@@ -417,9 +528,9 @@ fn imported_collector_refs_keep_source_ranges_and_exact_output_limit() {
 
 #[test]
 fn mixed_route_and_gap_association_keeps_boundary_scope_without_synthetic_withdrawal() {
-    let s = Scratch::new();
-    let a = s.path("mixed-a");
-    let b = s.path("mixed-b");
+    let s = scratch!("bgp-closure");
+    let a = s.join("mixed-a");
+    let b = s.join("mixed-b");
     let ns = [21; 32];
     let mut w = writer(&a, ns);
     opens(&mut w, ns, 1, 100);
@@ -430,52 +541,47 @@ fn mixed_route_and_gap_association_keeps_boundary_scope_without_synthetic_withdr
     let full = load(&a)
         .associate_evidence(&load(&b), "mixed", &policy(), &limits())
         .unwrap();
-    parsed_assert(&full, "r=x['association_report']\nassert len(r['route_evidence'])==1 and len(r['internal_evidence'])==1\nassert any(n.get('source_event_kind')=='gap' and n['witness']['side']=='left' for n in r['selection_notes'])\nassert r['associations'][0]['semantic_relation']=='equal'\nassert x['occurrences_merged'] is False\nassert not r['source_authority_established'] and not r['best_path_selected']");
+    let x = json::document(&full);
+    let r = x.at("association_report");
+    assert_eq!(r.array_at("route_evidence").len(), 1);
+    assert_eq!(r.array_at("internal_evidence").len(), 1);
+    assert!(r.array_at("selection_notes").iter().any(|n| {
+        n.member("source_event_kind").is_some_and(|k| k == "gap") && n.at("witness.side") == "left"
+    }));
+    assert_eq!(r.at("associations[0].semantic_relation"), "equal");
+    assert_eq!(x.at("occurrences_merged"), &false);
+    assert!(!r.at("source_authority_established").truthy() && !r.at("best_path_selected").truthy());
 }
 
 #[test]
 fn bmp_monitoring_container_never_claims_embedded_kind_without_bound_observation() {
     fn bgp_message(kind: u8, body: &[u8]) -> Vec<u8> {
-        let mut v = vec![255; 16];
-        v.extend_from_slice(&((19 + body.len()) as u16).to_be_bytes());
-        v.push(kind);
-        v.extend_from_slice(body);
-        v
+        bgp::message(kind, body)
     }
     fn open(asn: u16, id: u8) -> Vec<u8> {
-        let mut b = vec![4];
-        b.extend_from_slice(&asn.to_be_bytes());
-        b.extend_from_slice(&90u16.to_be_bytes());
-        b.extend_from_slice(&[10, 0, 0, id]);
-        b.push(0);
-        bgp_message(1, &b)
+        Open::new(asn, [10, 0, 0, id]).message()
     }
     fn peer(seconds: u32) -> Vec<u8> {
-        let mut b = vec![0, 0x20];
-        b.extend_from_slice(&[0; 8]);
-        b.extend_from_slice(&[0; 12]);
-        b.extend_from_slice(&[192, 0, 2, 1]);
-        b.extend_from_slice(&65001u32.to_be_bytes());
-        b.extend_from_slice(&[10, 0, 0, 1]);
-        b.extend_from_slice(&seconds.to_be_bytes());
-        b.extend_from_slice(&7u32.to_be_bytes());
-        assert_eq!(b.len(), 42);
-        b
+        bmp::PeerHeader::ipv4([192, 0, 2, 1], 65001, [10, 0, 0, 1])
+            .flags(bmp::FLAG_TWO_OCTET_AS)
+            .time(seconds, 7)
+            .bytes()
     }
     fn bmp(kind: u8, body: &[u8]) -> Vec<u8> {
-        let mut v = vec![3];
-        v.extend_from_slice(&((6 + body.len()) as u32).to_be_bytes());
-        v.push(kind);
-        v.extend_from_slice(body);
-        v
+        bmp::message(kind, body)
     }
     let mut up = peer(100);
-    up.extend_from_slice(&[0; 12]);
-    up.extend_from_slice(&[192, 0, 2, 254]);
-    up.extend_from_slice(&179u16.to_be_bytes());
-    up.extend_from_slice(&40000u16.to_be_bytes());
-    up.extend_from_slice(&open(65000, 254));
-    up.extend_from_slice(&open(65001, 1));
+    up.extend(
+        bmp::PeerUp {
+            local_address: bmp::mapped([192, 0, 2, 254]),
+            local_port: 179,
+            remote_port: 40000,
+            sent_open: open(65000, 254),
+            received_open: open(65001, 1),
+            information: Vec::new(),
+        }
+        .body(),
+    );
     let mut raw = bmp(3, &up);
     for (index, message) in [open(65001, 1), bgp_message(4, &[]), wire(10, false)]
         .into_iter()
@@ -492,8 +598,8 @@ fn bmp_monitoring_container_never_claims_embedded_kind_without_bound_observation
     let mut recovered = peer(105);
     recovered.extend(wire(10, false));
     raw.extend(bmp(0, &recovered));
-    let scratch = Scratch::new();
-    let path = scratch.path("monitoring");
+    let scratch = scratch!("bgp-closure");
+    let path = scratch.join("monitoring");
     let archive = bgp_bmp_store::create(
         &path,
         &raw,
@@ -593,8 +699,8 @@ fn bmp_monitoring_container_never_claims_embedded_kind_without_bound_observation
 
 #[test]
 fn identical_attributes_under_conflicting_record_labels_keep_exact_version_occurrences() {
-    let scratch = Scratch::new();
-    let path = scratch.path("conflicting-label");
+    let scratch = scratch!("bgp-closure");
+    let path = scratch.join("conflicting-label");
     let ns = [23; 32];
     let mut w = writer(&path, ns);
     opens(&mut w, ns, 1, 100);
@@ -626,9 +732,41 @@ fn identical_attributes_under_conflicting_record_labels_keep_exact_version_occur
         == Some("after-conflict")
         && event.scopes.iter().any(|scope| scope.session == 1)));
     let full = store.query_evidence(&Query::default(), &limits()).unwrap();
-    parsed_assert(&full,"r=next(r for r in x['routes'] if r['prefix']=='203.0.113.0/24')\nassert r['status']=='unresolved'\nv=r['version_occurrences']\nassert len(v)==2\nassert [len(a['occurrences']) for a in v]==[1,1]\nassert [len(a['occurrences'][0]['normalized_observation']['routes']) for a in v]==[1,2]\nassert len({a['occurrences'][0]['source_occurrence_id'] for a in v})==2\nassert len({a['occurrences'][0]['normalized_observation_sha256'] for a in v})==2");
-    parsed_assert(&full,"b=next(r for r in x['routes'] if r['prefix']=='204.0.113.0/24')\nassert len(b['version_occurrences'])==1\nv=b['version_occurrences'][0]\nassert v['disposition']=='conflicting' and len(v['occurrences'])==1\no=v['occurrences'][0]\nassert o['route_index']==1 and o['native_origin']['route_index']==1\nassert len(o['normalized_observation']['routes'])==2");
-    parsed_assert(&full, "r=next(r for r in x['routes'] if r['prefix']=='205.0.113.0/24')\nassert r['status']=='active'");
+    let x = json::document(&full);
+    let r = route(&x, "203.0.113.0/24");
+    assert_eq!(r.str_at("status"), "unresolved");
+    let v = r.array_at("version_occurrences");
+    assert_eq!(v.len(), 2);
+    let lengths = |path: &str| -> Vec<usize> { v.iter().map(|a| a.array_at(path).len()).collect() };
+    assert_eq!(lengths("occurrences"), [1, 1]);
+    assert_eq!(
+        lengths("occurrences[0].normalized_observation.routes"),
+        [1, 2]
+    );
+    assert_eq!(
+        distinct(
+            v.iter()
+                .map(|a| a.at("occurrences[0].source_occurrence_id"))
+        ),
+        2
+    );
+    assert_eq!(
+        distinct(
+            v.iter()
+                .map(|a| a.at("occurrences[0].normalized_observation_sha256"))
+        ),
+        2
+    );
+    let b = route(&x, "204.0.113.0/24");
+    assert_eq!(b.array_at("version_occurrences").len(), 1);
+    let v = b.at("version_occurrences[0]");
+    assert_eq!(v.str_at("disposition"), "conflicting");
+    assert_eq!(v.array_at("occurrences").len(), 1);
+    let o = v.at("occurrences[0]");
+    assert_eq!(o.at("route_index"), &1u64);
+    assert_eq!(o.at("native_origin.route_index"), &1u64);
+    assert_eq!(o.array_at("normalized_observation.routes").len(), 2);
+    assert_eq!(route(&x, "205.0.113.0/24").str_at("status"), "active");
     assert_eq!(
         full,
         load(&path)
@@ -643,7 +781,17 @@ fn identical_attributes_under_conflicting_record_labels_keep_exact_version_occur
             ..Query::default()
         };
         let selected = store.query_evidence(&query, &limits()).unwrap();
-        parsed_assert(&selected,&format!("a=x['attribute_matches']\nassert len(a)==1 and a[0]['version_index']=={version_index}\no=a[0]['occurrence']\nassert o['native_origin']['version_index']=={version_index}\nassert o['route_index']==0\nassert len(o['normalized_observation']['routes'])=={}",version_index+1));
+        let x = json::document(&selected);
+        let a = x.array_at("attribute_matches");
+        assert_eq!(a.len(), 1);
+        assert_eq!(a[0].at("version_index"), &(version_index as u64));
+        let o = a[0].at("occurrence");
+        assert_eq!(o.at("native_origin.version_index"), &(version_index as u64));
+        assert_eq!(o.at("route_index"), &0u64);
+        assert_eq!(
+            o.array_at("normalized_observation.routes").len(),
+            version_index + 1
+        );
     }
 }
 
@@ -654,8 +802,8 @@ fn repeated_source_occurrences_keep_one_native_version_and_exact_replay_origins(
         ("native-replay", 2, "first", 2),
         ("repeat", 2, "second", 2),
     ] {
-        let scratch = Scratch::new();
-        let path = scratch.path(name);
+        let scratch = scratch!("bgp-closure");
+        let path = scratch.join(name);
         let ns = [24; 32];
         let mut w = writer(&path, ns);
         opens(&mut w, ns, 1, 100);
@@ -716,8 +864,8 @@ fn repeated_source_occurrences_keep_one_native_version_and_exact_replay_origins(
         let policy_output = store
             .policy_evidence(&Query::default(), &profile, &limits())
             .unwrap();
-        validate_occurrence_refs(&policy_output);
-        validate_occurrence_refs(&full);
+        schema_sample(&format!("repeated-{name}-policy"), &policy_output);
+        schema_sample(&format!("repeated-{name}-query"), &full);
         let mut exact = limits();
         exact.output_bytes = full.len();
         assert_eq!(
@@ -732,7 +880,23 @@ fn repeated_source_occurrences_keep_one_native_version_and_exact_replay_origins(
                 .code,
             ErrorCode::LimitExceeded
         );
-        parsed_assert(&full,"v=x['routes'][0]['version_occurrences']\nassert len(v)==1 and v[0]['native_version_index']==0\nassert v[0]['origin_binding']=='verified_native_version_occurrences'\no=v[0]['occurrences']\nassert len(o)==2 and len({a['source_occurrence_id'] for a in o})==2\nassert all(a['schema']=='pcap-evidence.bgp.route-occurrence-reference.v2' and a['native_origin']['version_index']==0 and a['native_origin']['observation_sha256']==a['normalized_observation_sha256'] and a['native_origin']['route_index']==a['route_index'] for a in o)");
+        let x = json::document(&full);
+        let v = x.array_at("routes[0].version_occurrences");
+        assert_eq!(v.len(), 1);
+        assert_eq!(v[0].at("native_version_index"), &0u64);
+        assert_eq!(
+            v[0].str_at("origin_binding"),
+            "verified_native_version_occurrences"
+        );
+        let o = v[0].array_at("occurrences");
+        assert_eq!(o.len(), 2);
+        assert_eq!(distinct(o.iter().map(|a| a.at("source_occurrence_id"))), 2);
+        assert!(o.iter().all(|a| {
+            a.at("schema") == "pcap-evidence.bgp.route-occurrence-reference.v2"
+                && *a.at("native_origin.version_index") == 0u64
+                && a.at("native_origin.observation_sha256") == a.at("normalized_observation_sha256")
+                && a.at("native_origin.route_index") == a.at("route_index")
+        }));
     }
 }
 
@@ -743,11 +907,7 @@ fn captured_actual_receipt_output_is_exact_and_one_below_is_atomic() {
     for index in 0..4usize {
         let frame = index as u64 + 1;
         let bytes = if index < 2 {
-            let mut open = vec![0xff; 16];
-            open.extend_from_slice(&29u16.to_be_bytes());
-            open.push(1);
-            open.extend_from_slice(&[4, 0xfd, 0xe9, 0, 90, 192, 0, 2, index as u8 + 1, 0]);
-            open
+            open_message(index as u8 + 1)
         } else {
             wire(10, false)
         };
@@ -838,26 +998,30 @@ fn captured_actual_receipt_output_is_exact_and_one_below_is_atomic() {
 }
 
 fn continuity_message(kind: u8, body: &[u8]) -> Vec<u8> {
-    let mut out = vec![0xff; 16];
-    out.extend_from_slice(&((body.len() + 19) as u16).to_be_bytes());
-    out.push(kind);
-    out.extend_from_slice(body);
-    out
+    bgp::message(kind, body)
 }
 fn continuity_mp_gap() -> Vec<u8> {
-    let mut attrs = vec![
-        0x40, 1, 1, 0, 0x40, 2, 4, 2, 1, 0xfd, 0xe9, 0x40, 3, 4, 192, 0, 2, 9,
-    ];
-    attrs.extend_from_slice(&[0x80, 14, 13, 0, 25, 1, 4, 192, 0, 2, 9, 0, 24, 203, 0, 113]);
-    let mut body = vec![0, 0];
-    body.extend_from_slice(&(attrs.len() as u16).to_be_bytes());
-    body.extend(attrs);
-    continuity_message(2, &body)
+    let attrs = [
+        attribute(0x40, ORIGIN, &[0]),
+        attribute(
+            0x40,
+            AS_PATH,
+            &as_path_segment(AS_SEQUENCE, false, &[65001]),
+        ),
+        attribute(0x40, NEXT_HOP, &[192, 0, 2, 9]),
+        attribute(
+            0x80,
+            MP_REACH_NLRI,
+            &[0, 25, 1, 4, 192, 0, 2, 9, 0, 24, 203, 0, 113],
+        ),
+    ]
+    .concat();
+    bgp::update(&[], &attrs, &[])
 }
 #[test]
 fn decoded_continuity_is_bound_to_source_and_cached_replay_is_inert() {
-    let scratch = Scratch::new();
-    let path = scratch.path("continuity.store");
+    let scratch = scratch!("bgp-closure");
+    let path = scratch.join("continuity.store");
     let ns = [23; 32];
     let mut writer = JournalWriter::create(&path, "capture".into(), ns, 1 << 20, limits()).unwrap();
     opens(&mut writer, ns, 1, 100);
@@ -912,8 +1076,8 @@ fn decoded_continuity_family_preserves_actual_gap_reset_and_conflict_outcomes() 
         "empty",
         "eor",
     ] {
-        let scratch = Scratch::new();
-        let path = scratch.path("family.store");
+        let scratch = scratch!("bgp-closure");
+        let path = scratch.join("family.store");
         let ns = [24; 32];
         let mut writer =
             JournalWriter::create(&path, "capture".into(), ns, 1 << 20, limits()).unwrap();
