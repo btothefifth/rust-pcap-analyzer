@@ -107,7 +107,7 @@ those reconstructed attributes remains open work.
   direction, timestamp and peer/local labels. Labels are not parsed as evidence
   of endpoint roles. Identifiers must be nonempty, control-free and at most 1024
   UTF-8 bytes; unknown session/direction/time is represented by `None`.
-- `RouteObservation` exposes a typed `PrefixIdentity`, optional negotiated
+- `RouteObservation` exposes a typed reducer-key prefix (`Prefix<String>`), optional negotiated
   ADD-PATH identifier, `RouteAction`, the complete
   normalized attribute object, the exact original message-relative prefix range,
   and a duplicate-attribute ambiguity flag. Original attribute ranges, hashes,
