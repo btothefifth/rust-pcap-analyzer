@@ -12,12 +12,12 @@ use crate::wire::producer::{
     add, cap, field, identity, mul, parse_open, validate_message_frame, Budget,
 };
 use crate::wire::{
-    envelope, notification_detail, parse_update, pcap_evidence, route_refresh_detail,
-    EnvelopeDetails, Message, MessageDetail, OpenDetail, PcapMetadata, Source, SourceKind,
+    envelope, notification_detail, parse_update, route_refresh_detail, EnvelopeDetails, Message,
+    MessageDetail, OpenDetail, PcapMetadata, Source, SourceKind,
 };
 use pcap_evidence_core::depth::{bad, need, Limits};
 use pcap_evidence_core::json::Json;
-use pcap_evidence_core::provenance::EvidenceBytes;
+use pcap_evidence_core::provenance::{Evidence, EvidenceBytes};
 use pcap_evidence_core::Result;
 
 /// Decode one captured message and render its `route-evidence.v1` JSON.
@@ -297,6 +297,7 @@ pub fn decode_message(
     let generation_known = source.session.is_some();
     let message_source = source.clone();
     let message_issues = issues.clone();
+    let evidence = Evidence::bytes(bytes);
     let mut output = envelope(
         source,
         generation,
@@ -305,7 +306,7 @@ pub fn decode_message(
         issues,
         EnvelopeDetails {
             message_detail,
-            evidence: Some(pcap_evidence(bytes)),
+            evidence: Some(evidence.json()),
             import_context: None,
         },
         limits,
@@ -344,6 +345,8 @@ pub fn decode_message(
         generation: generation_known.then_some(generation),
         issues: message_issues,
         detail,
+        evidence,
+        limits: limits.clone(),
         route_evidence_v1: output,
     })
 }

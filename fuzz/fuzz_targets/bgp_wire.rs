@@ -1,7 +1,10 @@
 #![no_main]
-//! BGP message decoding from captured TCP payload: never panics, and decoding
-//! the same bytes twice from a fresh session gives the same result.
+//! BGP message decoding from captured TCP payload: never panics, decoding
+//! the same bytes twice from a fresh session gives the same result, and the
+//! observation built from the typed message is the one the stored-journal
+//! reader builds from its v1 projection.
 use libfuzzer_sys::fuzz_target;
+use pcap_evidence_bgp::rib::legacy::candidate_state::Observation;
 use pcap_evidence_bgp::session::{decode::decode_message, layout::SessionState};
 use pcap_evidence_bgp::wire::PcapMetadata;
 use pcap_evidence_core::depth::Limits;
@@ -32,6 +35,16 @@ fuzz_target!(|data: &[u8]| {
     let _ = decode_message(&bytes, metadata(), &mut state, &limits);
     let mut fresh = SessionState::default();
     let again = decode_message(&bytes, metadata(), &mut fresh, &limits);
+    if let Ok(message) = &first {
+        assert_eq!(
+            format!("{:?}", Observation::from_message(message)),
+            format!(
+                "{:?}",
+                Observation::from_normalized(message.route_evidence_v1(), None, &limits)
+            ),
+            "typed and journalled observations differ"
+        );
+    }
     match (first, again) {
         (Ok(a), Ok(b)) => assert_eq!(
             a.into_route_evidence_v1(),

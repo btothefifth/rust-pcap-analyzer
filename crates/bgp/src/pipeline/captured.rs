@@ -306,7 +306,7 @@ impl CapturedSessionPipeline {
 
         let mut wire = self.wire.clone();
         let message = decode_message(bytes, metadata.clone(), &mut wire, &self.limits)?;
-        let observation = Observation::from_message(&message, &self.limits)?;
+        let observation = Observation::from_message(&message)?;
         let mut event = session_event(
             &observation,
             &message,

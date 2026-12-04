@@ -7,7 +7,9 @@ use crate::model::status::{
     OpaqueNlriKind, PeerRelationship, PeerRelationshipBasis, RouteAction, SourceKind, UpdateAction,
     UpdateDisposition,
 };
+use pcap_evidence_core::depth::Limits;
 use pcap_evidence_core::json::Json;
+use pcap_evidence_core::provenance::Evidence;
 
 /// One route action decoded from an UPDATE (or supplied by an importer),
 /// with the attribute occurrences that apply to it.
@@ -234,6 +236,11 @@ pub struct Message {
     pub(crate) generation: Option<u64>,
     pub(crate) issues: Vec<&'static str>,
     pub(crate) detail: MessageDetail,
+    /// The captured source bytes' spans, packets, digest and length.
+    pub(crate) evidence: Evidence,
+    /// The limits the message was decoded under. The observation of the
+    /// message is built under the same limits (`Observation::from_message`).
+    pub(crate) limits: Limits,
     pub(crate) route_evidence_v1: Json,
 }
 impl Message {
@@ -250,6 +257,12 @@ impl Message {
     }
     pub fn detail(&self) -> &MessageDetail {
         &self.detail
+    }
+    pub fn evidence(&self) -> &Evidence {
+        &self.evidence
+    }
+    pub fn limits(&self) -> &Limits {
+        &self.limits
     }
     pub fn message_type(&self) -> u8 {
         match self.detail {

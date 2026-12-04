@@ -31,6 +31,23 @@ pub(crate) fn semantic_route_identity(
     evidence: SemanticIdentityEvidence<'_>,
     limits: &Limits,
 ) -> Result<Json> {
+    semantic_route_identity_parts(action, prefix, attributes, evidence, limits)
+        .map(|identity| identity.json)
+}
+
+/// A rendered semantic identity and whether it is `complete`.
+pub(crate) struct RenderedIdentity {
+    pub(crate) complete: bool,
+    pub(crate) json: Json,
+}
+
+fn semantic_route_identity_parts(
+    action: RouteAction,
+    prefix: &Prefix,
+    attributes: &PathAttributes,
+    evidence: SemanticIdentityEvidence<'_>,
+    limits: &Limits,
+) -> Result<RenderedIdentity> {
     let mut reasons = evidence.incompleteness_reasons.clone();
     if action != RouteAction::Announce {
         reasons.insert("route_action_not_announcement");
@@ -177,10 +194,21 @@ pub(crate) fn semantic_route_identity(
         "incompleteness_reasons",
         Json::array(reasons.into_iter().map(Json::from)),
     ));
-    Ok(Json::Object(identity_fields))
+    Ok(RenderedIdentity {
+        complete,
+        json: Json::Object(identity_fields),
+    })
 }
 
 pub(crate) fn capture_semantic_identity(record: &RouteRecord, limits: &Limits) -> Result<Json> {
+    capture_semantic_identity_parts(record, limits).map(|identity| identity.json)
+}
+
+/// [`capture_semantic_identity`] with its completeness.
+pub(crate) fn capture_semantic_identity_parts(
+    record: &RouteRecord,
+    limits: &Limits,
+) -> Result<RenderedIdentity> {
     let mut reasons = BTreeSet::new();
     let mut seen = BTreeSet::new();
     let mut large_communities = Vec::new();
@@ -271,7 +299,7 @@ pub(crate) fn capture_semantic_identity(record: &RouteRecord, limits: &Limits) -
     if seen.contains(&3) == seen.contains(&14) {
         reasons.insert("next_hop_attribute_missing_or_ambiguous");
     }
-    semantic_route_identity(
+    semantic_route_identity_parts(
         record.action,
         &record.prefix,
         &record.attributes,

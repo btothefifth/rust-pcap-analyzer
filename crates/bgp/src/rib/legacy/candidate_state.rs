@@ -4,7 +4,11 @@
 //! Apply order is caller order. Provenance is retained and checked structurally,
 //! not authenticated or re-derived from packet bytes by this consumer.
 use crate::budget::{tree_budget, Meter};
+use crate::model::attrs::AttributeRange;
 use crate::model::source::{GenerationBoundary, ImportContext, ImportPartition};
+use crate::model::status::{AttributeDisposition, Interpretation};
+use crate::render::candidate_state_v1 as render;
+use crate::render::semantic_identity::capture_semantic_identity_parts;
 use crate::session::observer::Family;
 use crate::util::{
     array, byte, checked_add as add, member, number, object, optional_direction, optional_text,
@@ -13,6 +17,7 @@ use crate::util::{
 use crate::util::{canonical_json as canonical, require_sha256_hex};
 use crate::wire::{RouteAction, SourceKind, SCHEMA as ROUTE_SCHEMA};
 use pcap_evidence_core::depth::{bad, Limits};
+use pcap_evidence_core::provenance::Evidence;
 use pcap_evidence_core::{json::Json, sha256, Error, Result};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::net::{Ipv4Addr, Ipv6Addr};
@@ -376,12 +381,80 @@ impl Observation {
         Ok(observation)
     }
 
-    /// The observation of a message decoded in this process. It is built from
-    /// the message's pinned v1 projection with the same validation as a
-    /// journalled record, so a decoded message and its stored copy reduce to
-    /// the same observation and the same `observation_sha256`.
-    pub fn from_message(message: &crate::wire::Message, limits: &Limits) -> Result<Self> {
-        Self::from_normalized(message.route_evidence_v1(), None, limits)
+    /// The observation of a message decoded in this process, built from the
+    /// typed message under the limits it was decoded with.
+    ///
+    /// It is the observation that [`Observation::from_normalized`] builds from
+    /// the message's journalled `route-evidence.v1` projection, with the same
+    /// accept/reject decisions and charges:
+    ///
+    /// - The tree, input and retention charges are defined over the rendered
+    ///   projection and run on it here (`tree_budget`, then `encode_bounded`
+    ///   at `input_bytes`, and at `retained_bytes` in `finish`). The retained
+    ///   `normalized` value and `observation_sha256` are those of the rendered
+    ///   projection.
+    /// - The journal reader's other limit checks are kept as typed checks in
+    ///   the reader's order: evidence length and span count, route count,
+    ///   the message and per-route raw extended-community totals, each raw
+    ///   value's size, and, for a complete semantic identity, the
+    ///   LARGE_COMMUNITY count (the decoder does not cap that list by
+    ///   `elements`). Its AS_PATH segment and value counts, COMMUNITIES count
+    ///   and identity-payload size checks are implied by the decoder's caps
+    ///   under the same limits.
+    /// - A captured generation is required, as for a journalled copy.
+    /// - The reader's shape, spelling and cross-field checks (identity labels,
+    ///   span coverage and witnesses, attribute ranges, raw value bindings,
+    ///   the semantic identity's fingerprint and its agreement with the route
+    ///   attributes) hold by construction for a decoded message; the
+    ///   `typed_observation_matches_its_journalled_projection` test and the
+    ///   `bgp_wire` fuzz target check the two constructions agree.
+    pub fn from_message(message: &crate::wire::Message) -> Result<Self> {
+        let limits = message.limits();
+        limits.validate()?;
+        let value = message.route_evidence_v1();
+        let stats = tree_budget(value, limits)?;
+        value.encode_bounded(limits.input_bytes)?;
+        let source = message.source();
+        let kind = match (source.kind(), message.message_type()) {
+            (SourceKind::Captured, 1) => ObservationKind::Open,
+            (SourceKind::Captured, 2) => ObservationKind::Routes,
+            (SourceKind::Captured, 3) => ObservationKind::Notification,
+            (SourceKind::Captured, 4) => ObservationKind::Keepalive,
+            (SourceKind::Captured, 5) => ObservationKind::RouteRefresh,
+            _ => return Err(bad("bgp_state_message", 0, "source/message type mismatch")),
+        };
+        let Some(generation) = message.generation() else {
+            return Err(bad("bgp_state_scope", 0, "captured generation is required"));
+        };
+        let (extent, spans, locator) = captured_extent(message.evidence(), limits)?;
+        let records = message.routes();
+        if records.len() > limits.elements {
+            return Err(Error::limit("bgp_state_routes"));
+        }
+        raw_extended_total(records.iter().flat_map(|r| &r.attribute_ranges), limits)?;
+        let routes = records
+            .iter()
+            .map(|record| route_from_record(record, extent, limits))
+            .collect::<Result<Vec<_>>>()?;
+        let parts = ObservationParts {
+            source: Source {
+                kind: SourceKind::Captured,
+                source_id: source.source_id.clone(),
+                record_id: source.record_id.clone(),
+                session: source.session.clone(),
+                generation: Some(generation),
+                direction: source.direction,
+                observed_at_ns: source.observed_at_ns,
+                peer: source.peer.clone(),
+                local: source.local.clone(),
+            },
+            kind,
+            routes,
+            locator,
+            nodes: stats.nodes,
+            spans,
+        };
+        Self::finish(parts, value, limits)
     }
 
     /// Establish a new caller-assigned generation, with an explicit reason and
@@ -1547,6 +1620,139 @@ fn source_code(k: SourceKind) -> u8 {
         SourceKind::Captured => 0,
         SourceKind::Imported => 1,
     }
+}
+
+/// Typed form of [`captured_evidence`]'s limit checks and locator for the
+/// evidence of a decoded message, whose span layout the decoder validated.
+fn captured_extent(evidence: &Evidence, l: &Limits) -> Result<(usize, usize, String)> {
+    let extent = evidence.byte_length;
+    if extent < 19 || extent > l.input_bytes {
+        return Err(Error::limit("bgp_state_evidence_bytes"));
+    }
+    let count = add(
+        evidence.spans.len(),
+        evidence.packets.len(),
+        "bgp_state_spans",
+    )?;
+    if count > l.spans {
+        return Err(Error::limit("bgp_state_spans"));
+    }
+    let locator = render::captured_locator(evidence, l.input_bytes)?;
+    Ok((extent, count, locator))
+}
+
+/// The raw extended-community total of [`Observation::from_normalized`] and
+/// [`validate_captured_raw_extended_values`] over typed occurrences.
+fn raw_extended_total<'a>(
+    ranges: impl IntoIterator<Item = &'a AttributeRange>,
+    limits: &Limits,
+) -> Result<()> {
+    let mut bytes = 0usize;
+    let mut work = 0usize;
+    for hex in ranges.into_iter().filter_map(|r| r.value_hex.as_deref()) {
+        bytes = add(bytes, hex.len() / 2, "bgp_state_raw_extended")?;
+        work = add(
+            work,
+            hex.len()
+                .checked_mul(6)
+                .ok_or_else(|| Error::limit("bgp_state_raw_extended"))?,
+            "bgp_state_raw_extended",
+        )?;
+    }
+    if bytes > limits.retained_bytes || work > limits.work {
+        return Err(Error::limit("bgp_state_raw_extended"));
+    }
+    Ok(())
+}
+
+/// The prefix key of a decoded route, with [`parse_route`]'s address checks.
+fn prefix_identity(prefix: &crate::wire::Prefix) -> Result<PrefixIdentity> {
+    let address: &[u8] = match (prefix.afi, prefix.address.len()) {
+        (1, 4) | (2, 16) => &prefix.address,
+        (1, _) => return Err(bad("bgp_state_prefix", 0, "invalid IPv4 address")),
+        (2, _) => return Err(bad("bgp_state_prefix", 0, "invalid IPv6 address")),
+        _ => &[],
+    };
+    if !address.is_empty()
+        && (usize::from(prefix.length) > address.len() * 8
+            || (usize::from(prefix.length)..address.len() * 8)
+                .any(|bit| address[bit / 8] & (0x80 >> (bit % 8)) != 0))
+    {
+        return Err(bad(
+            "bgp_state_prefix",
+            0,
+            "noncanonical prefix or excessive prefix length",
+        ));
+    }
+    Ok(prefix.identity())
+}
+
+/// [`parse_route`] for a route decoded in this process: the same limit
+/// checks in the same order, and the retained values rendered from the
+/// typed record.
+fn route_from_record(
+    record: &crate::wire::RouteRecord,
+    extent: usize,
+    limits: &Limits,
+) -> Result<RouteObservation> {
+    let prefix = prefix_identity(&record.prefix)?;
+    if record.start >= record.end || record.end > extent {
+        return Err(bad(
+            "bgp_state_range",
+            record.start,
+            "route range outside source evidence",
+        ));
+    }
+    let ranges = &record.attribute_ranges;
+    raw_extended_total(ranges, limits)?;
+    for hex in ranges.iter().filter_map(|r| r.value_hex.as_deref()) {
+        if hex.len() / 2 > limits.input_bytes.min(limits.retained_bytes) || hex.len() > limits.work
+        {
+            return Err(Error::limit("bgp_state_semantic_identity"));
+        }
+    }
+    let identity = capture_semantic_identity_parts(record, limits)?;
+    if identity.complete {
+        let large = ranges
+            .iter()
+            .find(|range| range.code == 32)
+            .filter(|range| range.disposition == AttributeDisposition::AcceptEvidenceOnly)
+            .and_then(|range| range.large_communities.as_ref())
+            .map_or(0, Vec::len);
+        if large > limits.elements {
+            return Err(Error::limit("bgp_state_semantic_identity"));
+        }
+    }
+    let mut ambiguous_attributes = record.action == RouteAction::Announce && !identity.complete;
+    let mut types = BTreeSet::new();
+    let mut identities = Vec::new();
+    for range in ranges {
+        let duplicate = !types.insert(range.code);
+        let duplicate_discarded = duplicate
+            && range.disposition == AttributeDisposition::DiscardLaterOccurrence
+            && !matches!(range.code, 14 | 15);
+        ambiguous_attributes |= duplicate && !duplicate_discarded;
+        ambiguous_attributes |= matches!(
+            range.interpretation,
+            Interpretation::UnresolvedAsnWidth
+                | Interpretation::UnresolvedNextHopContext
+                | Interpretation::UnresolvedCapabilityContext
+        );
+        identities.push(render::attribute_identity(range));
+    }
+    Ok(RouteObservation {
+        prefix,
+        path_id: record
+            .path_id
+            .map_or(RoutePathId::Absent, RoutePathId::Present),
+        action: record.action,
+        attributes: render::route_attributes(&record.attributes),
+        attribute_identity: Json::Array(identities),
+        semantic_identity: canonical(&identity.json),
+        field_start: record.start,
+        field_end: record.end,
+        ambiguous_attributes,
+    })
 }
 
 fn parse_route(
@@ -3048,4 +3254,370 @@ fn optional_member<'a>(v: &'a Json, name: &str) -> Result<Option<&'a Json>> {
         .iter()
         .find(|(key, _)| *key == name)
         .map(|(_, value)| value))
+}
+
+#[cfg(test)]
+mod message_tests {
+    use super::Observation;
+    use crate::session::decode::decode_message;
+    use crate::session::layout::SessionState;
+    use crate::wire::PcapMetadata;
+    use pcap_evidence_core::depth::Limits;
+    use pcap_evidence_core::provenance::{EvidenceBytes, PacketId};
+
+    fn frame(kind: u8, body: &[u8]) -> Vec<u8> {
+        let mut b = vec![0xff; 16];
+        let length = u16::try_from(19 + body.len()).unwrap();
+        b.extend_from_slice(&length.to_be_bytes());
+        b.push(kind);
+        b.extend_from_slice(body);
+        b
+    }
+
+    fn open(asn: u16, four: u32, ipv6: bool) -> Vec<u8> {
+        let mut caps = vec![65, 4];
+        caps.extend_from_slice(&four.to_be_bytes());
+        if ipv6 {
+            caps.extend_from_slice(&[1, 4, 0, 2, 0, 1]);
+        }
+        let mut body = vec![4];
+        body.extend_from_slice(&asn.to_be_bytes());
+        body.extend_from_slice(&[0, 90, 192, 0, 2, 9]);
+        body.push(u8::try_from(caps.len() + 2).unwrap());
+        body.extend_from_slice(&[2, u8::try_from(caps.len()).unwrap()]);
+        body.extend_from_slice(&caps);
+        frame(1, &body)
+    }
+
+    fn attribute(flags: u8, code: u8, value: &[u8]) -> Vec<u8> {
+        let mut b = vec![flags, code];
+        if flags & 0x10 != 0 {
+            b.extend_from_slice(&u16::try_from(value.len()).unwrap().to_be_bytes());
+        } else {
+            b.push(u8::try_from(value.len()).unwrap());
+        }
+        b.extend_from_slice(value);
+        b
+    }
+
+    fn update(withdrawn: &[u8], attributes: &[Vec<u8>], nlri: &[u8]) -> Vec<u8> {
+        let attributes = attributes.concat();
+        let mut body = u16::try_from(withdrawn.len())
+            .unwrap()
+            .to_be_bytes()
+            .to_vec();
+        body.extend_from_slice(withdrawn);
+        body.extend_from_slice(&u16::try_from(attributes.len()).unwrap().to_be_bytes());
+        body.extend_from_slice(&attributes);
+        body.extend_from_slice(nlri);
+        frame(2, &body)
+    }
+
+    fn path(width: usize, kind: u8, asns: &[u32]) -> Vec<u8> {
+        let mut b = vec![kind, u8::try_from(asns.len()).unwrap()];
+        for asn in asns {
+            if width == 2 {
+                b.extend_from_slice(&u16::try_from(*asn).unwrap().to_be_bytes());
+            } else {
+                b.extend_from_slice(&asn.to_be_bytes());
+            }
+        }
+        b
+    }
+
+    fn large_communities(count: u32) -> Vec<u8> {
+        let tuples: Vec<u8> = (0..count)
+            .flat_map(|n| [65001u32, n, 7].into_iter().flat_map(u32::to_be_bytes))
+            .collect();
+        attribute(0xc0, 32, &tuples)
+    }
+
+    fn updates(width: usize) -> Vec<Vec<u8>> {
+        let origin = attribute(0x40, 1, &[0]);
+        let as_path = attribute(0x40, 2, &path(width, 2, &[65001, 64512]));
+        let as_set = attribute(
+            0x50,
+            2,
+            &[path(width, 2, &[65001]), path(width, 1, &[3, 2, 2])].concat(),
+        );
+        let next_hop = attribute(0x40, 3, &[192, 0, 2, 1]);
+        let med = attribute(0x80, 4, &[0, 0, 0, 5]);
+        let local_pref = attribute(0x40, 5, &[0, 0, 0, 100]);
+        let atomic = attribute(0x40, 6, &[]);
+        let aggregator = attribute(
+            0xc0,
+            7,
+            &[&path(width, 0, &[65001])[2..], &[192, 0, 2, 7]].concat(),
+        );
+        let communities = attribute(0xc0, 8, &[0, 1, 0, 2, 0, 1, 0, 2, 0, 0, 0, 9]);
+        let extended = attribute(0xc0, 16, &[0, 2, 0xfd, 0xe9, 0, 0, 0, 1]);
+        let large = large_communities(9);
+        let as4_path = attribute(0xc0, 17, &path(4, 2, &[70000, 64512]));
+        let as4_aggregator = attribute(0xc0, 18, &[0, 1, 0x11, 0x70, 192, 0, 2, 7]);
+        let unknown = attribute(0xc0, 99, &[1, 2, 3]);
+        let mut mp_reach = vec![0, 2, 1, 16];
+        mp_reach.extend_from_slice(&[0x20, 1, 0xd, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]);
+        mp_reach.extend_from_slice(&[0, 48, 0x20, 1, 0xd, 0xb8, 0, 1]);
+        let mp_reach = attribute(0x80, 14, &mp_reach);
+        let mp_unreach = attribute(0x80, 15, &[0, 2, 1, 32, 0x20, 1, 0xd, 0xb8]);
+        let nlri = [24, 203, 0, 113, 16, 198, 51];
+        let base = [origin.clone(), as_path.clone(), next_hop.clone()];
+        let with = |extra: &[&Vec<u8>]| -> Vec<Vec<u8>> {
+            base.iter()
+                .cloned()
+                .chain(extra.iter().map(|a| (*a).clone()))
+                .collect()
+        };
+        vec![
+            update(&[], &base, &nlri),
+            update(&[8, 10], &[], &[]),
+            update(&[], &[], &[]),
+            update(
+                &[8, 10],
+                &with(&[&med, &local_pref, &atomic, &aggregator]),
+                &nlri,
+            ),
+            update(&[], &with(&[&communities, &extended, &large]), &nlri),
+            update(
+                &[],
+                &with(&[&as4_path, &as4_aggregator, &aggregator]),
+                &nlri,
+            ),
+            update(&[], &[origin.clone(), as_set, next_hop.clone()], &nlri),
+            update(&[], &with(&[&unknown, &origin]), &nlri),
+            update(&[], &with(&[&extended, &extended]), &nlri),
+            update(
+                &[],
+                &[origin.clone(), as_path.clone(), mp_reach.clone()],
+                &[],
+            ),
+            update(&[], &[mp_unreach], &[]),
+            update(&[], &with(&[&mp_reach]), &nlri),
+            update(&[], &[origin, as_path], &nlri),
+            update(&[], &with(&[&attribute(0x40, 5, &[0, 1])]), &nlri),
+            update(&[25, 10, 0, 0, 1], &base, &[33, 1, 2, 3, 4, 5]),
+            update(&[], &with(&[&large]), &nlri[..4]),
+        ]
+    }
+
+    fn controls() -> Vec<Vec<u8>> {
+        vec![
+            frame(4, &[]),
+            frame(5, &[0, 1, 0, 1]),
+            frame(5, &[0, 2, 1, 1]),
+            frame(3, &[6, 2, 0xde, 0xad]),
+        ]
+    }
+
+    fn evidence(data: &[u8], frame: u64) -> EvidenceBytes {
+        let packet = |frame| PacketId {
+            capture: [3; 32],
+            frame,
+            record_offset: frame * 100,
+        };
+        if data.len() < 30 {
+            return EvidenceBytes::from_packet(data, packet(frame), 0);
+        }
+        // Two packets, so span and packet lists have more than one entry.
+        let mut bytes = EvidenceBytes::from_packet(&data[..20], packet(frame), 54);
+        bytes
+            .append(
+                &EvidenceBytes::from_packet(&data[20..], packet(frame + 1), 54),
+                1 << 16,
+            )
+            .unwrap();
+        bytes
+    }
+
+    fn metadata(record: u64, session: Option<u64>, direction: Option<u8>) -> PcapMetadata {
+        PcapMetadata {
+            source_id: "source".into(),
+            record_id: format!("record-{record}"),
+            observed_at_ns: (record % 2 == 0).then_some(-5),
+            session,
+            direction,
+            peer: Some("198.51.100.2".into()),
+            local: None,
+        }
+    }
+
+    struct Run {
+        state: SessionState,
+        limits: Limits,
+        session: Option<u64>,
+        record: u64,
+        compared: usize,
+        rejected: usize,
+    }
+    impl Run {
+        fn apply(&mut self, data: &[u8], direction: Option<u8>) {
+            self.record += 1;
+            let Ok(message) = decode_message(
+                &evidence(data, self.record * 2),
+                metadata(self.record, self.session, direction),
+                &mut self.state,
+                &self.limits,
+            ) else {
+                return;
+            };
+            let typed = Observation::from_message(&message);
+            let journal =
+                Observation::from_normalized(message.route_evidence_v1(), None, message.limits());
+            assert_eq!(
+                format!("{typed:?}"),
+                format!("{journal:?}"),
+                "record {} of {:?}",
+                self.record,
+                message.route_evidence_v1().encode()
+            );
+            self.compared += 1;
+            self.rejected += usize::from(typed.is_err());
+        }
+    }
+
+    /// Deterministic byte mutations of the corpus, so that ranges, flags and
+    /// lengths the decoder still accepts reach both constructions.
+    fn mutations(seed: u64, base: &[Vec<u8>], count: usize) -> Vec<Vec<u8>> {
+        let mut x = seed;
+        let mut next = move || {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x
+        };
+        (0..count)
+            .map(|_| {
+                let mut b = base[next() as usize % base.len()].clone();
+                for _ in 0..1 + next() % 3 {
+                    let at = 19 + next() as usize % (b.len() - 19);
+                    b[at] = match next() % 4 {
+                        0 => 0,
+                        1 => 0xff,
+                        2 => b[at] ^ (1 << (next() % 8)),
+                        _ => next() as u8,
+                    };
+                }
+                b
+            })
+            .collect()
+    }
+
+    /// The decoder does not cap a LARGE_COMMUNITY list by `elements`; a
+    /// complete identity's list is refused by the observation under the same
+    /// limits, by both constructions.
+    #[test]
+    fn complete_identity_large_community_count_is_held_to_elements() {
+        let limits = Limits {
+            elements: 8,
+            ..Limits::default()
+        };
+        let mut run = Run {
+            state: SessionState::default(),
+            limits: limits.clone(),
+            session: Some(9),
+            record: 0,
+            compared: 0,
+            rejected: 0,
+        };
+        run.apply(&open(0xfde9, 65001, false), Some(0));
+        run.apply(&open(0xfdea, 65002, false), Some(1));
+        let large = updates(4).pop().unwrap();
+        let message = decode_message(
+            &evidence(&large, 99),
+            metadata(99, Some(9), Some(0)),
+            &mut run.state,
+            &limits,
+        )
+        .unwrap();
+        let error = Observation::from_message(&message).unwrap_err();
+        assert_eq!(error.field, "bgp_state_semantic_identity");
+        assert_eq!(
+            format!("{:?}", Err::<Observation, _>(error)),
+            format!(
+                "{:?}",
+                Observation::from_normalized(message.route_evidence_v1(), None, &limits)
+            )
+        );
+    }
+
+    #[test]
+    fn typed_observation_matches_its_journalled_projection() {
+        let profiles = [
+            Limits::default(),
+            // A LARGE_COMMUNITY list the decoder admits but the observation's
+            // complete-identity check refuses.
+            Limits {
+                elements: 8,
+                ..Limits::default()
+            },
+            // The raw extended-community value total.
+            Limits {
+                work: 1 << 14,
+                ..Limits::default()
+            },
+            Limits {
+                retained_bytes: 1 << 13,
+                ..Limits::default()
+            },
+        ];
+        let mut compared = 0;
+        let mut rejected = 0;
+        for limits in profiles {
+            for (session, opens) in [
+                (None, None),
+                (Some(1), None),
+                (
+                    Some(2),
+                    Some((open(0xfde9, 65001, true), open(0xfdea, 65002, true), 4)),
+                ),
+                (
+                    Some(3),
+                    Some((open(0xfde9, 65001, false), open(0xfde9, 65001, false), 4)),
+                ),
+                (
+                    Some(4),
+                    Some((
+                        frame(1, &[4, 0xfd, 0xe9, 0, 90, 192, 0, 2, 9, 0]),
+                        frame(1, &[4, 0xfd, 0xea, 0, 90, 192, 0, 2, 8, 0]),
+                        2,
+                    )),
+                ),
+            ] {
+                let mut run = Run {
+                    state: SessionState::default(),
+                    limits: limits.clone(),
+                    session,
+                    record: 0,
+                    compared: 0,
+                    rejected: 0,
+                };
+                let width = opens.as_ref().map_or(4, |(_, _, width)| *width);
+                if let Some((a, b, _)) = &opens {
+                    run.apply(a, Some(0));
+                    run.apply(b, Some(1));
+                }
+                let corpus = updates(width);
+                for (index, message) in corpus.iter().enumerate() {
+                    run.apply(message, [Some(0), Some(1), None][index % 3]);
+                    run.apply(message, Some(0));
+                }
+                for message in mutations(0x9e37_79b9_7f4a_7c15 ^ width as u64, &corpus, 400) {
+                    run.apply(&message, Some(0));
+                }
+                // NOTIFICATION last: it retires the session's OPENs.
+                for message in controls() {
+                    run.apply(&message, Some(1));
+                    run.apply(&message, None);
+                }
+                compared += run.compared;
+                rejected += run.rejected;
+            }
+        }
+        // Both constructions were compared on accepted and rejected messages.
+        assert!(compared > 1000, "{compared}");
+        assert!(
+            rejected > 0 && rejected < compared,
+            "{rejected} of {compared}"
+        );
+    }
 }
