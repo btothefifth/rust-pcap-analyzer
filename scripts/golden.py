@@ -195,6 +195,10 @@ def collect() -> dict[str, dict]:
         cases["snapshot/analyze/dnp3_confirmations"] = run(
             "pcap-evidence", ["analyze", str(confirmations)], scrub
         )
+        # The same capture through the stream: its only dnp3.confirmation_candidate event.
+        cases["stream/analyze/dnp3_confirmations"] = run(
+            "pcap-stream", ["analyze", str(confirmations), "--run-id", "golden"], scrub
+        )
 
         # The snapshot's packet index: build it, verify it, read one packet through it.
         for capture in core:
