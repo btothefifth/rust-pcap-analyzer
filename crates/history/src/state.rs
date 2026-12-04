@@ -2,8 +2,8 @@
 use crate::{
     bad,
     codec::{Decoder, Encoder},
-    journal::{self, Quota},
     model::{Config, EpochPolicy, Key, SourceIdentity, TcpInput, MODULUS},
+    workspace::{self, Quota},
     Error, Result,
 };
 use pcap_evidence_core::sha256;
@@ -508,7 +508,7 @@ impl Store {
         let mut e = Encoder::default();
         e.bytes(&bytes)?;
         e.hash(&sha256::digest(&bytes));
-        journal::write_new(&self.path(&id), &e.0, &self.quota)
+        workspace::write_new(&self.path(&id), &e.0, &self.quota)
     }
     pub fn ingest(&mut self, p: &TcpInput) -> Result<Decision> {
         if self.failed {
@@ -537,7 +537,7 @@ impl Store {
             }
             let path = self.path(&id);
             let state = if path.try_exists()? {
-                journal::regular(&path)?;
+                workspace::regular(&path)?;
                 let maximum = 10064usize
                     .checked_add(self.config.max_generations * 256)
                     .ok_or_else(|| Error::limit("history_state"))?;
@@ -556,7 +556,7 @@ impl Store {
                 if &s.key != p.key() {
                     return Err(bad("history_state", "cache key mismatch"));
                 }
-                journal::remove_owned(&path, &self.quota)?;
+                workspace::remove_owned(&path, &self.quota)?;
                 s
             } else {
                 TupleState::new(p.key().clone())

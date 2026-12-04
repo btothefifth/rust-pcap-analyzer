@@ -3,9 +3,10 @@ use crate::{
     bad,
     codec::{Decoder, Encoder},
     index::{self, Row},
-    journal::{self, Quota, Reader, Writer},
+    journal::{self, Reader, Writer},
     model::{Config, Key, SourceIdentity, TcpInput, Witness},
     state::{Decision, Store},
+    workspace::{self, Quota, Workspace, JOURNAL, PACKETS, PLACEMENTS, SEALED, STATE},
     Error, ErrorCode, Result,
 };
 use pcap_evidence_core::{
@@ -430,7 +431,7 @@ impl PacketObserver for Pipeline<'_> {
     }
 }
 fn source_hash(path: &Path, c: &Config, cancel: &Cancellation) -> Result<SourceIdentity> {
-    journal::regular(path)?;
+    workspace::regular(path)?;
     let mut f = File::open(path)?;
     let mut b = [0u8; 65536];
     let mut h = Sha256::new();
@@ -465,10 +466,10 @@ pub fn analyze_file(
 ) -> Result<Summary> {
     config.validate()?;
     let identity = source_hash(source, &config, cancel)?;
-    journal::new_workspace(destination)?;
-    let q = journal::quota(config.max_disk_bytes);
+    let workspace = Workspace::create(destination, config.max_disk_bytes)?;
+    let q = workspace.quota().clone();
     let writer = Writer::create(
-        &destination.join("journal.bin"),
+        &workspace.path(JOURNAL),
         identity.clone(),
         config.clone(),
         q.clone(),
@@ -477,13 +478,13 @@ pub fn analyze_file(
         .read(true)
         .write(true)
         .create_new(true)
-        .open(destination.join("packets.idx"))?;
+        .open(workspace.path(PACKETS))?;
     let placements = OpenOptions::new()
         .write(true)
         .create_new(true)
-        .open(destination.join("placements.raw"))?;
+        .open(workspace.path(PLACEMENTS))?;
     let states = Store::new(
-        &destination.join("state"),
+        &workspace.path(STATE),
         config.clone(),
         identity.clone(),
         q.clone(),
@@ -569,26 +570,22 @@ pub fn analyze_file(
     drop(p.table);
     cancel.check()?;
     let total = index::sort_checked(
-        destination,
+        workspace.root(),
         config.sort_entries,
         config.merge_fan_in,
         &q,
         || cancel.check(),
     )?;
     cancel.check()?;
-    let ranges = journal::hash_file(&destination.join("ranges.idx"), config.max_disk_bytes)?;
-    let packets = journal::hash_file(&destination.join("packets.idx"), config.max_disk_bytes)?;
-    let mut seal = Encoder::default();
-    seal.u64(p.summary.packets);
-    seal.u64(p.summary.tcp_records);
-    seal.u64(p.summary.notices);
-    seal.u64(total);
-    seal.hash(&ranges.sha256);
-    seal.u64(ranges.bytes);
-    seal.hash(&packets.sha256);
-    seal.u64(packets.bytes);
-    p.journal.append(journal::SEAL, &seal.0)?;
-    journal::sync_directory(destination)?;
+    workspace.seal(
+        &mut p.journal,
+        [
+            p.summary.packets,
+            p.summary.tcp_records,
+            p.summary.notices,
+            total,
+        ],
+    )?;
     p.summary.intervals = total;
     p.summary.disk_high_water = q.borrow().peak;
     p.summary.sealed = true;
@@ -602,16 +599,17 @@ pub fn verify_file(
     replay: &Path,
     cancel: &Cancellation,
 ) -> Result<Summary> {
-    let mut old = Reader::open(&workspace.join("journal.bin"))?;
+    let mut old = Reader::open(&workspace.join(JOURNAL))?;
     while old.next_record()?.is_some() {}
     if !old.sealed {
         return Err(bad("history_verify", "unsealed input journal"));
     }
     let summary = analyze_file(source, replay, old.header.config.clone(), cancel)?;
-    for name in ["journal.bin", "ranges.idx", "packets.idx"] {
+    for name in SEALED {
         cancel.check()?;
-        if journal::hash_file(&workspace.join(name), old.header.config.max_disk_bytes)?
-            != journal::hash_file(&replay.join(name), old.header.config.max_disk_bytes)?
+        let maximum = old.header.config.max_disk_bytes;
+        if workspace::hash_file(&workspace.join(name), maximum)?
+            != workspace::hash_file(&replay.join(name), maximum)?
         {
             return Err(bad(
                 "history_replay",
@@ -630,7 +628,7 @@ pub fn recover_file(
     allow_torn_tail: bool,
     cancel: &Cancellation,
 ) -> Result<Summary> {
-    let mut reader = Reader::open(&old.join("journal.bin"))?;
+    let mut reader = Reader::open(&old.join(JOURNAL))?;
     let mut prefix = reader.header.bytes;
     loop {
         match reader.next_record() {
@@ -651,9 +649,9 @@ pub fn recover_file(
         return Err(bad("history_recovery", "changed source"));
     }
     let result = analyze_file(source, new, reader.header.config.clone(), cancel)?;
-    let mut a = File::open(old.join("journal.bin"))?.take(prefix);
-    let mut b = File::open(new.join("journal.bin"))?.take(prefix);
-    if journal::hash_reader(&mut a, prefix)? != journal::hash_reader(&mut b, prefix)? {
+    let mut a = File::open(old.join(JOURNAL))?.take(prefix);
+    let mut b = File::open(new.join(JOURNAL))?.take(prefix);
+    if workspace::hash_reader(&mut a, prefix)? != workspace::hash_reader(&mut b, prefix)? {
         return Err(bad(
             "history_recovery",
             "new replay does not reproduce valid original prefix",

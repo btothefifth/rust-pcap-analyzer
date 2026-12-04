@@ -2,6 +2,7 @@ use pcap_evidence_history::{analyze_file, recover_file, verify_file, Cancellatio
 use pcap_evidence_history::{
     journal::{self, Reader, Writer},
     query::History,
+    workspace,
 };
 use pcap_evidence_testkit::scratch;
 use pcap_evidence_testkit::tiny_capture::{capture, tcp};
@@ -158,7 +159,7 @@ fn failed_writer_stays_poisoned() {
         sha256: [1; 32],
         bytes: 10,
     };
-    let q = journal::quota(1024);
+    let q = workspace::quota(1024);
     let mut w = Writer::create(&t.join("j"), source, Config::default(), q).unwrap();
     assert!(w.append(journal::NOTICE, &vec![1; 1024]).is_err());
     assert!(w.append(journal::SEAL, &[]).is_err());
@@ -205,7 +206,7 @@ fn recovery_requires_eof_after_abort_and_replays_a_clean_abort_prefix() {
         &old.join("journal.bin"),
         header.source,
         header.config,
-        journal::quota(65536),
+        workspace::quota(65536),
     )
     .unwrap();
     writer.append(journal::ABORT, &[]).unwrap();

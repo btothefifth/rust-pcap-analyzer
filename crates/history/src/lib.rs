@@ -9,6 +9,7 @@ pub mod model;
 pub mod pipeline;
 pub mod query;
 pub mod state;
+pub mod workspace;
 
 pub use model::{Config, EpochPolicy, Key, SourceIdentity, TcpInput, Witness};
 pub use pcap_evidence_core::{Error, ErrorCode, Result};

@@ -1,12 +1,12 @@
 //! Bounded interval queries. All conflicting bytes and placement hypotheses survive.
 use crate::{
     bad,
-    codec::Decoder,
     index::{Index, Row},
     journal::{self, Reader},
     model::{Config, SourceIdentity, TcpInput},
     pipeline::{decode_tcp_record, PacketRow},
     state::Decision,
+    workspace::{self, Seal, JOURNAL, PACKETS, RANGES},
     Error, Result,
 };
 use pcap_evidence_core::{
@@ -34,9 +34,9 @@ impl History {
     /// Checks complete chain and source/index hashes, NOT normative correctness or
     /// semantic replay. Use pipeline::verify_file for same-engine source-derived replay.
     pub fn open(source: &Path, workspace: &Path) -> Result<Self> {
-        let mut reader = Reader::open(&workspace.join("journal.bin"))?;
+        let mut reader = Reader::open(&workspace.join(JOURNAL))?;
         let config = reader.header.config.clone();
-        if journal::hash_file(source, config.max_source_bytes)? != reader.header.source {
+        if workspace::hash_file(source, config.max_source_bytes)? != reader.header.source {
             return Err(bad("history_source", "source identity mismatch"));
         }
         let mut seal = None;
@@ -51,28 +51,19 @@ impl History {
                 "no complete seal; do not present partial history as verified",
             )
         })?;
-        let mut d = Decoder::new(&body);
-        let packet_count = d.u64()?;
-        let _tcp = d.u64()?;
-        let _notices = d.u64()?;
-        let intervals = d.u64()?;
-        let range_hash = d.hash()?;
-        let range_len = d.u64()?;
-        let packet_hash = d.hash()?;
-        let packet_len = d.u64()?;
-        d.finish()?;
-        let range = journal::hash_file(&workspace.join("ranges.idx"), config.max_disk_bytes)?;
-        let packet = journal::hash_file(&workspace.join("packets.idx"), config.max_disk_bytes)?;
-        if range.sha256 != range_hash
-            || range.bytes != range_len
-            || packet.sha256 != packet_hash
-            || packet.bytes != packet_len
-            || range_len
-                != intervals
+        let seal = Seal::decode(&body)?;
+        let range = workspace::hash_file(&workspace.join(RANGES), config.max_disk_bytes)?;
+        let packet = workspace::hash_file(&workspace.join(PACKETS), config.max_disk_bytes)?;
+        if range != seal.ranges
+            || packet != seal.packet_index
+            || range.bytes
+                != seal
+                    .intervals
                     .checked_mul(crate::index::WIDTH as u64)
                     .ok_or_else(|| Error::limit("index_count"))?
-            || packet_len
-                != packet_count
+            || packet.bytes
+                != seal
+                    .packets
                     .checked_mul(PacketRow::WIDTH as u64)
                     .ok_or_else(|| Error::limit("packet_count"))?
         {
@@ -81,7 +72,7 @@ impl History {
                 "sealed index identities/counts disagree",
             ));
         }
-        let mut index = Index::open(&workspace.join("ranges.idx"))?;
+        let mut index = Index::open(&workspace.join(RANGES))?;
         let mut previous = None;
         for n in 0..index.count {
             let row = index.at(n)?;
@@ -95,7 +86,7 @@ impl History {
             source: File::open(source)?,
             journal: reader,
             index,
-            packets: File::open(workspace.join("packets.idx"))?,
+            packets: File::open(workspace.join(PACKETS))?,
             config,
             identity,
         })
