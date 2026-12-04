@@ -11,6 +11,7 @@ use pcap_evidence_bgp::{
 };
 use pcap_evidence_core::depth::Limits;
 use pcap_evidence_core::{json::Json, sha256};
+use pcap_evidence_testkit::bgp::{self, as_path_segment, attribute, bmp, mrt as mrt_record, Open};
 use pcap_evidence_testkit::scratch;
 
 struct Scratch(pcap_evidence_testkit::scratch::Scratch);
@@ -31,41 +32,32 @@ fn member<'a>(json: &'a Json, key: &str) -> &'a Json {
         .1
 }
 fn bgp(kind: u8, body: &[u8]) -> Vec<u8> {
-    pcap_evidence_testkit::bgp::message(kind, body)
+    bgp::message(kind, body)
 }
 fn open(local: bool, capabilities: &[u8]) -> Vec<u8> {
-    let mut body = vec![4];
-    body.extend_from_slice(&(if local { 65002u16 } else { 65001u16 }).to_be_bytes());
-    body.extend_from_slice(&90u16.to_be_bytes());
-    body.extend_from_slice(&[192, 0, 2, if local { 2 } else { 1 }]);
-    if capabilities.is_empty() {
-        body.push(0);
-    } else {
-        body.push((2 + capabilities.len()) as u8);
-        body.extend_from_slice(&[2, capabilities.len() as u8]);
-        body.extend_from_slice(capabilities);
+    open_held(local, capabilities, 90)
+}
+/// The peer's (AS 65001, ID 192.0.2.1) or the local (AS 65002, ID 192.0.2.2) OPEN with
+/// `hold_time`; `capabilities` go in one Capabilities parameter, none when empty.
+fn open_held(local: bool, capabilities: &[u8], hold_time: u16) -> Vec<u8> {
+    let (asn, id) = if local { (65002, 2) } else { (65001, 1) };
+    let mut open = Open::new(asn, [192, 0, 2, id]);
+    open.hold_time = hold_time;
+    if !capabilities.is_empty() {
+        open = open.capabilities(capabilities);
     }
-    bgp(1, &body)
+    open.message()
+}
+/// The BGP4MP header: peer AS 65001 at 192.0.2.1, local AS 65002 at 192.0.2.2, interface 7.
+fn bgp4mp() -> mrt_record::Bgp4mp {
+    mrt_record::Bgp4mp::ipv4(65001, 65002, [192, 0, 2, 1], [192, 0, 2, 2]).interface(7)
 }
 fn mrt(subtype: u16, payload: &[u8]) -> Vec<u8> {
-    let mut body = Vec::new();
-    body.extend_from_slice(&65001u16.to_be_bytes());
-    body.extend_from_slice(&65002u16.to_be_bytes());
-    body.extend_from_slice(&7u16.to_be_bytes());
-    body.extend_from_slice(&1u16.to_be_bytes());
-    body.extend_from_slice(&[192, 0, 2, 1, 192, 0, 2, 2]);
-    body.extend_from_slice(payload);
-    let mut bytes = 10u32.to_be_bytes().to_vec();
-    bytes.extend_from_slice(&16u16.to_be_bytes());
-    bytes.extend_from_slice(&subtype.to_be_bytes());
-    bytes.extend_from_slice(&(body.len() as u32).to_be_bytes());
-    bytes.extend_from_slice(&body);
-    bytes
+    mrt_record::record(10, mrt_record::BGP4MP, subtype, &bgp4mp().message(payload))
 }
 fn state(old: u16, new: u16) -> Vec<u8> {
-    let mut payload = old.to_be_bytes().to_vec();
-    payload.extend_from_slice(&new.to_be_bytes());
-    mrt(0, &payload)
+    let body = bgp4mp().state_change(old, new);
+    mrt_record::record(10, mrt_record::BGP4MP, mrt_record::STATE_CHANGE, &body)
 }
 fn message(local: bool, bytes: &[u8]) -> Vec<u8> {
     mrt(if local { 6 } else { 1 }, bytes)
@@ -306,9 +298,8 @@ fn different_receiver_open_bytes_cannot_supply_refresh_capability_authority() {
     for advertising_local in [false, true] {
         for subtype in [1, 2] {
             let receiver = open(advertising_local, &[70, 0]);
-            let mut changed = receiver.clone();
             // Hold time differs; both OPENs still carry the same valid cap 70.
-            changed[22..24].copy_from_slice(&91u16.to_be_bytes());
+            let changed = open_held(advertising_local, &[70, 0], 91);
             assert_ne!(sha256::digest(&receiver), sha256::digest(&changed));
             let mut input = [
                 state(3, 4),
@@ -414,14 +405,17 @@ fn tracked_route_refresh_dispositions_preserve_history_and_qualify_continuity() 
     // Independently encoded 2-octet AS_SEQUENCE [65001], ORIGIN IGP,
     // NEXT_HOP 192.0.2.9, and ordinary 198.51.100.0/24 announcement.
     // No LOCAL_PREF or peer-relationship-dependent optional attribute.
-    let mut attributes = vec![0x40, 1, 1, 0, 0x40, 2, 4, 2, 1];
-    attributes.extend_from_slice(&65001u16.to_be_bytes());
-    attributes.extend_from_slice(&[0x40, 3, 4, 192, 0, 2, 9]);
-    let mut body = vec![0, 0];
-    body.extend_from_slice(&(attributes.len() as u16).to_be_bytes());
-    body.extend_from_slice(&attributes);
-    body.extend_from_slice(&[24, 198, 51, 100]);
-    let update = bgp(2, &body);
+    let attributes = [
+        attribute(0x40, bgp::ORIGIN, &[0]),
+        attribute(
+            0x40,
+            bgp::AS_PATH,
+            &as_path_segment(bgp::AS_SEQUENCE, false, &[65001]),
+        ),
+        attribute(0x40, bgp::NEXT_HOP, &[192, 0, 2, 9]),
+    ]
+    .concat();
+    let update = bgp::update(&[], &attributes, &bgp::prefix(24, &[198, 51, 100]));
     for (local_caps, subtype, expected_status, expect_gap) in [
         (&[70, 0][..], 1, "decoded_route_refresh", false),
         (&[70, 0][..], 2, "decoded_route_refresh", false),
@@ -547,33 +541,18 @@ fn tracked_route_refresh_dispositions_preserve_history_and_qualify_continuity() 
 }
 #[test]
 fn reported_bmp_opens_cannot_qualify_route_refresh_as_route_monitoring() {
-    fn bmp(kind: u8, body: &[u8]) -> Vec<u8> {
-        let mut bytes = vec![3];
-        bytes.extend_from_slice(&((6 + body.len()) as u32).to_be_bytes());
-        bytes.push(kind);
-        bytes.extend_from_slice(body);
-        bytes
+    let peer = bmp::PeerHeader::ipv4([192, 0, 2, 1], 65001, [192, 0, 2, 1]).time(10, 0);
+    let mut input = bmp::PeerUp {
+        local_address: bmp::mapped([192, 0, 2, 2]),
+        local_port: 179,
+        remote_port: 40000,
+        sent_open: open(true, &[70, 0]),
+        received_open: open(false, &[70, 0]),
+        information: Vec::new(),
     }
-    let mut peer = vec![0, 0];
-    peer.extend_from_slice(&[0; 8]);
-    peer.extend_from_slice(&[0; 12]);
-    peer.extend_from_slice(&[192, 0, 2, 1]);
-    peer.extend_from_slice(&65001u32.to_be_bytes());
-    peer.extend_from_slice(&[192, 0, 2, 1]);
-    peer.extend_from_slice(&10u32.to_be_bytes());
-    peer.extend_from_slice(&0u32.to_be_bytes());
-    let mut up = peer.clone();
-    up.extend_from_slice(&[0; 12]);
-    up.extend_from_slice(&[192, 0, 2, 2]);
-    up.extend_from_slice(&179u16.to_be_bytes());
-    up.extend_from_slice(&40000u16.to_be_bytes());
-    up.extend(open(true, &[70, 0]));
-    up.extend(open(false, &[70, 0]));
-    let mut input = bmp(3, &up);
+    .message(&peer);
     for subtype in [0, 1, 2, 3, 255] {
-        let mut monitoring = peer.clone();
-        monitoring.extend(refresh(subtype));
-        input.extend(bmp(0, &monitoring));
+        input.extend(bmp::route_monitoring(&peer, &refresh(subtype)));
     }
     let scratch = Scratch::new();
     let path = scratch.0.join("source.bmp");
