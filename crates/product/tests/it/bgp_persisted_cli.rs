@@ -12,6 +12,7 @@ use pcap_evidence_core::{
     provenance::{EvidenceBytes, PacketId},
     sha256,
 };
+use pcap_evidence_testkit::bgp::{self, as_path_segment, attribute, bmp, mrt, prefix, Open};
 use pcap_evidence_testkit::{
     cli::{self as runner, Run},
     json::{self, Value},
@@ -23,26 +24,36 @@ use std::{
     path::{Path, PathBuf},
 };
 fn wire(med: u32, neighbor: u16) -> Vec<u8> {
-    let mut attrs = vec![0x40, 1, 1, 0, 0x40, 2, 4, 2, 1];
-    attrs.extend_from_slice(&neighbor.to_be_bytes());
-    attrs.extend_from_slice(&[0x40, 3, 4, 192, 0, 2, 9, 0x80, 4, 4]);
-    attrs.extend_from_slice(&med.to_be_bytes());
-    let mut body = vec![0, 0];
-    body.extend_from_slice(&(attrs.len() as u16).to_be_bytes());
-    body.extend(attrs);
-    body.extend_from_slice(&[24, 203, 0, 113]);
-    let mut out = vec![0xff; 16];
-    out.extend_from_slice(&((19 + body.len()) as u16).to_be_bytes());
-    out.push(2);
-    out.extend(body);
-    out
+    wire_with(med, neighbor, &[])
+}
+/// ORIGIN, a two-octet AS_PATH `neighbor`, NEXT_HOP 192.0.2.9, MULTI_EXIT_DISC `med`,
+/// then `extra` attributes as given; NLRI 203.0.113.0/24.
+fn wire_with(med: u32, neighbor: u16, extra: &[u8]) -> Vec<u8> {
+    let attributes = [
+        attribute(0x40, bgp::ORIGIN, &[0]),
+        attribute(
+            0x40,
+            bgp::AS_PATH,
+            &as_path_segment(bgp::AS_SEQUENCE, false, &[u32::from(neighbor)]),
+        ),
+        attribute(0x40, bgp::NEXT_HOP, &[192, 0, 2, 9]),
+        attribute(0x80, bgp::MULTI_EXIT_DISC, &med.to_be_bytes()),
+        extra.to_vec(),
+    ]
+    .concat();
+    bgp::update(&[], &attributes, &prefix(24, &[203, 0, 113]))
+}
+/// A LARGE_COMMUNITY with the partial bit set: valid framing, incomplete identity.
+fn partial_large_community() -> Vec<u8> {
+    attribute(
+        0xe0,
+        bgp::LARGE_COMMUNITY,
+        &[0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 3],
+    )
 }
 fn open_session(w: &mut JournalWriter, capture: [u8; 32], session: u64) {
     for direction in [0u8, 1] {
-        let mut message = vec![0xff; 16];
-        message.extend_from_slice(&29u16.to_be_bytes());
-        message.push(1);
-        message.extend_from_slice(&[4, 0xfd, 0xe9, 0, 90, 192, 0, 2, direction + 1, 0]);
+        let message = Open::new(65001, [192, 0, 2, direction + 1]).message();
         let evidence = EvidenceBytes::from_packet(
             &message,
             PacketId {
@@ -129,6 +140,23 @@ fn assert_cli_usage(result: &Run) {
 fn text(path: &Path) -> &str {
     path.to_str().unwrap()
 }
+/// How many members called `name`, at any depth of `output`, equal `expected`.
+fn count<T: ?Sized>(output: &Value, name: &str, expected: &T) -> usize
+where
+    Value: PartialEq<T>,
+{
+    json::count_members(std::slice::from_ref(output), name, expected)
+}
+/// Whether some object in `output` has an `id` member `id` and a `status` member `status`.
+fn has_row(output: &Value, id: &str, status: &str) -> bool {
+    output
+        .descendants()
+        .iter()
+        .any(|value| value.member_is("id", id) && value.member_is("status", status))
+}
+fn empty_array() -> Value {
+    Value::Array(Vec::new())
+}
 
 // Independent source bytes: a valid IPv4 UPDATE carries LOCAL_PREF 200.
 // Neither ASN equality nor a producer projection supplies relationship truth.
@@ -137,51 +165,31 @@ fn relationship_source(format: &str) -> Vec<u8> {
 }
 
 fn relationship_source_with_rejections(format: &str, rejection_count: usize) -> Vec<u8> {
-    fn bgp(kind: u8, body: &[u8]) -> Vec<u8> {
-        pcap_evidence_testkit::bgp::message(kind, body)
-    }
-    fn open(asn: u16, id: u8) -> Vec<u8> {
-        let mut v = vec![4];
-        v.extend_from_slice(&asn.to_be_bytes());
-        v.extend_from_slice(&[0, 90, 192, 0, 2, id, 0]);
-        bgp(1, &v)
-    }
-    let width = if format == "mrt" { 2 } else { 4 };
-    let mut attrs = vec![0x40, 1, 1, 0, 0x40, 2, width + 2, 2, 1];
-    if width == 2 {
-        attrs.extend_from_slice(&65001u16.to_be_bytes());
-    } else {
-        attrs.extend_from_slice(&65001u32.to_be_bytes());
-    }
-    attrs.extend_from_slice(&[0x40, 3, 4, 192, 0, 2, 1, 0x40, 5, 4]);
-    attrs.extend_from_slice(&200u32.to_be_bytes());
-    let mut body = vec![0, 0];
-    body.extend_from_slice(&(attrs.len() as u16).to_be_bytes());
-    body.extend_from_slice(&attrs);
-    body.extend_from_slice(&[24, 198, 51, 100]);
-    let update = bgp(2, &body);
-    let mut updates = vec![update];
+    let open = |asn: u16, id: u8| Open::new(asn, [192, 0, 2, id]).message();
+    let attributes = [
+        attribute(0x40, bgp::ORIGIN, &[0]),
+        attribute(
+            0x40,
+            bgp::AS_PATH,
+            &as_path_segment(bgp::AS_SEQUENCE, format != "mrt", &[65001]),
+        ),
+        attribute(0x40, bgp::NEXT_HOP, &[192, 0, 2, 1]),
+        attribute(0x40, bgp::LOCAL_PREF, &200u32.to_be_bytes()),
+    ]
+    .concat();
+    let nlri = prefix(24, &[198, 51, 100]);
+    let mut updates = vec![bgp::update(&[], &attributes, &nlri)];
     // A Partial Large Communities value has valid framing but incomplete
     // announcement identity. Every appended message is a distinct occurrence.
-    attrs.extend_from_slice(&[0xe0, 32, 12, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 3]);
-    let mut incomplete = vec![0, 0];
-    incomplete.extend_from_slice(&(attrs.len() as u16).to_be_bytes());
-    incomplete.extend(attrs);
-    incomplete.extend_from_slice(&[24, 198, 51, 100]);
+    let incomplete = [attributes, partial_large_community()].concat();
     for _ in 0..rejection_count {
-        updates.push(bgp(2, &incomplete));
+        updates.push(bgp::update(&[], &incomplete, &nlri));
     }
     if format == "mrt" {
         let record = |subtype: u16, payload: &[u8]| {
-            let mut body = vec![0xfd, 0xe9, 0xfd, 0xe8, 0, 7, 0, 1];
-            body.extend_from_slice(&[192, 0, 2, 1, 192, 0, 2, 254]);
-            body.extend_from_slice(payload);
-            let mut v = 100u32.to_be_bytes().to_vec();
-            v.extend_from_slice(&16u16.to_be_bytes());
-            v.extend_from_slice(&subtype.to_be_bytes());
-            v.extend_from_slice(&(body.len() as u32).to_be_bytes());
-            v.extend(body);
-            v
+            let header =
+                mrt::Bgp4mp::ipv4(65001, 65000, [192, 0, 2, 1], [192, 0, 2, 254]).interface(7);
+            mrt::record(100, mrt::BGP4MP, subtype, &header.message(payload))
         };
         let mut records = vec![
             record(0, &[0, 3, 0, 4]),
@@ -193,30 +201,19 @@ fn relationship_source_with_rejections(format: &str, rejection_count: usize) -> 
         records.extend(updates.iter().map(|update| record(1, update)));
         records.concat()
     } else {
-        let mut peer = vec![0, 0];
-        peer.extend_from_slice(&[0; 20]);
-        peer.extend_from_slice(&[192, 0, 2, 1]);
-        peer.extend_from_slice(&65001u32.to_be_bytes());
-        peer.extend_from_slice(&[192, 0, 2, 1]);
-        peer.extend_from_slice(&100u32.to_be_bytes());
-        peer.extend_from_slice(&0u32.to_be_bytes());
-        let record = |kind: u8, body: &[u8]| {
-            let mut v = vec![3];
-            v.extend_from_slice(&((6 + body.len()) as u32).to_be_bytes());
-            v.push(kind);
-            v.extend_from_slice(body);
-            v
-        };
-        let mut up = peer.clone();
-        up.extend_from_slice(&[0; 12]);
-        up.extend_from_slice(&[192, 0, 2, 254, 0, 179, 0x9c, 0x40]);
-        up.extend(open(65000, 254));
-        up.extend(open(65001, 1));
-        let mut records = vec![record(3, &up)];
+        let peer = bmp::PeerHeader::ipv4([192, 0, 2, 1], 65001, [192, 0, 2, 1]).time(100, 0);
+        let up = bmp::PeerUp {
+            local_address: bmp::mapped([192, 0, 2, 254]),
+            local_port: 179,
+            remote_port: 40000,
+            sent_open: open(65000, 254),
+            received_open: open(65001, 1),
+            information: Vec::new(),
+        }
+        .message(&peer);
+        let mut records = vec![up];
         for update in updates {
-            let mut monitoring = peer.clone();
-            monitoring.extend(update);
-            records.push(record(0, &monitoring));
+            records.push(bmp::route_monitoring(&peer, &update));
         }
         records.concat()
     }
@@ -225,14 +222,7 @@ fn relationship_source_with_rejections(format: &str, rejection_count: usize) -> 
 // Valid UPDATE framing with a Partial Large Communities attribute retains an
 // incomplete announcement, rather than authorizing a replacement candidate.
 fn incomplete_capture_update() -> Vec<u8> {
-    let mut bytes = wire(0, 65001);
-    let attribute_len = u16::from_be_bytes([bytes[21], bytes[22]]) as usize;
-    let partial = [0xe0, 32, 12, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 3];
-    bytes.splice(23 + attribute_len..23 + attribute_len, partial);
-    bytes[21..23].copy_from_slice(&((attribute_len + partial.len()) as u16).to_be_bytes());
-    let len = bytes.len() as u16;
-    bytes[16..18].copy_from_slice(&len.to_be_bytes());
-    bytes
+    wire_with(0, 65001, &partial_large_community())
 }
 fn captured_update(
     writer: &mut JournalWriter,
@@ -375,29 +365,21 @@ fn captured_native_rejections_reach_fresh_query_policy_and_preserve_accepted_rou
         ..Query::default()
     };
     let result = store.query(&query, &Limits::default()).unwrap();
-    assert_eq!(
-        result.matches("\"status\":\"rejected\"").count(),
-        2,
-        "{result}"
-    );
-    assert_eq!(result.matches("\"native_current\":false").count(), 2);
-    assert_eq!(result.matches("\"alternatives\":[]").count(), 2);
-    assert_eq!(result.matches("\"captured_lifecycle\":0").count(), 2);
-    assert_eq!(result.matches("\"checkpoint_id\":null").count(), 2);
-    assert_eq!(
-        result
-            .matches("\"reason\":\"ambiguous_attribute_context\"")
-            .count(),
-        2
-    );
+    let parsed = json::document(&result);
+    assert_eq!(count(&parsed, "status", "rejected"), 2, "{result}");
+    assert_eq!(count(&parsed, "native_current", &false), 2);
+    assert_eq!(count(&parsed, "alternatives", &empty_array()), 2);
+    assert_eq!(count(&parsed, "captured_lifecycle", &0u64), 2);
+    assert_eq!(count(&parsed, "checkpoint_id", &Value::Null), 2);
+    assert_eq!(count(&parsed, "reason", "ambiguous_attribute_context"), 2);
     for occurrence in &occurrences {
         assert!(
-            result.contains(&format!("\"occurrence_id\":\"{occurrence}\"")),
+            parsed.any_member("occurrence_id", occurrence.as_str()),
             "{result}"
         );
     }
     for record in ["incomplete-a", "incomplete-b"] {
-        assert!(result.contains(&format!("\"record_id\":\"{record}\"")));
+        assert!(parsed.any_member("record_id", record));
     }
     for missing in [
         Query {
@@ -413,10 +395,11 @@ fn captured_native_rejections_reach_fresh_query_policy_and_preserve_accepted_rou
             ..query.clone()
         },
     ] {
-        assert!(store
-            .query(&missing, &Limits::default())
-            .unwrap()
-            .contains("\"routes\":[]"));
+        assert!(
+            json::document(store.query(&missing, &Limits::default()).unwrap())
+                .array_at("routes")
+                .is_empty()
+        );
     }
     let active = store
         .query(
@@ -427,7 +410,7 @@ fn captured_native_rejections_reach_fresh_query_policy_and_preserve_accepted_rou
             &Limits::default(),
         )
         .unwrap();
-    assert_eq!(active.matches("\"native_current\":true").count(), 2);
+    assert_eq!(count(&json::document(&active), "native_current", &true), 2);
     let prof = PolicyProfile::parse(
         profile("compare_all", "skip", true).as_bytes(),
         &Limits::default(),
@@ -436,12 +419,11 @@ fn captured_native_rejections_reach_fresh_query_policy_and_preserve_accepted_rou
     let policy = store
         .policy(&Query::default(), &prof, &Limits::default())
         .unwrap();
-    assert!(policy.contains("\"selected\":\"rib:0\""), "{policy}");
+    let parsed = json::document(&policy);
+    assert!(parsed.any_member("selected", "rib:0"), "{policy}");
     for index in 0..2 {
         assert!(
-            policy.contains(&format!(
-                "\"id\":\"rejected:{index}\",\"status\":\"rejected\""
-            )),
+            has_row(&parsed, &format!("rejected:{index}"), "rejected"),
             "{policy}"
         );
     }
@@ -637,20 +619,17 @@ fn captured_native_rejections_keep_end_clear_and_reused_session_occurrences_hist
             &Limits::default(),
         )
         .unwrap();
-    assert_eq!(
-        result.matches("\"status\":\"rejected\"").count(),
-        4,
-        "{result}"
-    );
-    assert_eq!(result.matches("\"native_current\":false").count(), 4);
-    assert_eq!(result.matches("\"captured_lifecycle\":0").count(), 2);
-    assert_eq!(result.matches("\"captured_lifecycle\":1").count(), 2);
-    assert!(!result.contains("\"captured_lifecycle\":2"));
-    assert_eq!(result.matches("\"record_id\":\"reused-a\"").count(), 2);
-    assert_eq!(result.matches("\"record_id\":\"reused-b\"").count(), 2);
+    let parsed = json::document(&result);
+    assert_eq!(count(&parsed, "status", "rejected"), 4, "{result}");
+    assert_eq!(count(&parsed, "native_current", &false), 4);
+    assert_eq!(count(&parsed, "captured_lifecycle", &0u64), 2);
+    assert_eq!(count(&parsed, "captured_lifecycle", &1u64), 2);
+    assert!(!parsed.any_member("captured_lifecycle", &2u64));
+    assert_eq!(count(&parsed, "record_id", "reused-a"), 2);
+    assert_eq!(count(&parsed, "record_id", "reused-b"), 2);
     for occurrence in &occurrences {
         assert!(
-            result.contains(&format!("\"occurrence_id\":\"{occurrence}\"")),
+            parsed.any_member("occurrence_id", occurrence.as_str()),
             "{result}"
         );
     }
@@ -659,14 +638,13 @@ fn captured_native_rejections_keep_end_clear_and_reused_session_occurrences_hist
     let policy = store
         .policy(&Query::default(), &prof, &Limits::default())
         .unwrap();
-    assert!(policy.contains("\"selected\":\"rib:2\""), "{policy}");
-    assert!(!policy.contains("\"selected\":\"rib:0\""));
-    assert!(!policy.contains("\"selected\":\"rib:1\""));
+    let parsed = json::document(&policy);
+    assert!(parsed.any_member("selected", "rib:2"), "{policy}");
+    assert!(!parsed.any_member("selected", "rib:0"));
+    assert!(!parsed.any_member("selected", "rib:1"));
     for index in 0..4 {
         assert!(
-            policy.contains(&format!(
-                "\"id\":\"rejected:{index}\",\"status\":\"rejected\""
-            )),
+            has_row(&parsed, &format!("rejected:{index}"), "rejected"),
             "{policy}"
         );
     }
@@ -682,9 +660,10 @@ fn captured_native_rejections_keep_end_clear_and_reused_session_occurrences_hist
             &Limits::default(),
         )
         .unwrap();
-    assert_eq!(active.matches("\"native_current\":true").count(), 1);
-    assert_eq!(active.matches("\"native_current\":false").count(), 2);
-    assert!(!active.contains("\"status\":\"withdrawn\""));
+    let active = json::document(&active);
+    assert_eq!(count(&active, "native_current", &true), 1);
+    assert_eq!(count(&active, "native_current", &false), 2);
+    assert!(!active.any_member("status", "withdrawn"));
 }
 
 #[test]
@@ -788,17 +767,14 @@ fn imported_rejections_reach_rich_query_and_policy_without_replacing_active_rout
             ..Query::default()
         };
         let result = store.query(&query, &Limits::default()).unwrap();
+        let parsed = json::document(&result);
+        assert_eq!(count(&parsed, "native_current", &false), 2, "{result}");
+        assert_eq!(count(&parsed, "status", "rejected"), 2, "{result}");
         assert_eq!(
-            result.matches("\"native_current\":false").count(),
+            count(&parsed, "alternatives", &empty_array()),
             2,
             "{result}"
         );
-        assert_eq!(
-            result.matches("\"status\":\"rejected\"").count(),
-            2,
-            "{result}"
-        );
-        assert_eq!(result.matches("\"alternatives\":[]").count(), 2, "{result}");
         for rejection in &rejected {
             let observation = observations
                 .iter()
@@ -808,10 +784,10 @@ fn imported_rejections_reach_rich_query_and_policy_without_replacing_active_rout
                 .routes()
                 .iter()
                 .any(|r| r.ambiguous_attributes()));
-            assert!(result.contains(&format!("\"record_id\":\"{}\"", rejection.record_id)));
+            assert!(parsed.any_member("record_id", rejection.record_id.as_str()));
             let digest = sha256::hex(&observation.sha256());
-            assert!(result.contains(&format!("\"observation_sha256\":\"{digest}\"")));
-            assert!(result.contains(&format!("\"occurrence_id\":\"observation:{digest}\"")));
+            assert!(parsed.any_member("observation_sha256", digest.as_str()));
+            assert!(parsed.any_member("occurrence_id", format!("observation:{digest}").as_str()));
         }
         let exact = Limits {
             output_bytes: result.len(),
@@ -840,10 +816,11 @@ fn imported_rejections_reach_rich_query_and_policy_without_replacing_active_rout
             source: Some("other-source".into()),
             ..query.clone()
         };
-        assert!(store
-            .query(&absent, &Limits::default())
-            .unwrap()
-            .contains("\"routes\":[]"));
+        assert!(
+            json::document(store.query(&absent, &Limits::default()).unwrap())
+                .array_at("routes")
+                .is_empty()
+        );
         let active = store
             .query(
                 &Query {
@@ -853,8 +830,9 @@ fn imported_rejections_reach_rich_query_and_policy_without_replacing_active_rout
                 &Limits::default(),
             )
             .unwrap();
-        assert_eq!(active.matches("\"native_current\":true").count(), 1);
-        assert!(active.contains("\"rejection\":null"));
+        let active = json::document(&active);
+        assert_eq!(count(&active, "native_current", &true), 1);
+        assert!(active.any_member("rejection", &Value::Null));
         let profile = PolicyProfile::parse(
             profile("skip", "skip", false).as_bytes(),
             &Limits::default(),
@@ -863,18 +841,12 @@ fn imported_rejections_reach_rich_query_and_policy_without_replacing_active_rout
         let policy = store
             .policy(&Query::default(), &profile, &Limits::default())
             .unwrap();
-        assert!(policy.contains("\"selected\":\"rib:0\""), "{policy}");
-        assert_eq!(
-            policy
-                .matches("\"reason\":\"ambiguous_attribute_context\"")
-                .count(),
-            2
-        );
+        let parsed = json::document(&policy);
+        assert!(parsed.any_member("selected", "rib:0"), "{policy}");
+        assert_eq!(count(&parsed, "reason", "ambiguous_attribute_context"), 2);
         for index in 0..2 {
             assert!(
-                policy.contains(&format!(
-                    "\"id\":\"rejected:{index}\",\"status\":\"rejected\""
-                )),
+                has_row(&parsed, &format!("rejected:{index}"), "rejected"),
                 "{policy}"
             );
         }
@@ -1463,11 +1435,12 @@ fn fresh_policy_query_filters_trace_missing_inputs_med_scope_and_tie() {
     ])
     .success());
     assert_eq!(fs::read(&a).unwrap(), fs::read(&permuted).unwrap());
-    assert!(out.contains("\"selected\":\"rib:0\""), "{out}");
+    let parsed = json::document(&out);
+    assert!(parsed.any_member("selected", "rib:0"), "{out}");
     assert!(out.contains("different_neighbor_as"));
-    assert!(out.contains("\"criterion\":\"router_id\""));
-    assert!(out.contains("\"source_authenticated\":false"));
-    assert!(out.contains("\"candidate_store_binding\":\"not_provided_by_policy_api\""));
+    assert!(parsed.any_member("criterion", "router_id"));
+    assert!(parsed.any_member("source_authenticated", &false));
+    assert!(parsed.any_member("candidate_store_binding", "not_provided_by_policy_api"));
     fs::write(&config, profile("compare_all", "skip", true)).unwrap();
     let c = s.join("med.json");
     assert!(cli(&[
@@ -1480,9 +1453,7 @@ fn fresh_policy_query_filters_trace_missing_inputs_med_scope_and_tie() {
         text(&c)
     ])
     .success());
-    assert!(fs::read_to_string(&c)
-        .unwrap()
-        .contains("\"selected\":\"rib:1\""));
+    assert!(json::document(fs::read(&c).unwrap()).any_member("selected", "rib:1"));
     fs::write(&config, profile("unknown", "skip", true)).unwrap();
     let d = s.join("unknown-med.json");
     assert!(cli(&[
@@ -1497,7 +1468,7 @@ fn fresh_policy_query_filters_trace_missing_inputs_med_scope_and_tie() {
     .success());
     let unknown = fs::read_to_string(&d).unwrap();
     assert!(unknown.contains("med_policy_configuration_missing"));
-    assert!(unknown.contains("\"selected\":null"));
+    assert!(json::document(&unknown).any_member("selected", &Value::Null));
     fs::write(&config, profile("skip", "skip", false)).unwrap();
     let e = s.join("unknown-router.json");
     assert!(cli(&[
@@ -1512,7 +1483,7 @@ fn fresh_policy_query_filters_trace_missing_inputs_med_scope_and_tie() {
     .success());
     let unknown = fs::read_to_string(&e).unwrap();
     assert!(unknown.contains("incomparable_at_locally_originated"));
-    assert!(unknown.contains("\"selected\":null"));
+    assert!(json::document(&unknown).any_member("selected", &Value::Null));
     let q = s.join("query.json");
     assert!(cli(&[
         "bgp",
@@ -1535,8 +1506,9 @@ fn fresh_policy_query_filters_trace_missing_inputs_med_scope_and_tie() {
     ])
     .success());
     let query = fs::read_to_string(&q).unwrap();
-    assert!(query.contains("\"id\":\"rib:1\""));
-    assert!(!query.contains("\"id\":\"rib:0\""));
+    let parsed = json::document(&query);
+    assert!(parsed.any_member("id", "rib:1"));
+    assert!(!parsed.any_member("id", "rib:0"));
     assert!(query.contains("capture-namespace-sha256"));
     let none = s.join("none.json");
     assert!(cli(&[
@@ -1549,7 +1521,9 @@ fn fresh_policy_query_filters_trace_missing_inputs_med_scope_and_tie() {
         text(&none)
     ])
     .success());
-    assert!(fs::read_to_string(&none).unwrap().contains("\"routes\":[]"));
+    assert!(json::document(fs::read(&none).unwrap())
+        .array_at("routes")
+        .is_empty());
 }
 #[test]
 fn canonical_exact_output_no_overwrite_projection_and_corruption() {
@@ -1630,10 +1604,11 @@ fn multi_store_association_preserves_partitions_clock_unknown_and_occurrences() 
     assert_association_clock_report(&a, 11, 12, "incompatible", "incompatible_clock");
     assert!(out.contains("pcap-evidence.bgp.association.v2"));
     assert!(out.contains("pcap-evidence.association-input.v2"));
-    assert!(out.contains("\"side\":\"route_evidence\""));
+    let parsed = json::document(&out);
+    assert!(parsed.any_member("side", "route_evidence"));
     assert!(out.contains(&sha256::hex(&[11; 32])));
     assert!(out.contains(&sha256::hex(&[12; 32])));
-    assert!(out.contains("\"occurrences_merged\":false"));
+    assert!(parsed.any_member("occurrences_merged", &false));
     assert!(out.contains("insufficient_coverage"));
     let invalid = s.join("invalid.json");
     assert!(!cli(&[
@@ -1879,8 +1854,9 @@ fn captured_rejected_record_gaps_only_its_session_and_budget_failure_is_not_reje
     ])
     .success());
     let policy = fs::read_to_string(output).unwrap();
-    assert!(policy.contains("\"status\":\"unresolved\""));
-    assert!(policy.contains("\"selected\":\"rib:1\""));
+    let parsed = json::document(&policy);
+    assert!(parsed.any_member("status", "unresolved"));
+    assert!(parsed.any_member("selected", "rib:1"));
     let limits = Limits {
         retained_bytes: 1,
         ..Limits::default()
@@ -1927,29 +1903,39 @@ fn imported_collector_equivalence_keeps_checkpoints_and_never_invents_active_win
     use pcap_evidence_bgp::{import::mrt::container::MrtSource, store::mrt_blob as bgp_mrt_store};
     // Independent finite TABLE_DUMP_V2 construction: one four-octet-AS IPv4
     // peer and two entries for the same prefix with distinct originated times.
-    fn record(seconds: u32, subtype: u16, body: &[u8]) -> Vec<u8> {
-        let mut out = seconds.to_be_bytes().to_vec();
-        out.extend_from_slice(&13u16.to_be_bytes());
-        out.extend_from_slice(&subtype.to_be_bytes());
-        out.extend_from_slice(&(body.len() as u32).to_be_bytes());
-        out.extend_from_slice(body);
-        out
-    }
-    let mut peers = vec![
-        192, 0, 2, 1, 0, 1, b'v', 0, 1, 2, 192, 0, 2, 2, 203, 0, 113, 9,
-    ];
-    peers.extend_from_slice(&65551u32.to_be_bytes());
-    let mut attributes = vec![0x40, 1, 1, 0, 0x40, 2, 6, 2, 1];
-    attributes.extend_from_slice(&65551u32.to_be_bytes());
-    attributes.extend_from_slice(&[0x40, 3, 4, 192, 0, 2, 9]);
-    let mut rib = vec![0, 0, 0, 7, 24, 203, 0, 113, 0, 2];
-    for originated in [10u32, 11u32] {
-        rib.extend_from_slice(&0u16.to_be_bytes());
-        rib.extend_from_slice(&originated.to_be_bytes());
-        rib.extend_from_slice(&(attributes.len() as u16).to_be_bytes());
-        rib.extend_from_slice(&attributes);
-    }
-    let bytes = [record(11, 1, &peers), record(12, 2, &rib)].concat();
+    let peers = mrt::peer_index_table(
+        [192, 0, 2, 1],
+        b"v",
+        &[mrt::peer_entry(
+            mrt::PEER_AS4,
+            [192, 0, 2, 2],
+            &[203, 0, 113, 9],
+            65551,
+        )],
+    );
+    let attributes = [
+        attribute(0x40, bgp::ORIGIN, &[0]),
+        attribute(
+            0x40,
+            bgp::AS_PATH,
+            &as_path_segment(bgp::AS_SEQUENCE, true, &[65551]),
+        ),
+        attribute(0x40, bgp::NEXT_HOP, &[192, 0, 2, 9]),
+    ]
+    .concat();
+    let rib = mrt::rib(
+        7,
+        &prefix(24, &[203, 0, 113]),
+        &[
+            mrt::rib_entry(0, 10, &attributes),
+            mrt::rib_entry(0, 11, &attributes),
+        ],
+    );
+    let bytes = [
+        mrt::record(11, mrt::TABLE_DUMP_V2, mrt::PEER_INDEX_TABLE, &peers),
+        mrt::record(12, mrt::TABLE_DUMP_V2, mrt::RIB_IPV4_UNICAST, &rib),
+    ]
+    .concat();
     let scratch = scratch!("bgp-persisted");
     let left = scratch.join("left.mrt");
     let right = scratch.join("right.mrt");
@@ -1998,7 +1984,7 @@ fn imported_collector_equivalence_keeps_checkpoints_and_never_invents_active_win
         String::from_utf8_lossy(&outcome.stderr)
     );
     let policy = fs::read_to_string(policy).unwrap();
-    assert!(policy.contains("\"selected\":null"));
+    assert!(json::document(&policy).any_member("selected", &Value::Null));
     assert!(policy.contains("collector_candidate"));
     assert!(policy.contains("collector:1:0"));
     assert!(policy.contains("collector:1:1"));
@@ -2028,8 +2014,9 @@ fn imported_collector_equivalence_keeps_checkpoints_and_never_invents_active_win
     assert!(association.contains(&sha256::hex(&archives[0].receipt.terminal_sha256)));
     assert!(association.contains(&sha256::hex(&archives[1].receipt.terminal_sha256)));
     assert!(association.contains("not_current_candidate"));
-    assert!(association.contains("\"occurrences_merged\":false"));
-    assert!(association.contains("\"endpoint_state_claimed\":false"));
+    let parsed = json::document(&association);
+    assert!(parsed.any_member("occurrences_merged", &false));
+    assert!(parsed.any_member("endpoint_state_claimed", &false));
 }
 
 #[test]
@@ -2082,13 +2069,12 @@ fn captured_end_clear_reuse_keeps_terminal_history_and_exact_occurrence_selectio
     writer.end_session(1).unwrap();
     open_session(&mut writer, ns, 1);
     send(&mut writer, ns, 20, wire(0, 65001));
-    send(&mut writer, ns, 21, {
-        let mut v = vec![0xff; 16];
-        v.extend_from_slice(&27u16.to_be_bytes());
-        v.push(2);
-        v.extend_from_slice(&[0, 4, 24, 203, 0, 113, 0, 0]);
-        v
-    });
+    send(
+        &mut writer,
+        ns,
+        21,
+        bgp::update(&prefix(24, &[203, 0, 113]), &[], &[]),
+    );
     writer.clear().unwrap();
     open_session(&mut writer, ns, 1);
     send(&mut writer, ns, 30, wire(500, 65001));
@@ -2147,9 +2133,10 @@ fn captured_end_clear_reuse_keeps_terminal_history_and_exact_occurrence_selectio
     let out = a
         .policy(&Query::default(), &prof, &Limits::default())
         .unwrap();
-    assert!(out.contains("\"selected\":\"rib:2\""), "{out}");
-    assert!(!out.contains("\"selected\":\"rib:0\""));
-    assert!(!out.contains("\"selected\":\"rib:1\""));
+    let parsed = json::document(&out);
+    assert!(parsed.any_member("selected", "rib:2"), "{out}");
+    assert!(!parsed.any_member("selected", "rib:0"));
+    assert!(!parsed.any_member("selected", "rib:1"));
     assert!(out.contains("original_partition_id"));
     use pcap_evidence_bgp::analysis::association::{
         DimensionRule, DirectionRule, Policy, SpatialRule, TimePolicy,
@@ -2240,16 +2227,10 @@ fn lowered_consumer_limits_admit_complete_rows_before_projection_copies() {
     )
     .unwrap();
     open_session(&mut writer, ns, 1);
-    let mut bytes = wire(0, 65001);
-    let attrs = u16::from_be_bytes([bytes[21], bytes[22]]) as usize;
-    let mut attr = vec![0xc0, 8, 252];
-    for community in 0..63u32 {
-        attr.extend_from_slice(&(0xfde9_0000 + community).to_be_bytes());
-    }
-    bytes.splice(23 + attrs..23 + attrs, attr);
-    bytes[21..23].copy_from_slice(&((attrs + 255) as u16).to_be_bytes());
-    let length = bytes.len() as u16;
-    bytes[16..18].copy_from_slice(&length.to_be_bytes());
+    let communities: Vec<u8> = (0..63u32)
+        .flat_map(|community| (0xfde9_0000 + community).to_be_bytes())
+        .collect();
+    let bytes = wire_with(0, 65001, &attribute(0xc0, bgp::COMMUNITIES, &communities));
     let evidence = EvidenceBytes::from_packet(
         &bytes,
         PacketId {
@@ -2306,51 +2287,37 @@ fn lowered_consumer_limits_admit_complete_rows_before_projection_copies() {
 
 #[test]
 fn bmp_pre_and_post_policy_native_scopes_remain_separate_decisions() {
-    fn bgp(kind: u8, body: &[u8]) -> Vec<u8> {
-        pcap_evidence_testkit::bgp::message(kind, body)
-    }
-    fn bmp(kind: u8, body: &[u8]) -> Vec<u8> {
-        let mut v = vec![3];
-        v.extend_from_slice(&((6 + body.len()) as u32).to_be_bytes());
-        v.push(kind);
-        v.extend_from_slice(body);
-        v
-    }
-    fn peer(flags: u8, seconds: u32) -> Vec<u8> {
-        let mut v = vec![0, flags];
-        v.extend_from_slice(&[0; 20]);
-        v.extend_from_slice(&[192, 0, 2, 1]);
-        v.extend_from_slice(&65001u32.to_be_bytes());
-        v.extend_from_slice(&[10, 0, 0, 1]);
-        v.extend_from_slice(&seconds.to_be_bytes());
-        v.extend_from_slice(&7u32.to_be_bytes());
-        v
+    fn peer(flags: u8, seconds: u32) -> bmp::PeerHeader {
+        bmp::PeerHeader::ipv4([192, 0, 2, 1], 65001, [10, 0, 0, 1])
+            .flags(flags)
+            .time(seconds, 7)
     }
     fn open(asn: u16, id: u8) -> Vec<u8> {
-        let mut b = vec![4];
-        b.extend_from_slice(&asn.to_be_bytes());
-        b.extend_from_slice(&[0, 90, 10, 0, 0, id, 0]);
-        bgp(1, &b)
+        Open::new(asn, [10, 0, 0, id]).message()
     }
-    let mut up = peer(0, 100);
-    up.extend_from_slice(&[0; 12]);
-    up.extend_from_slice(&[192, 0, 2, 254]);
-    up.extend_from_slice(&[0, 179, 0x9c, 0x40]);
-    up.extend(open(65000, 254));
-    up.extend(open(65001, 1));
-    let mut input = bmp(3, &up);
+    let mut input = bmp::PeerUp {
+        local_address: bmp::mapped([192, 0, 2, 254]),
+        local_port: 179,
+        remote_port: 40000,
+        sent_open: open(65000, 254),
+        received_open: open(65001, 1),
+        information: Vec::new(),
+    }
+    .message(&peer(0, 100));
     for (flags, seconds, preference) in [(0u8, 101u32, 200u32), (0x40, 102, 100)] {
-        let mut attrs = vec![0x40, 1, 1, 0, 0x40, 2, 6, 2, 1];
-        attrs.extend_from_slice(&65001u32.to_be_bytes());
-        attrs.extend_from_slice(&[0x40, 3, 4, 192, 0, 2, 1, 0x40, 5, 4]);
-        attrs.extend_from_slice(&preference.to_be_bytes());
-        let mut body = vec![0, 0];
-        body.extend_from_slice(&(attrs.len() as u16).to_be_bytes());
-        body.extend(attrs);
-        body.extend_from_slice(&[24, 198, 51, 100]);
-        let mut rm = peer(flags, seconds);
-        rm.extend(bgp(2, &body));
-        input.extend(bmp(0, &rm));
+        let attributes = [
+            attribute(0x40, bgp::ORIGIN, &[0]),
+            attribute(
+                0x40,
+                bgp::AS_PATH,
+                &as_path_segment(bgp::AS_SEQUENCE, true, &[65001]),
+            ),
+            attribute(0x40, bgp::NEXT_HOP, &[192, 0, 2, 1]),
+            attribute(0x40, bgp::LOCAL_PREF, &preference.to_be_bytes()),
+        ]
+        .concat();
+        let update = bgp::update(&[], &attributes, &prefix(24, &[198, 51, 100]));
+        input.extend(bmp::route_monitoring(&peer(flags, seconds), &update));
     }
     let scratch = scratch!("bgp-persisted");
     let source = scratch.join("input.bmp");
@@ -2396,16 +2363,24 @@ fn bmp_pre_and_post_policy_native_scopes_remain_separate_decisions() {
     let out = fs::read_to_string(output).unwrap();
     assert!(out.contains("bmp:0:pre"), "{out}");
     assert!(out.contains("bmp:0:post"));
+    let parsed = json::document(&out);
     assert_eq!(
-        out.matches("\"schema\":\"pcap-evidence.bgp.policy-result.v1\"")
+        count(&parsed, "schema", "pcap-evidence.bgp.policy-result.v1"),
+        2,
+        "{out}"
+    );
+    assert_eq!(
+        parsed
+            .find_all("selected")
+            .iter()
+            .filter(|selected| selected.as_str().is_some_and(|id| id.starts_with("rib:")))
             .count(),
         2,
         "{out}"
     );
-    assert_eq!(out.matches("\"selected\":\"rib:").count(), 2, "{out}");
-    assert!(out.contains("\"local_preference\":200"));
-    assert!(out.contains("\"local_preference\":100"));
-    assert!(out.contains("\"comparisons\":[]"));
+    assert!(parsed.any_member("local_preference", &200u64));
+    assert!(parsed.any_member("local_preference", &100u64));
+    assert!(parsed.any_member("comparisons", &empty_array()));
 }
 
 #[test]
