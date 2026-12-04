@@ -98,12 +98,12 @@ fn unsupported_checksum_operands_survive_history_journal_and_query_projection() 
         );
         let mut history = History::open(&source, &workspace).unwrap();
         let generation = history.generations(None, 10).unwrap()[0];
-        let range = history.range(generation, 0, 0, 3).unwrap().encode();
+        let range = history.range(generation, 0, 0, 3).unwrap().json().encode();
         assert!(range.contains("616263"));
         if !outer_udp {
             assert!(range.contains(wanted));
         }
-        let ordinary_range = history.range(generation, 0, 3, 6).unwrap().encode();
+        let ordinary_range = history.range(generation, 0, 3, 6).unwrap().json().encode();
         assert!(ordinary_range.contains("646566"));
         assert!(!ordinary_range.contains(wanted));
         assert!(!ordinary_range.contains("invalid_tcp_checksum"));

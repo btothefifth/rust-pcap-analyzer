@@ -109,6 +109,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             let id = generation(&a[3])?;
             let mut h = History::open(Path::new(&a[1]), Path::new(&a[2]))?;
             h.range(id, a[4].parse()?, a[5].parse()?, a[6].parse()?)?
+                .json()
         }
         _ => return Err("invalid command; use --help".into()),
     };

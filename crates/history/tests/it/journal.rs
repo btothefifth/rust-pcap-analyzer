@@ -22,7 +22,7 @@ fn streaming_journal_reassembles_reordering_and_duplicates() {
     assert_eq!(summary.intervals, 3);
     let mut h = History::open(&source, &dir).unwrap();
     let id = h.generations(None, 10).unwrap()[0];
-    let result = h.range(id, 0, 0, 6).unwrap().encode();
+    let result = h.range(id, 0, 0, 6).unwrap().json().encode();
     assert!(result.contains("616263"));
     assert!(result.contains("646566"));
     assert!(!result.contains("conflicting_bytes"));
@@ -43,6 +43,7 @@ fn late_conflicts_are_not_last_writer_wins() {
     assert!(h
         .range(id, 0, 0, 3)
         .unwrap()
+        .json()
         .encode()
         .contains("conflicting_bytes"));
 }

@@ -34,7 +34,7 @@ fn skipped_intervals_charge_scan_and_work_budgets() {
     let error = history.range(generation, 0, 1, 2).unwrap_err();
     assert_eq!(error.field, "query_work");
     history.config.max_query_work = (3 * pcap_evidence_history::index::WIDTH) as u64;
-    let result = history.range(generation, 0, 1, 2).unwrap().encode();
+    let result = history.range(generation, 0, 1, 2).unwrap().json().encode();
     assert!(result.contains("gap"));
     assert!(!result.contains("\"packet\""));
 }

@@ -2,7 +2,7 @@
 //! Does not assert complete endpoint execution or repair an ambiguous transport.
 #![forbid(unsafe_code)]
 use pcap_evidence_core::{json::Json, sha256, Error, ErrorCode, Result};
-use pcap_evidence_history::query::History;
+use pcap_evidence_history::query::{History, PieceStatus};
 use pcap_evidence_product::deep::{continuation::Parser, Context, Limits, Report};
 use std::io::Write;
 #[derive(Clone, Debug)]
@@ -19,7 +19,7 @@ pub struct Request {
 struct Boundary {
     start: i64,
     end: i64,
-    status: String,
+    status: PieceStatus,
     discarded: Report,
 }
 
@@ -30,7 +30,7 @@ impl Boundary {
             Json::object([
                 ("start", self.start.to_string().into()),
                 ("end", self.end.to_string().into()),
-                ("transport_status", self.status.into()),
+                ("transport_status", self.status.as_str().into()),
                 ("report", self.discarded.json()),
             ]),
             self.end,
