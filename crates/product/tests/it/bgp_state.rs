@@ -629,6 +629,89 @@ fn discarded_duplicate_attributes_do_not_create_ambiguity_and_unknown_attributes
     assert_eq!(error.field, "bgp_state_schema");
 }
 
+/// The member `path` names, through object keys and array indices.
+fn at_mut<'a>(value: &'a mut Json, path: &[&str]) -> &'a mut Json {
+    path.iter().fold(value, |value, step| match value {
+        Json::Object(fields) => &mut fields.iter_mut().find(|(k, _)| k == step).unwrap().1,
+        Json::Array(items) => &mut items[step.parse::<usize>().unwrap()],
+        _ => panic!("{step}: not a container"),
+    })
+}
+
+#[test]
+fn values_outside_the_schema_are_refused_not_carried() {
+    let imported = input("typed", RouteAction::Announce, 5);
+    let captured = captured(
+        "duplicate_origin",
+        "typed",
+        1,
+        Some(0),
+        &mut resolved_two_octet_decoder(),
+    );
+    let wide = Json::Number(u64::from(u32::MAX) + 1);
+    let segment = Json::object([
+        ("kind", 2u8.into()),
+        ("values", Json::array([65001u32.into()])),
+        ("note", "unreviewed".into()),
+    ]);
+    // Members the reader interprets only by name before this check, or not
+    // at all: each forgery is a value of the wrong type or vocabulary.
+    let forgeries: Vec<(&Json, &[&str], Json)> = vec![
+        (
+            &imported,
+            &["routes", "0", "attributes", "med"],
+            "five".into(),
+        ),
+        (
+            &imported,
+            &["routes", "0", "attributes", "as_path"],
+            Json::array([segment]),
+        ),
+        (
+            &imported,
+            &["routes", "0", "attributes", "communities"],
+            Json::array([wide.clone()]),
+        ),
+        (
+            &captured,
+            &["message_detail", "update_disposition"],
+            "accept_everything".into(),
+        ),
+        (
+            &captured,
+            &["message_detail", "attribute_ranges", "0", "decoded"],
+            wide,
+        ),
+        (
+            &captured,
+            &["routes", "0", "attribute_ranges", "0", "interpretation"],
+            "made_up".into(),
+        ),
+        (
+            &captured,
+            &["producer_context", "asn_width_basis"],
+            7u8.into(),
+        ),
+    ];
+    for (base, path, value) in forgeries {
+        Observation::from_normalized(base, None, &Limits::default()).unwrap();
+        let mut forged = base.clone();
+        *at_mut(&mut forged, path) = value;
+        let error = Observation::from_normalized(&forged, None, &Limits::default())
+            .expect_err(&path.join("."));
+        assert_eq!(error.field, "bgp_state_schema", "{path:?}: {error:?}");
+    }
+    // A member no producer's message detail carries is refused too.
+    let mut forged = captured.clone();
+    set(
+        at_mut(&mut forged, &["message_detail"]),
+        "unreviewed_detail",
+        90u8.into(),
+    );
+    let error = Observation::from_normalized(&forged, None, &Limits::default()).unwrap_err();
+    assert_eq!(error.field, "bgp_state_schema");
+}
+
 #[test]
 fn mixed_actions_in_one_record_do_not_impose_a_winner() {
     let mut v = input("mixed", RouteAction::Announce, 0);
@@ -1256,25 +1339,22 @@ fn multiple_routes_charge_the_aggregate_budget_and_duplicate_indices_survive() {
 }
 
 #[test]
-fn unknown_attribute_range_fields_participate_in_identity() {
-    let mut first = captured("announce", "a", 1, Some(0), &mut SessionState::default());
+fn attribute_range_values_participate_in_identity_and_unknown_members_are_refused() {
+    let first = captured("announce", "a", 1, Some(0), &mut SessionState::default());
     let mut second = captured("announce", "b", 2, Some(0), &mut SessionState::default());
-    for (value, token) in [(&mut first, "one"), (&mut second, "two")] {
-        let Json::Array(mut routes) = get(value, "routes").clone() else {
-            panic!()
-        };
-        let Json::Array(mut ranges) = get(&routes[0], "attribute_ranges").clone() else {
-            panic!()
-        };
-        set(&mut ranges[0], "future_identity", token.into());
-        set(&mut routes[0], "attribute_ranges", Json::Array(ranges));
-        set(value, "routes", Json::Array(routes));
-    }
+    let mut unknown = first.clone();
+    let ranges = at_mut(&mut second, &["routes", "0", "attribute_ranges", "0"]);
+    set(ranges, "repetition", "duplicate_identical".into());
     let mut state = fresh();
     state.apply(observe(&first, None)).unwrap();
     state.apply(observe(&second, None)).unwrap();
     assert!(state.routes()[0].conflicting());
-    assert!(state.encode().contains("future_identity"));
+    assert!(state.encode().contains("duplicate_identical"));
+    // A range member no writer renders is refused, not carried into state.
+    let ranges = at_mut(&mut unknown, &["routes", "0", "attribute_ranges", "0"]);
+    set(ranges, "future_identity", "one".into());
+    let error = Observation::from_normalized(&unknown, None, &Limits::default()).unwrap_err();
+    assert_eq!(error.field, "bgp_state_schema");
 }
 
 #[test]

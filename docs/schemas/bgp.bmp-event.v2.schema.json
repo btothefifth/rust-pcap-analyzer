@@ -1024,7 +1024,14 @@
                       "type": "string"
                     },
                     "type": {
-                      "$ref": "#/$defs/u32"
+                      "anyOf": [
+                        {
+                          "type": "null"
+                        },
+                        {
+                          "$ref": "#/$defs/u32"
+                        }
+                      ]
                     },
                     "start": {
                       "$ref": "#/$defs/dec"

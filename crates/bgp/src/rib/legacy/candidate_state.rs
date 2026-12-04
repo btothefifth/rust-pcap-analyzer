@@ -26,6 +26,7 @@ pub const SCHEMA: &str = "pcap-evidence.bgp.candidate-state.v2";
 
 pub(crate) mod imported;
 mod journal;
+mod shape;
 pub(crate) use imported::{
     ImportedBoundary, ImportedObservation, ImportedRibEntry, ImportedRoute, ImportedUpdate,
 };
@@ -96,7 +97,7 @@ impl RouteObservation {
     pub fn action(&self) -> RouteAction {
         self.action
     }
-    /// All supplied fields, including unknown fields, are retained, not interpreted.
+    /// The route's canonical `attributes` object, of its schema's types.
     pub fn attributes(&self) -> &Json {
         &self.attributes
     }

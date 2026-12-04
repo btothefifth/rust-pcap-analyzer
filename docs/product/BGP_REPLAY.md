@@ -121,9 +121,11 @@ and operational ingestion all remain caller responsibilities.
   freezes the existing normalized envelope. It requires an immutable record ID,
   full import context, and either routes or a normalized generation boundary.
   Source identity, clocks, uncertainty, path attributes, prefix/action, issues
-  and provenance are retained. A member no route-evidence writer renders (at
-  the document, route or attribute level) is refused (`bgp_state_schema`). `observation()`, `coverage()`,
-  `ordinal()` and `encode()` are read-only.
+  and provenance are retained. Every member is held to its type in the
+  route-evidence schema and the documents it nests: a member no writer
+  renders, or a value outside its member's type or vocabulary, is refused
+  (`bgp_state_schema`), so the replay documents carry only schema values.
+  `observation()`, `coverage()`, `ordinal()` and `encode()` are read-only.
 - `FeedEnvelope::new(ImportContext, Cursor, Vec<FeedRecord>, Completion, &Limits)`
   validates one contiguous page in supplied order. It does not sort timestamps
   or manufacture record identifiers, ordinals or a predecessor. Its canonical
@@ -190,7 +192,7 @@ Different immutable records with differing path attributes still enter the
 existing reducer as alternatives. Those are path conflicts, not ordered-record
 identity conflicts. Neither imported origin, repetition, timestamp nor a numerical
 path preference selects a winner. Unsupported prefixes remain retained and have
-no active route effect; unknown fields are not silently discarded.
+no active route effect; unknown fields are refused, not silently discarded.
 
 ## Explicit generation boundaries and completion
 

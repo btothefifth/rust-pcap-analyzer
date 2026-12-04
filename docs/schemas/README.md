@@ -161,9 +161,13 @@ the outputs without a file here are listed by the gate, not failed; none is
 listed now.
 
 The files describe what this tool writes. A route-evidence document a caller
-hands the library is checked by its reader instead. The reader refuses unknown
-members at the document, route and attribute level, but retains the values it
-does not interpret as given; see [STATUS](../STATUS.md).
+hands the library is held to the same files by its reader:
+`crates/bgp/src/rib/legacy/candidate_state/shape.rs` is the typed shape of
+`bgp.route-evidence.v2` and of the documents it nests, a test holds it to these
+files, and the reader refuses any member or value outside it and retains the
+document rebuilt from the checked values. Where the crate has a closed
+vocabulary for a member a file types only as a string, the reader also
+requires one of its spellings.
 
 Structural validation does not check source identity, hash chains, cross-field
 ranges, raw packet bytes, ordered state transitions, provenance, semantic replay
