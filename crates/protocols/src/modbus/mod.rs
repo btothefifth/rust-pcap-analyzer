@@ -2,6 +2,7 @@
 //! Roles are explicit configuration, not guesses based on TCP initiator.
 pub mod fields;
 pub(crate) mod pdu;
+pub mod probe;
 pub mod transaction;
 use crate::dnp3::ProtocolIssue;
 use crate::provenance::EvidenceBytes;

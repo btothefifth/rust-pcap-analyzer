@@ -10,6 +10,7 @@ pub mod confirm;
 pub mod link;
 pub mod objects;
 pub mod opacity;
+pub mod probe;
 mod transport;
 pub mod workflow;
 

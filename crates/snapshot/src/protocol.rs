@@ -5,11 +5,11 @@
 //! gaps or UDP datagrams to obtain a match. The engine's configured-port policy
 //! is selected by detection.rs: all content matches are retained; configured
 //! ports are an explicitly reported compatibility fallback, not authentication.
-use crate::dnp3::crc16_dnp;
 use crate::{Error, ErrorCode, Result};
 
 // The probe model lives in `pcap-evidence-protocols`; `ProtocolProbe` is its
 // `Probe` trait under the name this crate has always exported.
+pub use pcap_evidence_protocols::{dnp3::probe::Dnp3Probe, modbus::probe::ModbusProbe};
 pub use pcap_evidence_protocols::{
     Probe as ProtocolProbe, ProbeInput, ProbeObservation, ProbeResult, ProbeStrength,
     ProbeTransport,
@@ -105,106 +105,5 @@ impl ProbeRegistry {
         // Return every result in registration order. Never silently pick a winner
         // when several probes match the same input.
         Ok(output)
-    }
-}
-
-pub struct Dnp3Probe;
-impl ProtocolProbe for Dnp3Probe {
-    fn name(&self) -> &'static str {
-        "dnp3_link_crc"
-    }
-    fn probe(&self, input: &ProbeInput<'_>) -> ProbeResult {
-        let b = input.prefix;
-        if b.is_empty() {
-            return ProbeResult::NeedMore { minimum_total: 2 };
-        }
-        if b[0] != 0x05 {
-            return ProbeResult::NoMatch;
-        }
-        if b.len() < 2 {
-            return ProbeResult::NeedMore { minimum_total: 2 };
-        }
-        if b[1] != 0x64 {
-            return ProbeResult::NoMatch;
-        }
-        if b.len() < 3 {
-            return ProbeResult::NeedMore { minimum_total: 3 };
-        }
-        if b[2] < 5 {
-            return ProbeResult::NoMatch;
-        }
-        if b.len() < 10 {
-            return ProbeResult::NeedMore { minimum_total: 10 };
-        }
-        if crc16_dnp(&b[..8]) != u16::from_le_bytes([b[8], b[9]]) {
-            return ProbeResult::NoMatch;
-        }
-        let user_len = usize::from(b[2]) - 5;
-        let total = 10 + user_len + 2 * user_len.div_ceil(16);
-        if b.len() < total {
-            return ProbeResult::NeedMore {
-                minimum_total: total,
-            };
-        }
-        let mut at = 10;
-        let mut remaining = user_len;
-        while remaining > 0 {
-            let count = remaining.min(16);
-            if crc16_dnp(&b[at..at + count])
-                != u16::from_le_bytes([b[at + count], b[at + count + 1]])
-            {
-                return ProbeResult::NoMatch;
-            }
-            at += count + 2;
-            remaining -= count;
-        }
-        ProbeResult::Match {
-            protocol: "dnp3",
-            strength: ProbeStrength::CompleteFrameChecksums,
-            examined_bytes: total,
-            reason: "complete_link_frame_with_valid_header_and_data_crcs",
-        }
-    }
-}
-
-pub struct ModbusProbe;
-impl ProtocolProbe for ModbusProbe {
-    fn name(&self) -> &'static str {
-        "modbus_tcp_mbap"
-    }
-    fn probe(&self, input: &ProbeInput<'_>) -> ProbeResult {
-        if input.transport != ProbeTransport::Tcp {
-            return ProbeResult::NoMatch;
-        }
-        let b = input.prefix;
-        if b.len() < 4 {
-            return ProbeResult::NeedMore { minimum_total: 4 };
-        }
-        if b[2..4] != [0, 0] {
-            return ProbeResult::NoMatch;
-        }
-        if b.len() < 6 {
-            return ProbeResult::NeedMore { minimum_total: 6 };
-        }
-        let length = usize::from(u16::from_be_bytes([b[4], b[5]]));
-        if !(2..=254).contains(&length) {
-            return ProbeResult::NoMatch;
-        }
-        let total = 6 + length;
-        if b.len() < total {
-            return ProbeResult::NeedMore {
-                minimum_total: total,
-            };
-        }
-        let function = b[7] & 0x7f;
-        if function == 0 {
-            return ProbeResult::NoMatch;
-        }
-        ProbeResult::Match {
-            protocol: "modbus",
-            strength: ProbeStrength::HeaderStructure,
-            examined_bytes: total,
-            reason: "plausible_complete_mbap_frame_not_a_unique_protocol_signature",
-        }
     }
 }
