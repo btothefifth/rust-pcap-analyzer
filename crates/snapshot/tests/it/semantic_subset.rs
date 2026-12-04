@@ -2,6 +2,7 @@ use pcap_evidence::modbus::Role;
 use pcap_evidence::provenance::{EvidenceBytes, PacketId};
 use pcap_evidence::semantics::{self, dnp3, modbus, Limits, Status, Value};
 use pcap_evidence::tcp::{OverlapPolicy, StreamAssembler};
+use pcap_evidence_testkit::json;
 
 fn ev(data: &[u8]) -> EvidenceBytes {
     EvidenceBytes::from_packet(
@@ -240,10 +241,10 @@ fn semantic_witness_spans_cross_packet_boundary_exactly() {
     );
     b.append(&c, 100).unwrap();
     let r = dn(&b);
-    let j = r.json().unwrap().encode();
-    assert!(j.contains("\"frame\":\"2\""));
-    assert!(j.contains("\"packet_start\":\"60\""));
-    assert!(j.contains("\"value\":\"4660\""));
+    let j = json::document(r.json().unwrap().encode());
+    assert!(j.any_member("frame", "2"));
+    assert!(j.any_member("packet_start", "60"));
+    assert!(j.any_member("value", "4660"));
 }
 #[test]
 fn invalid_provenance_is_not_laundered() {
@@ -321,8 +322,9 @@ fn modbus_unknown_role_retains_both_valid_echo_interpretations() {
     let b = adu(&[6, 0, 1, 0, 2]);
     let j = modbus::alternatives_json(&b, Role::Unknown, Limits::default()).encode();
     assert!(j.contains("unresolved_role"));
-    assert!(j.contains("\"context\":\"request\""));
-    assert!(j.contains("\"context\":\"response\""));
+    let j = json::document(j);
+    assert!(j.any_member("context", "request"));
+    assert!(j.any_member("context", "response"));
 }
 #[test]
 fn modbus_address_range_edges_are_checked() {
@@ -346,11 +348,9 @@ fn modbus_exception_is_not_successful_execution() {
     let r = modbus::decode(&b, Role::Response, Limits::default()).unwrap();
     assert_eq!(r.status(), Status::DecodedSubset);
     assert_eq!(values(&r, "exception_code"), vec![&Value::Unsigned(2)]);
-    assert!(r
-        .json()
-        .unwrap()
-        .encode()
-        .contains("\"device_effect_established\":false"));
+    assert!(
+        json::document(r.json().unwrap().encode()).any_member("device_effect_established", &false)
+    );
 }
 #[test]
 fn modbus_requires_exact_one_mbap_message() {

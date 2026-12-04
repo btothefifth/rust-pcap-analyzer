@@ -4,7 +4,7 @@ use pcap_evidence::{
     protocol::{ProbeInput, ProbeResult, ProbeStrength},
     provenance::{EvidenceBytes, PacketId},
     sha256,
-    wire::{internet_checksum, Scope},
+    wire::Scope,
 };
 use pcap_evidence_stream::plugin::{
     AnalyzerLimits, AnalyzerPlugin, DatagramAnalyzer, DatagramInput, Output, ProtocolDetector,
@@ -15,6 +15,9 @@ use pcap_evidence_stream::{
     StreamConfig,
 };
 use pcap_evidence_stream::{network, protocols};
+use pcap_evidence_testkit::capture::{Pcap, LINKTYPE_ETHERNET};
+use pcap_evidence_testkit::json;
+use pcap_evidence_testkit::packet::{Ethernet, Ipv4, Udp, ETHERTYPE_IPV4};
 use std::io::{self, Read, Write};
 
 #[derive(Default)]
@@ -55,48 +58,18 @@ fn dns() -> Vec<u8> {
     b
 }
 fn ipv4(protocol: u8, payload: &[u8]) -> Vec<u8> {
-    let mut b = vec![0u8; 20];
-    b[0] = 0x45;
-    b[2..4].copy_from_slice(&((20 + payload.len()) as u16).to_be_bytes());
-    b[8] = 64;
-    b[9] = protocol;
-    b[12..16].copy_from_slice(&[10, 0, 0, 1]);
-    b[16..20].copy_from_slice(&[10, 0, 0, 2]);
-    let check = internet_checksum(&b);
-    b[10..12].copy_from_slice(&check.to_be_bytes());
-    b.extend_from_slice(payload);
-    b
+    Ipv4::new([10, 0, 0, 1], [10, 0, 0, 2], protocol).packet(payload)
 }
 fn ethernet(ip: &[u8]) -> Vec<u8> {
-    let mut b = vec![0; 12];
-    b.extend_from_slice(&[8, 0]);
-    b.extend_from_slice(ip);
-    b
+    Ethernet::new(ETHERTYPE_IPV4).frame(ip)
 }
 fn udp(payload: &[u8], src: u16, dst: u16) -> Vec<u8> {
-    let mut b = Vec::new();
-    b.extend_from_slice(&src.to_be_bytes());
-    b.extend_from_slice(&dst.to_be_bytes());
-    b.extend_from_slice(&((8 + payload.len()) as u16).to_be_bytes());
-    b.extend_from_slice(&[0, 0]);
-    b.extend_from_slice(payload);
-    ethernet(&ipv4(17, &b))
+    ethernet(&ipv4(17, &Udp::new(src, dst).datagram(payload)))
 }
 fn capture(packets: &[Vec<u8>]) -> Vec<u8> {
-    let mut b = Vec::new();
-    b.extend_from_slice(&0xa1b2c3d4u32.to_le_bytes());
-    b.extend_from_slice(&2u16.to_le_bytes());
-    b.extend_from_slice(&4u16.to_le_bytes());
-    for n in [0u32, 0, 65535, 1] {
-        b.extend_from_slice(&n.to_le_bytes());
-    }
-    for (i, p) in packets.iter().enumerate() {
-        for n in [1u32, i as u32, p.len() as u32, p.len() as u32] {
-            b.extend_from_slice(&n.to_le_bytes());
-        }
-        b.extend_from_slice(p);
-    }
-    b
+    Pcap::new(LINKTYPE_ETHERNET)
+        .packets(packets, |index| (1, index as u32))
+        .bytes()
 }
 fn analyze(b: &[u8], c: StreamConfig) -> (pcap_evidence_stream::Summary, Collect) {
     let registry = Registry::builtins(&c).unwrap();
@@ -315,10 +288,8 @@ fn ndjson_is_incremental_and_has_a_completion_binding() {
 #[test]
 fn json_counter_above_2_pow_53_is_a_string() {
     let e = Event::new(EventKind::Diagnostic, EvidenceStatus::Observed, Json::Null);
-    assert!(e
-        .json("x", (1u64 << 53) + 1)
-        .encode()
-        .contains("\"sequence\":\"9007199254740993\""));
+    assert!(json::document(e.json("x", (1u64 << 53) + 1).encode())
+        .any_member("sequence", "9007199254740993"));
 }
 #[test]
 fn ndjson_partial_write_poisoning() {

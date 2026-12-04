@@ -3,8 +3,7 @@ use pcap_evidence::provenance::{EvidenceBytes, PacketId};
 use pcap_evidence::tcp::{OverlapPolicy, StreamAssembler, StreamResult};
 use pcap_evidence::wire::{Checksum, Endpoint, Scope, TcpSegment};
 use pcap_evidence::Limits;
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::path::Path;
 pub fn fixture(name: &str) -> Vec<u8> {
     std::fs::read(
         Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -48,26 +47,12 @@ pub fn segment(seq: u32, ack: u32, flags: u8, data: &[u8], frame: u64) -> TcpSeg
         payload: evidence(data, frame),
     }
 }
+/// A Modbus/TCP ADU with transaction 42 and unit 1.
+pub fn adu(pdu: &[u8]) -> Vec<u8> {
+    pcap_evidence_testkit::modbus::adu(42, 1, pdu)
+}
 pub fn stream(data: &[u8]) -> StreamResult {
     let mut s = StreamAssembler::new(Some(1000), Limits::default());
     s.push(1001, evidence(data, 1)).unwrap();
     s.finish(OverlapPolicy::RejectConflict).unwrap()
-}
-static SERIAL: AtomicU64 = AtomicU64::new(0);
-pub struct Temp(pub PathBuf);
-impl Temp {
-    pub fn new() -> Self {
-        let path = std::env::temp_dir().join(format!(
-            "pcap-evidence-test-{}-{}",
-            std::process::id(),
-            SERIAL.fetch_add(1, Ordering::Relaxed)
-        ));
-        std::fs::create_dir(&path).unwrap();
-        Self(path)
-    }
-}
-impl Drop for Temp {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
 }

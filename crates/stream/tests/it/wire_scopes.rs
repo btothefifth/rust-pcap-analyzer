@@ -8,6 +8,9 @@ use pcap_evidence_stream::{
     analyze_reader, network, Event, EventKind, EventSink, EvidenceStatus, Registry, Result,
     StreamConfig,
 };
+use pcap_evidence_testkit::capture::Pcap;
+use pcap_evidence_testkit::json;
+use pcap_evidence_testkit::packet::{internet_checksum, ipv6_address, Ipv4, Ipv6, Udp};
 
 fn scope() -> Scope {
     Scope {
@@ -35,45 +38,19 @@ fn sll2(ether_type: u16, nic: u32, payload: &[u8]) -> Vec<u8> {
     data
 }
 fn ipv4_udp() -> Vec<u8> {
-    let mut ip = vec![0; 20];
-    ip[0] = 0x45;
-    ip[2..4].copy_from_slice(&28u16.to_be_bytes());
-    ip[8] = 64;
-    ip[9] = 17;
-    ip[12..16].copy_from_slice(&[10, 0, 0, 1]);
-    ip[16..20].copy_from_slice(&[10, 0, 0, 2]);
-    let check = wire::internet_checksum(&ip);
-    ip[10..12].copy_from_slice(&check.to_be_bytes());
-    ip.extend_from_slice(&[0, 1, 0, 2, 0, 8, 0, 0]);
-    ip
+    Ipv4::new([10, 0, 0, 1], [10, 0, 0, 2], 17).packet(&Udp::new(1, 2).datagram(&[]))
 }
 fn ipv6_routed_udp() -> Vec<u8> {
-    let mut ip = vec![0; 40];
-    ip[0] = 0x60;
-    ip[4..6].copy_from_slice(&32u16.to_be_bytes());
-    ip[6] = 43;
-    ip[8..24].copy_from_slice(
-        &"2001:db8::1"
-            .parse::<std::net::Ipv6Addr>()
-            .unwrap()
-            .octets(),
-    );
-    ip[24..40].copy_from_slice(
-        &"2001:db8::2"
-            .parse::<std::net::Ipv6Addr>()
-            .unwrap()
-            .octets(),
-    );
-    ip.extend_from_slice(&[17, 2, 2, 1, 0, 0, 0, 0]);
-    ip.extend_from_slice(
-        &"2001:db8::3"
-            .parse::<std::net::Ipv6Addr>()
-            .unwrap()
-            .octets(),
-    );
+    // A type 2 routing header through ::3, then UDP ports 1 and 2 with no payload.
+    let mut payload = vec![17, 2, 2, 1, 0, 0, 0, 0];
+    payload.extend_from_slice(&ipv6_address("2001:db8::3"));
     // Independent sum with final destination ::3 is 0x5b9a.
-    ip.extend_from_slice(&[0, 1, 0, 2, 0, 8, 0xa4, 0x65]);
-    ip
+    payload.extend_from_slice(&[0, 1, 0, 2, 0, 8, 0xa4, 0x65]);
+    Ipv6 {
+        hop_limit: 0,
+        ..Ipv6::new(ipv6_address("2001:db8::1"), ipv6_address("2001:db8::2"), 43)
+    }
+    .packet(&payload)
 }
 fn ipv6_icmp(routed: bool) -> Vec<u8> {
     let mut ip = ipv6_routed_udp();
@@ -83,7 +60,7 @@ fn ipv6_icmp(routed: bool) -> Vec<u8> {
     pseudo.extend_from_slice(&8u32.to_be_bytes());
     pseudo.extend_from_slice(&[0, 0, 0, 58]);
     pseudo.extend_from_slice(&ip[64..72]);
-    let checksum = wire::internet_checksum(&pseudo);
+    let checksum = internet_checksum(&pseudo);
     ip[66..68].copy_from_slice(&checksum.to_be_bytes());
     if !routed {
         let message = ip[64..72].to_vec();
@@ -95,20 +72,9 @@ fn ipv6_icmp(routed: bool) -> Vec<u8> {
     ip
 }
 fn capture(link: u32, packets: &[Vec<u8>]) -> Vec<u8> {
-    let mut bytes = vec![];
-    bytes.extend_from_slice(&0xa1b2c3d4u32.to_le_bytes());
-    bytes.extend_from_slice(&2u16.to_le_bytes());
-    bytes.extend_from_slice(&4u16.to_le_bytes());
-    for value in [0, 0, 65_535, link] {
-        bytes.extend_from_slice(&value.to_le_bytes());
-    }
-    for (frame, packet) in packets.iter().enumerate() {
-        for value in [1, frame as u32, packet.len() as u32, packet.len() as u32] {
-            bytes.extend_from_slice(&value.to_le_bytes());
-        }
-        bytes.extend_from_slice(packet);
-    }
-    bytes
+    Pcap::new(link)
+        .packets(packets, |index| (1, index as u32))
+        .bytes()
 }
 #[derive(Default)]
 struct Collect(Vec<Event>);
@@ -165,8 +131,8 @@ fn sll2_scope_survives_direct_and_mpls_decode_and_real_stream_keys() {
             .filter(|event| event.kind == EventKind::FlowStart)
             .collect();
         assert_eq!(starts.len(), 2);
-        assert!(starts[0].data.encode().contains("\"link_interface\":2"));
-        assert!(starts[1].data.encode().contains("\"link_interface\":3"));
+        assert!(json::document(starts[0].data.encode()).any_member("link_interface", &2u64));
+        assert!(json::document(starts[1].data.encode()).any_member("link_interface", &3u64));
     }
 }
 
@@ -254,10 +220,10 @@ fn icmpv6_metadata_does_not_validate_unsupported_checksum_operands() {
     let decoded = wire::decode_packet(229, &routed, id(1), scope()).unwrap();
     assert_eq!(decoded.checksum_context, ChecksumContext::Unsupported);
     let (_, metadata) = network::transport_metadata(&decoded).unwrap().unwrap();
-    assert!(metadata.encode().contains("\"checksum_valid\":null"));
+    assert!(json::document(metadata.encode()).any_member("checksum_valid", &json::Value::Null));
     let decoded = wire::decode_packet(229, &plain, id(2), scope()).unwrap();
     let (_, metadata) = network::transport_metadata(&decoded).unwrap().unwrap();
-    assert!(metadata.encode().contains("\"checksum_valid\":true"));
+    assert!(json::document(metadata.encode()).any_member("checksum_valid", &true));
 
     let bytes = capture(229, &[plain, routed]);
     for strict in [false, true] {
@@ -274,10 +240,7 @@ fn icmpv6_metadata_does_not_validate_unsupported_checksum_operands() {
             .filter(|e| e.protocol.as_deref() == Some("icmpv6"))
             .collect();
         assert_eq!(metadata.len(), if strict { 1 } else { 2 });
-        assert!(metadata[0]
-            .data
-            .encode()
-            .contains("\"checksum_valid\":true"));
+        assert!(json::document(metadata[0].data.encode()).any_member("checksum_valid", &true));
         assert_eq!(metadata[0].status, EvidenceStatus::Observed);
         if !strict {
             assert_eq!(metadata[1].status, EvidenceStatus::Unsupported);

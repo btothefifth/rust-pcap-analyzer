@@ -1,0 +1,15 @@
+[package]
+name = "pcap-evidence-testkit"
+version = "0.1.0"
+description = "Shared builders and typed assertions for this workspace's tests (dev-dependency only)"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "pcap_evidence_testkit"
+path = "src/lib.rs"
+
+[lints]
+workspace = true

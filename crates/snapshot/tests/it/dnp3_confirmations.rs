@@ -1,6 +1,5 @@
 //! Fixed independent wire fixtures plus mutations at the public evidence seam.
 //! These tests do not use the candidate implementation to compute expected keys.
-use crate::common;
 use pcap_evidence::{
     correlate::{self, Dnp3ConfirmationCandidate, FragmentRef},
     dnp3::{self, Dnp3Result, MessageClass},
@@ -13,22 +12,19 @@ use pcap_evidence::{
     tcp::{StreamChunk, StreamResult},
     ErrorCode, Limits,
 };
+use pcap_evidence_testkit::{cli, hex, json, scratch};
 
 const WIRES: &str = include_str!("../fixtures/dnp3_confirmations.hex");
-fn hex(text: &str) -> Vec<u8> {
-    (0..text.len())
-        .step_by(2)
-        .map(|p| u8::from_str_radix(&text[p..p + 2], 16).unwrap())
-        .collect()
-}
 fn wire(name: &str) -> Vec<u8> {
-    hex(WIRES
-        .lines()
-        .find_map(|line| {
-            let mut words = line.split_whitespace();
-            (words.next() == Some(name)).then(|| words.next().unwrap())
-        })
-        .unwrap())
+    hex::decode(
+        WIRES
+            .lines()
+            .find_map(|line| {
+                let mut words = line.split_whitespace();
+                (words.next() == Some(name)).then(|| words.next().unwrap())
+            })
+            .unwrap(),
+    )
 }
 fn id(frame: u64) -> PacketId {
     PacketId {
@@ -93,10 +89,11 @@ fn no_candidate(rows: &[Dnp3ConfirmationCandidate]) {
 }
 fn capture() -> Vec<u8> {
     let text = include_str!("../fixtures/dnp3_confirmations_capture.hex");
-    hex(text
-        .lines()
-        .find(|line| !line.starts_with('#') && !line.is_empty())
-        .unwrap())
+    hex::decode(
+        text.lines()
+            .find(|line| !line.starts_with('#') && !line.is_empty())
+            .unwrap(),
+    )
 }
 fn field<'a>(json: &'a Json, key: &str) -> &'a Json {
     let Json::Object(fields) = json else {
@@ -170,8 +167,14 @@ fn solicited_candidate_has_exact_fragment_and_crc_checked_header_witnesses() {
     );
     assert_eq!(confirm.packets, vec![id(10)]);
     assert_eq!(target.packets, vec![id(20)]);
-    assert_eq!(confirm.links[0].header.data(), &hex("056408c4000401009a19"));
-    assert_eq!(target.links[0].header.data(), &hex("05640a44010000046788"));
+    assert_eq!(
+        confirm.links[0].header.data(),
+        &hex::decode("056408c4000401009a19")
+    );
+    assert_eq!(
+        target.links[0].header.data(),
+        &hex::decode("05640a44010000046788")
+    );
     assert_eq!(confirm.links[0].header.spans()[0].packet_start, 54);
     assert_eq!(
         confirm.links[0].transport_header.spans()[0].packet_start,
@@ -373,9 +376,11 @@ fn confirmation_targets_one_application_fragment_not_the_message_first_sequence(
     );
     assert_eq!(rows[0].targets[0].witness.packets, vec![id(21)]);
     for fragment in &result.fragments {
-        let json = semantics::dnp3::fragment_json(fragment, semantics::Limits::default()).encode();
-        assert!(json.contains("\"status\":\"incomplete\""));
-        assert!(!json.contains("\"kind\":\"object_value\""));
+        let json = json::document(
+            semantics::dnp3::fragment_json(fragment, semantics::Limits::default()).encode(),
+        );
+        assert!(json.any_member("status", "incomplete"));
+        assert!(!json.any_member("kind", "object_value"));
     }
 }
 
@@ -678,10 +683,11 @@ fn object_payload_does_not_become_a_decoded_value_through_confirmation_correlati
         rows[0].targets[0].witness.header_bytes.data(),
         &[0xe5, 0x81, 0, 0]
     );
-    let objects =
+    let objects = json::document(
         semantics::dnp3::fragment_json(&data(&apps[1]).fragments[0], semantics::Limits::default())
-            .encode();
-    assert!(!objects.contains("\"kind\":\"object_value\""));
+            .encode(),
+    );
+    assert!(!objects.any_member("kind", "object_value"));
 }
 
 #[test]
@@ -842,9 +848,9 @@ fn fixed_capture_reaches_engine_and_deterministic_root_json_with_exact_timestamp
         && t.reason == "fragment_confirmation_observed_pairing_not_implemented"));
     let json = report::analysis(&a, false);
     assert_eq!(json, report::analysis(&b, false));
-    let encoded = json.encode();
-    assert!(encoded.contains("\"hex\":\"c500\""));
-    assert!(encoded.contains("\"hex\":\"e5810000\""));
+    let encoded = json::document(json.encode());
+    assert!(encoded.any_member("hex", "c500"));
+    assert!(encoded.any_member("hex", "e5810000"));
     let item = &array(field(&json, "dnp3_confirmation_candidates"))[0];
     assert_eq!(field(item, "acceptance_established"), &Json::Bool(false));
     assert_eq!(field(item, "device_effect_established"), &Json::Bool(false));
@@ -903,24 +909,21 @@ fn engine_limit_error_is_separate_and_survives_json_projection() {
 
 #[test]
 fn real_cli_emits_the_additive_section_without_changing_the_capture() {
-    let temp = common::Temp::new();
-    let path = temp.0.join("confirmations.pcap");
+    let temp = scratch!("snapshot");
+    let path = temp.join("confirmations.pcap");
     let bytes = capture();
     std::fs::write(&path, &bytes).unwrap();
-    let output = std::process::Command::new(env!("CARGO_BIN_EXE_pcap-evidence"))
-        .arg("analyze")
-        .arg(&path)
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
+    let output = cli::run(
+        env!("CARGO_BIN_EXE_pcap-evidence"),
+        [std::ffi::OsStr::new("analyze"), path.as_os_str()],
     );
-    let text = String::from_utf8(output.stdout).unwrap();
-    assert!(text.contains("\"dnp3_confirmation_candidates\":["));
-    assert!(text.contains("\"status\":\"candidate_confirmation\""));
-    assert!(text.contains("\"transaction_candidates\":["));
+    output.expect_success();
+    let report = json::document(&output.stdout);
+    assert_eq!(
+        report.str_at("dnp3_confirmation_candidates[0].status"),
+        "candidate_confirmation"
+    );
+    report.array_at("transaction_candidates");
     assert_eq!(std::fs::read(&path).unwrap(), bytes);
 }
 

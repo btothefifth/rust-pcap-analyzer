@@ -17,6 +17,7 @@ pcap-evidence-core = { path = "../core" }
 # Only the integration tests still name the snapshot crate.
 [dev-dependencies]
 pcap-evidence = { path = "../snapshot" }
+pcap-evidence-testkit = { path = "../testkit" }
 
 [[test]]
 name = "it"

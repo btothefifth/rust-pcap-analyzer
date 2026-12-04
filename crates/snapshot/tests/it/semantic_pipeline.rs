@@ -2,6 +2,7 @@ use pcap_evidence::{
     engine::{self, Config},
     report,
 };
+use pcap_evidence_testkit::json;
 fn capture(name: &str) -> Vec<u8> {
     std::fs::read(
         std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -36,10 +37,11 @@ fn snapshot_dnp_split_reordered_duplicate_retains_semantic_objects() {
     assert!(j.contains("function_name"));
     assert!(j.contains("control_semantics"));
     assert!(j.contains("confirmed_user_data") || j.contains("unconfirmed_user_data"));
-    assert!(j.contains("\"broadcast\":false"));
+    let typed = json::document(&j);
+    assert!(typed.any_member("broadcast", &false));
     assert!(j.contains("message_object_semantic_subset"));
     assert!(j.contains("lsb_zero_bit_position"));
-    assert!(j.contains("\"value\":\"9\""));
+    assert!(typed.any_member("value", "9"));
 }
 #[test]
 fn snapshot_dnp_gap_or_conflict_cannot_create_response_values() {
@@ -76,10 +78,13 @@ fn modbus_read_mapping_retains_conditional_boundary_and_both_witnesses() {
             analysis.transactions.iter().any(|t| t.status == status),
             "{status}"
         );
-        let json = report::analysis(&analysis, false).encode();
-        assert!(json.contains(&format!("\"read_mapping\":{{\"status\":\"{status}\"")));
-        assert!(json.contains("\"quantity\":9"));
-        assert!(json.contains("\"padding_checked\":true"));
+        let report = json::document(report::analysis(&analysis, false).encode());
+        assert!(report
+            .find_all("read_mapping")
+            .iter()
+            .any(|mapping| mapping.member_is("status", status)));
+        assert!(report.any_member("quantity", &9u64));
+        assert!(report.any_member("padding_checked", &true));
     }
 }
 
@@ -97,7 +102,9 @@ fn changed_modbus_references_cannot_retarget_a_mapping() {
     analysis.transactions[index].requests[0] = response;
     let report = report::analysis(&analysis, false).encode();
     assert!(!report.contains("read_mapping"));
-    assert!(report.contains("\"transaction_candidates\":[]"));
+    assert!(json::document(&report)
+        .array_at("transaction_candidates")
+        .is_empty());
     analysis.transactions[index].requests[0] = reference;
     assert!(report::analysis(&analysis, false)
         .encode()
