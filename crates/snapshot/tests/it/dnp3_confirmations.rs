@@ -3,16 +3,19 @@
 //! These tests do not use the candidate implementation to compute expected keys.
 use pcap_evidence::{
     correlate::{self, Dnp3ConfirmationCandidate, FragmentRef},
-    dnp3::{self, Dnp3Result},
     engine::{self, ApplicationAnalysis, ApplicationData, Config},
+    report,
+};
+use pcap_evidence_core::{
     json::Json,
     provenance::{EvidenceBytes, PacketId, SourceSpan},
-    report,
-    semantics::{self, dnp3_workflow as workflow},
     sha256,
     tcp::{StreamChunk, StreamResult},
     ErrorCode, Limits,
 };
+use pcap_evidence_protocols::dnp3::workflow;
+use pcap_evidence_protocols::dnp3::{self, Dnp3Result};
+use pcap_evidence_protocols::report as semantics;
 use pcap_evidence_testkit::{cli, hex, json, scratch};
 
 const WIRES: &str = include_str!("../fixtures/dnp3_confirmations.hex");
@@ -372,7 +375,11 @@ fn confirmation_targets_one_application_fragment_not_the_message_first_sequence(
     assert_eq!(rows[0].targets[0].witness.packets(), vec![id(21)]);
     for fragment in result.fragments() {
         let json = json::document(
-            semantics::dnp3::fragment_json(fragment, semantics::Limits::default()).encode(),
+            pcap_evidence_protocols::dnp3::objects::fragment_json(
+                fragment,
+                semantics::Limits::default(),
+            )
+            .encode(),
         );
         assert!(json.any_member("status", "incomplete"));
         assert!(!json.any_member("kind", "object_value"));
@@ -583,7 +590,7 @@ fn object_payload_does_not_become_a_decoded_value_through_confirmation_correlati
         &[0xe5, 0x81, 0, 0]
     );
     let objects = json::document(
-        semantics::dnp3::fragment_json(
+        pcap_evidence_protocols::dnp3::objects::fragment_json(
             &data(&apps[1]).fragments()[0],
             semantics::Limits::default(),
         )

@@ -4,7 +4,7 @@
 //! accessors below read it by key and panic on a missing key or a wrong type, so a
 //! change to the event layout fails this test instead of silently dropping a fact.
 use super::view::*;
-use pcap_evidence::json::Json;
+use pcap_evidence_core::json::Json;
 use pcap_evidence_stream::{
     analyze_reader, Event, EventKind, EventSink, EvidenceStatus, Registry, Result, StreamConfig,
 };

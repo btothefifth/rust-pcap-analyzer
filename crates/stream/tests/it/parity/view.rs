@@ -4,7 +4,7 @@
 //! identity (which frame, which flow, which datagram); the value carries what the engine
 //! said about it. Values never contain engine-private identifiers (flow indexes, session
 //! ids, event sequence numbers, the provisional packet namespace).
-use pcap_evidence::ErrorCode;
+use pcap_evidence_core::ErrorCode;
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::IpAddr;
 

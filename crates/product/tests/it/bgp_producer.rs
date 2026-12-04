@@ -1,9 +1,4 @@
 //! Fixed wire layouts and independent contract assertions; no device/RIB oracle.
-use pcap_evidence::{
-    json::Json,
-    provenance::{EvidenceBytes, PacketId},
-    sha256, ErrorCode,
-};
 use pcap_evidence_bgp::{
     analysis::association::{
         self as association, AssociationStatus, Coverage, DimensionRule, Dimensions, DirectionRule,
@@ -27,6 +22,11 @@ use pcap_evidence_bgp::{
     wire::RouteAction,
 };
 use pcap_evidence_core::depth::Limits;
+use pcap_evidence_core::{
+    json::Json,
+    provenance::{EvidenceBytes, PacketId},
+    sha256, ErrorCode,
+};
 
 const VECTORS: &str = include_str!("../fixtures/bgp_producer.hex");
 fn wire(name: &str) -> Vec<u8> {
@@ -169,7 +169,7 @@ fn atomic_error(
     meta: PcapMetadata,
     state: &mut SessionState,
     limits: &Limits,
-) -> pcap_evidence::Error {
+) -> pcap_evidence_core::Error {
     let before = state.clone();
     let error = pcap_evidence_bgp::session::decode::decode_pcap(
         &evidence(

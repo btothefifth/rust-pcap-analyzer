@@ -1,10 +1,12 @@
 //! Small native, source-backed test adapter. Arguments never invoke other tools.
-use pcap_evidence::{
+use pcap_evidence_core::{
     json::Json,
-    modbus::Role,
     provenance::{EvidenceBytes, PacketId},
-    semantics::{self, dnp3, modbus, Limits},
 };
+use pcap_evidence_protocols::dnp3::objects as dnp3;
+use pcap_evidence_protocols::modbus::fields as modbus;
+use pcap_evidence_protocols::modbus::Role;
+use pcap_evidence_protocols::report::{self as semantics, Limits};
 use std::io::{Read, Write};
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = std::env::args().skip(1).collect();
@@ -21,7 +23,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let b = EvidenceBytes::from_packet(
         &data,
         PacketId {
-            capture: pcap_evidence::sha256::digest(&data),
+            capture: pcap_evidence_core::sha256::digest(&data),
             frame: 1,
             record_offset: 0,
         },

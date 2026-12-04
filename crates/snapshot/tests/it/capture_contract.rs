@@ -1,9 +1,9 @@
 use crate::common;
 use common::*;
-use pcap_evidence::capture::*;
-use pcap_evidence::time::{Resolution, Timestamp};
-use pcap_evidence::writer::{copy_exact, PcapNgWriter, PcapWriter};
-use pcap_evidence::{ErrorCode, Limits};
+use pcap_evidence_core::capture::*;
+use pcap_evidence_core::time::{Resolution, Timestamp};
+use pcap_evidence_core::writer::{copy_exact, PcapNgWriter, PcapWriter};
+use pcap_evidence_core::{ErrorCode, Limits};
 use std::io::{self, Read};
 fn records(data: &[u8]) -> Vec<Record<'_>> {
     CaptureIter::new(data, Limits::default(), ParseMode::Strict)

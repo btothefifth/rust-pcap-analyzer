@@ -1,10 +1,5 @@
 //! Independent, tiny RFC 6793 and semantic-profile vectors. Complete meanings
 //! remain source-distinct through the captured and sealed imported consumers.
-use pcap_evidence::{
-    json::Json,
-    provenance::{EvidenceBytes, PacketId},
-    sha256,
-};
 use pcap_evidence_bgp::{
     import::mrt::container::{MrtLimits, MrtSource},
     pipeline::captured::CapturedSessionPipeline,
@@ -16,6 +11,11 @@ use pcap_evidence_bgp::{
     session::layout::SessionState, wire as bgp, wire::PcapMetadata, wire::PeerRelationship,
 };
 use pcap_evidence_core::depth::Limits;
+use pcap_evidence_core::{
+    json::Json,
+    provenance::{EvidenceBytes, PacketId},
+    sha256,
+};
 use pcap_evidence_testkit::scratch;
 use std::path::PathBuf;
 struct Scratch(pcap_evidence_testkit::scratch::Scratch);

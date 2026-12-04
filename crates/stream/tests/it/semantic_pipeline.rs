@@ -1,4 +1,4 @@
-use pcap_evidence::{json::Json, sha256};
+use pcap_evidence_core::{json::Json, sha256};
 use pcap_evidence_stream::{
     analyze_reader, Event, EventKind, EventSink, EvidenceStatus, Registry, Result, StreamConfig,
 };
@@ -120,10 +120,10 @@ fn streaming_default_provenance_still_reconstructs_original_message_bytes() {
     let b = capture("modbus_bits_valid.pcap");
     let out = run(&b, StreamConfig::default());
     let mut packets = std::collections::BTreeMap::new();
-    for rec in pcap_evidence::capture::CaptureIter::new(
+    for rec in pcap_evidence_core::capture::CaptureIter::new(
         &b,
-        pcap_evidence::Limits::default(),
-        pcap_evidence::capture::ParseMode::Strict,
+        pcap_evidence_core::Limits::default(),
+        pcap_evidence_core::capture::ParseMode::Strict,
     )
     .unwrap()
     {
@@ -243,9 +243,9 @@ fn field<'a>(value: &'a Json, name: &str) -> &'a Json {
 
 #[test]
 fn modbus_mapping_references_resolve_to_both_wire_values() {
-    use pcap_evidence::{
+    use pcap_evidence::engine::{self, ApplicationData};
+    use pcap_evidence_core::{
         capture::{CaptureIter, ParseMode},
-        engine::{self, ApplicationData},
         provenance::SourceSpan,
     };
     let bytes = capture("modbus_bits_valid.pcap");
@@ -594,7 +594,7 @@ fn dropped_tcp_data_only_invalidates_plausible_modbus_generations() {
                 let total = (tail.len() - 14) as u16;
                 tail[16..18].copy_from_slice(&total.to_be_bytes());
                 tail[24..26].fill(0);
-                let sum = pcap_evidence::wire::internet_checksum(&tail[14..34]);
+                let sum = pcap_evidence_core::wire::internet_checksum(&tail[14..34]);
                 tail[24..26].copy_from_slice(&sum.to_be_bytes());
                 snapped_length = Some(tail.len() as u32);
                 tail.truncate(54);
@@ -617,7 +617,7 @@ fn dropped_tcp_data_only_invalidates_plausible_modbus_generations() {
             limits.window_payload = 4096;
         }
         if case.starts_with("fin-") || case.ends_with("options") {
-            limits.base.checksum_policy = pcap_evidence::wire::ChecksumPolicy::RequireValid;
+            limits.base.checksum_policy = pcap_evidence_core::wire::ChecksumPolicy::RequireValid;
         }
         let snapshot = pcap_evidence::engine::analyze(&raw, limits.base.clone()).unwrap();
         assert_eq!(
@@ -726,7 +726,7 @@ fn tunneled_control_uses_the_fragment_set_disposition_in_both_orders() {
             frames.extend(exchange(17, 17));
             let mut config = StreamConfig::default();
             config.base.modbus_ports = vec![2000];
-            config.base.checksum_policy = pcap_evidence::wire::ChecksumPolicy::RequireValid;
+            config.base.checksum_policy = pcap_evidence_core::wire::ChecksumPolicy::RequireValid;
             config.base.limits.max_fragments_per_set = cap;
             let out = run(&capture(&frames), config);
             let addresses = mapping_addresses(
@@ -856,7 +856,7 @@ fn fragmented_fin_extent_matches_the_retained_stream_end() {
             let bytes = capture(&frames);
             let mut config = StreamConfig::default();
             config.base.modbus_ports = vec![2000];
-            config.base.checksum_policy = pcap_evidence::wire::ChecksumPolicy::RequireValid;
+            config.base.checksum_policy = pcap_evidence_core::wire::ChecksumPolicy::RequireValid;
             config.window_packets = slots;
             let root = pcap_evidence::engine::analyze(&bytes, config.base.clone()).unwrap();
             let report = pcap_evidence::report::analysis(&root, false);
@@ -1025,7 +1025,7 @@ fn window_cut_accounts_for_pending_and_omitted_tcp_headers() {
             count == 0
         );
     }
-    config.base.checksum_policy = pcap_evidence::wire::ChecksumPolicy::RequireValid;
+    config.base.checksum_policy = pcap_evidence_core::wire::ChecksumPolicy::RequireValid;
     for valid in [true, false] {
         let mut segment = tail.clone();
         if !valid {
@@ -1066,7 +1066,7 @@ fn strict_checksum_adjudication_releases_only_completed_reassembly() {
     tail[50] ^= 1;
     let mut config = StreamConfig::default();
     config.base.modbus_ports = vec![2000];
-    config.base.checksum_policy = pcap_evidence::wire::ChecksumPolicy::RequireValid;
+    config.base.checksum_policy = pcap_evidence_core::wire::ChecksumPolicy::RequireValid;
     let first = ipv4_fragment(&tail, 0..24, true);
     let last = ipv4_fragment(&tail, 24..32, false);
     let routed_first = tiny_capture::routed_ipv4(&first);
@@ -1228,7 +1228,7 @@ fn ipv6_tunnel_loss_survives_fragment_set_refusal() {
             ..StreamConfig::default()
         };
         config.base.limits.max_fragment_sets = slots;
-        config.base.checksum_policy = pcap_evidence::wire::ChecksumPolicy::RequireValid;
+        config.base.checksum_policy = pcap_evidence_core::wire::ChecksumPolicy::RequireValid;
         let events = run(capture, config).events;
         let refused = events
             .iter()
@@ -1253,7 +1253,7 @@ fn ipv6_tunnel_loss_survives_fragment_set_refusal() {
 
 #[test]
 fn gre_checksum_rejection_resolves_only_completed_fragment_sets() {
-    use pcap_evidence::wire::internet_checksum;
+    use pcap_evidence_core::wire::internet_checksum;
     use tiny_capture::{capture, ipv4_fragment, tcp, tunneled};
     let req = [0, 1, 0, 0, 0, 6, 1, 3, 0, 9, 0, 1];
     let rsp = [0, 1, 0, 0, 0, 5, 1, 3, 2, 0x12, 0x34];
@@ -1288,7 +1288,7 @@ fn gre_checksum_rejection_resolves_only_completed_fragment_sets() {
         frames.extend(tail);
         let mut config = StreamConfig::default();
         config.base.modbus_ports = vec![2000];
-        config.base.checksum_policy = pcap_evidence::wire::ChecksumPolicy::RequireValid;
+        config.base.checksum_policy = pcap_evidence_core::wire::ChecksumPolicy::RequireValid;
         let events = run(&capture(&frames), config).events;
         assert_eq!(
             events
@@ -1338,7 +1338,7 @@ fn snapped_opening_syn_uses_the_observed_initial_sequence_number() {
 
 #[test]
 fn snapped_vxlan_respects_the_outer_ipv6_udp_checksum_policy() {
-    use pcap_evidence::wire::{internet_checksum, ChecksumPolicy};
+    use pcap_evidence_core::wire::{internet_checksum, ChecksumPolicy};
     use tiny_capture::{capture, tcp, tunneled};
     let wrap = |reverse, inner: Vec<u8>| {
         let outer = tunneled("vxlan", 7, reverse, &inner);
@@ -1626,7 +1626,7 @@ fn rejected_reassembly_returns_the_window_slot_before_the_response() {
         frames.push(tcp(true, 501, 113, 0x18, &rsp));
         let mut c = StreamConfig::default();
         c.base.modbus_ports = vec![2000];
-        c.base.checksum_policy = pcap_evidence::wire::ChecksumPolicy::RequireValid;
+        c.base.checksum_policy = pcap_evidence_core::wire::ChecksumPolicy::RequireValid;
         c.window_packets = 4;
         let events = run(&capture(&frames), c).events;
         assert_eq!(
@@ -1672,7 +1672,7 @@ fn definitive_fragment_rejection_restores_window_activity() {
             };
             c.base.idle_timeout_ns = idle_secs * 1_000_000_000;
             c.base.modbus_ports = vec![2000];
-            c.base.checksum_policy = pcap_evidence::wire::ChecksumPolicy::RequireValid;
+            c.base.checksum_policy = pcap_evidence_core::wire::ChecksumPolicy::RequireValid;
             let events = run(&capture(&frames), c).events;
             assert_eq!(
                 events
@@ -1877,7 +1877,7 @@ mod provisional_transport {
 
     #[test]
     fn pending_tunnel_checksums_use_the_covered_udp_bytes() {
-        use pcap_evidence::wire::{internet_checksum, ChecksumPolicy};
+        use pcap_evidence_core::wire::{internet_checksum, ChecksumPolicy};
 
         let wrap = |frame: Vec<u8>, reverse| tiny_capture::tunneled("vxlan", 7, reverse, &frame);
         let exchange = [
@@ -1948,7 +1948,7 @@ mod provisional_transport {
             frames.extend(tail);
             let mut c = config();
             c.idle_frames = 1;
-            c.base.checksum_policy = pcap_evidence::wire::ChecksumPolicy::RequireValid;
+            c.base.checksum_policy = pcap_evidence_core::wire::ChecksumPolicy::RequireValid;
             assert_pair(&capture(&frames), c, paired);
         }
     }
@@ -2098,7 +2098,7 @@ mod provisional_transport {
                         c.base.limits.max_fragments_per_set = 1;
                         if strict {
                             c.base.checksum_policy =
-                                pcap_evidence::wire::ChecksumPolicy::RequireValid;
+                                pcap_evidence_core::wire::ChecksumPolicy::RequireValid;
                         }
                         let events = run(&capture(&frames), c).events;
                         assert!(events
@@ -2615,7 +2615,7 @@ mod provisional_transport {
                 }
                 let mut c = config();
                 c.base.idle_timeout_ns = 5_000_000;
-                c.base.checksum_policy = pcap_evidence::wire::ChecksumPolicy::RequireValid;
+                c.base.checksum_policy = pcap_evidence_core::wire::ChecksumPolicy::RequireValid;
                 let events = run(&source, c).events;
                 assert_eq!(
                     events

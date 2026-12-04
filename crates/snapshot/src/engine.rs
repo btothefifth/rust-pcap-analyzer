@@ -1,17 +1,17 @@
 //! Capture analysis, transport reconstruction, and protocol correlation.
-use crate::capture::{CaptureIter, PacketMeta, ParseMode, RecordKind};
 use crate::correlate::{AttemptMatch, Transaction};
-use crate::dnp3::{self, Dnp3Result};
-use crate::fragment::FragmentNotice;
-use crate::modbus::{self, ModbusResult, Role};
-use crate::provenance::PacketId;
-use crate::sha256;
-use crate::tcp::{FlowResult, OverlapPolicy};
-use crate::wire::{ChecksumPolicy, Endpoint};
-use crate::{Error, ErrorCode, Limits, Result};
+use pcap_evidence_core::capture::{CaptureIter, PacketMeta, ParseMode, RecordKind};
+use pcap_evidence_core::fragment::FragmentNotice;
 use pcap_evidence_core::pipeline::{
     Contexts, Decoder, EvictionPolicy, LayerWalk, NeverEvict, OnError, Overflow, Packet, WalkConfig,
 };
+use pcap_evidence_core::provenance::PacketId;
+use pcap_evidence_core::sha256;
+use pcap_evidence_core::tcp::{FlowResult, OverlapPolicy};
+use pcap_evidence_core::wire::{ChecksumPolicy, Endpoint};
+use pcap_evidence_core::{Error, ErrorCode, Limits, Result};
+use pcap_evidence_protocols::dnp3::{self, Dnp3Result};
+use pcap_evidence_protocols::modbus::{self, ModbusResult, Role};
 
 mod ledger;
 

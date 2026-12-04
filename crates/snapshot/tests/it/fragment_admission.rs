@@ -1,9 +1,9 @@
 //! Fragment reassembly identity, source order, deadlines and budget admission.
 use crate::common::*;
-use pcap_evidence::fragment::{FragmentOutcome, FragmentReassembler};
-use pcap_evidence::provenance::EvidenceBytes;
-use pcap_evidence::wire::{Checksum, Datagram, FragmentInfo};
-use pcap_evidence::Limits;
+use pcap_evidence_core::fragment::{FragmentOutcome, FragmentReassembler};
+use pcap_evidence_core::provenance::EvidenceBytes;
+use pcap_evidence_core::wire::{Checksum, Datagram, FragmentInfo};
+use pcap_evidence_core::Limits;
 
 fn fragment(frame: u64, offset: usize, more: bool, protocol: u8, bytes: &[u8]) -> Datagram {
     Datagram {
@@ -21,7 +21,7 @@ fn fragment(frame: u64, offset: usize, more: bool, protocol: u8, bytes: &[u8]) -
         }),
         payload: EvidenceBytes::from_packet(bytes, id(frame), 0),
         ip_checksum: Checksum::NotPresent,
-        checksum_context: pcap_evidence::wire::ChecksumContext::BaseAddresses,
+        checksum_context: pcap_evidence_core::wire::ChecksumContext::BaseAddresses,
     }
 }
 

@@ -1,11 +1,11 @@
 use crate::common;
 use common::*;
 use pcap_evidence::correlate;
-use pcap_evidence::dnp3::{self, MessageClass};
 use pcap_evidence::engine::{analyze, ApplicationAnalysis, ApplicationData, Config, Disposition};
-use pcap_evidence::modbus::{self, Role};
-use pcap_evidence::tcp::{OverlapPolicy, StreamAssembler};
-use pcap_evidence::{ErrorCode, Limits};
+use pcap_evidence_core::tcp::{OverlapPolicy, StreamAssembler};
+use pcap_evidence_core::{ErrorCode, Limits};
+use pcap_evidence_protocols::dnp3::{self, MessageClass};
+use pcap_evidence_protocols::modbus::{self, Role};
 use pcap_evidence_testkit::dnp3::{crc as independent_crc, user_data_frame as dnp_frame};
 
 #[test]

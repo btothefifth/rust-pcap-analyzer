@@ -1,12 +1,13 @@
 #![forbid(unsafe_code)]
-use pcap_evidence::capture::ParseMode;
 use pcap_evidence::engine::{self, Config};
 use pcap_evidence::index::{Index, VerifiedIndex};
-use pcap_evidence::json::Json;
-use pcap_evidence::publish::{read_bounded, write_new};
-use pcap_evidence::tcp::OverlapPolicy;
-use pcap_evidence::wire::ChecksumPolicy;
-use pcap_evidence::{correlate, report, sha256, Error, ErrorCode, Result};
+use pcap_evidence::{correlate, report};
+use pcap_evidence_core::capture::ParseMode;
+use pcap_evidence_core::json::Json;
+use pcap_evidence_core::publish::{read_bounded, write_new};
+use pcap_evidence_core::tcp::OverlapPolicy;
+use pcap_evidence_core::wire::ChecksumPolicy;
+use pcap_evidence_core::{sha256, Error, ErrorCode, Result};
 use std::collections::BTreeSet;
 use std::io::Write;
 use std::path::{Path, PathBuf};

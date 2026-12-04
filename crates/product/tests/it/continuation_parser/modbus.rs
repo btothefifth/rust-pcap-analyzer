@@ -39,7 +39,7 @@ fn modbus_coalesced_and_fragmented_input_preserve_values_and_packet_offsets() {
                             assert_eq!(item.report.evidence.data(), adu);
                             let encoded = item.report.json().encode();
                             assert!(encoded.contains("and_mask"));
-                            reports.push(pcap_evidence::sha256::digest(encoded.as_bytes()));
+                            reports.push(pcap_evidence_core::sha256::digest(encoded.as_bytes()));
                             Ok(())
                         },
                     )
@@ -112,7 +112,7 @@ fn modbus_many_packet_spans_survive_batch_and_byte_feeds() {
                                 }
                                 let encoded = item.report.encode().unwrap();
                                 assert!(encoded.contains("and_mask"));
-                                hashes.push(pcap_evidence::sha256::digest(encoded.as_bytes()));
+                                hashes.push(pcap_evidence_core::sha256::digest(encoded.as_bytes()));
                                 Ok(())
                             },
                         )

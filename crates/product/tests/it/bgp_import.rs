@@ -1,9 +1,4 @@
 //! Fixed expected boundaries for caller-asserted imports, not a reference RIB.
-use pcap_evidence::{
-    json::Json,
-    provenance::{EvidenceBytes, PacketId},
-    sha256, ErrorCode,
-};
 use pcap_evidence_bgp::rib::legacy::candidate_state::{
     CandidateApplyStatus, CandidateState, EffectKind, ImportScope, Observation,
 };
@@ -14,6 +9,11 @@ use pcap_evidence_bgp::{
     wire::PcapMetadata, wire::Prefix, wire::RouteAction,
 };
 use pcap_evidence_core::depth::Limits;
+use pcap_evidence_core::{
+    json::Json,
+    provenance::{EvidenceBytes, PacketId},
+    sha256, ErrorCode,
+};
 
 const HASH_A: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
 const HASH_B: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";

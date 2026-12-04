@@ -328,7 +328,7 @@ upstream precondition of deep continuation.
 
 ## Public API and output compatibility
 
-The new `pcap_evidence::semantics::dnp3_workflow` module provides:
+The new `pcap_evidence_protocols::dnp3::workflow` module provides:
 
 - `link(&EvidenceBytes, semantics::Limits)` and `application(...)`: bounded
   source-bound `Report` values for a complete link frame or complete APDU;

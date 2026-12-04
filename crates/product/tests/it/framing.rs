@@ -434,7 +434,7 @@ fn imap_numeric_untagged_replies_preserve_verb_spans() {
         let decoded = Protocol::Imap.decode(raw).unwrap();
         let field = decoded.fields.iter().find(|f| f.name == "verb").unwrap();
         assert_eq!(&raw[field.start..field.end], verb.as_bytes());
-        assert_eq!(field.value, pcap_evidence::json::Json::from(verb));
+        assert_eq!(field.value, pcap_evidence_core::json::Json::from(verb));
     }
     for raw in [b"* 23\r\n".as_slice(), b"* 23 NOPE\r\n", b"* 23 OK\r\n"] {
         assert!(Protocol::Imap.decode(raw).is_err());

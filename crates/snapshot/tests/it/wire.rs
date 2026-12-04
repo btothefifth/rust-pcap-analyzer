@@ -1,8 +1,8 @@
 use crate::common;
 use common::*;
-use pcap_evidence::capture::{CaptureIter, ParseMode};
-use pcap_evidence::wire::{self, *};
-use pcap_evidence::{ErrorCode, Limits};
+use pcap_evidence_core::capture::{CaptureIter, ParseMode};
+use pcap_evidence_core::wire::{self, *};
+use pcap_evidence_core::{ErrorCode, Limits};
 use pcap_evidence_testkit::capture::Pcap;
 use pcap_evidence_testkit::json;
 use pcap_evidence_testkit::packet::{ipv6_address, Ipv6};
@@ -263,7 +263,7 @@ fn ipv6_routing_checksum_operands_are_unsupported_instead_of_invalid() {
 
 #[test]
 fn checksum_context_survives_fragment_reassembly_and_post_fragment_extensions() {
-    use pcap_evidence::fragment::{FragmentOutcome, FragmentReassembler};
+    use pcap_evidence_core::fragment::{FragmentOutcome, FragmentReassembler};
     // Put a routing header before the fragment header, then split the UDP
     // datagram at eight bytes. The second fragment retains the same context.
     let extension = type2_routing(44);
@@ -366,7 +366,7 @@ fn sll2(ip: &[u8], interface: u32) -> Vec<u8> {
 
 #[test]
 fn sll2_interfaces_partition_real_fragment_reassembly_and_preserve_container_scope() {
-    use pcap_evidence::fragment::{FragmentOutcome, FragmentReassembler};
+    use pcap_evidence_core::fragment::{FragmentOutcome, FragmentReassembler};
     let mut first = packet()[14..42].to_vec();
     first[2..4].copy_from_slice(&28u16.to_be_bytes());
     first[4..6].copy_from_slice(&7u16.to_be_bytes());
@@ -429,7 +429,7 @@ fn sll2_interfaces_partition_real_fragment_reassembly_and_preserve_container_sco
 
 #[test]
 fn sll2_interfaces_partition_actual_tcp_generations() {
-    use pcap_evidence::tcp::{OverlapPolicy, TcpTracker};
+    use pcap_evidence_core::tcp::{OverlapPolicy, TcpTracker};
     let mut ip = packet()[14..34].to_vec();
     ip[2..4].copy_from_slice(&40u16.to_be_bytes());
     ip[9] = 6;

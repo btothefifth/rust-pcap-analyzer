@@ -1,16 +1,16 @@
 //! Deterministic JSON projections. Never emits decryption-secret bytes.
 //! Nanosecond times and signed sequence offsets use decimal strings, not floats.
-use crate::capture::{CaptureIter, PacketMeta, ParseMode, RecordKind};
 use crate::correlate::MessageRef;
-use crate::dnp3::ProtocolIssue;
 use crate::engine::{Analysis, ApplicationData, Disposition};
-use crate::json::Json as J;
-use crate::provenance::{EvidenceBytes, PacketId};
-use crate::sha256;
-use crate::tcp::StreamResult;
-use crate::time::{Resolution, Timestamp};
-use crate::wire::Endpoint;
-use crate::{Error, Limits, Result};
+use pcap_evidence_core::capture::{CaptureIter, PacketMeta, ParseMode, RecordKind};
+use pcap_evidence_core::json::Json as J;
+use pcap_evidence_core::provenance::{EvidenceBytes, PacketId};
+use pcap_evidence_core::sha256;
+use pcap_evidence_core::tcp::StreamResult;
+use pcap_evidence_core::time::{Resolution, Timestamp};
+use pcap_evidence_core::wire::Endpoint;
+use pcap_evidence_core::{Error, Limits, Result};
+use pcap_evidence_protocols::dnp3::ProtocolIssue;
 mod projection;
 use projection::{Output, Projection as P};
 
@@ -40,7 +40,7 @@ pub fn packet_id(id: &PacketId) -> J {
     ])
 }
 pub fn error(error: &Error) -> J {
-    crate::semantics::error_json(error)
+    pcap_evidence_protocols::report::error_json(error)
 }
 pub fn timestamp(time: Option<Timestamp>) -> J {
     time.map_or(J::Null, |t| {
@@ -490,9 +490,9 @@ fn snapshot_fields(
                                             ("raw", evidence(&message.raw, include_payload)),
                                             (
                                                 "semantic_subset",
-                                                crate::semantics::modbus::message_fields(
+                                                pcap_evidence_protocols::modbus::fields::message_fields(
                                                     message,
-                                                    crate::semantics::Limits::from_capture(limits),
+                                                    pcap_evidence_protocols::report::Limits::from_capture(limits),
                                                 )
                                                 .into(),
                                             ),
@@ -708,7 +708,7 @@ pub fn inspect(source: &[u8], limits: Limits, mode: ParseMode, include_payload: 
             RecordKind::Packet(p) => {
                 let (_, bytes) = record.packet().ok_or_else(|| {
                     Error::new(
-                        crate::ErrorCode::Invariant,
+                        pcap_evidence_core::ErrorCode::Invariant,
                         record.offset(),
                         "packet",
                         "missing parsed packet",
@@ -791,7 +791,7 @@ pub fn inspect(source: &[u8], limits: Limits, mode: ParseMode, include_payload: 
 }
 
 fn dnp3_data<'a>(
-    d: &'a crate::dnp3::Dnp3Result,
+    d: &'a pcap_evidence_protocols::dnp3::Dnp3Result,
     include_payload: bool,
     limits: &'a Limits,
 ) -> P<'a> {
@@ -868,11 +868,12 @@ fn dnp3_data<'a>(
                     ("broadcast", frame.broadcast().into()),
                     (
                         "destination_address_kind",
-                        crate::semantics::dnp3_workflow::address_kind(frame.destination()).into(),
+                        pcap_evidence_protocols::dnp3::workflow::address_kind(frame.destination())
+                            .into(),
                     ),
                     (
                         "broadcast_confirm_policy",
-                        crate::semantics::dnp3_workflow::broadcast_confirm_policy(
+                        pcap_evidence_protocols::dnp3::workflow::broadcast_confirm_policy(
                             frame.destination(),
                         )
                         .map_or(J::Null, J::from)
@@ -880,10 +881,12 @@ fn dnp3_data<'a>(
                     ),
                     (
                         "link_workflow",
-                        crate::semantics::as_json(crate::semantics::dnp3_workflow::link(
-                            frame.raw(),
-                            crate::semantics::Limits::from_capture(limits),
-                        ))
+                        pcap_evidence_protocols::report::as_json(
+                            pcap_evidence_protocols::dnp3::workflow::link(
+                                frame.raw(),
+                                pcap_evidence_protocols::report::Limits::from_capture(limits),
+                            ),
+                        )
                         .into(),
                     ),
                     ("raw", evidence(frame.raw(), false)),
@@ -899,7 +902,7 @@ fn dnp3_data<'a>(
                     ("function", fragment.function().into()),
                     (
                         "function_name",
-                        crate::dnp3::function_code(fragment.function())
+                        pcap_evidence_protocols::dnp3::function_code(fragment.function())
                             .as_str()
                             .into(),
                     ),
@@ -919,17 +922,19 @@ fn dnp3_data<'a>(
                     ("raw", evidence(fragment.raw(), include_payload)),
                     (
                         "application_workflow",
-                        crate::semantics::as_json(crate::semantics::dnp3_workflow::application(
-                            fragment.raw(),
-                            crate::semantics::Limits::from_capture(limits),
-                        ))
+                        pcap_evidence_protocols::report::as_json(
+                            pcap_evidence_protocols::dnp3::workflow::application(
+                                fragment.raw(),
+                                pcap_evidence_protocols::report::Limits::from_capture(limits),
+                            ),
+                        )
                         .into(),
                     ),
                     (
                         "message_object_semantic_subset",
-                        crate::semantics::dnp3::fragment_json(
+                        pcap_evidence_protocols::dnp3::objects::fragment_json(
                             fragment,
-                            crate::semantics::Limits::from_capture(limits),
+                            pcap_evidence_protocols::report::Limits::from_capture(limits),
                         )
                         .into(),
                     ),
@@ -945,7 +950,7 @@ fn dnp3_data<'a>(
                     ("function", message.function().into()),
                     (
                         "function_name",
-                        crate::dnp3::function_code(message.function())
+                        pcap_evidence_protocols::dnp3::function_code(message.function())
                             .as_str()
                             .into(),
                     ),
@@ -960,11 +965,11 @@ fn dnp3_data<'a>(
                     ("objects", evidence(message.objects(), include_payload)),
                     (
                         "object_semantic_subset",
-                        crate::semantics::dnp3::assembled_message_json(
+                        pcap_evidence_protocols::dnp3::objects::assembled_message_json(
                             message.objects(),
                             message.function(),
                             message.complete(),
-                            crate::semantics::Limits::from_capture(limits),
+                            pcap_evidence_protocols::report::Limits::from_capture(limits),
                         )
                         .into(),
                     ),

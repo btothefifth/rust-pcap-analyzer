@@ -1,4 +1,3 @@
-use pcap_evidence::sha256;
 use pcap_evidence_bgp::wire::PeerRelationship;
 use pcap_evidence_bgp::{
     import::mrt::container::MrtSource,
@@ -10,6 +9,7 @@ use pcap_evidence_bgp::{
     store::mrt_stream::{write_stream, MrtStreamLimits},
 };
 use pcap_evidence_core::depth::Limits;
+use pcap_evidence_core::sha256;
 use pcap_evidence_testkit::scratch;
 use std::{
     fs::OpenOptions,

@@ -1,4 +1,4 @@
-use pcap_evidence::{
+use pcap_evidence_core::{
     fragment::{FragmentOutcome, FragmentReassembler},
     provenance::{EvidenceBytes, PacketId},
     wire::{self, Checksum, ChecksumContext, ChecksumPolicy, Scope, Transport},

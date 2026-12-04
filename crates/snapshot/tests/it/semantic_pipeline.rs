@@ -118,7 +118,8 @@ fn changed_modbus_references_cannot_retarget_a_mapping() {
 
 #[test]
 fn modbus_decoder_failure_applies_only_to_its_capture_and_generation() {
-    use pcap_evidence::{correlate::transactions, Error, Limits};
+    use pcap_evidence::correlate::transactions;
+    use pcap_evidence_core::{Error, Limits};
     let analysis = engine::analyze(&capture("modbus_bits_valid.pcap"), Config::default()).unwrap();
     let mut failure = engine::ApplicationAnalysis {
         flow: analysis.transactions[0].flow,
@@ -172,12 +173,13 @@ fn moving_a_pair_to_another_flow_or_capture_invalidates_its_mapping() {
 
 #[test]
 fn partial_mbap_requires_one_capture_to_compete_with_a_pair() {
-    use pcap_evidence::{
-        correlate, modbus,
+    use pcap_evidence::correlate;
+    use pcap_evidence_core::{
         provenance::{EvidenceBytes, PacketId},
         tcp::{StreamChunk, StreamResult},
         Limits,
     };
+    use pcap_evidence_protocols::modbus;
     let snapshot = engine::analyze(&capture("modbus_bits_valid.pcap"), Default::default()).unwrap();
     let pair = snapshot
         .transactions
@@ -223,7 +225,8 @@ fn partial_mbap_requires_one_capture_to_compete_with_a_pair() {
 
 #[test]
 fn snapshot_line_enforces_a_shared_byte_budget_across_decoded_messages() {
-    use pcap_evidence::{detection, json::Json};
+    use pcap_evidence::detection;
+    use pcap_evidence_core::json::Json;
     for fixture in ["modbus_fc23_split.pcap", "dnp3_split_valid.pcap"] {
         let analysis = engine::analyze(&capture(fixture), Config::default()).unwrap();
         for include in [false, true] {
@@ -279,13 +282,11 @@ fn snapshot_line_enforces_a_shared_byte_budget_across_decoded_messages() {
 
 fn read_message(
     key: (u16, u8, u8),
-    role: pcap_evidence::modbus::Role,
+    role: pcap_evidence_protocols::modbus::Role,
     frame: u64,
-) -> pcap_evidence::modbus::ModbusMessage {
-    use pcap_evidence::{
-        modbus::{ModbusMessage, Role},
-        provenance::{EvidenceBytes, PacketId},
-    };
+) -> pcap_evidence_protocols::modbus::ModbusMessage {
+    use pcap_evidence_core::provenance::{EvidenceBytes, PacketId};
+    use pcap_evidence_protocols::modbus::{ModbusMessage, Role};
     let (tx, unit, function) = key;
     let [hi, lo] = tx.to_be_bytes();
     let mut adu = vec![hi, lo, 0, 0, 0, 6, unit, function];
@@ -308,9 +309,9 @@ fn edited_mbap_fields_compete_under_the_observed_key() {
     use pcap_evidence::{
         correlate::{transactions, MessageRef},
         engine::{ApplicationAnalysis, ApplicationData},
-        modbus::{ModbusResult, Role},
-        Limits,
     };
+    use pcap_evidence_core::Limits;
+    use pcap_evidence_protocols::modbus::{ModbusResult, Role};
 
     let wire = (1, 2, 3);
     for peer in [(11, 2, 3), (1, 12, 3), (1, 2, 4)] {
@@ -373,10 +374,9 @@ fn edited_pdu_shape_is_classified_like_a_fresh_observation() {
     use pcap_evidence::{
         correlate::transactions,
         engine::{ApplicationAnalysis, ApplicationData},
-        modbus::{ModbusMessage, ModbusResult, Role},
-        provenance::EvidenceBytes,
-        Limits,
     };
+    use pcap_evidence_core::{provenance::EvidenceBytes, Limits};
+    use pcap_evidence_protocols::modbus::{ModbusMessage, ModbusResult, Role};
     let key = (1, 2, 3);
     for role in [Role::Request, Role::Response] {
         let good = read_message(key, role, 1);
@@ -391,11 +391,11 @@ fn edited_pdu_shape_is_classified_like_a_fresh_observation() {
         let mut restored = fresh.clone();
         restored.raw = good.raw.clone();
         let matches_peer = |message: &ModbusMessage| match role {
-            Role::Request => pcap_evidence::modbus::response_matches(
+            Role::Request => pcap_evidence_protocols::modbus::response_matches(
                 message,
                 &read_message(key, Role::Response, 2),
             ),
-            Role::Response => pcap_evidence::modbus::response_matches(
+            Role::Response => pcap_evidence_protocols::modbus::response_matches(
                 &read_message(key, Role::Request, 2),
                 message,
             ),

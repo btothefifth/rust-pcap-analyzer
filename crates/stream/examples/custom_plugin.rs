@@ -1,10 +1,8 @@
 //! A complete, trusted UDP plugin registered without changing runner.rs.
 //! Example protocol only: ECHOX01 followed by arbitrary bytes. No network I/O.
 #![forbid(unsafe_code)]
-use pcap_evidence::{
-    json::Json,
-    protocol::{ProbeInput, ProbeResult, ProbeStrength, ProbeTransport},
-};
+use pcap_evidence::protocol::{ProbeInput, ProbeResult, ProbeStrength, ProbeTransport};
+use pcap_evidence_core::json::Json;
 use pcap_evidence_stream::plugin::{
     AnalyzerLimits, AnalyzerPlugin, DatagramAnalyzer, DatagramInput, Output, ProtocolDetector,
     StreamAnalyzer,

@@ -1,4 +1,4 @@
-use pcap_evidence::json::Json;
+use pcap_evidence_core::json::Json;
 
 fn samples() -> Vec<Json> {
     vec![

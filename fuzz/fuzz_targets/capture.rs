@@ -1,7 +1,7 @@
 #![no_main]
 use libfuzzer_sys::fuzz_target;
-use pcap_evidence::capture::{CaptureIter, ParseMode};
-use pcap_evidence::Limits;
+use pcap_evidence_core::capture::{CaptureIter, ParseMode};
+use pcap_evidence_core::Limits;
 fuzz_target!(|data: &[u8]| {
     let limits = Limits {
         max_input_bytes: 1024 * 1024,

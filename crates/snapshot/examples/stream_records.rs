@@ -1,6 +1,6 @@
 //! cargo run --example stream_records -- capture.pcapng
-use pcap_evidence::capture::{CaptureReader, ParseMode};
-use pcap_evidence::{Error, ErrorCode, Limits, Result};
+use pcap_evidence_core::capture::{CaptureReader, ParseMode};
+use pcap_evidence_core::{Error, ErrorCode, Limits, Result};
 use std::fs::File;
 fn main() -> Result<()> {
     let path = std::env::args_os()

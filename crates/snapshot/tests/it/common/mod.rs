@@ -1,8 +1,8 @@
 #![allow(dead_code)]
-use pcap_evidence::provenance::{EvidenceBytes, PacketId};
-use pcap_evidence::tcp::{OverlapPolicy, StreamAssembler, StreamResult};
-use pcap_evidence::wire::{Checksum, Endpoint, Scope, TcpSegment};
-use pcap_evidence::Limits;
+use pcap_evidence_core::provenance::{EvidenceBytes, PacketId};
+use pcap_evidence_core::tcp::{OverlapPolicy, StreamAssembler, StreamResult};
+use pcap_evidence_core::wire::{Checksum, Endpoint, Scope, TcpSegment};
+use pcap_evidence_core::Limits;
 use std::path::Path;
 pub fn fixture(name: &str) -> Vec<u8> {
     std::fs::read(

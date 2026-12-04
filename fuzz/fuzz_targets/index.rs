@@ -1,11 +1,11 @@
 #![no_main]
 mod support;
 use libfuzzer_sys::fuzz_target;
-use pcap_evidence::capture::Endian;
 use pcap_evidence::index::{Index, VerifiedIndex};
-use pcap_evidence::sha256;
-use pcap_evidence::time::Timestamp;
-use pcap_evidence::writer::PcapWriter;
+use pcap_evidence_core::capture::Endian;
+use pcap_evidence_core::sha256;
+use pcap_evidence_core::time::Timestamp;
+use pcap_evidence_core::writer::PcapWriter;
 fuzz_target!(|data: &[u8]| {
     if data.len() > 4096 {
         return;

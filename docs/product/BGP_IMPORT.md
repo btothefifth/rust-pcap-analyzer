@@ -178,7 +178,7 @@ select a generation or expire routes. State application is caller order only.
 ## Connecting the APIs
 
 ```rust
-use pcap_evidence::Result;
+use pcap_evidence_core::Result;
 use pcap_evidence_product::deep::{bgp, bgp_import, bgp_state, Limits};
 
 fn apply_import(

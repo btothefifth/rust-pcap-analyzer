@@ -5,7 +5,7 @@
 //! gaps or UDP datagrams to obtain a match. The engine's configured-port policy
 //! is selected by detection.rs: all content matches are retained; configured
 //! ports are an explicitly reported compatibility fallback, not authentication.
-use crate::{Error, ErrorCode, Result};
+use pcap_evidence_core::{Error, ErrorCode, Result};
 
 // The probe model lives in `pcap-evidence-protocols`; `ProtocolProbe` is its
 // `Probe` trait under the name this crate has always exported.

@@ -1,7 +1,7 @@
 #![no_main]
 mod support;
 use libfuzzer_sys::fuzz_target;
-use pcap_evidence::provenance::EvidenceBytes;
+use pcap_evidence_core::provenance::EvidenceBytes;
 fuzz_target!(|data: &[u8]| {
     if data.len() > 65536 {
         return;

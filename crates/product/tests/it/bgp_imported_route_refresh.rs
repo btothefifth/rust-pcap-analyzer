@@ -1,6 +1,5 @@
 //! Tiny independent RFC 7313 wire fixtures through sealed imported replay.
 //! These establish offline parsing/layout evidence, never endpoint processing.
-use pcap_evidence::{json::Json, sha256};
 use pcap_evidence_bgp::{
     import::bmp::container::{BmpLimits, BmpSource},
     import::mrt::container::{MrtLimits, MrtSource},
@@ -11,6 +10,7 @@ use pcap_evidence_bgp::{
     store::mrt_blob as bgp_mrt_store,
 };
 use pcap_evidence_core::depth::Limits;
+use pcap_evidence_core::{json::Json, sha256};
 use pcap_evidence_testkit::scratch;
 
 struct Scratch(pcap_evidence_testkit::scratch::Scratch);

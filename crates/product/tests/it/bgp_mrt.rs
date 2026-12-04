@@ -1,8 +1,3 @@
-use pcap_evidence::{
-    json::Json,
-    provenance::{EvidenceBytes, PacketId},
-    sha256,
-};
 use pcap_evidence_bgp::import::mrt::container::{
     AsnWidthSource, Bgp4mpPayload, MrtBatch, MrtBody, MrtLimits, MrtSource,
 };
@@ -12,6 +7,11 @@ use pcap_evidence_bgp::{
     wire::PcapMetadata,
 };
 use pcap_evidence_core::depth::Limits;
+use pcap_evidence_core::{
+    json::Json,
+    provenance::{EvidenceBytes, PacketId},
+    sha256,
+};
 
 fn record(seconds: u32, kind: u16, subtype: u16, body: &[u8]) -> Vec<u8> {
     pcap_evidence_testkit::bgp::mrt::record(seconds, kind, subtype, body)

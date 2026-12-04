@@ -2,15 +2,15 @@
 //! each ending in a terminal disposition.
 use super::{each_packet, fragment_notice, Config, Disposition, PacketObservation};
 use crate::datagram::DatagramAnalysis;
-use crate::fragment::FragmentNotice;
-use crate::sha256;
-use crate::tcp::{Assignment, FlowResult};
-use crate::wire::UdpDatagram;
-use crate::{Error, ErrorCode, Result};
+use pcap_evidence_core::fragment::FragmentNotice;
 use pcap_evidence_core::pipeline::{
     Arrival, Diagnostic, DiagnosticKind, LinkFrame, PacketDisposition, PacketObserver, PacketStart,
     TcpOutcome,
 };
+use pcap_evidence_core::sha256;
+use pcap_evidence_core::tcp::{Assignment, FlowResult};
+use pcap_evidence_core::wire::UdpDatagram;
+use pcap_evidence_core::{Error, ErrorCode, Result};
 
 /// How the snapshot reports a diagnostic kind.
 enum Rendering {
@@ -145,7 +145,7 @@ impl PacketObserver for Ledger<'_> {
 
     fn disposition(
         &mut self,
-        packet: crate::provenance::PacketId,
+        packet: pcap_evidence_core::provenance::PacketId,
         disposition: PacketDisposition,
     ) -> Result<()> {
         each_packet(&mut self.packets, &[packet], |p| {

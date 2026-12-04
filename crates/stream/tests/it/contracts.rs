@@ -1,7 +1,7 @@
 //! Native regression tests. Included in the handoff but NOT executed on its authoring host.
-use pcap_evidence::{
+use pcap_evidence::protocol::{ProbeInput, ProbeResult, ProbeStrength};
+use pcap_evidence_core::{
     json::Json,
-    protocol::{ProbeInput, ProbeResult, ProbeStrength},
     provenance::{EvidenceBytes, PacketId},
     sha256,
     wire::Scope,

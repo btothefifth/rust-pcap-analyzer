@@ -52,7 +52,8 @@ fn history_modbus_nested_interpretations_obey_field_budget() {
                 assert!(events
                     .iter()
                     .any(|event| event.any_member("code", "semantic_tail_spans")));
-                let digest = pcap_evidence::sha256::hex(&pcap_evidence::sha256::digest(&adu[8..]));
+                let digest =
+                    pcap_evidence_core::sha256::hex(&pcap_evidence_core::sha256::digest(&adu[8..]));
                 let expected = json::document(format!(
                     r#"{{"range":{{"start":"8","end":"14"}},"evidence":{{"sha256":"{digest}","spans":[]}}}}"#
                 ));

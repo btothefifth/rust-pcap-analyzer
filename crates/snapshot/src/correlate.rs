@@ -30,12 +30,12 @@ pub fn dnp3_confirmation_candidates(
     )
 }
 
-use crate::dnp3::MessageClass;
 use crate::engine::{Analysis, ApplicationAnalysis, ApplicationData};
-use crate::modbus::Role;
-use crate::provenance::PacketId;
-use crate::wire::Endpoint;
-use crate::{Error, ErrorCode, Limits, Result};
+use pcap_evidence_core::provenance::PacketId;
+use pcap_evidence_core::wire::Endpoint;
+use pcap_evidence_core::{Error, ErrorCode, Limits, Result};
+use pcap_evidence_protocols::dnp3::MessageClass;
+use pcap_evidence_protocols::modbus::Role;
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::IpAddr;
 
@@ -59,11 +59,11 @@ pub struct Transaction {
 pub(crate) struct ModbusPair {
     pub capture: [u8; 32],
     pub flow: usize,
-    pub generation: Option<(usize, crate::tcp::FlowKey)>,
+    pub generation: Option<(usize, pcap_evidence_core::tcp::FlowKey)>,
     pub refs: [MessageRef; 2],
     pub directions: [usize; 2],
-    pub bindings: [crate::modbus::MessageBinding; 2],
-    pub summaries: [crate::modbus::transaction::Summary; 2],
+    pub bindings: [pcap_evidence_protocols::modbus::MessageBinding; 2],
+    pub summaries: [pcap_evidence_protocols::modbus::transaction::Summary; 2],
 }
 #[derive(Default)]
 struct Group {
@@ -85,12 +85,13 @@ pub fn transactions(
 pub(crate) fn transactions_with_flows(
     applications: &[ApplicationAnalysis],
     limits: &Limits,
-    flows: &[crate::tcp::FlowResult],
+    flows: &[pcap_evidence_core::tcp::FlowResult],
 ) -> Result<Vec<Transaction>> {
     // Protocol, capture, flow, controller address/unit, outstation address, sequence/tx ID, function.
     type Key = (&'static str, [u8; 32], usize, u16, u16, u16, u8);
     let mut groups: BTreeMap<Key, Group> = BTreeMap::new();
-    let mut incomplete: BTreeMap<_, crate::modbus::CompetingEvidence<_>> = BTreeMap::new();
+    let mut incomplete: BTreeMap<_, pcap_evidence_protocols::modbus::CompetingEvidence<_>> =
+        BTreeMap::new();
     let mut failed_modbus_flows = BTreeSet::new();
     let mut output = Vec::new();
     let mut count = 0usize;
@@ -111,7 +112,7 @@ pub(crate) fn transactions_with_flows(
                         && application.direction <= 1
                         && application.protocol == "dnp3"
                     {
-                        crate::semantics::dnp3_workflow::message_direction(
+                        pcap_evidence_protocols::dnp3::workflow::message_direction(
                             result,
                             mi,
                             limits,
@@ -132,8 +133,10 @@ pub(crate) fn transactions_with_flows(
                         return Err(Error::limit("dnp3_correlation_work"));
                     }
                     let no_response = message.class() == MessageClass::Request
-                        && crate::dnp3::FunctionCode::from_wire(message.function())
-                            .suppresses_response();
+                        && pcap_evidence_protocols::dnp3::FunctionCode::from_wire(
+                            message.function(),
+                        )
+                        .suppresses_response();
                     if !message.complete()
                         || verified.is_err()
                         || no_response
@@ -217,7 +220,7 @@ pub(crate) fn transactions_with_flows(
                 }
                 let discontinuous = flows
                     .get(application.flow)
-                    .is_some_and(crate::tcp::FlowResult::has_transport_loss);
+                    .is_some_and(pcap_evidence_core::tcp::FlowResult::has_transport_loss);
                 for (mi, message) in result.messages.iter().enumerate() {
                     count += 1;
                     if count > limits.max_protocol_messages {
@@ -246,7 +249,7 @@ pub(crate) fn transactions_with_flows(
                                 .entry((capture, application.flow))
                                 .or_default()
                                 .record(
-                                    crate::modbus::observation_prefix(
+                                    pcap_evidence_protocols::modbus::observation_prefix(
                                         message.raw.data(),
                                         message.role,
                                     ),
@@ -341,7 +344,7 @@ pub(crate) fn transactions_with_flows(
                 &applications[response.application].data,
             ) {
                 (ApplicationData::Modbus(a), ApplicationData::Modbus(b)) => {
-                    match crate::modbus::pair_summaries(
+                    match pcap_evidence_protocols::modbus::pair_summaries(
                         &a.messages[request.message],
                         &b.messages[response.message],
                     ) {
@@ -639,6 +642,6 @@ pub fn apply_labels(analysis: &mut Analysis, text: &str) -> Result<()> {
     let labels = parse_labels(text, &analysis.config().limits)?;
     let matches = match_attempts(analysis, &labels)?;
     analysis.attempt_matches = matches;
-    analysis.labels_sha256 = Some(crate::sha256::digest(text.as_bytes()));
+    analysis.labels_sha256 = Some(pcap_evidence_core::sha256::digest(text.as_bytes()));
     Ok(())
 }

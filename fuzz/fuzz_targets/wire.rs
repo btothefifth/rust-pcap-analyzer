@@ -1,7 +1,7 @@
 #![no_main]
 mod support;
 use libfuzzer_sys::fuzz_target;
-use pcap_evidence::wire::{self, ChecksumPolicy, Scope, Transport};
+use pcap_evidence_core::wire::{self, ChecksumPolicy, Scope, Transport};
 fuzz_target!(|data: &[u8]| {
     if data.is_empty() || data.len() > 65536 {
         return;

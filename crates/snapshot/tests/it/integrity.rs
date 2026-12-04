@@ -3,11 +3,11 @@ use common::*;
 use pcap_evidence::correlate::{apply_labels, parse_labels, LABEL_HEADER};
 use pcap_evidence::engine::{analyze, Config};
 use pcap_evidence::index::{Index, VerifiedIndex};
-use pcap_evidence::json::Json;
-use pcap_evidence::publish::{read_bounded, write_new};
-use pcap_evidence::sha256::{self, Sha256};
-use pcap_evidence::time::{Resolution, Timestamp};
-use pcap_evidence::{ErrorCode, Limits};
+use pcap_evidence_core::json::Json;
+use pcap_evidence_core::publish::{read_bounded, write_new};
+use pcap_evidence_core::sha256::{self, Sha256};
+use pcap_evidence_core::time::{Resolution, Timestamp};
+use pcap_evidence_core::{ErrorCode, Limits};
 use pcap_evidence_testkit::scratch;
 
 #[test]
@@ -272,7 +272,7 @@ fn secrets_are_redacted_even_with_include_payload() {
     let json = pcap_evidence::report::inspect(
         &source,
         Limits::default(),
-        pcap_evidence::capture::ParseMode::Strict,
+        pcap_evidence_core::capture::ParseMode::Strict,
         true,
     )
     .unwrap()

@@ -1,5 +1,4 @@
 //! Tiny and virtual sources; no corpus, persistent large fixture, or packet IDs.
-use pcap_evidence::{json::Json, sha256};
 use pcap_evidence_bgp::{
     import::mrt::container::{MrtBatch, MrtLimits, MrtSource},
     store::mrt_blob::MrtReplayOptions,
@@ -7,6 +6,7 @@ use pcap_evidence_bgp::{
     store::mrt_stream_visit::{visit_verified, StreamEvent},
 };
 use pcap_evidence_core::depth::Limits;
+use pcap_evidence_core::{json::Json, sha256};
 use std::io::{self, Cursor, Read, Seek, SeekFrom, Write};
 fn source() -> MrtSource {
     MrtSource {
@@ -31,8 +31,8 @@ fn store(raw: &[u8]) -> Vec<u8> {
 }
 fn visit(
     raw: &[u8],
-    mut f: impl FnMut(StreamEvent<'_>) -> pcap_evidence::Result<()>,
-) -> pcap_evidence::Result<pcap_evidence_bgp::store::mrt_stream::StreamReceipt> {
+    mut f: impl FnMut(StreamEvent<'_>) -> pcap_evidence_core::Result<()>,
+) -> pcap_evidence_core::Result<pcap_evidence_bgp::store::mrt_stream::StreamReceipt> {
     visit_verified(
         &mut Cursor::new(store(raw)),
         &MrtStreamLimits::default(),

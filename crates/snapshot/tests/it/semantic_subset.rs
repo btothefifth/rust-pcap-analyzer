@@ -1,7 +1,9 @@
-use pcap_evidence::modbus::Role;
-use pcap_evidence::provenance::{EvidenceBytes, PacketId};
-use pcap_evidence::semantics::{self, dnp3, modbus, Limits, Status, Value};
-use pcap_evidence::tcp::{OverlapPolicy, StreamAssembler};
+use pcap_evidence_core::provenance::{EvidenceBytes, PacketId};
+use pcap_evidence_core::tcp::{OverlapPolicy, StreamAssembler};
+use pcap_evidence_protocols::dnp3::objects as dnp3;
+use pcap_evidence_protocols::modbus::fields as modbus;
+use pcap_evidence_protocols::modbus::Role;
+use pcap_evidence_protocols::report::{self as semantics, Limits, Status, Value};
 use pcap_evidence_testkit::json;
 
 fn ev(data: &[u8]) -> EvidenceBytes {
@@ -32,13 +34,13 @@ fn values<'a>(r: &'a semantics::Report<'_>, name: &str) -> Vec<&'a Value> {
         .map(|f| f.value())
         .collect()
 }
-fn root_message(raw: &EvidenceBytes, role: Role) -> pcap_evidence::modbus::ModbusMessage {
-    let mut s = StreamAssembler::new(Some(0), pcap_evidence::Limits::default());
+fn root_message(raw: &EvidenceBytes, role: Role) -> pcap_evidence_protocols::modbus::ModbusMessage {
+    let mut s = StreamAssembler::new(Some(0), pcap_evidence_core::Limits::default());
     s.push(1, raw.clone()).unwrap();
-    pcap_evidence::modbus::decode(
+    pcap_evidence_protocols::modbus::decode(
         &s.finish(OverlapPolicy::RejectConflict).unwrap(),
         role,
-        &pcap_evidence::Limits::default(),
+        &pcap_evidence_core::Limits::default(),
     )
     .unwrap()
     .messages
@@ -367,8 +369,12 @@ fn modbus_read_response_padding_checked_only_with_request_quantity() {
     let request = root_message(&adu(&[1, 0, 0, 0, 9]), Role::Request);
     let good = root_message(&adu(&[1, 2, 0xff, 1]), Role::Response);
     let bad = root_message(&adu(&[1, 2, 0xff, 0x81]), Role::Response);
-    assert!(pcap_evidence::modbus::response_matches(&request, &good));
-    assert!(!pcap_evidence::modbus::response_matches(&request, &bad));
+    assert!(pcap_evidence_protocols::modbus::response_matches(
+        &request, &good
+    ));
+    assert!(!pcap_evidence_protocols::modbus::response_matches(
+        &request, &bad
+    ));
     assert_eq!(
         modbus::check_pair(&request, &bad, Limits::default()).unwrap(),
         modbus::PairStatus::Inconsistent
@@ -566,7 +572,7 @@ fn dnp_deadband_unsigned_and_variable_octets_keep_wire_identity() {
         values(&r, "value"),
         vec![&Value::OctetsSha256 {
             length: 3,
-            digest: pcap_evidence::sha256::digest(&[1, 2, 3]),
+            digest: pcap_evidence_core::sha256::digest(&[1, 2, 3]),
         }]
     );
     assert_eq!(values(&r, "point_index"), vec![&Value::Unsigned(5)]);
@@ -1456,7 +1462,7 @@ fn modbus_extended_role_and_pair_vectors() {
         let request = root_message(&adu(req), Role::Request);
         let response = root_message(&adu(rsp), Role::Response);
         assert!(
-            pcap_evidence::modbus::response_matches(&request, &response),
+            pcap_evidence_protocols::modbus::response_matches(&request, &response),
             "{req:?}"
         );
         let report = modbus::decode(&response.raw, Role::Response, Limits::default()).unwrap();
@@ -1468,7 +1474,7 @@ fn modbus_extended_role_and_pair_vectors() {
                 && f.value() == &Value::Unsigned(*value)
                 && &f.range() == range));
         let exception = root_message(&adu(&[req[0] | 0x80, 2]), Role::Response);
-        assert!(pcap_evidence::modbus::response_matches(
+        assert!(pcap_evidence_protocols::modbus::response_matches(
             &request, &exception
         ));
         for (data, role) in [(*req, Role::Request), (*rsp, Role::Response)] {
@@ -1531,7 +1537,7 @@ fn modbus_extended_boundaries() {
             }
         }
         if expected == Status::DecodedSubset {
-            assert!(pcap_evidence::modbus::response_matches(
+            assert!(pcap_evidence_protocols::modbus::response_matches(
                 &root_message(&wire, Role::Request),
                 &root_message(&wire, Role::Response)
             ));
@@ -1573,7 +1579,7 @@ fn modbus_rejects_disagreeing_extended_replies_but_allows_device_stream_restart(
         let req = root_message(&adu(req), Role::Request);
         let rsp = root_message(&adu(rsp), Role::Response);
         assert!(req.shape_valid && rsp.shape_valid);
-        pcap_evidence::modbus::response_matches(&req, &rsp)
+        pcap_evidence_protocols::modbus::response_matches(&req, &rsp)
     };
     assert!(!paired(
         &[20, 14, 6, 0, 1, 0, 3, 0, 2, 6, 0, 1, 0, 8, 0, 1],
@@ -1669,12 +1675,16 @@ fn modbus_device_pages_exceptions_and_legacy_short_writes() {
         }
     }
     let token = |mask, role| {
-        pcap_evidence::modbus::correlation_token(&[22, 0, 1, 0, mask, 0, 0], role).unwrap()
+        pcap_evidence_protocols::modbus::correlation_token(&[22, 0, 1, 0, mask, 0, 0], role)
+            .unwrap()
     };
     assert_eq!(
-        pcap_evidence::modbus::mismatch_fields(&token(8, Role::Request), &token(7, Role::Response))
-            .unwrap()
-            .encode(),
+        pcap_evidence_protocols::modbus::mismatch_fields(
+            &token(8, Role::Request),
+            &token(7, Role::Response)
+        )
+        .unwrap()
+        .encode(),
         r#"["and_mask"]"#
     );
 }
@@ -1722,12 +1732,14 @@ fn device_pages_keep_valid_objects_before_a_rejected_suffix() {
         Role::Response,
     );
     assert!(req.shape_valid && rsp.shape_valid);
-    assert!(!pcap_evidence::modbus::response_matches(&req, &rsp));
+    assert!(!pcap_evidence_protocols::modbus::response_matches(
+        &req, &rsp
+    ));
 }
 
 #[test]
 fn unresolved_role_tail_witnesses_share_the_span_limit() {
-    use pcap_evidence::json::Json;
+    use pcap_evidence_core::json::Json;
     fn spans(json: &Json) -> usize {
         match json {
             Json::Object(fields) => fields

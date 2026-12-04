@@ -1,6 +1,6 @@
 //! Shared CLI/library port-list semantics. The first option replaces defaults;
 //! subsequent options append distinct values. Invalid input is transactional.
-use crate::{Error, ErrorCode, Result};
+use pcap_evidence_core::{Error, ErrorCode, Result};
 pub fn extend_ports(current: &mut Vec<u16>, value: &str, replace: bool) -> Result<()> {
     let mut next = if replace { Vec::new() } else { current.clone() };
     for item in value.split(',') {

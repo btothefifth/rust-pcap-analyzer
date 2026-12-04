@@ -1,17 +1,17 @@
 //! Datagram-local DNP3 analysis. Each invocation has fresh reconstruction state.
 //! No UDP ordering, reliability, connection generation, or cross-datagram
 //! transaction identity is invented. Multi-datagram fragments remain incomplete.
-use crate::dnp3::{self, Dnp3Result};
-use crate::provenance::{EvidenceBytes, PacketId};
-use crate::tcp::{StreamChunk, StreamResult};
-use crate::wire::{Scope, UdpDatagram};
-use crate::{Error, ErrorCode, Limits, Result};
+use pcap_evidence_core::provenance::{EvidenceBytes, PacketId};
+use pcap_evidence_core::tcp::{StreamChunk, StreamResult};
+use pcap_evidence_core::wire::{Scope, UdpDatagram};
+use pcap_evidence_core::{Error, ErrorCode, Limits, Result};
+use pcap_evidence_protocols::dnp3::{self, Dnp3Result};
 
 #[derive(Clone, Debug)]
 pub struct DatagramAnalysis {
     pub scope: Scope,
-    pub source: crate::wire::Endpoint,
-    pub destination: crate::wire::Endpoint,
+    pub source: pcap_evidence_core::wire::Endpoint,
+    pub destination: pcap_evidence_core::wire::Endpoint,
     pub packets: Vec<PacketId>,
     pub payload: EvidenceBytes,
     pub data: Result<Dnp3Result>,

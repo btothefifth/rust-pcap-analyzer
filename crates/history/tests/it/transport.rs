@@ -1,5 +1,5 @@
-use pcap_evidence::{sha256, wire::Endpoint};
 use pcap_evidence_core::tunnel::{TunnelEndpoints, TunnelHop, TunnelPath};
+use pcap_evidence_core::{sha256, wire::Endpoint};
 use pcap_evidence_history::state::{epoch_candidates, Decision, Reason, TupleState, REASONS};
 use pcap_evidence_history::{Config, EpochPolicy, Key, SourceIdentity, TcpInput, Witness};
 fn source() -> SourceIdentity {

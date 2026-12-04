@@ -1,11 +1,11 @@
 //! Explicit EOR metadata projection is distinct from empty route evidence.
-use pcap_evidence::{
-    json::Json,
-    provenance::{EvidenceBytes, PacketId},
-};
 use pcap_evidence_bgp::{rib::legacy::candidate_state::Observation, session::observer::Family};
 use pcap_evidence_bgp::{session::layout::SessionState, wire::PcapMetadata};
 use pcap_evidence_core::depth::Limits;
+use pcap_evidence_core::{
+    json::Json,
+    provenance::{EvidenceBytes, PacketId},
+};
 
 fn normalized_update() -> Json {
     let mut raw = vec![255; 16];

@@ -1,6 +1,5 @@
 //! Independent wire fixtures for the MRT admission/projection changes.
 //! Synthetic local contracts, not corpus, endpoint, or throughput qualification.
-use pcap_evidence::{json::Json, sha256};
 use pcap_evidence_bgp::{
     import::context::ImportedSourceEvent, model::source::ImportContext,
     model::source::ImportedSourceEventKind,
@@ -11,6 +10,7 @@ use pcap_evidence_bgp::{
     store::mrt_blob as bgp_mrt_store,
 };
 use pcap_evidence_core::depth::Limits;
+use pcap_evidence_core::{json::Json, sha256};
 use pcap_evidence_testkit::bgp::{
     self, as_path_segment, attribute, mrt, prefix, AS_PATH, AS_SEQUENCE, NEXT_HOP, ORIGIN,
 };

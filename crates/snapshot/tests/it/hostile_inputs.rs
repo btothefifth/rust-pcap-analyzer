@@ -1,9 +1,10 @@
 use crate::common;
 use common::*;
-use pcap_evidence::capture::{CaptureIter, ParseMode};
 use pcap_evidence::engine::{analyze, Config};
-use pcap_evidence::tcp::{OverlapPolicy, StreamAssembler};
-use pcap_evidence::{dnp3, wire, Limits};
+use pcap_evidence_core::capture::{CaptureIter, ParseMode};
+use pcap_evidence_core::tcp::{OverlapPolicy, StreamAssembler};
+use pcap_evidence_core::{wire, Limits};
+use pcap_evidence_protocols::dnp3;
 fn check_capture(bytes: &[u8]) {
     let limits = Limits {
         max_input_bytes: 16384,

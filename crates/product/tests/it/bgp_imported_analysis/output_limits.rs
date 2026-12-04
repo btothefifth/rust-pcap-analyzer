@@ -57,7 +57,7 @@ fn effectful_changes_output_admits_exact_and_one_below_all_owned_dimensions() {
         );
         let error = f.store.changes(&q, &set(low - 1)).unwrap_err();
         assert!(
-            error.code == pcap_evidence::ErrorCode::LimitExceeded,
+            error.code == pcap_evidence_core::ErrorCode::LimitExceeded,
             "{dimension}: {error}"
         );
         if dimension == "bytes" {
@@ -207,7 +207,7 @@ fn multi_effect_bmp_mrt_producer_limits_reject_without_publishing_destination() 
             attempt(set(low)).unwrap();
             assert_eq!(
                 attempt(set(low - 1)).unwrap_err().code,
-                pcap_evidence::ErrorCode::LimitExceeded
+                pcap_evidence_core::ErrorCode::LimitExceeded
             );
         }
     }
@@ -294,7 +294,7 @@ fn imported_scope_inventory_bounds_many_irrelevant_scope_scans_at_public_consume
     let expected = f.store.expectations(&analytic_profile, &high).unwrap();
     let elapsed = started.elapsed();
     eprintln!("scale_terminal_elapsed_ns={} output_sha256={} output_bytes={} modeled_old_observation_visits={}",
-        elapsed.as_nanos(), pcap_evidence::sha256::hex(&pcap_evidence::sha256::digest(expected.as_bytes())), expected.len(), expectation_rows * 16 * 16);
+        elapsed.as_nanos(), pcap_evidence_core::sha256::hex(&pcap_evidence_core::sha256::digest(expected.as_bytes())), expected.len(), expectation_rows * 16 * 16);
     let results = json::document(&expected);
     let results = results.array_at("results");
     assert_eq!(results.len(), expectation_rows);
@@ -345,7 +345,7 @@ fn imported_scope_inventory_bounds_many_irrelevant_scope_scans_at_public_consume
             },
         )
         .unwrap_err();
-    assert_eq!(below.code, pcap_evidence::ErrorCode::LimitExceeded);
+    assert_eq!(below.code, pcap_evidence_core::ErrorCode::LimitExceeded);
     eprintln!(
         "scale_work_frontier={} below_error_field={}",
         low, below.field

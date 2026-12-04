@@ -2,7 +2,7 @@
 use crate::common::*;
 use pcap_evidence::datagram;
 use pcap_evidence::engine::{self, Config, Disposition};
-use pcap_evidence::Limits;
+use pcap_evidence_core::Limits;
 use pcap_evidence_testkit::capture::{Pcap, LINKTYPE_IPV4};
 use pcap_evidence_testkit::dnp3::user_data_frame as dnp_frame;
 use pcap_evidence_testkit::packet::{Ipv4, Udp, PROTOCOL_UDP};

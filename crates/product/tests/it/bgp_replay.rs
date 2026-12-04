@@ -1,9 +1,4 @@
 //! Fixed sequence expectations, not endpoint, source-authentication or RIB truth.
-use pcap_evidence::{
-    json::Json,
-    provenance::{EvidenceBytes, PacketId},
-    sha256, ErrorCode,
-};
 use pcap_evidence_bgp::{
     analysis::association::{
         self as association, AssociationStatus, Coverage, Reason, RouteContext,
@@ -26,6 +21,11 @@ use pcap_evidence_bgp::{
     wire::RouteAction,
 };
 use pcap_evidence_core::depth::Limits;
+use pcap_evidence_core::{
+    json::Json,
+    provenance::{EvidenceBytes, PacketId},
+    sha256, ErrorCode,
+};
 
 fn digest(b: &[u8]) -> String {
     sha256::hex(&sha256::digest(b))
@@ -167,7 +167,7 @@ fn changed_record(c: &ImportContext, ordinal: u64, id: &str, med: u32) -> FeedRe
     )
     .unwrap()
 }
-fn assert_atomic(replay: &mut FeedReplay, envelope: &FeedEnvelope) -> pcap_evidence::Error {
+fn assert_atomic(replay: &mut FeedReplay, envelope: &FeedEnvelope) -> pcap_evidence_core::Error {
     let before = replay.receipt().encode().to_owned();
     let state = replay.candidate_state().unwrap().encode().to_owned();
     let cursor = replay.cursor().clone();

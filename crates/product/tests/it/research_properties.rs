@@ -1,6 +1,6 @@
 //! Deterministic property sweeps; no third-party parser supplies expected results.
 //! These tests are native-source additions, not evidence of a completed fuzz campaign.
-use pcap_evidence::{
+use pcap_evidence_core::{
     capture::{CaptureReader, ParseMode},
     provenance::{EvidenceBytes, PacketId},
     tcp::{OverlapPolicy, StreamAssembler},
@@ -89,7 +89,7 @@ fn all_protocol_mutations_are_deterministic() {
 
 #[test]
 fn all_layer_adversarial_inputs() {
-    use pcap_evidence::wire::Scope;
+    use pcap_evidence_core::wire::Scope;
     use pcap_evidence_stream::network;
     let id = PacketId {
         capture: [0; 32],

@@ -1,7 +1,7 @@
 #![no_main]
 mod support;
 use libfuzzer_sys::fuzz_target;
-use pcap_evidence::capture::{CaptureIter, CaptureReader, ParseMode};
+use pcap_evidence_core::capture::{CaptureIter, CaptureReader, ParseMode};
 use std::io::{self, Read};
 struct Fragmented<'a> {
     rest: &'a [u8],

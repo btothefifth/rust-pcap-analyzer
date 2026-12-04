@@ -171,11 +171,9 @@ fn a_paged_gap_emits_one_boundary_with_the_discarded_prefix() {
                 &events,
                 &[("start", "2"), ("end", "4")]
             ));
-            assert!(
-                report.contains(&pcap_evidence::sha256::hex(&pcap_evidence::sha256::digest(
-                    &[10, 20]
-                )))
-            );
+            assert!(report.contains(&pcap_evidence_core::sha256::hex(
+                &pcap_evidence_core::sha256::digest(&[10, 20])
+            )));
             assert_eq!(report.contains("protocol.message"), end == 14);
             request.max_output_bytes = output.len() as u64;
             assert_eq!(expected.get_or_insert_with(|| output.clone()), &output);

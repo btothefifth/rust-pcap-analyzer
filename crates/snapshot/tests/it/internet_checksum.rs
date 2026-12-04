@@ -1,5 +1,5 @@
 //! The incremental Internet checksum against an independent oracle.
-use pcap_evidence::checksum::InternetChecksum;
+use pcap_evidence_core::checksum::InternetChecksum;
 use pcap_evidence_testkit::packet::internet_checksum as naive_checksum;
 
 #[test]

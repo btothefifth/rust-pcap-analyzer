@@ -1,13 +1,13 @@
 //! Source-bound deep continuation regressions; these are not normative vectors.
-use pcap_evidence::{
+use pcap_evidence_core::{
     provenance::{EvidenceBytes, PacketId},
-    semantics::{self, Status as SemanticStatus},
     Result,
 };
 use pcap_evidence_product::deep::{
     continuation::{Completed, Parser},
     Context, Limits, Status,
 };
+use pcap_evidence_protocols::report::{self as semantics, Status as SemanticStatus};
 
 const VECTORS: &str = include_str!("../../../snapshot/tests/fixtures/dnp3_workflows.hex");
 fn wire(name: &str, frame: u64) -> EvidenceBytes {
@@ -100,7 +100,7 @@ fn group70_v5_objects(children: &[&[u8]]) -> Vec<u8> {
 }
 
 fn dnp_apdu_from_frame(frame: &EvidenceBytes) -> EvidenceBytes {
-    let (link, _) = pcap_evidence::dnp3::parse_link(frame, 0, 0).unwrap();
+    let (link, _) = pcap_evidence_protocols::dnp3::parse_link(frame, 0, 0).unwrap();
     link.user_data().slice(1..link.user_data().len()).unwrap()
 }
 
@@ -119,8 +119,11 @@ fn deep_continuation_group70_short_child_rejects_without_objects_and_valid_sibli
     };
     let malformed_frame = group70_response_frame(&malformed_objects, 100);
     let malformed_apdu = dnp_apdu_from_frame(&malformed_frame);
-    let root = semantics::dnp3_workflow::application(&malformed_apdu, semantics::Limits::default())
-        .unwrap();
+    let root = pcap_evidence_protocols::dnp3::workflow::application(
+        &malformed_apdu,
+        semantics::Limits::default(),
+    )
+    .unwrap();
     assert_eq!(root.status(), SemanticStatus::Rejected);
     assert_eq!(root.source(), &malformed_apdu);
     assert!(root
@@ -175,7 +178,7 @@ fn deep_continuation_group70_short_child_rejects_without_objects_and_valid_sibli
     assert!(completed.json().encode().contains("link_frame_evidence"));
     let text = completed.json().encode();
     let source_hash =
-        pcap_evidence::sha256::hex(&pcap_evidence::sha256::digest(valid_frame.data()));
+        pcap_evidence_core::sha256::hex(&pcap_evidence_core::sha256::digest(valid_frame.data()));
     assert!(text.contains(&source_hash));
     assert!(text.contains("\"status\":\"decoded_subset\""));
     assert_eq!(text.matches("\"kind\":\"file_object\"").count(), 2);
@@ -241,7 +244,7 @@ fn multi_application_fragments_are_explicitly_incomplete_not_misparsed() {
 #[test]
 fn legacy_application_sequence_does_not_decode_a_middle_object_region() {
     let raw = wire("application_first", 1);
-    let (link, _) = pcap_evidence::dnp3::parse_link(&raw, 0, 0).unwrap();
+    let (link, _) = pcap_evidence_protocols::dnp3::parse_link(&raw, 0, 0).unwrap();
     let objects = link.user_data().slice(5..link.user_data().len()).unwrap();
     let mut sequence = pcap_evidence_protocols::dnp3::depth::ApplicationSequence::new(8).unwrap();
     let report = sequence

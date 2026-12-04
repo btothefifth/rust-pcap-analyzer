@@ -1,6 +1,6 @@
 #![no_main]
 use libfuzzer_sys::fuzz_target;
-use pcap_evidence::{
+use pcap_evidence_core::{
     provenance::{EvidenceBytes, PacketId},
     wire::Scope,
 };

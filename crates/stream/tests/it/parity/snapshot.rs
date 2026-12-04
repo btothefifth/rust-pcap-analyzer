@@ -3,14 +3,18 @@ use super::view::*;
 use pcap_evidence::{
     correlate::{Dnp3ConfirmationFragment, MessageRef as EngineRef},
     detection,
-    dnp3::{Dnp3Result, MessageClass},
     engine::{self, Analysis, ApplicationData, Config, Disposition},
-    modbus,
+};
+use pcap_evidence_core::{
     provenance::{EvidenceBytes, PacketId},
     sha256,
     tcp::FlowResult,
     wire::Endpoint,
     Error,
+};
+use pcap_evidence_protocols::{
+    dnp3::{Dnp3Result, MessageClass},
+    modbus,
 };
 
 fn peer(endpoint: Endpoint) -> Peer {

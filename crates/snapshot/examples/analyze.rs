@@ -1,7 +1,7 @@
 //! cargo run --example analyze -- capture.pcap
 use pcap_evidence::engine::{analyze, Config};
-use pcap_evidence::publish::read_bounded;
-use pcap_evidence::{Error, ErrorCode, Result};
+use pcap_evidence_core::publish::read_bounded;
+use pcap_evidence_core::{Error, ErrorCode, Result};
 use std::path::PathBuf;
 fn main() -> Result<()> {
     let path = PathBuf::from(

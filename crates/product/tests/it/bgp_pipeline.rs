@@ -1,8 +1,4 @@
 //! Independent wire-to-session-to-RIB joins through the public atomic pipeline.
-use pcap_evidence::{
-    provenance::{EvidenceBytes, PacketId},
-    sha256, ErrorCode,
-};
 use pcap_evidence_bgp::{
     import::mrt::container::MrtLimits,
     persisted::{PolicyProfile, Query, VerifiedStore},
@@ -15,6 +11,10 @@ use pcap_evidence_bgp::{
     wire::PcapMetadata,
 };
 use pcap_evidence_core::depth::Limits;
+use pcap_evidence_core::{
+    provenance::{EvidenceBytes, PacketId},
+    sha256, ErrorCode,
+};
 use pcap_evidence_testkit::bgp::{self, Open};
 use pcap_evidence_testkit::{json, scratch};
 
@@ -657,7 +657,7 @@ fn exact_notification_replay_is_inert_across_the_generation_boundary() {
 
 #[test]
 fn mixed_next_hop_diagnostic_cannot_erase_unresolved_mp_reach_continuity() {
-    use pcap_evidence::json::Json;
+    use pcap_evidence_core::json::Json;
 
     for reverse in [false, true] {
         for conventional in [false, true] {

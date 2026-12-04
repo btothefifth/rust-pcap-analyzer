@@ -1,10 +1,5 @@
 //! Hand-calculated prefix/time relations and source-scope/atomicity regressions.
 //! Nothing in these tests establishes an endpoint path, attack or causal relation.
-use pcap_evidence::{
-    json::Json,
-    provenance::{EvidenceBytes, PacketId},
-    sha256, ErrorCode,
-};
 use pcap_evidence_bgp::{
     analysis::association::*,
     rib::legacy::candidate_state::{CandidateState, Observation, PrefixIdentity},
@@ -16,6 +11,11 @@ use pcap_evidence_bgp::{
     wire::RouteAction,
 };
 use pcap_evidence_core::depth::Limits;
+use pcap_evidence_core::{
+    json::Json,
+    provenance::{EvidenceBytes, PacketId},
+    sha256, ErrorCode,
+};
 
 fn digest(b: &[u8]) -> String {
     sha256::hex(&sha256::digest(b))

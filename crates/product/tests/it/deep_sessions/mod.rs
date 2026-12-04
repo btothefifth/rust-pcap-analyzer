@@ -1,4 +1,4 @@
-use pcap_evidence::{
+use pcap_evidence_core::{
     json::Json,
     provenance::{EvidenceBytes, PacketId},
     sha256,

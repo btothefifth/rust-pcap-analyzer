@@ -2,11 +2,13 @@
 use pcap_evidence::{
     correlate,
     engine::{ApplicationAnalysis, ApplicationData},
-    modbus::{self, Role},
+};
+use pcap_evidence_core::{
     provenance::{EvidenceBytes, PacketId},
     tcp::{StreamChunk, StreamResult},
     Limits,
 };
+use pcap_evidence_protocols::modbus::{self, Role};
 
 fn source(bytes: &[u8], capture: [u8; 32], frame: u64) -> EvidenceBytes {
     EvidenceBytes::from_packet(

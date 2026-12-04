@@ -1,9 +1,4 @@
 //! Independent expected state transitions; no reference RIB or majority oracle.
-use pcap_evidence::{
-    json::Json,
-    provenance::{EvidenceBytes, PacketId},
-    sha256, ErrorCode,
-};
 use pcap_evidence_bgp::rib::legacy::candidate_state::{
     CandidateApplyStatus, CandidateState, EffectKind, ImportScope, Observation, RoutePathId, Source,
 };
@@ -12,6 +7,11 @@ use pcap_evidence_bgp::{
     wire::PcapMetadata, wire::Prefix, wire::RouteAction, wire::SourceKind,
 };
 use pcap_evidence_core::depth::Limits;
+use pcap_evidence_core::{
+    json::Json,
+    provenance::{EvidenceBytes, PacketId},
+    sha256, ErrorCode,
+};
 
 fn get<'a>(value: &'a Json, key: &str) -> &'a Json {
     let Json::Object(fields) = value else {

@@ -3,11 +3,9 @@
 //! industrial analyzers and preserves the legacy port fallback explicitly.
 use crate::{
     engine::{Analysis, Config},
-    json::Json,
     protocol::{ProbeInput, ProbeRegistry, ProbeResult, ProbeTransport},
-    tcp::FlowResult,
-    Result,
 };
+use pcap_evidence_core::{json::Json, tcp::FlowResult, Result};
 #[derive(Clone, Debug)]
 pub struct Selection {
     pub dnp3: bool,

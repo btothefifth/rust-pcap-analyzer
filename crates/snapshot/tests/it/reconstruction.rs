@@ -1,11 +1,11 @@
 use crate::common;
 use common::*;
-use pcap_evidence::fragment::{FragmentOutcome, FragmentReassembler, PrefixInspector};
-use pcap_evidence::provenance::EvidenceBytes;
-use pcap_evidence::provenance::PacketId;
-use pcap_evidence::tcp::*;
-use pcap_evidence::wire::*;
-use pcap_evidence::{ErrorCode, Limits};
+use pcap_evidence_core::fragment::{FragmentOutcome, FragmentReassembler, PrefixInspector};
+use pcap_evidence_core::provenance::EvidenceBytes;
+use pcap_evidence_core::provenance::PacketId;
+use pcap_evidence_core::tcp::*;
+use pcap_evidence_core::wire::*;
+use pcap_evidence_core::{ErrorCode, Limits};
 use pcap_evidence_testkit::tiny_capture as small_tcp;
 
 #[test]
@@ -367,7 +367,7 @@ fn fragment(start: usize, more: bool, data: &[u8], frame: u64, ipv6: bool) -> Da
         }),
         payload: evidence(data, frame),
         ip_checksum: Checksum::Valid,
-        checksum_context: pcap_evidence::wire::ChecksumContext::BaseAddresses,
+        checksum_context: pcap_evidence_core::wire::ChecksumContext::BaseAddresses,
     }
 }
 #[test]

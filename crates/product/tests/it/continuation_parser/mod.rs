@@ -1,5 +1,5 @@
 //! Finite synthetic continuation regressions, not endpoint qualification.
-use pcap_evidence::{
+use pcap_evidence_core::{
     provenance::{EvidenceBytes, PacketId},
     ErrorCode,
 };
@@ -24,7 +24,7 @@ fn feed(
     at: &mut i64,
     bytes: &[u8],
     output: &mut Vec<Completed>,
-) -> pcap_evidence::Result<()> {
+) -> pcap_evidence_core::Result<()> {
     let result = parser.feed(*at, &evidence(bytes, *at as u64 + 1), &mut |item| {
         output.push(item);
         Ok(())

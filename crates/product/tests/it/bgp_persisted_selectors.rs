@@ -1,5 +1,4 @@
 //! Tiny independently constructed journals exercise selector behavior at sealed replay.
-use pcap_evidence::provenance::{EvidenceBytes, PacketId};
 use pcap_evidence_bgp::{
     import::mrt::container::MrtLimits,
     model::source::ClockPolicy,
@@ -12,6 +11,7 @@ use pcap_evidence_bgp::{
     wire::PcapMetadata,
 };
 use pcap_evidence_core::depth::Limits;
+use pcap_evidence_core::provenance::{EvidenceBytes, PacketId};
 use pcap_evidence_testkit::scratch;
 use std::{
     fs,
@@ -683,11 +683,11 @@ fn captured_raw_values_preserve_malformed_neighbors_and_literal_nonmatches() {
 
 #[test]
 fn captured_raw_values_validate_digest_ranges_and_keep_attribute_identity() {
-    use pcap_evidence::json::Json;
     use pcap_evidence_bgp::{
         rib::legacy::candidate_state::Observation, session::decode::decode_pcap,
         session::layout::SessionState,
     };
+    use pcap_evidence_core::json::Json;
     let limits = Limits::default();
     let mut state = SessionState::default();
     let metadata = |frame, direction| PcapMetadata {

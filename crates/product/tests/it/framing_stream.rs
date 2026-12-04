@@ -1,6 +1,6 @@
 #![cfg(feature = "extensions")]
-use pcap_evidence::{
-    protocol::{ProbeInput, ProbeResult, ProbeTransport},
+use pcap_evidence::protocol::{ProbeInput, ProbeResult, ProbeTransport};
+use pcap_evidence_core::{
     provenance::{EvidenceBytes, PacketId},
     tcp::{StreamChunk, StreamResult},
     wire::Endpoint,

@@ -1,6 +1,6 @@
 //! Offline protocol research adapter. No network, capture repair, or external parser.
 #![forbid(unsafe_code)]
-use pcap_evidence::{json::Json, sha256};
+use pcap_evidence_core::{json::Json, sha256};
 use pcap_evidence_product::protocols::Protocol;
 use std::{
     fs::File,

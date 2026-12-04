@@ -1,10 +1,10 @@
 use super::*;
 use crate::correlate::transactions_with_flows;
-use crate::fragment::FragmentOutcome;
-use crate::provenance::EvidenceBytes;
-use crate::tcp::TcpTracker;
-use crate::wire::{self, ChecksumContext, FragmentInfo, Scope, Transport};
+use pcap_evidence_core::fragment::FragmentOutcome;
+use pcap_evidence_core::provenance::EvidenceBytes;
 use pcap_evidence_core::reassembly::{DirectTcp, PrefixVerdict, Reassembly, Retired};
+use pcap_evidence_core::tcp::TcpTracker;
+use pcap_evidence_core::wire::{self, ChecksumContext, FragmentInfo, Scope, Transport};
 
 /// Release an expired set's rejected header, then report the set, as the
 /// snapshot walk does.

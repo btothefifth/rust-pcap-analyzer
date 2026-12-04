@@ -208,7 +208,7 @@ fn torn_event_stops_writes_and_flushes_the_accepted_prefix() {
                 &cancel,
             )
             .unwrap_err();
-            assert_eq!(err.code, pcap_evidence::ErrorCode::Io);
+            assert_eq!(err.code, pcap_evidence_core::ErrorCode::Io);
             assert_eq!(err.detail, "injected write failure");
             assert_eq!(sink.writes_after_error, 0);
             assert_eq!(sink.bytes.as_slice(), &reference[..end - 32]);

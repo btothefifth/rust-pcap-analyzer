@@ -1,10 +1,9 @@
 //! Primary DNP Users Group AN2013-004b Tables 2/3 define these negative
 //! shapes; valid siblings exercise the same parser without guessing a layout.
-use pcap_evidence::{
-    dnp3,
-    provenance::{EvidenceBytes, PacketId},
-    semantics::{dnp3 as objects, dnp3_workflow as workflow, Limits, Status},
-};
+use pcap_evidence_core::provenance::{EvidenceBytes, PacketId};
+use pcap_evidence_protocols::dnp3;
+use pcap_evidence_protocols::dnp3::{objects, workflow};
+use pcap_evidence_protocols::report::{Limits, Status};
 
 fn evidence(bytes: &[u8]) -> EvidenceBytes {
     EvidenceBytes::from_packet(

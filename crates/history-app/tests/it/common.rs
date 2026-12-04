@@ -12,7 +12,7 @@ pub fn consume(
     payload: &[u8],
     retained_bytes: usize,
     page_bytes: usize,
-) -> (pcap_evidence::Result<()>, String) {
+) -> (pcap_evidence_core::Result<()>, String) {
     consume_with_limits(
         protocol,
         payload,
@@ -29,7 +29,7 @@ pub fn consume_with_limits(
     payload: &[u8],
     page_bytes: usize,
     limits: Limits,
-) -> (pcap_evidence::Result<()>, String) {
+) -> (pcap_evidence_core::Result<()>, String) {
     consume_packets(protocol, &[payload], page_bytes, limits)
 }
 
@@ -38,7 +38,7 @@ pub fn consume_packets(
     pieces: &[&[u8]],
     page_bytes: usize,
     limits: Limits,
-) -> (pcap_evidence::Result<()>, String) {
+) -> (pcap_evidence_core::Result<()>, String) {
     let temp = scratch!("history-app");
     let mut frames = vec![tcp(false, 100, 0, 2, &[])];
     let mut length = 0;

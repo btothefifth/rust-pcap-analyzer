@@ -1,6 +1,5 @@
 //! Source-built contracts for conservative, source-order BGP4MP replay.
 //! Fixtures are synthetic and prove parser behavior only, not collector truth.
-use pcap_evidence::{json::Json, sha256};
 use pcap_evidence_bgp::{
     import::mrt::container::{MrtBatch, MrtLimits, MrtSource},
     rib::legacy::candidate_state::{CandidateApplyStatus, CandidateState, ObservationKind},
@@ -8,6 +7,7 @@ use pcap_evidence_bgp::{
     wire::RouteAction,
 };
 use pcap_evidence_core::depth::Limits;
+use pcap_evidence_core::{json::Json, sha256};
 use pcap_evidence_testkit::scratch;
 use std::{fs, path::PathBuf, process::Command};
 

@@ -1,9 +1,5 @@
 //! Tiny source-built stores exercised by fresh CLI processes. Expected policy
 //! order and winning IDs are hand-calculated, not obtained from the evaluator.
-use pcap_evidence::{
-    provenance::{EvidenceBytes, PacketId},
-    sha256,
-};
 use pcap_evidence_bgp::{
     import::mrt::container::MrtLimits,
     persisted::{PolicyProfile, Query, VerifiedStore},
@@ -12,6 +8,10 @@ use pcap_evidence_bgp::{
     wire::PcapMetadata,
 };
 use pcap_evidence_core::depth::Limits;
+use pcap_evidence_core::{
+    provenance::{EvidenceBytes, PacketId},
+    sha256,
+};
 use pcap_evidence_testkit::{
     cli::{self as runner, Run},
     json::{self, Value},
@@ -1886,7 +1886,7 @@ fn captured_rejected_record_gaps_only_its_session_and_budget_failure_is_not_reje
         ..Limits::default()
     };
     let error = bgp_store::replay(&path, 1024 * 1024, limits).unwrap_err();
-    assert_eq!(error.code, pcap_evidence::ErrorCode::InvalidLength);
+    assert_eq!(error.code, pcap_evidence_core::ErrorCode::InvalidLength);
     assert_eq!(error.field, "bgp_journal_record");
     // The outer raw-record guard rejects before retaining a record. Find the exact configured retention boundary of this tiny actual replay.
     // This includes snapshots, typed entry copies and observation copies.
@@ -1912,7 +1912,7 @@ fn captured_rejected_record_gaps_only_its_session_and_budget_failure_is_not_reje
     assert_eq!(accepted.route_entries, archive.route_entries);
     exact.retained_bytes -= 1;
     let error = bgp_store::replay(&path, 1024 * 1024, exact).unwrap_err();
-    assert_eq!(error.code, pcap_evidence::ErrorCode::LimitExceeded);
+    assert_eq!(error.code, pcap_evidence_core::ErrorCode::LimitExceeded);
     assert!(
         lo > archive
             .observations
@@ -2463,7 +2463,7 @@ fn complete_empty_and_populated_outputs_obey_exact_structural_limits() {
             assert_eq!(render(&limits).unwrap(), baseline);
             limits.fields -= 1;
             let error = render(&limits).unwrap_err();
-            assert_eq!(error.code, pcap_evidence::ErrorCode::LimitExceeded);
+            assert_eq!(error.code, pcap_evidence_core::ErrorCode::LimitExceeded);
             limits = Limits {
                 depth,
                 ..Limits::default()

@@ -1,7 +1,7 @@
 //! Tiny independently encoded MRT sources exercised through fresh pcap-depth
 //! processes. These controls own argv, sealed-input consumption, publication,
 //! and checkpoint/window joins; parser continuity and scale remain separate.
-use pcap_evidence::sha256;
+use pcap_evidence_core::sha256;
 use pcap_evidence_testkit::bgp::{
     self, as_path_segment, attribute, four_octet_as_capability, mrt, prefix, Open, AS_PATH,
     AS_SEQUENCE, AS_SET, AS_TRANS, NEXT_HOP, ORIGIN,

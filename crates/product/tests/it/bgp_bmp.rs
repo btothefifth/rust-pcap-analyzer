@@ -1,9 +1,4 @@
 //! Independently built small RFC 7854/8671/9736 byte witnesses.
-use pcap_evidence::{
-    json::Json,
-    provenance::{EvidenceBytes, PacketId},
-    sha256, ErrorCode,
-};
 use pcap_evidence_bgp::{
     import::bmp::container::{BmpBatch, BmpBody, BmpLimits, BmpSource},
     import::mrt::container::MrtLimits,
@@ -16,6 +11,11 @@ use pcap_evidence_bgp::{
     wire::PcapMetadata,
 };
 use pcap_evidence_core::depth::Limits;
+use pcap_evidence_core::{
+    json::Json,
+    provenance::{EvidenceBytes, PacketId},
+    sha256, ErrorCode,
+};
 use pcap_evidence_testkit::bgp::{
     self, as_path_segment, attribute, bmp, prefix, Open, AS_PATH, AS_SEQUENCE, MP_UNREACH_NLRI,
     NEXT_HOP, ORIGIN,

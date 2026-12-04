@@ -1,9 +1,5 @@
 //! Finite source-built witnesses. Assertions derive from the explicit wire
 //! announcements and caller expectations, not the analysis result builder.
-use pcap_evidence::{
-    provenance::{EvidenceBytes, PacketId},
-    sha256,
-};
 use pcap_evidence_bgp::{
     import::mrt::container::MrtLimits,
     persisted::{analysis::ExpectationProfile, Query, VerifiedStore},
@@ -12,6 +8,10 @@ use pcap_evidence_bgp::{
     wire::PcapMetadata,
 };
 use pcap_evidence_core::depth::Limits;
+use pcap_evidence_core::{
+    provenance::{EvidenceBytes, PacketId},
+    sha256,
+};
 use pcap_evidence_testkit::{
     json::{self, Value},
     scratch,

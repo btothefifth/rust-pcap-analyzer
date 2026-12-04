@@ -169,7 +169,7 @@ This wrapper stages the existing decoder's mutation until candidate admission
 succeeds; it does not alter either decoder's public output:
 
 ```rust
-use pcap_evidence::{provenance::EvidenceBytes, Result};
+use pcap_evidence_core::{provenance::EvidenceBytes, Result};
 use pcap_evidence_product::deep::{bgp, bgp_state, Limits};
 
 fn apply_captured(

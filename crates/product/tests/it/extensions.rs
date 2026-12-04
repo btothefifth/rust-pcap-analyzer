@@ -1,7 +1,7 @@
-#[cfg(feature = "binary")]
-use pcap_evidence::json::Json;
 #[cfg(feature = "extensions")]
 use pcap_evidence::protocol::{ProbeInput, ProbeResult, ProbeTransport};
+#[cfg(feature = "binary")]
+use pcap_evidence_core::json::Json;
 use pcap_evidence_product::layer;
 #[cfg(feature = "extensions")]
 use pcap_evidence_product::{protocols::Protocol, registry::FramingPlugin};

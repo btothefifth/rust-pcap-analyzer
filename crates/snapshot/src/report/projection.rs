@@ -26,7 +26,7 @@ impl<'a> Projection<'a> {
     pub(super) fn into_json(self) -> J {
         match self {
             Self::Value(value) => value,
-            Self::Hex(bytes) => crate::sha256::hex(bytes).into(),
+            Self::Hex(bytes) => pcap_evidence_core::sha256::hex(bytes).into(),
             Self::Array(items) => J::array(items.map(Self::into_json)),
             Self::Object(fields) => J::object(fields.into_iter().map(|(k, v)| (k, v.into_json()))),
         }

@@ -154,7 +154,7 @@ source ID, IP address, port, path attribute, timestamp or similar spelling.
 For example, connect an existing candidate snapshot without mutating it:
 
 ```rust
-use pcap_evidence::Result;
+use pcap_evidence_core::Result;
 use pcap_evidence_product::deep::{bgp_association as association, bgp_state, Limits};
 
 fn inspect_snapshot(

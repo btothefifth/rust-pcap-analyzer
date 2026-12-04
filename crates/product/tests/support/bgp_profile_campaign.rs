@@ -1,10 +1,5 @@
 //! Small independent properties shared by the integration tests and native campaign.
 //! No external corpus, coverage instrumentation, endpoint authority, or fuzz claim.
-use pcap_evidence::{
-    json::Json,
-    provenance::{EvidenceBytes, PacketId},
-    sha256,
-};
 use pcap_evidence_bgp::{
     analysis::policy::{
         self as bgp_policy, BestPathInputs, PolicyCandidate, PolicyConfig, StepResult,
@@ -17,6 +12,11 @@ use pcap_evidence_bgp::{
     session::observer::{Family, PartitionKind, SourcePartition},
     store::captured::{self as bgp_store, JournalWriter},
     wire::PcapMetadata,
+};
+use pcap_evidence_core::{
+    json::Json,
+    provenance::{EvidenceBytes, PacketId},
+    sha256,
 };
 use pcap_evidence_product::deep::Limits;
 use pcap_evidence_testkit::bgp;

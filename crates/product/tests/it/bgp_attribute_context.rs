@@ -1,10 +1,5 @@
 //! RFC 7606 attribute disposition depends on explicitly configured peer
 //! relationship; unknown context must remain evidence-only and non-admitting.
-use pcap_evidence::{
-    json::Json,
-    provenance::{EvidenceBytes, PacketId},
-    sha256,
-};
 use pcap_evidence_bgp::{
     import::mrt::container::{MrtLimits, MrtSource},
     rib::legacy::candidate_state::Observation,
@@ -14,6 +9,11 @@ use pcap_evidence_bgp::{
     session::layout::SessionState, wire::PcapMetadata, wire::PeerRelationship,
 };
 use pcap_evidence_core::depth::Limits;
+use pcap_evidence_core::{
+    json::Json,
+    provenance::{EvidenceBytes, PacketId},
+    sha256,
+};
 use pcap_evidence_testkit::scratch;
 use std::path::PathBuf;
 

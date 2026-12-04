@@ -141,11 +141,11 @@ fn v2_optional_labels_are_canonical_bounded_and_header_order_independent() {
 
 #[test]
 fn captured_v2_exact_optional_absence_remains_distinct_from_literal_labels() {
-    use pcap_evidence::{
+    use pcap_evidence_bgp::{store::captured::JournalWriter, wire::PcapMetadata};
+    use pcap_evidence_core::{
         provenance::{EvidenceBytes, PacketId},
         sha256,
     };
-    use pcap_evidence_bgp::{store::captured::JournalWriter, wire::PcapMetadata};
     let root = scratch!("bgp-imported-analysis-capture");
     let path = root.join("source.store");
     let mut w = JournalWriter::create(
@@ -215,22 +215,23 @@ fn captured_v2_exact_optional_absence_remains_distinct_from_literal_labels() {
     assert_eq!(routes[0].prefix().address, "203.0.113.0");
     assert_eq!(routes[0].prefix().length, 24);
     assert!(!routes[0].ambiguous_attributes());
-    let pcap_evidence::json::Json::Object(identity) = routes[0].semantic_identity() else {
+    let pcap_evidence_core::json::Json::Object(identity) = routes[0].semantic_identity() else {
         panic!("captured route retains its typed semantic identity");
     };
     assert!(identity.iter().any(|(key, value)| {
-        *key == "completeness" && value == &pcap_evidence::json::Json::String("complete".into())
+        *key == "completeness"
+            && value == &pcap_evidence_core::json::Json::String("complete".into())
     }));
-    let pcap_evidence::json::Json::Object(attributes) = routes[0].attributes() else {
+    let pcap_evidence_core::json::Json::Object(attributes) = routes[0].attributes() else {
         panic!("captured route retains its decoded attributes");
     };
     for (name, expected) in [
-        ("origin", pcap_evidence::json::Json::Number(0)),
+        ("origin", pcap_evidence_core::json::Json::Number(0)),
         (
             "next_hop",
-            pcap_evidence::json::Json::String("192.0.2.9".into()),
+            pcap_evidence_core::json::Json::String("192.0.2.9".into()),
         ),
-        ("local_preference", pcap_evidence::json::Json::Null),
+        ("local_preference", pcap_evidence_core::json::Json::Null),
     ] {
         assert!(attributes
             .iter()

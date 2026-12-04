@@ -1,5 +1,4 @@
 //! Hand-built event traces; these tests do not use the reducer as an oracle.
-use pcap_evidence::json::Json;
 use pcap_evidence_bgp::{
     analysis::policy::{
         self as bgp_policy, AgeRule, BestPathInputs, MedEvidence, MedRule, PolicyCandidate,
@@ -22,6 +21,7 @@ use pcap_evidence_bgp::{
     wire::RouteAction,
 };
 use pcap_evidence_core::depth::Limits;
+use pcap_evidence_core::json::Json;
 use pcap_evidence_testkit::json;
 use std::net::{IpAddr, Ipv4Addr};
 

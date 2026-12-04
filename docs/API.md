@@ -192,8 +192,8 @@ specific and real-world qualification remain open.
 ## Borrowed container parsing
 
 ```rust
-use pcap_evidence::capture::{CaptureIter, ParseMode};
-use pcap_evidence::{Limits, Result};
+use pcap_evidence_core::capture::{CaptureIter, ParseMode};
+use pcap_evidence_core::{Limits, Result};
 
 fn inspect(bytes: &[u8]) -> Result<()> {
     for item in CaptureIter::new(bytes, Limits::default(), ParseMode::Strict)? {
@@ -217,8 +217,8 @@ owned packet and cannot outlive the input snapshot. Errors fuse the iterator.
 
 ```rust
 use std::fs::File;
-use pcap_evidence::capture::{CaptureReader, ParseMode};
-use pcap_evidence::{Limits, Result};
+use pcap_evidence_core::capture::{CaptureReader, ParseMode};
+use pcap_evidence_core::{Limits, Result};
 
 fn stream(path: &str) -> Result<()> {
     let input = File::open(path)?;
@@ -241,7 +241,8 @@ The common incremental `Decoder` is the extension seam, not a duplicate parser.
 ## Full offline analysis and labels
 
 ```rust
-use pcap_evidence::{correlate, engine::{analyze, Config}, report, Result};
+use pcap_evidence::{correlate, engine::{analyze, Config}, report};
+use pcap_evidence_core::Result;
 
 fn analyze_json(bytes: &[u8], labels: Option<&str>) -> Result<String> {
     let mut analysis = analyze(bytes, Config::default())?;
@@ -312,7 +313,7 @@ contiguous prefix and inspect all returned observations when multiple probes mat
 
 ```rust
 use pcap_evidence::index::{Index, VerifiedIndex};
-use pcap_evidence::{Limits, Result};
+use pcap_evidence_core::{Limits, Result};
 
 fn first_packet(bytes: &[u8]) -> Result<Vec<u8>> {
     let sidecar = Index::build(bytes, Limits::default())?.encode()?;
@@ -330,16 +331,16 @@ inexact times appear in `unresolved_frames` rather than disappearing.
 ## Writers
 
 ```rust
-use pcap_evidence::capture::Endian;
-use pcap_evidence::time::{Resolution, Timestamp};
-use pcap_evidence::writer::PcapNgWriter;
-use pcap_evidence::{Limits, Result};
+use pcap_evidence_core::capture::Endian;
+use pcap_evidence_core::time::{Resolution, Timestamp};
+use pcap_evidence_core::writer::PcapNgWriter;
+use pcap_evidence_core::{Limits, Result};
 
 fn wrap_packet(packet: &[u8]) -> Result<Vec<u8>> {
     let mut writer = PcapNgWriter::new(Vec::new(), Endian::Little, Limits::default())?;
     let interface = writer.interface(1, 65535, Resolution::Decimal(9), 0)?;
     let original = u32::try_from(packet.len())
-        .map_err(|_| pcap_evidence::Error::limit("packet_bytes"))?;
+        .map_err(|_| pcap_evidence_core::Error::limit("packet_bytes"))?;
     writer.packet(interface,
         Timestamp { ticks: 1_000_000_000, resolution: Resolution::Decimal(9), offset_seconds: 0 },
         original, packet)?;

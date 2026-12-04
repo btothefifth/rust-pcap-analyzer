@@ -1,7 +1,7 @@
 #![allow(dead_code)]
-use pcap_evidence::provenance::{EvidenceBytes, PacketId};
-use pcap_evidence::tcp::{StreamChunk, StreamResult};
-use pcap_evidence::Limits;
+use pcap_evidence_core::provenance::{EvidenceBytes, PacketId};
+use pcap_evidence_core::tcp::{StreamChunk, StreamResult};
+use pcap_evidence_core::Limits;
 pub fn limits() -> Limits {
     Limits {
         max_input_bytes: 65536,

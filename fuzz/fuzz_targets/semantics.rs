@@ -1,10 +1,8 @@
 #![no_main]
 use libfuzzer_sys::fuzz_target;
-use pcap_evidence::{
-    modbus::Role,
-    provenance::{EvidenceBytes, PacketId},
-    semantics::{self, Limits},
-};
+use pcap_evidence_core::provenance::{EvidenceBytes, PacketId};
+use pcap_evidence_protocols::modbus::Role;
+use pcap_evidence_protocols::report::Limits;
 fuzz_target!(|data: &[u8]| {
     if data.len() > 4096 {
         return;
@@ -27,11 +25,13 @@ fuzz_target!(|data: &[u8]| {
         max_json_bytes: 1024 * 1024,
     };
     for context in [
-        semantics::dnp3::Context::ReadHeaders,
-        semantics::dnp3::Context::ResponseValues,
+        pcap_evidence_protocols::dnp3::objects::Context::ReadHeaders,
+        pcap_evidence_protocols::dnp3::objects::Context::ResponseValues,
     ] {
-        let a = semantics::dnp3::decode(&bytes, context, limits.clone()).unwrap();
-        let b = semantics::dnp3::decode(&bytes, context, limits.clone()).unwrap();
+        let a = pcap_evidence_protocols::dnp3::objects::decode(&bytes, context, limits.clone())
+            .unwrap();
+        let b = pcap_evidence_protocols::dnp3::objects::decode(&bytes, context, limits.clone())
+            .unwrap();
         assert_eq!(a.json(), b.json());
         assert!(a.consumed() <= data.len());
         for r in a.records() {
@@ -41,8 +41,10 @@ fuzz_target!(|data: &[u8]| {
         }
     }
     for role in [Role::Request, Role::Response, Role::Unknown] {
-        let a = semantics::modbus::decode(&bytes, role, limits.clone()).unwrap();
-        let b = semantics::modbus::decode(&bytes, role, limits.clone()).unwrap();
+        let a =
+            pcap_evidence_protocols::modbus::fields::decode(&bytes, role, limits.clone()).unwrap();
+        let b =
+            pcap_evidence_protocols::modbus::fields::decode(&bytes, role, limits.clone()).unwrap();
         assert_eq!(a.json(), b.json());
         assert!(a.consumed() <= data.len());
     }

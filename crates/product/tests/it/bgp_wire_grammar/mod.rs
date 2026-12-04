@@ -1,17 +1,17 @@
 //! Hand-built Phase 1 wire cases. Byte offsets are checked independently in
 //! bgp_phase1_vectors.py; these assertions exercise the public PCAP decoder.
 
-use pcap_evidence::{
-    json::Json,
-    provenance::{EvidenceBytes, PacketId},
-    sha256, ErrorCode,
-};
 use pcap_evidence_bgp::{
     pipeline::captured::CapturedSessionPipeline, rib::adj_rib_in::RouteStatus,
     rib::legacy::candidate_state::Observation,
 };
 use pcap_evidence_bgp::{session::layout::SessionState, wire::PcapMetadata};
 use pcap_evidence_core::depth::Limits;
+use pcap_evidence_core::{
+    json::Json,
+    provenance::{EvidenceBytes, PacketId},
+    sha256, ErrorCode,
+};
 #[cfg(all(feature = "standard", feature = "binary"))]
 use pcap_evidence_product::protocols::Protocol;
 #[cfg(all(feature = "standard", feature = "binary"))]

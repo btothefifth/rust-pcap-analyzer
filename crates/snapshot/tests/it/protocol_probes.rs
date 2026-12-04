@@ -1,7 +1,7 @@
 //! Content probes and the probe registry.
 use crate::common::*;
 use pcap_evidence::protocol::*;
-use pcap_evidence::ErrorCode;
+use pcap_evidence_core::ErrorCode;
 use pcap_evidence_testkit::dnp3::user_data_frame as dnp_frame;
 
 #[test]

@@ -1,8 +1,8 @@
 //! Versioned sidecars are rebuildable projections, never an authority over bytes.
 //! Verification intentionally hashes AND re-parses the immutable source once.
-use crate::capture::{CaptureIter, Endian, PacketMeta, ParseMode};
-use crate::sha256;
-use crate::{Error, ErrorCode, Limits, Result};
+use pcap_evidence_core::capture::{CaptureIter, Endian, PacketMeta, ParseMode};
+use pcap_evidence_core::sha256;
+use pcap_evidence_core::{Error, ErrorCode, Limits, Result};
 const MAGIC: &[u8; 8] = b"PCIDX001";
 const HEADER: usize = 56;
 const ENTRY: usize = 64;

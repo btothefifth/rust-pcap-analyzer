@@ -1,10 +1,5 @@
 //! Finite synthetic witnesses through sealed replay and the public consumers.
 //! Expected relations/statuses come from independently authored wire inputs.
-use pcap_evidence::{
-    json::Json,
-    provenance::{EvidenceBytes, PacketId},
-    sha256, ErrorCode,
-};
 use pcap_evidence_bgp::{
     analysis::association::*,
     import::bmp::container::{BmpLimits, BmpSource},
@@ -19,6 +14,11 @@ use pcap_evidence_bgp::{
     wire::PcapMetadata,
 };
 use pcap_evidence_core::depth::Limits;
+use pcap_evidence_core::{
+    json::Json,
+    provenance::{EvidenceBytes, PacketId},
+    sha256, ErrorCode,
+};
 use pcap_evidence_testkit::bgp::{
     self, as_path_segment, attribute, bmp, mrt, prefix, Open, AS_PATH, AS_SEQUENCE, KEEPALIVE,
     MP_REACH_NLRI, MULTI_EXIT_DISC, NEXT_HOP, ORIGIN,

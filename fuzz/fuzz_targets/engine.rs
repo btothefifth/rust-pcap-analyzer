@@ -1,9 +1,9 @@
 #![no_main]
 mod support;
 use libfuzzer_sys::fuzz_target;
-use pcap_evidence::capture::CaptureIter;
 use pcap_evidence::engine::{analyze, ApplicationData, Config, Disposition};
-use pcap_evidence::provenance::EvidenceBytes;
+use pcap_evidence_core::capture::CaptureIter;
+use pcap_evidence_core::provenance::EvidenceBytes;
 use pcap_evidence_protocols::dnp3::Dnp3Result;
 fn dnp_bytes(value: &Dnp3Result, check: &impl Fn(&EvidenceBytes)) {
     for frame in value.frames() {
