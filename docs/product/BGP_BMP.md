@@ -227,7 +227,7 @@ bounded-method contract and are not used on normal publication paths.
 
 ## Proof charter and remaining qualification
 
-`product/tests/bgp_bmp.rs` binds this contract to independently built tiny byte
+`crates/product/tests/it/bgp_bmp.rs` binds this contract to independently built tiny byte
 witnesses: common/per-peer/OPEN range arithmetic; outer truncation at every
 byte; malformed complete known messages; unsupported neighbors and extensions;
 exact/one-unit-over input, record, peer, record-count, TLV, retained, work, and
@@ -238,7 +238,7 @@ fresh-process import/state/query/export through ordinary CLI entrypoints;
 single canonical EOR application; required termination Reason with valid and
 malformed controls; exact combined final retention and one-byte-below rejection;
 and borrowed archive/query/RIB/export writer equality and atomic output caps.
-The independent Python vectors in `product/tests/bgp_bmp_vectors.py` verify
+The independent Python vectors in `tools/tests/test_bgp_bmp_vectors.py` verify
 wire arithmetic and flag/TLV namespaces without importing the Rust adapter.
 
 Selectors describe planned acceptance obligations until the root records their

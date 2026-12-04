@@ -260,4 +260,4 @@ separate association workflow and does not imply semantic equality.
 
 - [BGP completion contract](BGP_COMPLETION.md)
 - Capture normalizer: `crates/bgp/src/wire/mod.rs` and `crates/bgp/src/wire/producer.rs`
-- MRT normalizer: `product/src/deep/bgp_mrt.rs` and `product/src/deep/bgp/mrt.rs`
+- MRT normalizer: `crates/bgp/src/import/mrt/container.rs` and `crates/bgp/src/import/mrt/bgp4mp_replay.rs`

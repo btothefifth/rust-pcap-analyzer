@@ -327,7 +327,7 @@ reasons instead of treating an empty winner list as proof of absence.
 
 ## Tests and qualification
 
-`product/tests/bgp_association.rs` contains 40 authored native tests, including
+`crates/product/tests/it/bgp_association.rs` contains 40 authored native tests, including
 current normalized and candidate-state adapters, a fixed captured UPDATE,
 independently shaped internal flow/security data, exact/containment comparisons,
 namespace/session/generation/flow/direction isolation, missing clocks, reported

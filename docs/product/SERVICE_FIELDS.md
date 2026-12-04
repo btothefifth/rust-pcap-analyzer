@@ -40,7 +40,7 @@ provenance mapping. Unknown paths do not become fully supported paths.
 
 ## Evidence and tests
 
-`product/tests/service_fields.rs` provides 11 native selectors with independent
+`crates/product/tests/it/service_fields.rs` provides 11 native selectors with independent
 byte constructions, positive neighbors, malformed extents, duplicated fields,
 invalid priorities/padding, ordered duplicate paths and truncation checks.
 These are project regression vectors, not a licensed conformance suite.

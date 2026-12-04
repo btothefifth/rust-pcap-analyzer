@@ -529,6 +529,21 @@ impl Registry {
     pub fn names(&self) -> Vec<&'static str> {
         self.plugins.names()
     }
+    /// Each registered protocol with whether it analyzes TCP streams and UDP
+    /// datagrams, in registration order.
+    pub fn transports(&self, limits: &AnalyzerLimits) -> Vec<(&'static str, bool, bool)> {
+        self.plugins
+            .entries()
+            .iter()
+            .map(|plugin| {
+                (
+                    plugin.protocol(),
+                    plugin.stream(limits.clone()).is_some(),
+                    plugin.datagram(limits.clone()).is_some(),
+                )
+            })
+            .collect()
+    }
     fn plugin(&self, index: usize) -> &dyn AnalyzerPlugin {
         &*self.plugins.entries()[index]
     }

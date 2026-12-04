@@ -1,6 +1,6 @@
 # MRT adapter v1
 
-Owner: `product/src/deep/bgp_mrt.rs`. This is the Phase 4 MRT container
+Owner: `crates/bgp/src/import/mrt/`. This is the Phase 4 MRT container
 slice under [BGP_COMPLETION.md](BGP_COMPLETION.md), criterion BGP-C08.
 The primary byte layouts are [RFC 6396 sections 2–4](https://www.rfc-editor.org/rfc/rfc6396.html)
 and [RFC 8050 sections 4 and 5](https://www.rfc-editor.org/rfc/rfc8050.html)
@@ -82,10 +82,10 @@ and cannot become successful normalized routes. The output charge is an allocati
 adapter, not a byte count for a future JSON encoding.
 
 The test charter is: hand-built byte arithmetic and truncation at every
-boundary in `product/tests/bgp_mrt_vectors.py`; native typed-record,
+boundary in `tools/tests/test_bgp_mrt_vectors.py`; native typed-record,
 conversion, opaque-neighbor, index, ET, and exact/one-below budget tests in
-`product/tests/bgp_mrt.rs`; imported state, malformed-retention, exact output,
-and fresh-process witnesses are in `product/tests/bgp_mrt_bgp4mp_replay.rs`.
+`crates/product/tests/it/bgp_mrt.rs`; imported state, malformed-retention, exact output,
+and fresh-process witnesses are in `crates/product/tests/it/bgp_mrt_bgp4mp_replay.rs`.
 The four `table_dump_v2_` tests independently encode all five ADD-PATH RIB
 subtypes, supported IPv4/IPv6 neighbors, series-ending records, fresh-table
 replacement, and malformed-record atomicity. They verify exact peer-table

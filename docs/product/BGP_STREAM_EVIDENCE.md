@@ -5,10 +5,9 @@ This document defines the incremental MRT source-evidence surface in the
 captured-store contracts. The support matrix declares it as
 [BGP-S013](BGP_COMPLETION.md#support-matrix). Optional per-field comparison has a native
 producer, CLI field, and Python conversion path. Its owning sources are
-`product/src/deep/bgp_evidence.rs`,
-`product/src/bin/pcap_depth_support/bgp_stream_commands.rs`, and
-`tools/research/bgp_compare.py`; owner tests are
-`product/tests/bgp_comparison_fields.rs` and
+`crates/bgp/src/persisted/evidence.rs`, `crates/bgp/src/cli/sequence.rs`,
+`crates/bgp/src/cli/stream.rs` and `tools/research/bgp_compare.py`; owner tests
+are `crates/product/tests/it/bgp_comparison_fields.rs` and
 `tools/tests/test_bgp_compare_fields.py`. The finite comparison owner runs
 returned 66 Python checks and one native bridge check. The planned root-owned receipt will record executed outcomes and exact source
 inventory; local, hosted, and

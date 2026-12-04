@@ -55,14 +55,19 @@ Left open there:
 
 ## Backlog
 
-Found while refactoring and not yet fixed. Each is pinned by a parity
-allowlist row so it cannot change silently.
+Found while refactoring and not yet fixed. Each is pinned by a test so it
+cannot change silently.
 
 - The streaming HTTP/1 detector selects SIP traffic as HTTP and then reports a
   framing error (`crates/product/tests/fixtures/sip.pcap`). Documented in
   `docs/streaming/CONTRACT.md` (Plugins); the detector itself is unchanged.
+  Pinned by the `http1` rows of the parity allowlist
+  (`crates/stream/tests/it/parity/allowlist.rs`).
 - Snapshot decodes tunnels only with `--tunnel-depth` (`Config::tunnels`);
-  its default walk still reports GRE as an unsupported transport.
+  its default walk still reports GRE as an unsupported transport. The parity
+  test runs the snapshot with tunnels on, so this is pinned instead by
+  `tunnel_decoding_is_configured_and_reports_tunnelled_tcp_flows` in
+  `crates/snapshot/tests/it/wire.rs`.
 
 ## Not done
 

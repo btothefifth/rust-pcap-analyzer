@@ -162,8 +162,8 @@ existing separate accounting contract. Session-observer and enclosing
 pipeline accounting are distinct owners with their own source/evidence.
 
 The direct hand-built tests are
-`product/tests/bgp_session_rib_policy.rs`; the atomic captured join is covered by
-`product/tests/bgp_pipeline.rs` and [BGP_PIPELINE.md](BGP_PIPELINE.md). They do
+`crates/product/tests/it/bgp_session_rib_policy.rs`; the atomic captured join is covered by
+`crates/product/tests/it/bgp_pipeline.rs` and [BGP_PIPELINE.md](BGP_PIPELINE.md). They do
 not prove persisted replay, MRT/BMP ingestion, independent router policy
 equivalence, Linux/fuzz/corpus/scale qualification, or endpoint truth. Those
 remain separate contract phases.

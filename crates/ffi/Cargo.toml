@@ -16,3 +16,5 @@ pcap-evidence = { path = "../snapshot" }
 # The C ABI needs `unsafe`; this crate does not inherit the workspace forbid.
 [lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
+# The rest of the workspace lints, which this table replaces.
+unreachable_pub = "warn"

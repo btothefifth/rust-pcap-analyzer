@@ -155,7 +155,7 @@ and [route reducers](../../crates/bgp/src/rib/mod.rs) and [candidate state](../.
 The follow-up shares one bounded scope inventory across change and expectation
 analysis in [`persisted/analysis.rs`](../../crates/bgp/src/persisted/analysis.rs).
 Its output distinguishes applied native reset/gap effects from source boundaries
-or metadata with no route action. [`ImportedSourceEvent::new`](../../crates/bgp/src/persisted/mod.rs)
+or metadata with no route action. [`ImportedSourceEvent::new`](../../crates/bgp/src/import/context.rs)
 checks source labels and attached identity while leaving observation and effect
 binding to the source producer. MRT archive assembly and persisted replay are
 owned by [`store/mrt_blob/archive.rs`](../../crates/bgp/src/store/mrt_blob/archive.rs) and

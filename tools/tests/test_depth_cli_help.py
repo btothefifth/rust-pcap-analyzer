@@ -1,7 +1,9 @@
-"""The `pcap-depth` usage text names every BGP selector the BGP contracts document.
+"""The `pcap-depth` usage text is pinned and names a fixed list of BGP selectors.
 
 `pcap-depth --help` prints the usage error's detail. This check reads that
-string from the source, without running the binary, and pins it.
+string from the source, without running the binary, pins its hash and checks
+the listed selectors. It does not read the BGP documents, so a selector the
+documents add or drop is not compared against the usage text.
 """
 
 import hashlib

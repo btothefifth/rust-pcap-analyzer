@@ -35,3 +35,25 @@ impl std::fmt::Display for ProtocolId {
         f.write_str(self.as_str())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::ProtocolId;
+
+    /// A new variant fails to compile here until it has a position; give it
+    /// the next one and add it to `ProtocolId::ALL`, or the length check fails.
+    fn position(id: ProtocolId) -> usize {
+        match id {
+            ProtocolId::Dnp3 => 0,
+            ProtocolId::Modbus => 1,
+        }
+    }
+
+    #[test]
+    fn all_lists_every_variant_once() {
+        assert_eq!(ProtocolId::ALL.len(), 2);
+        for (index, id) in ProtocolId::ALL.into_iter().enumerate() {
+            assert_eq!(position(id), index);
+        }
+    }
+}

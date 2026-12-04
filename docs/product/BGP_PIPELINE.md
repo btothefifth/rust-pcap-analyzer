@@ -152,13 +152,13 @@ caller's original limit against actual encoded output, including its own exact
 and one-below behavior. Logical charges do not establish allocator, CPU, RSS, or
 throughput bounds; complete scale qualification remains open.
 
-Direct tests are in `product/tests/bgp_pipeline.rs` and cover bilateral OPEN to
+Direct tests are in `crates/product/tests/it/bgp_pipeline.rs` and cover bilateral OPEN to
 active route state, multi-NLRI atomicity, EOR, reset, gap separation,
 failure atomicity, and immutable record-identity quarantine. Manager isolation
-and lifecycle tests are in `product/tests/bgp_manager.rs`; captured CLI behavior
-is exercised by `product/tests/pcap_depth_cli.rs`. Persisted selectors, source
+and lifecycle tests are in `crates/product/tests/it/bgp_manager.rs`; captured CLI behavior
+is exercised by `crates/product/tests/it/pcap_depth_cli.rs`. Persisted selectors, source
 analysis, and evidence projection have owner suites in
-`product/tests/bgp_persisted_selectors.rs`,
-`product/tests/bgp_persisted_analysis.rs`, and
-`product/tests/bgp_persisted_evidence.rs`. These paths identify proof owners; the planned root-owned receipt will record
+`crates/product/tests/it/bgp_persisted_selectors.rs`,
+`crates/product/tests/it/bgp_persisted_analysis.rs`, and
+`crates/product/tests/it/bgp_persisted_evidence.rs`. These paths identify proof owners; the planned root-owned receipt will record
 their executed outcomes and exact source inventory.

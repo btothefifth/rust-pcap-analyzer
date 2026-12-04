@@ -1,6 +1,9 @@
 """The docs gate's patterns and link resolution."""
 
+import tempfile
 import unittest
+from pathlib import Path
+from unittest import mock
 
 from scripts import check_docs
 from tools.tests import ROOT
@@ -36,6 +39,61 @@ class CheckDocsTests(unittest.TestCase):
         )
         for skipped in ("https://example.org/x", "#section", "mailto:a@b"):
             self.assertIsNone(check_docs.link_target("README.md", skipped))
+        # A same-directory `name.rs:42` is a file, not a URL scheme.
+        self.assertEqual(
+            check_docs.link_target("crates/core/src/x.md", "lib.rs:42"),
+            (ROOT / "crates/core/src/lib.rs").resolve(),
+        )
+
+    def failures_in(self, text):
+        with tempfile.TemporaryDirectory(dir=ROOT / "tools" / "tests") as directory:
+            path = Path(directory) / "page.md"
+            path.write_text(text, encoding="utf-8")
+            name = str(path.relative_to(ROOT))
+            return [f.split(": ", 1)[1] for f in check_docs.check([name])]
+
+    def test_links_in_prose_references_and_fences(self):
+        missing = "link target missing: missing.md"
+        self.assertEqual(self.failures_in("[a](missing.md)\n"), [missing])
+        self.assertEqual(self.failures_in("[a]: missing.md\n"), [missing])
+        self.assertEqual(self.failures_in("`[a](missing.md)`\n"), [])
+        self.assertEqual(self.failures_in("```\n[a](missing.md)\n```\n"), [])
+        # A shorter or different fence inside a longer one does not close it.
+        self.assertEqual(self.failures_in("```\n~~~\n[a](missing.md)\n```\n"), [])
+        nested = "````\n```\n[a](missing.md)\n```\n````\n[b](missing.md)\n"
+        self.assertEqual(self.failures_in(nested), [missing])
+
+    def test_fragments_must_name_a_heading(self):
+        good = "[m](../../../docs/product/BGP_COMPLETION.md#support-matrix)\n"
+        self.assertEqual(self.failures_in(good), [])
+        bad = "[m](../../../docs/product/BGP_COMPLETION.md#no-such-heading)\n"
+        self.assertEqual(
+            self.failures_in(bad),
+            ["link anchor missing: ../../../docs/product/BGP_COMPLETION.md#no-such-heading"],
+        )
+        page = (
+            "# Top `code` [x](y.md) here\n\n## Again\n\n## Again\n\n"
+            "[a](#again-1) [b](#top-code-x-here)\n"
+        )
+        self.assertEqual(self.failures_in(page.replace("y.md", "#again")), [])
+        self.assertEqual(self.failures_in("## One\n\n[a](#two)\n"), ["link anchor missing: #two"])
+
+    def test_history_files_are_exact(self):
+        self.assertTrue(check_docs.history("AGENTS.md"))
+        self.assertTrue(check_docs.history("docs/archive/2026/x.md"))
+        self.assertFalse(check_docs.history("AGENTS.md.notes.md"))
+
+    def test_all_digit_and_all_letter_tokens_are_asked_of_git(self):
+        asked = []
+
+        def every_token_a_commit(tokens):
+            asked.extend(sorted(tokens))
+            return set(tokens)
+
+        with mock.patch.object(check_docs, "commits", every_token_a_commit):
+            failures = self.failures_in("see 4899412, addbffb and ADDBFFC\n")
+        self.assertEqual(asked, ["4899412", "ADDBFFC", "addbffb"])
+        self.assertEqual(failures, ["commit 4899412", "commit addbffb", "commit ADDBFFC"])
 
     def test_the_repository_passes(self):
         self.assertEqual(check_docs.check(check_docs.tracked_markdown()), [])

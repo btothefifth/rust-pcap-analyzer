@@ -318,7 +318,7 @@ versus NEW-to-OLD encoding is not determined by a single observed speaker.
 
 ## Tests and validation
 
-`product/tests/bgp_producer.rs` adds 37 integration-test functions and the private
+`crates/product/tests/it/bgp_producer.rs` adds 37 integration-test functions and the private
 producer has five focused unit tests. The fixed `bgp_producer.hex` vectors and eight
 independent Python checks cover exact lengths/ranges, conflicting occurrences,
 two/four-byte values and two distinct valid AS_PATH interpretations. Python uses
