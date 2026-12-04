@@ -1,7 +1,9 @@
 //! OPC UA Binary types and explicitly unsecured service observations.
 //! No encrypted bytes are offered to this decoder as plaintext. The optional
 //! external transform adapter emits a DIFFERENT derived-evidence artifact.
+use super::{ChunkDefect, ChunkFramer};
 use crate::depth::model::*;
+use crate::{Framer, Framing};
 use pcap_evidence_core::{json::Json, provenance::EvidenceBytes, sha256, Error, Result};
 
 pub struct Binary<'a> {
@@ -569,8 +571,10 @@ pub fn service(bytes: &EvidenceBytes, l: &Limits) -> Result<Report> {
 pub fn decode(bytes: &EvidenceBytes, security_none: bool, l: &Limits) -> Result<Report> {
     let b = bytes.data();
     need(b, 8, "ua_tcp")?;
-    if usize::try_from(le32(b, 4)?).map_err(|_| Error::limit("ua_size"))? != b.len() {
-        return Err(bad("ua_size", 4, "framed size mismatch"));
+    match ChunkFramer.frame(b) {
+        Framing::Unit { length } if length == b.len() => {}
+        Framing::Invalid(ChunkDefect::Unaddressable) => return Err(Error::limit("ua_size")),
+        _ => return Err(bad("ua_size", 4, "framed size mismatch")),
     }
     let ty = &b[..3];
     let mut r = Report::new("opcua_tcp", bytes, l)?;

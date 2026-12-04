@@ -7,6 +7,7 @@ use crate::{
     iec104::ApduFramer,
     iso::{TpktDefect, TpktFramer, TPKT_HEADER_LEN},
     modbus::mbap,
+    opcua::{self, ChunkDefect, ChunkFramer},
     Framer, Framing,
 };
 use pcap_evidence_core::{json::Json, provenance::EvidenceBytes, Error, Result};
@@ -104,16 +105,16 @@ impl Parser {
                 }
                 24 + usize::from(le16(b, 2)?)
             }
-            "opcua_tcp" => {
-                if b.len() < 8 {
-                    return Ok(None);
+            "opcua_tcp" => match ChunkFramer.frame(b) {
+                Framing::NeedMore { .. } if b.len() < opcua::HEADER_LEN => return Ok(None),
+                Framing::Invalid(ChunkDefect::Unaddressable) => {
+                    return Err(Error::limit("ua_frame"))
                 }
-                let n = usize::try_from(le32(b, 4)?).map_err(|_| Error::limit("ua_frame"))?;
-                if n < 8 {
-                    return Err(bad("ua_size", 4, "message smaller than header"));
+                Framing::Invalid(ChunkDefect::Short) => {
+                    return Err(bad("ua_size", 4, "message smaller than header"))
                 }
-                n
-            }
+                Framing::NeedMore { minimum_total: n } | Framing::Unit { length: n } => n,
+            },
             _ => return Err(bad("continuation", 0, "unknown protocol")),
         };
         if n > self.limits.input_bytes {

@@ -1,5 +1,7 @@
 //! OPC UA TCP chunk framing.
+use super::{ChunkDefect, ChunkFramer};
 use crate::framing::*;
+use crate::{Framer, Framing};
 use pcap_evidence_core::{Error, Result};
 pub fn opc(b: &[u8]) -> Result<Frame> {
     need(b, 8, "opcua_tcp")?;
@@ -10,10 +12,13 @@ pub fn opc(b: &[u8]) -> Result<Frame> {
     {
         return Err(bad("opcua_tcp", "message/chunk type outside subset"));
     }
-    let n = usize::try_from(le32(b, 4)).map_err(|_| Error::limit("opcua_length"))?;
-    if n < 8 {
-        return Err(bad("opcua_length", "length below header"));
-    }
+    let n = match ChunkFramer.frame(b) {
+        Framing::Invalid(ChunkDefect::Unaddressable) => return Err(Error::limit("opcua_length")),
+        Framing::Invalid(ChunkDefect::Short) => {
+            return Err(bad("opcua_length", "length below header"))
+        }
+        Framing::NeedMore { minimum_total: n } | Framing::Unit { length: n } => n,
+    };
     need(b, n, "opcua_chunk")?;
     let mut d = Frame::new(n)
         .text(
