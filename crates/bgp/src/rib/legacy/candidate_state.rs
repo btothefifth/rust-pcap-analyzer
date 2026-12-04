@@ -18,8 +18,9 @@ use pcap_evidence_core::provenance::Evidence;
 use pcap_evidence_core::{json::Json, sha256, Error, Result};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-pub use crate::model::path_id::RoutePathId;
-pub use crate::model::prefix::PrefixIdentity;
+pub use crate::model::path_id::PathId;
+pub use crate::model::prefix::Prefix;
+pub use crate::model::status::ApplyStatus;
 
 pub const SCHEMA: &str = "pcap-evidence.bgp.candidate-state.v1";
 
@@ -75,8 +76,8 @@ impl ObservationKind {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RouteObservation {
-    prefix: PrefixIdentity,
-    path_id: RoutePathId,
+    prefix: Prefix<String>,
+    path_id: PathId,
     action: RouteAction,
     attributes: Json,
     attribute_identity: Json,
@@ -86,10 +87,10 @@ pub struct RouteObservation {
     ambiguous_attributes: bool,
 }
 impl RouteObservation {
-    pub fn prefix(&self) -> &PrefixIdentity {
+    pub fn prefix(&self) -> &Prefix<String> {
         &self.prefix
     }
-    pub fn path_id(&self) -> RoutePathId {
+    pub fn path_id(&self) -> PathId {
         self.path_id
     }
     pub fn action(&self) -> RouteAction {
@@ -150,7 +151,7 @@ type SessionKey = (u8, String, String, Option<ImportPartition>);
 // Captured locators distinguish repeated wire messages from replay of one record.
 // The locator contains packets/spans, NOT a possibly mislabeled payload digest.
 type Identity = (u8, String, Option<String>, String, String);
-type RouteKey = (SessionKey, u8, PrefixIdentity, RoutePathId);
+type RouteKey = (SessionKey, u8, Prefix<String>, PathId);
 
 impl Observation {
     /// The observation of a message decoded in this process, built from the
@@ -402,35 +403,6 @@ impl Observation {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum CandidateApplyStatus {
-    Applied,
-    IdenticalReplay,
-    MissingScope,
-    LateGeneration,
-    ClosedGeneration,
-    IdentityConflict,
-    Reset,
-    NonAdvancingReset,
-    Notification,
-    MetadataOnly,
-}
-impl CandidateApplyStatus {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Applied => "applied",
-            Self::IdenticalReplay => "identical_replay",
-            Self::MissingScope => "missing_scope",
-            Self::LateGeneration => "late_generation",
-            Self::ClosedGeneration => "closed_generation",
-            Self::IdentityConflict => "record_identity_conflict",
-            Self::Reset => "caller_generation_reset",
-            Self::NonAdvancingReset => "nonadvancing_reset",
-            Self::Notification => "notification_closes_generation",
-            Self::MetadataOnly => "metadata_only",
-        }
-    }
-}
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum EffectKind {
     Announced,
     RepeatedAnnouncement,
@@ -455,8 +427,8 @@ impl EffectKind {
 }
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RouteEffect {
-    pub prefix: PrefixIdentity,
-    pub path_id: RoutePathId,
+    pub prefix: Prefix<String>,
+    pub path_id: PathId,
     pub kind: EffectKind,
     /// Indices into this observation, including duplicate routes in one record.
     pub routes: Vec<usize>,
@@ -464,7 +436,7 @@ pub struct RouteEffect {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ApplyOutcome {
     pub observation: usize,
-    pub status: CandidateApplyStatus,
+    pub status: ApplyStatus,
     pub effects: Vec<RouteEffect>,
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -488,8 +460,8 @@ pub struct CandidateRoute {
     pub session: String,
     pub generation: u64,
     pub direction: u8,
-    pub prefix: PrefixIdentity,
-    pub path_id: RoutePathId,
+    pub prefix: Prefix<String>,
+    pub path_id: PathId,
     pub alternatives: Vec<Alternative>,
     pub import_partition: Option<ImportPartition>,
 }
@@ -642,7 +614,7 @@ impl CandidateState {
             // committed classification, including conflicts introduced later
             // in this mixed batch. Identical replay stays a replay receipt.
             for outcome in &mut outcomes {
-                if outcome.status != CandidateApplyStatus::IdenticalReplay {
+                if outcome.status != ApplyStatus::IdenticalReplay {
                     *outcome = staged
                         .outcomes
                         .get(outcome.observation)
@@ -743,7 +715,7 @@ impl CandidateState {
             {
                 input_outcomes[input_index] = Some(ApplyOutcome {
                     observation: index,
-                    status: CandidateApplyStatus::IdenticalReplay,
+                    status: ApplyStatus::IdenticalReplay,
                     effects: Vec::new(),
                 });
                 continue;
@@ -921,7 +893,7 @@ impl CandidateState {
                 self.last_work = work.used();
                 return Ok(ApplyOutcome {
                     observation: index,
-                    status: CandidateApplyStatus::IdenticalReplay,
+                    status: ApplyStatus::IdenticalReplay,
                     effects: Vec::new(),
                 });
             }
@@ -1030,19 +1002,19 @@ fn reduce(observations: &[Observation], limits: &Limits, work: &mut Meter) -> Re
         work.charge(1)?;
         let mut outcome = ApplyOutcome {
             observation: index,
-            status: CandidateApplyStatus::MissingScope,
+            status: ApplyStatus::MissingScope,
             effects: Vec::new(),
         };
         let Some(key) = o.session_key() else {
             if conflicting_rows.contains(&index) {
-                outcome.status = CandidateApplyStatus::IdentityConflict;
+                outcome.status = ApplyStatus::RecordIdentityConflict;
             }
             outcomes.push(outcome);
             continue;
         };
         let Some(generation) = o.source.generation else {
             if conflicting_rows.contains(&index) {
-                outcome.status = CandidateApplyStatus::IdentityConflict;
+                outcome.status = ApplyStatus::RecordIdentityConflict;
             }
             outcomes.push(outcome);
             continue;
@@ -1057,7 +1029,7 @@ fn reduce(observations: &[Observation], limits: &Limits, work: &mut Meter) -> Re
                 .entry(key.clone())
                 .or_insert_with(|| session_view(o, generation, index));
             session.identity_conflict = true;
-            outcome.status = CandidateApplyStatus::IdentityConflict;
+            outcome.status = ApplyStatus::RecordIdentityConflict;
             outcomes.push(outcome);
             continue;
         }
@@ -1068,12 +1040,12 @@ fn reduce(observations: &[Observation], limits: &Limits, work: &mut Meter) -> Re
         }
         let previous = sessions.get(&key).map(|s| (s.generation, s.closed));
         if previous.is_some_and(|(old, _)| generation < old) {
-            outcome.status = CandidateApplyStatus::LateGeneration;
+            outcome.status = ApplyStatus::LateGeneration;
             outcomes.push(outcome);
             continue;
         }
         if o.kind == ObservationKind::Reset && previous.is_some_and(|(old, _)| generation <= old) {
-            outcome.status = CandidateApplyStatus::NonAdvancingReset;
+            outcome.status = ApplyStatus::NonAdvancingReset;
             outcomes.push(outcome);
             continue;
         }
@@ -1086,23 +1058,23 @@ fn reduce(observations: &[Observation], limits: &Limits, work: &mut Meter) -> Re
             .get_mut(&key)
             .ok_or_else(|| bad("bgp_state", 0, "missing session"))?;
         if session.closed {
-            outcome.status = CandidateApplyStatus::ClosedGeneration;
+            outcome.status = ApplyStatus::ClosedGeneration;
         } else if o.kind == ObservationKind::Notification {
             session.closed = true;
             work.charge(routes.len())?;
             routes.retain(|(k, _, _, _), _| k != &key);
-            outcome.status = CandidateApplyStatus::Notification;
+            outcome.status = ApplyStatus::NotificationClosesGeneration;
         } else if o.kind == ObservationKind::Reset {
-            outcome.status = CandidateApplyStatus::Reset;
+            outcome.status = ApplyStatus::CallerGenerationReset;
         } else if o.kind != ObservationKind::Routes {
-            outcome.status = CandidateApplyStatus::MetadataOnly;
+            outcome.status = ApplyStatus::MetadataOnly;
         } else {
-            outcome.status = CandidateApplyStatus::Applied;
+            outcome.status = ApplyStatus::Applied;
             let direction = o
                 .source
                 .direction
                 .ok_or_else(|| bad("bgp_state", 0, "missing direction"))?;
-            let mut groups: BTreeMap<(&PrefixIdentity, RoutePathId), Vec<usize>> = BTreeMap::new();
+            let mut groups: BTreeMap<(&Prefix<String>, PathId), Vec<usize>> = BTreeMap::new();
             for (i, r) in o.routes.iter().enumerate() {
                 groups.entry((&r.prefix, r.path_id)).or_default().push(i);
             }
@@ -1256,7 +1228,7 @@ fn raw_extended_total<'a>(
 }
 
 /// The prefix key of a decoded route, with [`parse_route`]'s address checks.
-fn prefix_identity(prefix: &crate::wire::Prefix) -> Result<PrefixIdentity> {
+fn prefix_identity(prefix: &crate::wire::Prefix) -> Result<Prefix<String>> {
     let address: &[u8] = match (prefix.afi, prefix.address.len()) {
         (1, 4) | (2, 16) => &prefix.address,
         (1, _) => return Err(bad("bgp_state_prefix", 0, "invalid IPv4 address")),
@@ -1332,9 +1304,7 @@ fn route_from_record(
     }
     Ok(RouteObservation {
         prefix,
-        path_id: record
-            .path_id
-            .map_or(RoutePathId::Absent, RoutePathId::Present),
+        path_id: record.path_id.map_or(PathId::Absent, PathId::Present),
         action: record.action,
         attributes: render::route_attributes(&record.attributes),
         attribute_identity: Json::Array(identities),

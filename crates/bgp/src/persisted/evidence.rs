@@ -4,7 +4,7 @@
 //! No decoder state, RIB history, or resume cursor crosses a checkpoint.
 use crate::budget::Meter;
 use crate::render::claims;
-use crate::rib::legacy::candidate_state::{Observation, ObservationKind, RoutePathId};
+use crate::rib::legacy::candidate_state::{Observation, ObservationKind, PathId};
 use crate::store::mrt_blob::MrtReplayOptions;
 use crate::store::mrt_stream::{verify_stream, MrtStreamLimits, StreamReceipt};
 use crate::store::mrt_stream_visit::{visit_verified, StreamEvent};
@@ -987,8 +987,8 @@ fn route_field_availability(
                     status = "incomplete";
                 }
                 let path_id = match route.path_id() {
-                    RoutePathId::Absent => Json::Null,
-                    RoutePathId::Present(value) => value.into(),
+                    PathId::Absent => Json::Null,
+                    PathId::Present(value) => value.into(),
                 };
                 routes.push(Json::object([
                     ("route_index", index.to_string().into()),

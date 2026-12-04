@@ -3,7 +3,7 @@ use super::{record_json, MrtReplayArchive, REPLAY_SCHEMA};
 use crate::import::event::Bgp4mpEvent;
 use crate::render::claims::{self, Claims};
 use crate::rib::adj_rib_in::AdjRibIn;
-use crate::rib::legacy::candidate_state::PrefixIdentity;
+use crate::rib::legacy::candidate_state::Prefix;
 use crate::store::rib_support;
 use pcap_evidence_core::depth::bad;
 use pcap_evidence_core::json::Json;
@@ -237,7 +237,11 @@ pub(crate) fn project_rib(
         }
         out.field("prefix", false)?;
         project_prefix(&entry.key.prefix, out)?;
-        value!("path_id", entry.key.path_id.key_json(), false);
+        value!(
+            "path_id",
+            crate::model::path_id::key_json(entry.key.path_id),
+            false
+        );
         text!("status", entry.status.coarse_name(), false);
         text!("last_witness", &entry.last_witness, false);
         out.field("versions", false)?;
@@ -311,7 +315,7 @@ pub(crate) fn project_rib(
     out.raw("]}")
 }
 
-fn project_prefix(prefix: &PrefixIdentity, out: &mut Projection<'_>) -> Result<()> {
+fn project_prefix(prefix: &Prefix<String>, out: &mut Projection<'_>) -> Result<()> {
     out.raw("{")?;
     out.field("afi", true)?;
     out.value(prefix.afi.into())?;
@@ -707,13 +711,13 @@ mod tests {
             },
             record_id: "large-record".into(),
             kind: RibEventKind::Update(vec![RibAction::Announce {
-                prefix: PrefixIdentity {
+                prefix: Prefix::<String> {
                     afi: 1,
                     safi: 1,
                     length: 24,
                     address: "203.0.113.0".into(),
                 },
-                path_id: PathId::Absent,
+                path_id: Some(PathId::Absent),
                 attributes: Json::object([("source_payload", "a".repeat(128 * 1024).into())]),
                 attribute_identity: "large-attributes".into(),
             }]),

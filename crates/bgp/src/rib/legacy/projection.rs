@@ -2,7 +2,7 @@
 //! `AdjRibIn` reducer. The reducer itself never names `CandidateState`; it
 //! only holds the adapter this module builds.
 use crate::rib::adj_rib_in::{
-    AdjRibIn, PathId, RibScope, RouteEntry, RouteKey, RouteStatus, RouteVersion, VersionDisposition,
+    AdjRibIn, RibScope, RouteEntry, RouteKey, RouteStatus, RouteVersion, VersionDisposition,
 };
 use crate::rib::legacy::candidate_state::CandidateState;
 use crate::session::observer::{Family, PartitionKind, SourcePartition};
@@ -77,7 +77,7 @@ impl AdjRibIn {
                     afi: old.prefix.afi,
                     safi: old.prefix.safi,
                 },
-                path_id: PathId::from(old.path_id),
+                path_id: Some(old.path_id),
                 prefix: old.prefix.clone(),
             };
             let mut versions = Vec::new();

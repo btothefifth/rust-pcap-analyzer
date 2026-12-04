@@ -29,7 +29,7 @@ pub struct ImportedNativeContinuity {
     pub scope: crate::rib::adj_rib_in::RibScope,
     pub record_id: String,
     pub reason: String,
-    pub native_status: crate::rib::adj_rib_in::RibApplyStatus,
+    pub native_status: crate::rib::adj_rib_in::ApplyStatus,
     pub(crate) kind: crate::rib::adj_rib_in::NativeContinuityKind,
     pub(crate) effect: crate::rib::adj_rib_in::NativeContinuityEffect,
 }
@@ -140,7 +140,7 @@ pub(crate) fn apply_native_event(
     effects: &mut Vec<ImportedNativeContinuity>,
     admission: (usize, usize, usize, usize),
     limits: &Limits,
-) -> Result<crate::rib::adj_rib_in::RibApplyStatus> {
+) -> Result<crate::rib::adj_rib_in::ApplyStatus> {
     let plan = if let Some(origin) = origin {
         rib.prepare_with_origin(event, origin)?
     } else {

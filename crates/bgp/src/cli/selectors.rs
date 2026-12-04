@@ -105,9 +105,9 @@ impl SelectorFlags {
             "--direction" => query.direction = Some(unsigned(value)?),
             "--path-id" => {
                 query.path_id = Some(match value {
-                    "absent" => PathId::Absent,
-                    "unknown" => PathId::Unknown,
-                    _ => PathId::Present(unsigned(value)?),
+                    "absent" => Some(PathId::Absent),
+                    "unknown" => None,
+                    _ => Some(PathId::Present(unsigned(value)?)),
                 })
             }
             "--lifecycle" => query.lifecycle = Some(unsigned(value)?),

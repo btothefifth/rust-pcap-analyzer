@@ -1,6 +1,6 @@
 use pcap_evidence_bgp::wire::PcapMetadata;
 use pcap_evidence_bgp::{
-    pipeline::manager::CapturedSessionManager, session::observer::SessionApplyStatus,
+    pipeline::manager::CapturedSessionManager, session::observer::ApplyStatus,
 };
 use pcap_evidence_core::depth::Limits;
 use pcap_evidence_core::{
@@ -75,7 +75,7 @@ fn explicit_reset_and_exact_replay_are_owned_per_session() {
         .unwrap();
 
     assert_eq!((reset.previous_generation, reset.generation), (0, 1));
-    assert_eq!(replay.session_status, SessionApplyStatus::IdenticalReplay);
+    assert_eq!(replay.session_status, ApplyStatus::IdenticalReplay);
     assert!(replay.replayed);
     assert_eq!(manager.wire_state(3).unwrap().generation(), 1);
 }

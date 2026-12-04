@@ -5,7 +5,7 @@ use crate::import::mrt::container::{MrtRecord, MrtSource};
 use crate::model::source::{ImportContext, ImportPartition};
 use crate::render::claims;
 use crate::rib::adj_rib_in::{
-    AdjRibIn, PathId, RibAction, RibEvent, RibEventKind, RibScope, VersionDisposition,
+    AdjRibIn, RibAction, RibEvent, RibEventKind, RibScope, VersionDisposition,
 };
 use crate::rib::legacy::candidate_state::Observation;
 use crate::session::observer::SourcePartition;
@@ -52,7 +52,7 @@ pub(crate) fn observation_event(
             .try_reserve_exact(observation.routes().len())
             .map_err(|_| Error::limit("bgp_mrt_rib_actions"))?;
         for route in observation.routes() {
-            let path_id = PathId::from(route.path_id());
+            let path_id = Some(route.path_id());
             actions.push(match route.action() {
                 RouteAction::Withdraw => RibAction::Withdraw {
                     prefix: route.prefix().clone(),
@@ -449,7 +449,10 @@ pub(crate) fn rib_json(rib: &AdjRibIn, session: Option<&str>) -> Json {
                                 entry.key.scope.peer.clone().map_or(Json::Null, Json::from),
                             ),
                             ("prefix", entry.key.prefix.json()),
-                            ("path_id", entry.key.path_id.key_json()),
+                            (
+                                "path_id",
+                                crate::model::path_id::key_json(entry.key.path_id),
+                            ),
                             ("status", entry.status.coarse_name().into()),
                             ("last_witness", entry.last_witness.clone().into()),
                             (

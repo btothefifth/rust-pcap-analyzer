@@ -1,14 +1,12 @@
 //! Atomic join from captured BGP messages to the offline session observer and
 //! Adj-RIB-In candidate model. This is evidence reduction, not an active speaker.
-use crate::rib::adj_rib_in::{
-    AdjRibIn, PathId, RibAction, RibApplyStatus, RibEvent, RibEventKind, RibScope,
-};
+use crate::rib::adj_rib_in::{AdjRibIn, ApplyStatus, RibAction, RibEvent, RibEventKind, RibScope};
 use crate::rib::legacy::candidate_state::{self as bgp_state, Observation, ObservationKind};
 use crate::session::decode::decode_message;
 use crate::session::layout::SessionState;
 use crate::session::observer::{
     Capability, Event, EventKind, Family, OpenAdvertisement, OpenContinuityVerdict, PartitionKind,
-    ProtocolResetKind, SessionApplyStatus, SessionKey, SessionObserver, SourcePartition,
+    ProtocolResetKind, SessionKey, SessionObserver, SourcePartition,
 };
 use crate::wire::{
     DecodedUpdate, Message, MessageDetail, OpenDetail, PcapMetadata, RouteAction, SourceKind,
@@ -24,8 +22,8 @@ use std::collections::{BTreeMap, HashMap};
 pub struct ApplyReceipt {
     pub normalized: Json,
     pub observation_sha256: [u8; 32],
-    pub session_status: SessionApplyStatus,
-    pub rib_status: Option<RibApplyStatus>,
+    pub session_status: ApplyStatus,
+    pub rib_status: Option<ApplyStatus>,
     pub protocol_reset: bool,
     pub replayed: bool,
     pub continuity: Option<DecodedContinuity>,
@@ -36,8 +34,8 @@ pub struct ApplyReceipt {
 pub struct DecodedContinuity {
     pub scope: RibScope,
     pub reason: String,
-    pub native_status: Option<RibApplyStatus>,
-    pub session_status: SessionApplyStatus,
+    pub native_status: Option<ApplyStatus>,
+    pub session_status: ApplyStatus,
     pub newly_applied: bool,
     pub(crate) kind: crate::rib::adj_rib_in::NativeContinuityKind,
     pub(crate) effect: crate::rib::adj_rib_in::NativeContinuityEffect,
@@ -171,8 +169,8 @@ struct AppliedBoundary {
 /// Result of a caller-observed transport gap or generation boundary.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct BoundaryReceipt {
-    pub session_status: SessionApplyStatus,
-    pub rib_status: Option<RibApplyStatus>,
+    pub session_status: ApplyStatus,
+    pub rib_status: Option<ApplyStatus>,
     pub previous_generation: u64,
     pub generation: u64,
     pub replayed: bool,
@@ -296,8 +294,8 @@ impl CapturedSessionPipeline {
                 if let Some(c) = &mut receipt.continuity {
                     c.newly_applied = false;
                 }
-                receipt.session_status = SessionApplyStatus::IdenticalReplay;
-                receipt.rib_status = receipt.rib_status.map(|_| RibApplyStatus::IdenticalReplay);
+                receipt.session_status = ApplyStatus::IdenticalReplay;
+                receipt.rib_status = receipt.rib_status.map(|_| ApplyStatus::IdenticalReplay);
                 receipt.protocol_reset = false;
                 receipt.replayed = true;
                 return Ok(receipt);
@@ -323,12 +321,12 @@ impl CapturedSessionPipeline {
         let open_continuity = self.observer.open_continuity(&event);
         let session_plan = self.observer.prepare(event.clone())?;
         let session_status = session_plan.status();
-        if matches!(session_status, SessionApplyStatus::IdentityConflict) {
+        if matches!(session_status, ApplyStatus::IdentityConflict) {
             wire = self.wire.clone();
         }
         let protocol_reset = matches!(event.kind, EventKind::ProtocolReset { .. })
-            && !matches!(session_status, SessionApplyStatus::IdentityConflict);
-        let mut rib_event = if matches!(session_status, SessionApplyStatus::IdentityConflict) {
+            && !matches!(session_status, ApplyStatus::IdentityConflict);
+        let mut rib_event = if matches!(session_status, ApplyStatus::IdentityConflict) {
             Some(RibEvent {
                 scope: rib_scope(
                     observation.source(),
@@ -341,7 +339,7 @@ impl CapturedSessionPipeline {
                     reason: "session_record_identity_conflict".into(),
                 },
             })
-        } else if session_status == SessionApplyStatus::Applied {
+        } else if session_status == ApplyStatus::Applied {
             if let OpenContinuityVerdict::Contradiction {
                 session,
                 generation,
@@ -401,7 +399,7 @@ impl CapturedSessionPipeline {
                 kind: effect.kind,
                 effect: effect.effect,
             })
-        } else if session_status == SessionApplyStatus::Applied && protocol_reset {
+        } else if session_status == ApplyStatus::Applied && protocol_reset {
             if let EventKind::ProtocolReset {
                 next_generation, ..
             } = event.kind
@@ -499,8 +497,8 @@ impl CapturedSessionPipeline {
             self.rib.commit(plan);
         }
         self.wire = wire;
-        self.tainted = matches!(session_status, SessionApplyStatus::IdentityConflict)
-            || matches!(rib_status, Some(RibApplyStatus::IdentityConflict));
+        self.tainted = matches!(session_status, ApplyStatus::IdentityConflict)
+            || matches!(rib_status, Some(ApplyStatus::IdentityConflict));
         if let Some((record_id, record)) = staged_record {
             self.applied.insert(record_id, record);
         }
@@ -554,8 +552,8 @@ impl CapturedSessionPipeline {
                 reason: reason.clone(),
             },
         })?);
-        next.tainted = matches!(session_status, SessionApplyStatus::IdentityConflict)
-            || matches!(rib_status, Some(RibApplyStatus::IdentityConflict));
+        next.tainted = matches!(session_status, ApplyStatus::IdentityConflict)
+            || matches!(rib_status, Some(ApplyStatus::IdentityConflict));
         let receipt = BoundaryReceipt {
             session_status,
             rib_status,
@@ -609,16 +607,15 @@ impl CapturedSessionPipeline {
                 reason: reason.clone(),
             },
         })?;
-        if matches!(session_status, SessionApplyStatus::IdentityConflict) {
+        if matches!(session_status, ApplyStatus::IdentityConflict) {
             next.wire = self.wire.clone();
         }
-        let committed_generation = if matches!(session_status, SessionApplyStatus::IdentityConflict)
-        {
+        let committed_generation = if matches!(session_status, ApplyStatus::IdentityConflict) {
             previous_generation
         } else {
             generation
         };
-        let rib_status = if matches!(session_status, SessionApplyStatus::IdentityConflict) {
+        let rib_status = if matches!(session_status, ApplyStatus::IdentityConflict) {
             Some(next.rib.apply(RibEvent {
                 scope: RibScope {
                     source: next.observer.key().source.clone(),
@@ -650,8 +647,8 @@ impl CapturedSessionPipeline {
         } else {
             None
         };
-        next.tainted = matches!(session_status, SessionApplyStatus::IdentityConflict)
-            || matches!(rib_status, Some(RibApplyStatus::IdentityConflict));
+        next.tainted = matches!(session_status, ApplyStatus::IdentityConflict)
+            || matches!(rib_status, Some(ApplyStatus::IdentityConflict));
         let receipt = BoundaryReceipt {
             session_status,
             rib_status,
@@ -750,8 +747,8 @@ impl CapturedSessionPipeline {
 
 fn replayed_boundary(previous: &AppliedBoundary) -> BoundaryReceipt {
     let mut receipt = previous.receipt;
-    receipt.session_status = SessionApplyStatus::IdenticalReplay;
-    receipt.rib_status = receipt.rib_status.map(|_| RibApplyStatus::IdenticalReplay);
+    receipt.session_status = ApplyStatus::IdenticalReplay;
+    receipt.rib_status = receipt.rib_status.map(|_| ApplyStatus::IdenticalReplay);
     receipt.replayed = true;
     receipt
 }
@@ -963,7 +960,7 @@ fn rib_event(
         EventKind::Update => {
             let mut actions = Vec::with_capacity(observation.routes().len());
             for route in observation.routes() {
-                let path_id = PathId::from(route.path_id());
+                let path_id = Some(route.path_id());
                 let action = match route.action() {
                     RouteAction::Withdraw => RibAction::Withdraw {
                         prefix: route.prefix().clone(),

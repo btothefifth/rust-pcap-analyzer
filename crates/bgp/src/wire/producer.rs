@@ -809,9 +809,12 @@ pub(crate) fn attribute_value(code: u8, a: &PathAttributes) -> Json {
                 "next_hop",
                 a.next_hop.clone().map_or(Json::Null, Json::from),
             ),
-            ("prefixes", Json::array(a.mp_reach.iter().map(Prefix::json))),
+            (
+                "prefixes",
+                Json::array(a.mp_reach.iter().map(Prefix::<Vec<u8>>::json)),
+            ),
         ]),
-        15 => Json::array(a.mp_unreach.iter().map(Prefix::json)),
+        15 => Json::array(a.mp_unreach.iter().map(Prefix::<Vec<u8>>::json)),
         _ => Json::Null,
     }
 }

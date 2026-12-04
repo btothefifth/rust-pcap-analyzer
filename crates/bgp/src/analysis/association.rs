@@ -6,7 +6,7 @@ use crate::budget::{walk, JsonCharges, Meter};
 use crate::model::source::{ClockPolicy, ObservationClock, SourceBatch, SourceRange};
 use crate::render::claims;
 use crate::rib::legacy::candidate_state::{
-    CandidateApplyStatus, CandidateState, Observation, PrefixIdentity, RoutePathId,
+    ApplyStatus, CandidateState, Observation, PathId, Prefix,
 };
 use crate::util::{self, canonical_json as canonical, require_sha256_hex};
 use crate::wire::{RouteAction, SourceKind};
@@ -69,7 +69,7 @@ pub struct EndpointIdentity {
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Dimensions {
     pub scope: Scope,
-    pub prefix: Option<PrefixIdentity>,
+    pub prefix: Option<Prefix<String>>,
     pub endpoint: Option<EndpointIdentity>,
     pub unsupported: Vec<String>,
 }
@@ -513,8 +513,8 @@ impl Frozen {
 pub struct RouteEvidence {
     frozen: Frozen,
     scope: Scope,
-    prefix: PrefixIdentity,
-    path_id: RoutePathId,
+    prefix: Prefix<String>,
+    path_id: PathId,
     time: TimeLabel,
     reasons: Vec<Reason>,
     native_key: String,
@@ -664,7 +664,7 @@ impl RouteEvidence {
             ("partition", partition),
             ("prefix", r.prefix().json()),
         ];
-        if let RoutePathId::Present(path_id) = r.path_id() {
+        if let PathId::Present(path_id) = r.path_id() {
             native_key_fields.push(("path_id", path_id.into()));
         }
         let native_key =
@@ -785,10 +785,10 @@ impl RouteEvidence {
     pub fn scope(&self) -> &Scope {
         &self.scope
     }
-    pub fn prefix(&self) -> &PrefixIdentity {
+    pub fn prefix(&self) -> &Prefix<String> {
         &self.prefix
     }
-    pub fn path_id(&self) -> RoutePathId {
+    pub fn path_id(&self) -> PathId {
         self.path_id
     }
     pub fn time(&self) -> &TimeLabel {
@@ -1052,7 +1052,7 @@ impl RouteBatch {
                 budget.bytes(o.normalized().encode_bounded(l.input_bytes)?.len())?;
                 budget.spans(reference_count(o.normalized(), l)?)?;
                 notes.push(SelectionNote {
-                    reason: if outcome.status == CandidateApplyStatus::IdentityConflict {
+                    reason: if outcome.status == ApplyStatus::RecordIdentityConflict {
                         Reason::ChangedContentConflict
                     } else {
                         Reason::MetadataOnly
@@ -1073,10 +1073,10 @@ impl RouteBatch {
                 if active.get(&(oi, ri)) == Some(&true) {
                     row.reasons.push(Reason::ConflictingAttributes);
                 }
-                if outcome.status == CandidateApplyStatus::IdentityConflict {
+                if outcome.status == ApplyStatus::RecordIdentityConflict {
                     row.reasons.push(Reason::ChangedContentConflict);
                 }
-                if outcome.status == CandidateApplyStatus::MissingScope {
+                if outcome.status == ApplyStatus::MissingScope {
                     row.reasons.push(Reason::InsufficientCoverage);
                 }
                 let selection = if active.contains_key(&(oi, ri)) {
@@ -1661,7 +1661,7 @@ fn equal<T: PartialEq>(
     }
 }
 fn compare_spatial(
-    route: &PrefixIdentity,
+    route: &Prefix<String>,
     other: &Dimensions,
     rule: SpatialRule,
     r: &mut Vec<Reason>,
@@ -1850,7 +1850,7 @@ fn validate_dimensions(d: &Dimensions, l: &Limits) -> Result<()> {
     }
     Ok(())
 }
-fn validate_prefix(p: &PrefixIdentity, l: &Limits) -> Result<()> {
+fn validate_prefix(p: &Prefix<String>, l: &Limits) -> Result<()> {
     identity(&p.address, l)?;
     if matches!(p.afi, 1 | 2) {
         let a = octets(ip(p.afi, &p.address)?);
@@ -1866,7 +1866,7 @@ fn validate_prefix(p: &PrefixIdentity, l: &Limits) -> Result<()> {
     }
     Ok(())
 }
-fn supported_prefix(p: &PrefixIdentity) -> bool {
+fn supported_prefix(p: &Prefix<String>) -> bool {
     matches!(p.afi, 1 | 2) && p.safi == 1
 }
 fn ip(afi: u16, s: &str) -> Result<IpAddr> {
@@ -2192,7 +2192,7 @@ fn dimensions_json(d: &Dimensions) -> Json {
         ("scope", scope_json(&d.scope)),
         (
             "prefix",
-            d.prefix.as_ref().map_or(Json::Null, PrefixIdentity::json),
+            d.prefix.as_ref().map_or(Json::Null, Prefix::<String>::json),
         ),
         (
             "endpoint",

@@ -1,6 +1,7 @@
 //! Offline observations of a caller-scoped BGP exchange. This is not a speaker FSM.
 //! Absence of a message, elapsed time, and peer labels never establish a transition.
 use crate::model::source::ImportContext;
+pub use crate::model::status::ApplyStatus;
 use crate::util::{checked_add, require_sha256_hex};
 use pcap_evidence_core::depth::{bad, Limits};
 use pcap_evidence_core::{sha256, Error, Result};
@@ -173,26 +174,6 @@ pub struct SessionView {
     pub identity_conflict: bool,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum SessionApplyStatus {
-    Applied,
-    IdenticalReplay,
-    Historical,
-    Closed,
-    IdentityConflict,
-}
-impl SessionApplyStatus {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Applied => "applied",
-            Self::IdenticalReplay => "identical_replay",
-            Self::Historical => "historical",
-            Self::Closed => "closed",
-            Self::IdentityConflict => "identity_conflict",
-        }
-    }
-}
-
 /// A new OPEN content alternative invalidates the bilateral observed layout
 /// for exactly this session generation. This is neither reset nor withdrawal.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -232,7 +213,7 @@ impl SessionReductionWork {
 pub(crate) struct PreparedSessionEvent {
     instance: Arc<()>,
     revision: usize,
-    status: SessionApplyStatus,
+    status: ApplyStatus,
     plan: SessionPlan,
     work: SessionReductionWork,
     admitted_work: usize,
@@ -253,7 +234,7 @@ enum SessionPlan {
     Staged(Box<SessionObserver>),
 }
 impl PreparedSessionEvent {
-    pub(crate) fn status(&self) -> SessionApplyStatus {
+    pub(crate) fn status(&self) -> ApplyStatus {
         self.status
     }
 }
@@ -388,7 +369,7 @@ impl SessionObserver {
     fn accounted_size(&self) -> usize {
         self.bytes
     }
-    pub fn apply(&mut self, event: Event) -> Result<SessionApplyStatus> {
+    pub fn apply(&mut self, event: Event) -> Result<ApplyStatus> {
         let prepared = self.prepare(event)?;
         let status = prepared.status();
         self.admit_prepared(&prepared)?;
@@ -459,7 +440,7 @@ impl SessionObserver {
                     return Ok(PreparedSessionEvent {
                         instance: Arc::clone(&self.instance),
                         revision,
-                        status: SessionApplyStatus::IdenticalReplay,
+                        status: ApplyStatus::IdenticalReplay,
                         plan: SessionPlan::Inert,
                         work,
                         admitted_work: self.work_units,
@@ -492,7 +473,7 @@ impl SessionObserver {
             return Ok(PreparedSessionEvent {
                 instance: Arc::clone(&self.instance),
                 revision,
-                status: SessionApplyStatus::Applied,
+                status: ApplyStatus::Applied,
                 plan: SessionPlan::Append {
                     projection_record: event.record_id.clone(),
                     index_record: event.record_id.clone(),
@@ -687,7 +668,7 @@ impl SessionObserver {
         }
         Ok((bytes, visited))
     }
-    fn apply_inner(&mut self, event: &Event, conflict: bool) -> Result<SessionApplyStatus> {
+    fn apply_inner(&mut self, event: &Event, conflict: bool) -> Result<ApplyStatus> {
         if self.view.is_none() {
             if matches!(event.kind, EventKind::Reset { .. }) {
                 return Err(bad(
@@ -702,10 +683,10 @@ impl SessionObserver {
         if conflict {
             view.identity_conflict = true;
             view.context = CapabilityContext::Unresolved("record_identity_conflict");
-            return Ok(SessionApplyStatus::IdentityConflict);
+            return Ok(ApplyStatus::IdentityConflict);
         }
         if view.identity_conflict {
-            return Ok(SessionApplyStatus::IdentityConflict);
+            return Ok(ApplyStatus::IdentityConflict);
         }
         if let EventKind::Reset {
             previous_generation,
@@ -728,7 +709,7 @@ impl SessionObserver {
             replacement.resets = view.resets.clone();
             replacement.resets.push(event.record_id.clone());
             *view = replacement;
-            return Ok(SessionApplyStatus::Applied);
+            return Ok(ApplyStatus::Applied);
         }
         if let EventKind::ProtocolReset {
             next_generation,
@@ -737,7 +718,7 @@ impl SessionObserver {
         {
             if event.generation != view.generation {
                 return if event.generation < view.generation {
-                    Ok(SessionApplyStatus::Historical)
+                    Ok(ApplyStatus::Historical)
                 } else {
                     Err(bad(
                         "bgp_session_generation",
@@ -759,10 +740,10 @@ impl SessionObserver {
             replacement.resets = view.resets.clone();
             replacement.resets.push(event.record_id.clone());
             *view = replacement;
-            return Ok(SessionApplyStatus::Applied);
+            return Ok(ApplyStatus::Applied);
         }
         if event.generation < view.generation {
-            return Ok(SessionApplyStatus::Historical);
+            return Ok(ApplyStatus::Historical);
         }
         if event.generation > view.generation {
             return Err(bad(
@@ -772,12 +753,12 @@ impl SessionObserver {
             ));
         }
         if view.closed_by_notification {
-            return Ok(SessionApplyStatus::Closed);
+            return Ok(ApplyStatus::Closed);
         }
         if let EventKind::Gap { .. } = &event.kind {
             view.gaps.push(event.record_id.clone());
             view.context = CapabilityContext::Unresolved("explicit_gap");
-            return Ok(SessionApplyStatus::Applied);
+            return Ok(ApplyStatus::Applied);
         }
         let Some(direction) = event.direction else {
             view.unscoped.push(event.record_id.clone());
@@ -792,7 +773,7 @@ impl SessionObserver {
                 view.closed_by_notification = true;
                 view.context = CapabilityContext::Unresolved("notification_observed");
             }
-            return Ok(SessionApplyStatus::Applied);
+            return Ok(ApplyStatus::Applied);
         };
         let side = &mut view.directions[usize::from(direction)];
         match &event.kind {
@@ -838,7 +819,7 @@ impl SessionObserver {
             EventKind::Gap { .. } | EventKind::Reset { .. } => unreachable!(),
         }
         view.context = context(view);
-        Ok(SessionApplyStatus::Applied)
+        Ok(ApplyStatus::Applied)
     }
 }
 
@@ -1063,10 +1044,7 @@ mod prepared_tests {
         )
         .unwrap();
         exact.apply(first.clone()).unwrap();
-        assert_eq!(
-            exact.apply(second.clone()).unwrap(),
-            SessionApplyStatus::Applied
-        );
+        assert_eq!(exact.apply(second.clone()).unwrap(), ApplyStatus::Applied);
         assert_eq!(exact.events(), reference.events());
         assert_eq!(exact.view(), reference.view());
         for limits in [
@@ -1084,10 +1062,7 @@ mod prepared_tests {
             },
         ] {
             let mut limited = SessionObserver::new(key.clone(), limits).unwrap();
-            assert_eq!(
-                limited.apply(first.clone()).unwrap(),
-                SessionApplyStatus::Applied
-            );
+            assert_eq!(limited.apply(first.clone()).unwrap(), ApplyStatus::Applied);
             let events = limited.events().to_vec();
             let view = limited.view().cloned();
             let retained = limited.retained_bytes();
@@ -1102,7 +1077,7 @@ mod prepared_tests {
             assert_eq!(limited.reduction_work(), diagnostics);
             assert_eq!(
                 limited.apply(first.clone()).unwrap(),
-                SessionApplyStatus::IdenticalReplay
+                ApplyStatus::IdenticalReplay
             );
             assert_eq!(limited.events(), events);
             assert_eq!(limited.view(), view.as_ref());

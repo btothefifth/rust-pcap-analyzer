@@ -5,7 +5,7 @@ use super::{
     occurrence_reference, preflight_native_clone, RouteRow, SelectorOccurrence, SelectorVersion,
 };
 use crate::import::mrt::container::MrtLimits;
-use crate::rib::adj_rib_in::{PathId, RouteKey, RouteStatus, VersionDisposition};
+use crate::rib::adj_rib_in::{RouteKey, RouteStatus, VersionDisposition};
 use crate::rib::legacy::candidate_state::Observation;
 use crate::session::observer::Family;
 use crate::store::{captured as bgp_store, mrt_blob as bgp_mrt_store, Replayed};
@@ -243,7 +243,7 @@ fn collector_rows(
                 afi: c.prefix.afi,
                 safi: c.prefix.safi,
             },
-            path_id: PathId::from(c.path_id),
+            path_id: Some(c.path_id),
             prefix: c.prefix.clone(),
         };
         let occurrence_charge = o

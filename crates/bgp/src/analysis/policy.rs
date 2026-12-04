@@ -513,16 +513,14 @@ fn candidate_identity_json(candidate: &PolicyCandidate) -> Json {
         ("source_id", Json::string(source.source_id.clone())),
     ]);
     let path_id = match candidate.key.path_id {
-        crate::rib::adj_rib_in::PathId::Absent => {
+        Some(crate::rib::adj_rib_in::PathId::Absent) => {
             Json::object([("kind", Json::string("absent")), ("value", Json::Null)])
         }
-        crate::rib::adj_rib_in::PathId::Present(value) => Json::object([
+        Some(crate::rib::adj_rib_in::PathId::Present(value)) => Json::object([
             ("kind", Json::string("present")),
             ("value", Json::from(value)),
         ]),
-        crate::rib::adj_rib_in::PathId::Unknown => {
-            Json::object([("kind", Json::string("unknown")), ("value", Json::Null)])
-        }
+        None => Json::object([("kind", Json::string("unknown")), ("value", Json::Null)]),
     };
     let inputs = &candidate.inputs;
     let age = inputs.age.as_ref().map_or(Json::Null, |age| {

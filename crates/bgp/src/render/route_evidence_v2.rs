@@ -54,10 +54,13 @@ pub(crate) fn attributes(a: &PathAttributes) -> Json {
             "cluster_list",
             Json::array(a.cluster_list.iter().cloned().map(Json::String)),
         ),
-        ("mp_reach", Json::array(a.mp_reach.iter().map(Prefix::json))),
+        (
+            "mp_reach",
+            Json::array(a.mp_reach.iter().map(Prefix::<Vec<u8>>::json)),
+        ),
         (
             "mp_unreach",
-            Json::array(a.mp_unreach.iter().map(Prefix::json)),
+            Json::array(a.mp_unreach.iter().map(Prefix::<Vec<u8>>::json)),
         ),
     ])
 }

@@ -253,6 +253,40 @@ vocabulary! {
     }
 }
 
+vocabulary! {
+    /// The outcome of applying one event to a reducer. Each reducer returns
+    /// only its own subset:
+    ///
+    /// - session observer: `Applied`, `IdenticalReplay`, `Historical`,
+    ///   `Closed`, `IdentityConflict`;
+    /// - Adj-RIB-In: `Applied`, `IdenticalReplay`, `Historical`,
+    ///   `MissingScope`, `IdentityConflict`;
+    /// - legacy candidate state: `Applied`, `IdenticalReplay`, `MissingScope`,
+    ///   `LateGeneration`, `ClosedGeneration`, `RecordIdentityConflict`,
+    ///   `CallerGenerationReset`, `NonAdvancingReset`,
+    ///   `NotificationClosesGeneration`, `MetadataOnly`.
+    ///
+    /// The candidate state reports a conflicting record identity as
+    /// `record_identity_conflict` and the other two reducers as
+    /// `identity_conflict`; both spellings are pinned output, so they are two
+    /// variants.
+    pub enum ApplyStatus {
+        Applied => "applied",
+        IdenticalReplay => "identical_replay",
+        Historical => "historical",
+        Closed => "closed",
+        MissingScope => "missing_scope",
+        IdentityConflict => "identity_conflict",
+        RecordIdentityConflict => "record_identity_conflict",
+        LateGeneration => "late_generation",
+        ClosedGeneration => "closed_generation",
+        CallerGenerationReset => "caller_generation_reset",
+        NonAdvancingReset => "nonadvancing_reset",
+        NotificationClosesGeneration => "notification_closes_generation",
+        MetadataOnly => "metadata_only",
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -291,6 +325,7 @@ mod tests {
         assert_eq!(distinct(As4Status::ALL.iter().map(|v| v.as_str())), 9);
         assert_eq!(distinct(EnvelopeDefect::ALL.iter().map(|v| v.as_str())), 3);
         assert_eq!(distinct(OpaqueNlriKind::ALL.iter().map(|v| v.as_str())), 6);
+        assert_eq!(distinct(ApplyStatus::ALL.iter().map(|v| v.as_str())), 13);
     }
 
     #[test]

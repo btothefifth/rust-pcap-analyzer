@@ -11,8 +11,8 @@ use crate::import::bmp::container as bgp_bmp;
 use crate::import::mrt::container::MrtLimits;
 use crate::model::source::ObservationClock;
 use crate::render::claims;
-use crate::rib::adj_rib_in::{PathId, RouteKey, RouteStatus, VersionDisposition};
-use crate::rib::legacy::candidate_state::{Observation, PrefixIdentity};
+use crate::rib::adj_rib_in::{RouteKey, RouteStatus, VersionDisposition};
+use crate::rib::legacy::candidate_state::{Observation, Prefix};
 use crate::session::observer::{Family, PartitionKind};
 use crate::store::{captured as bgp_store, mrt_blob as bgp_mrt_store};
 use crate::util::{canonicalize, number_at, value_at};
@@ -415,7 +415,7 @@ impl RouteRow {
                 "prefix",
                 format!("{}/{}", self.key.prefix.address, self.key.prefix.length).into(),
             ),
-            ("path_id", self.key.path_id.key_json()),
+            ("path_id", crate::model::path_id::key_json(self.key.path_id)),
             ("status", self.status_name().into()),
             (
                 "alternatives",
@@ -470,7 +470,7 @@ type NativePolicyScope = (
     String,
     Option<u8>,
     Option<(String, u64, Option<String>)>,
-    PrefixIdentity,
+    Prefix<String>,
 );
 // Only an exact source/scope/occurrence binding may supply a rejection row.
 // Reused captured record labels require the journal and lifecycle occurrence;
@@ -513,7 +513,7 @@ fn bind_rejection_occurrence<'a>(
                     && route.prefix() == &rejection.key.prefix
                     && route.prefix().afi == rejection.key.family.afi
                     && route.prefix().safi == rejection.key.family.safi
-                    && PathId::from(route.path_id()) == rejection.key.path_id
+                    && Some(route.path_id()) == rejection.key.path_id
             })
         {
             return Err(bad(
@@ -997,7 +997,7 @@ impl VerifiedStore {
                 && r.key.scope.direction == o.source().direction
                 && r.key.scope.peer == o.source().peer
                 && &r.key.prefix == route.prefix()
-                && r.key.path_id == PathId::from(route.path_id())
+                && r.key.path_id == Some(route.path_id())
                 && r.witnesses.contains(&sha256::hex(&o.sha256()))
                 && r.lifecycle.is_none_or(|life| {
                     self.captured_observation_evidence()
@@ -2126,7 +2126,7 @@ fn route_matches_key(
     route.prefix() == &key.prefix
         && route.prefix().afi == key.family.afi
         && route.prefix().safi == key.family.safi
-        && PathId::from(route.path_id()) == key.path_id
+        && Some(route.path_id()) == key.path_id
 }
 fn observation_route_key(
     o: &Observation,
@@ -2167,7 +2167,7 @@ fn observation_route_key(
             safi: route.prefix().safi,
         },
         prefix: route.prefix().clone(),
-        path_id: PathId::from(route.path_id()),
+        path_id: Some(route.path_id()),
     })
 }
 /// The fields `occurrence_matches` compares first: source, session,
@@ -2334,7 +2334,7 @@ fn occurrence_reference(
                     "prefix",
                     format!("{}/{}", key.prefix.address, key.prefix.length).into(),
                 ),
-                ("path_id", key.path_id.key_json()),
+                ("path_id", crate::model::path_id::key_json(key.path_id)),
             ]),
         ),
         ("original_namespace", namespace.into()),

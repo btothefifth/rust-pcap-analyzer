@@ -11,8 +11,8 @@ use crate::model::source::ObservationClock;
 use crate::persisted::query::{AsnRole, AsnSelector, AttributeMatch};
 use crate::render::claims;
 use crate::rib::adj_rib_in::PathId;
-use crate::rib::legacy::candidate_state::{Observation, PrefixIdentity};
-use crate::rib::legacy::candidate_state::{ObservationKind, RouteObservation, RoutePathId};
+use crate::rib::legacy::candidate_state::{Observation, Prefix};
+use crate::rib::legacy::candidate_state::{ObservationKind, RouteObservation};
 use crate::session::observer::{Family, PartitionKind};
 use crate::wire as bgp;
 use pcap_evidence_core::depth::{bad, Limits};
@@ -462,7 +462,7 @@ fn parse_expectation(value: &str, v2: bool) -> Result<Expectation> {
         afi: Some(afi),
         safi: Some(safi),
         prefix: Some(f[12].into()),
-        path_id: Some(path_id),
+        path_id: Some(Some(path_id)),
         asn,
         community: optional_u32(f[15])?,
         large_community,
@@ -747,7 +747,7 @@ fn expectation_route(e: &Expectation, r: &RouteObservation) -> bool {
         && e.query.safi == Some(r.prefix().safi)
         && e.query.prefix.as_deref()
             == Some(format!("{}/{}", r.prefix().address, r.prefix().length).as_str())
-        && e.query.path_id == Some(PathId::from(r.path_id()))
+        && e.query.path_id == Some(Some(r.path_id()))
 }
 fn observation_reference(store: &VerifiedStore, index: usize) -> Json {
     let o = &store.observations[index];
@@ -1146,8 +1146,8 @@ fn expectation_document(
                             (
                                 "path_id",
                                 match e.query.path_id {
-                                    Some(PathId::Absent) => Json::Null,
-                                    Some(PathId::Present(n)) => n.into(),
+                                    Some(Some(PathId::Absent)) => Json::Null,
+                                    Some(Some(PathId::Present(n))) => n.into(),
                                     _ => "unknown".into(),
                                 },
                             ),
@@ -1295,8 +1295,8 @@ struct SelectorAvailability {
 }
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
 struct ChangeKey {
-    prefix: PrefixIdentity,
-    path_id: RoutePathId,
+    prefix: Prefix<String>,
+    path_id: PathId,
 }
 fn query_scope(query: &Query, scope: &NativeScope) -> bool {
     query
@@ -1325,7 +1325,7 @@ fn query_scope(query: &Query, scope: &NativeScope) -> bool {
 }
 fn selector_metadata_uncertainties(
     query: &Query,
-    prefix: &PrefixIdentity,
+    prefix: &Prefix<String>,
     source: &str,
     clock: &ObservationClock,
     time: Option<i64>,
@@ -1359,9 +1359,7 @@ fn query_route(
             .prefix
             .as_ref()
             .is_some_and(|v| v != &format!("{}/{}", route.prefix().address, route.prefix().length))
-        || query
-            .path_id
-            .is_some_and(|v| v != PathId::from(route.path_id()))
+        || query.path_id.is_some_and(|v| v != Some(route.path_id()))
     {
         return "not_matched";
     }
@@ -2117,7 +2115,7 @@ mod selector_metadata_tests {
 
     #[test]
     fn unsupported_prefix_and_missing_time_availability_use_shared_typed_selectors() {
-        let mut prefix = PrefixIdentity {
+        let mut prefix = Prefix::<String> {
             afi: 25,
             safi: 1,
             length: 24,

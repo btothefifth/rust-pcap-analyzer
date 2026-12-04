@@ -3,8 +3,8 @@
 //! place the candidate state parses route-evidence JSON; every field and
 //! cross-field rule of the document is checked here.
 use super::{
-    ImportScope, Observation, ObservationKind, ObservationParts, PrefixIdentity, RouteObservation,
-    RoutePathId, Source,
+    ImportScope, Observation, ObservationKind, ObservationParts, PathId, Prefix, RouteObservation,
+    Source,
 };
 use crate::budget::tree_budget;
 use crate::model::source::{GenerationBoundary, ImportContext};
@@ -262,13 +262,13 @@ fn parse_route(
     };
     let p = member(raw, "prefix")?;
     let path_id = match optional_member(raw, "path_id")? {
-        Some(value) => RoutePathId::Present(
+        Some(value) => PathId::Present(
             u32::try_from(number(value)?)
                 .map_err(|_| bad("bgp_state_path_id", 0, "path identifier out of range"))?,
         ),
-        None => RoutePathId::Absent,
+        None => PathId::Absent,
     };
-    let prefix = PrefixIdentity {
+    let prefix = Prefix::<String> {
         afi: u16::try_from(number(member(p, "afi")?)?)
             .map_err(|_| bad("bgp_state_prefix", 0, "AFI out of range"))?,
         safi: byte(member(p, "safi")?)?,

@@ -10,8 +10,8 @@ use crate::model::source::ImportPartition;
 use crate::render::claims;
 use crate::render::route_evidence_v2::{attribute_range, attributes};
 use crate::rib::legacy::candidate_state::{
-    ApplyOutcome, CandidateRoute, Observation, ObservationKind, RouteEffect, RoutePathId,
-    SessionView, Source, SCHEMA,
+    ApplyOutcome, CandidateRoute, Observation, ObservationKind, PathId, RouteEffect, SessionView,
+    Source, SCHEMA,
 };
 use crate::util::canonical_json;
 use pcap_evidence_core::json::Json;
@@ -148,7 +148,7 @@ fn effect(effect: &RouteEffect) -> Json {
             Json::array(effect.routes.iter().map(|route| route.to_string().into())),
         ),
     ];
-    if let RoutePathId::Present(path_id) = effect.path_id {
+    if let PathId::Present(path_id) = effect.path_id {
         fields.push(("path_id", path_id.into()));
     }
     Json::Object(fields)
@@ -201,7 +201,7 @@ fn candidate(route: &CandidateRoute) -> Json {
             })),
         ),
     ];
-    if let RoutePathId::Present(path_id) = route.path_id {
+    if let PathId::Present(path_id) = route.path_id {
         fields.push(("path_id", path_id.into()));
     }
     Json::Object(fields)

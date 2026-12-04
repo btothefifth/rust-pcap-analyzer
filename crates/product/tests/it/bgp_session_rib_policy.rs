@@ -8,7 +8,7 @@ use pcap_evidence_bgp::{
         self as bgp_rib, AdjRibIn, PathId, RibAction, RibEvent, RibEventKind, RibScope,
         RouteStatus, VersionDisposition,
     },
-    rib::legacy::candidate_state::{CandidateState, ImportScope, Observation, PrefixIdentity},
+    rib::legacy::candidate_state::{CandidateState, ImportScope, Observation},
     session::observer::{
         self as bgp_session, Capability, CapabilityContext, Event, EventKind, Family,
         OpenAdvertisement, PartitionKind, ProtocolResetKind, SessionKey, SessionObserver,
@@ -106,8 +106,8 @@ fn scope(generation: u64, direction: Option<u8>) -> RibScope {
         peer: Some("peer-label".into()),
     }
 }
-fn prefix() -> PrefixIdentity {
-    PrefixIdentity {
+fn prefix() -> Prefix<String> {
+    Prefix::<String> {
         afi: 1,
         safi: 1,
         length: 24,
@@ -128,7 +128,7 @@ fn announce(id: &str, generation: u64, med: u32) -> RibEvent {
         Some(0),
         RibEventKind::Update(vec![RibAction::Announce {
             prefix: prefix(),
-            path_id: PathId::Absent,
+            path_id: Some(PathId::Absent),
             attributes: Json::object([("med", med.into())]),
             attribute_identity: format!("med-{med}"),
         }]),
@@ -184,7 +184,7 @@ fn repeated_identical_open_is_not_a_negotiation_vote() {
     ));
     assert_eq!(
         observer.apply(a).unwrap(),
-        bgp_session::SessionApplyStatus::IdenticalReplay
+        bgp_session::ApplyStatus::IdenticalReplay
     );
     observer
         .apply(event("a-duplicate", 0, Some(0), open(65)))
@@ -217,7 +217,7 @@ fn changed_record_identity_quarantines_bilateral_context() {
     let conflicting = event("same-id", 0, Some(0), open(2));
     assert_eq!(
         observer.apply(conflicting.clone()).unwrap(),
-        bgp_session::SessionApplyStatus::IdentityConflict
+        bgp_session::ApplyStatus::IdentityConflict
     );
     assert!(observer.view().unwrap().identity_conflict);
     assert!(matches!(
@@ -227,7 +227,7 @@ fn changed_record_identity_quarantines_bilateral_context() {
     assert_eq!(observer.events().len(), 3);
     assert_eq!(
         observer.apply(conflicting).unwrap(),
-        bgp_session::SessionApplyStatus::IdenticalReplay
+        bgp_session::ApplyStatus::IdenticalReplay
     );
     assert_eq!(observer.events().len(), 3);
     assert_eq!(
@@ -242,7 +242,7 @@ fn changed_record_identity_quarantines_bilateral_context() {
                 },
             ))
             .unwrap(),
-        bgp_session::SessionApplyStatus::IdentityConflict
+        bgp_session::ApplyStatus::IdentityConflict
     );
     assert_eq!(observer.view().unwrap().generation, 0);
 }
@@ -318,11 +318,11 @@ fn tuple_reuse_needs_reset_and_old_replay_is_inert() {
     assert!(!observer.view().unwrap().closed_by_notification);
     assert_eq!(
         observer.apply(first).unwrap(),
-        bgp_session::SessionApplyStatus::IdenticalReplay
+        bgp_session::ApplyStatus::IdenticalReplay
     );
     assert_eq!(
         observer.apply(event("late", 10, Some(1), open(2))).unwrap(),
-        bgp_session::SessionApplyStatus::Historical
+        bgp_session::ApplyStatus::Historical
     );
     assert_eq!(observer.view().unwrap().generation, 11);
     assert!(observer
@@ -349,13 +349,13 @@ fn decoded_protocol_reset_requires_exact_successor_and_is_replay_safe() {
     );
     assert_eq!(
         observer.apply(reset.clone()).unwrap(),
-        bgp_session::SessionApplyStatus::Applied
+        bgp_session::ApplyStatus::Applied
     );
     assert_eq!(observer.view().unwrap().generation, 8);
     assert_eq!(observer.view().unwrap().resets, ["notification"]);
     assert_eq!(
         observer.apply(reset).unwrap(),
-        bgp_session::SessionApplyStatus::IdenticalReplay
+        bgp_session::ApplyStatus::IdenticalReplay
     );
 
     let before = observer.events().len();
@@ -488,7 +488,7 @@ fn directionless_messages_remain_evidence_without_a_side() {
     unscoped.scope.direction = None;
     assert_eq!(
         rib.apply(unscoped).unwrap(),
-        bgp_rib::RibApplyStatus::MissingScope
+        bgp_rib::ApplyStatus::MissingScope
     );
     assert_eq!(rib.events().len(), 1);
     assert!(rib.entries().is_empty());
@@ -552,7 +552,7 @@ fn rib_withdraw_reannounce_reset_and_historical_replay() {
         Some(0),
         RibEventKind::Update(vec![RibAction::Withdraw {
             prefix: prefix(),
-            path_id: PathId::Absent,
+            path_id: Some(PathId::Absent),
         }]),
     ))
     .unwrap();
@@ -582,11 +582,11 @@ fn rib_withdraw_reannounce_reset_and_historical_replay() {
     );
     assert_eq!(
         rib.apply(original).unwrap(),
-        bgp_rib::RibApplyStatus::IdenticalReplay
+        bgp_rib::ApplyStatus::IdenticalReplay
     );
     assert_eq!(
         rib.apply(announce("old-new-record", 3, 99)).unwrap(),
-        bgp_rib::RibApplyStatus::Historical
+        bgp_rib::ApplyStatus::Historical
     );
     rib.apply(announce("current", 4, 40)).unwrap();
     assert_eq!(
@@ -661,7 +661,7 @@ fn rib_stale_eor_gap_and_identity_conflict_preserve_alternatives() {
     let conflicting = announce("a", 0, 11);
     assert_eq!(
         rib.apply(conflicting.clone()).unwrap(),
-        bgp_rib::RibApplyStatus::IdentityConflict
+        bgp_rib::ApplyStatus::IdentityConflict
     );
     let entry = rib.entries().values().next().unwrap();
     assert_eq!(entry.status, RouteStatus::Unresolved);
@@ -673,7 +673,7 @@ fn rib_stale_eor_gap_and_identity_conflict_preserve_alternatives() {
     let count = rib.events().len();
     assert_eq!(
         rib.apply(conflicting).unwrap(),
-        bgp_rib::RibApplyStatus::IdenticalReplay
+        bgp_rib::ApplyStatus::IdenticalReplay
     );
     assert_eq!(rib.events().len(), count);
     assert_eq!(
@@ -687,11 +687,11 @@ fn rib_stale_eor_gap_and_identity_conflict_preserve_alternatives() {
             },
         ))
         .unwrap(),
-        bgp_rib::RibApplyStatus::IdentityConflict
+        bgp_rib::ApplyStatus::IdentityConflict
     );
     assert_eq!(
         rib.apply(announce("later", 1, 12)).unwrap(),
-        bgp_rib::RibApplyStatus::IdentityConflict
+        bgp_rib::ApplyStatus::IdentityConflict
     );
     assert!(rib
         .entries()
@@ -710,13 +710,13 @@ fn multi_prefix_update_is_one_atomic_record() {
         RibEventKind::Update(vec![
             RibAction::Announce {
                 prefix: prefix(),
-                path_id: PathId::Absent,
+                path_id: Some(PathId::Absent),
                 attributes: Json::object([("med", 10u32.into())]),
                 attribute_identity: "first".into(),
             },
             RibAction::Announce {
                 prefix: second,
-                path_id: PathId::Absent,
+                path_id: Some(PathId::Absent),
                 attributes: Json::object([("med", 20u32.into())]),
                 attribute_identity: "second".into(),
             },
@@ -725,22 +725,22 @@ fn multi_prefix_update_is_one_atomic_record() {
     let mut rib = AdjRibIn::new(Limits::default()).unwrap();
     assert_eq!(
         rib.apply(update.clone()).unwrap(),
-        bgp_rib::RibApplyStatus::Applied
+        bgp_rib::ApplyStatus::Applied
     );
     assert_eq!(rib.entries().len(), 2);
     assert_eq!(
         rib.apply(update).unwrap(),
-        bgp_rib::RibApplyStatus::IdenticalReplay
+        bgp_rib::ApplyStatus::IdenticalReplay
     );
 
     let mut invalid = announce("invalid-record", 0, 1);
     if let RibEventKind::Update(actions) = &mut invalid.kind {
         actions.push(RibAction::Withdraw {
-            prefix: PrefixIdentity {
+            prefix: Prefix::<String> {
                 address: "203.0.113.1".into(),
                 ..prefix()
             },
-            path_id: PathId::Absent,
+            path_id: Some(PathId::Absent),
         });
     }
     let before = rib.events().len();
@@ -758,13 +758,13 @@ fn peer_binding_drift_cannot_leave_an_active_withdrawn_route() {
         Some(0),
         RibEventKind::Update(vec![RibAction::Withdraw {
             prefix: prefix(),
-            path_id: PathId::Absent,
+            path_id: Some(PathId::Absent),
         }]),
     );
     withdrawal.scope.peer = None;
     assert_eq!(
         rib.apply(withdrawal).unwrap(),
-        bgp_rib::RibApplyStatus::MissingScope
+        bgp_rib::ApplyStatus::MissingScope
     );
     assert_eq!(rib.entries().len(), 1);
     assert_eq!(
@@ -822,7 +822,7 @@ fn rib_partition_path_and_direction_and_atomic_budget() {
     let mut separate = announce("four", 0, 10);
     if let RibEventKind::Update(actions) = &mut separate.kind {
         if let RibAction::Announce { path_id, .. } = &mut actions[0] {
-            *path_id = PathId::Present(7);
+            *path_id = Some(PathId::Present(7));
         }
     }
     reference.apply(separate).unwrap();
@@ -839,7 +839,7 @@ fn rejected_record_does_not_erase_an_older_candidate() {
         Some(0),
         RibEventKind::Update(vec![RibAction::Reject {
             prefix: prefix(),
-            path_id: PathId::Absent,
+            path_id: Some(PathId::Absent),
             reason: "caller_classified_malformed_update".into(),
         }]),
     ))
@@ -1391,14 +1391,14 @@ fn rib_typed_charge_oracle_exact_and_one_below() {
     .unwrap();
     assert_eq!(
         exact.apply(input.clone()).unwrap(),
-        bgp_rib::RibApplyStatus::Applied
+        bgp_rib::ApplyStatus::Applied
     );
     assert_eq!(exact.retained_bytes(), 5026);
     assert_eq!(exact.accounted_work(), 13086);
     let diagnostics = exact.transaction_diagnostics();
     assert_eq!(
         exact.apply(input.clone()).unwrap(),
-        bgp_rib::RibApplyStatus::IdenticalReplay
+        bgp_rib::ApplyStatus::IdenticalReplay
     );
     assert_eq!(exact.accounted_work(), 13086);
     assert_eq!(exact.transaction_diagnostics(), diagnostics);
@@ -1436,13 +1436,13 @@ fn rib_prepared_multi_action_failure_retains_indexes_and_history() {
         // The same key occurs twice: replacement and withdrawal are one atomic record.
         actions.push(RibAction::Withdraw {
             prefix: prefix(),
-            path_id: PathId::Absent,
+            path_id: Some(PathId::Absent),
         });
         let mut second = prefix();
         second.address = "198.51.100.0".into();
         actions.push(RibAction::Announce {
             prefix: second,
-            path_id: PathId::Absent,
+            path_id: Some(PathId::Absent),
             attributes: Json::Null,
             attribute_identity: "second".into(),
         });
@@ -1489,18 +1489,18 @@ fn rib_prepared_multi_action_failure_retains_indexes_and_history() {
         );
         assert_eq!(
             rib.apply(seed.clone()).unwrap(),
-            bgp_rib::RibApplyStatus::IdenticalReplay
+            bgp_rib::ApplyStatus::IdenticalReplay
         );
         // Failed label/index publication must not turn this smaller retry into conflict.
         let mut retry = announce("multi-stage", 0, 10);
         if let RibEventKind::Update(actions) = &mut retry.kind {
             actions[0] = RibAction::Reject {
                 prefix: prefix(),
-                path_id: PathId::Absent,
+                path_id: Some(PathId::Absent),
                 reason: "small".into(),
             };
         }
-        assert_eq!(rib.apply(retry).unwrap(), bgp_rib::RibApplyStatus::Applied);
+        assert_eq!(rib.apply(retry).unwrap(), bgp_rib::ApplyStatus::Applied);
     }
 }
 
@@ -1518,7 +1518,7 @@ fn rib_indexed_old_alternative_replay_and_generation_wide_conflict() {
     );
     assert_eq!(
         rib.apply(first).unwrap(),
-        bgp_rib::RibApplyStatus::IdenticalReplay
+        bgp_rib::ApplyStatus::IdenticalReplay
     );
     assert_eq!(
         (
@@ -1550,15 +1550,15 @@ fn rib_indexed_old_alternative_replay_and_generation_wide_conflict() {
     let late = announce("late-label", 0, 3);
     assert_eq!(
         historical.apply(late.clone()).unwrap(),
-        bgp_rib::RibApplyStatus::Historical
+        bgp_rib::ApplyStatus::Historical
     );
     assert_eq!(
         historical.apply(late).unwrap(),
-        bgp_rib::RibApplyStatus::IdenticalReplay
+        bgp_rib::ApplyStatus::IdenticalReplay
     );
     assert_eq!(
         historical.apply(announce("late-label", 0, 4)).unwrap(),
-        bgp_rib::RibApplyStatus::IdentityConflict
+        bgp_rib::ApplyStatus::IdentityConflict
     );
     assert!(historical
         .entries()
@@ -1644,13 +1644,13 @@ fn rib_native_occurrence_literal_charge_and_atomic_replay() {
         },
         record_id: "r".into(),
         kind: RibEventKind::Update(vec![RibAction::Announce {
-            prefix: PrefixIdentity {
+            prefix: Prefix::<String> {
                 afi: 1,
                 safi: 1,
                 address: "0.0.0.0".into(),
                 length: 0,
             },
-            path_id: PathId::Absent,
+            path_id: Some(PathId::Absent),
             attributes: Json::Null,
             attribute_identity: "i".into(),
         }]),
@@ -1664,7 +1664,7 @@ fn rib_native_occurrence_literal_charge_and_atomic_replay() {
     .unwrap();
     assert_eq!(
         exact.apply_with_origin(event.clone(), [1; 32]).unwrap(),
-        bgp_rib::RibApplyStatus::Applied
+        bgp_rib::ApplyStatus::Applied
     );
     assert_eq!(
         (exact.retained_bytes(), exact.accounted_work()),
@@ -1673,7 +1673,7 @@ fn rib_native_occurrence_literal_charge_and_atomic_replay() {
     let before = exact.transaction_diagnostics();
     assert_eq!(
         exact.apply_with_origin(event.clone(), [1; 32]).unwrap(),
-        bgp_rib::RibApplyStatus::IdenticalReplay
+        bgp_rib::ApplyStatus::IdenticalReplay
     );
     assert_eq!(exact.transaction_diagnostics(), before);
     for limits in [
@@ -1713,7 +1713,7 @@ fn rib_native_occurrence_literal_charge_and_atomic_replay() {
     let status = replay.entries().values().next().unwrap().status;
     assert_eq!(
         replay.apply_with_origin(event.clone(), [2; 32]).unwrap(),
-        bgp_rib::RibApplyStatus::IdenticalReplay
+        bgp_rib::ApplyStatus::IdenticalReplay
     );
     assert_eq!(
         (replay.retained_bytes(), replay.accounted_work()),
@@ -1773,7 +1773,7 @@ fn rib_native_occurrence_literal_charge_and_atomic_replay() {
         );
         assert_eq!(
             rib.apply_with_origin(event.clone(), [1; 32]).unwrap(),
-            bgp_rib::RibApplyStatus::IdenticalReplay
+            bgp_rib::ApplyStatus::IdenticalReplay
         );
     }
 }
@@ -1787,7 +1787,7 @@ fn rib_native_occurrences_bind_conflict_original_and_all_action_ordinals() {
             0,
             RibAction::Reject {
                 prefix: prefix(),
-                path_id: PathId::Unknown,
+                path_id: None,
                 reason: "ordinal".into(),
             },
         );
@@ -1795,7 +1795,7 @@ fn rib_native_occurrences_bind_conflict_original_and_all_action_ordinals() {
         other.address = "198.51.100.0".into();
         actions.push(RibAction::Announce {
             prefix: other,
-            path_id: PathId::Absent,
+            path_id: Some(PathId::Absent),
             attributes: Json::Null,
             attribute_identity: "other".into(),
         });
@@ -1804,11 +1804,11 @@ fn rib_native_occurrences_bind_conflict_original_and_all_action_ordinals() {
     rib.apply_with_origin(first.clone(), [1; 32]).unwrap();
     assert_eq!(
         rib.apply_with_origin(second.clone(), [2; 32]).unwrap(),
-        bgp_rib::RibApplyStatus::IdentityConflict
+        bgp_rib::ApplyStatus::IdentityConflict
     );
     assert_eq!(
         rib.apply_with_origin(first.clone(), [3; 32]).unwrap(),
-        bgp_rib::RibApplyStatus::IdenticalReplay
+        bgp_rib::ApplyStatus::IdenticalReplay
     );
     let original = rib
         .entries()

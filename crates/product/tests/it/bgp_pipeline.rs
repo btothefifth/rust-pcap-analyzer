@@ -4,8 +4,8 @@ use pcap_evidence_bgp::{
     persisted::{PolicyProfile, Query, VerifiedStore},
     pipeline::captured::CapturedSessionPipeline,
     pipeline::manager::CapturedSessionManager,
-    rib::adj_rib_in::{RibApplyStatus, RouteStatus},
-    session::observer::{CapabilityContext, SessionApplyStatus},
+    rib::adj_rib_in::{ApplyStatus, RouteStatus},
+    session::observer::CapabilityContext,
     store::captured::{self as bgp_store, JournalWriter},
     store::mrt_blob::MrtReplayOptions,
     wire::PcapMetadata,
@@ -104,8 +104,8 @@ fn decoded_open_and_update_reach_session_and_adj_rib_in_atomically() {
     let receipt = pipeline
         .apply_message(&evidence(&announcement(), 3), metadata(Some(0), 3))
         .unwrap();
-    assert_eq!(receipt.session_status, SessionApplyStatus::Applied);
-    assert_eq!(receipt.rib_status, Some(RibApplyStatus::Applied));
+    assert_eq!(receipt.session_status, ApplyStatus::Applied);
+    assert_eq!(receipt.rib_status, Some(ApplyStatus::Applied));
     assert!(!receipt.protocol_reset);
     assert_eq!(
         pipeline.observer().view().unwrap().directions[0].updates,
@@ -184,7 +184,7 @@ fn notification_advances_all_owned_state_and_supersedes_old_routes() {
         .apply_message(&evidence(&notification, 4), metadata(Some(1), 4))
         .unwrap();
     assert!(receipt.protocol_reset);
-    assert_eq!(receipt.rib_status, Some(RibApplyStatus::Applied));
+    assert_eq!(receipt.rib_status, Some(ApplyStatus::Applied));
     assert_eq!(pipeline.wire_state().generation(), 1);
     assert_eq!(pipeline.observer().view().unwrap().generation, 1);
     assert_eq!(pipeline.observer().view().unwrap().resets, ["record-4"]);
@@ -438,7 +438,7 @@ fn unresolved_attribute_layout_is_rejected_not_promoted_to_active_state() {
     let receipt = pipeline
         .apply_message(&evidence(&dual_width, 1), metadata(Some(0), 1))
         .unwrap();
-    assert_eq!(receipt.rib_status, Some(RibApplyStatus::Applied));
+    assert_eq!(receipt.rib_status, Some(ApplyStatus::Applied));
     assert!(pipeline.rib().entries().is_empty());
     assert_eq!(pipeline.rib().rejections().len(), 1);
     assert_eq!(
@@ -486,7 +486,7 @@ fn exact_transport_reset_replay_does_not_skip_a_generation() {
 
     assert!(!original.replayed);
     assert!(replay.replayed);
-    assert_eq!(replay.session_status, SessionApplyStatus::IdenticalReplay);
+    assert_eq!(replay.session_status, ApplyStatus::IdenticalReplay);
     assert_eq!(pipeline.wire_state().generation(), 1);
     assert_eq!(pipeline.observer().view().unwrap().generation, 1);
     assert_eq!(pipeline.observer().events().len(), event_count);
@@ -505,7 +505,7 @@ fn changed_reset_identity_cannot_advance_wire_state() {
         .reset_generation("boundary-3".into(), "observed successor SYN".into())
         .unwrap();
 
-    assert_eq!(receipt.session_status, SessionApplyStatus::IdentityConflict);
+    assert_eq!(receipt.session_status, ApplyStatus::IdentityConflict);
     assert_eq!((receipt.previous_generation, receipt.generation), (0, 0));
     assert_eq!(pipeline.wire_state().generation(), 0);
     assert_eq!(pipeline.observer().view().unwrap().generation, 0);
@@ -519,7 +519,7 @@ fn gap_before_first_route_keeps_later_candidates_unresolved() {
     let gap = pipeline
         .observe_gap("gap-3".into(), "missing TCP sequence range".into())
         .unwrap();
-    assert_eq!(gap.rib_status, Some(RibApplyStatus::Applied));
+    assert_eq!(gap.rib_status, Some(ApplyStatus::Applied));
 
     pipeline
         .apply_message(&evidence(&announcement(), 4), metadata(Some(0), 4))
@@ -576,7 +576,7 @@ fn changed_record_identity_is_retained_then_blocks_later_application() {
     let receipt = pipeline
         .apply_message(&evidence(&changed, 2), same_identity)
         .unwrap();
-    assert_eq!(receipt.session_status, SessionApplyStatus::IdentityConflict);
+    assert_eq!(receipt.session_status, ApplyStatus::IdentityConflict);
     assert!(pipeline.tainted());
     assert!(pipeline
         .apply_message(&evidence(&message(4, &[]), 3), metadata(Some(0), 3))
@@ -597,8 +597,8 @@ fn changed_non_route_record_cannot_install_a_route_before_quarantine() {
         .apply_message(&evidence(&announcement(), 2), same_identity)
         .unwrap();
 
-    assert_eq!(receipt.session_status, SessionApplyStatus::IdentityConflict);
-    assert_eq!(receipt.rib_status, Some(RibApplyStatus::Applied));
+    assert_eq!(receipt.session_status, ApplyStatus::IdentityConflict);
+    assert_eq!(receipt.rib_status, Some(ApplyStatus::Applied));
     assert!(pipeline.rib().entries().is_empty());
     assert_eq!(pipeline.rib().gaps().len(), 1);
     assert!(pipeline.tainted());
@@ -619,7 +619,7 @@ fn changed_record_cannot_invent_a_protocol_generation() {
         .apply_message(&evidence(&notification, 2), same_identity)
         .unwrap();
 
-    assert_eq!(receipt.session_status, SessionApplyStatus::IdentityConflict);
+    assert_eq!(receipt.session_status, ApplyStatus::IdentityConflict);
     assert!(!receipt.protocol_reset);
     assert_eq!(pipeline.wire_state().generation(), 0);
     assert_eq!(pipeline.observer().view().unwrap().generation, 0);
@@ -647,8 +647,8 @@ fn exact_notification_replay_is_inert_across_the_generation_boundary() {
     assert!(!original.replayed);
     assert!(replay.replayed);
     assert!(!replay.protocol_reset);
-    assert_eq!(replay.session_status, SessionApplyStatus::IdenticalReplay);
-    assert_eq!(replay.rib_status, Some(RibApplyStatus::IdenticalReplay));
+    assert_eq!(replay.session_status, ApplyStatus::IdenticalReplay);
+    assert_eq!(replay.rib_status, Some(ApplyStatus::IdenticalReplay));
     assert_eq!(pipeline.wire_state().generation(), 1);
     assert_eq!(pipeline.observer().events().len(), session_events);
     assert_eq!(pipeline.rib().events().len(), rib_events);
@@ -841,7 +841,7 @@ fn contradictory_open_immediately_gaps_existing_bilateral_routes_and_keeps_histo
                 metadata(Some(contradicted_direction), 5),
             )
             .unwrap();
-        assert_eq!(receipt.rib_status, Some(RibApplyStatus::Applied));
+        assert_eq!(receipt.rib_status, Some(ApplyStatus::Applied));
         assert!(!receipt.protocol_reset);
         assert_eq!(pipeline.wire_state().generation(), 0);
         assert_eq!(pipeline.rib().gaps().len(), 1);
@@ -959,7 +959,7 @@ fn same_open_bytes_at_a_new_source_occurrence_do_not_create_a_contradiction_gap(
         .apply_message(&evidence(&original, 4), metadata(Some(0), 4))
         .unwrap();
     assert!(!receipt.replayed);
-    assert_eq!(receipt.session_status, SessionApplyStatus::Applied);
+    assert_eq!(receipt.session_status, ApplyStatus::Applied);
     assert_eq!(receipt.rib_status, None);
     assert!(pipeline.rib().gaps().is_empty());
     assert_eq!(
@@ -1261,11 +1261,11 @@ fn hundred_and_two_hundred_ordinary_messages_do_not_copy_prior_receipts_or_sessi
                     metadata(Some(0), frame),
                 )
                 .unwrap();
-            assert_eq!(receipt.session_status, SessionApplyStatus::Applied);
+            assert_eq!(receipt.session_status, ApplyStatus::Applied);
             assert_eq!(
                 receipt.rib_status,
                 if frame - 3 < route_count {
-                    Some(RibApplyStatus::Applied)
+                    Some(ApplyStatus::Applied)
                 } else {
                     None
                 }
@@ -1347,7 +1347,7 @@ fn keepalive_history_append_preserves_context_without_measuring_prior_journal() 
         let receipt = pipe
             .apply_message(&evidence(&message(4, &[]), frame), metadata(Some(1), frame))
             .unwrap();
-        assert_eq!(receipt.session_status, SessionApplyStatus::Applied);
+        assert_eq!(receipt.session_status, ApplyStatus::Applied);
         assert_eq!(receipt.rib_status, None);
     }
     assert_eq!(pipe.observer().events().len(), 202);
@@ -1430,8 +1430,8 @@ fn repeated_same_prefix_origin_history_hits_default_work_budget_atomically() {
         let before_rib_charge = (pipe.rib().retained_bytes(), pipe.rib().accounted_work());
         match pipe.apply_message(&evidence(&wire, frame), metadata(Some(0), frame)) {
             Ok(receipt) => {
-                assert_eq!(receipt.session_status, SessionApplyStatus::Applied);
-                assert_eq!(receipt.rib_status, Some(RibApplyStatus::Applied));
+                assert_eq!(receipt.session_status, ApplyStatus::Applied);
+                assert_eq!(receipt.rib_status, Some(ApplyStatus::Applied));
                 assert_eq!(pipe.rib().entries().len(), 1);
                 let entry = pipe.rib().entries().values().next().unwrap();
                 assert_eq!(entry.status, RouteStatus::Active);

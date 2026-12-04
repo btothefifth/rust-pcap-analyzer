@@ -12,7 +12,7 @@ use pcap_evidence_bgp::{
     model::source::ObservationClock,
     model::source::SourceBatch,
     model::source::SourceRange,
-    rib::legacy::candidate_state::{CandidateApplyStatus, CandidateState, EffectKind, Observation},
+    rib::legacy::candidate_state::{ApplyStatus, CandidateState, EffectKind, Observation},
     session::layout::SessionState,
     wire::ImportedRouteObservation,
     wire::PathAttributes,
@@ -1217,7 +1217,7 @@ fn existing_candidate_admission_and_exact_normalized_replay_are_unchanged() {
     let before = state.encode().to_owned();
     assert_eq!(
         state.apply(observation).unwrap().status,
-        CandidateApplyStatus::IdenticalReplay
+        ApplyStatus::IdenticalReplay
     );
     assert_eq!(state.encode(), before);
 }

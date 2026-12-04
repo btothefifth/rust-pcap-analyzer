@@ -2,7 +2,7 @@
 //! Nothing in these tests establishes an endpoint path, attack or causal relation.
 use pcap_evidence_bgp::{
     analysis::association::*,
-    rib::legacy::candidate_state::{CandidateState, Observation, PrefixIdentity},
+    rib::legacy::candidate_state::{CandidateState, Observation},
 };
 use pcap_evidence_bgp::{
     model::source::ClockPolicy, model::source::GenerationBoundary, model::source::ImportContext,
@@ -119,7 +119,7 @@ fn internal_input(id: &str) -> InternalInput {
                 flow_id: Some("flow-a".into()),
                 direction: Some(0),
             },
-            prefix: Some(PrefixIdentity {
+            prefix: Some(Prefix::<String> {
                 afi: 1,
                 safi: 1,
                 length: 24,
@@ -765,7 +765,7 @@ fn ipv6_equivalent_spellings_compare_equal_but_original_labels_are_retained() {
     let route =
         RouteEvidence::from_normalized(&value, 0, &route_context(), &Limits::default()).unwrap();
     let mut i = internal_input("i");
-    i.dimensions.prefix = Some(PrefixIdentity {
+    i.dimensions.prefix = Some(Prefix::<String> {
         afi: 2,
         safi: 1,
         length: 32,
@@ -785,7 +785,7 @@ fn unsupported_families_safi_and_dimension_tokens_are_unresolved_not_guessed() {
         let mut i = internal_input("i");
         match axis {
             0 => {
-                i.dimensions.prefix = Some(PrefixIdentity {
+                i.dimensions.prefix = Some(Prefix::<String> {
                     afi: 99,
                     safi: 1,
                     length: 1,

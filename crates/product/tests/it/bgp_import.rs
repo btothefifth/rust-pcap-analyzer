@@ -1,6 +1,6 @@
 //! Fixed expected boundaries for caller-asserted imports, not a reference RIB.
 use pcap_evidence_bgp::rib::legacy::candidate_state::{
-    CandidateApplyStatus, CandidateState, EffectKind, ImportScope, Observation,
+    ApplyStatus, CandidateState, EffectKind, ImportScope, Observation,
 };
 use pcap_evidence_bgp::{
     model::source::ClockPolicy, model::source::GenerationBoundary, model::source::ImportContext,
@@ -142,7 +142,7 @@ fn legacy_api_has_explicit_unknowns_and_accepts_old_zero_placeholder() {
         s.apply(Observation::from_normalized(&j, None, &Limits::default()).unwrap())
             .unwrap()
             .status,
-        CandidateApplyStatus::MissingScope
+        ApplyStatus::MissingScope
     );
     assert!(s.routes().is_empty());
     // A wide value has one spelling: the numeric form of the generation is refused.
@@ -190,10 +190,7 @@ fn same_immutable_record_is_idempotent_without_journal_or_json_mutation() {
     s.apply(o.clone()).unwrap();
     let before = s.encode().to_owned();
     let retained = s.retained_bytes();
-    assert_eq!(
-        s.apply(o).unwrap().status,
-        CandidateApplyStatus::IdenticalReplay
-    );
+    assert_eq!(s.apply(o).unwrap().status, ApplyStatus::IdenticalReplay);
     assert_eq!(s.encode(), before);
     assert_eq!(s.retained_bytes(), retained);
     assert_eq!(s.observations().len(), 1);
@@ -265,7 +262,7 @@ fn explicit_boundary_clears_both_directions_only_in_its_partition() {
     assert_eq!(s.routes().len(), 3);
     assert_eq!(
         s.apply(boundary(&a, "reset")).unwrap().status,
-        CandidateApplyStatus::Reset
+        ApplyStatus::CallerGenerationReset
     );
     assert_eq!(s.routes().len(), 1);
     assert_eq!(
@@ -291,14 +288,8 @@ fn replay_before_a_reset_does_not_resurrect_retired_routes() {
     s.apply(a.clone()).unwrap();
     s.apply(b.clone()).unwrap();
     let snapshot = s.encode().to_owned();
-    assert_eq!(
-        s.apply(a).unwrap().status,
-        CandidateApplyStatus::IdenticalReplay
-    );
-    assert_eq!(
-        s.apply(b).unwrap().status,
-        CandidateApplyStatus::IdenticalReplay
-    );
+    assert_eq!(s.apply(a).unwrap().status, ApplyStatus::IdenticalReplay);
+    assert_eq!(s.apply(b).unwrap().status, ApplyStatus::IdenticalReplay);
     assert!(s.routes().is_empty());
     assert_eq!(s.encode(), snapshot);
 }
@@ -349,8 +340,8 @@ fn contextual_batch_uses_ordered_boundaries_and_rolls_back_as_a_unit() {
         .apply_batch(vec![first, boundary(&c, "reset")])
         .unwrap();
     assert_eq!(receipts.len(), 2);
-    assert_eq!(receipts[0].status, CandidateApplyStatus::Applied);
-    assert_eq!(receipts[1].status, CandidateApplyStatus::Reset);
+    assert_eq!(receipts[0].status, ApplyStatus::Applied);
+    assert_eq!(receipts[1].status, ApplyStatus::CallerGenerationReset);
     assert!(accepted.routes().is_empty());
     assert_eq!(accepted.observations().len(), 2);
 
@@ -413,13 +404,10 @@ fn changed_record_payload_is_a_conflict_not_a_vote_and_does_not_escape_partition
     let o = Observation::from_normalized(&j, None, &Limits::default()).unwrap();
     assert_eq!(
         s.apply(o.clone()).unwrap().status,
-        CandidateApplyStatus::IdentityConflict
+        ApplyStatus::RecordIdentityConflict
     );
     assert_eq!(s.routes().len(), 1);
-    assert_eq!(
-        s.apply(o).unwrap().status,
-        CandidateApplyStatus::IdenticalReplay
-    );
+    assert_eq!(s.apply(o).unwrap().status, ApplyStatus::IdenticalReplay);
     assert!(s.apply(boundary(&c, "cannot-clear-conflict")).is_err());
 }
 #[test]
@@ -478,7 +466,7 @@ fn clock_metadata_change_on_one_record_remains_identity_conflict() {
         s.apply(observation(&b, "r", RouteAction::Announce))
             .unwrap()
             .status,
-        CandidateApplyStatus::IdentityConflict
+        ApplyStatus::RecordIdentityConflict
     );
     assert!(s.routes().is_empty());
 }
@@ -922,7 +910,7 @@ fn unknown_direction_does_not_create_or_advance_a_session() {
         s.apply(observation(&c, "r", RouteAction::Announce))
             .unwrap()
             .status,
-        CandidateApplyStatus::MissingScope
+        ApplyStatus::MissingScope
     );
     assert!(s.routes().is_empty());
     assert!(s.sessions().is_empty());
@@ -940,7 +928,7 @@ fn one_immutable_record_cannot_be_reassigned_to_another_direction() {
         s.apply(observation(&b, "r", RouteAction::Announce))
             .unwrap()
             .status,
-        CandidateApplyStatus::IdentityConflict
+        ApplyStatus::RecordIdentityConflict
     );
     assert!(s.routes().is_empty());
 }

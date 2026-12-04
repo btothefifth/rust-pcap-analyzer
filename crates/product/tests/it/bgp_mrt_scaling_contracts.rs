@@ -6,7 +6,7 @@ use pcap_evidence_bgp::{
 };
 use pcap_evidence_bgp::{
     import::mrt::container::{Bgp4mpPayload, MrtBatch, MrtBody, MrtLimits, MrtSource},
-    rib::legacy::candidate_state::{CandidateApplyStatus, CandidateState, Observation},
+    rib::legacy::candidate_state::{ApplyStatus, CandidateState, Observation},
     store::mrt_blob as bgp_mrt_store,
 };
 use pcap_evidence_core::depth::Limits;
@@ -143,7 +143,7 @@ fn exact_replays_and_conflicting_identities_preserve_quarantine_semantics() {
     assert_eq!(
         receipts
             .iter()
-            .filter(|o| o.status == CandidateApplyStatus::IdenticalReplay)
+            .filter(|o| o.status == ApplyStatus::IdenticalReplay)
             .count(),
         2
     );
@@ -166,7 +166,7 @@ fn unscoped_collector_batch_does_not_invent_direction_or_endpoint_routes() {
     assert!(state
         .outcomes()
         .iter()
-        .all(|o| o.status == CandidateApplyStatus::MissingScope));
+        .all(|o| o.status == ApplyStatus::MissingScope));
 }
 
 #[test]
@@ -1044,9 +1044,9 @@ fn mixed_batch_receipts_use_final_conflict_classification_but_keep_replay_status
     let receipts = state
         .apply_batch([original.clone(), original, conflict, legacy])
         .unwrap();
-    assert_eq!(receipts[0].status, CandidateApplyStatus::IdentityConflict);
-    assert_eq!(receipts[1].status, CandidateApplyStatus::IdenticalReplay);
-    assert_eq!(receipts[2].status, CandidateApplyStatus::IdentityConflict);
+    assert_eq!(receipts[0].status, ApplyStatus::RecordIdentityConflict);
+    assert_eq!(receipts[1].status, ApplyStatus::IdenticalReplay);
+    assert_eq!(receipts[2].status, ApplyStatus::RecordIdentityConflict);
     for (index, receipt) in receipts.iter().enumerate() {
         if index != 1 {
             assert_eq!(receipt, &state.outcomes()[receipt.observation]);

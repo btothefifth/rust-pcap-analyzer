@@ -23,7 +23,7 @@ use crate::model::source::{
 use crate::render::claims;
 use crate::rib::adj_rib_in::AdjRibIn;
 use crate::rib::legacy::candidate_state::{
-    CandidateState, ImportedBoundary, Observation, PrefixIdentity, RoutePathId,
+    CandidateState, ImportedBoundary, Observation, PathId, Prefix,
 };
 use crate::store::rib_support::{self, bgp4mp_reset_generation};
 use crate::util::require_sha256_hex;
@@ -95,8 +95,8 @@ pub struct CollectorCandidate {
     pub session: String,
     pub peer: Option<String>,
     pub observed_at_ns: Option<i64>,
-    pub prefix: PrefixIdentity,
-    pub path_id: RoutePathId,
+    pub prefix: Prefix<String>,
+    pub path_id: PathId,
     pub action: RouteAction,
     pub ambiguous_attributes: bool,
     /// Index into `MrtReplayArchive::state.observations()`.
@@ -138,7 +138,7 @@ impl CollectorCandidate {
             ("direction", Json::Null),
             ..claims::COLLECTOR_CANDIDATE,
         ]);
-        if let RoutePathId::Present(path_id) = self.path_id {
+        if let PathId::Present(path_id) = self.path_id {
             fields.push(("path_id", path_id.into()));
         }
         Json::Object(fields)
@@ -159,8 +159,8 @@ pub struct Bgp4mpCandidate {
     pub source_range_start: u64,
     pub source_range_end: u64,
     pub message_sha256: String,
-    pub prefix: PrefixIdentity,
-    pub path_id: RoutePathId,
+    pub prefix: Prefix<String>,
+    pub path_id: PathId,
     pub action: RouteAction,
     pub observation_index: usize,
     pub route_index: usize,
@@ -200,7 +200,7 @@ impl Bgp4mpCandidate {
             ("route_index", self.route_index.to_string().into()),
             ..claims::BGP4MP_CANDIDATE,
         ]);
-        if let RoutePathId::Present(path_id) = self.path_id {
+        if let PathId::Present(path_id) = self.path_id {
             fields.push(("path_id", path_id.into()));
         }
         Json::Object(fields)

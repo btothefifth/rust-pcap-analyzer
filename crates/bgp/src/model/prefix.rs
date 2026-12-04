@@ -1,14 +1,32 @@
-//! Route prefixes: the decoded wire form and the normalized reducer key.
+//! Route prefixes. One type, [`Prefix`], parameterized by its address
+//! representation:
+//!
+//! - `Prefix` (`Prefix<Vec<u8>>`, the default) is a decoded wire prefix: the
+//!   canonical address bytes of its family. It is what the decoders, the
+//!   importers and the attribute model carry, and what import validation and
+//!   retained-byte accounting measure.
+//! - `Prefix<String>` is the normalized reducer key: dotted or RFC 5952 text
+//!   for IPv4/IPv6 and an opaque string otherwise (the address digest for a
+//!   decoded prefix of another family, or whatever a journal recorded, which
+//!   has no byte form). It orders by that text, so every `BTreeMap` keyed by
+//!   it does too.
+//!
+//! [`Prefix::identity`] converts a decoded prefix to its key, and
+//! `Prefix<String>::into_json` is the one `{afi, safi, length, address}`
+//! writer for both.
 use pcap_evidence_core::depth::bad;
 use pcap_evidence_core::{json::Json, sha256, Result};
 use std::net::{Ipv4Addr, Ipv6Addr};
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct Prefix {
+/// A route prefix; `A` is its address representation (see the module
+/// documentation). The derived order is by `afi`, `safi`, `length`, then the
+/// address, which for the reducer key is its text.
+#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
+pub struct Prefix<A = Vec<u8>> {
     pub afi: u16,
     pub safi: u8,
     pub length: u8,
-    pub address: Vec<u8>,
+    pub address: A,
 }
 impl Prefix {
     pub fn ipv4(address: [u8; 4], length: u8) -> Result<Self> {
@@ -35,7 +53,7 @@ impl Prefix {
     }
     /// The reducer key spelling of this decoded prefix: dotted or RFC 5952
     /// text for IPv4/IPv6, and the address digest for anything else.
-    pub fn identity(&self) -> PrefixIdentity {
+    pub fn identity(&self) -> Prefix<String> {
         let address = if self.afi == 1 && self.address.len() == 4 {
             Ipv4Addr::new(
                 self.address[0],
@@ -51,7 +69,7 @@ impl Prefix {
         } else {
             sha256::hex(&self.address)
         };
-        PrefixIdentity {
+        Prefix {
             afi: self.afi,
             safi: self.safi,
             length: self.length,
@@ -82,18 +100,7 @@ pub(crate) fn canonical(mut address: Vec<u8>, length: u8) -> Vec<u8> {
 
 /// The exact normalized prefix key. Noncanonical IP addresses are rejected, not
 /// silently masked. Other AFI/SAFI values survive as unsupported observations.
-///
-/// It is kept distinct from [`Prefix`]: its address is text, so its `Ord`
-/// (and every `BTreeMap` keyed by it) orders by that text, and a journalled
-/// unsupported-family address is an opaque string with no byte form.
-#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
-pub struct PrefixIdentity {
-    pub afi: u16,
-    pub safi: u8,
-    pub length: u8,
-    pub address: String,
-}
-impl PrefixIdentity {
+impl Prefix<String> {
     pub(crate) fn supported(&self) -> bool {
         matches!(self.afi, 1 | 2) && matches!(self.safi, 1 | 2)
     }

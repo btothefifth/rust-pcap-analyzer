@@ -274,7 +274,7 @@ fn snapshot(session: u64, pipeline: &CapturedSessionPipeline) -> SessionSnapshot
         PartitionKind::Imported => "imported",
     };
     let routes = Json::array(pipeline.rib().entries().values().map(|entry| {
-        let path_id = entry.key.path_id.key_json();
+        let path_id = crate::model::path_id::key_json(entry.key.path_id);
         let status = entry.status.name();
         Json::object([
             (

@@ -4,7 +4,7 @@
 //! back from their rendered `route-evidence.v2` envelopes.
 use super::journal::{identity_attribute_mismatch, identity_label};
 use super::{
-    prefix_identity, Observation, ObservationKind, ObservationParts, RouteObservation, RoutePathId,
+    prefix_identity, Observation, ObservationKind, ObservationParts, PathId, RouteObservation,
     Source,
 };
 use crate::budget::tree_budget;
@@ -365,7 +365,7 @@ impl Observation {
         }
         let route = RouteObservation {
             prefix,
-            path_id: RoutePathId::Absent,
+            path_id: PathId::Absent,
             action: RouteAction::Announce,
             attributes: canonical(&rib_entry_attributes(
                 &entry.attributes,
@@ -561,9 +561,7 @@ fn imported_route(
     }
     Ok(RouteObservation {
         prefix,
-        path_id: record
-            .path_id
-            .map_or(RoutePathId::Absent, RoutePathId::Present),
+        path_id: record.path_id.map_or(PathId::Absent, PathId::Present),
         action: record.action,
         attributes: render::imported_route_attributes(&record.attributes, update.atomic_aggregate),
         attribute_identity: Json::Array(identities),

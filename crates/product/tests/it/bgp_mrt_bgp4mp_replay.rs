@@ -2,7 +2,7 @@
 //! Fixtures are synthetic and prove parser behavior only, not collector truth.
 use pcap_evidence_bgp::{
     import::mrt::container::{MrtBatch, MrtLimits, MrtSource},
-    rib::legacy::candidate_state::{CandidateApplyStatus, CandidateState, ObservationKind},
+    rib::legacy::candidate_state::{ApplyStatus, CandidateState, ObservationKind},
     store::mrt_blob as bgp_mrt_store,
     wire::RouteAction,
 };
@@ -1467,7 +1467,7 @@ fn imported_generation_boundaries_preserve_order_and_fail_closed_when_missing_or
             .iter()
             .find(|outcome| outcome.observation == candidate.observation_index)
             .expect("candidate reduction outcome");
-        assert_eq!(outcome.status, CandidateApplyStatus::Applied);
+        assert_eq!(outcome.status, ApplyStatus::Applied);
     }
     assert!(archive.state.routes().is_empty());
     assert_eq!(archive.state.sessions().len(), 1);
@@ -1633,7 +1633,7 @@ fn terminal_reset_without_notification_closes_only_its_peer_partition() {
         .iter()
         .find(|outcome| outcome.observation == second_candidate.observation_index)
         .expect("second peer UPDATE reduction outcome");
-    assert_eq!(second_outcome.status, CandidateApplyStatus::Applied);
+    assert_eq!(second_outcome.status, ApplyStatus::Applied);
 
     // One source-store batch fixes schema/version/hash/length and checkpoint.
     // session_key additionally encodes source/checkpoint and peer/local

@@ -6,9 +6,9 @@ use pcap_evidence_bgp::{
     },
     pipeline::captured::CapturedSessionPipeline,
     rib::adj_rib_in::{
-        AdjRibIn, PathId, RibAction, RibApplyStatus, RibEvent, RibEventKind, RibScope, RouteStatus,
+        AdjRibIn, ApplyStatus, PathId, RibAction, RibEvent, RibEventKind, RibScope, RouteStatus,
     },
-    rib::legacy::candidate_state::PrefixIdentity,
+    rib::legacy::candidate_state::Prefix,
     session::observer::{Family, PartitionKind, SourcePartition},
     store::captured::{self as bgp_store, JournalWriter},
     wire::PcapMetadata,
@@ -149,8 +149,8 @@ pub(super) fn wire_property(value: u64, input: usize, retained: usize) -> usize 
     p.apply_message(&evidence(&raw, 5), metadata(5, 0)).unwrap();
     raw.len() - 1 + 2
 }
-fn prefix(value: u64) -> PrefixIdentity {
-    PrefixIdentity {
+fn prefix(value: u64) -> Prefix<String> {
+    Prefix::<String> {
         afi: 1,
         safi: 1,
         length: 24,
@@ -176,7 +176,7 @@ fn announce(source: &str, generation: u64, id: &str, path: u32, value: u64) -> R
         record_id: id.into(),
         kind: RibEventKind::Update(vec![RibAction::Announce {
             prefix: prefix(value),
-            path_id: PathId::Present(path),
+            path_id: Some(PathId::Present(path)),
             attributes: Json::object([("origin", 0u32.into())]),
             attribute_identity: "origin-0".into(),
         }]),
@@ -200,7 +200,7 @@ pub(super) fn rib_property(value: u64, input: usize, retained: usize) {
     withdrawn.record_id = "withdraw".into();
     withdrawn.kind = RibEventKind::Update(vec![RibAction::Withdraw {
         prefix: prefix(value),
-        path_id: PathId::Present(value as u32),
+        path_id: Some(PathId::Present(value as u32)),
     }]);
     rib.apply(withdrawn).unwrap();
     assert_eq!(
@@ -221,14 +221,11 @@ pub(super) fn rib_property(value: u64, input: usize, retained: usize) {
         },
     })
     .unwrap();
-    assert_eq!(
-        rib.apply(original).unwrap(),
-        RibApplyStatus::IdenticalReplay
-    );
+    assert_eq!(rib.apply(original).unwrap(), ApplyStatus::IdenticalReplay);
     assert_eq!(
         rib.apply(announce("a", 0, "late-old", value as u32, value))
             .unwrap(),
-        RibApplyStatus::Historical
+        ApplyStatus::Historical
     );
     let active: Vec<_> = rib
         .entries()
@@ -261,7 +258,7 @@ pub(super) fn policy_property(
     let key = pcap_evidence_bgp::rib::adj_rib_in::RouteKey {
         scope: scope("a", 0),
         family: Family { afi: 1, safi: 1 },
-        path_id: PathId::Absent,
+        path_id: Some(PathId::Absent),
         prefix: prefix(value),
     };
     let low = (value % 1000) as u32;

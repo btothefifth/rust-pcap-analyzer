@@ -8,7 +8,7 @@ use crate::model::source::{ClockPolicy, ObservationClock};
 pub use crate::persisted::evidence::{AsnRole, AsnSelector};
 use crate::render::claims;
 use crate::rib::adj_rib_in::{PathId, RouteKey, VersionDisposition};
-use crate::rib::legacy::candidate_state::{Observation, PrefixIdentity, RouteObservation};
+use crate::rib::legacy::candidate_state::{Observation, Prefix, RouteObservation};
 use crate::util::{number_at, value_at};
 use pcap_evidence_core::depth::{bad, Limits};
 use pcap_evidence_core::json::Integer;
@@ -58,7 +58,7 @@ impl PrefixSelector {
             relation,
         })
     }
-    pub(crate) fn matches(&self, prefix: &PrefixIdentity) -> Option<bool> {
+    pub(crate) fn matches(&self, prefix: &Prefix<String>) -> Option<bool> {
         let ip: IpAddr = prefix.address.parse().ok()?;
         if (prefix.afi == 1 && !ip.is_ipv4())
             || (prefix.afi == 2 && !ip.is_ipv6())
@@ -136,7 +136,9 @@ pub struct Query {
     pub partition: Option<String>,
     pub generation: Option<u64>,
     pub direction: Option<u8>,
-    pub path_id: Option<PathId>,
+    /// `Some(None)` selects keys recorded before the ADD-PATH layout was
+    /// resolved (`--path-id unknown`).
+    pub path_id: Option<Option<PathId>>,
     pub lifecycle: Option<u64>,
     pub attribute_scope: Option<AttributeScope>,
     pub version_index: Option<usize>,
@@ -283,9 +285,9 @@ impl Query {
             (
                 "path_id",
                 self.path_id.map_or(Json::Null, |v| match v {
-                    PathId::Absent => "absent".into(),
-                    PathId::Unknown => "unknown".into(),
-                    PathId::Present(v) => v.into(),
+                    Some(PathId::Absent) => "absent".into(),
+                    None => "unknown".into(),
+                    Some(PathId::Present(v)) => v.into(),
                 }),
             ),
             ("lifecycle", self.lifecycle.map_or(Json::Null, Json::int)),
@@ -424,7 +426,7 @@ impl Query {
             }
         }
         if let Some(value) = self.path_id {
-            if key.path_id == PathId::Unknown && value != PathId::Unknown {
+            if key.path_id.is_none() && value.is_some() {
                 result.unknown.insert(Uncertainty::UnknownPathId);
             } else if value != key.path_id {
                 return result.excluded();
@@ -677,7 +679,7 @@ impl Query {
             }
         }
         if let Some(value) = self.path_id {
-            if key.path_id == PathId::Unknown && value != PathId::Unknown {
+            if key.path_id.is_none() && value.is_some() {
                 result.unknown.insert(Uncertainty::UnknownPathId);
             } else if value != key.path_id {
                 return result.excluded();
