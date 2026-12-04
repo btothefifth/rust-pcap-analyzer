@@ -429,7 +429,7 @@ pub(crate) fn replay_record(
                                             },
                                             limits,
                                         )?;
-                                        mrt::finish_imported_update(
+                                        crate::render::route_evidence_v1::finish_imported_update(
                                             &mut normalized,
                                             &identities,
                                             inventory,

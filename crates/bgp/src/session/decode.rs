@@ -5,6 +5,7 @@
 use crate::model::status::{Interpretation, UpdateAction};
 use crate::render::claims;
 use crate::render::route_evidence_v1 as render;
+use crate::render::set_member;
 use crate::session::layout::{
     layout_evidence, retained_charge, session_json, SessionScope, SessionState,
 };
@@ -210,7 +211,7 @@ pub fn decode_message(
         3 => {
             need(b, 21, "bgp_notification")?;
             let mut detail = notification_detail(b);
-            set(
+            set_member(
                 &mut detail,
                 "field_ranges",
                 Json::array([
@@ -237,7 +238,7 @@ pub fn decode_message(
                 return Err(bad("bgp_route_refresh", 16, "invalid ROUTE-REFRESH length"));
             }
             let mut detail = route_refresh_detail(b)?;
-            set(
+            set_member(
                 &mut detail,
                 "field_ranges",
                 Json::array([
@@ -252,7 +253,7 @@ pub fn decode_message(
                     .enhanced_refresh_senders
                     .contains(&sender)
             });
-            set(
+            set_member(
                 &mut detail,
                 "enhanced_layout_context",
                 enhanced_layout.into(),
@@ -313,11 +314,11 @@ pub fn decode_message(
         limits,
     )?;
     if !generation_known {
-        set(&mut output, "generation", Json::Null);
+        set_member(&mut output, "generation", Json::Null);
     }
-    set(&mut output, "producer_context", producer_context);
+    set_member(&mut output, "producer_context", producer_context);
     for (name, claim) in claims::CAPTURED_ROUTE_EVIDENCE.members() {
-        set(&mut output, name, claim);
+        set_member(&mut output, name, claim);
     }
     // State transitions are staged until exact complete output sizing succeeds.
     if reset_after {
@@ -342,16 +343,6 @@ pub fn decode_message(
         limits: limits.clone(),
         route_evidence_v1: output,
     })
-}
-
-fn set(value: &mut Json, key: &'static str, replacement: Json) {
-    if let Json::Object(fields) = value {
-        if let Some((_, old)) = fields.iter_mut().find(|(name, _)| *name == key) {
-            *old = replacement;
-        } else {
-            fields.push((key, replacement));
-        }
-    }
 }
 
 #[cfg(test)]

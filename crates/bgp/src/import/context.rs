@@ -7,6 +7,7 @@ use crate::model::source::{
     ImportContinuityCut, ImportedSourceEventKind,
 };
 use crate::render::route_evidence_v1 as render;
+use crate::render::set_member;
 use crate::rib::legacy::candidate_state as bgp_state;
 use crate::rib::legacy::candidate_state::ImportedBoundary;
 use crate::util::{array, member};
@@ -371,16 +372,6 @@ pub(crate) fn validate_input(input: &ImportedRouteObservation, l: &Limits) -> Re
     }
     Ok(())
 }
-fn replace(v: &mut Json, key: &'static str, value: Json) {
-    // Every caller here holds an object produced locally, never arbitrary input.
-    if let Json::Object(fields) = v {
-        if let Some((_, old)) = fields.iter_mut().find(|(k, _)| *k == key) {
-            *old = value;
-        } else {
-            fields.push((key, value));
-        }
-    }
-}
 fn finish(v: Json, l: &Limits) -> Result<Json> {
     charge(&v, l)?;
     // Shares exact normalized route/provenance validation with the reducer.
@@ -404,9 +395,9 @@ pub(crate) fn charge(v: &Json, l: &Limits) -> Result<()> {
 pub(crate) fn normalize_legacy(input: ImportedRouteObservation, l: &Limits) -> Result<Json> {
     validate_input(&input, l)?;
     let mut v = bgp::normalize_imported_raw(input, l)?;
-    replace(&mut v, "generation", Json::Null);
-    replace(&mut v, "import_context", Json::Null);
-    replace(&mut v, "import_boundary", Json::Null);
+    set_member(&mut v, "generation", Json::Null);
+    set_member(&mut v, "import_context", Json::Null);
+    set_member(&mut v, "import_boundary", Json::Null);
     finish(v, l)
 }
 
@@ -430,14 +421,14 @@ pub fn normalize_with_context(
         ));
     }
     let mut v = bgp::normalize_imported_raw(input, l)?;
-    replace(&mut v, "generation", context.generation.to_string().into());
-    replace(
+    set_member(&mut v, "generation", context.generation.to_string().into());
+    set_member(
         &mut v,
         "direction",
         context.direction.map_or(Json::Null, Json::from),
     );
-    replace(&mut v, "import_context", context.json());
-    replace(&mut v, "import_boundary", Json::Null);
+    set_member(&mut v, "import_context", context.json());
+    set_member(&mut v, "import_boundary", Json::Null);
     finish(v, l)
 }
 

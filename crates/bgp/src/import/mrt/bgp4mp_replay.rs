@@ -1240,7 +1240,7 @@ pub(crate) fn replay_message_record(
                 limits,
             )?;
             let atomic_aggregate = crate::wire::accepted_attribute(&parsed.attribute_ranges, 6);
-            finish_imported_update(
+            crate::render::route_evidence_v1::finish_imported_update(
                 &mut normalized,
                 &identities,
                 occurrence_inventory,
@@ -1791,93 +1791,6 @@ pub(crate) fn imported_message(message: &[u8]) -> Result<Vec<u8>> {
         .map_err(|_| Error::limit("bgp_mrt_imported_occurrences"))?;
     copy.extend_from_slice(message);
     Ok(copy)
-}
-
-/// Attach the preflighted source proof to an imported envelope. BMP and MRT
-/// share this join rather than maintaining separate semantic carrier rules.
-pub(crate) fn finish_imported_update(
-    normalized: &mut Json,
-    identities: &[RenderedIdentity],
-    inventory: Json,
-    atomic_aggregate: bool,
-    limits: &Limits,
-) -> Result<()> {
-    let cap = limits
-        .input_bytes
-        .min(limits.output_bytes)
-        .min(limits.retained_bytes);
-    let mut size = normalized.encoded_len_bounded(cap)?;
-    let Json::Object(fields) = normalized else {
-        return Err(bad("bgp_mrt_import", 0, "route envelope absent"));
-    };
-    let routes = fields
-        .iter_mut()
-        .find_map(|(key, value)| (*key == "routes").then_some(value))
-        .ok_or_else(|| bad("bgp_mrt_import", 0, "routes absent"))?;
-    let Json::Array(routes) = routes else {
-        return Err(bad("bgp_mrt_import", 0, "routes not array"));
-    };
-    if routes.len() != identities.len() {
-        return Err(bad(
-            "bgp_mrt_import",
-            0,
-            "identity fanout does not match routes",
-        ));
-    }
-    let inventory_size = inventory.encoded_len_bounded(cap)?;
-    let identity_key = Json::from("semantic_identity").encoded_len_bounded(cap)? + 2;
-    let inventory_key = Json::from("imported_attribute_occurrences").encoded_len_bounded(cap)? + 2;
-    let atomic_key = Json::from("atomic_aggregate").encoded_len_bounded(cap)? + 1;
-    for (route, identity) in routes.iter().zip(identities) {
-        let Json::Object(route) = route else {
-            return Err(bad("bgp_mrt_import", 0, "route not object"));
-        };
-        let atom = route
-            .iter()
-            .find_map(|(key, value)| (*key == "attributes").then_some(value))
-            .and_then(|value| match value {
-                Json::Object(attrs) => Some(attrs),
-                _ => None,
-            });
-        let growth = identity_key
-            .checked_add(identity.json.encoded_len_bounded(cap)?)
-            .and_then(|size| size.checked_add(inventory_key))
-            .and_then(|size| size.checked_add(inventory_size))
-            .and_then(|size| {
-                size.checked_add(atom.map_or(0, |attrs| {
-                    atomic_key
-                        + usize::from(!attrs.is_empty())
-                        + if atomic_aggregate { 4 } else { 5 }
-                }))
-            })
-            .ok_or_else(|| Error::limit("bgp_mrt_imported_occurrence_fanout"))?;
-        size = size
-            .checked_add(growth)
-            .filter(|size| *size <= cap.min(limits.work))
-            .ok_or_else(|| Error::limit("bgp_mrt_imported_occurrence_fanout"))?;
-    }
-    for (route, identity) in routes.iter_mut().zip(identities) {
-        let Json::Object(route) = route else {
-            unreachable!("preflighted route")
-        };
-        route.push(("semantic_identity", identity.json.clone()));
-        route.push(("imported_attribute_occurrences", inventory.clone()));
-        if let Some(Json::Object(attributes)) = route
-            .iter_mut()
-            .find_map(|(key, value)| (*key == "attributes").then_some(value))
-        {
-            attributes.push(("atomic_aggregate", atomic_aggregate.into()));
-        }
-    }
-    let actual = normalized.encoded_len_bounded(cap)?;
-    if actual != size {
-        return Err(bad(
-            "bgp_mrt_import",
-            0,
-            "imported proof size changed after preflight",
-        ));
-    }
-    Ok(())
 }
 
 pub(crate) fn imported_attribute_inventory(
