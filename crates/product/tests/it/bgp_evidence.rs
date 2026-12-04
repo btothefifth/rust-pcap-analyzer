@@ -720,12 +720,14 @@ fn tampered_sequence_references_and_swapped_paths_are_rejected_before_completion
         let mut output = Vec::new();
         assert!(bgp_evidence::export_verified_sequence(
             &candidate,
-            &paths,
-            &MrtStreamLimits::default(),
-            &Limits::default(),
-            &limits,
-            &MrtReplayOptions::default(),
-            None,
+            &bgp_evidence::ExportPlan {
+                paths: &paths,
+                stream: &MrtStreamLimits::default(),
+                deep: &Limits::default(),
+                limits: &limits,
+                options: &MrtReplayOptions::default(),
+                window: None,
+            },
             &mut output
         )
         .is_err());
@@ -734,12 +736,14 @@ fn tampered_sequence_references_and_swapped_paths_are_rejected_before_completion
     let mut output = Vec::new();
     assert!(bgp_evidence::export_verified_sequence(
         &sequence,
-        &[b, a],
-        &MrtStreamLimits::default(),
-        &Limits::default(),
-        &limits,
-        &MrtReplayOptions::default(),
-        None,
+        &bgp_evidence::ExportPlan {
+            paths: &[b, a],
+            stream: &MrtStreamLimits::default(),
+            deep: &Limits::default(),
+            limits: &limits,
+            options: &MrtReplayOptions::default(),
+            window: None,
+        },
         &mut output
     )
     .is_err());

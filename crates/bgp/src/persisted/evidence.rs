@@ -554,38 +554,25 @@ pub fn export_sequence<W: Write>(
     };
     export_inner(&sequence, &plan, writer, budget)
 }
-// The positional signature is kept for its callers in the product crate's tests.
-#[allow(clippy::too_many_arguments)]
+
+/// Verify `sequence` against the stores at `plan.paths`, then export it.
 pub fn export_verified_sequence<W: Write>(
     sequence: &SourceSequence,
-    paths: &[PathBuf],
-    stream: &MrtStreamLimits,
-    deep: &Limits,
-    limits: &EvidenceLimits,
-    options: &MrtReplayOptions,
-    window: Option<&WindowQuery>,
+    plan: &ExportPlan<'_>,
     writer: &mut W,
 ) -> Result<EvidenceManifest> {
-    let plan = ExportPlan {
-        paths,
-        stream,
-        deep,
-        limits,
-        options,
-        window,
-    };
-    export_inner(sequence, &plan, writer, Budget::new(limits)?)
+    export_inner(sequence, plan, writer, Budget::new(plan.limits)?)
 }
 
 /// The sources, limits, replay options and window of one export.
 #[derive(Clone, Copy)]
-struct ExportPlan<'a> {
-    paths: &'a [PathBuf],
-    stream: &'a MrtStreamLimits,
-    deep: &'a Limits,
-    limits: &'a EvidenceLimits,
-    options: &'a MrtReplayOptions,
-    window: Option<&'a WindowQuery>,
+pub struct ExportPlan<'a> {
+    pub paths: &'a [PathBuf],
+    pub stream: &'a MrtStreamLimits,
+    pub deep: &'a Limits,
+    pub limits: &'a EvidenceLimits,
+    pub options: &'a MrtReplayOptions,
+    pub window: Option<&'a WindowQuery>,
 }
 
 fn export_inner<W: Write>(

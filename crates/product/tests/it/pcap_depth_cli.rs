@@ -65,27 +65,30 @@ fn bgp_update() -> Vec<u8> {
     bgp::update(&[], &attributes, &[24, 203, 0, 113])
 }
 
+/// One direction of a TCP conversation: addresses and ports.
 #[cfg(all(feature = "standard", feature = "binary"))]
-#[allow(clippy::too_many_arguments)]
-fn tcp_packet(
-    source: [u8; 4],
-    destination: [u8; 4],
-    source_port: u16,
-    destination_port: u16,
-    sequence: u32,
-    acknowledgment: u32,
-    flags: u8,
-    identification: u16,
-    payload: &[u8],
-) -> Vec<u8> {
-    let mut tcp = Tcp::new(source_port, destination_port);
-    tcp.sequence = sequence;
-    tcp.acknowledgment = acknowledgment;
-    tcp.flags = flags;
-    tcp.window = 65_535;
-    let mut ip = Ipv4::new(source, destination, PROTOCOL_TCP);
-    ip.identification = identification;
-    ip.packet(&tcp.segment_ipv4(source, destination, payload))
+struct Leg([u8; 4], [u8; 4], u16, u16);
+
+#[cfg(all(feature = "standard", feature = "binary"))]
+impl Leg {
+    fn packet(
+        &self,
+        sequence: u32,
+        acknowledgment: u32,
+        flags: u8,
+        identification: u16,
+        payload: &[u8],
+    ) -> Vec<u8> {
+        let Self(source, destination, source_port, destination_port) = *self;
+        let mut tcp = Tcp::new(source_port, destination_port);
+        tcp.sequence = sequence;
+        tcp.acknowledgment = acknowledgment;
+        tcp.flags = flags;
+        tcp.window = 65_535;
+        let mut ip = Ipv4::new(source, destination, PROTOCOL_TCP);
+        ip.identification = identification;
+        ip.packet(&tcp.segment_ipv4(source, destination, payload))
+    }
 }
 
 /// A raw-IPv4 capture with packet `n` at second `n + 1`.
@@ -123,48 +126,18 @@ fn capture_ordered_bgp_session() -> Vec<u8> {
     let right_data_end = 2_001 + u32::try_from(right_open.len()).unwrap();
 
     let packets = [
-        tcp_packet(left, right, left_port, right_port, 1_000, 0, 0x02, 1, &[]),
-        tcp_packet(
-            right,
-            left,
-            right_port,
-            left_port,
-            2_000,
-            1_001,
-            0x12,
-            2,
-            &[],
-        ),
-        tcp_packet(
-            left,
-            right,
-            left_port,
-            right_port,
-            1_001,
-            2_001,
-            0x10,
-            3,
-            &[],
-        ),
-        tcp_packet(
-            left, right, left_port, right_port, 1_001, 2_001, 0x18, 4, &left_open,
-        ),
-        tcp_packet(
-            right,
-            left,
-            right_port,
-            left_port,
+        Leg(left, right, left_port, right_port).packet(1_000, 0, 0x02, 1, &[]),
+        Leg(right, left, right_port, left_port).packet(2_000, 1_001, 0x12, 2, &[]),
+        Leg(left, right, left_port, right_port).packet(1_001, 2_001, 0x10, 3, &[]),
+        Leg(left, right, left_port, right_port).packet(1_001, 2_001, 0x18, 4, &left_open),
+        Leg(right, left, right_port, left_port).packet(
             2_001,
             1_001 + u32::try_from(left_open.len()).unwrap(),
             0x18,
             5,
             &right_open,
         ),
-        tcp_packet(
-            left,
-            right,
-            left_port,
-            right_port,
+        Leg(left, right, left_port, right_port).packet(
             update_start + u32::try_from(update_split).unwrap(),
             right_data_end,
             0x18,
@@ -174,44 +147,22 @@ fn capture_ordered_bgp_session() -> Vec<u8> {
         // Capture the leading UPDATE segment after its successor. The TCP
         // reassembler must restore sequence order without causing the BGP
         // merger to regress to direction-by-direction event ordering.
-        tcp_packet(
-            left,
-            right,
-            left_port,
-            right_port,
+        Leg(left, right, left_port, right_port).packet(
             update_start,
             right_data_end,
             0x18,
             7,
             &update[..update_split],
         ),
-        tcp_packet(
-            left,
-            right,
-            left_port,
-            right_port,
-            left_data_end,
-            right_data_end,
-            0x11,
-            8,
-            &[],
-        ),
-        tcp_packet(
-            right,
-            left,
-            right_port,
-            left_port,
+        Leg(left, right, left_port, right_port).packet(left_data_end, right_data_end, 0x11, 8, &[]),
+        Leg(right, left, right_port, left_port).packet(
             right_data_end,
             left_data_end + 1,
             0x11,
             9,
             &[],
         ),
-        tcp_packet(
-            left,
-            right,
-            left_port,
-            right_port,
+        Leg(left, right, left_port, right_port).packet(
             left_data_end + 1,
             right_data_end + 1,
             0x10,
@@ -289,17 +240,15 @@ fn capture_bgp_omission(mode: &str) -> Vec<u8> {
         let right = [10, 0, session, 2];
         let port = 50_000 + u16::from(session);
         let mut add = |reverse: bool, sequence, acknowledgment, flags, payload: &[u8]| {
-            packets.push(tcp_packet(
-                if reverse { right } else { left },
-                if reverse { left } else { right },
-                if reverse { 179 } else { port },
-                if reverse { port } else { 179 },
-                sequence,
-                acknowledgment,
-                flags,
-                1,
-                payload,
-            ));
+            packets.push(
+                Leg(
+                    if reverse { right } else { left },
+                    if reverse { left } else { right },
+                    if reverse { 179 } else { port },
+                    if reverse { port } else { 179 },
+                )
+                .packet(sequence, acknowledgment, flags, 1, payload),
+            );
         };
         add(false, 1000, 0, 0x02, &[]);
         add(true, 2000, 1001, 0x12, &[]);
@@ -1223,59 +1172,19 @@ fn capture_sequential_sessions(sessions: u16, keepalives: usize) -> Vec<u8> {
         let lp = 40_000 + session;
         let mut l = 1_001u32;
         let mut r = 2_001u32;
-        packets.push(tcp_packet(left, right, lp, rp, 1_000, 0, 0x02, next(), &[]));
-        packets.push(tcp_packet(right, left, rp, lp, 2_000, l, 0x12, next(), &[]));
-        packets.push(tcp_packet(left, right, lp, rp, l, r, 0x10, next(), &[]));
-        packets.push(tcp_packet(
-            left,
-            right,
-            lp,
-            rp,
-            l,
-            r,
-            0x18,
-            next(),
-            &left_open,
-        ));
+        packets.push(Leg(left, right, lp, rp).packet(1_000, 0, 0x02, next(), &[]));
+        packets.push(Leg(right, left, rp, lp).packet(2_000, l, 0x12, next(), &[]));
+        packets.push(Leg(left, right, lp, rp).packet(l, r, 0x10, next(), &[]));
+        packets.push(Leg(left, right, lp, rp).packet(l, r, 0x18, next(), &left_open));
         l += u32::try_from(left_open.len()).unwrap();
-        packets.push(tcp_packet(
-            right,
-            left,
-            rp,
-            lp,
-            r,
-            l,
-            0x18,
-            next(),
-            &right_open,
-        ));
+        packets.push(Leg(right, left, rp, lp).packet(r, l, 0x18, next(), &right_open));
         r += u32::try_from(right_open.len()).unwrap();
         let payload = keepalive.repeat(keepalives);
-        packets.push(tcp_packet(
-            left,
-            right,
-            lp,
-            rp,
-            l,
-            r,
-            0x18,
-            next(),
-            &payload,
-        ));
+        packets.push(Leg(left, right, lp, rp).packet(l, r, 0x18, next(), &payload));
         l += u32::try_from(payload.len()).unwrap();
-        packets.push(tcp_packet(left, right, lp, rp, l, r, 0x11, next(), &[]));
-        packets.push(tcp_packet(right, left, rp, lp, r, l + 1, 0x11, next(), &[]));
-        packets.push(tcp_packet(
-            left,
-            right,
-            lp,
-            rp,
-            l + 1,
-            r + 1,
-            0x10,
-            next(),
-            &[],
-        ));
+        packets.push(Leg(left, right, lp, rp).packet(l, r, 0x11, next(), &[]));
+        packets.push(Leg(right, left, rp, lp).packet(r, l + 1, 0x11, next(), &[]));
+        packets.push(Leg(left, right, lp, rp).packet(l + 1, r + 1, 0x10, next(), &[]));
     }
     capture_one_per_second(&packets)
 }
