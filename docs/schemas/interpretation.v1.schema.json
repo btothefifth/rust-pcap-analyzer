@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "urn:pcap-evidence:interpretation:v1",
+  "$id": "urn:pcap-evidence.interpretation.v1",
   "$comment": "Structural only. Native validators also enforce arithmetic, duplicate keys, source anchors, budgets and exact identity. No correctness/authorship proof.",
   "type": "object",
   "required": [

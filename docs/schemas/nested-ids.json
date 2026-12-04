@@ -1,0 +1,243 @@
+{
+  "pcap-evidence.analysis.v2": [
+    "pcap-evidence.modbus-alternatives.v2",
+    "pcap-evidence.semantic-subset.v2"
+  ],
+  "pcap-evidence.association-input.v3": [
+    "pcap-evidence.bgp.bmp-source-store.v2",
+    "pcap-evidence.bgp.mrt-source-store.v1",
+    "pcap-evidence.bgp.route-evidence.v2",
+    "pcap-evidence.bgp.source-journal.v1"
+  ],
+  "pcap-evidence.association-input.v4": [
+    "pcap-evidence.bgp.route-evidence.v2"
+  ],
+  "pcap-evidence.bgp.adj-rib-in-candidate.v1": [],
+  "pcap-evidence.bgp.association.v5": [
+    "pcap-evidence.association-input.v3",
+    "pcap-evidence.association-input.v4"
+  ],
+  "pcap-evidence.bgp.association.v6": [
+    "pcap-evidence.association-input.v3",
+    "pcap-evidence.association-input.v4"
+  ],
+  "pcap-evidence.bgp.association.v7": [
+    "pcap-evidence.association-input.v3",
+    "pcap-evidence.association-input.v4",
+    "pcap-evidence.bgp.route-evidence.v2"
+  ],
+  "pcap-evidence.bgp.bgp4mp-candidate.v2": [],
+  "pcap-evidence.bgp.bmp-candidate-query.v2": [
+    "pcap-evidence.bgp.adj-rib-in-candidate.v1",
+    "pcap-evidence.bgp.bmp-event.v2",
+    "pcap-evidence.bgp.bmp-source-store.v2",
+    "pcap-evidence.bgp.route-evidence.v2"
+  ],
+  "pcap-evidence.bgp.bmp-container.v2": [],
+  "pcap-evidence.bgp.bmp-event.v2": [],
+  "pcap-evidence.bgp.bmp-export.v2": [
+    "pcap-evidence.bgp.bmp-source-store.v2"
+  ],
+  "pcap-evidence.bgp.bmp-import-receipt.v2": [
+    "pcap-evidence.bgp.bmp-source-store.v2"
+  ],
+  "pcap-evidence.bgp.bmp-observation.v2": [
+    "pcap-evidence.bgp.route-evidence.v2"
+  ],
+  "pcap-evidence.bgp.bmp-replay.v2": [
+    "pcap-evidence.bgp.adj-rib-in-candidate.v1",
+    "pcap-evidence.bgp.bmp-event.v2",
+    "pcap-evidence.bgp.bmp-source-store.v2",
+    "pcap-evidence.bgp.candidate-state.v2"
+  ],
+  "pcap-evidence.bgp.bmp-rib-export.v1": [
+    "pcap-evidence.bgp.adj-rib-in-candidate.v1"
+  ],
+  "pcap-evidence.bgp.bmp-source-store.v2": [],
+  "pcap-evidence.bgp.candidate-boundary.v1": [],
+  "pcap-evidence.bgp.candidate-state.v2": [
+    "pcap-evidence.bgp.route-evidence.v2"
+  ],
+  "pcap-evidence.bgp.captured-source-event.v5": [],
+  "pcap-evidence.bgp.captured-source-event.v6": [],
+  "pcap-evidence.bgp.changes.v3": [
+    "pcap-evidence.bgp.bmp-event.v2",
+    "pcap-evidence.bgp.bmp-source-store.v2",
+    "pcap-evidence.bgp.captured-source-event.v5",
+    "pcap-evidence.bgp.captured-source-event.v6",
+    "pcap-evidence.bgp.import-context.v1",
+    "pcap-evidence.bgp.mrt-record-summary.v1",
+    "pcap-evidence.bgp.mrt-session-event.v2",
+    "pcap-evidence.bgp.mrt-source-store.v1",
+    "pcap-evidence.bgp.route-evidence.v2",
+    "pcap-evidence.bgp.source-journal.v1"
+  ],
+  "pcap-evidence.bgp.collector-candidate.v2": [],
+  "pcap-evidence.bgp.evidence-manifest.v1": [
+    "pcap-evidence.bgp.source-sequence.v1"
+  ],
+  "pcap-evidence.bgp.evidence-manifest.v2": [
+    "pcap-evidence.bgp.source-sequence.v1"
+  ],
+  "pcap-evidence.bgp.evidence-row.v3": [
+    "pcap-evidence.bgp.mrt-session-event.v2",
+    "pcap-evidence.bgp.mrt-stream-event.v2",
+    "pcap-evidence.bgp.route-evidence.v2"
+  ],
+  "pcap-evidence.bgp.evidence-row.v4": [
+    "pcap-evidence.bgp.mrt-session-event.v2",
+    "pcap-evidence.bgp.mrt-stream-event.v2",
+    "pcap-evidence.bgp.route-evidence.v2",
+    "pcap-evidence.bgp.route-field-availability.v1"
+  ],
+  "pcap-evidence.bgp.expectations.v3": [
+    "pcap-evidence.bgp.bmp-event.v2",
+    "pcap-evidence.bgp.bmp-source-store.v2",
+    "pcap-evidence.bgp.captured-source-event.v5",
+    "pcap-evidence.bgp.captured-source-event.v6",
+    "pcap-evidence.bgp.import-context.v1",
+    "pcap-evidence.bgp.mrt-record-summary.v1",
+    "pcap-evidence.bgp.mrt-session-event.v2",
+    "pcap-evidence.bgp.mrt-source-store.v1",
+    "pcap-evidence.bgp.route-evidence.v2",
+    "pcap-evidence.bgp.semantic-route-identity.v2",
+    "pcap-evidence.bgp.source-journal.v1"
+  ],
+  "pcap-evidence.bgp.export-header.v1": [
+    "pcap-evidence.bgp.source-journal.v1"
+  ],
+  "pcap-evidence.bgp.export-header.v4": [
+    "pcap-evidence.bgp.mrt-source-store.v1"
+  ],
+  "pcap-evidence.bgp.import-context.v1": [],
+  "pcap-evidence.bgp.imported-attribute-occurrences.v2": [],
+  "pcap-evidence.bgp.imported-session-query.v5": [
+    "pcap-evidence.bgp.adj-rib-in-candidate.v1",
+    "pcap-evidence.bgp.bgp4mp-candidate.v2",
+    "pcap-evidence.bgp.collector-candidate.v2",
+    "pcap-evidence.bgp.mrt-session-event.v2",
+    "pcap-evidence.bgp.route-evidence.v2"
+  ],
+  "pcap-evidence.bgp.journal-replay.v2": [
+    "pcap-evidence.bgp.session-snapshot.v2",
+    "pcap-evidence.bgp.source-journal.v1"
+  ],
+  "pcap-evidence.bgp.mrt-import-receipt.v2": [
+    "pcap-evidence.bgp.mrt-source-store.v1"
+  ],
+  "pcap-evidence.bgp.mrt-observation.v2": [
+    "pcap-evidence.bgp.route-evidence.v2"
+  ],
+  "pcap-evidence.bgp.mrt-record-summary.v1": [],
+  "pcap-evidence.bgp.mrt-replay.v6": [
+    "pcap-evidence.bgp.adj-rib-in-candidate.v1",
+    "pcap-evidence.bgp.bgp4mp-candidate.v2",
+    "pcap-evidence.bgp.candidate-state.v2",
+    "pcap-evidence.bgp.collector-candidate.v2",
+    "pcap-evidence.bgp.mrt-record-summary.v1",
+    "pcap-evidence.bgp.mrt-session-event.v2",
+    "pcap-evidence.bgp.mrt-source-store.v1",
+    "pcap-evidence.bgp.semantic-route-identity.v2"
+  ],
+  "pcap-evidence.bgp.mrt-session-event.v2": [],
+  "pcap-evidence.bgp.mrt-source-store.v1": [],
+  "pcap-evidence.bgp.mrt-stream-event.v2": [],
+  "pcap-evidence.bgp.mrt-stream-receipt.v3": [],
+  "pcap-evidence.bgp.persisted-association.v3": [
+    "pcap-evidence.bgp.association.v5",
+    "pcap-evidence.bgp.association.v6",
+    "pcap-evidence.bgp.bmp-source-store.v2",
+    "pcap-evidence.bgp.mrt-source-store.v1",
+    "pcap-evidence.bgp.source-journal.v1"
+  ],
+  "pcap-evidence.bgp.persisted-association.v4": [
+    "pcap-evidence.bgp.association.v7",
+    "pcap-evidence.bgp.bmp-source-store.v2",
+    "pcap-evidence.bgp.mrt-source-store.v1",
+    "pcap-evidence.bgp.source-journal.v1"
+  ],
+  "pcap-evidence.bgp.persisted-policy-result.v5": [
+    "pcap-evidence.bgp.bmp-source-store.v2",
+    "pcap-evidence.bgp.mrt-source-store.v1",
+    "pcap-evidence.bgp.policy-result.v2",
+    "pcap-evidence.bgp.source-journal.v1"
+  ],
+  "pcap-evidence.bgp.persisted-policy-result.v6": [
+    "pcap-evidence.bgp.bmp-source-store.v2",
+    "pcap-evidence.bgp.mrt-source-store.v1",
+    "pcap-evidence.bgp.policy-result.v2",
+    "pcap-evidence.bgp.route-occurrence-reference.v3",
+    "pcap-evidence.bgp.route-occurrence-reference.v4",
+    "pcap-evidence.bgp.source-journal.v1"
+  ],
+  "pcap-evidence.bgp.persisted-query.v3": [
+    "pcap-evidence.bgp.bmp-source-store.v2",
+    "pcap-evidence.bgp.mrt-source-store.v1",
+    "pcap-evidence.bgp.source-journal.v1"
+  ],
+  "pcap-evidence.bgp.persisted-query.v4": [
+    "pcap-evidence.bgp.bmp-source-store.v2",
+    "pcap-evidence.bgp.mrt-source-store.v1",
+    "pcap-evidence.bgp.route-occurrence-reference.v3",
+    "pcap-evidence.bgp.route-occurrence-reference.v4",
+    "pcap-evidence.bgp.source-journal.v1"
+  ],
+  "pcap-evidence.bgp.pipeline-boundary.v2": [],
+  "pcap-evidence.bgp.pipeline-receipt.v2": [
+    "pcap-evidence.bgp.session-summary.v2"
+  ],
+  "pcap-evidence.bgp.policy-result.v2": [],
+  "pcap-evidence.bgp.producer-context.v2": [],
+  "pcap-evidence.bgp.replay-association.v2": [
+    "pcap-evidence.bgp.replay-receipt.v2"
+  ],
+  "pcap-evidence.bgp.replay-feed.v2": [
+    "pcap-evidence.bgp.import-context.v1",
+    "pcap-evidence.bgp.route-evidence.v2"
+  ],
+  "pcap-evidence.bgp.replay-receipt.v2": [
+    "pcap-evidence.bgp.import-context.v1",
+    "pcap-evidence.bgp.route-evidence.v2"
+  ],
+  "pcap-evidence.bgp.route-evidence.v2": [
+    "pcap-evidence.bgp.import-context.v1",
+    "pcap-evidence.bgp.imported-attribute-occurrences.v2",
+    "pcap-evidence.bgp.producer-context.v2",
+    "pcap-evidence.bgp.semantic-route-identity.v2"
+  ],
+  "pcap-evidence.bgp.route-field-availability.v1": [],
+  "pcap-evidence.bgp.semantic-route-identity.v2": [],
+  "pcap-evidence.bgp.session-query.v2": [
+    "pcap-evidence.bgp.session-snapshot.v2"
+  ],
+  "pcap-evidence.bgp.session-snapshot.v2": [
+    "pcap-evidence.bgp.session-summary.v2"
+  ],
+  "pcap-evidence.bgp.session-summary.v2": [],
+  "pcap-evidence.bgp.source-journal.v1": [],
+  "pcap-evidence.bgp.source-sequence.v1": [],
+  "pcap-evidence.container-inspection.v1": [],
+  "pcap-evidence.depth-run.v1": [],
+  "pcap-evidence.depth.v2": [
+    "pcap-evidence.modbus-alternatives.v2",
+    "pcap-evidence.semantic-subset.v2"
+  ],
+  "pcap-evidence.dnp3-file-reconciliation.v1": [],
+  "pcap-evidence.event.v2": [],
+  "pcap-evidence.history-app.v2": [
+    "pcap-evidence.depth.v2"
+  ],
+  "pcap-evidence.history-generations.v2": [],
+  "pcap-evidence.history-range.v2": [],
+  "pcap-evidence.history-summary.v2": [],
+  "pcap-evidence.index-verification.v2": [],
+  "pcap-evidence.inspect.v2": [],
+  "pcap-evidence.interpretation.v1": [],
+  "pcap-evidence.modbus-alternatives.v2": [
+    "pcap-evidence.semantic-subset.v2"
+  ],
+  "pcap-evidence.packet.v2": [],
+  "pcap-evidence.product-framing.v2": [],
+  "pcap-evidence.register-model.v1": [],
+  "pcap-evidence.semantic-subset.v2": []
+}

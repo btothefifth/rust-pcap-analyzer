@@ -38,13 +38,11 @@ remaining difference between the snapshot and streaming engines
 (`crates/stream/tests/it/parity/`). Its plan, with a progress table that lists
 each deviation, is archived at
 [`archive/2026/implementation/ARCHITECTURE_PLAN.md`](archive/2026/implementation/ARCHITECTURE_PLAN.md).
-Two deviations are recorded in its P6 row. BGP keeps its separate path-id,
-prefix and apply-status types. Only the route-evidence writers live in
-`render/`; the other output documents stay with their owners.
+One deviation is recorded in its P6 row: only the route-evidence writers live
+in `render/`; the other output documents stay with their owners.
 
 Left open:
 
-- BGP keeps its own span and packet shapes.
 - Every id a command-line tool writes has a schema file, and a golden case
   produces it. The 54 BGP, association-input and DNP3 file reconciliation
   files were derived from outputs (see [schemas/README](schemas/README.md)),

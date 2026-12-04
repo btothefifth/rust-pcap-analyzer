@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "urn:pcap-evidence.bgp.persisted-association.v1",
-  "title": "BGP persisted association, v1",
+  "$id": "urn:pcap-evidence.bgp.persisted-association.v4",
+  "title": "BGP persisted association, v2",
   "$comment": "The id is named in crates/bgp/src/persisted/mod.rs. Derived from every golden output carrying this id and from every output the CLI binaries wrote under the test suites, then corrected from the writers for members no output showed. Objects are closed; a member is required when every observed instance carries it, so variants of one id (for example accepted and rejected records) share one object whose variant-only members are optional. A nested object with its own `schema` id is checked here only by that id and against its own file where one exists. Integer rule: a value typed 32 bits or narrower is a JSON number (`u32`); a 64-bit or wider value is a decimal string (`dec`). Structural only: hashes, cross-field ranges, ordering and source identity are checked by code.",
   "type": "object",
   "required": [
@@ -20,10 +20,7 @@
       ],
       "properties": {
         "schema": {
-          "enum": [
-            "pcap-evidence.bgp.association.v1",
-            "pcap-evidence.bgp.association.v2"
-          ]
+          "const": "pcap-evidence.bgp.association.v7"
         }
       }
     },
@@ -37,7 +34,7 @@
       "const": false
     },
     "schema": {
-      "const": "pcap-evidence.bgp.persisted-association.v1"
+      "const": "pcap-evidence.bgp.persisted-association.v4"
     },
     "stores": {
       "type": "array",

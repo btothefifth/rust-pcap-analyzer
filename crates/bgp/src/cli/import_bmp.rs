@@ -56,7 +56,7 @@ pub(super) fn run(v: &[String], usage: fn() -> Error) -> Result<()> {
     let partial = workspace.join("bgp.bmp.partial");
     let archive = prepared.write_new(&partial)?;
     let receipt = claims::object!([
-        ("schema", "pcap-evidence.bgp.bmp-import-receipt.v1".into()),
+        ("schema", "pcap-evidence.bgp.bmp-import-receipt.v2".into()),
         ("store", archive.receipt.json()),
         ..claims::BMP_IMPORT_RECEIPT,
     ])

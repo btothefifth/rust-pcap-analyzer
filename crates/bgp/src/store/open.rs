@@ -278,7 +278,7 @@ impl SourceReplay for captured::ReplayArchive {
             ));
         }
         let document = claims::object!([
-            ("schema", "pcap-evidence.bgp.session-query.v1".into()),
+            ("schema", "pcap-evidence.bgp.session-query.v2".into()),
             ("session", id.to_string().into()),
             (
                 "occurrences",
@@ -343,7 +343,7 @@ impl SourceReplay for mrt_blob::MrtReplayArchive {
         for (observation_index, observation) in self.state.observations().iter().enumerate() {
             out.write_all(
                 line(&Json::object([
-                    ("schema", "pcap-evidence.bgp.mrt-observation.v1".into()),
+                    ("schema", "pcap-evidence.bgp.mrt-observation.v2".into()),
                     ("observation_index", observation_index.to_string().into()),
                     ("normalized_observation", observation.normalized().clone()),
                 ]))?

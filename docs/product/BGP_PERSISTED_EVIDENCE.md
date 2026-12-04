@@ -4,9 +4,9 @@ The sealed capture/MRT/BMP consumer retains immutable native observations and
 route versions. The legacy `query`, `policy` and `associate` outputs keep their
 existing key sets and schema names. `state_evidence`/`query_evidence` use
 `pcap-evidence.bgp.persisted-query.v4`; `policy_evidence` uses
-`pcap-evidence.bgp.persisted-policy-result.v4`; `associate_evidence` uses
-`pcap-evidence.bgp.persisted-association.v2` around the new
-`pcap-evidence.bgp.association.v4` report. New typed query selectors select the
+`pcap-evidence.bgp.persisted-policy-result.v6`; `associate_evidence` uses
+`pcap-evidence.bgp.persisted-association.v4` around the new
+`pcap-evidence.bgp.association.v7` report. New typed query selectors select the
 full profile automatically; the CLI owns explicit full/legacy selection.
 
 A full route row adds `version_occurrences`. Each accepted version retains all
@@ -82,7 +82,7 @@ normalized observations alone carry the verified BGP message kind.
 Migration owners are `bgp_persisted.rs` for wrappers and route projections,
 `bgp_association.rs` for report fields and semantic relation,
 `bgp_store.rs` and the imported source stores for typed source event retention,
-`docs/schemas/bgp.association.v4.schema.json` for v4 exact report key sets, the existing
+`docs/schemas/bgp.association.v7.schema.json` for v4 exact report key sets, the existing
 `docs/schemas/bgp.association.schema.json` for unchanged v1/v2 reports, and
 `docs/schemas/bgp.route-occurrence-reference.schema.json` for explicit v3/v4 occurrence and native-origin exact key sets, and `bgp_persisted_evidence_schema_vectors.py` for old/new key/version cross-product
 rejection. `bgp_persisted_evidence.rs` owns finite sealed-replay status, occurrence,

@@ -84,9 +84,9 @@ the behavior.
 
 ## Versions, ownership and declared scope
 
-The typed page envelope is `pcap-evidence.bgp.replay-feed.v1`; replay receipts use
-`pcap-evidence.bgp.replay-receipt.v1`; the association handoff receipt uses
-`pcap-evidence.bgp.replay-association.v1`. The `.v1` schema identifier declares
+The typed page envelope is `pcap-evidence.bgp.replay-feed.v2`; replay receipts use
+`pcap-evidence.bgp.replay-receipt.v2`; the association handoff receipt uses
+`pcap-evidence.bgp.replay-association.v2`. The `.v1` schema identifier declares
 this envelope version. Upstream source schema/version are not invented or copied
 into a competing model: they remain in the existing `ImportContext`.
 

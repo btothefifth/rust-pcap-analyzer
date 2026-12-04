@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "urn:pcap-evidence.bgp.replay-association.v1",
+  "$id": "urn:pcap-evidence.bgp.replay-association.v2",
   "$comment": "The id is named in crates/bgp/src/analysis/replay.rs (FeedReplay::association_receipt). Library API only; checked against the samples crates/product/tests/it/bgp_replay.rs pins. Structural only: hashes, cross-field ranges, ordering and source identity are checked by code. Integer rule: a value typed 32 bits or narrower is a JSON number (u32); a 64-bit or wider value is a decimal string (dec).",
   "type": "object",
   "required": [
@@ -48,7 +48,7 @@
       ],
       "properties": {
         "schema": {
-          "const": "pcap-evidence.bgp.replay-receipt.v1"
+          "const": "pcap-evidence.bgp.replay-receipt.v2"
         }
       }
     },
@@ -56,7 +56,7 @@
       "$ref": "#/$defs/sha256"
     },
     "schema": {
-      "const": "pcap-evidence.bgp.replay-association.v1"
+      "const": "pcap-evidence.bgp.replay-association.v2"
     },
     "source_authority_established": {
       "const": false

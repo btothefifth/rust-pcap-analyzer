@@ -1,6 +1,6 @@
 {
   "declaration": {
-    "schema": "pcap-evidence.bgp.replay-feed.v1",
+    "schema": "pcap-evidence.bgp.replay-feed.v2",
     "context": {
       "schema": "pcap-evidence.bgp.import-context.v1",
       "source_id": "route-source",

@@ -6,7 +6,7 @@
 another association side. It uses `pcap-evidence.association-input.v3` with side
 `route_evidence`. Its spatial relation is explicit prefix equality; it does not
 represent a flow or a newly observed endpoint. Reports containing this new side
-use `pcap-evidence.bgp.association.v2`. Existing Flow/Security inputs and reports
+use `pcap-evidence.bgp.association.v6`. Existing Flow/Security inputs and reports
 retain their v1 schemas and behavior. The structural schema rejects mixed side
 and version declarations.
 
@@ -61,8 +61,8 @@ external data or wire a production join.
 
 `pcap_evidence_bgp::analysis::association` is an opt-in, read-only association
 seam over normalized BGP observations and independently produced internal flow
-or security records. Its output schema is `pcap-evidence.bgp.association.v1`;
-its evidence wrapper is `pcap-evidence.association-input.v1`. A structural output
+or security records. Its output schema is `pcap-evidence.bgp.association.v5`;
+its evidence wrapper is `pcap-evidence.association-input.v4`. A structural output
 schema is supplied in `docs/schemas/bgp.association.schema.json`. Neither schema verifies a
 producer, a packet, an internal event, or a correlation policy.
 

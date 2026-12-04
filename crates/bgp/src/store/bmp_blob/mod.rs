@@ -17,7 +17,7 @@ use std::path::Path;
 mod output;
 
 pub const SCHEMA: &str = "pcap-evidence.bgp.bmp-source-store.v2";
-pub const REPLAY_SCHEMA: &str = "pcap-evidence.bgp.bmp-replay.v1";
+pub const REPLAY_SCHEMA: &str = "pcap-evidence.bgp.bmp-replay.v2";
 pub const MAGIC: &[u8; 8] = b"PCBBMP01";
 const VERSION: u16 = 1;
 /// The seal domain of the `PCBBMP01` format. It names the receipt id the format was

@@ -1,4 +1,4 @@
-"""Independent v1/v2 side/version consistency witnesses; no source authority."""
+"""Independent v5/v6 side/version consistency witnesses; no source authority."""
 
 import json
 import unittest
@@ -64,13 +64,13 @@ def report(version, input_version, side):
 
 
 class Versions(unittest.TestCase):
-    def test_old_flow_security_remain_v1(self):
+    def test_flow_and_security_reports_are_v5(self):
         for side in ("internal_flow", "internal_security"):
-            validate(report(1, 1, side), SCHEMA)
+            validate(report(5, 4, side), SCHEMA)
 
-    def test_route_projection_requires_v2(self):
-        validate(report(2, 3, "route_evidence"), SCHEMA)
-        typed = report(2, 3, "route_evidence")
+    def test_route_projection_requires_v6(self):
+        validate(report(6, 3, "route_evidence"), SCHEMA)
+        typed = report(6, 3, "route_evidence")
         typed["internal_evidence"][0]["evidence"]["native_disposition"] = {
             "action": "announce",
             "current": False,
@@ -86,14 +86,14 @@ class Versions(unittest.TestCase):
 
     def test_mixed_versions_and_wrong_side_are_rejected(self):
         for version, input_version, side in (
-            (1, 3, "route_evidence"),
-            (2, 1, "route_evidence"),
-            (2, 3, "internal_flow"),
-            (2, 1, "internal_security"),
+            (5, 3, "route_evidence"),
+            (6, 4, "route_evidence"),
+            (6, 3, "internal_flow"),
+            (6, 4, "internal_security"),
         ):
             with self.assertRaises(ValidationError):
                 validate(report(version, input_version, side), SCHEMA)
-        bad = report(2, 3, "route_evidence")
+        bad = report(6, 3, "route_evidence")
         bad["source_authority_established"] = True
         with self.assertRaises(ValidationError):
             validate(bad, SCHEMA)

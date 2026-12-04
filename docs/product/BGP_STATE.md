@@ -63,7 +63,7 @@ or authenticate a source. There is no external service, adapter, cross-source
 join, new dependency, new CLI switch, or automatic change to existing event,
 NDJSON, TLV, history, DNP3 or generic transaction output.
 
-Its separate output schema is `pcap-evidence.bgp.candidate-state.v1`. The output
+Its separate output schema is `pcap-evidence.bgp.candidate-state.v2`. The output
 sets `endpoint_state_established`, `rib_established`, `best_path_selected`,
 `causality_established`, `source_authority_established` and
 `normative_conformance_certified` to false. Issues state that input provenance is

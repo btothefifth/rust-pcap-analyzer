@@ -814,7 +814,7 @@ fn bgp_pcap_depth_emits_normalized_route_evidence() {
             "no event has {path}"
         );
     }
-    assert!(events.contains("pcap-evidence.bgp.pipeline-receipt.v1"));
+    assert!(events.contains("pcap-evidence.bgp.pipeline-receipt.v2"));
     assert!(events.contains("pcap-evidence.bgp.session-summary.v2"));
     assert!(events.contains("event-sha256:"));
     assert!(events.contains("pcap-evidence.bgp.route-evidence.v2"));
@@ -911,7 +911,7 @@ fn bgp_pcap_depth_emits_normalized_route_evidence() {
     );
     let state_bytes = fs::read(&state).expect("persisted BGP state");
     let state_text = String::from_utf8(state_bytes.clone()).expect("state is UTF-8");
-    assert!(state_text.contains("pcap-evidence.bgp.journal-replay.v1"));
+    assert!(state_text.contains("pcap-evidence.bgp.journal-replay.v2"));
     let state_value = json::document(&state_text);
     assert!(state_value.bool_at("fresh_process_reduction"));
     assert_eq!(state_value.dec_at("sessions[0].summary.active_routes"), 1);
@@ -943,7 +943,7 @@ fn bgp_pcap_depth_emits_normalized_route_evidence() {
         String::from_utf8_lossy(&queried.stderr)
     );
     let query_text = fs::read_to_string(&query).expect("BGP session query");
-    assert!(query_text.contains("pcap-evidence.bgp.session-query.v1"));
+    assert!(query_text.contains("pcap-evidence.bgp.session-query.v2"));
     assert!(query_text.contains("pcap-evidence.bgp.session-snapshot.v2"));
     assert_eq!(
         json::document(&query_text).str_at("occurrences[0].state.routes[0].status"),
@@ -1124,7 +1124,7 @@ fn bgp_mrt_cli_persists_replays_queries_and_exports_source_bound_candidates() {
     );
     let state_bytes = fs::read(&state).expect("MRT state output");
     let state_text = String::from_utf8(state_bytes.clone()).expect("MRT state is UTF-8");
-    assert!(state_text.contains("pcap-evidence.bgp.mrt-replay.v5"));
+    assert!(state_text.contains("pcap-evidence.bgp.mrt-replay.v6"));
     let state_value = json::document(&state_text);
     assert_eq!(
         state_value.str_at("collector_candidates[0].status"),
@@ -1158,7 +1158,7 @@ fn bgp_mrt_cli_persists_replays_queries_and_exports_source_bound_candidates() {
     );
     assert!(queried.success());
     let query_text = fs::read_to_string(&query).expect("MRT query output");
-    assert!(query_text.contains("pcap-evidence.bgp.imported-session-query.v4"));
+    assert!(query_text.contains("pcap-evidence.bgp.imported-session-query.v5"));
     assert!(query_text.contains("collector_candidate"));
     let query_value = json::document(&query_text);
     assert_eq!(query_value.str_at("observations[0].observation_index"), "0");
@@ -1181,7 +1181,7 @@ fn bgp_mrt_cli_persists_replays_queries_and_exports_source_bound_candidates() {
     let export_values = json::lines(&export_text);
     assert_eq!(export_values[0].str_at("source_kind"), "imported");
     assert!(export_text.contains("pcap-evidence.bgp.mrt-record-summary.v1"));
-    assert!(export_text.contains("pcap-evidence.bgp.mrt-observation.v1"));
+    assert!(export_text.contains("pcap-evidence.bgp.mrt-observation.v2"));
     assert!(export_text.contains("pcap-evidence.bgp.collector-candidate.v2"));
     // Exactly one member, and no string value, is called "normalized_observation".
     assert_eq!(

@@ -1306,9 +1306,9 @@ impl VerifiedStore {
             (
                 "schema",
                 if evidence_profile {
-                    "pcap-evidence.bgp.persisted-policy-result.v4"
+                    "pcap-evidence.bgp.persisted-policy-result.v6"
                 } else {
-                    "pcap-evidence.bgp.persisted-policy-result.v3"
+                    "pcap-evidence.bgp.persisted-policy-result.v5"
                 }
                 .into(),
             ),
@@ -1481,9 +1481,9 @@ impl VerifiedStore {
             (
                 "schema",
                 if evidence_profile {
-                    "pcap-evidence.bgp.persisted-policy-result.v4"
+                    "pcap-evidence.bgp.persisted-policy-result.v6"
                 } else {
-                    "pcap-evidence.bgp.persisted-policy-result.v3"
+                    "pcap-evidence.bgp.persisted-policy-result.v5"
                 }
                 .into(),
             ),
@@ -1851,9 +1851,9 @@ impl VerifiedStore {
                 (
                     "schema",
                     if evidence_profile {
-                        "pcap-evidence.bgp.persisted-association.v2"
+                        "pcap-evidence.bgp.persisted-association.v4"
                     } else {
-                        "pcap-evidence.bgp.persisted-association.v1"
+                        "pcap-evidence.bgp.persisted-association.v3"
                     }
                     .into(),
                 ),

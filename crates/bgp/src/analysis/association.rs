@@ -15,11 +15,11 @@ use pcap_evidence_core::{json::Json, sha256, Error, Result};
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
-pub const SCHEMA: &str = "pcap-evidence.bgp.association.v1";
-pub const INPUT_SCHEMA: &str = "pcap-evidence.association-input.v1";
+pub const SCHEMA: &str = "pcap-evidence.bgp.association.v5";
+pub const INPUT_SCHEMA: &str = "pcap-evidence.association-input.v4";
 pub const ROUTE_INPUT_SCHEMA: &str = "pcap-evidence.association-input.v3";
-pub const EVIDENCE_REPORT_SCHEMA: &str = "pcap-evidence.bgp.association.v4";
-pub const ROUTE_REPORT_SCHEMA: &str = "pcap-evidence.bgp.association.v2";
+pub const EVIDENCE_REPORT_SCHEMA: &str = "pcap-evidence.bgp.association.v7";
+pub const ROUTE_REPORT_SCHEMA: &str = "pcap-evidence.bgp.association.v6";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum InternalKind {

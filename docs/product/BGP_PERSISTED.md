@@ -213,7 +213,7 @@ remain unresolved. Age comparisons require explicit comparable clock evidence;
 record order is never substituted for elapsed time.
 
 The wrappers are `pcap-evidence.bgp.persisted-query.v3` and
-`pcap-evidence.bgp.persisted-policy-result.v3`. Policy results embed typed
+`pcap-evidence.bgp.persisted-policy-result.v5`. Policy results embed typed
 `pcap-evidence.bgp.policy-result.v2` objects with the complete deterministic
 ordered comparison trace. Their existing `candidate_store_binding` remains
 `not_provided_by_policy_api`; the outer persisted wrapper separately binds the
@@ -261,7 +261,7 @@ equal labels still do not establish calibrated time. `ignore` requires a nonempt
 explicit basis and records that choice. No clock calibration or causal ordering
 is inferred.
 
-The output `pcap-evidence.bgp.persisted-association.v1` references each sealed
+The output `pcap-evidence.bgp.persisted-association.v3` references each sealed
 store by receipt, terminal digest, replay options and original namespace. It
 embeds the existing association engine's typed report; route projections use
 the explicit v2 side described in [BGP_ASSOCIATION.md](BGP_ASSOCIATION.md).

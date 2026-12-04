@@ -21,68 +21,68 @@ around the event (`event`, `previous_sha256`, `event_sha256`).
 | `history-generations.v2.schema.json` | `pcap-evidence.history-generations.v2` | `pcap-history generations` |
 | `history-range.v2.schema.json` | `pcap-evidence.history-range.v2` | `pcap-history range` |
 | `product-framing.v2.schema.json` | `decoder_version` `product-framing/2` (no `schema` member) | product framing in `network.observed` data |
-| `bgp.association.schema.json` | `pcap-evidence.bgp.association.v1`, `.v2` | BGP association reports |
-| `bgp.association.v4.schema.json` | `pcap-evidence.bgp.association.v4` | BGP association evidence reports |
+| `bgp.association.schema.json` | `pcap-evidence.bgp.association.v5`, `.v2` | BGP association reports |
+| `bgp.association.v7.schema.json` | `pcap-evidence.bgp.association.v7` | BGP association evidence reports |
 | `bgp.captured-source-event.v6.schema.json` | `pcap-evidence.bgp.captured-source-event.v6` | captured BGP source events with decoded continuity |
 | `bgp.route-occurrence-reference.schema.json` | `pcap-evidence.bgp.route-occurrence-reference.v3`, `.v4` | BGP route occurrence references |
-| `association-input.v1.schema.json` | `pcap-evidence.association-input.v1` | Association input |
+| `association-input.v4.schema.json` | `pcap-evidence.association-input.v4` | Association input |
 | `association-input.v3.schema.json` | `pcap-evidence.association-input.v3` | Association input |
 | `bgp.adj-rib-in-candidate.v1.schema.json` | `pcap-evidence.bgp.adj-rib-in-candidate.v1` | BGP Adj-RIB-In candidate |
 | `bgp.bgp4mp-candidate.v2.schema.json` | `pcap-evidence.bgp.bgp4mp-candidate.v2` | BGP BGP4MP candidate |
 | `bgp.bmp-candidate-query.v2.schema.json` | `pcap-evidence.bgp.bmp-candidate-query.v2` | BGP BMP candidate query (`bgp query --session` on a BMP store) |
 | `bgp.bmp-container.v2.schema.json` | `pcap-evidence.bgp.bmp-container.v2` | BGP BMP container |
 | `bgp.bmp-event.v2.schema.json` | `pcap-evidence.bgp.bmp-event.v2` | BGP BMP event |
-| `bgp.bmp-export.v1.schema.json` | `pcap-evidence.bgp.bmp-export.v1` | BGP BMP export |
-| `bgp.bmp-import-receipt.v1.schema.json` | `pcap-evidence.bgp.bmp-import-receipt.v1` | BGP BMP import receipt |
+| `bgp.bmp-export.v2.schema.json` | `pcap-evidence.bgp.bmp-export.v2` | BGP BMP export |
+| `bgp.bmp-import-receipt.v2.schema.json` | `pcap-evidence.bgp.bmp-import-receipt.v2` | BGP BMP import receipt |
 | `bgp.bmp-observation.v2.schema.json` | `pcap-evidence.bgp.bmp-observation.v2` | BGP BMP observation |
-| `bgp.bmp-replay.v1.schema.json` | `pcap-evidence.bgp.bmp-replay.v1` | BGP BMP replay |
+| `bgp.bmp-replay.v2.schema.json` | `pcap-evidence.bgp.bmp-replay.v2` | BGP BMP replay |
 | `bgp.bmp-rib-export.v1.schema.json` | `pcap-evidence.bgp.bmp-rib-export.v1` | BGP BMP RIB export |
 | `bgp.bmp-source-store.v2.schema.json` | `pcap-evidence.bgp.bmp-source-store.v2` | BGP BMP source store |
-| `bgp.candidate-state.v1.schema.json` | `pcap-evidence.bgp.candidate-state.v1` | BGP candidate state |
+| `bgp.candidate-state.v2.schema.json` | `pcap-evidence.bgp.candidate-state.v2` | BGP candidate state |
 | `bgp.captured-source-event.v5.schema.json` | `pcap-evidence.bgp.captured-source-event.v5` | BGP captured source event |
-| `bgp.changes.v2.schema.json` | `pcap-evidence.bgp.changes.v2` | BGP changes |
+| `bgp.changes.v3.schema.json` | `pcap-evidence.bgp.changes.v3` | BGP changes |
 | `bgp.collector-candidate.v2.schema.json` | `pcap-evidence.bgp.collector-candidate.v2` | BGP collector candidate (MRT RIB entries) |
 | `bgp.evidence-manifest.v1.schema.json` | `pcap-evidence.bgp.evidence-manifest.v1` | BGP evidence manifest |
 | `bgp.evidence-manifest.v2.schema.json` | `pcap-evidence.bgp.evidence-manifest.v2` | BGP evidence manifest (`--comparison-fields per-field-v2`) |
 | `bgp.evidence-row.v3.schema.json` | `pcap-evidence.bgp.evidence-row.v3` | BGP evidence row (`--comparison-fields legacy-v1`) |
 | `bgp.evidence-row.v4.schema.json` | `pcap-evidence.bgp.evidence-row.v4` | BGP evidence row (`--comparison-fields per-field-v2`) |
-| `bgp.expectations.v2.schema.json` | `pcap-evidence.bgp.expectations.v2` | BGP expectations |
+| `bgp.expectations.v3.schema.json` | `pcap-evidence.bgp.expectations.v3` | BGP expectations |
 | `bgp.export-header.v1.schema.json` | `pcap-evidence.bgp.export-header.v1` | BGP export header |
 | `bgp.export-header.v4.schema.json` | `pcap-evidence.bgp.export-header.v4` | BGP export header |
 | `bgp.import-context.v1.schema.json` | `pcap-evidence.bgp.import-context.v1` | BGP import context |
 | `bgp.imported-attribute-occurrences.v2.schema.json` | `pcap-evidence.bgp.imported-attribute-occurrences.v2` | BGP imported attribute occurrences |
-| `bgp.imported-session-query.v4.schema.json` | `pcap-evidence.bgp.imported-session-query.v4` | BGP imported session query (`bgp query --session` on an MRT store) |
-| `bgp.journal-replay.v1.schema.json` | `pcap-evidence.bgp.journal-replay.v1` | BGP journal replay |
+| `bgp.imported-session-query.v5.schema.json` | `pcap-evidence.bgp.imported-session-query.v5` | BGP imported session query (`bgp query --session` on an MRT store) |
+| `bgp.journal-replay.v2.schema.json` | `pcap-evidence.bgp.journal-replay.v2` | BGP journal replay |
 | `bgp.mrt-import-receipt.v2.schema.json` | `pcap-evidence.bgp.mrt-import-receipt.v2` | BGP MRT import receipt |
-| `bgp.mrt-observation.v1.schema.json` | `pcap-evidence.bgp.mrt-observation.v1` | BGP MRT observation |
+| `bgp.mrt-observation.v2.schema.json` | `pcap-evidence.bgp.mrt-observation.v2` | BGP MRT observation |
 | `bgp.mrt-record-summary.v1.schema.json` | `pcap-evidence.bgp.mrt-record-summary.v1` | BGP MRT record summary |
-| `bgp.mrt-replay.v5.schema.json` | `pcap-evidence.bgp.mrt-replay.v5` | BGP MRT replay |
+| `bgp.mrt-replay.v6.schema.json` | `pcap-evidence.bgp.mrt-replay.v6` | BGP MRT replay |
 | `bgp.mrt-session-event.v2.schema.json` | `pcap-evidence.bgp.mrt-session-event.v2` | BGP MRT session event |
 | `bgp.mrt-source-store.v1.schema.json` | `pcap-evidence.bgp.mrt-source-store.v1` | BGP MRT source store |
 | `bgp.mrt-stream-event.v2.schema.json` | `pcap-evidence.bgp.mrt-stream-event.v2` | BGP MRT stream event |
 | `bgp.mrt-stream-receipt.v3.schema.json` | `pcap-evidence.bgp.mrt-stream-receipt.v3` | BGP MRT stream receipt |
-| `bgp.persisted-association.v1.schema.json` | `pcap-evidence.bgp.persisted-association.v1` | BGP persisted association |
-| `bgp.persisted-association.v2.schema.json` | `pcap-evidence.bgp.persisted-association.v2` | BGP persisted association (`--evidence full`) |
-| `bgp.persisted-policy-result.v3.schema.json` | `pcap-evidence.bgp.persisted-policy-result.v3` | BGP persisted policy result |
-| `bgp.persisted-policy-result.v4.schema.json` | `pcap-evidence.bgp.persisted-policy-result.v4` | BGP persisted policy result (`--evidence full`) |
+| `bgp.persisted-association.v3.schema.json` | `pcap-evidence.bgp.persisted-association.v3` | BGP persisted association |
+| `bgp.persisted-association.v4.schema.json` | `pcap-evidence.bgp.persisted-association.v4` | BGP persisted association (`--evidence full`) |
+| `bgp.persisted-policy-result.v5.schema.json` | `pcap-evidence.bgp.persisted-policy-result.v5` | BGP persisted policy result |
+| `bgp.persisted-policy-result.v6.schema.json` | `pcap-evidence.bgp.persisted-policy-result.v6` | BGP persisted policy result (`--evidence full`) |
 | `bgp.persisted-query.v3.schema.json` | `pcap-evidence.bgp.persisted-query.v3` | BGP persisted query |
 | `bgp.persisted-query.v4.schema.json` | `pcap-evidence.bgp.persisted-query.v4` | BGP persisted query (`--evidence full`) |
 | `bgp.pipeline-boundary.v2.schema.json` | `pcap-evidence.bgp.pipeline-boundary.v2` | BGP continuity boundary in `pcap-depth analyze` event data (`depth_bgp_boundary`); written from the writer and validated against a pinned sample |
-| `bgp.pipeline-receipt.v1.schema.json` | `pcap-evidence.bgp.pipeline-receipt.v1` | BGP pipeline receipt |
+| `bgp.pipeline-receipt.v2.schema.json` | `pcap-evidence.bgp.pipeline-receipt.v2` | BGP pipeline receipt |
 | `bgp.policy-result.v2.schema.json` | `pcap-evidence.bgp.policy-result.v2` | BGP policy result |
 | `bgp.producer-context.v2.schema.json` | `pcap-evidence.bgp.producer-context.v2` | BGP producer context |
 | `bgp.route-evidence.v2.schema.json` | `pcap-evidence.bgp.route-evidence.v2` | BGP route evidence |
 | `bgp.route-field-availability.v1.schema.json` | `pcap-evidence.bgp.route-field-availability.v1` | BGP route field availability |
 | `bgp.semantic-route-identity.v2.schema.json` | `pcap-evidence.bgp.semantic-route-identity.v2` | BGP semantic route identity |
-| `bgp.session-query.v1.schema.json` | `pcap-evidence.bgp.session-query.v1` | BGP session query (`bgp query --session` on a capture store) |
+| `bgp.session-query.v2.schema.json` | `pcap-evidence.bgp.session-query.v2` | BGP session query (`bgp query --session` on a capture store) |
 | `bgp.session-snapshot.v2.schema.json` | `pcap-evidence.bgp.session-snapshot.v2` | BGP session snapshot |
 | `bgp.session-summary.v2.schema.json` | `pcap-evidence.bgp.session-summary.v2` | BGP session summary |
 | `bgp.source-journal.v1.schema.json` | `pcap-evidence.bgp.source-journal.v1` | BGP source journal |
 | `bgp.source-sequence.v1.schema.json` | `pcap-evidence.bgp.source-sequence.v1` | BGP source sequence |
 | `bgp.candidate-boundary.v1.schema.json` | `pcap-evidence.bgp.candidate-boundary.v1` | BGP caller-asserted boundary (`Observation::reset`); library only, pinned sample |
-| `bgp.replay-association.v1.schema.json` | `pcap-evidence.bgp.replay-association.v1` | BGP replay association receipt (`analysis::replay`); library only, pinned sample |
-| `bgp.replay-feed.v1.schema.json` | `pcap-evidence.bgp.replay-feed.v1` | BGP replay feed page (`analysis::replay`); library only, pinned sample |
-| `bgp.replay-receipt.v1.schema.json` | `pcap-evidence.bgp.replay-receipt.v1` | BGP replay receipt (`analysis::replay`); library only, pinned sample |
+| `bgp.replay-association.v2.schema.json` | `pcap-evidence.bgp.replay-association.v2` | BGP replay association receipt (`analysis::replay`); library only, pinned sample |
+| `bgp.replay-feed.v2.schema.json` | `pcap-evidence.bgp.replay-feed.v2` | BGP replay feed page (`analysis::replay`); library only, pinned sample |
+| `bgp.replay-receipt.v2.schema.json` | `pcap-evidence.bgp.replay-receipt.v2` | BGP replay receipt (`analysis::replay`); library only, pinned sample |
 | `register-model.v1.schema.json` | `pcap-evidence.register-model.v1` | Modbus register map supplied in code; library only, pinned sample |
 | `dnp3-file-reconciliation.v1.schema.json` | `pcap-evidence.dnp3-file-reconciliation.v1` | DNP3 file reconciliation |
 | `interpretation.v1.schema.json` | `pcap-evidence.interpretation.v1` | `tools.product.comparison` research documents |
@@ -130,10 +130,13 @@ explicit alternatives, the identity and the opaque-only status of an
 unsupported MRT RIB entry. `decoded` values are open data (`data` def).
 
 An object that carries its own `schema` id is checked here only by that id; the
-gate validates it against its own file. The enclosing document's id is not
-bumped when only such a nested object changes: a report carrying
-`association-input.v3` routes is still `bgp.association.v2`. A consumer reads
-each nested object by its own id.
+gate validates it against its own file. The enclosing file names, by `const` or
+`enum`, which nested ids it carries. A document id never changes what it
+carries. When a nested id changes, every id that encloses it is bumped too, up
+to the outermost document. [`nested-ids.json`](nested-ids.json) records the
+nested ids of every document id. The gate fails when a schema file's nested ids
+differ from that record. `python3 -m scripts.check_schemas --record-nested`
+adds new ids and drops retired ones, but never changes a recorded entry.
 
 ## Validation
 

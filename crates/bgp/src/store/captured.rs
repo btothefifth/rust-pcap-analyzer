@@ -22,7 +22,7 @@ use std::{
 };
 
 pub const SCHEMA: &str = "pcap-evidence.bgp.source-journal.v1";
-pub const REPLAY_SCHEMA: &str = "pcap-evidence.bgp.journal-replay.v1";
+pub const REPLAY_SCHEMA: &str = "pcap-evidence.bgp.journal-replay.v2";
 pub const MAGIC: &[u8; 8] = b"PCBGP001";
 const VERSION: u16 = 1;
 const HEADER_DOMAIN: &[u8] = b"pcap-evidence/bgp-journal-header/v1\0";

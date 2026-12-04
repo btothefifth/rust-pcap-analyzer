@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "urn:pcap-evidence.bgp.replay-receipt.v1",
+  "$id": "urn:pcap-evidence.bgp.replay-receipt.v2",
   "$comment": "The id is named in crates/bgp/src/analysis/replay.rs (FeedReplay::receipt). Library API only; checked against the samples crates/product/tests/it/bgp_replay.rs pins. An alternative is a retained conflicting record, rendered as a record. Structural only: hashes, cross-field ranges, ordering and source identity are checked by code. Integer rule: a value typed 32 bits or narrower is a JSON number (u32); a 64-bit or wider value is a decimal string (dec).",
   "type": "object",
   "required": [
@@ -187,7 +187,7 @@
       "const": false
     },
     "schema": {
-      "const": "pcap-evidence.bgp.replay-receipt.v1"
+      "const": "pcap-evidence.bgp.replay-receipt.v2"
     },
     "source_authority_established": {
       "const": false

@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "pcap-evidence.bgp.captured-source-event.v6",
+  "$id": "urn:pcap-evidence.bgp.captured-source-event.v6",
   "title": "Captured admitted decoded continuity source event",
   "type": "object",
   "additionalProperties": false,

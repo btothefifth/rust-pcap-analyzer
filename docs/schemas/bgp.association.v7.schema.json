@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "urn:pcap-evidence:bgp:association:v4",
+  "$id": "urn:pcap-evidence.bgp.association.v7",
   "title": "Bounded source and semantic evidence association",
   "$comment": "Opt-in v4 only (v3 with the witness indices as decimal strings). Semantic relation compares complete validated identities of the same schema; raw evidence, source scope, current candidate admission and endpoint authority remain independent. Source notes expose evidence planes, not route or source-event counts. Runtime bounds and source verification are independent obligations.",
   "type": "object",
@@ -25,7 +25,7 @@
   "additionalProperties": false,
   "properties": {
     "schema": {
-      "const": "pcap-evidence.bgp.association.v4"
+      "const": "pcap-evidence.bgp.association.v7"
     },
     "policy": {
       "type": "object",
@@ -297,7 +297,7 @@
                 ],
                 "properties": {
                   "schema": {
-                    "const": "pcap-evidence.association-input.v1"
+                    "const": "pcap-evidence.association-input.v4"
                   },
                   "side": {
                     "enum": [

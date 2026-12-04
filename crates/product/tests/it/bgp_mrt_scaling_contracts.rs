@@ -312,7 +312,7 @@ fn session_query_preserves_schema_and_preflights_before_writing() {
     let expected = Json::object([
         (
             "schema",
-            "pcap-evidence.bgp.imported-session-query.v4".into(),
+            "pcap-evidence.bgp.imported-session-query.v5".into(),
         ),
         ("session", id.clone().into()),
         (

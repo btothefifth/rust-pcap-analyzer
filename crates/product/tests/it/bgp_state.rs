@@ -761,7 +761,7 @@ fn imported_and_captured_share_state_shape_without_sharing_authority() {
         b.outcomes()[0].effects[0].kind
     );
     for s in [&a, &b] {
-        assert!(s.encode().contains("pcap-evidence.bgp.candidate-state.v1"));
+        assert!(s.encode().contains("pcap-evidence.bgp.candidate-state.v2"));
         assert!(json::document(s.encode()).any_member("causality_established", &false));
     }
     assert_eq!(

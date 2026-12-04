@@ -19,12 +19,19 @@ instance, except the files in SAMPLE_ONLY (library outputs no CLI writes), which
 must validate at least one pinned sample instead, and the files in VECTOR_ONLY,
 which no Rust output produces and which their tools/tests vectors cover.
 Schema ids in the outputs without a schema file are listed, not failed.
+
+Nested ids: a schema file names, by `const` or `enum`, the ids of the objects
+nested in its document. docs/schemas/nested-ids.json records those ids for every
+document id, and an id must not change what it carries: when a nested id
+changes, the enclosing id is bumped too. `--record-nested` adds new document ids
+to that record and drops retired ones, but refuses to change a recorded entry.
 """
 
 from __future__ import annotations
 
 import collections
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -34,6 +41,7 @@ from tools.schemas import Validator
 ROOT = Path(__file__).resolve().parents[1]
 
 SCHEMAS = ROOT / "docs" / "schemas"
+NESTED = SCHEMAS / "nested-ids.json"
 SAMPLES = sorted(ROOT.glob("crates/*/tests/fixtures/schema_samples"))
 
 # Schema id -> schema file. An object carrying the id validates against the file.
@@ -51,25 +59,25 @@ BY_ID = {
     "pcap-evidence.history-summary.v2": "history-summary.v2.schema.json",
     "pcap-evidence.history-generations.v2": "history-generations.v2.schema.json",
     "pcap-evidence.history-range.v2": "history-range.v2.schema.json",
-    "pcap-evidence.bgp.association.v1": "bgp.association.schema.json",
-    "pcap-evidence.bgp.association.v2": "bgp.association.schema.json",
-    "pcap-evidence.bgp.association.v4": "bgp.association.v4.schema.json",
+    "pcap-evidence.bgp.association.v5": "bgp.association.schema.json",
+    "pcap-evidence.bgp.association.v6": "bgp.association.schema.json",
+    "pcap-evidence.bgp.association.v7": "bgp.association.v7.schema.json",
     "pcap-evidence.bgp.captured-source-event.v6": "bgp.captured-source-event.v6.schema.json",
-    "pcap-evidence.association-input.v1": "association-input.v1.schema.json",
+    "pcap-evidence.association-input.v4": "association-input.v4.schema.json",
     "pcap-evidence.association-input.v3": "association-input.v3.schema.json",
     "pcap-evidence.bgp.adj-rib-in-candidate.v1": "bgp.adj-rib-in-candidate.v1.schema.json",
     "pcap-evidence.bgp.bgp4mp-candidate.v2": "bgp.bgp4mp-candidate.v2.schema.json",
     "pcap-evidence.bgp.bmp-container.v2": "bgp.bmp-container.v2.schema.json",
     "pcap-evidence.bgp.bmp-event.v2": "bgp.bmp-event.v2.schema.json",
-    "pcap-evidence.bgp.bmp-export.v1": "bgp.bmp-export.v1.schema.json",
-    "pcap-evidence.bgp.bmp-import-receipt.v1": "bgp.bmp-import-receipt.v1.schema.json",
+    "pcap-evidence.bgp.bmp-export.v2": "bgp.bmp-export.v2.schema.json",
+    "pcap-evidence.bgp.bmp-import-receipt.v2": "bgp.bmp-import-receipt.v2.schema.json",
     "pcap-evidence.bgp.bmp-observation.v2": "bgp.bmp-observation.v2.schema.json",
-    "pcap-evidence.bgp.bmp-replay.v1": "bgp.bmp-replay.v1.schema.json",
+    "pcap-evidence.bgp.bmp-replay.v2": "bgp.bmp-replay.v2.schema.json",
     "pcap-evidence.bgp.bmp-rib-export.v1": "bgp.bmp-rib-export.v1.schema.json",
     "pcap-evidence.bgp.bmp-source-store.v2": "bgp.bmp-source-store.v2.schema.json",
-    "pcap-evidence.bgp.candidate-state.v1": "bgp.candidate-state.v1.schema.json",
+    "pcap-evidence.bgp.candidate-state.v2": "bgp.candidate-state.v2.schema.json",
     "pcap-evidence.bgp.captured-source-event.v5": "bgp.captured-source-event.v5.schema.json",
-    "pcap-evidence.bgp.changes.v2": "bgp.changes.v2.schema.json",
+    "pcap-evidence.bgp.changes.v3": "bgp.changes.v3.schema.json",
     "pcap-evidence.bgp.evidence-manifest.v1": "bgp.evidence-manifest.v1.schema.json",
     "pcap-evidence.bgp.evidence-row.v3": "bgp.evidence-row.v3.schema.json",
     "pcap-evidence.bgp.export-header.v1": "bgp.export-header.v1.schema.json",
@@ -78,19 +86,19 @@ BY_ID = {
     "pcap-evidence.bgp.imported-attribute-occurrences.v2": (
         "bgp.imported-attribute-occurrences.v2.schema.json"
     ),
-    "pcap-evidence.bgp.journal-replay.v1": "bgp.journal-replay.v1.schema.json",
+    "pcap-evidence.bgp.journal-replay.v2": "bgp.journal-replay.v2.schema.json",
     "pcap-evidence.bgp.mrt-import-receipt.v2": "bgp.mrt-import-receipt.v2.schema.json",
-    "pcap-evidence.bgp.mrt-observation.v1": "bgp.mrt-observation.v1.schema.json",
+    "pcap-evidence.bgp.mrt-observation.v2": "bgp.mrt-observation.v2.schema.json",
     "pcap-evidence.bgp.mrt-record-summary.v1": "bgp.mrt-record-summary.v1.schema.json",
-    "pcap-evidence.bgp.mrt-replay.v5": "bgp.mrt-replay.v5.schema.json",
+    "pcap-evidence.bgp.mrt-replay.v6": "bgp.mrt-replay.v6.schema.json",
     "pcap-evidence.bgp.mrt-session-event.v2": "bgp.mrt-session-event.v2.schema.json",
     "pcap-evidence.bgp.mrt-source-store.v1": "bgp.mrt-source-store.v1.schema.json",
     "pcap-evidence.bgp.mrt-stream-receipt.v3": "bgp.mrt-stream-receipt.v3.schema.json",
-    "pcap-evidence.bgp.persisted-association.v1": "bgp.persisted-association.v1.schema.json",
-    "pcap-evidence.bgp.persisted-policy-result.v3": "bgp.persisted-policy-result.v3.schema.json",
+    "pcap-evidence.bgp.persisted-association.v3": "bgp.persisted-association.v3.schema.json",
+    "pcap-evidence.bgp.persisted-policy-result.v5": "bgp.persisted-policy-result.v5.schema.json",
     "pcap-evidence.bgp.persisted-query.v3": "bgp.persisted-query.v3.schema.json",
     "pcap-evidence.bgp.pipeline-boundary.v2": "bgp.pipeline-boundary.v2.schema.json",
-    "pcap-evidence.bgp.pipeline-receipt.v1": "bgp.pipeline-receipt.v1.schema.json",
+    "pcap-evidence.bgp.pipeline-receipt.v2": "bgp.pipeline-receipt.v2.schema.json",
     "pcap-evidence.bgp.policy-result.v2": "bgp.policy-result.v2.schema.json",
     "pcap-evidence.bgp.producer-context.v2": "bgp.producer-context.v2.schema.json",
     "pcap-evidence.bgp.route-evidence.v2": "bgp.route-evidence.v2.schema.json",
@@ -106,28 +114,28 @@ BY_ID = {
     "pcap-evidence.bgp.collector-candidate.v2": "bgp.collector-candidate.v2.schema.json",
     "pcap-evidence.bgp.evidence-manifest.v2": "bgp.evidence-manifest.v2.schema.json",
     "pcap-evidence.bgp.evidence-row.v4": "bgp.evidence-row.v4.schema.json",
-    "pcap-evidence.bgp.expectations.v2": "bgp.expectations.v2.schema.json",
-    "pcap-evidence.bgp.imported-session-query.v4": "bgp.imported-session-query.v4.schema.json",
+    "pcap-evidence.bgp.expectations.v3": "bgp.expectations.v3.schema.json",
+    "pcap-evidence.bgp.imported-session-query.v5": "bgp.imported-session-query.v5.schema.json",
     "pcap-evidence.bgp.mrt-stream-event.v2": "bgp.mrt-stream-event.v2.schema.json",
-    "pcap-evidence.bgp.persisted-association.v2": "bgp.persisted-association.v2.schema.json",
-    "pcap-evidence.bgp.persisted-policy-result.v4": "bgp.persisted-policy-result.v4.schema.json",
+    "pcap-evidence.bgp.persisted-association.v4": "bgp.persisted-association.v4.schema.json",
+    "pcap-evidence.bgp.persisted-policy-result.v6": "bgp.persisted-policy-result.v6.schema.json",
     "pcap-evidence.bgp.persisted-query.v4": "bgp.persisted-query.v4.schema.json",
     "pcap-evidence.bgp.route-field-availability.v1": "bgp.route-field-availability.v1.schema.json",
-    "pcap-evidence.bgp.session-query.v1": "bgp.session-query.v1.schema.json",
+    "pcap-evidence.bgp.session-query.v2": "bgp.session-query.v2.schema.json",
     "pcap-evidence.bgp.route-occurrence-reference.v3": "bgp.route-occurrence-reference.schema.json",
     "pcap-evidence.bgp.route-occurrence-reference.v4": "bgp.route-occurrence-reference.schema.json",
     "pcap-evidence.bgp.candidate-boundary.v1": "bgp.candidate-boundary.v1.schema.json",
-    "pcap-evidence.bgp.replay-association.v1": "bgp.replay-association.v1.schema.json",
-    "pcap-evidence.bgp.replay-feed.v1": "bgp.replay-feed.v1.schema.json",
-    "pcap-evidence.bgp.replay-receipt.v1": "bgp.replay-receipt.v1.schema.json",
+    "pcap-evidence.bgp.replay-association.v2": "bgp.replay-association.v2.schema.json",
+    "pcap-evidence.bgp.replay-feed.v2": "bgp.replay-feed.v2.schema.json",
+    "pcap-evidence.bgp.replay-receipt.v2": "bgp.replay-receipt.v2.schema.json",
     "pcap-evidence.register-model.v1": "register-model.v1.schema.json",
 }
 # Library outputs no CLI writes -> the test that pins their samples.
 SAMPLE_ONLY = {
     "bgp.candidate-boundary.v1.schema.json": "crates/product/tests/it/bgp_replay.rs",
-    "bgp.replay-association.v1.schema.json": "crates/product/tests/it/bgp_replay.rs",
-    "bgp.replay-feed.v1.schema.json": "crates/product/tests/it/bgp_replay.rs",
-    "bgp.replay-receipt.v1.schema.json": "crates/product/tests/it/bgp_replay.rs",
+    "bgp.replay-association.v2.schema.json": "crates/product/tests/it/bgp_replay.rs",
+    "bgp.replay-feed.v2.schema.json": "crates/product/tests/it/bgp_replay.rs",
+    "bgp.replay-receipt.v2.schema.json": "crates/product/tests/it/bgp_replay.rs",
     "register-model.v1.schema.json": "crates/protocols/tests/it/modbus_register_map.rs",
 }
 # decoder_version -> schema file, for objects without a schema member.
@@ -183,9 +191,59 @@ def objects(value):
             yield from objects(item)
 
 
+ID = re.compile(r"pcap-evidence\.[a-z0-9.-]+\.v[0-9]+")
+
+
+def named_ids(value):
+    """Every string a schema pins with `const` or `enum`."""
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if key == "const" and isinstance(item, str):
+                yield item
+            elif key == "enum" and isinstance(item, list):
+                yield from (name for name in item if isinstance(name, str))
+            else:
+                yield from named_ids(item)
+    elif isinstance(value, list):
+        for item in value:
+            yield from named_ids(item)
+
+
+def nested_ids(schemas: dict) -> dict[str, list[str]]:
+    """Document id -> the ids its schema file names for nested objects."""
+    carried: dict[str, list[str]] = {}
+    for schema in schemas.values():
+        own = set(named_ids(schema.get("properties", {}).get("schema", {})))
+        if not own and ID.fullmatch(schema.get("$id", "").removeprefix("urn:")):
+            own = {schema["$id"].removeprefix("urn:")}
+        nested = sorted({name for name in named_ids(schema) if ID.fullmatch(name)} - own)
+        for name in own:
+            carried[name] = nested
+    return dict(sorted(carried.items()))
+
+
+def check_nested(schemas: dict, record: bool) -> list[str]:
+    current = nested_ids(schemas)
+    recorded = json.loads(NESTED.read_text()) if NESTED.exists() else {}
+    changed = [
+        f"{name} now carries {current[name]}, recorded {recorded[name]}: bump {name}"
+        for name in current
+        if name in recorded and current[name] != recorded[name]
+    ]
+    if record and not changed:
+        NESTED.write_text(json.dumps(current, indent=2) + "\n")
+        return []
+    stale = sorted(set(current) ^ set(recorded))
+    if stale:
+        changed.append(f"nested-ids.json is out of date for {stale}; run --record-nested")
+    return changed
+
+
 def main() -> int:
+    record = "--record-nested" in sys.argv[1:]
     files = sorted(path.name for path in SCHEMAS.glob("*.schema.json"))
-    validators = {name: Validator(json.loads((SCHEMAS / name).read_text())) for name in files}
+    schemas = {name: json.loads((SCHEMAS / name).read_text()) for name in files}
+    validators = {name: Validator(schema) for name, schema in schemas.items()}
     for name in [*BY_ID.values(), *BY_DECODER.values(), *VECTOR_ONLY, *SAMPLE_ONLY]:
         if name not in validators:
             print(f"schemas: missing file docs/schemas/{name}", file=sys.stderr)
@@ -194,6 +252,15 @@ def main() -> int:
     if unlisted:
         print(f"schemas: files with no id or reason: {sorted(unlisted)}", file=sys.stderr)
         return 1
+
+    nested = check_nested(schemas, record)
+    if nested:
+        for failure in nested:
+            print(f"schemas: {failure}", file=sys.stderr)
+        return 1
+    if record:
+        print(f"schemas: recorded {NESTED.relative_to(ROOT)}")
+        return 0
 
     golden.INLINE_LIMIT = 1 << 62
     cases = golden.collect()

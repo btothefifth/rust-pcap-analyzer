@@ -1341,14 +1341,14 @@ fn established_replay_uses_shared_update_parser_and_exact_et_message_provenance(
     assert!(archive
         .json()
         .encode()
-        .contains("pcap-evidence.bgp.mrt-replay.v5"));
+        .contains("pcap-evidence.bgp.mrt-replay.v6"));
 
     let mut query = Vec::new();
     archive
         .write_session_query_bounded_line(&candidate.session, &mut query, 1024 * 1024)
         .expect("session query includes imported BGP4MP candidates");
     let query = String::from_utf8(query).expect("query UTF-8");
-    assert!(query.contains("pcap-evidence.bgp.imported-session-query.v4"));
+    assert!(query.contains("pcap-evidence.bgp.imported-session-query.v5"));
     assert!(query.contains("bgp4mp_candidates"));
 }
 
@@ -2074,7 +2074,7 @@ fn cli_import_fresh_replay_query_and_export_retain_bgp4mp_events_and_routes() {
         String::from_utf8_lossy(&state.stderr)
     );
     let state = fs::read_to_string(state_path).expect("state report");
-    assert!(state.contains("pcap-evidence.bgp.mrt-replay.v5"));
+    assert!(state.contains("pcap-evidence.bgp.mrt-replay.v6"));
     assert!(
         json::document(&state).bool_at("fresh_process_reduction"),
         "the state command replayed the persisted store in its own pcap-depth process"
@@ -2107,7 +2107,7 @@ fn cli_import_fresh_replay_query_and_export_retain_bgp4mp_events_and_routes() {
         String::from_utf8_lossy(&query.stderr)
     );
     let query = fs::read_to_string(query_path).expect("session query");
-    assert!(query.contains("pcap-evidence.bgp.imported-session-query.v4"));
+    assert!(query.contains("pcap-evidence.bgp.imported-session-query.v5"));
     let mut expected_query = Vec::new();
     reference
         .write_session_query_bounded_line(&session, &mut expected_query, 4 * 1024 * 1024)

@@ -41,7 +41,7 @@ use std::{
 };
 
 pub const SCHEMA: &str = "pcap-evidence.bgp.mrt-source-store.v1";
-pub const REPLAY_SCHEMA: &str = "pcap-evidence.bgp.mrt-replay.v5";
+pub const REPLAY_SCHEMA: &str = "pcap-evidence.bgp.mrt-replay.v6";
 pub const MAGIC: &[u8; 8] = b"PCBMRT01";
 const VERSION: u16 = 1;
 const SEAL_DOMAIN: &[u8] = b"pcap-evidence/bgp-mrt-source-store/v1\0";

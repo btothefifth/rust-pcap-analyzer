@@ -1607,7 +1607,7 @@ fn multi_store_association_preserves_partitions_clock_unknown_and_occurrences() 
     );
     let out = fs::read_to_string(&a).unwrap();
     assert_association_clock_report(&a, 11, 12, "incompatible", "incompatible_clock");
-    assert!(out.contains("pcap-evidence.bgp.association.v2"));
+    assert!(out.contains("pcap-evidence.bgp.association.v6"));
     assert!(out.contains("pcap-evidence.association-input.v3"));
     let parsed = json::document(&out);
     assert!(parsed.any_member("side", "route_evidence"));

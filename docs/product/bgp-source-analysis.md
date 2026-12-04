@@ -30,7 +30,7 @@ newly admitted `native_continuity` inventory. It does not reinterpret the
 reporting generation or replace the exact native scope and record witnesses.
 This field is additive: `difference` retains
 `source_metadata_or_boundary_no_route_action` for these imported source events,
-and the changes result remains `pcap-evidence.bgp.changes.v2`. Consumers that
+and the changes result remains `pcap-evidence.bgp.changes.v3`. Consumers that
 read individual fields retain their existing meanings; consumers that require
 an exact event key set must explicitly accept this additional field. An applied
 native boundary is an observed continuity effect, not a synthetic per-prefix

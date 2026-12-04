@@ -100,7 +100,7 @@ fn flow_endpoints(data: &Payload) -> Option<(IpAddr, IpAddr)> {
 fn apply_json(record_id: &str, receipt: &ApplyReceipt, summary: &SessionSummary) -> Json {
     super::claims::object(
         [
-            ("schema", "pcap-evidence.bgp.pipeline-receipt.v1".into()),
+            ("schema", "pcap-evidence.bgp.pipeline-receipt.v2".into()),
             ("record_id", record_id.into()),
             (
                 "observation_sha256",
@@ -386,7 +386,7 @@ impl Bgp {
                 "depth_bgp_pipeline",
                 super::claims::object(
                     [
-                        ("schema", "pcap-evidence.bgp.pipeline-receipt.v1".into()),
+                        ("schema", "pcap-evidence.bgp.pipeline-receipt.v2".into()),
                         ("record_id", record_id.into()),
                         ("status", "unscoped".into()),
                         ("session", Json::Null),
@@ -442,7 +442,7 @@ impl Bgp {
                     "depth_bgp_pipeline",
                     super::claims::object(
                         [
-                            ("schema", "pcap-evidence.bgp.pipeline-receipt.v1".into()),
+                            ("schema", "pcap-evidence.bgp.pipeline-receipt.v2".into()),
                             ("record_id", record_id.into()),
                             ("status", "rejected".into()),
                             ("code", error.code.as_str().into()),

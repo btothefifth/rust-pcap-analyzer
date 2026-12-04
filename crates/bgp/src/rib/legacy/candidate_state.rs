@@ -22,7 +22,7 @@ pub use crate::model::path_id::PathId;
 pub use crate::model::prefix::Prefix;
 pub use crate::model::status::ApplyStatus;
 
-pub const SCHEMA: &str = "pcap-evidence.bgp.candidate-state.v1";
+pub const SCHEMA: &str = "pcap-evidence.bgp.candidate-state.v2";
 
 pub(crate) mod imported;
 mod journal;

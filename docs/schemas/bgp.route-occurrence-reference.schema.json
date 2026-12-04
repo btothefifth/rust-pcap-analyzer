@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "pcap-evidence.bgp.route-occurrence-reference.schema",
+  "$id": "urn:pcap-evidence.bgp.route-occurrence-reference",
   "description": "Structural closure only. Native origins require verified producer and observation validation; JSON alone does not confer authority. v1 remains collector/direct evidence without native origin.",
   "oneOf": [
     {

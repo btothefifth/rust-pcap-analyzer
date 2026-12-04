@@ -13,7 +13,7 @@ pub(super) const BGP_OUTCOME: Claims = &[
     ("endpoint_state_established", false),
     ("causality_established", false),
 ];
-/// Every variant of `pcap-evidence.bgp.pipeline-receipt.v1`.
+/// Every variant of `pcap-evidence.bgp.pipeline-receipt.v2`.
 pub(super) const PIPELINE_RECEIPT: Claims = &[("endpoint_state_claimed", false)];
 
 /// `fields` followed by the members of `claims`, as one object.

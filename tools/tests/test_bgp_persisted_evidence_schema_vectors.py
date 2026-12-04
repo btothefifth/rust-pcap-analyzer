@@ -8,12 +8,12 @@ from tools.schemas import ValidationError, validate
 from tools.tests import ROOT
 from tools.tests import test_bgp_persisted_schema_vectors as legacy
 
-SCHEMA = json.loads((ROOT / "docs/schemas/bgp.association.v4.schema.json").read_text())
+SCHEMA = json.loads((ROOT / "docs/schemas/bgp.association.v7.schema.json").read_text())
 
 
 def full_report():
     value = legacy.report(2, 3, "route_evidence")
-    value["schema"] = "pcap-evidence.bgp.association.v4"
+    value["schema"] = "pcap-evidence.bgp.association.v7"
     value["associations"][0]["semantic_relation"] = "unavailable"
     value["selection_notes"] = [
         {

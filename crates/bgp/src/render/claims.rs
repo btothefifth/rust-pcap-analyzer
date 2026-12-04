@@ -167,10 +167,10 @@ claims!(
     ]
 );
 
-// pcap-evidence.bgp.candidate-state.v1 (`render::candidate_state_v1`).
+// pcap-evidence.bgp.candidate-state.v2 (`render::candidate_state_v1`).
 claims!(
     CANDIDATE_STATE,
-    ["pcap-evidence.bgp.candidate-state.v1"],
+    ["pcap-evidence.bgp.candidate-state.v2"],
     "document",
     [
         "endpoint_state_established",
@@ -235,13 +235,13 @@ claims!(
 );
 claims!(
     JOURNAL_REPLAY,
-    ["pcap-evidence.bgp.journal-replay.v1"],
+    ["pcap-evidence.bgp.journal-replay.v2"],
     "document",
     ["endpoint_state_claimed"]
 );
 claims!(
     SESSION_QUERY,
-    ["pcap-evidence.bgp.session-query.v1"],
+    ["pcap-evidence.bgp.session-query.v2"],
     "document",
     ["endpoint_state_claimed"]
 );
@@ -268,7 +268,7 @@ claims!(
 );
 claims!(
     MRT_REPLAY,
-    ["pcap-evidence.bgp.mrt-replay.v5"],
+    ["pcap-evidence.bgp.mrt-replay.v6"],
     "document",
     ["source_authenticated", "endpoint_state_claimed"]
 );
@@ -286,7 +286,7 @@ claims!(
 );
 claims!(
     IMPORTED_SESSION_QUERY,
-    ["pcap-evidence.bgp.imported-session-query.v4"],
+    ["pcap-evidence.bgp.imported-session-query.v5"],
     "document",
     ["endpoint_state_claimed"]
 );
@@ -343,7 +343,7 @@ claims!(
 );
 claims!(
     BMP_REPLAY,
-    ["pcap-evidence.bgp.bmp-replay.v1"],
+    ["pcap-evidence.bgp.bmp-replay.v2"],
     "document",
     ["source_authenticated", "endpoint_state_claimed"]
 );
@@ -379,7 +379,7 @@ claims!(
 );
 claims!(
     BMP_IMPORT_RECEIPT,
-    ["pcap-evidence.bgp.bmp-import-receipt.v1"],
+    ["pcap-evidence.bgp.bmp-import-receipt.v2"],
     "document",
     ["source_authenticated", "endpoint_state_claimed"]
 );
@@ -391,14 +391,14 @@ claims!(
     [
         "pcap-evidence.bgp.persisted-query.v3",
         "pcap-evidence.bgp.persisted-query.v4",
-        "pcap-evidence.bgp.persisted-policy-result.v3",
-        "pcap-evidence.bgp.persisted-policy-result.v4",
-        "pcap-evidence.bgp.persisted-association.v1",
-        "pcap-evidence.bgp.persisted-association.v2",
-        "pcap-evidence.bgp.expectations.v2",
-        "pcap-evidence.bgp.changes.v2",
-        "pcap-evidence.bgp.association.v4",
-        "pcap-evidence.association-input.v1",
+        "pcap-evidence.bgp.persisted-policy-result.v5",
+        "pcap-evidence.bgp.persisted-policy-result.v6",
+        "pcap-evidence.bgp.persisted-association.v3",
+        "pcap-evidence.bgp.persisted-association.v4",
+        "pcap-evidence.bgp.expectations.v3",
+        "pcap-evidence.bgp.changes.v3",
+        "pcap-evidence.bgp.association.v7",
+        "pcap-evidence.association-input.v4",
         "pcap-evidence.association-input.v3",
     ],
     "store reference",
@@ -409,8 +409,8 @@ claims!(
     [
         "pcap-evidence.bgp.persisted-query.v3",
         "pcap-evidence.bgp.persisted-query.v4",
-        "pcap-evidence.bgp.persisted-policy-result.v3",
-        "pcap-evidence.bgp.persisted-policy-result.v4",
+        "pcap-evidence.bgp.persisted-policy-result.v5",
+        "pcap-evidence.bgp.persisted-policy-result.v6",
     ],
     "route row",
     ["source_authenticated", "endpoint_state_claimed"]
@@ -447,8 +447,8 @@ claims!(
 claims!(
     PERSISTED_POLICY_RESULT,
     [
-        "pcap-evidence.bgp.persisted-policy-result.v3",
-        "pcap-evidence.bgp.persisted-policy-result.v4",
+        "pcap-evidence.bgp.persisted-policy-result.v5",
+        "pcap-evidence.bgp.persisted-policy-result.v6",
     ],
     "document",
     ["endpoint_state_claimed"]
@@ -456,8 +456,8 @@ claims!(
 claims!(
     PERSISTED_ASSOCIATION,
     [
-        "pcap-evidence.bgp.persisted-association.v1",
-        "pcap-evidence.bgp.persisted-association.v2",
+        "pcap-evidence.bgp.persisted-association.v3",
+        "pcap-evidence.bgp.persisted-association.v4",
     ],
     "document",
     ["endpoint_state_claimed"]
@@ -491,7 +491,7 @@ claims!(
 );
 claims!(
     EXPECTATIONS,
-    ["pcap-evidence.bgp.expectations.v2"],
+    ["pcap-evidence.bgp.expectations.v3"],
     "document",
     [
         "source_authenticated",
@@ -501,7 +501,7 @@ claims!(
 );
 claims!(
     CHANGES,
-    ["pcap-evidence.bgp.changes.v2"],
+    ["pcap-evidence.bgp.changes.v3"],
     "document",
     [
         "source_authenticated",
@@ -513,7 +513,7 @@ claims!(
 // Offline analysis (`analysis::replay`, `analysis::association`).
 claims!(
     REPLAY_RECEIPT,
-    ["pcap-evidence.bgp.replay-receipt.v1"],
+    ["pcap-evidence.bgp.replay-receipt.v2"],
     "document",
     [
         "endpoint_state_established",
@@ -529,7 +529,7 @@ claims!(
 );
 claims!(
     REPLAY_ASSOCIATION,
-    ["pcap-evidence.bgp.replay-association.v1"],
+    ["pcap-evidence.bgp.replay-association.v2"],
     "document",
     [
         "namespace_equivalence_established",
@@ -540,9 +540,9 @@ claims!(
 claims!(
     ASSOCIATION_REPORT,
     [
-        "pcap-evidence.bgp.association.v1",
-        "pcap-evidence.bgp.association.v2",
-        "pcap-evidence.bgp.association.v4",
+        "pcap-evidence.bgp.association.v5",
+        "pcap-evidence.bgp.association.v6",
+        "pcap-evidence.bgp.association.v7",
     ],
     "document",
     [
@@ -560,7 +560,7 @@ claims!(
     /// The clock of an association input's time label.
     ASSOCIATION_CLOCK,
     [
-        "pcap-evidence.association-input.v1",
+        "pcap-evidence.association-input.v4",
         "pcap-evidence.association-input.v3",
     ],
     "time.clock",

@@ -1,5 +1,5 @@
 //! Projections retained by a candidate-state observation and the
-//! `pcap-evidence.bgp.candidate-state.v1` document.
+//! `pcap-evidence.bgp.candidate-state.v2` document.
 //!
 //! An observation built from a decoded message retains the same values that
 //! the stored-journal reader takes from the message's `route-evidence.v2`

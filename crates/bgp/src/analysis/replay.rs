@@ -14,9 +14,9 @@ use pcap_evidence_core::depth::{bad, Limits};
 use pcap_evidence_core::{json::Json, sha256, Error, Result};
 use std::collections::BTreeSet;
 
-pub const FEED_SCHEMA: &str = "pcap-evidence.bgp.replay-feed.v1";
-pub const RECEIPT_SCHEMA: &str = "pcap-evidence.bgp.replay-receipt.v1";
-pub const ASSOCIATION_RECEIPT_SCHEMA: &str = "pcap-evidence.bgp.replay-association.v1";
+pub const FEED_SCHEMA: &str = "pcap-evidence.bgp.replay-feed.v2";
+pub const RECEIPT_SCHEMA: &str = "pcap-evidence.bgp.replay-receipt.v2";
+pub const ASSOCIATION_RECEIPT_SCHEMA: &str = "pcap-evidence.bgp.replay-association.v2";
 const PREFIX_DOMAIN: &[u8] = b"pcap-evidence/bgp/replay-prefix/v1\0";
 /// The claims the replay guard refuses to see contradicted anywhere in a
 /// tree it measures: its receipts' and the import context's. Caller feed

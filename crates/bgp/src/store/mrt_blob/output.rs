@@ -470,7 +470,7 @@ impl MrtReplayArchive {
         }
         out.raw("{")?;
         out.field("schema", true)?;
-        out.value("pcap-evidence.bgp.imported-session-query.v4".into())?;
+        out.value("pcap-evidence.bgp.imported-session-query.v5".into())?;
         out.field("session", false)?;
         out.value(session.into())?;
         out.field("observations", false)?;

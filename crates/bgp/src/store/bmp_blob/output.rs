@@ -120,7 +120,7 @@ impl BmpReplayArchive {
     }
     fn project_export(&self, out: &mut Projection<'_>) -> Result<()> {
         out.value(Json::object([
-            ("schema", "pcap-evidence.bgp.bmp-export.v1".into()),
+            ("schema", "pcap-evidence.bgp.bmp-export.v2".into()),
             ("receipt", self.receipt.json()),
         ]))?;
         out.raw("\n")?;

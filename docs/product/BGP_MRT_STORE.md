@@ -51,7 +51,7 @@ Every fresh replay verifies the source store, reparses the MRT grammar,
 renormalizes safe RIB entries, replays BGP4MP messages, and admits route
 observations through `candidate_state::Observation::from_normalized` and one
 transactional `CandidateState::apply_batch` reduction. The replay output schema
-is `pcap-evidence.bgp.mrt-replay.v5`. Each collector candidate is a compact route
+is `pcap-evidence.bgp.mrt-replay.v6`. Each collector candidate is a compact route
 summary with `observation_index` and `route_index` references into the retained
 candidate-state observation journal; normalized envelopes and route attributes
 are not copied into each candidate. Candidate-query v4 includes each referenced
