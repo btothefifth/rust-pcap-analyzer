@@ -2,14 +2,10 @@
 use crate::{layer, Error, ErrorCode, Result};
 use pcap_evidence_core::{
     json::Json,
-    provenance::{Evidence, EvidenceBytes, PacketId},
-    sha256,
+    provenance::{Evidence, EvidenceBytes},
 };
-use pcap_evidence_stream::{Event, EventKind, EventSink, EvidenceStatus};
-use std::{
-    fs::File,
-    io::{Read, Seek, SeekFrom, Write},
-};
+use pcap_evidence_stream::{CapturedPacket, Event, EventKind, EventSink, EvidenceStatus};
+use std::io::Write;
 pub struct ByteBudget<W: Write> {
     pub inner: W,
     pub remaining: u64,
@@ -27,27 +23,15 @@ impl<W: Write> Write for ByteBudget<W> {
         self.inner.flush()
     }
 }
+/// Adds the product's supplementary observations to the stream's events. The
+/// link decoders run on the bytes each packet event carries (`emit_packet`);
+/// this sink never reads the source.
 pub struct ProductSink<'a> {
     pub inner: &'a mut dyn EventSink,
-    pub source: File,
     pub packets: u64,
     pub maximum: u64,
     pub profile: String,
     pub emitted: u64,
-}
-fn field<'a>(v: &'a Json, k: &str) -> Option<&'a Json> {
-    if let Json::Object(o) = v {
-        o.iter().find(|(n, _)| *n == k).map(|(_, v)| v)
-    } else {
-        None
-    }
-}
-fn integer(v: Option<&Json>) -> Result<u64> {
-    match v {
-        Some(Json::String(s)) => s.parse().map_err(|_| Error::limit("packet_field")),
-        Some(Json::Number(n)) => Ok(*n),
-        _ => Err(Error::limit("packet_field")),
-    }
 }
 fn set(v: &mut Json, k: &'static str, value: Json) {
     if let Json::Object(items) = v {
@@ -61,18 +45,18 @@ fn set(v: &mut Json, k: &'static str, value: Json) {
 impl ProductSink<'_> {
     fn send(&mut self, e: &Event) -> Result<u64> {
         let id = self.inner.emit(e)?;
+        self.count()?;
+        Ok(id)
+    }
+    fn count(&mut self) -> Result<()> {
         self.emitted = self
             .emitted
             .checked_add(1)
             .ok_or_else(|| Error::limit("product_event_count"))?;
-        Ok(id)
+        Ok(())
     }
-}
-impl EventSink for ProductSink<'_> {
-    fn run_id(&self) -> &str {
-        self.inner.run_id()
-    }
-    fn emit(&mut self, e: &Event) -> Result<u64> {
+    /// The event as this sink passes it on, once the packet budget admits it.
+    fn admit(&mut self, e: &Event) -> Result<Event> {
         if e.kind == EventKind::Packet {
             if self.packets >= self.maximum {
                 return Err(Error::limit("product_packet_count"));
@@ -107,39 +91,17 @@ impl EventSink for ProductSink<'_> {
             );
             set(&mut own.data, "product_supplementary_events", true.into());
         }
-        let id = self.send(&own)?;
-        if e.kind != EventKind::Packet {
-            return Ok(id);
-        }
-        let offset = integer(field(&e.data, "data_offset"))?;
-        let cap = usize::try_from(integer(field(&e.data, "captured_length"))?)
-            .map_err(|_| Error::limit("packet_length"))?;
-        if cap > 1024 * 1024 {
+        Ok(own)
+    }
+    /// Runs the product link decoders over the packet whose event is `id`.
+    fn link(&mut self, id: u64, packet: &CapturedPacket<'_>) -> Result<()> {
+        let bytes = packet.data;
+        if bytes.len() > 1024 * 1024 {
             return Err(Error::limit("supplemental_packet_bytes"));
         }
-        let link = integer(field(&e.data, "link_type"))? as u32;
-        let mut bytes = vec![0; cap];
-        self.source.seek(SeekFrom::Start(offset))?;
-        self.source.read_exact(&mut bytes)?;
-        let expected = field(&e.data, "packet_sha256");
-        if expected != Some(&Json::String(sha256::hex(&sha256::digest(&bytes)))) {
-            return Err(Error::new(
-                ErrorCode::SourceMismatch,
-                offset,
-                "source",
-                "capture changed during analysis",
-            ));
-        }
-        let packet = PacketId {
-            capture: sha256::digest(
-                format!("pcap-evidence/unbound-run/v1:{}", self.run_id()).as_bytes(),
-            ),
-            frame: integer(field(&e.data, "frame"))?,
-            record_offset: integer(field(&e.data, "record_offset"))?,
-        };
-        match layer::decode(link, &bytes) {
+        match layer::decode(packet.link_type, bytes) {
             Ok(Some((at, d))) => {
-                let raw = EvidenceBytes::from_packet(&bytes[at..at + d.consumed], packet, at);
+                let raw = EvidenceBytes::from_packet(&bytes[at..at + d.consumed], packet.id, at);
                 let mut ev = Event::new(EventKind::Network, EvidenceStatus::Candidate, d.json());
                 ev.protocol = Some(d.protocol.name().into());
                 ev.related_events.push(id);
@@ -160,11 +122,36 @@ impl EventSink for ProductSink<'_> {
                         ("layer", "product_link_subset".into()),
                     ]),
                 );
-                ev.evidence = Evidence::packets(vec![packet]);
+                ev.evidence = Evidence::packets(vec![packet.id]);
                 ev.related_events.push(id);
                 self.send(&ev)?;
             }
         }
+        Ok(())
+    }
+}
+impl EventSink for ProductSink<'_> {
+    fn run_id(&self) -> &str {
+        self.inner.run_id()
+    }
+    fn emit(&mut self, e: &Event) -> Result<u64> {
+        if e.kind == EventKind::Packet {
+            // Without its bytes the link decoders would silently skip the packet.
+            return Err(Error::new(
+                ErrorCode::Invariant,
+                0,
+                "product_packet",
+                "packet event without its captured bytes",
+            ));
+        }
+        let own = self.admit(e)?;
+        self.send(&own)
+    }
+    fn emit_packet(&mut self, e: &Event, packet: &CapturedPacket<'_>) -> Result<u64> {
+        let own = self.admit(e)?;
+        let id = self.inner.emit_packet(&own, packet)?;
+        self.count()?;
+        self.link(id, packet)?;
         Ok(id)
     }
 }

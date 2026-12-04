@@ -121,14 +121,12 @@ fn analyze(a: &Args, w: &mut dyn Write) -> Result<()> {
     if !input.metadata()?.is_file() {
         return Err(usage("capture must be a regular file"));
     }
-    let source = File::open(&a.input)?;
     let r = registry::registry(&a.c, &a.profile)?;
     if a.format == "ndjson" {
         let mut sink = NdjsonSink::new(w, a.run.clone(), a.c.max_event_bytes)?;
         {
             let mut product = ProductSink {
                 inner: &mut sink,
-                source,
                 packets: 0,
                 maximum: a.max_packets,
                 profile: a.profile.clone(),
@@ -145,7 +143,6 @@ fn analyze(a: &Args, w: &mut dyn Write) -> Result<()> {
             {
                 let mut product = ProductSink {
                     inner: &mut sink,
-                    source,
                     packets: 0,
                     maximum: a.max_packets,
                     profile: a.profile.clone(),

@@ -35,6 +35,7 @@ mod dnp3_workflow;
 mod extensions;
 mod framing;
 mod framing_stream;
+mod link_hook;
 mod pcap_depth_cli;
 mod research_properties;
 mod service_fields;

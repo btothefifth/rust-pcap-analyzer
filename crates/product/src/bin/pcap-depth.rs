@@ -161,7 +161,6 @@ fn analyze(v: &[String]) -> Result<()> {
                 sink.enable_bgp_journal(&workspace.join("bgp.journal.partial"), max_bgp_journal)?;
                 let mut product = ProductSink {
                     inner: &mut sink,
-                    source: File::open(input)?,
                     packets: 0,
                     maximum: u64::MAX,
                     profile: "ics-full".into(),
@@ -194,7 +193,6 @@ fn analyze(v: &[String]) -> Result<()> {
                     )?;
                     let mut product = ProductSink {
                         inner: &mut sink,
-                        source: File::open(input)?,
                         packets: 0,
                         maximum: u64::MAX,
                         profile: "ics-full".into(),
