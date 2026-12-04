@@ -150,6 +150,10 @@ fn captured_v2_exact_optional_absence_remains_distinct_from_literal_labels() {
         provenance::{EvidenceBytes, PacketId},
         sha256,
     };
+    use pcap_evidence_testkit::bgp::{
+        self as testkit_bgp, as_path_segment, attribute, prefix, AS_PATH, AS_SEQUENCE,
+        FLAG_TRANSITIVE, NEXT_HOP, ORIGIN,
+    };
     let root = scratch!("bgp-imported-analysis-capture");
     let path = root.join("source.store");
     let mut w = JournalWriter::create(
@@ -163,13 +167,16 @@ fn captured_v2_exact_optional_absence_remains_distinct_from_literal_labels() {
     // Capture replay uses the wire evidence under its default relationship.
     // ORIGIN, two-byte AS_PATH and NEXT_HOP are complete without LOCAL_PREF.
     let attributes = [
-        0x40, 1, 1, 0, 0x40, 2, 4, 2, 1, 0xfd, 0xe9, 0x40, 3, 4, 192, 0, 2, 9,
-    ];
-    let mut update_body = vec![0, 0];
-    update_body.extend((attributes.len() as u16).to_be_bytes());
-    update_body.extend(attributes);
-    update_body.extend([24, 203, 0, 113]);
-    let captured_update = bgp(2, &update_body);
+        attribute(FLAG_TRANSITIVE, ORIGIN, &[0]),
+        attribute(
+            FLAG_TRANSITIVE,
+            AS_PATH,
+            &as_path_segment(AS_SEQUENCE, false, &[65001]),
+        ),
+        attribute(FLAG_TRANSITIVE, NEXT_HOP, &[192, 0, 2, 9]),
+    ]
+    .concat();
+    let captured_update = testkit_bgp::update(&[], &attributes, &prefix(24, &[203, 0, 113]));
     for (frame, direction, message) in [
         (1, 0, open(65001, 1)),
         (2, 1, open(65001, 2)),

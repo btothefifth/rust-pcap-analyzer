@@ -12,7 +12,7 @@ use pcap_evidence_core::{
     provenance::{EvidenceBytes, PacketId},
     sha256, ErrorCode,
 };
-use pcap_evidence_testkit::json;
+use pcap_evidence_testkit::{bgp::Open, json};
 
 fn get<'a>(value: &'a Json, key: &str) -> &'a Json {
     let Json::Object(fields) = value else {
@@ -87,12 +87,7 @@ fn captured(
 fn resolved_two_octet_decoder() -> SessionState {
     let mut decoder = SessionState::default();
     for direction in 0..2u8 {
-        let mut message = vec![255; 16];
-        message.extend(29u16.to_be_bytes());
-        message.extend([1, 4]);
-        message.extend((65000 + u16::from(direction)).to_be_bytes());
-        message.extend(90u16.to_be_bytes());
-        message.extend([192, 0, 2, 1 + direction, 0]);
+        let message = Open::new(65000 + u16::from(direction), [192, 0, 2, 1 + direction]).message();
         let evidence = EvidenceBytes::from_packet(
             &message,
             PacketId {

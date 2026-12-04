@@ -43,11 +43,6 @@ fn bgp_message(kind: u8, body: &[u8]) -> Vec<u8> {
 }
 
 #[cfg(all(feature = "standard", feature = "binary"))]
-fn bgp_capability(code: u8, value: &[u8]) -> Vec<u8> {
-    bgp::capability(code, value)
-}
-
-#[cfg(all(feature = "standard", feature = "binary"))]
 fn bgp_open(as16: u16, router_id: [u8; 4], capabilities: &[Vec<u8>]) -> Vec<u8> {
     Open::new(as16, router_id)
         .capabilities(&capabilities.concat())
@@ -58,11 +53,15 @@ fn bgp_open(as16: u16, router_id: [u8; 4], capabilities: &[Vec<u8>]) -> Vec<u8> 
 fn bgp_update() -> Vec<u8> {
     let attributes = [
         attribute(0x40, ORIGIN, &[0]),
-        attribute(0x40, AS_PATH, &[2, 1, 0, 1, 0x11, 0x70]),
+        attribute(
+            0x40,
+            AS_PATH,
+            &as_path_segment(AS_SEQUENCE, true, &[70_000]),
+        ),
         attribute(0x40, NEXT_HOP, &[192, 0, 2, 1]),
     ]
     .concat();
-    bgp::update(&[], &attributes, &[24, 203, 0, 113])
+    bgp::update(&[], &attributes, &prefix(24, &[203, 0, 113]))
 }
 
 /// One direction of a TCP conversation: addresses and ports.
@@ -116,7 +115,7 @@ fn capture_ordered_bgp_session() -> Vec<u8> {
     let right = [10, 0, 0, 2];
     let left_port = 50_000;
     let right_port = 179;
-    let four_octet = bgp_capability(65, &70_000u32.to_be_bytes());
+    let four_octet = bgp::four_octet_as_capability(70_000);
     let left_open = bgp_open(23_456, [192, 0, 2, 1], std::slice::from_ref(&four_octet));
     let right_open = bgp_open(23_456, [192, 0, 2, 2], &[four_octet]);
     let update = bgp_update();
@@ -219,7 +218,7 @@ fn dnp3_pcap_depth_consumes_assembled_and_fragment_evidence() {
 // deliberate complete-message witnesses.
 #[cfg(all(feature = "standard", feature = "binary"))]
 fn capture_bgp_omission(mode: &str) -> Vec<u8> {
-    let cap = bgp_capability(65, &70_000u32.to_be_bytes());
+    let cap = bgp::four_octet_as_capability(70_000);
     let opens = [
         bgp_open(23_456, [192, 0, 2, 1], std::slice::from_ref(&cap)),
         bgp_open(23_456, [192, 0, 2, 2], &[cap]),
