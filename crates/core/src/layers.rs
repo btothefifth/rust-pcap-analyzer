@@ -869,13 +869,13 @@ pub fn inspect_scheduled_tcp_path(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pcap_evidence_testkit::tiny_capture;
     use crate::{
         fragment::{FragmentOutcome, FragmentReassembler},
         provenance::PacketId,
         wire::{Checksum, ChecksumContext, FragmentInfo},
         Limits,
     };
+    use pcap_evidence_testkit::tiny_capture;
 
     fn fragment_input(
         frame: &[u8],

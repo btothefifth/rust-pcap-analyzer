@@ -1643,8 +1643,10 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .expect("clock")
             .as_nanos();
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let serial = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         std::env::temp_dir().join(format!(
-            "pcap-bgp-journal-{label}-{}-{nonce}",
+            "pcap-bgp-journal-{label}-{}-{nonce}-{serial}",
             std::process::id()
         ))
     }
