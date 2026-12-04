@@ -4,7 +4,6 @@
 use super::{parse_peer_relationship, Flags};
 use crate::budget::Profile;
 use crate::import::bmp::container::BmpSource;
-use crate::render::claims;
 use crate::store::bmp_blob::{self, BmpReplayOptions};
 use pcap_evidence_core::{Error, Result};
 use std::fs::{self, OpenOptions};
@@ -55,12 +54,8 @@ pub(super) fn run(v: &[String], usage: fn() -> Error) -> Result<()> {
     fs::create_dir(&workspace)?;
     let partial = workspace.join("bgp.bmp.partial");
     let archive = prepared.write_new(&partial)?;
-    let receipt = claims::object!([
-        ("schema", "pcap-evidence.bgp.bmp-import-receipt.v2".into()),
-        ("store", archive.receipt.json()),
-        ..claims::BMP_IMPORT_RECEIPT,
-    ])
-    .encode_bounded(limits.output_bytes)?;
+    let receipt =
+        crate::render::import::bmp_import_receipt(&archive).encode_bounded(limits.output_bytes)?;
     let receipt_partial = workspace.join("receipt.json.partial");
     let mut receipt_file = OpenOptions::new()
         .write(true)

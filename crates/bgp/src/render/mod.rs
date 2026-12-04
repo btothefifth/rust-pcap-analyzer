@@ -2,10 +2,16 @@
 //! output. The renderers are not read back by the crate, but [`claims`] is:
 //! readers of stored or caller-supplied documents take the claim values they
 //! require from the same tables the renderers write.
+pub(crate) mod analysis;
 pub(crate) mod candidate_state_v1;
 pub(crate) mod claims;
+pub(crate) mod import;
+pub(crate) mod persisted;
+pub(crate) mod pipeline;
 pub(crate) mod route_evidence_v2;
 pub(crate) mod semantic_identity;
+pub(crate) mod session;
+pub(crate) mod store;
 
 use pcap_evidence_core::json::Json;
 

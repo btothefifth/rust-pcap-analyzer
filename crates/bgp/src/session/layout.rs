@@ -3,7 +3,6 @@
 //! one owner that derives the `LayoutContext` the wire parsers receive, for
 //! captured messages and for BGP messages embedded in MRT and BMP records.
 use crate::model::status::PeerRelationship;
-use crate::render::claims;
 use crate::wire::producer::{add, cap, identity, mul, Budget};
 use crate::wire::{LayoutContext, OpenState};
 use pcap_evidence_core::json::Json;
@@ -166,99 +165,7 @@ pub(crate) fn layout_evidence(state: &SessionState, scoped: bool) -> (LayoutCont
 
 pub(crate) fn session_json(state: &SessionState, scoped: bool) -> Json {
     let (context, basis) = layout_evidence(state, scoped);
-    let width = context.asn_width;
-    claims::object!([
-        ("schema", "pcap-evidence.bgp.producer-context.v2".into()),
-        ("scope_bound", scoped.into()),
-        (
-            "asn_width",
-            if width == 0 {
-                Json::Null
-            } else {
-                crate::render::asn_width(width)
-            },
-        ),
-        ("asn_width_basis", basis.into()),
-        (
-            "capability_layout",
-            Json::object([
-                (
-                    "multiprotocol",
-                    Json::array(context.mp.iter().map(|(afi, safi)| {
-                        Json::object([("afi", (*afi).into()), ("safi", (*safi).into())])
-                    })),
-                ),
-                (
-                    "add_path",
-                    Json::array(context.add_path.iter().map(|(direction, afi, safi)| {
-                        Json::object([
-                            ("direction", (*direction).into()),
-                            ("afi", (*afi).into()),
-                            ("safi", (*safi).into()),
-                        ])
-                    })),
-                ),
-                (
-                    "unresolved_add_path",
-                    Json::array(context.unresolved_add_path.iter().map(
-                        |(direction, afi, safi)| {
-                            Json::object([
-                                ("direction", (*direction).into()),
-                                ("afi", (*afi).into()),
-                                ("safi", (*safi).into()),
-                            ])
-                        },
-                    )),
-                ),
-                ("extended_messages", context.extended_messages.into()),
-                (
-                    "extended_message_senders",
-                    Json::array(
-                        context
-                            .extended_message_senders
-                            .iter()
-                            .map(|direction| (*direction).into()),
-                    ),
-                ),
-                ("enhanced_refresh", context.enhanced_refresh.into()),
-                (
-                    "enhanced_refresh_senders",
-                    Json::array(
-                        context
-                            .enhanced_refresh_senders
-                            .iter()
-                            .map(|direction| (*direction).into()),
-                    ),
-                ),
-                ("basis", basis.into()),
-            ]),
-        ),
-        (
-            "open_sides",
-            if scoped {
-                Json::array(state.opens.iter().map(|(direction, opens)| {
-                    Json::object([
-                        ("direction", (*direction).into()),
-                        (
-                            "advertised_asn_width",
-                            if state.unambiguous_open(*direction).is_some() {
-                                crate::render::asn_width(state.asn_width(*direction))
-                            } else {
-                                Json::Null
-                            },
-                        ),
-                        (
-                            "observations",
-                            Json::array(opens.iter().map(|o| o.witness.value.clone())),
-                        ),
-                    ])
-                }))
-            } else {
-                Json::Array(Vec::new())
-            },
-        ),
-        ..claims::PRODUCER_CONTEXT,
-    ])
+    crate::render::session::producer_context(state, &context, basis, scoped)
 }
 
 /// Recheck the retained session state under the caller's current limits.

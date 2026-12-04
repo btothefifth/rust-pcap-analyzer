@@ -1,19 +1,16 @@
 //! Bounded, byte-compatible projections without an archive-sized JSON tree.
-use super::{record_json, MrtReplayArchive, REPLAY_SCHEMA};
+use super::MrtReplayArchive;
 use crate::import::event::Bgp4mpEvent;
-use crate::render::claims::{self, Claims};
-use crate::rib::adj_rib_in::AdjRibIn;
-use crate::rib::legacy::candidate_state::Prefix;
-use crate::store::rib_support;
+use crate::render::claims::Claims;
+use crate::render::store::rib::project_rib;
 use pcap_evidence_core::depth::bad;
 use pcap_evidence_core::json::Json;
 use pcap_evidence_core::{Error, ErrorCode, Result};
-use std::collections::HashSet;
 use std::io::Write;
 
 /// Include the original source event without selecting a winner or rewriting
 /// its label when the queried real session belongs to its affected inventory.
-fn event_affects_session(event: &Bgp4mpEvent, session: &str) -> bool {
+pub(crate) fn event_affects_session(event: &Bgp4mpEvent, session: &str) -> bool {
     if event.session.as_deref() == Some(session) {
         return true;
     }
@@ -157,177 +154,6 @@ impl<'a> Projection<'a> {
     }
 }
 
-// Stream the typed RIB directly. In particular, versions/attributes/witnesses
-// are borrowed rather than collected into a potentially amplified JSON tree.
-pub(crate) fn project_rib(
-    rib: &AdjRibIn,
-    session: Option<&str>,
-    out: &mut Projection<'_>,
-) -> Result<()> {
-    macro_rules! text {
-        ($key:literal, $value:expr, $first:expr) => {{
-            out.field($key, $first)?;
-            out.text($value)?;
-        }};
-    }
-    macro_rules! value {
-        ($key:literal, $value:expr, $first:expr) => {{
-            out.field($key, $first)?;
-            out.value($value)?;
-        }};
-    }
-    let own = |scope: &crate::rib::adj_rib_in::RibScope| {
-        session.is_none_or(|session| scope.session == session)
-    };
-    out.raw("{")?;
-    text!("schema", crate::rib::adj_rib_in::SCHEMA, true);
-    out.claims(&claims::ADJ_RIB_IN)?;
-    out.field("end_of_rib", false)?;
-    out.raw("[")?;
-    for (index, marker) in rib
-        .eors()
-        .iter()
-        .filter(|marker| own(&marker.scope))
-        .enumerate()
-    {
-        if index != 0 {
-            out.raw(",")?;
-        }
-        out.raw("{")?;
-        text!("partition_id", &marker.scope.source.partition_id, true);
-        text!("session", &marker.scope.session, false);
-        text!("generation", &marker.scope.generation.to_string(), false);
-        value!(
-            "direction",
-            marker.scope.direction.map_or(Json::Null, Json::from),
-            false
-        );
-        value!("afi", marker.family.afi.into(), false);
-        value!("safi", marker.family.safi.into(), false);
-        text!("record_id", &marker.record_id, false);
-        out.raw("}")?;
-    }
-    out.raw("]")?;
-    out.field("entries", false)?;
-    out.raw("[")?;
-    for (index, entry) in rib
-        .entries()
-        .values()
-        .filter(|entry| own(&entry.key.scope))
-        .enumerate()
-    {
-        if index != 0 {
-            out.raw(",")?;
-        }
-        out.raw("{")?;
-        text!("source_id", &entry.key.scope.source.source_id, true);
-        text!("partition_id", &entry.key.scope.source.partition_id, false);
-        text!("session", &entry.key.scope.session, false);
-        text!("generation", &entry.key.scope.generation.to_string(), false);
-        value!(
-            "direction",
-            entry.key.scope.direction.map_or(Json::Null, Json::from),
-            false
-        );
-        out.field("peer", false)?;
-        if let Some(peer) = &entry.key.scope.peer {
-            out.text(peer)?;
-        } else {
-            out.raw("null")?;
-        }
-        out.field("prefix", false)?;
-        project_prefix(&entry.key.prefix, out)?;
-        value!(
-            "path_id",
-            crate::model::path_id::key_json(entry.key.path_id),
-            false
-        );
-        text!("status", entry.status.coarse_name(), false);
-        text!("last_witness", &entry.last_witness, false);
-        out.field("versions", false)?;
-        out.raw("[")?;
-        for (index, version) in entry.versions.iter().enumerate() {
-            if index != 0 {
-                out.raw(",")?;
-            }
-            out.raw("{")?;
-            out.field("attributes", true)?;
-            out.value_ref(&version.attributes)?;
-            text!("attribute_identity", &version.attribute_identity, false);
-            text!(
-                "disposition",
-                rib_support::version_status(version.disposition),
-                false
-            );
-            out.field("witnesses", false)?;
-            out.raw("[")?;
-            for (index, witness) in version.witnesses.iter().enumerate() {
-                if index != 0 {
-                    out.raw(",")?;
-                }
-                out.text(witness)?;
-            }
-            out.raw("]}")?;
-        }
-        out.raw("]}")?;
-    }
-    out.raw("]")?;
-    out.field("gaps", false)?;
-    out.raw("[")?;
-    for (index, (scope, record)) in rib
-        .gaps()
-        .iter()
-        .filter(|(scope, _)| own(scope))
-        .enumerate()
-    {
-        if index != 0 {
-            out.raw(",")?;
-        }
-        out.raw("{")?;
-        text!("partition_id", &scope.source.partition_id, true);
-        text!("session", &scope.session, false);
-        text!("generation", &scope.generation.to_string(), false);
-        text!("record_id", record, false);
-        out.raw("}")?;
-    }
-    out.raw("]")?;
-    out.field("rejected_records", false)?;
-    out.raw("[")?;
-    for (index, item) in rib
-        .rejections()
-        .iter()
-        .filter(|item| own(&item.key.scope))
-        .enumerate()
-    {
-        if index != 0 {
-            out.raw(",")?;
-        }
-        out.raw("{")?;
-        text!("partition_id", &item.key.scope.source.partition_id, true);
-        text!("session", &item.key.scope.session, false);
-        text!("generation", &item.key.scope.generation.to_string(), false);
-        out.field("prefix", false)?;
-        project_prefix(&item.key.prefix, out)?;
-        text!("record_id", &item.record_id, false);
-        text!("reason", &item.reason, false);
-        out.raw("}")?;
-    }
-    out.raw("]}")
-}
-
-fn project_prefix(prefix: &Prefix<String>, out: &mut Projection<'_>) -> Result<()> {
-    out.raw("{")?;
-    out.field("afi", true)?;
-    out.value(prefix.afi.into())?;
-    out.field("safi", false)?;
-    out.value(prefix.safi.into())?;
-    out.field("length", false)?;
-    out.value(prefix.length.into())?;
-    out.field("address", false)?;
-    out.text(&prefix.address)?;
-    out.raw("}")
-}
-
 impl MrtReplayArchive {
     /// Exact typed RIB preflight followed by borrowed streaming. A size failure
     /// writes no bytes and never constructs an aggregate RIB JSON tree.
@@ -357,95 +183,6 @@ impl MrtReplayArchive {
         }
         Ok(out.used)
     }
-    fn project(&self, out: &mut Projection<'_>) -> Result<()> {
-        out.raw("{")?;
-        out.field("schema", true)?;
-        out.value(REPLAY_SCHEMA.into())?;
-        out.field("receipt", false)?;
-        out.value(self.receipt.json())?;
-        out.field("adapter_schema", false)?;
-        out.value(self.batch.schema.into())?;
-        out.field("fresh_process_reduction", false)?;
-        out.value(true.into())?;
-        out.claims(&claims::MRT_REPLAY)?;
-        out.field("bgp4mp_peer_relationship", false)?;
-        out.value(
-            self.peer_relationship
-                .map_or("unknown", crate::wire::PeerRelationship::as_str)
-                .into(),
-        )?;
-        out.field("bgp4mp_peer_relationship_basis", false)?;
-        out.value(
-            if self.peer_relationship.is_some() {
-                "explicit_configuration"
-            } else {
-                "default_unknown"
-            }
-            .into(),
-        )?;
-        out.field("bgp4mp_peer_relationship_scope", false)?;
-        out.value("all_sessions_in_this_replay".into())?;
-        out.field("collector_candidates", false)?;
-        out.raw("[")?;
-        for (index, candidate) in self.candidates.iter().enumerate() {
-            if index != 0 {
-                out.raw(",")?;
-            }
-            self.candidate_observation(candidate)?;
-            out.value(candidate.json())?;
-        }
-        out.raw("]")?;
-        out.field("bgp4mp_candidates", false)?;
-        out.raw("[")?;
-        for (index, candidate) in self.bgp4mp_candidates.iter().enumerate() {
-            if index != 0 {
-                out.raw(",")?;
-            }
-            self.bgp4mp_candidate_observation(candidate)?;
-            out.value(candidate.json())?;
-        }
-        out.raw("]")?;
-        out.field("bgp4mp_events", false)?;
-        out.raw("[")?;
-        for (index, event) in self.bgp4mp_events.iter().enumerate() {
-            if index != 0 {
-                out.raw(",")?;
-            }
-            out.value_ref(event.json())?;
-        }
-        out.raw("]")?;
-        out.field("candidate_state", false)?;
-        out.raw(self.state.encode())?;
-        out.field("bgp4mp_adj_rib_in", false)?;
-        project_rib(&self.bgp4mp_rib, None, out)?;
-        out.field("record_summaries", false)?;
-        out.raw("[")?;
-        for (index, record) in self.batch.records.iter().enumerate() {
-            if index != 0 {
-                out.raw(",")?;
-            }
-            out.value(record_json(record))?;
-        }
-        out.raw("]")?;
-        out.field("opaque_records", false)?;
-        out.value(self.opaque_records.to_string().into())?;
-        out.field("unsupported_rib_entries", false)?;
-        out.value(self.unsupported_rib_entries.to_string().into())?;
-        out.field("unsupported_rib_entry_evidence", false)?;
-        out.raw("[")?;
-        for (index, evidence) in self.unsupported_rib_entry_evidence.iter().enumerate() {
-            if index != 0 {
-                out.raw(",")?;
-            }
-            out.value_ref(evidence)?;
-        }
-        out.raw("]")?;
-        out.field("bgp4mp_messages", false)?;
-        out.value(self.bgp4mp_messages.to_string().into())?;
-        out.field("bgp4mp_state_changes", false)?;
-        out.value(self.bgp4mp_state_changes.to_string().into())?;
-        out.raw("}")
-    }
 
     fn project_session(&self, session: &str, out: &mut Projection<'_>) -> Result<()> {
         if !self
@@ -468,135 +205,7 @@ impl MrtReplayArchive {
                 "session is not present in the sealed MRT store",
             ));
         }
-        out.raw("{")?;
-        out.field("schema", true)?;
-        out.value("pcap-evidence.bgp.imported-session-query.v5".into())?;
-        out.field("session", false)?;
-        out.value(session.into())?;
-        out.field("observations", false)?;
-        out.raw("[")?;
-        let mut seen = HashSet::new();
-        let mut first_observation = true;
-        for candidate in self
-            .candidates
-            .iter()
-            .filter(|item| item.session == session)
-        {
-            // Validate before deduplication, including repeated indices.
-            let observation = self.candidate_observation(candidate)?;
-            seen.try_reserve(1)
-                .map_err(|_| Error::limit("bgp_mrt_observations"))?;
-            if seen.insert(candidate.observation_index) {
-                if !first_observation {
-                    out.raw(",")?;
-                }
-                first_observation = false;
-                out.value(Json::object([
-                    (
-                        "observation_index",
-                        candidate.observation_index.to_string().into(),
-                    ),
-                    ("normalized_observation", observation.normalized().clone()),
-                ]))?;
-            }
-        }
-        for candidate in self
-            .bgp4mp_candidates
-            .iter()
-            .filter(|item| item.session == session)
-        {
-            // Validate before deduplication, including repeated indices.
-            let observation = self.bgp4mp_candidate_observation(candidate)?;
-            seen.try_reserve(1)
-                .map_err(|_| Error::limit("bgp_mrt_observations"))?;
-            if seen.insert(candidate.observation_index) {
-                if !first_observation {
-                    out.raw(",")?;
-                }
-                first_observation = false;
-                out.value(Json::object([
-                    (
-                        "observation_index",
-                        candidate.observation_index.to_string().into(),
-                    ),
-                    ("normalized_observation", observation.normalized().clone()),
-                ]))?;
-            }
-        }
-        // Route-free imported boundaries and EOR records are source evidence
-        // for native RIB history even though no candidate can reference them.
-        for (index, observation) in self.state.observations().iter().enumerate() {
-            if observation.source().session.as_deref() != Some(session)
-                || !observation.routes().is_empty()
-                || observation.import_context().is_none()
-            {
-                continue;
-            }
-            seen.try_reserve(1)
-                .map_err(|_| Error::limit("bgp_mrt_observations"))?;
-            if seen.insert(index) {
-                if !first_observation {
-                    out.raw(",")?;
-                }
-                first_observation = false;
-                out.value(Json::object([
-                    ("observation_index", index.to_string().into()),
-                    ("normalized_observation", observation.normalized().clone()),
-                ]))?;
-            }
-        }
-        out.raw("]")?;
-        out.field("candidates", false)?;
-        out.raw("[")?;
-        let mut first = true;
-        for candidate in self
-            .candidates
-            .iter()
-            .filter(|item| item.session == session)
-        {
-            if !first {
-                out.raw(",")?;
-            }
-            first = false;
-            self.candidate_observation(candidate)?;
-            out.value(candidate.json())?;
-        }
-        out.raw("]")?;
-        out.field("bgp4mp_candidates", false)?;
-        out.raw("[")?;
-        let mut first = true;
-        for candidate in self
-            .bgp4mp_candidates
-            .iter()
-            .filter(|item| item.session == session)
-        {
-            if !first {
-                out.raw(",")?;
-            }
-            first = false;
-            self.bgp4mp_candidate_observation(candidate)?;
-            out.value(candidate.json())?;
-        }
-        out.raw("]")?;
-        out.field("bgp4mp_events", false)?;
-        out.raw("[")?;
-        let mut first = true;
-        for event in self
-            .bgp4mp_events
-            .iter()
-            .filter(|event| event_affects_session(event, session))
-        {
-            if !first {
-                out.raw(",")?;
-            }
-            first = false;
-            out.value_ref(event.json())?;
-        }
-        out.raw("]")?;
-        out.claims(&claims::IMPORTED_SESSION_QUERY)?;
-        out.field("bgp4mp_adj_rib_in", false)?;
-        project_rib(&self.bgp4mp_rib, Some(session), out)?;
-        out.raw("}")
+        self.project_imported_session_query(session, out)
     }
 
     /// Exact current v4 JSON size. No whole-archive Json/String is constructed;
@@ -690,7 +299,9 @@ impl MrtReplayArchive {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::rib::adj_rib_in::{PathId, RibAction, RibEvent, RibEventKind, RibScope};
+    use crate::render::store::rib::rib_json;
+    use crate::rib::adj_rib_in::{AdjRibIn, PathId, RibAction, RibEvent, RibEventKind, RibScope};
+    use crate::rib::legacy::candidate_state::Prefix;
     use crate::session::observer::{PartitionKind, SourcePartition};
     use pcap_evidence_core::depth::Limits;
 
@@ -730,7 +341,7 @@ mod tests {
             measure.used() < 768,
             "borrowed attribute extent is checked before traversal/output"
         );
-        let expected = rib_support::rib_json(&rib, None)
+        let expected = rib_json(&rib, None)
             .encode_bounded_line(1024 * 1024)
             .unwrap();
         let mut bytes = Vec::new();

@@ -3,10 +3,7 @@
 //! leave an unsealed, consumer-incompatible prefix. The caller owns publication.
 use crate::budget::Meter;
 use crate::import::mrt::container::{self as bgp_mrt, MrtLimits, MrtSource};
-use crate::render::claims;
-use pcap_evidence_core::json::Integer;
 use pcap_evidence_core::{
-    json::Json,
     sealed,
     sha256::{self, Sha256},
     Error, ErrorCode, Result,
@@ -97,22 +94,6 @@ pub struct StreamReceipt {
     pub output_bytes: u64,
 }
 impl StreamReceipt {
-    pub fn json(&self) -> Json {
-        claims::object!([
-            ("schema", "pcap-evidence.bgp.mrt-stream-receipt.v3".into()),
-            ("source_id", self.source.source_id.clone().into()),
-            ("checkpoint_id", self.source.checkpoint_id.clone().into()),
-            ("source_sha256", self.sha256.clone().into()),
-            ("source_bytes", self.byte_length.json()),
-            ("record_count", self.record_count.json()),
-            ("final_chain", self.final_chain.clone().into()),
-            ("seal", self.seal.clone().into()),
-            ("high_water_bytes", (self.high_water_bytes as u64).json()),
-            ("work_used", self.work_used.json()),
-            ("output_bytes", self.output_bytes.json()),
-            ..claims::MRT_STREAM_RECEIPT,
-        ])
-    }
     pub(crate) fn same_identity(&self, other: &Self) -> bool {
         self.source == other.source
             && self.sha256 == other.sha256

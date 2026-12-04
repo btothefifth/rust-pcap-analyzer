@@ -5,7 +5,7 @@ use super::{bmp_blob, captured, mrt_blob};
 use crate::budget::{self, Profile};
 use crate::import::bmp::container::BmpLimits;
 use crate::import::mrt::container::MrtLimits;
-use crate::render::claims;
+use crate::render::store::open as render;
 use pcap_evidence_core::depth::{bad, Limits};
 use pcap_evidence_core::json::Json;
 use pcap_evidence_core::{Error, ErrorCode, Result};
@@ -277,24 +277,12 @@ impl SourceReplay for captured::ReplayArchive {
                 "session is not present in the sealed journal",
             ));
         }
-        let document = claims::object!([
-            ("schema", "pcap-evidence.bgp.session-query.v2".into()),
-            ("session", id.to_string().into()),
-            (
-                "occurrences",
-                Json::array(snapshots.into_iter().map(|snapshot| snapshot.json())),
-            ),
-            ..claims::SESSION_QUERY,
-        ]);
+        let document = render::session_query(id, snapshots);
         out.write_all(document.encode_bounded_line(output.line)?.as_bytes())?;
         Ok(())
     }
     fn render_export(&self, out: &mut dyn Write, output: Output) -> Result<()> {
-        let header = Json::object([
-            ("schema", "pcap-evidence.bgp.export-header.v1".into()),
-            ("source_kind", "captured".into()),
-            ("journal", self.receipt.json()),
-        ]);
+        let header = render::captured_export_header(&self.receipt);
         out.write_all(header.encode_bounded_line(output.line)?.as_bytes())?;
         for snapshot in &self.sessions {
             out.write_all(snapshot.json().encode_bounded_line(output.line)?.as_bytes())?;
@@ -325,14 +313,7 @@ impl SourceReplay for mrt_blob::MrtReplayArchive {
     }
     fn render_export(&self, out: &mut dyn Write, output: Output) -> Result<()> {
         let line = |value: &Json| value.encode_bounded_line(output.line);
-        out.write_all(
-            line(&Json::object([
-                ("schema", "pcap-evidence.bgp.export-header.v4".into()),
-                ("source_kind", "imported".into()),
-                ("journal", self.receipt.json()),
-            ]))?
-            .as_bytes(),
-        )?;
+        out.write_all(line(&render::mrt_export_header(&self.receipt))?.as_bytes())?;
         self.write_bgp4mp_rib_bounded_line(None, out, output.document)?;
         for record in self.record_summaries() {
             out.write_all(line(&record)?.as_bytes())?;
@@ -342,12 +323,7 @@ impl SourceReplay for mrt_blob::MrtReplayArchive {
         }
         for (observation_index, observation) in self.state.observations().iter().enumerate() {
             out.write_all(
-                line(&Json::object([
-                    ("schema", "pcap-evidence.bgp.mrt-observation.v2".into()),
-                    ("observation_index", observation_index.to_string().into()),
-                    ("normalized_observation", observation.normalized().clone()),
-                ]))?
-                .as_bytes(),
+                line(&render::mrt_observation(observation_index, observation))?.as_bytes(),
             )?;
         }
         for candidate in &self.candidates {

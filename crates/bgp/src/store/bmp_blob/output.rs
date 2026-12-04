@@ -1,14 +1,9 @@
 //! Exact output preflight and borrowed streaming; convenience JSON trees are separate.
-use super::{event_matches, BmpReplayArchive, REPLAY_SCHEMA};
-use crate::import::bmp::container as bgp_bmp;
-use crate::render::claims;
-use crate::rib::legacy::candidate_state::Observation;
-use crate::store::mrt_blob::output::{project_rib, Projection};
-use crate::wire::PeerRelationship;
+use super::BmpReplayArchive;
+use crate::render::store::rib::project_rib;
+use crate::store::mrt_blob::output::Projection;
 use pcap_evidence_core::depth::bad;
-use pcap_evidence_core::json::Integer;
-use pcap_evidence_core::json::Json;
-use pcap_evidence_core::{sha256, Error, Result};
+use pcap_evidence_core::{Error, Result};
 use std::io::Write;
 #[derive(Clone, Copy)]
 enum OutputKind<'a> {
@@ -19,144 +14,12 @@ enum OutputKind<'a> {
 }
 
 impl BmpReplayArchive {
-    fn project(&self, out: &mut Projection<'_>) -> Result<()> {
-        out.raw("{")?;
-        out.field("schema", true)?;
-        out.text(REPLAY_SCHEMA)?;
-        out.field("receipt", false)?;
-        out.value(self.receipt.json())?;
-        out.field("adapter_schema", false)?;
-        out.text(bgp_bmp::SCHEMA)?;
-        out.field("fresh_process_reduction", false)?;
-        out.raw("true")?;
-        out.claims(&claims::BMP_REPLAY)?;
-        out.field("bmp_peer_relationship", false)?;
-        out.text(
-            self.peer_relationship
-                .map_or("unknown", PeerRelationship::as_str),
-        )?;
-        out.field("bmp_peer_relationship_basis", false)?;
-        out.text(if self.peer_relationship.is_some() {
-            "explicit_configuration"
-        } else {
-            "default_unknown"
-        })?;
-        out.field("bmp_peer_relationship_scope", false)?;
-        out.text("all_sessions_in_this_replay")?;
-        out.field("candidate_state", false)?;
-        out.raw(self.state.encode())?;
-        out.field("bmp_rib", false)?;
-        project_rib(&self.bmp_rib, None, out)?;
-        out.field("bmp_events", false)?;
-        self.project_events(None, out)?;
-        out.raw("}")
-    }
-    fn project_events(&self, session: Option<&str>, out: &mut Projection<'_>) -> Result<()> {
-        out.raw("[")?;
-        for (index, event) in self
-            .bmp_events
-            .iter()
-            .filter(|event| session.is_none_or(|s| event_matches(event, s)))
-            .enumerate()
-        {
-            if index != 0 {
-                out.raw(",")?;
-            }
-            out.value_ref(event.json())?;
-        }
-        out.raw("]")
-    }
-    fn project_observation(
-        &self,
-        index: usize,
-        observation: &Observation,
-        export: bool,
-        out: &mut Projection<'_>,
-    ) -> Result<()> {
-        out.raw("{")?;
-        if export {
-            out.field("schema", true)?;
-            out.text("pcap-evidence.bgp.bmp-observation.v2")?;
-        }
-        out.field("observation_index", !export)?;
-        out.value(index.json())?;
-        out.field("observation_sha256", false)?;
-        out.text(&sha256::hex(&observation.sha256()))?;
-        out.field("normalized_observation", false)?;
-        out.value_ref(observation.normalized())?;
-        out.raw("}")
-    }
-    fn project_session(&self, session: &str, out: &mut Projection<'_>) -> Result<()> {
-        out.raw("{")?;
-        out.field("schema", true)?;
-        out.text("pcap-evidence.bgp.bmp-candidate-query.v2")?;
-        out.field("receipt", false)?;
-        out.value(self.receipt.json())?;
-        out.field("session", false)?;
-        out.text(session)?;
-        out.field("bmp_rib", false)?;
-        project_rib(&self.bmp_rib, Some(session), out)?;
-        out.field("bmp_events", false)?;
-        self.project_events(Some(session), out)?;
-        out.field("observations", false)?;
-        out.raw("[")?;
-        let mut first = true;
-        for (index, observation) in self
-            .state
-            .observations()
-            .iter()
-            .enumerate()
-            .filter(|(_, o)| o.source().session.as_deref() == Some(session))
-        {
-            if !first {
-                out.raw(",")?;
-            }
-            first = false;
-            self.project_observation(index, observation, false, out)?;
-        }
-        out.raw("]")?;
-        out.claims(&claims::BMP_CANDIDATE_QUERY)?;
-        out.raw("}")
-    }
     fn project_export(&self, out: &mut Projection<'_>) -> Result<()> {
-        out.value(Json::object([
-            ("schema", "pcap-evidence.bgp.bmp-export.v2".into()),
-            ("receipt", self.receipt.json()),
-        ]))?;
+        out.value(self.export_header())?;
         out.raw("\n")?;
         for record in &self.batch.records {
-            let (status, reason) = match &record.body {
-                bgp_bmp::BmpBody::Opaque { reason, .. } => ("opaque", *reason),
-                _ => ("framed", ""),
-            };
-            out.raw("{")?;
-            out.field("schema", true)?;
-            out.text(bgp_bmp::SCHEMA)?;
-            out.field("message_type", false)?;
-            out.value(record.message_type.into())?;
-            out.field("range", false)?;
-            out.value(bgp_bmp::range_json(&self.batch.record_range(record)))?;
-            out.field("peer", false)?;
-            out.value(
-                record
-                    .peer
-                    .as_ref()
-                    .map_or(Json::Null, bgp_bmp::BmpPeer::json),
-            )?;
-            out.field("status", false)?;
-            out.text(status)?;
-            out.field("reason", false)?;
-            out.text(reason)?;
-            out.field("original_hex", false)?;
-            out.raw("\"")?;
-            const DIGITS: &[u8; 16] = b"0123456789abcdef";
-            for byte in &self.batch.bytes()
-                [record.offset as usize..record.offset as usize + record.length as usize]
-            {
-                let encoded = [DIGITS[(byte >> 4) as usize], DIGITS[(byte & 15) as usize]];
-                out.raw(std::str::from_utf8(&encoded).unwrap())?;
-            }
-            out.raw("\"}\n")?;
+            self.project_export_record(record, out)?;
+            out.raw("\n")?;
         }
         for event in &self.bmp_events {
             out.value_ref(event.json())?;
@@ -166,12 +29,8 @@ impl BmpReplayArchive {
             self.project_observation(index, observation, true, out)?;
             out.raw("\n")?;
         }
-        out.raw("{")?;
-        out.field("schema", true)?;
-        out.text("pcap-evidence.bgp.bmp-rib-export.v1")?;
-        out.field("bmp_rib", false)?;
-        project_rib(&self.bmp_rib, None, out)?;
-        out.raw("}\n")
+        self.project_rib_export(out)?;
+        out.raw("\n")
     }
     pub fn encoded_len_bounded(&self, maximum: usize) -> Result<usize> {
         let mut out = Projection::new(None, maximum);

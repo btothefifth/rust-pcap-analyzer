@@ -20,23 +20,20 @@ use crate::model::source::{
     self as bgp_import, GenerationBoundary, ImportContext, ImportContinuityCut, ImportPartition,
     ImportedSourceEventKind, SourceRange,
 };
-use crate::render::claims;
+use crate::render::store::mrt::{record_json, unsupported_rib_evidence_json};
 use crate::rib::adj_rib_in::AdjRibIn;
 use crate::rib::legacy::candidate_state::{
     CandidateState, ImportedBoundary, Observation, PathId, Prefix,
 };
-use crate::store::rib_support::{self, bgp4mp_reset_generation};
+use crate::store::rib_support::bgp4mp_reset_generation;
 use crate::util::require_sha256_hex;
 use crate::wire::{self as bgp, RouteAction, SourceKind};
 use pcap_evidence_core::depth::{bad, Limits};
-use pcap_evidence_core::json::Integer;
 use pcap_evidence_core::sealed::{self, Fault, Label, LabelPolicy, Part};
 use pcap_evidence_core::{json::Json, sha256, Error, ErrorCode, Result};
 use std::{
     collections::{BTreeMap, HashSet},
-    fmt::Write as _,
     fs::File,
-    net::{Ipv4Addr, Ipv6Addr},
     path::Path,
 };
 
@@ -68,22 +65,6 @@ pub struct MrtReplayOptions {
     pub peer_relationship: Option<bgp::PeerRelationship>,
 }
 
-impl MrtStoreReceipt {
-    pub fn json(&self) -> Json {
-        claims::object!([
-            ("schema", SCHEMA.into()),
-            ("source_id", self.source_id.clone().into()),
-            ("checkpoint_id", self.checkpoint_id.clone().into()),
-            ("source_sha256", sha256::hex(&self.source_sha256).into()),
-            ("source_bytes", self.source_bytes.to_string().into()),
-            ("records", self.records.to_string().into()),
-            ("terminal_sha256", sha256::hex(&self.terminal_sha256).into()),
-            ("sealed", true.into()),
-            ..claims::MRT_SOURCE_STORE,
-        ])
-    }
-}
-
 #[derive(Clone, Debug)]
 pub struct CollectorCandidate {
     pub record_index: usize,
@@ -103,46 +84,6 @@ pub struct CollectorCandidate {
     pub observation_index: usize,
     /// Index into the referenced observation's `routes` array.
     pub route_index: usize,
-}
-
-impl CollectorCandidate {
-    pub fn json(&self) -> Json {
-        let mut fields = claims::members!([
-            ("schema", "pcap-evidence.bgp.collector-candidate.v2".into()),
-            ("status", "collector_candidate".into()),
-            ("source_kind", "imported".into()),
-            ("source_id", self.source_id.clone().into()),
-            ("checkpoint_id", self.checkpoint_id.clone().into()),
-            ("record_id", self.record_id.clone().into()),
-            ("session", self.session.clone().into()),
-            ("peer", self.peer.clone().map_or(Json::Null, Json::String)),
-            (
-                "observed_at_ns",
-                self.observed_at_ns
-                    .map_or(Json::Null, |value| value.to_string().into()),
-            ),
-            ("record_index", self.record_index.to_string().into()),
-            ("entry_index", self.entry_index.to_string().into()),
-            (
-                "observation_sha256",
-                sha256::hex(&self.observation_sha256).into(),
-            ),
-            ("prefix", self.prefix.json()),
-            ("action", self.action.as_str().into()),
-            ("ambiguous_attributes", self.ambiguous_attributes.into()),
-            (
-                "observation_index",
-                self.observation_index.to_string().into(),
-            ),
-            ("route_index", self.route_index.to_string().into()),
-            ("direction", Json::Null),
-            ..claims::COLLECTOR_CANDIDATE,
-        ]);
-        if let PathId::Present(path_id) = self.path_id {
-            fields.push(("path_id", path_id.into()));
-        }
-        Json::Object(fields)
-    }
 }
 
 #[derive(Clone, Debug)]
@@ -166,50 +107,9 @@ pub struct Bgp4mpCandidate {
     pub route_index: usize,
 }
 
-impl Bgp4mpCandidate {
-    pub fn json(&self) -> Json {
-        let mut fields = claims::members!([
-            ("schema", "pcap-evidence.bgp.bgp4mp-candidate.v2".into()),
-            ("status", "imported_wire_route_candidate".into()),
-            ("source_kind", "imported".into()),
-            ("source_id", self.source_id.clone().into()),
-            ("checkpoint_id", self.checkpoint_id.clone().into()),
-            ("record_id", self.record_id.clone().into()),
-            ("session", self.session.clone().into()),
-            ("peer", self.peer.clone().map_or(Json::Null, Json::String)),
-            (
-                "observed_at_ns",
-                self.observed_at_ns
-                    .map_or(Json::Null, |value| value.to_string().into()),
-            ),
-            ("record_index", self.record_index.to_string().into()),
-            ("direction", self.direction.into()),
-            ("message_range_start", self.source_range_start.json()),
-            ("message_range_end", self.source_range_end.json()),
-            ("message_sha256", self.message_sha256.clone().into()),
-            (
-                "observation_sha256",
-                sha256::hex(&self.observation_sha256).into(),
-            ),
-            ("prefix", self.prefix.json()),
-            ("action", self.action.as_str().into()),
-            (
-                "observation_index",
-                self.observation_index.to_string().into(),
-            ),
-            ("route_index", self.route_index.to_string().into()),
-            ..claims::BGP4MP_CANDIDATE,
-        ]);
-        if let PathId::Present(path_id) = self.path_id {
-            fields.push(("path_id", path_id.into()));
-        }
-        Json::Object(fields)
-    }
-}
-
 pub struct MrtReplayArchive {
     pub receipt: MrtStoreReceipt,
-    batch: MrtBatch,
+    pub(crate) batch: MrtBatch,
     pub state: CandidateState,
     /// Source-ordered BGP4MP session candidates, reduced by the canonical RIB
     /// owner. Directionless TABLE_DUMP_V2 snapshots never enter this reducer.
@@ -225,7 +125,7 @@ pub struct MrtReplayArchive {
     pub source_events: Vec<ImportedSourceEvent>,
     pub opaque_records: u64,
     pub unsupported_rib_entries: u64,
-    unsupported_rib_entry_evidence: Vec<Json>,
+    pub(crate) unsupported_rib_entry_evidence: Vec<Json>,
     pub bgp4mp_messages: u64,
     pub bgp4mp_state_changes: u64,
 }
@@ -235,67 +135,6 @@ impl MrtReplayArchive {
     /// source-bound evidence cannot become stale through caller mutation.
     pub fn batch(&self) -> &MrtBatch {
         &self.batch
-    }
-
-    pub fn json(&self) -> Json {
-        claims::object!([
-            ("schema", REPLAY_SCHEMA.into()),
-            ("receipt", self.receipt.json()),
-            ("adapter_schema", self.batch.schema.into()),
-            ("fresh_process_reduction", true.into()),
-            ..claims::MRT_REPLAY,
-            (
-                "bgp4mp_peer_relationship",
-                self.peer_relationship
-                    .map_or("unknown", crate::wire::PeerRelationship::as_str)
-                    .into(),
-            ),
-            (
-                "bgp4mp_peer_relationship_basis",
-                if self.peer_relationship.is_some() {
-                    "explicit_configuration"
-                } else {
-                    "default_unknown"
-                }
-                .into(),
-            ),
-            (
-                "bgp4mp_peer_relationship_scope",
-                "all_sessions_in_this_replay".into(),
-            ),
-            (
-                "collector_candidates",
-                Json::array(self.candidates.iter().map(CollectorCandidate::json)),
-            ),
-            (
-                "bgp4mp_candidates",
-                Json::array(self.bgp4mp_candidates.iter().map(Bgp4mpCandidate::json)),
-            ),
-            (
-                "bgp4mp_events",
-                Json::array(self.bgp4mp_events.iter().map(|event| event.json().clone())),
-            ),
-            ("candidate_state", self.state.json()),
-            ("bgp4mp_adj_rib_in", self.bgp4mp_rib_json(None)),
-            (
-                "record_summaries",
-                Json::array(self.batch.records.iter().map(record_json)),
-            ),
-            ("opaque_records", self.opaque_records.to_string().into()),
-            (
-                "unsupported_rib_entries",
-                self.unsupported_rib_entries.to_string().into(),
-            ),
-            (
-                "unsupported_rib_entry_evidence",
-                Json::array(self.unsupported_rib_entry_evidence.iter().cloned()),
-            ),
-            ("bgp4mp_messages", self.bgp4mp_messages.to_string().into()),
-            (
-                "bgp4mp_state_changes",
-                self.bgp4mp_state_changes.to_string().into(),
-            ),
-        ])
     }
 
     pub fn session_candidates(&self, session: &str) -> Vec<&CollectorCandidate> {
@@ -714,68 +553,6 @@ struct UnsupportedRibEvidencePlan {
     work_units: usize,
 }
 
-fn unsupported_rib_evidence_json(
-    record_index: usize,
-    entry_index: usize,
-    record: &MrtRecord,
-    rib: &Rib,
-    attribute_bytes: usize,
-    attribute_sha256: &str,
-) -> Json {
-    let address = match (rib.prefix.afi, rib.prefix.address.as_slice()) {
-        (1, [a, b, c, d]) => Ipv4Addr::new(*a, *b, *c, *d).to_string(),
-        (2, octets) if octets.len() == 16 => {
-            let mut bytes = [0; 16];
-            bytes.copy_from_slice(octets);
-            Ipv6Addr::from(bytes).to_string()
-        }
-        _ => {
-            let mut address = String::new();
-            for byte in &rib.prefix.address {
-                let _ = write!(&mut address, "{byte:02x}");
-            }
-            address
-        }
-    };
-    Json::object([
-        (
-            "semantic_identity_status",
-            Json::object([
-                ("schema", bgp::SEMANTIC_IDENTITY_SCHEMA.into()),
-                ("completeness", "opaque_only".into()),
-                ("fingerprint_sha256", Json::Null),
-                ("reason", "path_attribute_semantics_not_normalized".into()),
-                ("candidate_admitted", false.into()),
-            ]),
-        ),
-        (
-            "route_key",
-            Json::object([
-                ("afi", rib.afi.into()),
-                ("safi", rib.safi.into()),
-                ("length", rib.prefix.length.into()),
-                ("address", address.into()),
-            ]),
-        ),
-        (
-            "source_record",
-            Json::object([
-                ("record_index", record_index.json()),
-                ("record_offset", record.offset.to_string().into()),
-                ("record_sha256", record.sha256.clone().into()),
-                ("entry_index", entry_index.json()),
-            ]),
-        ),
-        (
-            "attribute_block",
-            Json::object([
-                ("byte_length", attribute_bytes.json()),
-                ("block_sha256", attribute_sha256.into()),
-            ]),
-        ),
-    ])
-}
-
 fn preflight_unsupported_rib_evidence(
     batch: &MrtBatch,
     candidates: &[CollectorCandidate],
@@ -1111,62 +888,6 @@ fn record_time_ns(record: &crate::import::mrt::container::MrtRecord) -> Option<i
     seconds.checked_add(microseconds)
 }
 
-fn record_json(record: &crate::import::mrt::container::MrtRecord) -> Json {
-    let body = match &record.body {
-        MrtBody::PeerIndex(table) => Json::object([
-            ("kind", "peer_index".into()),
-            ("peers", table.peers.len().to_string().into()),
-        ]),
-        MrtBody::Rib(rib) => Json::object([
-            ("kind", "rib".into()),
-            ("sequence", rib.sequence.into()),
-            ("prefix", rib.prefix.json()),
-            ("entries", rib.entries.len().to_string().into()),
-            (
-                "peer_table_offset",
-                rib.peer_table_offset.to_string().into(),
-            ),
-        ]),
-        MrtBody::Bgp4mp(message) => {
-            let (payload, old, new) = match message.payload {
-                Bgp4mpPayload::Message(_) => ("message", Json::Null, Json::Null),
-                Bgp4mpPayload::State { old, new } => ("state_change", old.into(), new.into()),
-            };
-            Json::object([
-                ("kind", "bgp4mp".into()),
-                ("peer_asn", message.peer_asn.into()),
-                ("local_asn", message.local_asn.into()),
-                ("peer_address", message.peer_address.to_string().into()),
-                ("local_address", message.local_address.to_string().into()),
-                ("locally_generated", message.locally_generated.into()),
-                ("add_path", message.add_path.into()),
-                ("payload", payload.into()),
-                ("old_state", old),
-                ("new_state", new),
-            ])
-        }
-        MrtBody::Opaque { reason, bytes } => Json::object([
-            ("kind", "opaque".into()),
-            ("reason", (*reason).into()),
-            ("retained_bytes", bytes.len().to_string().into()),
-        ]),
-    };
-    Json::object([
-        ("schema", "pcap-evidence.bgp.mrt-record-summary.v1".into()),
-        ("offset", record.offset.to_string().into()),
-        ("length", record.length.into()),
-        ("record_type", record.record_type.into()),
-        ("subtype", record.subtype.into()),
-        ("seconds", record.time.seconds.into()),
-        (
-            "microseconds",
-            record.time.microseconds.map_or(Json::Null, Json::from),
-        ),
-        ("sha256", record.sha256.clone().into()),
-        ("body", body),
-    ])
-}
-
 const STORE: sealed::Format = sealed::Format {
     magic: MAGIC,
     version: VERSION,
@@ -1468,7 +1189,7 @@ impl MrtReplayArchive {
     /// Offline session candidates rebuilt from exact source records. Context,
     /// source clock, trust labels and full witnesses remain in candidate_state.
     pub fn bgp4mp_rib_json(&self, session: Option<&str>) -> Json {
-        rib_support::rib_json(&self.bgp4mp_rib, session)
+        crate::render::store::rib::rib_json(&self.bgp4mp_rib, session)
     }
 }
 

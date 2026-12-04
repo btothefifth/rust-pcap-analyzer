@@ -8,6 +8,7 @@ use crate::model::source::{
     ClockPolicy, GenerationBoundary, ImportContext, ObservationClock, SourceBatch, SourceRange,
 };
 use crate::render::claims;
+use crate::render::import::{bmp_event, BmpEventDocument};
 use crate::render::route_evidence_v2 as render;
 use crate::rib::legacy::candidate_state::{
     ImportedBoundary, ImportedObservation, ImportedUpdate, Source as ObservationSource,
@@ -18,7 +19,6 @@ use crate::wire::{
     Source, SourceKind, UpdateAction,
 };
 use pcap_evidence_core::depth::{bad, Limits};
-use pcap_evidence_core::json::Integer;
 use pcap_evidence_core::{json::Json, Error, ErrorCode, Result};
 use std::collections::BTreeMap;
 
@@ -499,35 +499,17 @@ pub(crate) fn replay_record(
             details = Json::object([("affected_scopes", scopes)]);
         }
     }
-    let rendered = claims::object!([
-        ("schema", "pcap-evidence.bgp.bmp-event.v2".into()),
-        ("source_id", batch.source.source_id.clone().into()),
-        ("checkpoint_id", batch.source.checkpoint_id.clone().into()),
-        ("batch_sha256", batch.sha256.clone().into()),
-        ("record_index", index.json()),
-        (
-            "record_range",
-            bgp_bmp::range_json(&batch.record_range(record)),
-        ),
-        ("message_type", record.message_type.into()),
-        (
-            "session",
-            session_label.clone().map_or(Json::Null, Json::String),
-        ),
-        ("generation", generation.json()),
-        (
-            "peer",
-            record.peer.as_ref().map_or(Json::Null, BmpPeer::json),
-        ),
-        ("status", status.into()),
-        ("issues", Json::array(issues.into_iter().map(Json::from))),
-        (
-            "monitor_coverage_uncertain",
-            state.monitor_coverage_uncertain.into(),
-        ),
-        ("detail", details),
-        ..claims::BMP_EVENT,
-    ]);
+    let rendered = bmp_event(BmpEventDocument {
+        batch,
+        index,
+        record,
+        session: session_label.clone(),
+        generation,
+        status,
+        issues,
+        monitor_coverage_uncertain: state.monitor_coverage_uncertain,
+        detail: details,
+    });
     Ok(ReplayRecord {
         event: BmpEvent {
             session: session_label,

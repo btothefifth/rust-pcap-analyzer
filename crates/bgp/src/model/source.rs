@@ -17,7 +17,7 @@ pub enum ClockPolicy {
     IngestionLabel,
 }
 impl ClockPolicy {
-    fn name(self) -> &'static str {
+    pub(crate) fn name(self) -> &'static str {
         match self {
             Self::Unknown => "unknown",
             Self::SourceLabel => "source_label",
@@ -125,7 +125,7 @@ pub struct GenerationBoundary {
 pub(crate) fn optional(s: &Option<String>) -> Json {
     s.clone().map_or(Json::Null, Json::String)
 }
-fn optional_number(n: Option<u64>) -> Json {
+pub(crate) fn optional_number(n: Option<u64>) -> Json {
     n.map_or(Json::Null, |v| v.to_string().into())
 }
 fn optional_u64(v: &Json) -> Result<Option<u64>> {
@@ -192,13 +192,6 @@ impl SourceBatch {
             ));
         }
         Ok(())
-    }
-    fn json(&self) -> Json {
-        Json::object([
-            ("batch_id", optional(&self.batch_id)),
-            ("sha256", optional(&self.sha256)),
-            ("byte_length", optional_number(self.byte_length)),
-        ])
     }
     fn from_json(v: &Json) -> Result<Self> {
         exact_keys(v, &["batch_id", "sha256", "byte_length"])?;
@@ -347,44 +340,6 @@ impl ImportContext {
         tree_budget(&raw, l)?;
         raw.encode_bounded(l.input_bytes.min(l.output_bytes))?;
         Ok(())
-    }
-    pub(crate) fn json(&self) -> Json {
-        claims::object!([
-            ("schema", CONTEXT_SCHEMA.into()),
-            ("source_id", self.source_id.clone().into()),
-            ("source_schema", self.source_schema.clone().into()),
-            ("source_version", optional(&self.source_version)),
-            (
-                "clock",
-                claims::object!([
-                    ("policy", self.clock.policy.name().into()),
-                    ("clock_id", optional(&self.clock.clock_id)),
-                    (
-                        "reported_uncertainty_ns",
-                        optional_number(self.clock.reported_uncertainty_ns),
-                    ),
-                    ..claims::IMPORT_CLOCK,
-                ]),
-            ),
-            ("batch", self.batch.json()),
-            ("checkpoint_id", self.checkpoint_id.clone().into()),
-            ("session", self.session.clone().into()),
-            ("generation", self.generation.to_string().into()),
-            ("direction", self.direction.map_or(Json::Null, Json::from)),
-            ("peer", optional(&self.peer)),
-            ("local", optional(&self.local)),
-            (
-                "provenance",
-                Json::array(self.provenance.iter().map(|s| {
-                    Json::object([
-                        ("start", s.start.to_string().into()),
-                        ("end", s.end.to_string().into()),
-                        ("sha256", optional(&s.sha256)),
-                    ])
-                })),
-            ),
-            ..claims::IMPORT_CONTEXT,
-        ])
     }
     pub fn to_json(&self, l: &Limits) -> Result<Json> {
         self.validate(l)?;

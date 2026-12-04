@@ -3,13 +3,13 @@
 //! Earlier rows remain provisional on any error; the caller owns publication.
 //! No decoder state, RIB history, or resume cursor crosses a checkpoint.
 use crate::budget::Meter;
-use crate::render::claims;
-use crate::rib::legacy::candidate_state::{Observation, ObservationKind, PathId};
+use crate::render::persisted::evidence as render;
+use crate::rib::legacy::candidate_state::{Observation, ObservationKind};
 use crate::store::mrt_blob::MrtReplayOptions;
 use crate::store::mrt_stream::{verify_stream, MrtStreamLimits, StreamReceipt};
 use crate::store::mrt_stream_visit::{visit_verified, StreamEvent};
 use crate::util::{add_capped as add, is_sha256_hex, text_at, value_at};
-use crate::wire::{self as bgp, PeerRelationship, RouteAction};
+use crate::wire::{PeerRelationship, RouteAction};
 use pcap_evidence_core::depth::{bad, Limits};
 use pcap_evidence_core::{json::Json, sha256, Error, Result};
 use std::{fs::File, io::Write, path::PathBuf};
@@ -127,13 +127,13 @@ impl ClockScope {
             Self::AllSourceClocks => true,
         }
     }
-    fn label(&self) -> &str {
+    pub(crate) fn label(&self) -> &str {
         match self {
             Self::Source(source) => source,
             Self::AllSourceClocks => ALL_SOURCE_CLOCKS,
         }
     }
-    fn kind(&self) -> &'static str {
+    pub(crate) fn kind(&self) -> &'static str {
         match self {
             Self::Source(_) => "source",
             Self::AllSourceClocks => "all_source_clocks",
@@ -170,30 +170,6 @@ impl WindowQuery {
         }
         Ok(())
     }
-    pub fn json(&self) -> Json {
-        claims::object!([
-            ("time_basis", self.time_basis.name().into()),
-            ("clock_scope", self.clock_scope.label().into()),
-            ("clock_scope_kind", self.clock_scope.kind().into()),
-            (
-                "clock_scope_semantics",
-                "independent_source_checkpoint_labels".into(),
-            ),
-            ("start_ns", self.start_ns.to_string().into()),
-            ("end_ns", self.end_ns.to_string().into()),
-            ("interval", "half_open".into()),
-            ..claims::EVIDENCE_WINDOW,
-            (
-                "asn",
-                self.asn.map_or(Json::Null, |selector| {
-                    Json::object([
-                        ("number", selector.asn.into()),
-                        ("role", selector.role.name().into()),
-                    ])
-                }),
-            ),
-        ])
-    }
 }
 
 /// Navigation paths are supplied separately and never determine identity.
@@ -212,26 +188,6 @@ pub struct SequenceEntry {
     pub entry_digest: String,
 }
 impl SequenceEntry {
-    fn payload(&self) -> Json {
-        Json::object([
-            ("ordinal", self.ordinal.to_string().into()),
-            ("source_id", self.source_id.clone().into()),
-            ("checkpoint_id", self.checkpoint_id.clone().into()),
-            ("source_sha256", self.source_sha256.clone().into()),
-            ("source_bytes", self.source_bytes.to_string().into()),
-            ("record_count", self.record_count.to_string().into()),
-            ("final_chain", self.final_chain.clone().into()),
-            ("store_seal", self.store_seal.clone().into()),
-            ("predecessor_digest", self.predecessor_digest.clone().into()),
-        ])
-    }
-    pub fn json(&self) -> Json {
-        let Json::Object(mut fields) = self.payload() else {
-            unreachable!()
-        };
-        fields.push(("entry_digest", self.entry_digest.clone().into()));
-        Json::Object(fields)
-    }
     fn matches(&self, receipt: &StreamReceipt) -> bool {
         self.source_id == receipt.source.source_id
             && self.checkpoint_id == receipt.source.checkpoint_id
@@ -248,18 +204,6 @@ pub struct SourceSequence {
     pub sequence_digest: String,
 }
 impl SourceSequence {
-    pub fn json(&self) -> Json {
-        Json::object([
-            ("schema", SEQUENCE_SCHEMA.into()),
-            ("ordering", "caller_file_order".into()),
-            ("independent_checkpoints", true.into()),
-            (
-                "entries",
-                Json::array(self.entries.iter().map(SequenceEntry::json)),
-            ),
-            ("sequence_digest", self.sequence_digest.clone().into()),
-        ])
-    }
     pub fn validate(&self, limits: &EvidenceLimits) -> Result<()> {
         limits.validate()?;
         if self.entries.is_empty() || self.entries.len() > limits.checkpoints {
@@ -346,40 +290,6 @@ pub struct Coverage {
     pub witnesses: Vec<Json>,
     pub witnesses_truncated: u64,
 }
-impl Coverage {
-    pub fn json(&self) -> Json {
-        Json::object([
-            ("records", self.records.to_string().into()),
-            ("rows", self.rows.to_string().into()),
-            ("observations", self.observations.to_string().into()),
-            ("route_free", self.route_free.to_string().into()),
-            ("opaque", self.opaque.to_string().into()),
-            ("rejected", self.rejected.to_string().into()),
-            ("quarantined", self.quarantined.to_string().into()),
-            ("unsupported", self.unsupported.to_string().into()),
-            ("unknown_time", self.unknown_time.to_string().into()),
-            (
-                "unknown_mrt_record_time",
-                self.unknown_mrt_record_time.to_string().into(),
-            ),
-            ("unknown_asn", self.unknown_asn.to_string().into()),
-            ("selected", self.selected.to_string().into()),
-            (
-                "timestamp_regressions",
-                self.timestamp_regressions.to_string().into(),
-            ),
-            ("witnesses", Json::array(self.witnesses.iter().cloned())),
-            (
-                "witnesses_truncated",
-                self.witnesses_truncated.to_string().into(),
-            ),
-            (
-                "count_unit",
-                "rows_except_records_unknown_mrt_record_time_and_timestamp_regressions".into(),
-            ),
-        ])
-    }
-}
 #[derive(Clone, Debug)]
 pub struct EvidenceManifest {
     pub comparison_fields: ComparisonFields,
@@ -391,60 +301,6 @@ pub struct EvidenceManifest {
     pub replay_relationship: String,
     pub window: Option<WindowQuery>,
     pub semantic_identity: String,
-}
-impl EvidenceManifest {
-    fn payload(&self) -> Json {
-        let mut payload = claims::object!([
-            (
-                "schema",
-                if self.comparison_fields == ComparisonFields::Legacy {
-                    MANIFEST_SCHEMA
-                } else {
-                    MANIFEST_SCHEMA_V2
-                }
-                .into(),
-            ),
-            ("complete", true.into()),
-            ("rows", self.rows.to_string().into()),
-            ("rows_bytes", self.rows_bytes.to_string().into()),
-            ("rows_sha256", self.rows_sha256.clone().into()),
-            (
-                "rows_digest_scope",
-                "exact_ndjson_rows_including_newlines_excluding_manifest".into(),
-            ),
-            ("sequence", self.sequence.json()),
-            ("semantic_profile", bgp::SEMANTIC_IDENTITY_SCHEMA.into()),
-            (
-                "replay_relationship",
-                self.replay_relationship.clone().into(),
-            ),
-            (
-                "window",
-                self.window.as_ref().map_or(Json::Null, WindowQuery::json),
-            ),
-            ("coverage", self.coverage.json()),
-            ..claims::EVIDENCE_MANIFEST,
-            ("resume_cursor_supported", false.into()),
-        ]);
-        if self.comparison_fields == ComparisonFields::PerFieldV2 {
-            let Json::Object(fields) = &mut payload else {
-                unreachable!()
-            };
-            fields.push(("comparison_fields", "per-field-v2".into()));
-            fields.push((
-                "field_availability_schema",
-                FIELD_AVAILABILITY_SCHEMA.into(),
-            ));
-        }
-        payload
-    }
-    pub fn json(&self) -> Json {
-        let Json::Object(mut fields) = self.payload() else {
-            unreachable!()
-        };
-        fields.push(("semantic_identity", self.semantic_identity.clone().into()));
-        Json::Object(fields)
-    }
 }
 
 /// Verify a bounded list in caller order. Serialized sequence entries never
@@ -828,12 +684,12 @@ fn export_inner<W: Write>(
 }
 
 /// One row's derived times and its window classification.
-struct RowClass {
-    observation_time: Option<i128>,
-    originated: Option<i128>,
-    time_disposition: Option<&'static str>,
-    asn_disposition: Option<&'static str>,
-    selected: bool,
+pub(crate) struct RowClass {
+    pub(crate) observation_time: Option<i128>,
+    pub(crate) originated: Option<i128>,
+    pub(crate) time_disposition: Option<&'static str>,
+    pub(crate) asn_disposition: Option<&'static str>,
+    pub(crate) selected: bool,
 }
 
 fn row_json(
@@ -843,89 +699,18 @@ fn row_json(
     mode: ComparisonFields,
     limits: &Limits,
 ) -> Result<Json> {
-    let RowClass {
-        observation_time,
-        originated,
-        time_disposition,
-        asn_disposition,
-        selected,
-    } = *class;
-    let mut row = claims::object!([
-        (
-            "schema",
-            if mode == ComparisonFields::Legacy {
-                ROW_SCHEMA
-            } else {
-                ROW_SCHEMA_V2
-            }
-            .into(),
-        ),
-        ("provisional", true.into()),
-        ("sequence_ordinal", entry.ordinal.to_string().into()),
-        ("source_id", entry.source_id.clone().into()),
-        ("checkpoint_id", entry.checkpoint_id.clone().into()),
-        ("source_sha256", entry.source_sha256.clone().into()),
-        ("full_source_bytes", entry.source_bytes.to_string().into()),
-        ("store_seal", entry.store_seal.clone().into()),
-        ("record_ordinal", event.record_ordinal.to_string().into()),
-        ("record_offset", event.record_offset.to_string().into()),
-        ("record_bytes", event.record_bytes.to_string().into()),
-        ("record_type", event.record_type.into()),
-        ("subtype", event.subtype.into()),
-        ("record_sha256", event.record_sha256.into()),
-        (
-            "entry_index",
-            event
-                .entry_index
-                .map_or(Json::Null, |value| value.to_string().into()),
-        ),
-        (
-            "mrt_record_time",
-            Json::object([
-                ("seconds", event.time.seconds.into()),
-                (
-                    "microseconds",
-                    event.time.microseconds.map_or(Json::Null, Json::from),
-                ),
-                ("validity", mrt_time_validity(event).into()),
-                (
-                    "precision",
-                    match mrt_time_validity(event) {
-                        "seconds" => "seconds",
-                        "microseconds" => "microseconds",
-                        _ => "unknown",
-                    }
-                    .into(),
-                ),
-                ("time_ns", optional_integer(mrt_ns(event))),
-            ]),
-        ),
-        ("rib_originated_time_ns", optional_integer(originated)),
-        ("observation_time_ns", optional_integer(observation_time)),
-        ("event", event.event.clone()),
-        (
-            "observation",
-            event.observation.cloned().unwrap_or(Json::Null),
-        ),
-        (
-            "window_disposition",
-            time_disposition.map_or(Json::Null, Json::from),
-        ),
-        (
-            "asn_disposition",
-            asn_disposition.map_or(Json::Null, Json::from),
-        ),
-        ("selected", selected.into()),
-        ..claims::EVIDENCE_ROW,
-    ]);
-    if mode == ComparisonFields::PerFieldV2 {
-        let declaration = route_field_availability(entry, event, limits)?;
-        let Json::Object(fields) = &mut row else {
-            unreachable!()
-        };
-        fields.push(("field_availability", declaration));
-    }
-    Ok(row)
+    let field_availability = if mode == ComparisonFields::PerFieldV2 {
+        Some(route_field_availability(entry, event, limits)?)
+    } else {
+        None
+    };
+    Ok(render::evidence_row(
+        entry,
+        event,
+        class,
+        mode,
+        field_availability,
+    ))
 }
 
 /// Derive availability from the validated producer DTO, never semantic completeness.
@@ -986,42 +771,17 @@ fn route_field_availability(
                 if !matches!((prefix.afi, prefix.safi), (1 | 2, 1 | 2)) {
                     status = "incomplete";
                 }
-                let path_id = match route.path_id() {
-                    PathId::Absent => Json::Null,
-                    PathId::Present(value) => value.into(),
-                };
-                routes.push(Json::object([
-                    ("route_index", index.to_string().into()),
-                    ("action", route.action().as_str().into()),
-                    ("prefix", prefix.json()),
-                    ("path_id", path_id),
-                ]));
+                routes.push(render::field_availability_route(index, route));
             }
         }
     }
-    Ok(Json::object([
-        ("schema", FIELD_AVAILABILITY_SCHEMA.into()),
-        (
-            "source_reference",
-            Json::object([
-                ("sequence_ordinal", entry.ordinal.to_string().into()),
-                ("source_sha256", entry.source_sha256.clone().into()),
-                ("store_seal", entry.store_seal.clone().into()),
-                ("record_ordinal", event.record_ordinal.to_string().into()),
-                ("record_offset", event.record_offset.to_string().into()),
-                ("record_sha256", event.record_sha256.into()),
-                (
-                    "entry_index",
-                    event
-                        .entry_index
-                        .map_or(Json::Null, |value| value.to_string().into()),
-                ),
-            ]),
-        ),
-        ("route_projection_complete", projection_complete.into()),
-        ("status", status.into()),
-        ("routes", Json::Array(routes)),
-    ]))
+    Ok(render::route_field_availability(
+        entry,
+        event,
+        projection_complete,
+        status,
+        routes,
+    ))
 }
 
 fn classify(
@@ -1185,7 +945,7 @@ impl Budget {
 fn increment(value: u64) -> Result<u64> {
     add(value, 1, u64::MAX, "bgp_evidence_count")
 }
-fn mrt_time_validity(event: &StreamEvent<'_>) -> &'static str {
+pub(crate) fn mrt_time_validity(event: &StreamEvent<'_>) -> &'static str {
     if event.record_type != 17 {
         "seconds"
     } else {
@@ -1196,7 +956,7 @@ fn mrt_time_validity(event: &StreamEvent<'_>) -> &'static str {
         }
     }
 }
-fn mrt_ns(event: &StreamEvent<'_>) -> Option<i128> {
+pub(crate) fn mrt_ns(event: &StreamEvent<'_>) -> Option<i128> {
     let seconds = i128::from(event.time.seconds) * 1_000_000_000;
     if event.record_type != 17 {
         Some(seconds)
@@ -1207,9 +967,6 @@ fn mrt_ns(event: &StreamEvent<'_>) -> Option<i128> {
             .filter(|value| *value < 1_000_000)
             .map(|value| seconds + i128::from(value) * 1000)
     }
-}
-fn optional_integer(value: Option<i128>) -> Json {
-    value.map_or(Json::Null, |value| value.to_string().into())
 }
 fn integer(value: &Json) -> Option<i128> {
     match value {

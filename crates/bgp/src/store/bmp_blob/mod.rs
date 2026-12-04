@@ -1,14 +1,12 @@
 //! Sealed raw BMP file evidence. Fresh replay always verifies and reparses bytes.
-use crate::import::bmp::container::{self as bgp_bmp, BmpBatch, BmpLimits, BmpSource};
+use crate::import::bmp::container::{BmpBatch, BmpLimits, BmpSource};
 use crate::import::event::BmpEvent;
 use crate::model::source::ImportContext;
-use crate::render::claims;
 use crate::rib::adj_rib_in::{AdjRibIn, RibEvent, RibEventKind, RibScope};
 use crate::rib::legacy::candidate_state::CandidateState;
 use crate::session::observer::SourcePartition;
 use crate::wire::PeerRelationship;
 use pcap_evidence_core::depth::{bad, Limits};
-use pcap_evidence_core::json::Integer;
 use pcap_evidence_core::sealed::{self, Fault, LabelPolicy};
 use pcap_evidence_core::{json::Json, sha256, Error, ErrorCode, Result};
 use std::fs::File;
@@ -36,20 +34,6 @@ pub struct BmpStoreReceipt {
     pub terminal_sha256: [u8; 32],
     pub records: u64,
 }
-impl BmpStoreReceipt {
-    pub fn json(&self) -> Json {
-        claims::object!([
-            ("schema", SCHEMA.into()),
-            ("source_id", self.source_id.clone().into()),
-            ("checkpoint_id", self.checkpoint_id.clone().into()),
-            ("source_sha256", sha256::hex(&self.source_sha256).into()),
-            ("source_bytes", self.source_bytes.json()),
-            ("terminal_sha256", sha256::hex(&self.terminal_sha256).into()),
-            ("records", self.records.json()),
-            ..claims::BMP_SOURCE_STORE,
-        ])
-    }
-}
 pub struct BmpReplayArchive {
     pub receipt: BmpStoreReceipt,
     pub state: CandidateState,
@@ -59,7 +43,7 @@ pub struct BmpReplayArchive {
     pub bmp_events: Vec<BmpEvent>,
     pub source_events: Vec<crate::import::context::ImportedSourceEvent>,
     pub peer_relationship: Option<PeerRelationship>,
-    batch: BmpBatch,
+    pub(crate) batch: BmpBatch,
 }
 impl BmpReplayArchive {
     pub fn batch(&self) -> &BmpBatch {
@@ -86,78 +70,10 @@ impl BmpReplayArchive {
     }
     /// Convenience tree construction, outside the bounded output method contract.
     pub fn bmp_rib_json(&self, session: Option<&str>) -> Json {
-        crate::store::rib_support::rib_json(&self.bmp_rib, session)
-    }
-    /// Convenience tree construction; use borrowed bounded writers for publication.
-    pub fn json(&self) -> Json {
-        claims::object!([
-            ("schema", REPLAY_SCHEMA.into()),
-            ("receipt", self.receipt.json()),
-            ("adapter_schema", bgp_bmp::SCHEMA.into()),
-            ("fresh_process_reduction", true.into()),
-            ..claims::BMP_REPLAY,
-            (
-                "bmp_peer_relationship",
-                self.peer_relationship
-                    .map_or("unknown", PeerRelationship::as_str)
-                    .into(),
-            ),
-            (
-                "bmp_peer_relationship_basis",
-                if self.peer_relationship.is_some() {
-                    "explicit_configuration"
-                } else {
-                    "default_unknown"
-                }
-                .into(),
-            ),
-            (
-                "bmp_peer_relationship_scope",
-                "all_sessions_in_this_replay".into(),
-            ),
-            ("candidate_state", self.state.json()),
-            ("bmp_rib", self.bmp_rib_json(None)),
-            (
-                "bmp_events",
-                Json::array(self.bmp_events.iter().map(|event| event.json().clone())),
-            ),
-        ])
-    }
-    /// Convenience tree construction; normal queries use the bounded writer.
-    pub fn session_query_json(&self, session: &str) -> Result<Json> {
-        let observations = self
-            .state
-            .observations()
-            .iter()
-            .enumerate()
-            .filter(|(_, o)| o.source().session.as_deref() == Some(session))
-            .map(|(index, o)| {
-                Json::object([
-                    ("observation_index", index.json()),
-                    ("observation_sha256", sha256::hex(&o.sha256()).into()),
-                    ("normalized_observation", o.normalized().clone()),
-                ])
-            });
-        Ok(claims::object!([
-            ("schema", "pcap-evidence.bgp.bmp-candidate-query.v2".into()),
-            ("receipt", self.receipt.json()),
-            ("session", session.into()),
-            ("bmp_rib", self.bmp_rib_json(Some(session))),
-            (
-                "bmp_events",
-                Json::array(
-                    self.bmp_events
-                        .iter()
-                        .filter(|event| event_matches(event, session))
-                        .map(|event| event.json().clone()),
-                ),
-            ),
-            ("observations", Json::array(observations)),
-            ..claims::BMP_CANDIDATE_QUERY,
-        ]))
+        crate::render::store::rib::rib_json(&self.bmp_rib, session)
     }
 }
-fn event_matches(event: &BmpEvent, session: &str) -> bool {
+pub(crate) fn event_matches(event: &BmpEvent, session: &str) -> bool {
     if let Some(scopes) = &event.affected_scopes {
         // An explicit inventory owns membership, including an empty inventory.
         // A base label must not admit a policy stream first seen after this cut.

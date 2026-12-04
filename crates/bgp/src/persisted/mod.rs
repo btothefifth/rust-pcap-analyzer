@@ -11,6 +11,7 @@ use crate::import::bmp::container as bgp_bmp;
 use crate::import::mrt::container::MrtLimits;
 use crate::model::source::ObservationClock;
 use crate::render::claims;
+use crate::render::persisted::{self as render, occurrence_reference};
 use crate::rib::adj_rib_in::{RouteKey, RouteStatus, VersionDisposition};
 use crate::rib::legacy::candidate_state::{Observation, Prefix};
 use crate::session::observer::{Family, PartitionKind};
@@ -445,9 +446,9 @@ impl RouteRow {
 pub struct VerifiedStore {
     receipt: Json,
     digest: String,
-    namespace: String,
+    pub(crate) namespace: String,
     rows: Vec<RouteRow>,
-    observations: Vec<Observation>,
+    pub(crate) observations: Vec<Observation>,
     /// Every source event as rendered, in the order of the kind's typed events.
     source_events: Vec<Json>,
     kind: KindEvidence,
@@ -734,20 +735,11 @@ impl VerifiedStore {
                         }
                         let capture = captured_observation_evidence.get(oi);
                         let clock = observation_clock(o, &namespace);
-                        let mut occurrence_ref =
-                            occurrence_reference(o, ri, &entry.key, capture, &namespace, &clock);
-                        if let Json::Object(fields) = &mut occurrence_ref {
-                            if let Some((_, schema)) =
-                                fields.iter_mut().find(|(key, _)| *key == "schema")
-                            {
-                                *schema = "pcap-evidence.bgp.route-occurrence-reference.v4".into();
-                            }
-                            let mut native_origin = origin.json();
-                            if let Json::Object(origin_fields) = &mut native_origin {
-                                origin_fields.push(("version_index", version_index.json()));
-                            }
-                            fields.push(("native_origin", native_origin));
-                        }
+                        let occurrence_ref = render::native_occurrence_reference(
+                            occurrence_reference(o, ri, &entry.key, capture, &namespace, &clock),
+                            origin,
+                            version_index,
+                        );
                         if version.disposition == VersionDisposition::Current {
                             current_witnesses.push(sha256::hex(&o.sha256()));
                         }
@@ -1006,7 +998,7 @@ impl VerifiedStore {
                 })
         })
     }
-    fn occurrence_id(&self, oi: usize) -> String {
+    pub(crate) fn occurrence_id(&self, oi: usize) -> String {
         observation_occurrence_id(
             &self.observations[oi],
             self.captured_observation_evidence().get(oi),
@@ -1043,12 +1035,7 @@ impl VerifiedStore {
         }
         limits.validate()?;
         preflight_envelope(self, limits)?;
-        let empty = claims::object!([
-            ("schema", "pcap-evidence.bgp.persisted-query.v3".into()),
-            ("store", self.reference()),
-            ("routes", Json::array([])),
-            ..claims::PERSISTED_QUERY,
-        ]);
+        let empty = render::persisted_query_v3(self.reference(), Json::array([]));
         let (row_bytes, _) = preflight_output_rows(
             self.rows
                 .iter()
@@ -1074,15 +1061,7 @@ impl VerifiedStore {
                 .filter(|r| query.matches(r, &self.observations))
                 .map(RouteRow::json),
         );
-        bounded_output(
-            claims::object!([
-                ("schema", "pcap-evidence.bgp.persisted-query.v3".into()),
-                ("store", self.reference()),
-                ("routes", rows),
-                ..claims::PERSISTED_QUERY,
-            ]),
-            limits,
-        )
+        bounded_output(render::persisted_query_v3(self.reference(), rows), limits)
     }
     /// Named evidence-closure projection; legacy query output remains v1.
     pub fn query_evidence(&self, query: &Query, limits: &Limits) -> Result<String> {
@@ -1302,26 +1281,14 @@ impl VerifiedStore {
                 limits,
             )?;
         }
-        let mut envelope_fields = claims::members!([
-            (
-                "schema",
-                if evidence_profile {
-                    "pcap-evidence.bgp.persisted-policy-result.v6"
-                } else {
-                    "pcap-evidence.bgp.persisted-policy-result.v5"
-                }
-                .into(),
-            ),
-            ("store", self.reference()),
-            ("policy_results", Json::array([])),
-            ("alternatives", Json::array([])),
-            ..claims::PERSISTED_POLICY_RESULT,
-        ]);
-        if evidence_profile {
-            envelope_fields.push(("selector_coverage", coverage.clone()));
-            envelope_fields.push(("selectors", selectors.clone()));
-        }
-        let envelope = Json::Object(envelope_fields);
+        let envelope = render::persisted_policy_result(
+            evidence_profile,
+            self.reference(),
+            Json::array([]),
+            Json::array([]),
+            coverage.clone(),
+            selectors.clone(),
+        );
         let (row_bytes, mut output_nodes) = preflight_output_rows(
             self.rows
                 .iter()
@@ -1477,40 +1444,29 @@ impl VerifiedStore {
             encoded.push(result.to_json());
         }
         // The typed library results preserve their schema inside the sealed wrapper.
-        let mut fields = claims::members!([
-            (
-                "schema",
-                if evidence_profile {
-                    "pcap-evidence.bgp.persisted-policy-result.v6"
-                } else {
-                    "pcap-evidence.bgp.persisted-policy-result.v5"
-                }
-                .into(),
+        let alternatives = Json::array(
+            self.rows
+                .iter()
+                .filter(|r| query.matches(r, &self.observations))
+                .map(|r| {
+                    if evidence_profile {
+                        r.evidence_json()
+                    } else {
+                        r.json()
+                    }
+                }),
+        );
+        bounded_output(
+            render::persisted_policy_result(
+                evidence_profile,
+                self.reference(),
+                Json::array(encoded),
+                alternatives,
+                coverage,
+                selectors,
             ),
-            ("store", self.reference()),
-            ("policy_results", Json::array(encoded)),
-            (
-                "alternatives",
-                Json::array(
-                    self.rows
-                        .iter()
-                        .filter(|r| query.matches(r, &self.observations))
-                        .map(|r| {
-                            if evidence_profile {
-                                r.evidence_json()
-                            } else {
-                                r.json()
-                            }
-                        }),
-                ),
-            ),
-            ..claims::PERSISTED_POLICY_RESULT,
-        ]);
-        if evidence_profile {
-            fields.push(("selector_coverage", coverage));
-            fields.push(("selectors", selectors));
-        }
-        bounded_output(Json::Object(fields), limits)
+            limits,
+        )
     }
     fn source_notes(&self, side: &str, limits: &Limits) -> Result<Vec<association::SelectionNote>> {
         let mut notes = Vec::new();
@@ -1847,22 +1803,12 @@ impl VerifiedStore {
             association::associate(&batch, &internal, policy, limits)?
         };
         bounded_output(
-            claims::object!([
-                (
-                    "schema",
-                    if evidence_profile {
-                        "pcap-evidence.bgp.persisted-association.v4"
-                    } else {
-                        "pcap-evidence.bgp.persisted-association.v3"
-                    }
-                    .into(),
-                ),
-                ("stores", Json::array([self.reference(), other.reference()])),
-                ("comparison_namespace", namespace.into()),
-                ("association_report", report.to_json()),
-                ("occurrences_merged", false.into()),
-                ..claims::PERSISTED_ASSOCIATION,
-            ]),
+            render::persisted_association(
+                evidence_profile,
+                [self.reference(), other.reference()],
+                namespace,
+                &report,
+            ),
             limits,
         )
     }
@@ -2264,7 +2210,7 @@ fn occurrence_matches(
         )
     }
 }
-fn observation_clock(o: &Observation, namespace: &str) -> ObservationClock {
+pub(crate) fn observation_clock(o: &Observation, namespace: &str) -> ObservationClock {
     if let Some(context) = o.import_context() {
         return context.clock.clone();
     }
@@ -2279,127 +2225,6 @@ fn observation_clock(o: &Observation, namespace: &str) -> ObservationClock {
     } else {
         ObservationClock::default()
     }
-}
-fn occurrence_reference(
-    o: &Observation,
-    index: usize,
-    key: &RouteKey,
-    capture: Option<&bgp_store::CapturedObservationEvidence>,
-    namespace: &str,
-    clock: &ObservationClock,
-) -> Json {
-    let context = o.import_context();
-    Json::object([
-        (
-            "schema",
-            "pcap-evidence.bgp.route-occurrence-reference.v3".into(),
-        ),
-        ("record_id", o.source().record_id.clone().into()),
-        (
-            "source_occurrence_id",
-            observation_occurrence_id(o, capture).into(),
-        ),
-        (
-            "normalized_observation_sha256",
-            sha256::hex(&o.sha256()).into(),
-        ),
-        ("route_index", index.json()),
-        (
-            "route_key",
-            Json::object([
-                ("source_id", key.scope.source.source_id.clone().into()),
-                ("partition_id", key.scope.source.partition_id.clone().into()),
-                (
-                    "source_kind",
-                    if key.scope.source.kind == PartitionKind::Captured {
-                        "captured"
-                    } else {
-                        "imported"
-                    }
-                    .into(),
-                ),
-                ("session", key.scope.session.clone().into()),
-                ("generation", key.scope.generation.json()),
-                (
-                    "direction",
-                    key.scope.direction.map_or(Json::Null, Json::from),
-                ),
-                (
-                    "peer",
-                    key.scope.peer.clone().map_or(Json::Null, Json::from),
-                ),
-                ("afi", key.family.afi.into()),
-                ("safi", key.family.safi.into()),
-                (
-                    "prefix",
-                    format!("{}/{}", key.prefix.address, key.prefix.length).into(),
-                ),
-                ("path_id", crate::model::path_id::key_json(key.path_id)),
-            ]),
-        ),
-        ("original_namespace", namespace.into()),
-        (
-            "captured_lifecycle",
-            capture.map_or(Json::Null, |e| e.lifecycle.json()),
-        ),
-        (
-            "source_record_index",
-            capture.map_or(Json::Null, |e| e.source_record_index.json()),
-        ),
-        (
-            "source_start",
-            capture.map_or(Json::Null, |e| e.source_start.json()),
-        ),
-        (
-            "source_end",
-            capture.map_or(Json::Null, |e| e.source_end.json()),
-        ),
-        (
-            "journal_record_sha256",
-            capture.map_or(Json::Null, |e| sha256::hex(&e.journal_record_sha256).into()),
-        ),
-        (
-            "checkpoint_id",
-            context.map_or(Json::Null, |c| c.checkpoint_id.clone().into()),
-        ),
-        ("clock", clock_json(clock)),
-        (
-            "observed_at_ns",
-            o.source()
-                .observed_at_ns
-                .map_or(Json::Null, |v| v.to_string().into()),
-        ),
-        (
-            "semantic_identity",
-            o.routes()[index].semantic_identity().clone(),
-        ),
-        (
-            "provenance",
-            Json::object([
-                (
-                    "coordinate_system",
-                    if context.is_some() {
-                        "source_relative"
-                    } else {
-                        "captured_packet"
-                    }
-                    .into(),
-                ),
-                ("import_context", context.map_or(Json::Null, |c| c.json())),
-                (
-                    "captured_evidence",
-                    if context.is_none() {
-                        value_at(o.normalized(), "evidence")
-                            .cloned()
-                            .unwrap_or(Json::Null)
-                    } else {
-                        Json::Null
-                    },
-                ),
-            ]),
-        ),
-        ("normalized_observation", o.normalized().clone()),
-    ])
 }
 fn path_inputs(attributes: &Json) -> (Option<u32>, Option<u32>) {
     let Some(Json::Array(segments)) = value_at(attributes, "as_path") else {
@@ -2455,7 +2280,7 @@ fn path_inputs(attributes: &Json) -> (Option<u32>, Option<u32>) {
     (Some(count), neighbor)
 }
 
-fn clock_json(clock: &ObservationClock) -> Json {
+pub(crate) fn clock_json(clock: &ObservationClock) -> Json {
     Json::object([
         (
             "policy",
@@ -2722,7 +2547,7 @@ fn entry_charge(entry: &crate::rib::adj_rib_in::RouteEntry, limits: &Limits) -> 
     }
     Ok(size)
 }
-fn observation_occurrence_id(
+pub(crate) fn observation_occurrence_id(
     observation: &Observation,
     captured: Option<&bgp_store::CapturedObservationEvidence>,
 ) -> String {

@@ -4,6 +4,7 @@
 //! module does no I/O, source authentication, route selection or state mutation.
 use crate::budget::{walk, JsonCharges, Meter};
 use crate::model::source::{ClockPolicy, ObservationClock, SourceBatch, SourceRange};
+use crate::render::analysis::association as render;
 use crate::render::claims;
 use crate::rib::legacy::candidate_state::{
     ApplyStatus, CandidateState, Observation, PathId, Prefix,
@@ -457,7 +458,7 @@ struct Frozen {
 
 /// What a route input's `selection` field states about its observation.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum Selection {
+pub(crate) enum Selection {
     /// As admitted: a normalized observation, not an active-route claim.
     NormalizedObservation,
     /// A caller-verified native reducer selected it.
@@ -470,7 +471,7 @@ enum Selection {
     InactiveState,
 }
 impl Selection {
-    fn as_str(self) -> &'static str {
+    pub(crate) fn as_str(self) -> &'static str {
         match self {
             Self::NormalizedObservation => "normalized_observation_not_active_route_assertion",
             Self::CurrentNativeCandidate => "current_native_candidate_witness",
@@ -696,17 +697,7 @@ impl RouteEvidence {
         ]))
         .encode_bounded(l.input_bytes)?;
         normalize_reasons(&mut reasons);
-        let data = Json::object([
-            ("schema", INPUT_SCHEMA.into()),
-            ("side", "bgp_route".into()),
-            ("record", record),
-            ("route_index", route.to_string().into()),
-            (
-                "selection",
-                Selection::NormalizedObservation.as_str().into(),
-            ),
-            ("selection_snapshot_sha256", Json::Null),
-        ]);
+        let data = render::route_input(record, route);
         let frozen = freeze(data, record_identity, record_content, spans, l)?;
         if frozen
             .encoded
@@ -825,34 +816,7 @@ impl InternalEvidence {
             ("source", source_identity_json(&input.source)),
         ]))
         .encode_bounded(l.input_bytes)?;
-        let data = Json::object([
-            (
-                "schema",
-                if input.kind == InternalKind::RouteEvidence {
-                    ROUTE_INPUT_SCHEMA
-                } else {
-                    INPUT_SCHEMA
-                }
-                .into(),
-            ),
-            ("side", internal_name(input.kind).into()),
-            ("source", source_identity_json(&input.source)),
-            ("dimensions", dimensions_json(&input.dimensions)),
-            ("time", time_json(&input.time)),
-            ("coverage", coverage_name(input.coverage).into()),
-            (
-                "provenance",
-                Json::object([
-                    ("record_sha256", optional(&input.provenance.record_sha256)),
-                    ("ranges", ranges_json(&input.provenance.ranges)),
-                    ("details", input.provenance.details.clone()),
-                ]),
-            ),
-            (
-                "basis",
-                "independently_produced_caller_adapted_not_verified_here".into(),
-            ),
-        ]);
+        let data = render::internal_input(&input);
         let content = canonical(&data).encode_bounded(l.input_bytes)?;
         let spans = checked_add(
             input.provenance.ranges.len(),
@@ -1152,7 +1116,7 @@ pub struct AssociationReport {
 impl AssociationReport {
     /// Typed projection, constructed by the same report owner as encoding.
     pub fn to_json(&self) -> Json {
-        report_json(
+        render::report(
             &self.routes,
             &self.internal,
             &self.associations,
@@ -1451,7 +1415,7 @@ fn associate_impl(
     let route_evidence_inputs = internal
         .iter()
         .any(|i| i.input.kind == InternalKind::RouteEvidence);
-    let data = report_json(
+    let data = render::report(
         &route_entries,
         &internal_entries,
         &associations,
@@ -1490,66 +1454,6 @@ fn report_schema(evidence_profile: bool, route_evidence_inputs: bool) -> &'stati
     } else {
         SCHEMA
     }
-}
-
-fn report_json(
-    route_entries: &[EvidenceEntry],
-    internal_entries: &[EvidenceEntry],
-    associations: &[Association],
-    notes: &[SelectionNote],
-    policy_json: Json,
-    snapshot: Option<&str>,
-    schema: &'static str,
-) -> Json {
-    claims::object!([
-        ("schema", schema.into()),
-        ("policy", policy_json),
-        (
-            "candidate_snapshot_sha256",
-            snapshot.map_or(Json::Null, Json::from),
-        ),
-        ..claims::ASSOCIATION_REPORT,
-        (
-            "issues",
-            Json::array(
-                [
-                    "candidate_evidence_association_only",
-                    "source_verification_and_ingestion_are_caller_responsibilities",
-                    "clock_labels_are_not_order_or_causality",
-                    "no_preferred_source_or_attribute_vote",
-                    "all_cartesian_comparisons_retained_within_explicit_limits",
-                    "input_provenance_is_not_authenticated_here",
-                ]
-                .into_iter()
-                .map(Json::from),
-            ),
-        ),
-        (
-            "route_evidence",
-            Json::array(route_entries.iter().map(entry_json)),
-        ),
-        (
-            "internal_evidence",
-            Json::array(internal_entries.iter().map(entry_json)),
-        ),
-        (
-            "selection_notes",
-            Json::array(notes.iter().map(|n| {
-                let mut fields = vec![
-                    ("reason", n.reason.name().into()),
-                    ("witness", n.witness.clone()),
-                ];
-                if let Some(kind) = n.source_event_kind {
-                    fields.push(("source_event_kind", kind.name().into()));
-                }
-                Json::Object(fields)
-            })),
-        ),
-        (
-            "associations",
-            Json::array(associations.iter().map(association_json)),
-        ),
-    ])
 }
 
 fn sorted_unique<'a>(values: impl Iterator<Item = &'a Frozen>) -> Vec<(&'a Frozen, usize)> {
@@ -2145,23 +2049,23 @@ fn reference_count(v: &Json, l: &Limits) -> Result<usize> {
     }
     Ok(n)
 }
-fn optional(v: &Option<String>) -> Json {
+pub(crate) fn optional(v: &Option<String>) -> Json {
     v.clone().map_or(Json::Null, Json::String)
 }
-fn unsigned(v: Option<u64>) -> Json {
+pub(crate) fn unsigned(v: Option<u64>) -> Json {
     v.map_or(Json::Null, |v| v.to_string().into())
 }
-fn wide(v: Option<u128>) -> Json {
+pub(crate) fn wide(v: Option<u128>) -> Json {
     v.map_or(Json::Null, |v| v.to_string().into())
 }
-fn internal_name(v: InternalKind) -> &'static str {
+pub(crate) fn internal_name(v: InternalKind) -> &'static str {
     match v {
         InternalKind::Flow => "internal_flow",
         InternalKind::Security => "internal_security",
         InternalKind::RouteEvidence => "route_evidence",
     }
 }
-fn coverage_name(v: Coverage) -> &'static str {
+pub(crate) fn coverage_name(v: Coverage) -> &'static str {
     match v {
         Coverage::DeclaredComplete => "caller_declared_complete",
         Coverage::Incomplete => "incomplete",
@@ -2187,7 +2091,7 @@ fn scope_json(s: &Scope) -> Json {
         ("direction", s.direction.map_or(Json::Null, Json::from)),
     ])
 }
-fn dimensions_json(d: &Dimensions) -> Json {
+pub(crate) fn dimensions_json(d: &Dimensions) -> Json {
     Json::object([
         ("scope", scope_json(&d.scope)),
         (
@@ -2204,7 +2108,7 @@ fn dimensions_json(d: &Dimensions) -> Json {
         ),
     ])
 }
-fn time_json(t: &TimeLabel) -> Json {
+pub(crate) fn time_json(t: &TimeLabel) -> Json {
     Json::object([
         (
             "observed_at_ns",
@@ -2232,7 +2136,7 @@ fn batch_json(b: &SourceBatch) -> Json {
         ("byte_length", unsigned(b.byte_length)),
     ])
 }
-fn source_identity_json(s: &SourceIdentity) -> Json {
+pub(crate) fn source_identity_json(s: &SourceIdentity) -> Json {
     Json::object([
         ("source_id", s.source_id.clone().into()),
         ("record_id", s.record_id.clone().into()),
@@ -2242,7 +2146,7 @@ fn source_identity_json(s: &SourceIdentity) -> Json {
         ("checkpoint_id", optional(&s.checkpoint_id)),
     ])
 }
-fn ranges_json(ranges: &[SourceRange]) -> Json {
+pub(crate) fn ranges_json(ranges: &[SourceRange]) -> Json {
     Json::array(ranges.iter().map(|r| {
         Json::object([
             ("start", r.start.to_string().into()),
@@ -2329,47 +2233,6 @@ fn policy_json(p: &Policy) -> Json {
         ),
         ("time", time),
     ])
-}
-fn entry_json(e: &EvidenceEntry) -> Json {
-    Json::object([
-        ("evidence", e.data.clone()),
-        ("input_sha256", e.input_sha256.clone().into()),
-        ("occurrences", e.occurrences.to_string().into()),
-        (
-            "reasons",
-            Json::array(e.reasons.iter().map(|r| r.name().into())),
-        ),
-    ])
-}
-fn association_json(a: &Association) -> Json {
-    let mut fields = vec![
-        (
-            "route",
-            a.route.map_or(Json::Null, |n| n.to_string().into()),
-        ),
-        (
-            "internal",
-            a.internal.map_or(Json::Null, |n| n.to_string().into()),
-        ),
-        ("status", a.status.name().into()),
-        (
-            "reasons",
-            Json::array(a.reasons.iter().map(|r| r.name().into())),
-        ),
-        (
-            "time",
-            Json::object([
-                ("label_distance_ns", wide(a.time.label_distance_ns)),
-                ("minimum_distance_ns", wide(a.time.minimum_distance_ns)),
-                ("maximum_distance_ns", wide(a.time.maximum_distance_ns)),
-                ("uncertainty_used", a.time.uncertainty_used.into()),
-            ]),
-        ),
-    ];
-    if let Some(relation) = a.semantic_relation {
-        fields.push(("semantic_relation", relation.name().into()));
-    }
-    Json::Object(fields)
 }
 
 #[cfg(test)]

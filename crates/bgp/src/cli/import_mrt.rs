@@ -4,9 +4,7 @@
 use super::{parse_peer_relationship, Flags};
 use crate::budget::{Profile, MAX_SOURCE_BYTES};
 use crate::import::mrt::container::MrtSource;
-use crate::render::claims;
 use crate::store::mrt_blob::{self, MrtReplayOptions};
-use crate::wire::PeerRelationship;
 use pcap_evidence_core::{Error, Result};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
@@ -60,42 +58,7 @@ pub(super) fn run(v: &[String], usage: fn() -> Error) -> Result<()> {
     fs::create_dir(&workspace)?;
     let partial = workspace.join("bgp.mrt.partial");
     let archive = prepared.write_new(&partial)?;
-    let receipt = claims::object!([
-        ("schema", "pcap-evidence.bgp.mrt-import-receipt.v2".into()),
-        ("store", archive.receipt.json()),
-        (
-            "collector_candidates",
-            archive.candidates.len().to_string().into(),
-        ),
-        (
-            "bgp4mp_route_candidates",
-            archive.bgp4mp_candidates.len().to_string().into(),
-        ),
-        (
-            "bgp4mp_events",
-            archive.bgp4mp_events.len().to_string().into(),
-        ),
-        (
-            "bgp4mp_peer_relationship",
-            peer_relationship
-                .map_or("unknown", PeerRelationship::as_str)
-                .into(),
-        ),
-        (
-            "bgp4mp_peer_relationship_basis",
-            if peer_relationship.is_some() {
-                "explicit_configuration"
-            } else {
-                "default_unknown"
-            }
-            .into(),
-        ),
-        (
-            "unsupported_rib_entries",
-            archive.unsupported_rib_entries.to_string().into(),
-        ),
-        ..claims::MRT_IMPORT_RECEIPT,
-    ]);
+    let receipt = crate::render::import::mrt_import_receipt(&archive, peer_relationship);
     let receipt_partial = workspace.join("receipt.json.partial");
     let mut receipt_file = OpenOptions::new()
         .write(true)

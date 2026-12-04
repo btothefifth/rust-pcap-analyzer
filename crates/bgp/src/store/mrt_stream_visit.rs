@@ -4,7 +4,7 @@
 use crate::budget::Meter;
 use crate::import::mrt::container::{Bgp4mpPayload, MrtBatch, MrtBody, MrtRecord, MrtTime, SCHEMA};
 use crate::model::source::ImportContinuityCut;
-use crate::render::claims;
+use crate::render::store::mrt_stream::record_event;
 use crate::rib::legacy::candidate_state::ImportedUpdate;
 use crate::store::mrt_blob::MrtReplayOptions;
 use crate::store::mrt_stream::{self as store, MrtStreamLimits, StreamReceipt};
@@ -38,20 +38,6 @@ pub struct StreamEvent<'a> {
     /// Exact decoder-owned continuity cuts, including before the first route.
     /// These are provisional like the event and are not journal predecessors.
     pub continuity_cuts: &'a [ImportContinuityCut],
-}
-fn record_event(record: &MrtRecord, kind: &str) -> Json {
-    let reason = match &record.body {
-        MrtBody::Opaque { reason, .. } => Some(*reason),
-        _ => None,
-    };
-    claims::object!([
-        ("schema", "pcap-evidence.bgp.mrt-stream-event.v2".into()),
-        ("kind", kind.into()),
-        ("record_type", record.record_type.into()),
-        ("subtype", record.subtype.into()),
-        ("reason", reason.map_or(Json::Null, Json::from)),
-        ..claims::MRT_STREAM_EVENT,
-    ])
 }
 struct VisitorBudget {
     work: Meter<u64>,

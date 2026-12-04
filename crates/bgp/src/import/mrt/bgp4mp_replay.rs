@@ -13,7 +13,7 @@ use crate::model::source::{
     ObservationClock, SourceBatch, SourceRange,
 };
 use crate::render::claims;
-use crate::render::route_evidence_v2 as render;
+use crate::render::import::{self as render, range_json};
 use crate::render::semantic_identity::{capture_semantic_identity_parts, RenderedIdentity};
 use crate::rib::legacy::candidate_state::{
     ImportedRoute, ImportedUpdate, Source as ObservationSource,
@@ -729,11 +729,11 @@ pub(crate) struct ReplayRecord {
 }
 
 #[derive(Clone, Copy)]
-struct RecordContext<'a> {
-    batch: &'a MrtBatch,
-    record_index: usize,
-    record: &'a MrtRecord,
-    outer: &'a Bgp4mp,
+pub(crate) struct RecordContext<'a> {
+    pub(crate) batch: &'a MrtBatch,
+    pub(crate) record_index: usize,
+    pub(crate) record: &'a MrtRecord,
+    pub(crate) outer: &'a Bgp4mp,
 }
 
 impl<'a> RecordContext<'a> {
@@ -762,11 +762,11 @@ impl<'a> RecordContext<'a> {
 }
 
 #[derive(Clone, Copy)]
-struct EventContext<'a> {
-    source: RecordContext<'a>,
-    key: &'a str,
-    direction: Option<u8>,
-    generation: u64,
+pub(crate) struct EventContext<'a> {
+    pub(crate) source: RecordContext<'a>,
+    pub(crate) key: &'a str,
+    pub(crate) direction: Option<u8>,
+    pub(crate) generation: u64,
 }
 
 /// Apply one source-ordered BGP4MP state-change record. The record is evidence
@@ -1581,54 +1581,9 @@ pub(crate) fn replay_malformed_record(
     for session in &mut state.sessions {
         session.clear_grammar();
     }
-    let rendered = claims::object!([
-        ("schema", "pcap-evidence.bgp.mrt-session-event.v2".into()),
-        ("source_id", batch.source.source_id.clone().into()),
-        ("checkpoint_id", batch.source.checkpoint_id.clone().into()),
-        ("record_index", record_index.json()),
-        ("record_offset", record.offset.json()),
-        ("record_sha256", record.sha256.clone().into()),
-        ("record_range", range_json(&record_source_range(record)?)),
-        (
-            "event_kind",
-            Bgp4mpEventKind::MalformedRecord.as_str().into(),
-        ),
-        (
-            "parse_status",
-            ParseStatus::QuarantinedCoverageUnknown.as_str().into(),
-        ),
-        ("session", Json::Null),
-        ("generation", Json::Null),
-        ("direction", Json::Null),
-        ("peer_asn", Json::Null),
-        ("local_asn", Json::Null),
-        ("peer_address", Json::Null),
-        ("local_address", Json::Null),
-        ("interface_index", Json::Null),
-        ("address_afi", Json::Null),
-        ("locally_generated", Json::Null),
-        ("container_add_path", Json::Null),
-        ("asn_width", Json::Null),
-        ("timestamp_seconds", record.time.seconds.into()),
-        (
-            "timestamp_microseconds",
-            record.time.microseconds.map_or(Json::Null, Json::from),
-        ),
-        ("message_range", Json::Null),
-        (
-            "issues",
-            Json::array(["malformed_bgp4mp_scope_unrecoverable".into()]),
-        ),
-        (
-            "detail",
-            Json::object([
-                ("coverage_scope", "source_checkpoint".into()),
-                ("affected_scopes", affected_scopes_json(&affected)),
-                ("decoder_generation_advanced", false.into()),
-            ]),
-        ),
-        ..claims::MRT_SESSION_EVENT,
-    ]);
+    let record_range = record_source_range(record)?;
+    let rendered =
+        render::malformed_record_event(batch, record_index, record, &record_range, &affected);
     Ok(Bgp4mpEvent {
         kind: Bgp4mpEventKind::MalformedRecord,
         status: ParseStatus::QuarantinedCoverageUnknown,
@@ -1885,35 +1840,21 @@ pub(crate) fn imported_attribute_inventory(
             )
         })?;
         let value_hex = imported_hex(value)?;
-        let mut occurrence = render::attribute_range(range);
-        let Json::Object(fields) = &mut occurrence else {
-            unreachable!()
-        };
-        // The captured type-16 carrier already includes raw bytes. This owner
-        // reconstructs imported values for every code; retain exactly one key.
-        fields.retain(|(key, _)| *key != "value_hex");
-        fields.push(("value_hex", value_hex.into()));
-        occurrences.push(occurrence);
+        occurrences.push(render::imported_attribute_occurrence(range, value_hex));
     }
-    let inventory = Json::object([
-        (
-            "schema",
-            "pcap-evidence.bgp.imported-attribute-occurrences.v2".into(),
-        ),
-        ("coordinate_system", "bgp-message-relative".into()),
-        ("message_length", message.len().json()),
-        (
-            "message_sha256",
-            message_range
-                .sha256
-                .clone()
-                .ok_or_else(|| bad("bgp_mrt_imported_occurrences", 0, "message digest absent"))?
-                .into(),
-        ),
-        ("occurrences", Json::Array(occurrences)),
-        ("message_prefix_hex", imported_hex(prefix)?.into()),
-        ("message_suffix_hex", imported_hex(suffix)?.into()),
-    ]);
+    let message_sha256 = message_range
+        .sha256
+        .clone()
+        .ok_or_else(|| bad("bgp_mrt_imported_occurrences", 0, "message digest absent"))?;
+    let prefix_hex = imported_hex(prefix)?;
+    let suffix_hex = imported_hex(suffix)?;
+    let inventory = render::imported_attribute_occurrences(
+        message.len(),
+        message_sha256,
+        occurrences,
+        prefix_hex,
+        suffix_hex,
+    );
     let length = inventory.encoded_len_bounded(limits.input_bytes)?;
     if length
         .checked_mul(route_count)
@@ -2024,7 +1965,7 @@ fn message_evidence(record: &MrtRecord, outer: &Bgp4mp, range: &SourceRange) -> 
     ])
 }
 
-fn record_source_range(record: &MrtRecord) -> Result<SourceRange> {
+pub(crate) fn record_source_range(record: &MrtRecord) -> Result<SourceRange> {
     let end = record
         .offset
         .checked_add(12)
@@ -2035,17 +1976,6 @@ fn record_source_range(record: &MrtRecord) -> Result<SourceRange> {
         end,
         sha256: Some(record.sha256.clone()),
     })
-}
-
-fn range_json(range: &SourceRange) -> Json {
-    Json::object([
-        ("start", range.start.json()),
-        ("end", range.end.json()),
-        (
-            "sha256",
-            range.sha256.clone().map_or(Json::Null, Json::String),
-        ),
-    ])
 }
 
 /// One BGP4MP session event: the typed record and its rendered document,
@@ -2059,56 +1989,20 @@ fn event_json(
     detail: Option<Json>,
     message_range: Option<SourceRange>,
 ) -> Bgp4mpEvent {
+    let rendered = render::session_event(
+        &context,
+        event_kind,
+        parse_status,
+        issues,
+        detail,
+        message_range,
+    );
     let EventContext {
-        source:
-            RecordContext {
-                batch,
-                record_index,
-                record,
-                outer,
-            },
         key,
         direction,
         generation,
+        ..
     } = context;
-    let rendered = claims::object!([
-        ("schema", "pcap-evidence.bgp.mrt-session-event.v2".into()),
-        ("source_id", batch.source.source_id.clone().into()),
-        ("checkpoint_id", batch.source.checkpoint_id.clone().into()),
-        ("record_index", record_index.json()),
-        ("record_offset", record.offset.json()),
-        ("record_sha256", record.sha256.clone().into()),
-        (
-            "record_range",
-            record_source_range(record).map_or(Json::Null, |r| range_json(&r)),
-        ),
-        ("event_kind", event_kind.as_str().into()),
-        ("parse_status", parse_status.as_str().into()),
-        ("session", key.into()),
-        ("generation", generation.json()),
-        ("direction", direction.map_or(Json::Null, Json::from)),
-        ("peer_asn", outer.peer_asn.into()),
-        ("local_asn", outer.local_asn.into()),
-        ("peer_address", outer.peer_address.to_string().into()),
-        ("local_address", outer.local_address.to_string().into()),
-        ("interface_index", outer.interface_index.into()),
-        ("address_afi", outer.address_afi.into()),
-        ("locally_generated", outer.locally_generated.into()),
-        ("container_add_path", outer.add_path.into()),
-        ("asn_width", outer.asn_width.into()),
-        ("timestamp_seconds", record.time.seconds.into()),
-        (
-            "timestamp_microseconds",
-            record.time.microseconds.map_or(Json::Null, Json::from),
-        ),
-        (
-            "message_range",
-            message_range.map_or(Json::Null, |range| range_json(&range)),
-        ),
-        ("issues", Json::array(issues.into_iter().map(Json::from))),
-        ("detail", detail.unwrap_or(Json::Null)),
-        ..claims::MRT_SESSION_EVENT,
-    ]);
     Bgp4mpEvent {
         kind: event_kind,
         status: parse_status,
@@ -2175,7 +2069,7 @@ fn update_detail(
     capability_basis: &str,
     message_range: &SourceRange,
 ) -> Json {
-    let mut fields = render::imported_update_fields(
+    let mut fields = crate::render::route_evidence_v2::imported_update_fields(
         parsed,
         route_projection_incomplete(parsed),
         capability_basis,

@@ -517,7 +517,7 @@ fn persisted(samples: &mut Samples) {
     samples.object(
         "persisted observation match",
         &claims::OBSERVATION_MATCH,
-        crate::persisted::query::observation_match_json(None, false),
+        crate::render::persisted::query::observation_match(None, false),
     );
     samples.object(
         "evidence window",

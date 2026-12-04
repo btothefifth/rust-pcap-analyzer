@@ -6,6 +6,7 @@
 use crate::analysis::association::{Coverage, RouteBatch, RouteContext};
 use crate::budget::{walk, JsonCharges, Meter};
 use crate::model::source::ImportContext;
+use crate::render::analysis::replay as render;
 use crate::render::claims::{self, Claims};
 use crate::rib::legacy::candidate_state::{CandidateState, Observation, ObservationKind};
 use crate::util::{canonical_json as canonical, checked_add, require_sha256_hex};
@@ -49,13 +50,6 @@ impl Cursor {
         hash(&self.feed_sha256)?;
         hash(&self.prefix_sha256)
     }
-    fn json(&self) -> Json {
-        Json::object([
-            ("feed_sha256", self.feed_sha256.clone().into()),
-            ("next_ordinal", self.next_ordinal.to_string().into()),
-            ("prefix_sha256", self.prefix_sha256.clone().into()),
-        ])
-    }
 }
 
 /// The ordinal belongs to the immutable record identity: replays retain it.
@@ -66,7 +60,7 @@ pub struct FeedRecord {
     ordinal: u64,
     observation: Observation,
     coverage: Coverage,
-    value: Json,
+    pub(crate) value: Json,
     encoded: String,
 }
 impl FeedRecord {
@@ -207,16 +201,7 @@ impl FeedEnvelope {
             .next_ordinal
             .checked_add(as_u64(records.len())?)
             .ok_or_else(|| Error::limit("bgp_replay_ordinal"))?;
-        let value = Json::object([
-            ("schema", FEED_SCHEMA.into()),
-            ("context", context.to_json(limits)?),
-            ("previous", previous.json()),
-            ("completion", completion_name(completion).into()),
-            (
-                "records",
-                Json::array(records.iter().map(|r| r.value.clone())),
-            ),
-        ]);
+        let value = render::replay_feed(context.to_json(limits)?, &previous, completion, &records);
         let (_, encoded) = guard.encode(&value, limits.input_bytes.min(limits.output_bytes))?;
         Ok(Self {
             context,
@@ -249,9 +234,9 @@ impl FeedEnvelope {
 /// that commitment cannot authorize extension or candidate/association access.
 #[derive(Clone, Debug)]
 pub struct RecordWitness {
-    original: FeedRecord,
-    alternatives: Vec<FeedRecord>,
-    state_observation: usize,
+    pub(crate) original: FeedRecord,
+    pub(crate) alternatives: Vec<FeedRecord>,
+    pub(crate) state_observation: usize,
 }
 impl RecordWitness {
     pub fn original(&self) -> &FeedRecord {
@@ -271,26 +256,12 @@ impl RecordWitness {
                 .iter()
                 .any(|a| a.encoded == record.encoded)
     }
-    fn json(&self) -> Json {
-        Json::object([
-            ("record", self.original.value.clone()),
-            (
-                "state_observation",
-                self.state_observation.to_string().into(),
-            ),
-            ("conflict", (!self.alternatives.is_empty()).into()),
-            (
-                "alternatives",
-                Json::array(self.alternatives.iter().map(|r| r.value.clone())),
-            ),
-        ])
-    }
 }
 
 #[derive(Clone, Debug)]
 pub struct ReplayReceipt {
-    value: Json,
-    encoded: String,
+    pub(crate) value: Json,
+    pub(crate) encoded: String,
 }
 impl ReplayReceipt {
     pub fn json(&self) -> &Json {
@@ -325,21 +296,18 @@ pub struct ReplayOutcome {
 pub struct FeedReplay {
     limits: Limits,
     context: ImportContext,
-    state: CandidateState,
-    records: Vec<RecordWitness>,
+    pub(crate) state: CandidateState,
+    pub(crate) records: Vec<RecordWitness>,
     cursors: Vec<Cursor>,
-    generation: u64,
-    completion: Completion,
-    quarantined: bool,
+    pub(crate) generation: u64,
+    pub(crate) completion: Completion,
+    pub(crate) quarantined: bool,
     receipt: ReplayReceipt,
 }
 impl FeedReplay {
     pub fn new(context: ImportContext, limits: Limits) -> Result<Self> {
         validate_declaration(&context, &limits)?;
-        let declaration = Json::object([
-            ("schema", FEED_SCHEMA.into()),
-            ("context", context.to_json(&limits)?),
-        ]);
+        let declaration = render::replay_feed_declaration(context.to_json(&limits)?);
         let mut guard = Guard::new(&limits);
         let (_, encoded) = guard.encode(&declaration, limits.input_bytes)?;
         let reserved_work = guard.work.used();
@@ -656,54 +624,7 @@ impl FeedReplay {
             return Err(Error::limit("bgp_replay_retention"));
         }
         guard.charge(retained)?;
-        let value = claims::object!([
-            ("schema", RECEIPT_SCHEMA.into()),
-            ("feed_schema", FEED_SCHEMA.into()),
-            ("context", self.context.to_json(l)?),
-            ("next", self.cursor().json()),
-            ("completion", completion_name(self.completion).into()),
-            ("quarantined", self.quarantined.into()),
-            (
-                "current_generation",
-                if self.quarantined {
-                    Json::Null
-                } else {
-                    self.generation.to_string().into()
-                },
-            ),
-            (
-                "effective_coverage",
-                coverage_name(self.effective_coverage()).into(),
-            ),
-            (
-                "records",
-                Json::array(self.records.iter().map(RecordWitness::json)),
-            ),
-            (
-                "candidate_state_sha256",
-                if self.quarantined {
-                    Json::Null
-                } else {
-                    digest(self.state.encode().as_bytes()).into()
-                },
-            ),
-            ("candidate_state_available", (!self.quarantined).into()),
-            (
-                "issues",
-                Json::array(
-                    [
-                        "replay_is_candidate_evidence_not_endpoint_state",
-                        "input_order_is_evidence_order_not_clock_or_causal_order",
-                        "source_adapter_and_source_verification_are_caller_responsibilities",
-                        "final_means_declared_sequence_end_not_complete_route_coverage",
-                        "prefix_commitment_is_integrity_not_authority_or_conflict_resolution",
-                    ]
-                    .into_iter()
-                    .map(Json::from),
-                ),
-            ),
-            ..claims::REPLAY_RECEIPT,
-        ]);
+        let value = render::replay_receipt(self, self.context.to_json(l)?);
         let (value, encoded) = guard.encode(
             &value,
             l.output_bytes
@@ -759,28 +680,7 @@ impl FeedReplay {
             retained = add(retained, size)?;
         }
         guard.charge(retained.saturating_mul(4))?;
-        let value = claims::object!([
-            ("schema", ASSOCIATION_RECEIPT_SCHEMA.into()),
-            ("replay_receipt", self.receipt.value.clone()),
-            (
-                "replay_receipt_sha256",
-                digest(self.receipt.encoded.as_bytes()).into(),
-            ),
-            (
-                "candidate_state_sha256",
-                routes.snapshot_sha256().map_or(Json::Null, Json::from),
-            ),
-            ("effective_coverage", coverage_name(coverage).into()),
-            (
-                "namespace",
-                context.namespace.clone().map_or(Json::Null, Json::from),
-            ),
-            (
-                "flow_id",
-                context.flow_id.clone().map_or(Json::Null, Json::from),
-            ),
-            ..claims::REPLAY_ASSOCIATION,
-        ]);
+        let value = render::replay_association(&self.receipt, &routes, coverage, context);
         if retained > limits.retained_bytes {
             return Err(Error::limit("bgp_replay_association_retention"));
         }
@@ -830,13 +730,13 @@ fn validate_declaration(context: &ImportContext, l: &Limits) -> Result<()> {
     }
     Ok(())
 }
-fn completion_name(c: Completion) -> &'static str {
+pub(crate) fn completion_name(c: Completion) -> &'static str {
     match c {
         Completion::Partial => "partial",
         Completion::Final => "final",
     }
 }
-fn coverage_name(c: Coverage) -> &'static str {
+pub(crate) fn coverage_name(c: Coverage) -> &'static str {
     match c {
         Coverage::DeclaredComplete => "caller_declared_complete",
         Coverage::Incomplete => "incomplete",
@@ -852,7 +752,7 @@ fn meet(a: Coverage, b: Coverage) -> Coverage {
         Coverage::DeclaredComplete
     }
 }
-fn digest(b: &[u8]) -> String {
+pub(crate) fn digest(b: &[u8]) -> String {
     sha256::hex(&sha256::digest(b))
 }
 fn hash(s: &str) -> Result<()> {
