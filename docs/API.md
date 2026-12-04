@@ -421,6 +421,8 @@ state across selected pages. A gap, conflict, sequence discontinuity or range
 end emits an explicit boundary/incomplete event. A complete event means only
 that the selected source-verified range was consumed; no endpoint history or
 wall-clock replay claim is made.
+Its output is limited to 1 GiB unless `--max-output-bytes N` sets another
+budget; output beyond the budget fails the run rather than truncating it.
 
 ## JSON representation
 
