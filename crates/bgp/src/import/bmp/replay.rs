@@ -8,6 +8,9 @@ use crate::model::source::{
     ClockPolicy, GenerationBoundary, ImportContext, ObservationClock, SourceBatch, SourceRange,
 };
 use crate::render::route_evidence_v1 as render;
+use crate::rib::legacy::candidate_state::{
+    ImportedObservation, ImportedUpdate, Source as ObservationSource,
+};
 use crate::session::layout::SessionState;
 use crate::wire::{
     envelope, parse_update, producer, DecodedUpdate, EnvelopeDetails, PeerRelationship, Source,
@@ -34,7 +37,7 @@ struct PeerState {
 }
 pub(crate) struct ReplayRecord {
     pub event: BmpEvent,
-    pub observations: Vec<Json>,
+    pub observations: Vec<ImportedObservation>,
     pub gaps: Vec<ImportContext>,
 }
 impl ReplayState {
@@ -77,14 +80,18 @@ pub(crate) fn replay_record(
                     seconds: 0,
                     microseconds: 0,
                 };
-                observations.extend(reset(
-                    batch,
-                    record,
-                    &peer,
-                    session,
-                    "bmp_monitor_termination",
-                    limits,
-                )?);
+                observations.extend(
+                    reset(
+                        batch,
+                        record,
+                        &peer,
+                        session,
+                        "bmp_monitor_termination",
+                        limits,
+                    )?
+                    .into_iter()
+                    .map(|boundary| ImportedObservation::Boundary(boundary, limits.clone())),
+                );
             }
             state.monitor_closed = true;
             status = "reported_monitor_termination";
@@ -208,14 +215,20 @@ pub(crate) fn replay_record(
                                 issues.push("open_bgp_id_disagrees_with_bmp_peer_metadata");
                             }
                             if session.reported_up || session.used_streams.iter().any(|v| *v) {
-                                observations.extend(reset(
-                                    batch,
-                                    record,
-                                    peer,
-                                    session,
-                                    "bmp_reported_peer_up",
-                                    limits,
-                                )?);
+                                observations.extend(
+                                    reset(
+                                        batch,
+                                        record,
+                                        peer,
+                                        session,
+                                        "bmp_reported_peer_up",
+                                        limits,
+                                    )?
+                                    .into_iter()
+                                    .map(|boundary| {
+                                        ImportedObservation::Boundary(boundary, limits.clone())
+                                    }),
+                                );
                             }
                             details = Json::object([
                                 ("sent_open", sent.witness.value.clone()),
@@ -237,18 +250,22 @@ pub(crate) fn replay_record(
                 }
                 BmpBody::PeerDown { reason, .. } => {
                     affected = Some(affected_scopes(std::iter::once(&*session), limits)?);
-                    observations.extend(reset(
-                        batch,
-                        record,
-                        peer,
-                        session,
-                        if *reason == 5 {
-                            "bmp_monitoring_coverage_closed"
-                        } else {
-                            "bmp_reported_peer_down"
-                        },
-                        limits,
-                    )?);
+                    observations.extend(
+                        reset(
+                            batch,
+                            record,
+                            peer,
+                            session,
+                            if *reason == 5 {
+                                "bmp_monitoring_coverage_closed"
+                            } else {
+                                "bmp_reported_peer_down"
+                            },
+                            limits,
+                        )?
+                        .into_iter()
+                        .map(|boundary| ImportedObservation::Boundary(boundary, limits.clone())),
+                    );
                     generation = session.decoder.generation();
                     status = if *reason == 5 {
                         "reported_coverage_close"
@@ -327,14 +344,25 @@ pub(crate) fn replay_record(
                                             std::iter::once(&*session),
                                             limits,
                                         )?);
-                                        observations.extend(reset(
-                                            batch,
-                                            record,
-                                            peer,
-                                            session,
-                                            "bmp_embedded_update_error_context_cut",
-                                            limits,
-                                        )?);
+                                        observations.extend(
+                                            reset(
+                                                batch,
+                                                record,
+                                                peer,
+                                                session,
+                                                "bmp_embedded_update_error_context_cut",
+                                                limits,
+                                            )?
+                                            .into_iter()
+                                            .map(
+                                                |boundary| {
+                                                    ImportedObservation::Boundary(
+                                                        boundary,
+                                                        limits.clone(),
+                                                    )
+                                                },
+                                            ),
+                                        );
                                         status = "quarantined_session_reset";
                                         issues.push("embedded_update_requires_context_reset");
                                     } else {
@@ -342,13 +370,14 @@ pub(crate) fn replay_record(
                                             issues.push("peer_relationship_context_unresolved");
                                         }
                                         let mut routes = std::mem::take(&mut parsed.records);
-                                        let inventory = mrt::imported_attribute_inventory(
-                                            &parsed.attribute_ranges,
-                                            bytes,
-                                            message,
-                                            routes.len(),
-                                            limits,
-                                        )?;
+                                        let (inventory, attribute_section) =
+                                            mrt::imported_attribute_inventory(
+                                                &parsed.attribute_ranges,
+                                                bytes,
+                                                message,
+                                                routes.len(),
+                                                limits,
+                                            )?;
                                         let identities =
                                             mrt::imported_route_identities(&mut routes, limits)?;
                                         let atomic_aggregate = crate::wire::accepted_attribute(
@@ -364,16 +393,27 @@ pub(crate) fn replay_record(
                                             message.clone(),
                                             limits,
                                         )?;
+                                        let observation_source = ObservationSource {
+                                            kind: SourceKind::Imported,
+                                            source_id: batch.source.source_id.clone(),
+                                            record_id: record_id(record, stream),
+                                            session: Some(context.session.clone()),
+                                            generation: Some(session.decoder.generation()),
+                                            direction: Some(0),
+                                            observed_at_ns: peer.observed_at_ns(),
+                                            peer: context.peer.clone(),
+                                            local: context.local.clone(),
+                                        };
                                         let mut normalized = envelope(
                                             Source {
                                                 kind: SourceKind::Imported,
-                                                source_id: batch.source.source_id.clone(),
-                                                record_id: record_id(record, stream),
-                                                observed_at_ns: peer.observed_at_ns(),
-                                                session: Some(context.session.clone()),
-                                                direction: Some(0),
-                                                peer: context.peer.clone(),
-                                                local: context.local.clone(),
+                                                source_id: observation_source.source_id.clone(),
+                                                record_id: observation_source.record_id.clone(),
+                                                observed_at_ns: observation_source.observed_at_ns,
+                                                session: observation_source.session.clone(),
+                                                direction: observation_source.direction,
+                                                peer: observation_source.peer.clone(),
+                                                local: observation_source.local.clone(),
                                             },
                                             session.decoder.generation(),
                                             // Source-neutral imported route carrier; embedded UPDATE
@@ -390,12 +430,26 @@ pub(crate) fn replay_record(
                                         )?;
                                         mrt::finish_imported_update(
                                             &mut normalized,
-                                            identities,
+                                            &identities,
                                             inventory,
                                             atomic_aggregate,
                                             limits,
                                         )?;
-                                        observations.push(normalized);
+                                        observations.push(ImportedObservation::Update(Box::new(
+                                            ImportedUpdate {
+                                                rendered: normalized,
+                                                source: observation_source,
+                                                context,
+                                                routes: mrt::imported_routes(routes, identities)?,
+                                                occurrences: std::mem::take(
+                                                    &mut parsed.attribute_ranges,
+                                                ),
+                                                message: mrt::imported_message(bytes)?,
+                                                attributes: attribute_section,
+                                                atomic_aggregate,
+                                                limits: limits.clone(),
+                                            },
+                                        )));
                                         session.used_streams[stream] = true;
                                         status = if projection_incomplete {
                                             "opaque_route_monitoring_continuity_gap"

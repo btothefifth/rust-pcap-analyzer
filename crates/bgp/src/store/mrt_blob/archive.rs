@@ -296,9 +296,8 @@ impl<'source> MrtArchiveBuilder<'source> {
                         replay.event,
                         &self.limits,
                     )?;
-                    if let Some(normalized) = replay.observation {
-                        let observation =
-                            Observation::from_normalized(&normalized, None, &self.limits)?;
+                    if let Some(update) = replay.observation {
+                        let observation = Observation::from_imported_update(&update)?;
                         // Route-free opaque UPDATEs must reach the native
                         // reducer as gaps and remain in the immutable journal.
                         if !observation.routes().is_empty()

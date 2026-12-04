@@ -3,7 +3,7 @@ use crate::import::bmp::container::{self as bgp_bmp, BmpBatch, BmpLimits, BmpSou
 use crate::import::event::BmpEvent;
 use crate::model::source::ImportContext;
 use crate::rib::adj_rib_in::{AdjRibIn, RibEvent, RibEventKind, RibScope};
-use crate::rib::legacy::candidate_state::{CandidateState, Observation};
+use crate::rib::legacy::candidate_state::CandidateState;
 use crate::session::observer::SourcePartition;
 use crate::wire::PeerRelationship;
 use pcap_evidence_core::depth::{bad, Limits};
@@ -421,9 +421,9 @@ fn build_archive(
             &limits,
         )?;
         events.push(replay.event.clone());
-        for normalized in replay.observations {
-            let observation = Observation::from_normalized(&normalized, None, &limits)?;
-            let bytes = normalized.encoded_len_bounded(limits.input_bytes)?;
+        for imported in replay.observations {
+            let observation = imported.observation()?;
+            let bytes = imported.json().encoded_len_bounded(limits.input_bytes)?;
             retained = retained
                 .checked_add(bytes)
                 .filter(|n| *n <= limits.retained_bytes)

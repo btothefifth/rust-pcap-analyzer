@@ -4,6 +4,7 @@
 use crate::budget::Meter;
 use crate::import::mrt::container::{Bgp4mpPayload, MrtBatch, MrtBody, MrtRecord, MrtTime, SCHEMA};
 use crate::model::source::ImportContinuityCut;
+use crate::rib::legacy::candidate_state::ImportedUpdate;
 use crate::store::mrt_blob::MrtReplayOptions;
 use crate::store::mrt_stream::{self as store, MrtStreamLimits, StreamReceipt};
 use pcap_evidence_core::depth::Limits;
@@ -326,7 +327,7 @@ pub fn visit_verified<R: Read + Seek, F: FnMut(StreamEvent<'_>) -> Result<()>>(
                         record,
                         entry: None,
                         event: replay.event.json(),
-                        observation: replay.observation.as_ref(),
+                        observation: replay.observation.as_ref().map(ImportedUpdate::json),
                         continuity_cuts: &cuts,
                     };
                     budget.emit(row, &state, &effective, &mut visitor)?;

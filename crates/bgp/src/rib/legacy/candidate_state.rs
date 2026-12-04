@@ -23,7 +23,9 @@ pub use crate::model::prefix::PrefixIdentity;
 
 pub const SCHEMA: &str = "pcap-evidence.bgp.candidate-state.v1";
 
+mod imported;
 mod journal;
+pub(crate) use imported::{ImportedObservation, ImportedRoute, ImportedUpdate};
 use journal::{identity_text, optional_member};
 
 /// Imported scope is an explicit caller assertion, never inferred from a peer,
@@ -1365,7 +1367,7 @@ mod message_tests {
     use pcap_evidence_core::depth::Limits;
     use pcap_evidence_core::provenance::{EvidenceBytes, PacketId};
 
-    fn frame(kind: u8, body: &[u8]) -> Vec<u8> {
+    pub(super) fn frame(kind: u8, body: &[u8]) -> Vec<u8> {
         let mut b = vec![0xff; 16];
         let length = u16::try_from(19 + body.len()).unwrap();
         b.extend_from_slice(&length.to_be_bytes());
@@ -1374,7 +1376,7 @@ mod message_tests {
         b
     }
 
-    fn open(asn: u16, four: u32, ipv6: bool) -> Vec<u8> {
+    pub(super) fn open(asn: u16, four: u32, ipv6: bool) -> Vec<u8> {
         let mut caps = vec![65, 4];
         caps.extend_from_slice(&four.to_be_bytes());
         if ipv6 {
@@ -1432,7 +1434,7 @@ mod message_tests {
         attribute(0xc0, 32, &tuples)
     }
 
-    fn updates(width: usize) -> Vec<Vec<u8>> {
+    pub(super) fn updates(width: usize) -> Vec<Vec<u8>> {
         let origin = attribute(0x40, 1, &[0]);
         let as_path = attribute(0x40, 2, &path(width, 2, &[65001, 64512]));
         let as_set = attribute(
@@ -1577,7 +1579,7 @@ mod message_tests {
 
     /// Deterministic byte mutations of the corpus, so that ranges, flags and
     /// lengths the decoder still accepts reach both constructions.
-    fn mutations(seed: u64, base: &[Vec<u8>], count: usize) -> Vec<Vec<u8>> {
+    pub(super) fn mutations(seed: u64, base: &[Vec<u8>], count: usize) -> Vec<Vec<u8>> {
         let mut x = seed;
         let mut next = move || {
             x ^= x << 13;

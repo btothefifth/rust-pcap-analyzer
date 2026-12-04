@@ -24,6 +24,16 @@ pub(crate) fn route_attributes(value: &PathAttributes) -> Json {
     canonical_json(&attributes(value))
 }
 
+/// The canonical `routes[].attributes` object of a replayed imported UPDATE,
+/// which also states whether the message carried ATOMIC_AGGREGATE.
+pub(crate) fn imported_route_attributes(value: &PathAttributes, atomic_aggregate: bool) -> Json {
+    let Json::Object(mut fields) = attributes(value) else {
+        unreachable!("route attributes render as an object")
+    };
+    fields.push(("atomic_aggregate", atomic_aggregate.into()));
+    canonical_json(&Json::Object(fields))
+}
+
 /// The canonical identity of one attribute occurrence: its
 /// `routes[].attribute_ranges[]` object without the source offsets and the
 /// raw value.

@@ -1520,7 +1520,7 @@ fn canonical_source_as_path(range: &Json, limits: &Limits) -> Result<Option<Json
     }
 }
 
-fn identity_attribute_mismatch(detail: &'static str) -> Error {
+pub(super) fn identity_attribute_mismatch(detail: &'static str) -> Error {
     bad("bgp_state_semantic_identity", 0, detail)
 }
 
@@ -1700,6 +1700,11 @@ fn position(v: &Json) -> Result<usize> {
 }
 pub(super) fn identity_text(v: &Json) -> Result<String> {
     let s = text(v)?;
+    identity_label(s)?;
+    Ok(s.into())
+}
+/// The rule [`identity_text`] applies to a source, record or session label.
+pub(super) fn identity_label(s: &str) -> Result<()> {
     if s.is_empty() || s.len() > 1024 || s.chars().any(char::is_control) {
         return Err(bad(
             "bgp_state_identity",
@@ -1707,7 +1712,7 @@ pub(super) fn identity_text(v: &Json) -> Result<String> {
             "empty, control-containing or oversized identity",
         ));
     }
-    Ok(s.into())
+    Ok(())
 }
 fn optional_identity(v: &Json) -> Result<Option<String>> {
     if v == &Json::Null {

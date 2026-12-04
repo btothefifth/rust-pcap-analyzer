@@ -13,11 +13,15 @@ use crate::model::source::{
     ObservationClock, SourceBatch, SourceRange,
 };
 use crate::render::route_evidence_v1 as render;
+use crate::render::semantic_identity::{capture_semantic_identity_parts, RenderedIdentity};
+use crate::rib::legacy::candidate_state::{
+    ImportedRoute, ImportedUpdate, Source as ObservationSource,
+};
 use crate::session::layout::SessionState;
 use crate::wire::{
-    capture_semantic_identity, envelope, parse_update, producer, AttributeRange, DecodedUpdate,
-    EnvelopeDetails, Interpretation, OpaqueNlriKind, OpenState, PeerRelationship, RouteRecord,
-    Source, SourceKind, UpdateAction,
+    envelope, parse_update, producer, AttributeRange, DecodedUpdate, EnvelopeDetails,
+    Interpretation, OpaqueNlriKind, OpenState, PeerRelationship, RouteRecord, Source, SourceKind,
+    UpdateAction,
 };
 use pcap_evidence_core::depth::{bad, be16, Limits};
 use pcap_evidence_core::{json::Json, sha256, Error, ErrorCode, Result};
@@ -718,7 +722,7 @@ fn compatible_value<T: Copy + Eq>(left: Option<T>, right: Option<T>) -> bool {
 
 pub(crate) struct ReplayRecord {
     pub event: Bgp4mpEvent,
-    pub observation: Option<Json>,
+    pub observation: Option<ImportedUpdate>,
     pub continuity_gap: Option<ImportContinuityCut>,
 }
 
@@ -1187,7 +1191,7 @@ pub(crate) fn replay_message_record(
             // ImportContext. Packet-relative route spans belong only to the
             // captured evidence carrier and must not be asserted here.
             let mut imported_records = std::mem::take(&mut parsed.records);
-            let occurrence_inventory = imported_attribute_inventory(
+            let (occurrence_inventory, attribute_section) = imported_attribute_inventory(
                 &parsed.attribute_ranges,
                 bytes,
                 &message_range,
@@ -1195,16 +1199,27 @@ pub(crate) fn replay_message_record(
                 limits,
             )?;
             let identities = imported_route_identities(&mut imported_records, limits)?;
+            let observation_source = ObservationSource {
+                kind: SourceKind::Imported,
+                source_id: batch.source.source_id.clone(),
+                record_id: record_id(record_index, record, &message_range),
+                session: Some(key.clone()),
+                generation: Some(generation),
+                direction: Some(direction),
+                observed_at_ns: observation_time_ns(record),
+                peer: Some(peer_identity(outer)),
+                local: Some(local_identity(outer)),
+            };
             let mut normalized = envelope(
                 Source {
                     kind: SourceKind::Imported,
-                    source_id: batch.source.source_id.clone(),
-                    record_id: record_id(record_index, record, &message_range),
-                    observed_at_ns: observation_time_ns(record),
-                    session: Some(key.clone()),
-                    direction: Some(direction),
-                    peer: Some(peer_identity(outer)),
-                    local: Some(local_identity(outer)),
+                    source_id: observation_source.source_id.clone(),
+                    record_id: observation_source.record_id.clone(),
+                    observed_at_ns: observation_source.observed_at_ns,
+                    session: observation_source.session.clone(),
+                    direction: observation_source.direction,
+                    peer: observation_source.peer.clone(),
+                    local: observation_source.local.clone(),
                 },
                 generation,
                 0,
@@ -1220,16 +1235,30 @@ pub(crate) fn replay_message_record(
             let atomic_aggregate = crate::wire::accepted_attribute(&parsed.attribute_ranges, 6);
             finish_imported_update(
                 &mut normalized,
-                identities,
+                &identities,
                 occurrence_inventory,
                 atomic_aggregate,
                 limits,
             )?;
+            // `envelope` renders one route per record.
+            let route_count = imported_records.len();
+            let projection_incomplete = route_projection_incomplete(&parsed);
+            let observation = ImportedUpdate {
+                rendered: normalized,
+                source: observation_source,
+                context: context.clone(),
+                routes: imported_routes(imported_records, identities)?,
+                occurrences: std::mem::take(&mut parsed.attribute_ranges),
+                message: imported_message(bytes)?,
+                attributes: attribute_section,
+                atomic_aggregate,
+                limits: limits.clone(),
+            };
             Ok(ReplayRecord {
                 event: event_json(
                     source.event(&key, Some(direction), generation),
                     Bgp4mpEventKind::Message,
-                    if route_projection_incomplete(&parsed) {
+                    if projection_incomplete {
                         ParseStatus::OpaqueUpdateContinuityGap
                     } else {
                         ParseStatus::DecodedUpdateCandidate
@@ -1241,13 +1270,12 @@ pub(crate) fn replay_message_record(
                             "observation_record_id",
                             record_id(record_index, record, &message_range).into(),
                         ),
-                        // `envelope` renders one route per record.
-                        ("route_count", imported_records.len().into()),
+                        ("route_count", route_count.into()),
                     ])),
                     Some(message_range.clone()),
                 ),
-                observation: Some(normalized),
-                continuity_gap: route_projection_incomplete(&parsed).then(|| ImportContinuityCut {
+                observation: Some(observation),
+                continuity_gap: projection_incomplete.then(|| ImportContinuityCut {
                     context,
                     record_id: record_id(record_index, record, &message_range),
                     reason: "decoded_update_opaque_route_evidence".to_owned(),
@@ -1688,16 +1716,20 @@ fn observation_time_ns(record: &MrtRecord) -> Option<i64> {
 pub(crate) fn imported_route_identities(
     records: &mut [RouteRecord],
     limits: &Limits,
-) -> Result<Vec<Json>> {
+) -> Result<Vec<RenderedIdentity>> {
     let cap = limits
         .input_bytes
         .min(limits.retained_bytes)
         .min(limits.output_bytes);
     let mut size = 0usize;
     for record in records.iter() {
-        let identity = capture_semantic_identity(record, limits)?;
+        let identity = capture_semantic_identity_parts(record, limits)?;
         size = size
-            .checked_add(identity.encoded_len_bounded(cap.saturating_sub(size))?)
+            .checked_add(
+                identity
+                    .json
+                    .encoded_len_bounded(cap.saturating_sub(size))?,
+            )
             .filter(|size| *size <= cap)
             .ok_or_else(|| Error::limit("bgp_mrt_semantic_identity_fanout"))?;
     }
@@ -1713,7 +1745,7 @@ pub(crate) fn imported_route_identities(
         .try_reserve_exact(records.len())
         .map_err(|_| Error::limit("bgp_mrt_semantic_identity"))?;
     for route in records {
-        identities.push(capture_semantic_identity(route, limits)?);
+        identities.push(capture_semantic_identity_parts(route, limits)?);
         route.start = 0;
         route.end = 0;
         route.attribute_ranges.clear();
@@ -1721,11 +1753,46 @@ pub(crate) fn imported_route_identities(
     Ok(identities)
 }
 
+/// The typed routes of an imported UPDATE: each span-cleared record with the
+/// semantic identity computed before its spans were cleared.
+pub(crate) fn imported_routes(
+    records: Vec<RouteRecord>,
+    identities: Vec<RenderedIdentity>,
+) -> Result<Vec<ImportedRoute>> {
+    if records.len() != identities.len() {
+        return Err(bad(
+            "bgp_mrt_import",
+            0,
+            "identity fanout does not match routes",
+        ));
+    }
+    let mut routes = Vec::new();
+    routes
+        .try_reserve_exact(records.len())
+        .map_err(|_| Error::limit("bgp_mrt_semantic_identity"))?;
+    routes.extend(
+        records
+            .into_iter()
+            .zip(identities)
+            .map(|(record, identity)| ImportedRoute { record, identity }),
+    );
+    Ok(routes)
+}
+
+/// An owned copy of the UPDATE an imported observation closes over.
+pub(crate) fn imported_message(message: &[u8]) -> Result<Vec<u8>> {
+    let mut copy = Vec::new();
+    copy.try_reserve_exact(message.len())
+        .map_err(|_| Error::limit("bgp_mrt_imported_occurrences"))?;
+    copy.extend_from_slice(message);
+    Ok(copy)
+}
+
 /// Attach the preflighted source proof to an imported envelope. BMP and MRT
 /// share this join rather than maintaining separate semantic carrier rules.
 pub(crate) fn finish_imported_update(
     normalized: &mut Json,
-    identities: Vec<Json>,
+    identities: &[RenderedIdentity],
     inventory: Json,
     atomic_aggregate: bool,
     limits: &Limits,
@@ -1756,7 +1823,7 @@ pub(crate) fn finish_imported_update(
     let identity_key = Json::from("semantic_identity").encoded_len_bounded(cap)? + 2;
     let inventory_key = Json::from("imported_attribute_occurrences").encoded_len_bounded(cap)? + 2;
     let atomic_key = Json::from("atomic_aggregate").encoded_len_bounded(cap)? + 1;
-    for (route, identity) in routes.iter().zip(&identities) {
+    for (route, identity) in routes.iter().zip(identities) {
         let Json::Object(route) = route else {
             return Err(bad("bgp_mrt_import", 0, "route not object"));
         };
@@ -1768,7 +1835,7 @@ pub(crate) fn finish_imported_update(
                 _ => None,
             });
         let growth = identity_key
-            .checked_add(identity.encoded_len_bounded(cap)?)
+            .checked_add(identity.json.encoded_len_bounded(cap)?)
             .and_then(|size| size.checked_add(inventory_key))
             .and_then(|size| size.checked_add(inventory_size))
             .and_then(|size| {
@@ -1788,7 +1855,7 @@ pub(crate) fn finish_imported_update(
         let Json::Object(route) = route else {
             unreachable!("preflighted route")
         };
-        route.push(("semantic_identity", identity));
+        route.push(("semantic_identity", identity.json.clone()));
         route.push(("imported_attribute_occurrences", inventory.clone()));
         if let Some(Json::Object(attributes)) = route
             .iter_mut()
@@ -1814,7 +1881,7 @@ pub(crate) fn imported_attribute_inventory(
     message_range: &SourceRange,
     route_count: usize,
     limits: &Limits,
-) -> Result<Json> {
+) -> Result<(Json, std::ops::Range<usize>)> {
     let withdrawn_length = message.get(19..21).ok_or_else(|| {
         bad(
             "bgp_mrt_imported_occurrences",
@@ -1943,7 +2010,7 @@ pub(crate) fn imported_attribute_inventory(
     {
         return Err(Error::limit("bgp_mrt_imported_occurrence_fanout"));
     }
-    Ok(inventory)
+    Ok((inventory, attribute_length_end..attributes_end))
 }
 
 fn imported_hex(bytes: &[u8]) -> Result<String> {
@@ -2236,8 +2303,11 @@ mod imported_occurrence_tests {
             end: 131,
             sha256: Some(sha256::hex(&sha256::digest(&message))),
         };
-        let inventory =
+        let (inventory, attributes) =
             imported_attribute_inventory(&[], &message, &range, 1, &Limits::default()).unwrap();
+        // Withdrawn routes end at 25; an empty attribute section follows its
+        // two-byte length.
+        assert_eq!(attributes, 27..27);
         let Json::Object(fields) = &inventory else {
             panic!("inventory")
         };

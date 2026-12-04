@@ -33,7 +33,7 @@ pub use crate::render::route_evidence_v1::SCHEMA;
 pub(crate) use crate::render::route_evidence_v1::{envelope, EnvelopeDetails};
 pub use crate::render::semantic_identity::SEMANTIC_IDENTITY_SCHEMA;
 pub(crate) use crate::render::semantic_identity::{
-    capture_semantic_identity, semantic_route_identity, SemanticIdentityEvidence,
+    semantic_route_identity, SemanticIdentityEvidence,
 };
 pub const LEGACY_SEMANTIC_IDENTITY_SCHEMA: &str = "pcap-evidence.bgp.semantic-route-identity.v1";
 

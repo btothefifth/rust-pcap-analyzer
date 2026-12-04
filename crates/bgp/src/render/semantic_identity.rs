@@ -36,6 +36,7 @@ pub(crate) fn semantic_route_identity(
 }
 
 /// A rendered semantic identity and whether it is `complete`.
+#[derive(Clone)]
 pub(crate) struct RenderedIdentity {
     pub(crate) complete: bool,
     pub(crate) json: Json,
