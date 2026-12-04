@@ -1,6 +1,6 @@
 //! DNP3 transport-segment assembly for the continuation parser: one assembly
 //! per link address pair across stream units, with duplicate witnesses and
-//! the retained-byte budget. Distinct from the root decoder's [`super::transport`]
+//! the retained-byte budget. Distinct from the root decoder's private `transport`
 //! state machine, whose rejection and witness reporting differ.
 use crate::depth::{continuation::report_limits, model::*};
 use pcap_evidence_core::{json::Json, provenance::EvidenceBytes, Error, Result};
