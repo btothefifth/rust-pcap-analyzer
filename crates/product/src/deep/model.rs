@@ -1,58 +1,9 @@
-use pcap_evidence_core::{json::Json, provenance::EvidenceBytes, sha256, Error, ErrorCode, Result};
+use pcap_evidence_core::{json::Json, provenance::EvidenceBytes, sha256, Error, Result};
 use std::ops::Range;
 
+pub use pcap_evidence_core::depth::{bad, be16, be32, need, Limits};
+
 pub const VERSION: &str = "pcap-evidence.depth.v1";
-#[derive(Clone, Debug)]
-pub struct Limits {
-    pub input_bytes: usize,
-    pub fields: usize,
-    pub elements: usize,
-    pub depth: usize,
-    pub spans: usize,
-    pub active: usize,
-    pub retained_bytes: usize,
-    pub work: usize,
-    pub output_bytes: usize,
-}
-impl Default for Limits {
-    fn default() -> Self {
-        Self {
-            input_bytes: 1024 * 1024,
-            fields: 4096,
-            elements: 1024,
-            depth: 32,
-            spans: 4096,
-            active: 128,
-            retained_bytes: 16 * 1024 * 1024,
-            work: 8 * 1024 * 1024,
-            output_bytes: 8 * 1024 * 1024,
-        }
-    }
-}
-impl Limits {
-    pub fn validate(&self) -> Result<()> {
-        if [
-            self.input_bytes,
-            self.fields,
-            self.elements,
-            self.depth,
-            self.spans,
-            self.active,
-            self.retained_bytes,
-            self.work,
-            self.output_bytes,
-        ]
-        .contains(&0)
-            || self.depth > 64
-            || self.input_bytes > 64 * 1024 * 1024
-            || self.fields > 65536
-            || self.active > 65536
-        {
-            return Err(Error::limit("depth_configuration"));
-        }
-        Ok(())
-    }
-}
 #[derive(Clone, Debug, Default)]
 pub struct Context {
     pub function: u8,
@@ -238,21 +189,6 @@ impl Report {
         self.json().encode_bounded(self.limits.output_bytes)
     }
 }
-pub fn bad(field: &'static str, offset: usize, detail: &'static str) -> Error {
-    Error::new(ErrorCode::ProtocolFraming, offset as u64, field, detail)
-}
-pub fn need(b: &[u8], end: usize, field: &'static str) -> Result<()> {
-    if end > b.len() {
-        Err(Error::new(
-            ErrorCode::Truncated,
-            b.len() as u64,
-            field,
-            "incomplete field",
-        ))
-    } else {
-        Ok(())
-    }
-}
 pub fn le16(b: &[u8], p: usize) -> Result<u16> {
     need(
         b,
@@ -261,14 +197,6 @@ pub fn le16(b: &[u8], p: usize) -> Result<u16> {
     )?;
     Ok(u16::from_le_bytes([b[p], b[p + 1]]))
 }
-pub fn be16(b: &[u8], p: usize) -> Result<u16> {
-    need(
-        b,
-        p.checked_add(2).ok_or_else(|| Error::limit("offset"))?,
-        "u16",
-    )?;
-    Ok(u16::from_be_bytes([b[p], b[p + 1]]))
-}
 pub fn le32(b: &[u8], p: usize) -> Result<u32> {
     need(
         b,
@@ -276,14 +204,6 @@ pub fn le32(b: &[u8], p: usize) -> Result<u32> {
         "u32",
     )?;
     Ok(u32::from_le_bytes([b[p], b[p + 1], b[p + 2], b[p + 3]]))
-}
-pub fn be32(b: &[u8], p: usize) -> Result<u32> {
-    need(
-        b,
-        p.checked_add(4).ok_or_else(|| Error::limit("offset"))?,
-        "u32",
-    )?;
-    Ok(u32::from_be_bytes([b[p], b[p + 1], b[p + 2], b[p + 3]]))
 }
 pub fn uint(b: &[u8], little: bool) -> Result<u64> {
     if b.len() > 8 {
