@@ -9,16 +9,20 @@ use crate::{
 };
 use pcap_evidence::protocol::ProbeTransport;
 use pcap_evidence_core::{
-    capture::{CaptureReader, PacketMeta, RecordKind},
-    fragment::{FragmentNotice, FragmentOutcome},
+    capture::{CaptureReader, RecordKind},
     json::Json,
-    layers::{self as network, Decoded, TcpWitness},
-    provenance::{EvidenceBytes, PacketId},
-    reassembly::{Push, Reassembly, ReassemblyEvent, Retired, TunnelledTcp},
+    layers::TcpWitness,
+    pipeline::{
+        Arrival, Contexts, Decoder, Diagnostic, DiagnosticKind, EvictionPolicy, LayerWalk, Layered,
+        LinkFrame, OnError, Overflow, Packet, PacketObserver, PacketStart, TransportMetadata,
+        Transports, WalkConfig,
+    },
+    provenance::PacketId,
+    reassembly::ReassemblyEvent,
     sha256::{self, Sha256},
     tcp::{Assignment, FlowResult, HeaderDisposition, TcpTracker},
-    tunnel::TunnelPath,
-    wire::{self, Checksum, ChecksumPolicy, Endpoint, Scope, Transport},
+    tunnel::TunnelHop,
+    wire::{self, ChecksumPolicy, Endpoint, Scope, Transport},
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
@@ -167,56 +171,121 @@ fn prefix_tracker<'a>(
     active.get_mut(&key)?.tracker.as_mut()
 }
 
-struct FragSlot {
-    reassembly: Reassembly,
-    last_frame: u64,
-}
 #[derive(Clone, Copy)]
 enum WindowInput<'a> {
     Tcp(&'a wire::TcpSegment),
     Udp,
     Header(wire::TcpHeader, HeaderDisposition),
 }
-struct LayerContext<'a> {
-    ancestors: &'a [PacketId],
-    depth: usize,
-    frame: u64,
-    time: Option<i128>,
-    raw: &'a EvidenceBytes,
-    id: PacketId,
+
+/// The stream walk: layered decoding through at most `max_tunnel_depth`
+/// tunnels, one reassembly context per tunnel path (the least recently used
+/// is evicted, a failure resets its context), and TCP loss witnesses.
+fn walk_config(c: &StreamConfig, namespace: [u8; 32]) -> WalkConfig {
+    WalkConfig {
+        capture: namespace,
+        checksum_policy: c.base.checksum_policy,
+        decoder: Decoder::Layered(Layered {
+            max_tunnel_depth: c.max_tunnel_depth,
+            max_scope_hops: None,
+            rejected_tunnel_udp: true,
+            transports: Transports::MetadataFirst,
+        }),
+        loss_witnesses: true,
+        contexts: Contexts {
+            limits: c.fragment_limits(),
+            max: c.max_tunnel_contexts,
+            overflow: Overflow::EvictOldest,
+            fragments_only: false,
+            on_error: OnError::Reset,
+        },
+    }
 }
-struct State<'a> {
+
+/// The stream's v1 reason and status for a diagnostic kind, or None for a
+/// kind the stream does not report. Kinds only a history walk produces are
+/// errors.
+fn render(d: &Diagnostic) -> Result<Option<(String, EvidenceStatus)>> {
+    use DiagnosticKind as K;
+    use EvidenceStatus::{Incomplete, Rejected, Unsupported};
+    let error = || {
+        d.error
+            .as_ref()
+            .map(ToString::to_string)
+            .ok_or_else(|| d.kind.unexpected())
+    };
+    let fixed = |reason: &str, status| Ok(Some((reason.to_owned(), status)));
+    match d.kind {
+        // Parity rows "diagnostic name: a packet without a timestamp" and "...
+        // a timestamp that is not a whole number of nanoseconds": one name for both.
+        K::TimestampAbsent | K::TimestampNotExact => {
+            fixed("timestamp_absent_or_not_exact_nanoseconds", Incomplete)
+        }
+        K::SnaplenTruncated => fixed("snaplen_truncated_packet", Incomplete),
+        K::LinkDecode | K::Normalization | K::TransportRejected => {
+            Ok(Some((error()?, Unsupported)))
+        }
+        K::IpChecksumInvalid => fixed("invalid_ipv4_checksum_observed", Incomplete),
+        // The invalid checksum was reported; the stream adds nothing for the refusal.
+        K::IpChecksumRejected => Ok(None),
+        K::FragmentContextEvicted => fixed("fragment_context_evicted", Incomplete),
+        K::FragmentContextReset => Ok(Some((
+            format!("fragment_context_reset:{}", error()?),
+            Incomplete,
+        ))),
+        K::OuterUdpChecksumInvalid => fixed("invalid_outer_udp_checksum_observed", Incomplete),
+        K::OuterUdpChecksumUnchecked => {
+            fixed("unsupported_outer_udp_checksum_operands", Unsupported)
+        }
+        K::OuterUdpRejected | K::MetadataRejected => Ok(Some((error()?, Rejected))),
+        K::TunnelDepthLimit => fixed("tunnel_depth_limit", Unsupported),
+        K::TunnelRejected => Ok(Some((
+            format!("tunnel_candidate_rejected:{}", error()?),
+            Unsupported,
+        ))),
+        K::MetadataChecksumUnsupported | K::TcpChecksumUnchecked | K::UdpChecksumUnchecked => {
+            fixed("unsupported_transport_checksum_operands", Unsupported)
+        }
+        K::MetadataChecksumRejected => fixed("unsupported_transport_checksum_operands", Rejected),
+        K::TcpChecksumInvalid | K::UdpChecksumInvalid => {
+            fixed("invalid_transport_checksum_observed", Incomplete)
+        }
+        K::FragmentIncomplete
+        | K::TunnelScopeLimit
+        | K::FragmentContextsReset
+        | K::NotTcp
+        | K::TransportNotTcp => Err(d.kind.unexpected()),
+    }
+}
+
+/// Events for everything the walk observes, and the protocol analysis of
+/// each window when it closes.
+struct Emitter<'a> {
     c: &'a StreamConfig,
     registry: &'a Registry,
     sink: &'a mut dyn EventSink,
-    namespace: [u8; 32],
+    next_session: u64,
+}
+
+/// The bounded active windows: the stream's eviction policy.
+struct Windows<'a> {
+    c: &'a StreamConfig,
     active: BTreeMap<Key, Active>,
     order: BTreeSet<(u64, Key)>,
-    fragments: BTreeMap<TunnelPath, FragSlot>,
     retained: usize,
-    next_session: u64,
     next_window: u64,
-    summary: Summary,
+    windows: u64,
+    peak_active_keys: usize,
+    peak_retained_tcp_payload: usize,
 }
-impl<'a> State<'a> {
-    fn new(
-        c: &'a StreamConfig,
-        registry: &'a Registry,
-        sink: &'a mut dyn EventSink,
-        namespace: [u8; 32],
-    ) -> Self {
+
+impl<'a> Emitter<'a> {
+    fn new(c: &'a StreamConfig, registry: &'a Registry, sink: &'a mut dyn EventSink) -> Self {
         Self {
             c,
             registry,
             sink,
-            namespace,
-            active: BTreeMap::new(),
-            order: BTreeSet::new(),
-            fragments: BTreeMap::new(),
-            retained: 0,
             next_session: 0,
-            next_window: 0,
-            summary: Summary::default(),
         }
     }
 
@@ -226,43 +295,6 @@ impl<'a> State<'a> {
             .checked_add(1)
             .ok_or_else(|| Error::limit("session_id"))?;
         Ok(self.next_session)
-    }
-    fn create(&mut self, key: Key, frame: u64) -> Result<Active> {
-        self.next_window = self
-            .next_window
-            .checked_add(1)
-            .ok_or_else(|| Error::limit("window_id"))?;
-        self.summary.windows += 1;
-        let tracker = if key.transport == 6 {
-            Some(TcpTracker::new(
-                self.c.tracker_limits(),
-                self.c.base.idle_timeout_ns,
-            )?)
-        } else {
-            None
-        };
-        let udp_id = if key.transport == 17 {
-            Some(self.session()?)
-        } else {
-            None
-        };
-        let active = Active {
-            key,
-            window: self.next_window,
-            tracker,
-            flow_ids: BTreeMap::new(),
-            udp_id,
-            packet_refs: 0,
-            last_frame: frame,
-            last_ns: None,
-            messages: Vec::new(),
-            dnp3_confirmations: Vec::new(),
-            remaining: self.c.max_plugin_events,
-        };
-        if let Some(id) = udp_id {
-            self.start_flow(&active, id, "udp_analysis_window")?;
-        }
-        Ok(active)
     }
     fn start_flow(&mut self, a: &Active, id: u64, basis: &'static str) -> Result<()> {
         let mut e = Event::new(
@@ -280,93 +312,13 @@ impl<'a> State<'a> {
         self.sink.emit(&e)?;
         Ok(())
     }
-    fn take(&mut self, key: &Key) -> Option<Active> {
-        let a = self.active.remove(key)?;
-        self.order.remove(&(a.last_frame, key.clone()));
-        self.retained -= a.payload();
-        Some(a)
-    }
-    fn put(&mut self, a: Active) -> Result<()> {
-        self.retained = self
-            .retained
-            .checked_add(a.payload())
-            .ok_or_else(|| Error::limit("active_payload"))?;
-        if self.retained > self.c.max_active_payload || self.active.len() >= self.c.max_active_keys
-        {
-            return Err(Error::limit("active_state"));
-        }
-        self.order.insert((a.last_frame, a.key.clone()));
-        self.active.insert(a.key.clone(), a);
-        self.summary.peak_active_keys = self.summary.peak_active_keys.max(self.active.len());
-        self.summary.peak_retained_tcp_payload =
-            self.summary.peak_retained_tcp_payload.max(self.retained);
-        Ok(())
-    }
-    fn evict_oldest(&mut self, reason: &'static str) -> Result<bool> {
-        let Some((_, key)) = self.order.first().cloned() else {
-            return Ok(false);
-        };
-        let a = self
-            .take(&key)
-            .ok_or_else(|| Error::limit("active_order_invariant"))?;
-        self.flush(a, reason)?;
-        Ok(true)
-    }
-    fn room(&mut self, bytes: usize) -> Result<()> {
-        while self.active.len() >= self.c.max_active_keys
-            || self
-                .retained
-                .checked_add(bytes)
-                .is_none_or(|n| n > self.c.max_active_payload)
-        {
-            if !self.evict_oldest("active_state_budget")? {
-                return Err(Error::limit("active_payload"));
-            }
-        }
-        Ok(())
-    }
-    fn expire_windows(&mut self, frame: u64) -> Result<()> {
-        loop {
-            let expired = self
-                .order
-                .first()
-                .is_some_and(|(last, _)| frame.saturating_sub(*last) > self.c.idle_frames);
-            if !expired {
-                break;
-            }
-            self.evict_oldest("idle_frame_boundary")?;
-        }
-        Ok(())
-    }
-    fn expire_fragments(&mut self, frame: u64) -> Result<()> {
-        let keys: Vec<_> = self.fragments.keys().cloned().collect();
-        for key in keys {
-            let notices = self
-                .fragments
-                .get_mut(&key)
-                .ok_or_else(|| Error::limit("fragment_context"))?
-                .reassembly
-                .expire(frame);
-            for retired in notices {
-                self.retire_fragment(retired)?;
-            }
-        }
-        Ok(())
-    }
-    fn retire_fragment(&mut self, retired: Retired) -> Result<()> {
-        if let Some(header) = retired.rejected {
-            let TcpWitness { scope, header, .. } = header.witness;
-            self.resolve_header(scope, header, &retired.notice.packets);
-        }
-        self.fragment_notice(retired.notice)
-    }
-    fn fragment_notice(&mut self, n: FragmentNotice) -> Result<()> {
+    fn fragment_notice(&mut self, code: &'static str, packets: Vec<PacketId>) -> Result<()> {
         let mut e = Event::new(
             EventKind::Diagnostic,
             EvidenceStatus::Incomplete,
-            Json::object([("reason", n.code.into()), ("layer", "ip_fragments".into())]),
+            Json::object([("reason", code.into()), ("layer", "ip_fragments".into())]),
         );
-        e.evidence = Evidence::packets(n.packets);
+        e.evidence = Evidence::packets(packets);
         self.sink.emit(&e)?;
         Ok(())
     }
@@ -386,813 +338,17 @@ impl<'a> State<'a> {
         self.sink.emit(&e)?;
         Ok(())
     }
-    /// Admit `d` to its tunnel context's reassembly and apply the loss
-    /// witnesses it implies. Returns the datagram once it is complete.
-    fn reassemble(
-        &mut self,
-        d: wire::Datagram,
-        frame: u64,
-        time: Option<i128>,
-        ancestors: &[PacketId],
-        classifier: &TunnelledTcp,
-    ) -> Result<Option<(wire::Datagram, Vec<PacketId>)>> {
-        let path = &d.scope.tunnel.clone();
-        if !self.fragments.contains_key(path) {
-            if self.fragments.len() >= self.c.max_tunnel_contexts {
-                let oldest = self
-                    .fragments
-                    .iter()
-                    .min_by_key(|(_, s)| s.last_frame)
-                    .map(|(k, _)| k.clone())
-                    .ok_or_else(|| Error::limit("fragment_context"))?;
-                let slot = self
-                    .fragments
-                    .remove(&oldest)
-                    .ok_or_else(|| Error::limit("fragment_context"))?;
-                for retired in slot.reassembly.finish() {
-                    self.retire_fragment(retired)?;
-                }
-                self.diagnostic(
-                    "fragment_context_evicted",
-                    vec![],
-                    EvidenceStatus::Incomplete,
-                )?;
-            }
-            self.fragments.insert(
-                path.clone(),
-                FragSlot {
-                    reassembly: Reassembly::new(self.c.fragment_limits()),
-                    last_frame: frame,
-                },
-            );
-        }
-        let contributors = d.payload.packets();
-        let Push {
-            retraction,
-            outcome,
-            events,
-        } = {
-            let slot = self
-                .fragments
-                .get_mut(path)
-                .ok_or_else(|| Error::limit("fragment_context"))?;
-            slot.last_frame = frame;
-            slot.reassembly.push(d, frame, ancestors, classifier)
-        };
-        if let Some(event) = retraction {
-            self.reassembly_event(event, frame, time)?;
-        }
-        let delivered = match outcome {
-            Ok(FragmentOutcome::Pending) => None,
-            Ok(FragmentOutcome::Complete(d, ids)) => Some((d, ids)),
-            Ok(FragmentOutcome::Rejected(n)) => {
-                self.fragment_notice(n)?;
-                None
-            }
-            Err(error) => {
-                // Never silently discard a contradictory fragment and continue
-                // the same reconstruction as though it had never been observed.
-                let slot = self
-                    .fragments
-                    .remove(path)
-                    .ok_or_else(|| Error::limit("fragment_context"))?;
-                for retired in slot.reassembly.finish() {
-                    self.retire_fragment(retired)?;
-                }
-                self.diagnostic(
-                    format!("fragment_context_reset:{error}"),
-                    contributors,
-                    EvidenceStatus::Incomplete,
-                )?;
-                None
-            }
-        };
-        for event in events {
-            self.reassembly_event(event, frame, time)?;
-        }
-        Ok(delivered)
-    }
-    fn reassembly_event(
-        &mut self,
-        event: ReassemblyEvent,
-        frame: u64,
-        time: Option<i128>,
-    ) -> Result<()> {
-        match event {
-            ReassemblyEvent::Observe {
-                witness,
-                disposition,
-            } => return self.observe_tcp_header(witness, frame, time, disposition),
-            ReassemblyEvent::Refine {
-                scope,
-                header,
+    fn report(&mut self, kind: DiagnosticKind, packets: Vec<PacketId>) -> Result<()> {
+        <Self as PacketObserver>::diagnostic(
+            self,
+            Diagnostic {
+                kind,
                 packets,
-                rejected,
-            } => {
-                if let Some(tracker) = prefix_tracker(&mut self.active, &scope, header) {
-                    tracker.set_reassembly_prefix_rejected(&scope, header, &packets, rejected);
-                }
-            }
-            ReassemblyEvent::Invalidate {
-                scope,
-                header,
-                packets,
-            } => {
-                if let Some(tracker) = prefix_tracker(&mut self.active, &scope, header) {
-                    tracker.invalidate_reassembly_extent(&scope, header, &packets);
-                }
-            }
-            ReassemblyEvent::Resolve {
-                scope,
-                header,
-                packets,
-            } => self.resolve_header(scope, header, &packets),
-        }
-        Ok(())
-    }
-    fn packet(
-        &mut self,
-        meta: &PacketMeta,
-        data: &[u8],
-        record_offset: u64,
-        warnings: Vec<String>,
-    ) -> Result<()> {
-        self.expire_fragments(meta.frame)?;
-        let id = PacketId {
-            capture: self.namespace,
-            frame: meta.frame,
-            record_offset,
-        };
-        let timestamp = meta.timestamp;
-        let exact = timestamp.and_then(|t| t.unix_nanos().ok());
-        let raw_time = timestamp.map_or(Json::Null, |t| {
-            Json::object([
-                ("ticks", t.ticks.to_string().into()),
-                (
-                    "resolution_code",
-                    t.resolution.to_pcapng().map_or(Json::Null, Json::from),
-                ),
-                ("offset_seconds", t.offset_seconds.to_string().into()),
-            ])
-        });
-        let data_offset = record_offset
-            .checked_add(meta.data_offset as u64)
-            .ok_or_else(|| Error::limit("packet_offset"))?;
-        let mut p = Event::new(
-            EventKind::Packet,
-            EvidenceStatus::Observed,
-            Json::object([
-                ("frame", meta.frame.to_string().into()),
-                ("record_offset", record_offset.to_string().into()),
-                ("data_offset", data_offset.to_string().into()),
-                ("captured_length", meta.captured_len.into()),
-                ("original_length", meta.original_len.into()),
-                ("link_type", meta.link_type.into()),
-                ("section", meta.section.into()),
-                ("interface", meta.interface.into()),
-                (
-                    "timestamp_ns",
-                    exact.map_or(Json::Null, |n| n.to_string().into()),
-                ),
-                ("raw_timestamp", raw_time),
-                ("packet_sha256", sha256::hex(&sha256::digest(data)).into()),
-                (
-                    "warnings",
-                    Json::array(warnings.into_iter().map(Json::from)),
-                ),
-                (
-                    "snaplen_truncated",
-                    (meta.captured_len < meta.original_len).into(),
-                ),
-            ]),
-        );
-        p.evidence = Evidence::packets(vec![id]);
-        self.sink.emit(&p)?;
-        if timestamp.is_none() || exact.is_none() {
-            self.diagnostic(
-                "timestamp_absent_or_not_exact_nanoseconds",
-                vec![id],
-                EvidenceStatus::Incomplete,
-            )?;
-        }
-        if meta.captured_len < meta.original_len {
-            self.diagnostic(
-                "snaplen_truncated_packet",
-                vec![id],
-                EvidenceStatus::Incomplete,
-            )?;
-        }
-        let raw = EvidenceBytes::from_packet(data, id, 0);
-        let scope = Scope {
-            section: meta.section,
-            interface: meta.interface,
-            link_interface: None,
-            vlans: vec![],
-            tunnel: Default::default(),
-        };
-        let decoded = match network::decode(meta.link_type, &raw, scope.clone()) {
-            Ok(d) => d,
-            Err(e) => {
-                if meta.captured_len < meta.original_len {
-                    if let Some(header) = network::snapped_tcp(
-                        meta.link_type,
-                        &raw,
-                        scope,
-                        self.c.max_tunnel_depth,
-                        self.c.base.checksum_policy,
-                    ) {
-                        self.observe_tcp_header(
-                            header,
-                            meta.frame,
-                            exact,
-                            HeaderDisposition::Omitted,
-                        )?;
-                    }
-                }
-                self.diagnostic(e.to_string(), vec![id], EvidenceStatus::Unsupported)?;
-                return Ok(());
-            }
-        };
-        self.layers(
-            decoded,
-            LayerContext {
-                ancestors: &[],
-                depth: 0,
-                frame: meta.frame,
-                time: exact,
-                raw: &raw,
-                id,
+                frame: 0,
+                error: None,
+                fragment: None,
             },
         )
-    }
-    fn layers(&mut self, decoded: Decoded, context: LayerContext<'_>) -> Result<()> {
-        let LayerContext {
-            ancestors,
-            depth,
-            frame,
-            time,
-            raw,
-            id,
-        } = context;
-        let d = match decoded {
-            Decoded::Metadata {
-                protocol,
-                data,
-                supported,
-            } => {
-                let mut e = Event::new(
-                    EventKind::Network,
-                    if supported {
-                        EvidenceStatus::Observed
-                    } else {
-                        EvidenceStatus::Unsupported
-                    },
-                    data,
-                );
-                e.protocol = Some(protocol.into());
-                e.evidence = Evidence::bytes(raw);
-                self.sink.emit(&e)?;
-                return Ok(());
-            }
-            Decoded::Ip(d) => d,
-        };
-        if d.ip_checksum == Checksum::Invalid {
-            self.diagnostic(
-                "invalid_ipv4_checksum_observed",
-                vec![id],
-                EvidenceStatus::Incomplete,
-            )?;
-            if self.c.base.checksum_policy == ChecksumPolicy::RequireValid {
-                self.resolve_rejected_reassembly(&d, depth, ancestors);
-                return Ok(());
-            }
-        }
-        let fragmented = d.fragment.is_some();
-        let path = d.scope.tunnel.clone();
-        let classifier = TunnelledTcp {
-            policy: self.c.base.checksum_policy,
-            max_depth: self.c.max_tunnel_depth.saturating_sub(depth),
-        };
-        let Some((datagram, mut contributors)) =
-            self.reassemble(d, frame, time, ancestors, &classifier)?
-        else {
-            return Ok(());
-        };
-        if contributors.is_empty() {
-            contributors.push(id);
-        }
-        let datagram = match network::normalize(datagram) {
-            Ok(d) => d,
-            Err(e) => {
-                self.diagnostic(e.to_string(), contributors, EvidenceStatus::Unsupported)?;
-                return Ok(());
-            }
-        };
-        if fragmented {
-            let mut e = Event::new(
-                EventKind::Reassembled,
-                EvidenceStatus::Candidate,
-                Json::object([
-                    ("ip_protocol", datagram.protocol.into()),
-                    (
-                        "tunnel_path",
-                        Json::array(path.v1_labels().into_iter().map(Json::from)),
-                    ),
-                ]),
-            );
-            e.evidence = Evidence::bytes(&datagram.payload);
-            e.evidence.packets = contributors.clone();
-            self.sink.emit(&e)?;
-        }
-        // Outer UDP checksums must be evaluated before tunnel decapsulation.
-        if datagram.protocol == 17 {
-            match wire::decode_transport(&datagram, self.c.base.checksum_policy) {
-                Ok(Transport::Udp(u)) if u.checksum == Checksum::Invalid => self.diagnostic(
-                    "invalid_outer_udp_checksum_observed",
-                    contributors.clone(),
-                    EvidenceStatus::Incomplete,
-                )?,
-                Ok(Transport::Udp(u)) if u.checksum == Checksum::NotChecked => self.diagnostic(
-                    "unsupported_outer_udp_checksum_operands",
-                    contributors.clone(),
-                    EvidenceStatus::Unsupported,
-                )?,
-                Err(e) => {
-                    self.resolve_rejected_reassembly(&datagram, depth, &contributors);
-                    self.diagnostic(e.to_string(), contributors, EvidenceStatus::Rejected)?;
-                    return Ok(());
-                }
-                _ => {}
-            }
-        }
-        match network::peel(&datagram) {
-            Ok(Some((inner, hop))) => {
-                if depth >= self.c.max_tunnel_depth {
-                    self.diagnostic(
-                        "tunnel_depth_limit",
-                        contributors,
-                        EvidenceStatus::Unsupported,
-                    )?;
-                    return Ok(());
-                }
-                let mut e = Event::new(
-                    EventKind::Network,
-                    EvidenceStatus::Candidate,
-                    Json::object([
-                        ("encapsulation", hop.v1_label().into()),
-                        ("source_ip", datagram.source.to_string().into()),
-                        ("destination_ip", datagram.destination.to_string().into()),
-                    ]),
-                );
-                e.evidence = Evidence::bytes(&datagram.payload);
-                self.sink.emit(&e)?;
-                return self.layers(
-                    inner,
-                    LayerContext {
-                        depth: depth + 1,
-                        ancestors: &contributors,
-                        frame,
-                        time,
-                        raw: &datagram.payload,
-                        id,
-                    },
-                );
-            }
-            Err(e) => {
-                self.resolve_rejected_reassembly(&datagram, depth, &contributors);
-                self.diagnostic(
-                    format!("tunnel_candidate_rejected:{e}"),
-                    contributors.clone(),
-                    EvidenceStatus::Unsupported,
-                )?;
-                // A standard UDP tunnel port is a hint, not proof. Still offer
-                // the original UDP datagram to content-based application probes.
-                if datagram.protocol != 17 {
-                    return Ok(());
-                }
-            }
-            Ok(None) => {}
-        }
-        match network::transport_metadata(&datagram) {
-            Ok(Some((protocol, data))) => {
-                let unchecked = datagram.protocol == 58
-                    && datagram.checksum_context == wire::ChecksumContext::Unsupported;
-                if unchecked {
-                    let strict = self.c.base.checksum_policy == ChecksumPolicy::RequireValid;
-                    self.diagnostic(
-                        "unsupported_transport_checksum_operands",
-                        contributors.clone(),
-                        if strict {
-                            EvidenceStatus::Rejected
-                        } else {
-                            EvidenceStatus::Unsupported
-                        },
-                    )?;
-                    if strict {
-                        return Ok(());
-                    }
-                }
-                let invalid = match &data {
-                    Json::Object(fields) => fields.iter().any(|(key, value)| {
-                        ["checksum_valid", "crc32c_valid"].contains(key)
-                            && *value == Json::Bool(false)
-                    }),
-                    _ => false,
-                };
-                let status = if unchecked {
-                    EvidenceStatus::Unsupported
-                } else if invalid && self.c.base.checksum_policy == ChecksumPolicy::RequireValid {
-                    EvidenceStatus::Rejected
-                } else if invalid {
-                    EvidenceStatus::Incomplete
-                } else {
-                    EvidenceStatus::Observed
-                };
-                let mut e = Event::new(
-                    EventKind::Network,
-                    status,
-                    Json::object([
-                        ("source_ip", datagram.source.to_string().into()),
-                        ("destination_ip", datagram.destination.to_string().into()),
-                        ("metadata", data),
-                    ]),
-                );
-                e.protocol = Some(protocol.into());
-                e.evidence = Evidence::bytes(&datagram.payload);
-                self.sink.emit(&e)?;
-                return Ok(());
-            }
-            Err(e) => {
-                self.diagnostic(e.to_string(), contributors, EvidenceStatus::Rejected)?;
-                return Ok(());
-            }
-            Ok(None) => {}
-        }
-        let transport = match wire::decode_transport(&datagram, self.c.base.checksum_policy) {
-            Ok(t) => t,
-            Err(e) => {
-                self.resolve_rejected_reassembly(&datagram, depth, &contributors);
-                self.diagnostic(e.to_string(), contributors, EvidenceStatus::Unsupported)?;
-                return Ok(());
-            }
-        };
-        self.transport(datagram.scope, transport, contributors, frame, time)
-    }
-    fn resolve_rejected_reassembly(
-        &mut self,
-        datagram: &wire::Datagram,
-        depth: usize,
-        packets: &[PacketId],
-    ) {
-        if let Some(witness) = network::tcp_prefix_path(
-            datagram,
-            self.c.max_tunnel_depth.saturating_sub(depth),
-            network::HeaderUse::Resolve,
-        ) {
-            self.resolve_header(witness.scope, witness.header, packets);
-        }
-    }
-    fn resolve_header(&mut self, scope: Scope, header: wire::TcpHeader, packets: &[PacketId]) {
-        let (key, _) = Key::new(scope.clone(), 6, header.source, header.destination);
-        if let Some(active) = self.active.get_mut(&key) {
-            if let Some(tracker) = &mut active.tracker {
-                let released = tracker.resolve_reassembly(scope, header, packets);
-                if released > 0 {
-                    active.packet_refs -= released;
-                    if active.packet_refs == 0 {
-                        self.order.remove(&(active.last_frame, key.clone()));
-                        self.active.remove(&key);
-                    }
-                }
-            }
-        }
-    }
-    fn observe_tcp_header(
-        &mut self,
-        TcpWitness {
-            scope,
-            header: segment,
-            packet: id,
-        }: TcpWitness,
-        frame: u64,
-        time: Option<i128>,
-        disposition: HeaderDisposition,
-    ) -> Result<()> {
-        let (key, _) = Key::new(scope.clone(), 6, segment.source, segment.destination);
-        let mut active = self.admit_window(
-            &key,
-            frame,
-            time,
-            &[id],
-            WindowInput::Header(segment, disposition),
-        )?;
-        active
-            .tracker
-            .as_mut()
-            .ok_or_else(|| Error::limit("tcp_tracker"))?
-            .observe_header(scope, id, time, segment, disposition)?;
-        self.put(active)
-    }
-
-    fn admit_window(
-        &mut self,
-        key: &Key,
-        frame: u64,
-        time: Option<i128>,
-        packets: &[PacketId],
-        input: WindowInput<'_>,
-    ) -> Result<Active> {
-        self.expire_windows(frame)?;
-        let (bytes, header) = match input {
-            WindowInput::Header(h, _) => (0, Some(h)),
-            WindowInput::Tcp(s) => (s.payload.len(), Some(s.header())),
-            WindowInput::Udp => (0, None),
-        };
-        let mut a = match self.take(key) {
-            Some(a) => a,
-            None => {
-                self.room(bytes)?;
-                self.create(key.clone(), frame)?
-            }
-        };
-        let provisional = matches!(
-            input,
-            WindowInput::Header(
-                _,
-                HeaderDisposition::AwaitingReassembly | HeaderDisposition::RejectedPrefix
-            )
-        );
-        let idle = !provisional
-            && match (time, a.last_ns) {
-                (Some(now), Some(last)) => now.saturating_sub(last) > self.c.base.idle_timeout_ns,
-                _ => false,
-            };
-        let already_charged = header.zip(a.tracker.as_ref()).map_or(0, |(h, tracker)| {
-            tracker.provisional_count(key.scope.clone(), h, packets)
-        });
-        let mut packet_refs = packets.len() - already_charged;
-        let mut projected = a.payload().saturating_add(bytes);
-        // Most arrivals fit without a second assignment check. At a byte limit,
-        // ask the tracker whether this segment actually increases retention.
-        if projected > self.c.window_payload
-            || self.retained.saturating_add(projected) > self.c.max_active_payload
-        {
-            if let (WindowInput::Tcp(segment), Some(tracker)) = (input, &a.tracker) {
-                projected = tracker.projected_payload_bytes(key.scope.clone(), time, segment)?;
-            }
-        }
-        if idle
-            || a.packet_refs
-                .checked_add(packet_refs)
-                .is_none_or(|n| n > self.c.window_packets)
-            || projected > self.c.window_payload
-        {
-            if !idle
-                && !matches!(
-                    input,
-                    WindowInput::Header(_, HeaderDisposition::RejectedPrefix)
-                )
-            {
-                if let (WindowInput::Header(header, _), Some(tracker)) = (input, &mut a.tracker) {
-                    tracker.observe_at_cut(key.scope.clone(), packets[0], time, header)?;
-                }
-            }
-            packet_refs = packets.len();
-            projected = bytes;
-            self.flush(
-                a,
-                if idle {
-                    "idle_time_boundary"
-                } else {
-                    "reconstruction_window_budget"
-                },
-            )?;
-            a = self.create(key.clone(), frame)?;
-        }
-        self.room(projected)?;
-        if !provisional && matches!((time,a.last_ns),(Some(now),Some(last)) if now<last) {
-            self.diagnostic(
-                "capture_clock_reversal",
-                packets.to_vec(),
-                EvidenceStatus::Ambiguous,
-            )?;
-        }
-        if !provisional {
-            a.last_frame = frame;
-            a.last_ns = a.last_ns.max(time);
-        }
-        a.packet_refs += packet_refs;
-        Ok(a)
-    }
-    fn transport(
-        &mut self,
-        scope: Scope,
-        transport: Transport,
-        packets: Vec<PacketId>,
-        frame: u64,
-        time: Option<i128>,
-    ) -> Result<()> {
-        let (source, destination, protocol, bytes, checksum) = match &transport {
-            Transport::Tcp(s) => (s.source, s.destination, 6, s.payload.len(), s.checksum),
-            Transport::Udp(d) => (d.source, d.destination, 17, 0, d.checksum),
-        };
-        if checksum == Checksum::Invalid {
-            self.diagnostic(
-                "invalid_transport_checksum_observed",
-                packets.clone(),
-                EvidenceStatus::Incomplete,
-            )?;
-        } else if checksum == Checksum::NotChecked {
-            self.diagnostic(
-                "unsupported_transport_checksum_operands",
-                packets.clone(),
-                EvidenceStatus::Unsupported,
-            )?;
-        }
-        if let Transport::Tcp(segment) = &transport {
-            if packets.len() > 1 {
-                // Retire provisional evidence before any idle or capacity cut.
-                // The complete segment now has the same admission as a whole packet.
-                self.resolve_header(scope.clone(), segment.header(), &packets);
-            }
-        }
-        if bytes > self.c.window_payload || packets.len() > self.c.window_packets {
-            if let Transport::Tcp(segment) = &transport {
-                if segment.contributes_stream_extent() {
-                    self.observe_tcp_header(
-                        TcpWitness {
-                            scope,
-                            header: segment.header(),
-                            packet: packets[0],
-                        },
-                        frame,
-                        time,
-                        HeaderDisposition::Omitted,
-                    )?;
-                }
-            }
-            self.diagnostic(
-                "segment_or_fragment_provenance_exceeds_window_budget",
-                packets,
-                EvidenceStatus::Incomplete,
-            )?;
-            return Ok(());
-        }
-        let (key, direction) = Key::new(scope.clone(), protocol, source, destination);
-        let input = match &transport {
-            Transport::Tcp(segment) => WindowInput::Tcp(segment),
-            Transport::Udp(_) => WindowInput::Udp,
-        };
-        let mut a = self.admit_window(&key, frame, time, &packets, input)?;
-        match transport {
-            Transport::Tcp(segment) => {
-                let syn = segment.syn();
-                let retry = segment.clone();
-                let result = a
-                    .tracker
-                    .as_mut()
-                    .ok_or_else(|| Error::limit("tcp_tracker"))?
-                    .ingest_with_packets(scope.clone(), &packets, time, segment);
-                let assignment = match result {
-                    Ok(x) => x,
-                    // A window may roll over at a transport capacity limit.
-                    // If loss attribution itself failed, the window cannot
-                    // establish unique transactions from the remaining inputs.
-                    Err(error)
-                        if !matches!(
-                            error.field,
-                            "flows" | "segments_per_flow" | "tcp_retained_payload"
-                        ) =>
-                    {
-                        return Err(error)
-                    }
-                    Err(error) => {
-                        self.diagnostic(
-                            format!("tcp_window_reset:{error}"),
-                            packets.clone(),
-                            EvidenceStatus::Incomplete,
-                        )?;
-                        if retry.contributes_stream_extent() {
-                            a.tracker
-                                .as_mut()
-                                .ok_or_else(|| Error::limit("tcp_tracker"))?
-                                .observe_at_cut(scope.clone(), packets[0], time, retry.header())?;
-                        }
-                        self.flush(a, "tracker_admission_boundary")?;
-                        self.room(bytes)?;
-                        a = self.create(key.clone(), frame)?;
-                        a.packet_refs = packets.len();
-                        a.last_ns = time;
-                        a.tracker
-                            .as_mut()
-                            .ok_or_else(|| Error::limit("tcp_tracker"))?
-                            .ingest_with_packets(scope, &packets, time, retry)?
-                    }
-                };
-                let (session, disposition, candidates) = match assignment {
-                    Assignment::Assigned { flow_id, .. } => {
-                        let id = if let Some(id) = a.flow_ids.get(&flow_id) {
-                            *id
-                        } else {
-                            let id = self.session()?;
-                            a.flow_ids.insert(flow_id, id);
-                            self.start_flow(
-                                &a,
-                                id,
-                                if syn {
-                                    "observed_syn_candidate"
-                                } else {
-                                    "midstream_candidate"
-                                },
-                            )?;
-                            id
-                        };
-                        (Some(id), "assigned", vec![])
-                    }
-                    Assignment::Ambiguous { candidate_flow_ids } => {
-                        let candidates = candidate_flow_ids
-                            .iter()
-                            .filter_map(|id| a.flow_ids.get(id))
-                            .copied()
-                            .collect();
-                        (None, "ambiguous_generation", candidates)
-                    }
-                    Assignment::Unassigned { reason } => {
-                        self.diagnostic(reason, packets.clone(), EvidenceStatus::Ambiguous)?;
-                        (None, "unassigned", vec![])
-                    }
-                };
-                let mut e = Event::new(
-                    EventKind::Network,
-                    if session.is_some() {
-                        EvidenceStatus::Candidate
-                    } else {
-                        EvidenceStatus::Ambiguous
-                    },
-                    Json::object([
-                        ("transport", "tcp".into()),
-                        ("source_ip", source.address.to_string().into()),
-                        ("source_port", source.port.into()),
-                        ("destination_ip", destination.address.to_string().into()),
-                        ("destination_port", destination.port.into()),
-                        ("disposition", disposition.into()),
-                        (
-                            "candidate_sessions",
-                            Json::array(candidates.iter().map(|id: &u64| id.to_string().into())),
-                        ),
-                        ("window_id", a.window.to_string().into()),
-                    ]),
-                );
-                e.session = session;
-                e.direction = Some(direction);
-                e.evidence = Evidence::packets(packets);
-                self.sink.emit(&e)?;
-            }
-            Transport::Udp(d) => {
-                let id = a.udp_id.ok_or_else(|| Error::limit("udp_session"))?;
-                let mut e = Event::new(
-                    EventKind::Network,
-                    EvidenceStatus::Observed,
-                    Json::object([
-                        ("transport", "udp".into()),
-                        ("source_ip", source.address.to_string().into()),
-                        ("source_port", source.port.into()),
-                        ("destination_ip", destination.address.to_string().into()),
-                        ("destination_port", destination.port.into()),
-                        ("window_id", a.window.to_string().into()),
-                        ("datagram_local", true.into()),
-                    ]),
-                );
-                e.session = Some(id);
-                e.direction = Some(direction);
-                e.evidence = Evidence::bytes(&d.payload);
-                e.evidence.packets = packets;
-                self.sink.emit(&e)?;
-                if !d.payload.is_empty() {
-                    let ctx = Context {
-                        session: id,
-                        window: a.window,
-                        generation: None,
-                        direction,
-                        source,
-                        destination,
-                        transport: ProbeTransport::Udp,
-                        ambiguous: false,
-                        boundary_verified: true,
-                        modbus_ports: self.c.base.modbus_ports.clone(),
-                    };
-                    let mut output = RegistryOutput {
-                        sink: self.sink,
-                        records: &mut a.messages,
-                        dnp3_confirmations: &mut a.dnp3_confirmations,
-                        remaining: &mut a.remaining,
-                    };
-                    self.registry
-                        .datagram(&ctx, &d.payload, self.c, &mut output)?;
-                }
-            }
-        }
-        self.put(a)
     }
     fn flow_streams(
         &mut self,
@@ -1342,51 +498,51 @@ impl<'a> State<'a> {
         }
         Ok(())
     }
-    fn flush(&mut self, mut a: Active, reason: &'static str) -> Result<()> {
-        if let Some(tracker) = a.tracker.take() {
-            for flow in tracker.finish(self.c.base.overlap_policy)? {
-                let id = if let Some(id) = a.flow_ids.get(&flow.id) {
-                    *id
+    /// Publish a closed window: its flows, its UDP session, its correlations
+    /// and the boundary.
+    fn close(&mut self, mut a: Active, flows: Vec<FlowResult>, reason: &'static str) -> Result<()> {
+        for flow in flows {
+            let id = if let Some(id) = a.flow_ids.get(&flow.id) {
+                *id
+            } else {
+                let id = self.session()?;
+                self.start_flow(&a, id, "unassigned_reconstruction_state")?;
+                id
+            };
+            self.flow_streams(
+                id,
+                a.window,
+                &flow,
+                &mut a.messages,
+                &mut a.dnp3_confirmations,
+                &mut a.remaining,
+            )?;
+            let mut e = Event::new(
+                EventKind::FlowEnd,
+                if flow.closed && flow.reconstruction_errors.is_empty() {
+                    EvidenceStatus::Candidate
                 } else {
-                    let id = self.session()?;
-                    self.start_flow(&a, id, "unassigned_reconstruction_state")?;
-                    id
-                };
-                self.flow_streams(
-                    id,
-                    a.window,
-                    &flow,
-                    &mut a.messages,
-                    &mut a.dnp3_confirmations,
-                    &mut a.remaining,
-                )?;
-                let mut e = Event::new(
-                    EventKind::FlowEnd,
-                    if flow.closed && flow.reconstruction_errors.is_empty() {
-                        EvidenceStatus::Candidate
-                    } else {
-                        EvidenceStatus::Incomplete
-                    },
-                    Json::object([
-                        ("reason", reason.into()),
-                        ("closed_observed", flow.closed.into()),
-                        ("midstream", flow.midstream.into()),
-                        ("window_id", a.window.to_string().into()),
-                        ("local_generation", flow.generation.to_string().into()),
-                        (
-                            "first_timestamp_ns",
-                            flow.first_ns.map_or(Json::Null, |n| n.to_string().into()),
-                        ),
-                        (
-                            "last_timestamp_ns",
-                            flow.last_ns.map_or(Json::Null, |n| n.to_string().into()),
-                        ),
-                    ]),
-                );
-                e.session = Some(id);
-                e.evidence = Evidence::packets(flow.packets);
-                self.sink.emit(&e)?;
-            }
+                    EvidenceStatus::Incomplete
+                },
+                Json::object([
+                    ("reason", reason.into()),
+                    ("closed_observed", flow.closed.into()),
+                    ("midstream", flow.midstream.into()),
+                    ("window_id", a.window.to_string().into()),
+                    ("local_generation", flow.generation.to_string().into()),
+                    (
+                        "first_timestamp_ns",
+                        flow.first_ns.map_or(Json::Null, |n| n.to_string().into()),
+                    ),
+                    (
+                        "last_timestamp_ns",
+                        flow.last_ns.map_or(Json::Null, |n| n.to_string().into()),
+                    ),
+                ]),
+            );
+            e.session = Some(id);
+            e.evidence = Evidence::packets(flow.packets);
+            self.sink.emit(&e)?;
         }
         if let Some(id) = a.udp_id {
             let mut e = Event::new(
@@ -1430,16 +586,729 @@ impl<'a> State<'a> {
         ))?;
         Ok(())
     }
-    fn finish(&mut self) -> Result<()> {
-        while self.evict_oldest("eof")? {}
-        let fragments = std::mem::take(&mut self.fragments);
-        for (_, slot) in fragments {
-            for retired in slot.reassembly.finish() {
-                self.retire_fragment(retired)?;
+}
+
+impl PacketObserver for Emitter<'_> {
+    fn packet(&mut self, start: &PacketStart<'_>) -> Result<()> {
+        let meta = start.packet.meta;
+        let record_offset = start.packet.record_offset;
+        let id = start.id;
+        let exact = start.time;
+        let raw_time = meta.timestamp.map_or(Json::Null, |t| {
+            Json::object([
+                ("ticks", t.ticks.to_string().into()),
+                (
+                    "resolution_code",
+                    t.resolution.to_pcapng().map_or(Json::Null, Json::from),
+                ),
+                ("offset_seconds", t.offset_seconds.to_string().into()),
+            ])
+        });
+        let data_offset = record_offset
+            .checked_add(meta.data_offset as u64)
+            .ok_or_else(|| Error::limit("packet_offset"))?;
+        let mut p = Event::new(
+            EventKind::Packet,
+            EvidenceStatus::Observed,
+            Json::object([
+                ("frame", meta.frame.to_string().into()),
+                ("record_offset", record_offset.to_string().into()),
+                ("data_offset", data_offset.to_string().into()),
+                ("captured_length", meta.captured_len.into()),
+                ("original_length", meta.original_len.into()),
+                ("link_type", meta.link_type.into()),
+                ("section", meta.section.into()),
+                ("interface", meta.interface.into()),
+                (
+                    "timestamp_ns",
+                    exact.map_or(Json::Null, |n| n.to_string().into()),
+                ),
+                ("raw_timestamp", raw_time),
+                (
+                    "packet_sha256",
+                    sha256::hex(&sha256::digest(start.packet.data)).into(),
+                ),
+                (
+                    "warnings",
+                    Json::array(
+                        start
+                            .packet
+                            .warnings
+                            .iter()
+                            .map(|w| Json::from(w.code.to_owned())),
+                    ),
+                ),
+                ("snaplen_truncated", start.snaplen_truncated().into()),
+            ]),
+        );
+        p.evidence = Evidence::packets(vec![id]);
+        self.sink.emit(&p)?;
+        if let Some(kind) = start.timestamp_diagnostic() {
+            self.report(kind, vec![id])?;
+        }
+        if start.snaplen_truncated() {
+            self.report(DiagnosticKind::SnaplenTruncated, vec![id])?;
+        }
+        Ok(())
+    }
+
+    fn diagnostic(&mut self, d: Diagnostic) -> Result<()> {
+        if d.kind == DiagnosticKind::FragmentIncomplete {
+            let code = d.fragment.ok_or_else(|| d.kind.unexpected())?;
+            return self.fragment_notice(code, d.packets);
+        }
+        match render(&d)? {
+            Some((reason, status)) => self.diagnostic(reason, d.packets, status),
+            None => Ok(()),
+        }
+    }
+
+    fn link_frame(&mut self, frame: LinkFrame<'_>) -> Result<()> {
+        let mut e = Event::new(
+            EventKind::Network,
+            if frame.supported {
+                EvidenceStatus::Observed
+            } else {
+                EvidenceStatus::Unsupported
+            },
+            frame.data,
+        );
+        e.protocol = Some(frame.protocol.into());
+        e.evidence = Evidence::bytes(frame.bytes);
+        self.sink.emit(&e)?;
+        Ok(())
+    }
+
+    fn reassembled(&mut self, datagram: &wire::Datagram, packets: &[PacketId]) -> Result<()> {
+        let mut e = Event::new(
+            EventKind::Reassembled,
+            EvidenceStatus::Candidate,
+            Json::object([
+                ("ip_protocol", datagram.protocol.into()),
+                (
+                    "tunnel_path",
+                    Json::array(
+                        datagram
+                            .scope
+                            .tunnel
+                            .v1_labels()
+                            .into_iter()
+                            .map(Json::from),
+                    ),
+                ),
+            ]),
+        );
+        e.evidence = Evidence::bytes(&datagram.payload);
+        e.evidence.packets = packets.to_vec();
+        self.sink.emit(&e)?;
+        Ok(())
+    }
+
+    fn tunnel(&mut self, outer: &wire::Datagram, hop: &TunnelHop) -> Result<()> {
+        let mut e = Event::new(
+            EventKind::Network,
+            EvidenceStatus::Candidate,
+            Json::object([
+                ("encapsulation", hop.v1_label().into()),
+                ("source_ip", outer.source.to_string().into()),
+                ("destination_ip", outer.destination.to_string().into()),
+            ]),
+        );
+        e.evidence = Evidence::bytes(&outer.payload);
+        self.sink.emit(&e)?;
+        Ok(())
+    }
+
+    fn transport_metadata(&mut self, metadata: TransportMetadata<'_>) -> Result<()> {
+        let status = if metadata.unchecked {
+            EvidenceStatus::Unsupported
+        } else if metadata.invalid && self.c.base.checksum_policy == ChecksumPolicy::RequireValid {
+            EvidenceStatus::Rejected
+        } else if metadata.invalid {
+            EvidenceStatus::Incomplete
+        } else {
+            EvidenceStatus::Observed
+        };
+        let datagram = metadata.datagram;
+        let mut e = Event::new(
+            EventKind::Network,
+            status,
+            Json::object([
+                ("source_ip", datagram.source.to_string().into()),
+                ("destination_ip", datagram.destination.to_string().into()),
+                ("metadata", metadata.data),
+            ]),
+        );
+        e.protocol = Some(metadata.protocol.into());
+        e.evidence = Evidence::bytes(&datagram.payload);
+        self.sink.emit(&e)?;
+        Ok(())
+    }
+}
+
+impl<'a> Windows<'a> {
+    fn new(c: &'a StreamConfig) -> Self {
+        Self {
+            c,
+            active: BTreeMap::new(),
+            order: BTreeSet::new(),
+            retained: 0,
+            next_window: 0,
+            windows: 0,
+            peak_active_keys: 0,
+            peak_retained_tcp_payload: 0,
+        }
+    }
+
+    fn create(&mut self, em: &mut Emitter<'_>, key: Key, frame: u64) -> Result<Active> {
+        self.next_window = self
+            .next_window
+            .checked_add(1)
+            .ok_or_else(|| Error::limit("window_id"))?;
+        self.windows += 1;
+        let tracker = if key.transport == 6 {
+            Some(TcpTracker::new(
+                self.c.tracker_limits(),
+                self.c.base.idle_timeout_ns,
+            )?)
+        } else {
+            None
+        };
+        let udp_id = if key.transport == 17 {
+            Some(em.session()?)
+        } else {
+            None
+        };
+        let active = Active {
+            key,
+            window: self.next_window,
+            tracker,
+            flow_ids: BTreeMap::new(),
+            udp_id,
+            packet_refs: 0,
+            last_frame: frame,
+            last_ns: None,
+            messages: Vec::new(),
+            dnp3_confirmations: Vec::new(),
+            remaining: self.c.max_plugin_events,
+        };
+        if let Some(id) = udp_id {
+            em.start_flow(&active, id, "udp_analysis_window")?;
+        }
+        Ok(active)
+    }
+    fn take(&mut self, key: &Key) -> Option<Active> {
+        let a = self.active.remove(key)?;
+        self.order.remove(&(a.last_frame, key.clone()));
+        self.retained -= a.payload();
+        Some(a)
+    }
+    fn put(&mut self, a: Active) -> Result<()> {
+        self.retained = self
+            .retained
+            .checked_add(a.payload())
+            .ok_or_else(|| Error::limit("active_payload"))?;
+        if self.retained > self.c.max_active_payload || self.active.len() >= self.c.max_active_keys
+        {
+            return Err(Error::limit("active_state"));
+        }
+        self.order.insert((a.last_frame, a.key.clone()));
+        self.active.insert(a.key.clone(), a);
+        self.peak_active_keys = self.peak_active_keys.max(self.active.len());
+        self.peak_retained_tcp_payload = self.peak_retained_tcp_payload.max(self.retained);
+        Ok(())
+    }
+    fn evict_oldest(&mut self, em: &mut Emitter<'_>, reason: &'static str) -> Result<bool> {
+        let Some((_, key)) = self.order.first().cloned() else {
+            return Ok(false);
+        };
+        let a = self
+            .take(&key)
+            .ok_or_else(|| Error::limit("active_order_invariant"))?;
+        self.flush(em, a, reason)?;
+        Ok(true)
+    }
+    fn room(&mut self, em: &mut Emitter<'_>, bytes: usize) -> Result<()> {
+        while self.active.len() >= self.c.max_active_keys
+            || self
+                .retained
+                .checked_add(bytes)
+                .is_none_or(|n| n > self.c.max_active_payload)
+        {
+            if !self.evict_oldest(em, "active_state_budget")? {
+                return Err(Error::limit("active_payload"));
             }
         }
         Ok(())
     }
+    fn expire_windows(&mut self, em: &mut Emitter<'_>, frame: u64) -> Result<()> {
+        loop {
+            let expired = self
+                .order
+                .first()
+                .is_some_and(|(last, _)| frame.saturating_sub(*last) > self.c.idle_frames);
+            if !expired {
+                break;
+            }
+            self.evict_oldest(em, "idle_frame_boundary")?;
+        }
+        Ok(())
+    }
+    fn flush(&mut self, em: &mut Emitter<'_>, mut a: Active, reason: &'static str) -> Result<()> {
+        let flows = match a.tracker.take() {
+            Some(tracker) => tracker.finish(self.c.base.overlap_policy)?,
+            None => Vec::new(),
+        };
+        em.close(a, flows, reason)
+    }
+    fn reassembly_event(
+        &mut self,
+        em: &mut Emitter<'_>,
+        event: ReassemblyEvent,
+        frame: u64,
+        time: Option<i128>,
+    ) -> Result<()> {
+        match event {
+            ReassemblyEvent::Observe {
+                witness,
+                disposition,
+            } => return self.observe_tcp_header(em, witness, frame, time, disposition),
+            ReassemblyEvent::Refine {
+                scope,
+                header,
+                packets,
+                rejected,
+            } => {
+                if let Some(tracker) = prefix_tracker(&mut self.active, &scope, header) {
+                    tracker.set_reassembly_prefix_rejected(&scope, header, &packets, rejected);
+                }
+            }
+            ReassemblyEvent::Invalidate {
+                scope,
+                header,
+                packets,
+            } => {
+                if let Some(tracker) = prefix_tracker(&mut self.active, &scope, header) {
+                    tracker.invalidate_reassembly_extent(&scope, header, &packets);
+                }
+            }
+            ReassemblyEvent::Resolve {
+                scope,
+                header,
+                packets,
+            } => self.resolve_header(scope, header, &packets),
+        }
+        Ok(())
+    }
+    fn resolve_header(&mut self, scope: Scope, header: wire::TcpHeader, packets: &[PacketId]) {
+        let (key, _) = Key::new(scope.clone(), 6, header.source, header.destination);
+        if let Some(active) = self.active.get_mut(&key) {
+            if let Some(tracker) = &mut active.tracker {
+                let released = tracker.resolve_reassembly(scope, header, packets);
+                if released > 0 {
+                    active.packet_refs -= released;
+                    if active.packet_refs == 0 {
+                        self.order.remove(&(active.last_frame, key.clone()));
+                        self.active.remove(&key);
+                    }
+                }
+            }
+        }
+    }
+    fn observe_tcp_header(
+        &mut self,
+        em: &mut Emitter<'_>,
+        TcpWitness {
+            scope,
+            header: segment,
+            packet: id,
+        }: TcpWitness,
+        frame: u64,
+        time: Option<i128>,
+        disposition: HeaderDisposition,
+    ) -> Result<()> {
+        let (key, _) = Key::new(scope.clone(), 6, segment.source, segment.destination);
+        let mut active = self.admit_window(
+            em,
+            &key,
+            Admission {
+                frame,
+                time,
+                packets: &[id],
+                input: WindowInput::Header(segment, disposition),
+            },
+        )?;
+        active
+            .tracker
+            .as_mut()
+            .ok_or_else(|| Error::limit("tcp_tracker"))?
+            .observe_header(scope, id, time, segment, disposition)?;
+        self.put(active)
+    }
+
+    fn admit_window(
+        &mut self,
+        em: &mut Emitter<'_>,
+        key: &Key,
+        Admission {
+            frame,
+            time,
+            packets,
+            input,
+        }: Admission<'_>,
+    ) -> Result<Active> {
+        self.expire_windows(em, frame)?;
+        let (bytes, header) = match input {
+            WindowInput::Header(h, _) => (0, Some(h)),
+            WindowInput::Tcp(s) => (s.payload.len(), Some(s.header())),
+            WindowInput::Udp => (0, None),
+        };
+        let mut a = match self.take(key) {
+            Some(a) => a,
+            None => {
+                self.room(em, bytes)?;
+                self.create(em, key.clone(), frame)?
+            }
+        };
+        let provisional = matches!(
+            input,
+            WindowInput::Header(
+                _,
+                HeaderDisposition::AwaitingReassembly | HeaderDisposition::RejectedPrefix
+            )
+        );
+        let idle = !provisional
+            && match (time, a.last_ns) {
+                (Some(now), Some(last)) => now.saturating_sub(last) > self.c.base.idle_timeout_ns,
+                _ => false,
+            };
+        let already_charged = header.zip(a.tracker.as_ref()).map_or(0, |(h, tracker)| {
+            tracker.provisional_count(key.scope.clone(), h, packets)
+        });
+        let mut packet_refs = packets.len() - already_charged;
+        let mut projected = a.payload().saturating_add(bytes);
+        // Most arrivals fit without a second assignment check. At a byte limit,
+        // ask the tracker whether this segment actually increases retention.
+        if projected > self.c.window_payload
+            || self.retained.saturating_add(projected) > self.c.max_active_payload
+        {
+            if let (WindowInput::Tcp(segment), Some(tracker)) = (input, &a.tracker) {
+                projected = tracker.projected_payload_bytes(key.scope.clone(), time, segment)?;
+            }
+        }
+        if idle
+            || a.packet_refs
+                .checked_add(packet_refs)
+                .is_none_or(|n| n > self.c.window_packets)
+            || projected > self.c.window_payload
+        {
+            if !idle
+                && !matches!(
+                    input,
+                    WindowInput::Header(_, HeaderDisposition::RejectedPrefix)
+                )
+            {
+                if let (WindowInput::Header(header, _), Some(tracker)) = (input, &mut a.tracker) {
+                    tracker.observe_at_cut(key.scope.clone(), packets[0], time, header)?;
+                }
+            }
+            packet_refs = packets.len();
+            projected = bytes;
+            self.flush(
+                em,
+                a,
+                if idle {
+                    "idle_time_boundary"
+                } else {
+                    "reconstruction_window_budget"
+                },
+            )?;
+            a = self.create(em, key.clone(), frame)?;
+        }
+        self.room(em, projected)?;
+        if !provisional && matches!((time,a.last_ns),(Some(now),Some(last)) if now<last) {
+            em.diagnostic(
+                "capture_clock_reversal",
+                packets.to_vec(),
+                EvidenceStatus::Ambiguous,
+            )?;
+        }
+        if !provisional {
+            a.last_frame = frame;
+            a.last_ns = a.last_ns.max(time);
+        }
+        a.packet_refs += packet_refs;
+        Ok(a)
+    }
+    fn transport(
+        &mut self,
+        em: &mut Emitter<'_>,
+        scope: Scope,
+        transport: Transport,
+        packets: Vec<PacketId>,
+        frame: u64,
+        time: Option<i128>,
+    ) -> Result<()> {
+        let (source, destination, protocol, bytes) = match &transport {
+            Transport::Tcp(s) => (s.source, s.destination, 6, s.payload.len()),
+            Transport::Udp(d) => (d.source, d.destination, 17, 0),
+        };
+        if let Transport::Tcp(segment) = &transport {
+            if packets.len() > 1 {
+                // Retire provisional evidence before any idle or capacity cut.
+                // The complete segment now has the same admission as a whole packet.
+                self.resolve_header(scope.clone(), segment.header(), &packets);
+            }
+        }
+        if bytes > self.c.window_payload || packets.len() > self.c.window_packets {
+            if let Transport::Tcp(segment) = &transport {
+                if segment.contributes_stream_extent() {
+                    self.observe_tcp_header(
+                        em,
+                        TcpWitness {
+                            scope,
+                            header: segment.header(),
+                            packet: packets[0],
+                        },
+                        frame,
+                        time,
+                        HeaderDisposition::Omitted,
+                    )?;
+                }
+            }
+            em.diagnostic(
+                "segment_or_fragment_provenance_exceeds_window_budget",
+                packets,
+                EvidenceStatus::Incomplete,
+            )?;
+            return Ok(());
+        }
+        let (key, direction) = Key::new(scope.clone(), protocol, source, destination);
+        let input = match &transport {
+            Transport::Tcp(segment) => WindowInput::Tcp(segment),
+            Transport::Udp(_) => WindowInput::Udp,
+        };
+        let mut a = self.admit_window(
+            em,
+            &key,
+            Admission {
+                frame,
+                time,
+                packets: &packets,
+                input,
+            },
+        )?;
+        match transport {
+            Transport::Tcp(segment) => {
+                let syn = segment.syn();
+                let retry = segment.clone();
+                let result = a
+                    .tracker
+                    .as_mut()
+                    .ok_or_else(|| Error::limit("tcp_tracker"))?
+                    .ingest_with_packets(scope.clone(), &packets, time, segment);
+                let assignment = match result {
+                    Ok(x) => x,
+                    // A window may roll over at a transport capacity limit.
+                    // If loss attribution itself failed, the window cannot
+                    // establish unique transactions from the remaining inputs.
+                    Err(error)
+                        if !matches!(
+                            error.field,
+                            "flows" | "segments_per_flow" | "tcp_retained_payload"
+                        ) =>
+                    {
+                        return Err(error)
+                    }
+                    Err(error) => {
+                        em.diagnostic(
+                            format!("tcp_window_reset:{error}"),
+                            packets.clone(),
+                            EvidenceStatus::Incomplete,
+                        )?;
+                        if retry.contributes_stream_extent() {
+                            a.tracker
+                                .as_mut()
+                                .ok_or_else(|| Error::limit("tcp_tracker"))?
+                                .observe_at_cut(scope.clone(), packets[0], time, retry.header())?;
+                        }
+                        self.flush(em, a, "tracker_admission_boundary")?;
+                        self.room(em, bytes)?;
+                        a = self.create(em, key.clone(), frame)?;
+                        a.packet_refs = packets.len();
+                        a.last_ns = time;
+                        a.tracker
+                            .as_mut()
+                            .ok_or_else(|| Error::limit("tcp_tracker"))?
+                            .ingest_with_packets(scope, &packets, time, retry)?
+                    }
+                };
+                let (session, disposition, candidates) = match assignment {
+                    Assignment::Assigned { flow_id, .. } => {
+                        let id = if let Some(id) = a.flow_ids.get(&flow_id) {
+                            *id
+                        } else {
+                            let id = em.session()?;
+                            a.flow_ids.insert(flow_id, id);
+                            em.start_flow(
+                                &a,
+                                id,
+                                if syn {
+                                    "observed_syn_candidate"
+                                } else {
+                                    "midstream_candidate"
+                                },
+                            )?;
+                            id
+                        };
+                        (Some(id), "assigned", vec![])
+                    }
+                    Assignment::Ambiguous { candidate_flow_ids } => {
+                        let candidates = candidate_flow_ids
+                            .iter()
+                            .filter_map(|id| a.flow_ids.get(id))
+                            .copied()
+                            .collect();
+                        (None, "ambiguous_generation", candidates)
+                    }
+                    Assignment::Unassigned { reason } => {
+                        em.diagnostic(reason, packets.clone(), EvidenceStatus::Ambiguous)?;
+                        (None, "unassigned", vec![])
+                    }
+                };
+                let mut e = Event::new(
+                    EventKind::Network,
+                    if session.is_some() {
+                        EvidenceStatus::Candidate
+                    } else {
+                        EvidenceStatus::Ambiguous
+                    },
+                    Json::object([
+                        ("transport", "tcp".into()),
+                        ("source_ip", source.address.to_string().into()),
+                        ("source_port", source.port.into()),
+                        ("destination_ip", destination.address.to_string().into()),
+                        ("destination_port", destination.port.into()),
+                        ("disposition", disposition.into()),
+                        (
+                            "candidate_sessions",
+                            Json::array(candidates.iter().map(|id: &u64| id.to_string().into())),
+                        ),
+                        ("window_id", a.window.to_string().into()),
+                    ]),
+                );
+                e.session = session;
+                e.direction = Some(direction);
+                e.evidence = Evidence::packets(packets);
+                em.sink.emit(&e)?;
+            }
+            Transport::Udp(d) => {
+                let id = a.udp_id.ok_or_else(|| Error::limit("udp_session"))?;
+                let mut e = Event::new(
+                    EventKind::Network,
+                    EvidenceStatus::Observed,
+                    Json::object([
+                        ("transport", "udp".into()),
+                        ("source_ip", source.address.to_string().into()),
+                        ("source_port", source.port.into()),
+                        ("destination_ip", destination.address.to_string().into()),
+                        ("destination_port", destination.port.into()),
+                        ("window_id", a.window.to_string().into()),
+                        ("datagram_local", true.into()),
+                    ]),
+                );
+                e.session = Some(id);
+                e.direction = Some(direction);
+                e.evidence = Evidence::bytes(&d.payload);
+                e.evidence.packets = packets;
+                em.sink.emit(&e)?;
+                if !d.payload.is_empty() {
+                    let ctx = Context {
+                        session: id,
+                        window: a.window,
+                        generation: None,
+                        direction,
+                        source,
+                        destination,
+                        transport: ProbeTransport::Udp,
+                        ambiguous: false,
+                        boundary_verified: true,
+                        modbus_ports: self.c.base.modbus_ports.clone(),
+                    };
+                    let mut output = RegistryOutput {
+                        sink: em.sink,
+                        records: &mut a.messages,
+                        dnp3_confirmations: &mut a.dnp3_confirmations,
+                        remaining: &mut a.remaining,
+                    };
+                    em.registry
+                        .datagram(&ctx, &d.payload, self.c, &mut output)?;
+                }
+            }
+        }
+        self.put(a)
+    }
+}
+
+/// One arrival at a window.
+struct Admission<'p> {
+    frame: u64,
+    time: Option<i128>,
+    packets: &'p [PacketId],
+    input: WindowInput<'p>,
+}
+
+impl EvictionPolicy<Emitter<'_>> for Windows<'_> {
+    fn witness(
+        &mut self,
+        em: &mut Emitter<'_>,
+        event: ReassemblyEvent,
+        frame: u64,
+        time: Option<i128>,
+    ) -> Result<()> {
+        self.reassembly_event(em, event, frame, time)
+    }
+    fn segment(
+        &mut self,
+        em: &mut Emitter<'_>,
+        arrival: Arrival<'_>,
+        segment: wire::TcpSegment,
+    ) -> Result<()> {
+        self.transport(
+            em,
+            arrival.datagram.scope.clone(),
+            Transport::Tcp(segment),
+            arrival.packets,
+            arrival.frame,
+            arrival.time,
+        )
+    }
+    fn datagram(
+        &mut self,
+        em: &mut Emitter<'_>,
+        arrival: Arrival<'_>,
+        datagram: wire::UdpDatagram,
+    ) -> Result<()> {
+        self.transport(
+            em,
+            arrival.datagram.scope.clone(),
+            Transport::Udp(datagram),
+            arrival.packets,
+            arrival.frame,
+            arrival.time,
+        )
+    }
+    fn finish(&mut self, em: &mut Emitter<'_>) -> Result<()> {
+        while self.evict_oldest(em, "eof")? {}
+        Ok(())
+    }
+}
+
+/// Close every window, then retire the fragment sets still held. Their
+/// rejected headers have no window left to release.
+fn finish(walk: &mut LayerWalk, em: &mut Emitter<'_>, windows: &mut Windows<'_>) -> Result<()> {
+    windows.finish(em)?;
+    walk.finish(em)
 }
 
 /// Consumes Read incrementally, with bounded active state and synchronous event
@@ -1485,36 +1354,28 @@ pub fn analyze_reader<R: Read>(
     };
     let mut reader =
         CaptureReader::new(hash_reader, config.reader_limits(), config.base.parse_mode)?;
-    let mut state = State::new(&config, registry, &mut meter, namespace);
+    let mut walk = LayerWalk::new(walk_config(&config, namespace));
+    let mut em = Emitter::new(&config, registry, &mut meter);
+    let mut windows = Windows::new(&config);
+    let mut summary = Summary::default();
     let result = (|| -> Result<()> {
         while let Some(record) = reader.next_record()? {
-            state.summary.records = state
-                .summary
+            summary.records = summary
                 .records
                 .checked_add(1)
                 .ok_or_else(|| Error::limit("records"))?;
-            if let Some((meta, data)) = record.packet() {
-                state.summary.packets = state
-                    .summary
+            if let Some(packet) = Packet::of(&record) {
+                summary.packets = summary
                     .packets
                     .checked_add(1)
                     .ok_or_else(|| Error::limit("packets"))?;
-                state.packet(
-                    meta,
-                    data,
-                    record.offset(),
-                    record
-                        .warnings()
-                        .iter()
-                        .map(|w| w.code.to_owned())
-                        .collect(),
-                )?;
+                walk.packet(&packet, &mut em, &mut windows)?;
                 // A rejection on this record can release a fragment witness
                 // before the idle window publishes its final transactions.
-                state.expire_windows(meta.frame)?;
+                windows.expire_windows(&mut em, packet.meta.frame)?;
             } else {
                 let secrets = matches!(record.kind(), RecordKind::Secrets { .. });
-                state.sink.emit(&Event::new(
+                em.sink.emit(&Event::new(
                     EventKind::Metadata,
                     EvidenceStatus::Observed,
                     Json::object([
@@ -1530,10 +1391,11 @@ pub fn analyze_reader<R: Read>(
                 ))?;
             }
         }
-        state.finish()
+        finish(&mut walk, &mut em, &mut windows)
     })();
-    let mut summary = state.summary.clone();
-    drop(state);
+    summary.windows = windows.windows;
+    summary.peak_active_keys = windows.peak_active_keys;
+    summary.peak_retained_tcp_payload = windows.peak_retained_tcp_payload;
     let read = reader.into_inner();
     summary.source_bytes = read.bytes;
     summary.source_sha256 = read.hash.finalize();

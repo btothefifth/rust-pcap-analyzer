@@ -359,6 +359,15 @@ impl Reassembly {
         self.sets.finish_with(retired)
     }
 
+    /// Admit one datagram without classifying prefixes or enclosing
+    /// contributors ([`Mode::Replay`], the v1 history journal ordering). A
+    /// set admitted this way must not be pushed with a classifier.
+    pub fn replay(&mut self, datagram: Datagram, frame: u64) -> Result<FragmentOutcome> {
+        self.sets
+            .admit(datagram, frame, &[], Mode::Replay, &mut NoInspection)
+            .outcome
+    }
+
     /// Admit one datagram. A classifier must be used for a set's whole life.
     pub fn push(
         &mut self,

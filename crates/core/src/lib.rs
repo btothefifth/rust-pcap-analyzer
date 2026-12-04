@@ -17,6 +17,7 @@ pub mod hex;
 pub mod json;
 pub mod layers;
 pub mod limits;
+pub mod pipeline;
 pub mod provenance;
 pub mod publish;
 pub mod reassembly;
