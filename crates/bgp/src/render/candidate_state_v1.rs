@@ -7,6 +7,7 @@
 //! matching parts of that projection.
 use crate::model::attrs::{AttributeRange, PathAttributes};
 use crate::model::source::ImportPartition;
+use crate::render::claims;
 use crate::render::route_evidence_v1::{attribute_range, attributes};
 use crate::rib::legacy::candidate_state::{
     ApplyOutcome, CandidateRoute, Observation, ObservationKind, RouteEffect, RoutePathId,
@@ -79,15 +80,9 @@ pub(crate) fn snapshot(
     sessions: &[SessionView],
     outcomes: &[ApplyOutcome],
 ) -> Json {
-    Json::object([
+    claims::object!([
         ("schema", SCHEMA.into()),
-        ("endpoint_state_established", false.into()),
-        ("rib_established", false.into()),
-        ("best_path_selected", false.into()),
-        ("causality_established", false.into()),
-        ("source_authority_established", false.into()),
-        ("reachability_established", false.into()),
-        ("normative_conformance_certified", false.into()),
+        ..claims::CANDIDATE_STATE,
         (
             "issues",
             Json::array(

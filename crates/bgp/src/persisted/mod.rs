@@ -10,6 +10,7 @@ use crate::budget::{total, walk, JsonCharges};
 use crate::import::bmp::container as bgp_bmp;
 use crate::import::mrt::container::MrtLimits;
 use crate::model::source::ObservationClock;
+use crate::render::claims;
 use crate::rib::adj_rib_in::{PathId, RouteKey, RouteStatus, VersionDisposition};
 use crate::rib::legacy::candidate_state::{Observation, PrefixIdentity};
 use crate::session::observer::{Family, PartitionKind};
@@ -371,7 +372,7 @@ impl RouteRow {
         Ok(size)
     }
     fn json_projection(&self, include_alternatives: bool) -> Json {
-        Json::object([
+        claims::object!([
             ("id", self.id.clone().into()),
             ("source_id", self.key.scope.source.source_id.clone().into()),
             (
@@ -435,8 +436,7 @@ impl RouteRow {
                 self.observed_at_ns
                     .map_or(Json::Null, |value| value.to_string().into()),
             ),
-            ("source_authenticated", false.into()),
-            ("endpoint_state_claimed", false.into()),
+            ..claims::ROUTE_ROW,
         ])
     }
 }
@@ -994,7 +994,7 @@ impl VerifiedStore {
     }
 
     pub fn reference(&self) -> Json {
-        Json::object([
+        claims::object!([
             ("sealed_store", self.receipt.clone()),
             ("terminal_sha256", self.digest.clone().into()),
             ("original_namespace", self.namespace.clone().into()),
@@ -1013,7 +1013,7 @@ impl VerifiedStore {
                 }
                 .into(),
             ),
-            ("source_authenticated", false.into()),
+            ..claims::STORE_REFERENCE,
         ])
     }
     pub fn query(&self, query: &Query, limits: &Limits) -> Result<String> {
@@ -1023,11 +1023,11 @@ impl VerifiedStore {
         }
         limits.validate()?;
         preflight_envelope(self, limits)?;
-        let empty = Json::object([
+        let empty = claims::object!([
             ("schema", "pcap-evidence.bgp.persisted-query.v1".into()),
             ("store", self.reference()),
             ("routes", Json::array([])),
-            ("endpoint_state_claimed", false.into()),
+            ..claims::PERSISTED_QUERY,
         ]);
         let (row_bytes, _) = preflight_output_rows(
             self.rows
@@ -1055,11 +1055,11 @@ impl VerifiedStore {
                 .map(RouteRow::json),
         );
         bounded_output(
-            Json::object([
+            claims::object!([
                 ("schema", "pcap-evidence.bgp.persisted-query.v1".into()),
                 ("store", self.reference()),
                 ("routes", rows),
-                ("endpoint_state_claimed", false.into()),
+                ..claims::PERSISTED_QUERY,
             ]),
             limits,
         )
@@ -1256,7 +1256,7 @@ impl VerifiedStore {
                 limits,
             )?;
         }
-        let mut envelope_fields = vec![
+        let mut envelope_fields = claims::members!([
             (
                 "schema",
                 if evidence_profile {
@@ -1269,8 +1269,8 @@ impl VerifiedStore {
             ("store", self.reference()),
             ("policy_results", Json::array([])),
             ("alternatives", Json::array([])),
-            ("endpoint_state_claimed", false.into()),
-        ];
+            ..claims::PERSISTED_POLICY_RESULT,
+        ]);
         if evidence_profile {
             envelope_fields.push(("selector_coverage", coverage.clone()));
             envelope_fields.push(("selectors", selectors.clone()));
@@ -1431,7 +1431,7 @@ impl VerifiedStore {
             encoded.push(result.to_json());
         }
         // The typed library results preserve their schema inside the sealed wrapper.
-        let mut fields = vec![
+        let mut fields = claims::members!([
             (
                 "schema",
                 if evidence_profile {
@@ -1458,8 +1458,8 @@ impl VerifiedStore {
                         }),
                 ),
             ),
-            ("endpoint_state_claimed", false.into()),
-        ];
+            ..claims::PERSISTED_POLICY_RESULT,
+        ]);
         if evidence_profile {
             fields.push(("selector_coverage", coverage));
             fields.push(("selectors", selectors));
@@ -1801,7 +1801,7 @@ impl VerifiedStore {
             association::associate(&batch, &internal, policy, limits)?
         };
         bounded_output(
-            Json::object([
+            claims::object!([
                 (
                     "schema",
                     if evidence_profile {
@@ -1815,7 +1815,7 @@ impl VerifiedStore {
                 ("comparison_namespace", namespace.into()),
                 ("association_report", report.to_json()),
                 ("occurrences_merged", false.into()),
-                ("endpoint_state_claimed", false.into()),
+                ..claims::PERSISTED_ASSOCIATION,
             ]),
             limits,
         )

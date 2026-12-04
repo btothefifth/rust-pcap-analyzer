@@ -6,6 +6,7 @@
 use crate::analysis::association::{Coverage, RouteBatch, RouteContext};
 use crate::budget::{walk, JsonCharges, Meter};
 use crate::model::source::ImportContext;
+use crate::render::claims;
 use crate::rib::legacy::candidate_state::{CandidateState, Observation, ObservationKind};
 use crate::util::{canonical_json as canonical, checked_add, require_sha256_hex};
 use crate::wire::SourceKind;
@@ -646,7 +647,7 @@ impl FeedReplay {
             return Err(Error::limit("bgp_replay_retention"));
         }
         guard.charge(retained)?;
-        let value = Json::object([
+        let value = claims::object!([
             ("schema", RECEIPT_SCHEMA.into()),
             ("feed_schema", FEED_SCHEMA.into()),
             ("context", self.context.to_json(l)?),
@@ -692,15 +693,7 @@ impl FeedReplay {
                     .map(Json::from),
                 ),
             ),
-            ("endpoint_state_established", false.into()),
-            ("rib_established", false.into()),
-            ("best_path_selected", false.into()),
-            ("reachability_established", false.into()),
-            ("attack_established", false.into()),
-            ("causality_established", false.into()),
-            ("source_authority_established", false.into()),
-            ("source_verified", false.into()),
-            ("normative_conformance_certified", false.into()),
+            ..claims::REPLAY_RECEIPT,
         ]);
         let (value, encoded) = guard.encode(
             &value,
@@ -757,7 +750,7 @@ impl FeedReplay {
             retained = add(retained, size)?;
         }
         guard.charge(retained.saturating_mul(4))?;
-        let value = Json::object([
+        let value = claims::object!([
             ("schema", ASSOCIATION_RECEIPT_SCHEMA.into()),
             ("replay_receipt", self.receipt.value.clone()),
             (
@@ -777,9 +770,7 @@ impl FeedReplay {
                 "flow_id",
                 context.flow_id.clone().map_or(Json::Null, Json::from),
             ),
-            ("namespace_equivalence_established", false.into()),
-            ("causality_established", false.into()),
-            ("source_authority_established", false.into()),
+            ..claims::REPLAY_ASSOCIATION,
         ]);
         if retained > limits.retained_bytes {
             return Err(Error::limit("bgp_replay_association_retention"));

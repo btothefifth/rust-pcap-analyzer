@@ -4,6 +4,7 @@
 //! not a trusted serialized projection. A fresh process verifies the hash chain
 //! and replays every source record through the wire/session/RIB pipeline.
 use crate::pipeline::manager::{CapturedSessionManager, SessionSnapshot};
+use crate::render::claims;
 use crate::wire::PcapMetadata;
 use pcap_evidence_core::depth::{bad, Limits};
 use pcap_evidence_core::{
@@ -43,7 +44,7 @@ pub struct JournalReceipt {
 
 impl JournalReceipt {
     pub fn json(&self) -> Json {
-        Json::object([
+        claims::object!([
             ("schema", SCHEMA.into()),
             ("source_id", self.source_id.clone().into()),
             (
@@ -53,7 +54,7 @@ impl JournalReceipt {
             ("records", self.records.to_string().into()),
             ("terminal_sha256", sha256::hex(&self.terminal_sha256).into()),
             ("sealed", true.into()),
-            ("endpoint_state_claimed", false.into()),
+            ..claims::SOURCE_JOURNAL,
         ])
     }
 }
@@ -359,7 +360,7 @@ impl CapturedSourceEvent {
             .max(if self.packet_spans.is_empty() { 2 } else { 5 })
     }
     pub fn json(&self) -> Json {
-        let mut value = Json::object([
+        let mut value = claims::object!([
             (
                 "schema",
                 if self.continuity.is_some() {
@@ -430,7 +431,7 @@ impl CapturedSourceEvent {
                     ])
                 })),
             ),
-            ("source_authenticated", false.into()),
+            ..claims::CAPTURED_SOURCE_EVENT,
             ("route_action_created", false.into()),
         ]);
         if let (Json::Object(fields), Some(c)) = (&mut value, &self.continuity) {
@@ -478,7 +479,7 @@ pub struct ReplayArchive {
 
 impl ReplayArchive {
     pub fn json(&self) -> Json {
-        Json::object([
+        claims::object!([
             ("schema", REPLAY_SCHEMA.into()),
             ("journal", self.receipt.json()),
             ("messages", self.messages.to_string().into()),
@@ -489,7 +490,7 @@ impl ReplayArchive {
                 Json::array(self.sessions.iter().map(SessionSnapshot::json)),
             ),
             ("fresh_process_reduction", true.into()),
-            ("endpoint_state_claimed", false.into()),
+            ..claims::JOURNAL_REPLAY,
         ])
     }
 

@@ -6,6 +6,7 @@ use super::{
 };
 use crate::model::source::{ClockPolicy, ObservationClock};
 pub use crate::persisted::evidence::{AsnRole, AsnSelector};
+use crate::render::claims;
 use crate::rib::adj_rib_in::{PathId, RouteKey, VersionDisposition};
 use crate::rib::legacy::candidate_state::{Observation, PrefixIdentity, RouteObservation};
 use crate::util::{number_at, value_at};
@@ -1023,17 +1024,17 @@ fn matched_json(
     ])
 }
 fn observation_match_json(reference: Option<&Json>, semantics_unknown: bool) -> Json {
-    Json::object([
+    claims::object!([
         ("occurrence", reference.cloned().unwrap_or(Json::Null)),
         ("semantics_unknown", semantics_unknown.into()),
         ("raw_extended_community_semantics", "unknown".into()),
-        ("native_version_claimed", false.into()),
+        ..claims::OBSERVATION_MATCH,
     ])
 }
 impl VerifiedStore {
     fn observation_query_v2(&self, query: &Query, limits: &Limits) -> Result<String> {
         let coverage = self.selector_coverage(query, limits)?;
-        let empty = Json::object([
+        let empty = claims::object!([
             ("schema", "pcap-evidence.bgp.persisted-query.v2".into()),
             ("store", self.reference()),
             ("routes", Json::array([])),
@@ -1041,7 +1042,7 @@ impl VerifiedStore {
             ("observation_matches", Json::array([])),
             ("selectors", query.specification()),
             ("selector_coverage", coverage.clone()),
-            ("endpoint_state_claimed", false.into()),
+            ..claims::PERSISTED_QUERY,
         ]);
         let cap = limits
             .output_bytes
@@ -1102,7 +1103,7 @@ impl VerifiedStore {
             ));
         }
         bounded_output(
-            Json::object([
+            claims::object!([
                 ("schema", "pcap-evidence.bgp.persisted-query.v2".into()),
                 ("store", self.reference()),
                 ("routes", Json::array([])),
@@ -1110,7 +1111,7 @@ impl VerifiedStore {
                 ("observation_matches", Json::Array(events)),
                 ("selectors", query.specification()),
                 ("selector_coverage", coverage),
-                ("endpoint_state_claimed", false.into()),
+                ..claims::PERSISTED_QUERY,
             ]),
             limits,
         )
@@ -1123,7 +1124,7 @@ impl VerifiedStore {
             return self.observation_query_v2(query, limits);
         }
         let coverage = self.selector_coverage(query, limits)?;
-        let empty = Json::object([
+        let empty = claims::object!([
             ("schema", "pcap-evidence.bgp.persisted-query.v2".into()),
             ("store", self.reference()),
             ("routes", Json::array([])),
@@ -1131,7 +1132,7 @@ impl VerifiedStore {
             ("selectors", query.specification()),
             ("attribute_matches", Json::array([])),
             ("observation_matches", Json::array([])),
-            ("endpoint_state_claimed", false.into()),
+            ..claims::PERSISTED_QUERY,
         ]);
         let cap = limits
             .output_bytes
@@ -1210,7 +1211,7 @@ impl VerifiedStore {
             }
         }
         bounded_output(
-            Json::object([
+            claims::object!([
                 ("schema", "pcap-evidence.bgp.persisted-query.v2".into()),
                 ("store", self.reference()),
                 ("routes", Json::Array(routes)),
@@ -1218,7 +1219,7 @@ impl VerifiedStore {
                 ("selectors", query.specification()),
                 ("attribute_matches", Json::Array(matches)),
                 ("observation_matches", Json::array([])),
-                ("endpoint_state_claimed", false.into()),
+                ..claims::PERSISTED_QUERY,
             ]),
             limits,
         )

@@ -20,6 +20,7 @@ use crate::model::source::{
     self as bgp_import, GenerationBoundary, ImportContext, ImportContinuityCut, ImportPartition,
     ImportedSourceEventKind, SourceRange,
 };
+use crate::render::claims;
 use crate::rib::adj_rib_in::AdjRibIn;
 use crate::rib::legacy::candidate_state::{
     CandidateState, Observation, PrefixIdentity, RoutePathId,
@@ -68,7 +69,7 @@ pub struct MrtReplayOptions {
 
 impl MrtStoreReceipt {
     pub fn json(&self) -> Json {
-        Json::object([
+        claims::object!([
             ("schema", SCHEMA.into()),
             ("source_id", self.source_id.clone().into()),
             ("checkpoint_id", self.checkpoint_id.clone().into()),
@@ -77,8 +78,7 @@ impl MrtStoreReceipt {
             ("records", self.records.to_string().into()),
             ("terminal_sha256", sha256::hex(&self.terminal_sha256).into()),
             ("sealed", true.into()),
-            ("source_authenticated", false.into()),
-            ("endpoint_state_claimed", false.into()),
+            ..claims::MRT_SOURCE_STORE,
         ])
     }
 }
@@ -106,7 +106,7 @@ pub struct CollectorCandidate {
 
 impl CollectorCandidate {
     pub fn json(&self) -> Json {
-        let mut fields = vec![
+        let mut fields = claims::members!([
             ("schema", "pcap-evidence.bgp.collector-candidate.v2".into()),
             ("status", "collector_candidate".into()),
             ("source_kind", "imported".into()),
@@ -135,9 +135,8 @@ impl CollectorCandidate {
             ),
             ("route_index", self.route_index.to_string().into()),
             ("direction", Json::Null),
-            ("adj_rib_in_established", false.into()),
-            ("endpoint_state_claimed", false.into()),
-        ];
+            ..claims::COLLECTOR_CANDIDATE,
+        ]);
         if let RoutePathId::Present(path_id) = self.path_id {
             fields.push(("path_id", path_id.into()));
         }
@@ -168,7 +167,7 @@ pub struct Bgp4mpCandidate {
 
 impl Bgp4mpCandidate {
     pub fn json(&self) -> Json {
-        let mut fields = vec![
+        let mut fields = claims::members!([
             ("schema", "pcap-evidence.bgp.bgp4mp-candidate.v1".into()),
             ("status", "imported_wire_route_candidate".into()),
             ("source_kind", "imported".into()),
@@ -198,9 +197,8 @@ impl Bgp4mpCandidate {
                 self.observation_index.to_string().into(),
             ),
             ("route_index", self.route_index.to_string().into()),
-            ("adj_rib_in_established", false.into()),
-            ("endpoint_state_claimed", false.into()),
-        ];
+            ..claims::BGP4MP_CANDIDATE,
+        ]);
         if let RoutePathId::Present(path_id) = self.path_id {
             fields.push(("path_id", path_id.into()));
         }
@@ -239,13 +237,12 @@ impl MrtReplayArchive {
     }
 
     pub fn json(&self) -> Json {
-        Json::object([
+        claims::object!([
             ("schema", REPLAY_SCHEMA.into()),
             ("receipt", self.receipt.json()),
             ("adapter_schema", self.batch.schema.into()),
             ("fresh_process_reduction", true.into()),
-            ("source_authenticated", false.into()),
-            ("endpoint_state_claimed", false.into()),
+            ..claims::MRT_REPLAY,
             (
                 "bgp4mp_peer_relationship",
                 self.peer_relationship

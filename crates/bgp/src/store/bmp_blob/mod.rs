@@ -2,6 +2,7 @@
 use crate::import::bmp::container::{self as bgp_bmp, BmpBatch, BmpLimits, BmpSource};
 use crate::import::event::BmpEvent;
 use crate::model::source::ImportContext;
+use crate::render::claims;
 use crate::rib::adj_rib_in::{AdjRibIn, RibEvent, RibEventKind, RibScope};
 use crate::rib::legacy::candidate_state::CandidateState;
 use crate::session::observer::SourcePartition;
@@ -34,7 +35,7 @@ pub struct BmpStoreReceipt {
 }
 impl BmpStoreReceipt {
     pub fn json(&self) -> Json {
-        Json::object([
+        claims::object!([
             ("schema", SCHEMA.into()),
             ("source_id", self.source_id.clone().into()),
             ("checkpoint_id", self.checkpoint_id.clone().into()),
@@ -42,7 +43,7 @@ impl BmpStoreReceipt {
             ("source_bytes", self.source_bytes.into()),
             ("terminal_sha256", sha256::hex(&self.terminal_sha256).into()),
             ("records", self.records.into()),
-            ("source_authenticated", false.into()),
+            ..claims::BMP_SOURCE_STORE,
         ])
     }
 }
@@ -86,13 +87,12 @@ impl BmpReplayArchive {
     }
     /// Convenience tree construction; use borrowed bounded writers for publication.
     pub fn json(&self) -> Json {
-        Json::object([
+        claims::object!([
             ("schema", REPLAY_SCHEMA.into()),
             ("receipt", self.receipt.json()),
             ("adapter_schema", bgp_bmp::SCHEMA.into()),
             ("fresh_process_reduction", true.into()),
-            ("source_authenticated", false.into()),
-            ("endpoint_state_claimed", false.into()),
+            ..claims::BMP_REPLAY,
             (
                 "bmp_peer_relationship",
                 self.peer_relationship
@@ -135,7 +135,7 @@ impl BmpReplayArchive {
                     ("normalized_observation", o.normalized().clone()),
                 ])
             });
-        Ok(Json::object([
+        Ok(claims::object!([
             ("schema", "pcap-evidence.bgp.bmp-candidate-query.v1".into()),
             ("receipt", self.receipt.json()),
             ("session", session.into()),
@@ -150,8 +150,7 @@ impl BmpReplayArchive {
                 ),
             ),
             ("observations", Json::array(observations)),
-            ("source_authenticated", false.into()),
-            ("endpoint_state_claimed", false.into()),
+            ..claims::BMP_CANDIDATE_QUERY,
         ]))
     }
 }

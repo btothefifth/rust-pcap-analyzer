@@ -1,6 +1,7 @@
 //! Generic, caller-asserted imported evidence context. No I/O or wire authority.
 //! Immutable identities partition observations; clocks never order them.
 use crate::budget::tree_budget;
+use crate::render::claims;
 use crate::util::{
     array, member, number, optional_direction, optional_text, require_sha256_hex, text,
 };
@@ -348,21 +349,21 @@ impl ImportContext {
         Ok(())
     }
     pub(crate) fn json(&self) -> Json {
-        Json::object([
+        claims::object!([
             ("schema", CONTEXT_SCHEMA.into()),
             ("source_id", self.source_id.clone().into()),
             ("source_schema", self.source_schema.clone().into()),
             ("source_version", optional(&self.source_version)),
             (
                 "clock",
-                Json::object([
+                claims::object!([
                     ("policy", self.clock.policy.name().into()),
                     ("clock_id", optional(&self.clock.clock_id)),
                     (
                         "reported_uncertainty_ns",
                         optional_number(self.clock.reported_uncertainty_ns),
                     ),
-                    ("ordering_established", false.into()),
+                    ..claims::IMPORT_CLOCK,
                 ]),
             ),
             ("batch", self.batch.json()),
@@ -382,8 +383,7 @@ impl ImportContext {
                     ])
                 })),
             ),
-            ("wire_verified", false.into()),
-            ("source_authenticated", false.into()),
+            ..claims::IMPORT_CONTEXT,
         ])
     }
     pub fn to_json(&self, l: &Limits) -> Result<Json> {

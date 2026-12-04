@@ -4,6 +4,7 @@
 //! This manager prevents cross-session state sharing and makes lifecycle removal
 //! explicit; it does not infer endpoint identity or physical connection truth.
 use crate::pipeline::captured::{ApplyReceipt, BoundaryReceipt, CapturedSessionPipeline};
+use crate::render::claims;
 use crate::rib::adj_rib_in::{RouteStatus, VersionDisposition};
 use crate::session::layout::SessionState;
 use crate::session::observer::{CapabilityContext, PartitionKind};
@@ -32,7 +33,7 @@ pub struct SessionSummary {
 
 impl SessionSummary {
     pub fn json(&self) -> Json {
-        Json::object([
+        claims::object!([
             ("schema", "pcap-evidence.bgp.session-summary.v1".into()),
             ("session", self.session.to_string().into()),
             ("generation", self.generation.into()),
@@ -48,7 +49,7 @@ impl SessionSummary {
             ("eor_markers", self.eor_markers.into()),
             ("gaps", self.gaps.into()),
             ("tainted", self.tainted.into()),
-            ("endpoint_rib_claimed", false.into()),
+            ..claims::SESSION_SUMMARY,
         ])
     }
 }
@@ -62,11 +63,11 @@ pub struct SessionSnapshot {
 
 impl SessionSnapshot {
     pub fn json(&self) -> Json {
-        Json::object([
+        claims::object!([
             ("schema", "pcap-evidence.bgp.session-snapshot.v1".into()),
             ("summary", self.summary.json()),
             ("state", self.state.clone()),
-            ("endpoint_state_claimed", false.into()),
+            ..claims::SESSION_SNAPSHOT,
         ])
     }
 }
@@ -329,7 +330,7 @@ fn snapshot(session: u64, pipeline: &CapturedSessionPipeline) -> SessionSnapshot
             ),
         ])
     }));
-    let state = Json::object([
+    let state = claims::object!([
         ("source_kind", source_kind.into()),
         ("source_id", key.source.source_id.clone().into()),
         ("partition_id", key.source.partition_id.clone().into()),
@@ -360,7 +361,7 @@ fn snapshot(session: u64, pipeline: &CapturedSessionPipeline) -> SessionSnapshot
             view.is_some_and(|view| view.identity_conflict).into(),
         ),
         ("routes", routes),
-        ("endpoint_rib_claimed", false.into()),
+        ..claims::SESSION_STATE,
     ]);
     SessionSnapshot {
         session,

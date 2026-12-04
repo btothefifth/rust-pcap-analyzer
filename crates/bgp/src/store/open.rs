@@ -5,6 +5,7 @@ use super::{bmp_blob, captured, mrt_blob};
 use crate::budget::{self, Profile};
 use crate::import::bmp::container::BmpLimits;
 use crate::import::mrt::container::MrtLimits;
+use crate::render::claims;
 use pcap_evidence_core::depth::{bad, Limits};
 use pcap_evidence_core::json::Json;
 use pcap_evidence_core::{Error, ErrorCode, Result};
@@ -276,14 +277,14 @@ impl SourceReplay for captured::ReplayArchive {
                 "session is not present in the sealed journal",
             ));
         }
-        let document = Json::object([
+        let document = claims::object!([
             ("schema", "pcap-evidence.bgp.session-query.v1".into()),
             ("session", id.to_string().into()),
             (
                 "occurrences",
                 Json::array(snapshots.into_iter().map(|snapshot| snapshot.json())),
             ),
-            ("endpoint_state_claimed", false.into()),
+            ..claims::SESSION_QUERY,
         ]);
         out.write_all(document.encode_bounded_line(output.line)?.as_bytes())?;
         Ok(())

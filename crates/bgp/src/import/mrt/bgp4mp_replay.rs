@@ -12,6 +12,7 @@ use crate::model::source::{
     ClockPolicy, ImportContext, ImportContinuityCut, ImportPartition, ImportedSourceEventKind,
     ObservationClock, SourceBatch, SourceRange,
 };
+use crate::render::claims;
 use crate::render::route_evidence_v1 as render;
 use crate::render::semantic_identity::{capture_semantic_identity_parts, RenderedIdentity};
 use crate::rib::legacy::candidate_state::{
@@ -995,10 +996,10 @@ pub(crate) fn replay_message_record(
                     ParseStatus::QuarantinedOpenFsmState
                 },
                 issues,
-                Some(Json::object([
+                Some(claims::object!([
                     ("open_witness", open.witness.value),
                     ("capability_context_basis", basis.into()),
-                    ("negotiation_established", false.into()),
+                    ..claims::MRT_OPEN_DETAIL,
                 ])),
                 Some(message_range),
             );
@@ -1420,7 +1421,7 @@ pub(crate) fn replay_message_record(
                     Bgp4mpEventKind::Message,
                     parse_status,
                     issues,
-                    Some(Json::object([
+                    Some(claims::object!([
                         ("afi", be16(bytes, 19)?.into()),
                         ("subtype", subtype.into()),
                         ("safi", bytes[22].into()),
@@ -1430,8 +1431,7 @@ pub(crate) fn replay_message_record(
                             receiver_capability70.into(),
                         ),
                         ("sender_layout_basis", refresh_basis.into()),
-                        ("negotiation_established", false.into()),
-                        ("endpoint_processing_claimed", false.into()),
+                        ..claims::MRT_ROUTE_REFRESH_DETAIL,
                     ])),
                     Some(message_range),
                 ),
@@ -1575,7 +1575,7 @@ pub(crate) fn replay_malformed_record(
     for session in &mut state.sessions {
         session.clear_grammar();
     }
-    let rendered = Json::object([
+    let rendered = claims::object!([
         ("schema", "pcap-evidence.bgp.mrt-session-event.v1".into()),
         ("source_id", batch.source.source_id.clone().into()),
         ("checkpoint_id", batch.source.checkpoint_id.clone().into()),
@@ -1621,8 +1621,7 @@ pub(crate) fn replay_malformed_record(
                 ("decoder_generation_advanced", false.into()),
             ]),
         ),
-        ("source_authenticated", false.into()),
-        ("endpoint_state_claimed", false.into()),
+        ..claims::MRT_SESSION_EVENT,
     ]);
     Ok(Bgp4mpEvent {
         kind: Bgp4mpEventKind::MalformedRecord,
@@ -2092,7 +2091,7 @@ fn source_json(
 }
 
 fn message_evidence(record: &MrtRecord, outer: &Bgp4mp, range: &SourceRange) -> Json {
-    Json::object([
+    claims::object!([
         ("kind", "mrt_bgp4mp_message_range".into()),
         ("record_offset", record.offset.into()),
         ("record_sha256", record.sha256.clone().into()),
@@ -2102,8 +2101,7 @@ fn message_evidence(record: &MrtRecord, outer: &Bgp4mp, range: &SourceRange) -> 
         ("add_path_layout", outer.add_path.into()),
         ("locally_generated", outer.locally_generated.into()),
         ("source_range", range_json(range)),
-        ("source_authenticated", false.into()),
-        ("endpoint_state_claimed", false.into()),
+        ..claims::MRT_MESSAGE_EVIDENCE,
     ])
 }
 
@@ -2154,7 +2152,7 @@ fn event_json(
         direction,
         generation,
     } = context;
-    let rendered = Json::object([
+    let rendered = claims::object!([
         ("schema", "pcap-evidence.bgp.mrt-session-event.v1".into()),
         ("source_id", batch.source.source_id.clone().into()),
         ("checkpoint_id", batch.source.checkpoint_id.clone().into()),
@@ -2190,8 +2188,7 @@ fn event_json(
         ),
         ("issues", Json::array(issues.into_iter().map(Json::from))),
         ("detail", detail.unwrap_or(Json::Null)),
-        ("source_authenticated", false.into()),
-        ("endpoint_state_claimed", false.into()),
+        ..claims::MRT_SESSION_EVENT,
     ]);
     Bgp4mpEvent {
         kind: event_kind,

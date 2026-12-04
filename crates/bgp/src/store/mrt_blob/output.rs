@@ -1,6 +1,7 @@
 //! Bounded, byte-compatible projections without an archive-sized JSON tree.
 use super::{record_json, MrtReplayArchive, REPLAY_SCHEMA};
 use crate::import::event::Bgp4mpEvent;
+use crate::render::claims::{self, Claims};
 use crate::rib::adj_rib_in::AdjRibIn;
 use crate::rib::legacy::candidate_state::PrefixIdentity;
 use crate::store::rib_support;
@@ -145,6 +146,15 @@ impl<'a> Projection<'a> {
         self.text(key)?;
         self.raw(":")
     }
+
+    /// A claims table's members, none of them the object's first.
+    pub(crate) fn claims(&mut self, claims: &Claims) -> Result<()> {
+        for (key, value) in claims.members() {
+            self.field(key, false)?;
+            self.value(value)?;
+        }
+        Ok(())
+    }
 }
 
 // Stream the typed RIB directly. In particular, versions/attributes/witnesses
@@ -171,10 +181,7 @@ pub(crate) fn project_rib(
     };
     out.raw("{")?;
     text!("schema", crate::rib::adj_rib_in::SCHEMA, true);
-    value!("source_authenticated", false.into(), false);
-    value!("endpoint_state_claimed", false.into(), false);
-    value!("installed_routes_established", false.into(), false);
-    value!("reachability_established", false.into(), false);
+    out.claims(&claims::ADJ_RIB_IN)?;
     out.field("end_of_rib", false)?;
     out.raw("[")?;
     for (index, marker) in rib
@@ -356,10 +363,7 @@ impl MrtReplayArchive {
         out.value(self.batch.schema.into())?;
         out.field("fresh_process_reduction", false)?;
         out.value(true.into())?;
-        out.field("source_authenticated", false)?;
-        out.value(false.into())?;
-        out.field("endpoint_state_claimed", false)?;
-        out.value(false.into())?;
+        out.claims(&claims::MRT_REPLAY)?;
         out.field("bgp4mp_peer_relationship", false)?;
         out.value(
             self.peer_relationship
@@ -585,8 +589,7 @@ impl MrtReplayArchive {
             out.value_ref(event.json())?;
         }
         out.raw("]")?;
-        out.field("endpoint_state_claimed", false)?;
-        out.value(false.into())?;
+        out.claims(&claims::IMPORTED_SESSION_QUERY)?;
         out.field("bgp4mp_adj_rib_in", false)?;
         project_rib(&self.bgp4mp_rib, Some(session), out)?;
         out.raw("}")

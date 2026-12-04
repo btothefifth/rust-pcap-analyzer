@@ -1,6 +1,7 @@
 //! Exact output preflight and borrowed streaming; convenience JSON trees are separate.
 use super::{event_matches, BmpReplayArchive, REPLAY_SCHEMA};
 use crate::import::bmp::container as bgp_bmp;
+use crate::render::claims;
 use crate::rib::legacy::candidate_state::Observation;
 use crate::store::mrt_blob::output::{project_rib, Projection};
 use crate::wire::PeerRelationship;
@@ -27,10 +28,7 @@ impl BmpReplayArchive {
         out.text(bgp_bmp::SCHEMA)?;
         out.field("fresh_process_reduction", false)?;
         out.raw("true")?;
-        out.field("source_authenticated", false)?;
-        out.raw("false")?;
-        out.field("endpoint_state_claimed", false)?;
-        out.raw("false")?;
+        out.claims(&claims::BMP_REPLAY)?;
         out.field("bmp_peer_relationship", false)?;
         out.text(
             self.peer_relationship
@@ -116,10 +114,8 @@ impl BmpReplayArchive {
             self.project_observation(index, observation, false, out)?;
         }
         out.raw("]")?;
-        out.field("source_authenticated", false)?;
-        out.raw("false")?;
-        out.field("endpoint_state_claimed", false)?;
-        out.raw("false}")
+        out.claims(&claims::BMP_CANDIDATE_QUERY)?;
+        out.raw("}")
     }
     fn project_export(&self, out: &mut Projection<'_>) -> Result<()> {
         out.value(Json::object([

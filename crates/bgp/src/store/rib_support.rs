@@ -3,6 +3,7 @@
 use crate::import::event::{Bgp4mpEvent, Bgp4mpEventKind, ParseStatus};
 use crate::import::mrt::container::{MrtRecord, MrtSource};
 use crate::model::source::{ImportContext, ImportPartition};
+use crate::render::claims;
 use crate::rib::adj_rib_in::{
     AdjRibIn, PathId, RibAction, RibEvent, RibEventKind, RibScope, VersionDisposition,
 };
@@ -394,12 +395,9 @@ pub(super) fn version_status(status: VersionDisposition) -> &'static str {
 }
 
 pub(crate) fn rib_json(rib: &AdjRibIn, session: Option<&str>) -> Json {
-    Json::object([
+    claims::object!([
         ("schema", crate::rib::adj_rib_in::SCHEMA.into()),
-        ("source_authenticated", false.into()),
-        ("endpoint_state_claimed", false.into()),
-        ("installed_routes_established", false.into()),
-        ("reachability_established", false.into()),
+        ..claims::ADJ_RIB_IN,
         (
             "end_of_rib",
             Json::array(

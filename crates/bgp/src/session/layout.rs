@@ -3,6 +3,7 @@
 //! one owner that derives the `LayoutContext` the wire parsers receive, for
 //! captured messages and for BGP messages embedded in MRT and BMP records.
 use crate::model::status::PeerRelationship;
+use crate::render::claims;
 use crate::wire::producer::{add, cap, identity, mul, Budget};
 use crate::wire::{LayoutContext, OpenState};
 use pcap_evidence_core::json::Json;
@@ -166,7 +167,7 @@ pub(crate) fn layout_evidence(state: &SessionState, scoped: bool) -> (LayoutCont
 pub(crate) fn session_json(state: &SessionState, scoped: bool) -> Json {
     let (context, basis) = layout_evidence(state, scoped);
     let width = context.asn_width;
-    Json::object([
+    claims::object!([
         ("schema", "pcap-evidence.bgp.producer-context.v1".into()),
         ("scope_bound", scoped.into()),
         (
@@ -252,10 +253,7 @@ pub(crate) fn session_json(state: &SessionState, scoped: bool) -> Json {
                 Json::Array(Vec::new())
             },
         ),
-        ("negotiation_established", false.into()),
-        ("endpoint_state_established", false.into()),
-        ("source_authority_established", false.into()),
-        ("causality_established", false.into()),
+        ..claims::PRODUCER_CONTEXT,
     ])
 }
 

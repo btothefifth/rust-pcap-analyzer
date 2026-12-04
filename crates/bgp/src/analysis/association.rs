@@ -4,6 +4,7 @@
 //! module does no I/O, source authentication, route selection or state mutation.
 use crate::budget::{walk, JsonCharges, Meter};
 use crate::model::source::{ClockPolicy, ObservationClock, SourceBatch, SourceRange};
+use crate::render::claims;
 use crate::rib::legacy::candidate_state::{
     CandidateApplyStatus, CandidateState, Observation, PrefixIdentity, RoutePathId,
 };
@@ -1500,21 +1501,14 @@ fn report_json(
     snapshot: Option<&str>,
     schema: &'static str,
 ) -> Json {
-    Json::object([
+    claims::object!([
         ("schema", schema.into()),
         ("policy", policy_json),
         (
             "candidate_snapshot_sha256",
             snapshot.map_or(Json::Null, Json::from),
         ),
-        ("endpoint_state_established", false.into()),
-        ("rib_established", false.into()),
-        ("best_path_selected", false.into()),
-        ("reachability_established", false.into()),
-        ("attack_established", false.into()),
-        ("causality_established", false.into()),
-        ("source_authority_established", false.into()),
-        ("normative_conformance_certified", false.into()),
+        ..claims::ASSOCIATION_REPORT,
         (
             "issues",
             Json::array(
@@ -2224,14 +2218,14 @@ fn time_json(t: &TimeLabel) -> Json {
         ),
         (
             "clock",
-            Json::object([
+            claims::object!([
                 ("policy", clock_name(t.clock.policy).into()),
                 ("clock_id", optional(&t.clock.clock_id)),
                 (
                     "reported_uncertainty_ns",
                     unsigned(t.clock.reported_uncertainty_ns),
                 ),
-                ("accuracy_verified", false.into()),
+                ..claims::ASSOCIATION_CLOCK,
             ]),
         ),
     ])

@@ -3,6 +3,7 @@
 //! Earlier rows remain provisional on any error; the caller owns publication.
 //! No decoder state, RIB history, or resume cursor crosses a checkpoint.
 use crate::budget::Meter;
+use crate::render::claims;
 use crate::rib::legacy::candidate_state::{Observation, ObservationKind, RoutePathId};
 use crate::store::mrt_blob::MrtReplayOptions;
 use crate::store::mrt_stream::{verify_stream, MrtStreamLimits, StreamReceipt};
@@ -170,7 +171,7 @@ impl WindowQuery {
         Ok(())
     }
     pub fn json(&self) -> Json {
-        Json::object([
+        claims::object!([
             ("time_basis", self.time_basis.name().into()),
             ("clock_scope", self.clock_scope.label().into()),
             ("clock_scope_kind", self.clock_scope.kind().into()),
@@ -181,7 +182,7 @@ impl WindowQuery {
             ("start_ns", self.start_ns.to_string().into()),
             ("end_ns", self.end_ns.to_string().into()),
             ("interval", "half_open".into()),
-            ("certain_occurrence_time_claimed", false.into()),
+            ..claims::EVIDENCE_WINDOW,
             (
                 "asn",
                 self.asn.map_or(Json::Null, |selector| {
@@ -393,7 +394,7 @@ pub struct EvidenceManifest {
 }
 impl EvidenceManifest {
     fn payload(&self) -> Json {
-        let mut payload = Json::object([
+        let mut payload = claims::object!([
             (
                 "schema",
                 if self.comparison_fields == ComparisonFields::Legacy {
@@ -422,8 +423,7 @@ impl EvidenceManifest {
                 self.window.as_ref().map_or(Json::Null, WindowQuery::json),
             ),
             ("coverage", self.coverage.json()),
-            ("source_authenticated", false.into()),
-            ("endpoint_state_claimed", false.into()),
+            ..claims::EVIDENCE_MANIFEST,
             ("resume_cursor_supported", false.into()),
         ]);
         if self.comparison_fields == ComparisonFields::PerFieldV2 {
@@ -850,7 +850,7 @@ fn row_json(
         asn_disposition,
         selected,
     } = *class;
-    let mut row = Json::object([
+    let mut row = claims::object!([
         (
             "schema",
             if mode == ComparisonFields::Legacy {
@@ -919,7 +919,7 @@ fn row_json(
             asn_disposition.map_or(Json::Null, Json::from),
         ),
         ("selected", selected.into()),
-        ("certain_occurrence_time_claimed", false.into()),
+        ..claims::EVIDENCE_ROW,
     ]);
     if mode == ComparisonFields::PerFieldV2 {
         let declaration = route_field_availability(entry, event, limits)?;

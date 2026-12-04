@@ -7,6 +7,7 @@ use super::{
 use crate::budget::{walk, JsonCharges, Meter};
 use crate::model::message::CapabilityOccurrence;
 use crate::model::status::Repetition;
+use crate::render::claims;
 use crate::render::route_evidence_v1 as render;
 use pcap_evidence_core::depth::{bad, be16, be32, need, Limits};
 use pcap_evidence_core::json::Json;
@@ -680,7 +681,7 @@ fn parse_open_body(
         ));
     }
     let identifier = identifier_address.to_string();
-    let detail = Json::object([
+    let detail = claims::object!([
         ("version", 4u8.into()),
         ("autonomous_system", autonomous_system.into()),
         ("hold_time", hold_time.into()),
@@ -704,13 +705,13 @@ fn parse_open_body(
         ("parameters", Json::Array(parameters)),
         ("capability_occurrences", Json::Array(occurrences)),
         ("ambiguous", ambiguous.into()),
-        ("negotiation_established", false.into()),
+        ..claims::OPEN_DETAIL,
     ]);
-    let value = Json::object([
+    let value = claims::object!([
         ("source", source),
         ("open", detail),
         ("evidence", evidence),
-        ("wire_source_authentication_established", false.into()),
+        ..claims::OPEN_WITNESS,
     ]);
     let (encoded, size) = budget.encode(&value, limits.input_bytes.min(limits.retained_bytes))?;
     Ok(OpenState {
@@ -783,9 +784,9 @@ pub(crate) fn path_alternatives(
     };
     Ok((
         path,
-        Json::object([
+        claims::object!([
             ("interpretations", Json::Array(alternatives)),
-            ("width_established", false.into()),
+            ..claims::AS_PATH_INTERPRETATIONS,
         ]),
         ambiguous,
     ))

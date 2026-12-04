@@ -6,6 +6,7 @@ use crate::model::source::{
     identity, identity_limit, optional, optional_identity, GenerationBoundary, ImportContext,
     ImportContinuityCut, ImportedSourceEventKind,
 };
+use crate::render::claims;
 use crate::rib::legacy::candidate_state as bgp_state;
 use crate::util::{array, member};
 use crate::wire::{self as bgp, ImportedRouteObservation, PathAttributes, Prefix};
@@ -444,7 +445,7 @@ pub fn normalize_boundary(
     boundary.validate(&context, l)?;
     identity(&record_id, l)?;
     finish(
-        Json::object([
+        claims::object!([
             ("schema", bgp::SCHEMA.into()),
             ("source_kind", "imported".into()),
             ("source_id", context.source_id.clone().into()),
@@ -475,8 +476,7 @@ pub fn normalize_boundary(
                 ),
             ),
             ("evidence", Json::Null),
-            ("endpoint_state_established", false.into()),
-            ("causality_established", false.into()),
+            ..claims::ROUTE_EVIDENCE,
             ("import_context", context.json()),
             ("import_boundary", boundary.json()),
         ]),

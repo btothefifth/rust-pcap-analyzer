@@ -11,6 +11,7 @@ use crate::model::attrs::{
 use crate::model::message::{DecodedUpdate, MessageSource, OpaqueNlri, RouteRecord};
 use crate::model::prefix::Prefix;
 use crate::model::status::SourceKind;
+use crate::render::claims;
 use crate::render::semantic_identity::capture_semantic_identity;
 use pcap_evidence_core::depth::{bad, Limits};
 use pcap_evidence_core::{json::Json, Error, Result};
@@ -290,7 +291,7 @@ pub(crate) fn envelope(
         .iter()
         .map(|record| route_json(record, source.kind, limits))
         .collect::<Result<Vec<_>>>()?;
-    Ok(Json::object([
+    Ok(claims::object!([
         ("schema", SCHEMA.into()),
         ("source_kind", source.kind.as_str().into()),
         ("source_id", source.source_id.into()),
@@ -319,8 +320,7 @@ pub(crate) fn envelope(
         ),
         ("issues", Json::array(issues.into_iter().map(Json::from))),
         ("evidence", details.evidence.unwrap_or(Json::Null)),
-        ("endpoint_state_established", false.into()),
-        ("causality_established", false.into()),
+        ..claims::ROUTE_EVIDENCE,
     ]))
 }
 

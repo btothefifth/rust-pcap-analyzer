@@ -3,6 +3,7 @@
 //! The session layout state supplies the `LayoutContext`; the wire layer only
 //! parses against it.
 use crate::model::status::{Interpretation, UpdateAction};
+use crate::render::claims;
 use crate::render::route_evidence_v1 as render;
 use crate::session::layout::{
     layout_evidence, retained_charge, session_json, SessionScope, SessionState,
@@ -315,16 +316,8 @@ pub fn decode_message(
         set(&mut output, "generation", Json::Null);
     }
     set(&mut output, "producer_context", producer_context);
-    for name in [
-        "rib_established",
-        "best_path_selected",
-        "reachability_established",
-        "attack_established",
-        "source_authority_established",
-        "normative_conformance_certified",
-        "negotiation_established",
-    ] {
-        set(&mut output, name, false.into());
+    for (name, claim) in claims::CAPTURED_ROUTE_EVIDENCE.members() {
+        set(&mut output, name, claim);
     }
     // State transitions are staged until exact complete output sizing succeeds.
     if reset_after {

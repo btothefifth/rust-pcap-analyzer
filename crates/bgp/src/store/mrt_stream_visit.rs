@@ -4,6 +4,7 @@
 use crate::budget::Meter;
 use crate::import::mrt::container::{Bgp4mpPayload, MrtBatch, MrtBody, MrtRecord, MrtTime, SCHEMA};
 use crate::model::source::ImportContinuityCut;
+use crate::render::claims;
 use crate::rib::legacy::candidate_state::ImportedUpdate;
 use crate::store::mrt_blob::MrtReplayOptions;
 use crate::store::mrt_stream::{self as store, MrtStreamLimits, StreamReceipt};
@@ -43,14 +44,13 @@ fn record_event(record: &MrtRecord, kind: &str) -> Json {
         MrtBody::Opaque { reason, .. } => Some(*reason),
         _ => None,
     };
-    Json::object([
+    claims::object!([
         ("schema", "pcap-evidence.bgp.mrt-stream-event.v2".into()),
         ("kind", kind.into()),
         ("record_type", record.record_type.into()),
         ("subtype", record.subtype.into()),
         ("reason", reason.map_or(Json::Null, Json::from)),
-        ("source_authenticated", false.into()),
-        ("endpoint_state_claimed", false.into()),
+        ..claims::MRT_STREAM_EVENT,
     ])
 }
 struct VisitorBudget {

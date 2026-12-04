@@ -7,6 +7,7 @@ use crate::import::mrt::bgp4mp_replay as mrt;
 use crate::model::source::{
     ClockPolicy, GenerationBoundary, ImportContext, ObservationClock, SourceBatch, SourceRange,
 };
+use crate::render::claims;
 use crate::render::route_evidence_v1 as render;
 use crate::rib::legacy::candidate_state::{
     ImportedObservation, ImportedUpdate, Source as ObservationSource,
@@ -230,13 +231,13 @@ pub(crate) fn replay_record(
                                     }),
                                 );
                             }
-                            details = Json::object([
+                            details = claims::object!([
                                 ("sent_open", sent.witness.value.clone()),
                                 ("received_open", received.witness.value.clone()),
                                 ("local_address", local_address.to_string().into()),
                                 ("local_port", (*local_port).into()),
                                 ("remote_port", (*remote_port).into()),
-                                ("negotiation_established", false.into()),
+                                ..claims::BMP_PEER_UP_DETAIL,
                                 ("context_basis", "bmp_reported_peer_up_opens".into()),
                             ]);
                             session.decoder.opens.insert(1, vec![sent]);
@@ -272,9 +273,9 @@ pub(crate) fn replay_record(
                     } else {
                         "reported_peer_down"
                     };
-                    details = Json::object([
+                    details = claims::object!([
                         ("reason", (*reason).into()),
-                        ("endpoint_down_established", false.into()),
+                        ..claims::BMP_PEER_DOWN_DETAIL,
                         ("coverage_closed", true.into()),
                         ("reported_bgp_down", (*reason != 5).into()),
                     ]);
@@ -498,7 +499,7 @@ pub(crate) fn replay_record(
             details = Json::object([("affected_scopes", scopes)]);
         }
     }
-    let rendered = Json::object([
+    let rendered = claims::object!([
         ("schema", "pcap-evidence.bgp.bmp-event.v1".into()),
         ("source_id", batch.source.source_id.clone().into()),
         ("checkpoint_id", batch.source.checkpoint_id.clone().into()),
@@ -525,7 +526,7 @@ pub(crate) fn replay_record(
             state.monitor_coverage_uncertain.into(),
         ),
         ("detail", details),
-        ("endpoint_state_established", false.into()),
+        ..claims::BMP_EVENT,
     ]);
     Ok(ReplayRecord {
         event: BmpEvent {
@@ -715,8 +716,8 @@ fn update_details(
 ) -> Json {
     let mut fields =
         render::imported_update_fields(parsed, mrt::route_projection_incomplete(parsed), basis);
-    fields.extend([
-        ("negotiation_established", false.into()),
+    fields.extend(claims::members!([
+        ..claims::BMP_UPDATE_DETAIL,
         (
             "container_layout",
             Json::object([
@@ -734,7 +735,7 @@ fn update_details(
             .into(),
         ),
         ("message_range", bgp_bmp::range_json(range)),
-    ]);
+    ]));
     Json::Object(fields)
 }
 

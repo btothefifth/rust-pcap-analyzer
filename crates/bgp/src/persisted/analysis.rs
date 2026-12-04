@@ -9,6 +9,7 @@ use super::{
 use crate::budget::Meter;
 use crate::model::source::ObservationClock;
 use crate::persisted::query::{AsnRole, AsnSelector, AttributeMatch};
+use crate::render::claims;
 use crate::rib::adj_rib_in::PathId;
 use crate::rib::legacy::candidate_state::{Observation, PrefixIdentity};
 use crate::rib::legacy::candidate_state::{ObservationKind, RouteObservation, RoutePathId};
@@ -1074,7 +1075,7 @@ fn expectation_document(
     results: &[ExpectationEvaluation],
     full: bool,
 ) -> Json {
-    Json::object([
+    claims::object!([
         ("schema", EXPECTATION_RESULT_SCHEMA.into()),
         ("store", store.reference()),
         ("profile_sha256", profile.profile_sha256.clone().into()),
@@ -1186,9 +1187,7 @@ fn expectation_document(
                 ])
             })),
         ),
-        ("source_authenticated", false.into()),
-        ("endpoint_state_claimed", false.into()),
-        ("route_installation_claimed", false.into()),
+        ..claims::EXPECTATIONS,
     ])
 }
 fn expectation_witness(store: &VerifiedStore, oi: usize, ri: Option<usize>, full: bool) -> Json {
@@ -1927,7 +1926,7 @@ fn changes_document(
     availability: &[SelectorAvailability],
     full: bool,
 ) -> Result<Json> {
-    Ok(Json::object([
+    Ok(claims::object!([
         ("schema", CHANGES_SCHEMA.into()),
         ("store", store.reference()),
         (
@@ -2102,9 +2101,7 @@ fn changes_document(
                 }
             })),
         ),
-        ("source_authenticated", false.into()),
-        ("endpoint_state_claimed", false.into()),
-        ("route_installation_claimed", false.into()),
+        ..claims::CHANGES,
     ]))
 }
 
