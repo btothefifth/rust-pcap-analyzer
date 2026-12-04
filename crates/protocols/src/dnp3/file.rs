@@ -4,7 +4,7 @@
 //! It never reconstructs a file path, authenticates a peer, or claims that an
 //! endpoint accepted, wrote, closed, or executed a file. Missing, duplicate,
 //! and conflicting blocks remain visible in the candidate projection.
-use super::model::Limits;
+use crate::depth::model::Limits;
 use pcap_evidence_core::{json::Json, provenance::EvidenceBytes, sha256, Error, Result};
 use std::collections::{BTreeMap, BTreeSet};
 

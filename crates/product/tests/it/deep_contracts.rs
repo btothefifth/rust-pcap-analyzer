@@ -2,12 +2,8 @@ use pcap_evidence::{
     provenance::{EvidenceBytes, PacketId},
     sha256,
 };
-use pcap_evidence_product::deep::{
-    self,
-    model::Status,
-    reassembly::{Segment, Segments, StreamBuffer},
-    Context, Limits,
-};
+use pcap_evidence_product::deep::{self, model::Status, Context, Limits};
+use pcap_evidence_protocols::depth::reassembly::{Segment, Segments, StreamBuffer};
 
 fn evidence(bytes: &[u8], frame: u64) -> EvidenceBytes {
     EvidenceBytes::from_packet(
@@ -144,8 +140,8 @@ fn opcua_hello_and_iec104_s_frame_are_bounded_units() {
 #[test]
 fn ber_parser_rejects_truncation_without_resynchronizing() {
     let limits = Limits::default();
-    assert!(deep::ber::parse(&[0x02, 0x02, 0x01], &limits).is_err());
-    let parsed = deep::ber::parse(&[0x02, 0x01, 0x05], &limits).unwrap();
+    assert!(pcap_evidence_protocols::ber::parse(&[0x02, 0x02, 0x01], &limits).is_err());
+    let parsed = pcap_evidence_protocols::ber::parse(&[0x02, 0x01, 0x05], &limits).unwrap();
     assert_eq!(parsed.len(), 1);
 }
 
@@ -223,7 +219,8 @@ fn dnp_group70_file_variants_match_root_width_and_privacy_boundaries() {
         ],
         1,
     );
-    let report = deep::dnp::objects(&descriptor, 25, &Limits::default()).unwrap();
+    let report =
+        pcap_evidence_protocols::dnp3::depth::objects(&descriptor, 25, &Limits::default()).unwrap();
     let text = report.json().encode();
     assert!(text.contains("file_type"));
     assert!(text.contains("287454020"));
@@ -234,7 +231,7 @@ fn dnp_group70_file_variants_match_root_width_and_privacy_boundaries() {
         &[70, 5, 0x5b, 1, 8, 0, 1, 0, 0, 0, 0xff, 0xff, 0xff, 0xff],
         2,
     );
-    let text = deep::dnp::objects(&transport, 25, &Limits::default())
+    let text = pcap_evidence_protocols::dnp3::depth::objects(&transport, 25, &Limits::default())
         .unwrap()
         .json()
         .encode();
@@ -247,7 +244,7 @@ fn dnp_group70_file_variants_match_root_width_and_privacy_boundaries() {
         ],
         3,
     );
-    let text = deep::dnp::objects(&status, 25, &Limits::default())
+    let text = pcap_evidence_protocols::dnp3::depth::objects(&status, 25, &Limits::default())
         .unwrap()
         .json()
         .encode();
@@ -255,10 +252,11 @@ fn dnp_group70_file_variants_match_root_width_and_privacy_boundaries() {
     assert!(!text.contains("ok!"));
 
     let specification = evidence(&[70, 8, 0x5b, 1, 4, 0, b't', b'e', b's', b't'], 4);
-    let text = deep::dnp::objects(&specification, 25, &Limits::default())
-        .unwrap()
-        .json()
-        .encode();
+    let text =
+        pcap_evidence_protocols::dnp3::depth::objects(&specification, 25, &Limits::default())
+            .unwrap()
+            .json()
+            .encode();
     assert!(text.contains("file_specification_sha256"));
     assert!(!text.contains("test"));
 }
@@ -272,10 +270,10 @@ fn dnp_group70_descriptor_and_authentication_boundaries_are_explicit() {
         ],
         5,
     );
-    assert!(deep::dnp::objects(&bad, 25, &Limits::default()).is_err());
+    assert!(pcap_evidence_protocols::dnp3::depth::objects(&bad, 25, &Limits::default()).is_err());
 
     let auth = evidence(&[70, 2, 0x5b, 1, 1, 0, 0], 6);
-    let text = deep::dnp::objects(&auth, 25, &Limits::default())
+    let text = pcap_evidence_protocols::dnp3::depth::objects(&auth, 25, &Limits::default())
         .unwrap()
         .json()
         .encode();

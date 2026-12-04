@@ -1,5 +1,5 @@
 //! EtherNet/IP envelopes, ordered CIP paths and explicit connected-I/O bindings.
-use super::model::*;
+use crate::depth::model::*;
 use pcap_evidence_core::{json::Json, provenance::EvidenceBytes, sha256, Error, Result};
 use std::collections::BTreeMap;
 

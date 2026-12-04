@@ -3,7 +3,10 @@ use pcap_evidence::{
     provenance::{EvidenceBytes, PacketId},
     sha256,
 };
-use pcap_evidence_product::deep::{self, iec104, iso::CotpSession, opcua, Limits, Report};
+use pcap_evidence_product::deep::{self, Limits, Report};
+use pcap_evidence_protocols::{
+    iec104::depth as iec104, iso::depth::CotpSession, opcua::depth as opcua,
+};
 
 fn evidence(bytes: &[u8], frame: u64) -> EvidenceBytes {
     EvidenceBytes::from_packet(

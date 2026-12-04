@@ -1,6 +1,6 @@
 //! IEEE 802.15.4 2003/2006 MAC + Zigbee NWK/APS + selected ZCL foundation
 //! data types. Security-enabled payloads are opaque, not guessed as plaintext.
-use super::model::*;
+use crate::depth::model::*;
 use pcap_evidence_core::{json::Json, provenance::EvidenceBytes, Error, Result};
 fn crc(b: &[u8]) -> u16 {
     let mut c = 0u16;

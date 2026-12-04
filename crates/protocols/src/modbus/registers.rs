@@ -1,6 +1,6 @@
 //! Explicit operator models. Wire values and model-dependent engineering values
 //! are separate observations; a write acknowledgment never proves physical motion.
-use super::model::*;
+use crate::depth::model::*;
 use pcap_evidence_core::{json::Json, provenance::EvidenceBytes, sha256, Error, Result};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

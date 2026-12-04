@@ -2,8 +2,8 @@
 //! A real gap/conflict resets state; a page boundary does not. Use after final
 //! history adjudication so a late TCP conflict cannot invalidate earlier output.
 use super::{model::*, reassembly::StreamBuffer, Context};
+use crate::{dnp3::link::LinkFramer, modbus::mbap, Framer, Framing};
 use pcap_evidence_core::{json::Json, provenance::EvidenceBytes, Error, Result};
-use pcap_evidence_protocols::{dnp3::link::LinkFramer, modbus::mbap, Framer, Framing};
 use std::collections::BTreeMap;
 
 struct DnpTransport {
@@ -281,9 +281,9 @@ impl Parser {
         match self.protocol.as_str() {
             "modbus" => {
                 let mut r = Report::new("modbus", raw, &self.limits)?;
-                let value = pcap_evidence_protocols::modbus::fields::alternatives_json(
+                let value = crate::modbus::fields::alternatives_json(
                     raw,
-                    pcap_evidence_protocols::modbus::Role::Unknown,
+                    crate::modbus::Role::Unknown,
                     self.semantic_limits(),
                 );
                 r.add(
@@ -295,9 +295,9 @@ impl Parser {
                 Ok(Some(r))
             }
             "dnp3" => {
-                let (frame, _) = pcap_evidence_protocols::dnp3::parse_link(raw, 0, 0)?;
+                let (frame, _) = crate::dnp3::parse_link(raw, 0, 0)?;
                 let key = (frame.source(), frame.destination());
-                if let Some((code, field)) = pcap_evidence_protocols::dnp3::workflow::link_issue(
+                if let Some((code, field)) = crate::dnp3::workflow::link_issue(
                     frame.control(),
                     frame.source(),
                     frame.destination(),
@@ -314,12 +314,10 @@ impl Parser {
                     let mut report = Report::new("dnp3.link", raw, &self.limits)?;
                     report.add(
                         "link_workflow",
-                        pcap_evidence_protocols::report::as_json(
-                            pcap_evidence_protocols::dnp3::workflow::link(
-                                raw,
-                                self.semantic_limits(),
-                            ),
-                        ),
+                        crate::report::as_json(crate::dnp3::workflow::link(
+                            raw,
+                            self.semantic_limits(),
+                        )),
                         0..raw.len(),
                         "shared_root_link_decoder",
                     )?;
@@ -445,20 +443,18 @@ impl Parser {
                     && function != 29
                     && (matches!(function, 25..=30) || objects.data().first() == Some(&70));
                 let mut report = if legacy_file {
-                    super::dnp::objects(&objects, function, &self.limits)?
+                    crate::dnp3::depth::objects(&objects, function, &self.limits)?
                 } else {
                     Report::new("dnp3.objects", &objects, &self.limits)?
                 };
-                let root = pcap_evidence_protocols::dnp3::workflow::application(
-                    &state.pending,
-                    self.semantic_limits(),
-                )?;
+                let root =
+                    crate::dnp3::workflow::application(&state.pending, self.semantic_limits())?;
                 let status = match root.status() {
-                    pcap_evidence_protocols::report::Status::DecodedSubset => Status::Observed,
-                    pcap_evidence_protocols::report::Status::Incomplete => Status::Incomplete,
-                    pcap_evidence_protocols::report::Status::Unsupported => Status::Unsupported,
-                    pcap_evidence_protocols::report::Status::Rejected => Status::Rejected,
-                    pcap_evidence_protocols::report::Status::Limited => Status::Limited,
+                    crate::report::Status::DecodedSubset => Status::Observed,
+                    crate::report::Status::Incomplete => Status::Incomplete,
+                    crate::report::Status::Unsupported => Status::Unsupported,
+                    crate::report::Status::Rejected => Status::Rejected,
+                    crate::report::Status::Limited => Status::Limited,
                 };
                 if status != Status::Observed {
                     report.note(
@@ -512,7 +508,7 @@ impl Parser {
                 Ok(Some(report))
             }
             "s7" | "iso_cotp" => {
-                let c = super::iso::cotp(raw.data())?;
+                let c = crate::iso::depth::cotp(raw.data())?;
                 if matches!(c.kind, 0xe0 | 0xd0 | 0x80 | 0xc0) && self.cotp.is_some() {
                     return Err(bad(
                         "cotp_connection_boundary",
@@ -521,7 +517,7 @@ impl Parser {
                     ));
                 }
                 if c.kind != 0xf0 {
-                    return Ok(Some(super::iso::tpkt(raw, &self.limits)?));
+                    return Ok(Some(crate::iso::depth::tpkt(raw, &self.limits)?));
                 }
                 let part = raw.slice(c.payload)?;
                 let spans = self
@@ -540,9 +536,9 @@ impl Parser {
                 }
                 let data = pending;
                 let report = if data.data().first() == Some(&0x32) {
-                    super::iso::s7(&data, &self.limits)?
+                    crate::iso::depth::s7(&data, &self.limits)?
                 } else {
-                    super::iso::session_presentation(&data, &self.limits)?
+                    crate::iso::depth::session_presentation(&data, &self.limits)?
                 };
                 Ok(Some(report))
             }
@@ -560,7 +556,7 @@ impl Parser {
                         return Err(bad("ua_token", 12, "token changed inside chunked message"));
                     }
                     self.ua.remove(&key);
-                    return Ok(Some(super::opcua::decode(raw, true, &self.limits)?));
+                    return Ok(Some(crate::opcua::depth::decode(raw, true, &self.limits)?));
                 }
                 if !self.ua.contains_key(&key) && self.ua.len() >= self.limits.active {
                     return Err(Error::limit("ua_messages"));
@@ -586,7 +582,10 @@ impl Parser {
                     .ua
                     .remove(&key)
                     .ok_or_else(|| bad("ua_chunks", 0, "missing body"))?;
-                Ok(Some(super::opcua::service(&body.pending, &self.limits)?))
+                Ok(Some(crate::opcua::depth::service(
+                    &body.pending,
+                    &self.limits,
+                )?))
             }
             "opcua_tcp"
                 if self.context.ua_security_none
@@ -598,20 +597,20 @@ impl Parser {
                 // never interpret a non-None policy's payload as a sequence.
                 need(b, 12, "ua_channel")?;
                 let sequence_at = if b.starts_with(b"OPN") {
-                    let mut header = super::opcua::Binary::new(&b[12..], &self.limits)?;
+                    let mut header = crate::opcua::depth::Binary::new(&b[12..], &self.limits)?;
                     let policy = header.string(true)?;
                     header.string(false)?; // SenderCertificate
                     header.string(false)?; // ReceiverCertificateThumbprint
                     if policy
                         != Json::String("http://opcfoundation.org/UA/SecurityPolicy#None".into())
                     {
-                        return Ok(Some(super::opcua::decode(raw, true, &self.limits)?));
+                        return Ok(Some(crate::opcua::depth::decode(raw, true, &self.limits)?));
                     }
                     12 + header.at
                 } else {
                     16 // CLO uses the symmetric TokenId header, like MSG.
                 };
-                let report = super::opcua::decode(raw, true, &self.limits)?;
+                let report = crate::opcua::depth::decode(raw, true, &self.limits)?;
                 self.advance_ua_sequence(le32(b, 8)?, b, sequence_at)?;
                 // Channel chronology is shared; MSG body assembly remains
                 // keyed separately by channel/request and is not changed here.
@@ -661,9 +660,9 @@ impl Parser {
         }
         Ok(())
     }
-    fn semantic_limits(&self) -> pcap_evidence_protocols::report::Limits {
-        let d = pcap_evidence_protocols::report::Limits::default();
-        pcap_evidence_protocols::report::Limits {
+    fn semantic_limits(&self) -> crate::report::Limits {
+        let d = crate::report::Limits::default();
+        crate::report::Limits {
             max_input_bytes: d.max_input_bytes.min(self.limits.input_bytes),
             max_records: d.max_records.min(self.limits.elements),
             max_fields: d.max_fields.min(self.limits.fields),

@@ -1,6 +1,6 @@
 //! BACnet/IP NPDU/APDU, service tags and bounded segmentation observations.
 //! No serial acquisition, fabricated object catalog or unobserved property values.
-use super::{
+use crate::depth::{
     model::*,
     reassembly::{Outcome, Segment, Segments},
 };

@@ -18,7 +18,8 @@ fn bacnet_segments_are_isolated_by_logical_source_destination_and_forwarder() {
         );
         // BVLC origin; DNET; DADR; SNET; SADR.
         last[[4, 12, 15, 16, 19][change]] ^= 1;
-        let mut session = deep::bacnet::Session::new(Limits::default()).unwrap();
+        let mut session =
+            pcap_evidence_protocols::bacnet::depth::Session::new(Limits::default()).unwrap();
         assert!(session
             .push("7:0", &evidence(&first, 1), 1)
             .unwrap()
@@ -54,7 +55,8 @@ fn bacnet_addressed_cut_preserves_sibling_and_broad_cut_retires_all_addresses() 
     let last = routed_bacnet((1, &address), (2, &address), None, true);
     let sibling_first = routed_bacnet((3, &address), (2, &address), None, false);
     let sibling_last = routed_bacnet((3, &address), (2, &address), None, true);
-    let mut session = deep::bacnet::Session::new(Limits::default()).unwrap();
+    let mut session =
+        pcap_evidence_protocols::bacnet::depth::Session::new(Limits::default()).unwrap();
     session.push("scope", &evidence(&first, 1), 1).unwrap();
     session
         .push("scope", &evidence(&sibling_first, 2), 2)

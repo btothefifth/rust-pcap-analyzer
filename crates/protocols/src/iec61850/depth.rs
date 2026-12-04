@@ -1,4 +1,4 @@
-use super::{ber, model::*};
+use crate::{ber, depth::model::*};
 use pcap_evidence_core::{json::Json, provenance::EvidenceBytes, sha256, Error, Result};
 use std::collections::BTreeMap;
 

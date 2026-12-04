@@ -16,6 +16,7 @@ pub mod instrumentation {
 pub mod mbap;
 pub(crate) mod pdu;
 pub mod probe;
+pub mod registers;
 pub mod transaction;
 use crate::dnp3::ProtocolIssue;
 use crate::provenance::EvidenceBytes;

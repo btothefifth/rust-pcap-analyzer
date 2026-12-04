@@ -13,8 +13,18 @@
 #![forbid(unsafe_code)]
 
 pub mod api;
+pub mod bacnet;
+pub mod ber;
+pub mod cip;
+pub mod depth;
 pub mod dnp3;
+pub mod fieldbus;
+pub mod iec104;
+pub mod iec61850;
+pub mod iso;
 pub mod modbus;
+pub mod opcua;
+pub mod zigbee;
 
 pub use api::report;
 // Moved modules name these through `crate::`.

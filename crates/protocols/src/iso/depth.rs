@@ -1,9 +1,11 @@
 //! RFC 1006 TPKT/COTP and constrained ISO/MMS/S7 field decoding.
 //! COTP class-0 DT low sequence bits are not treated as a reorder counter.
-use super::{
+use crate::{
     ber,
-    model::*,
-    reassembly::{Outcome, Segment, Segments},
+    depth::{
+        model::*,
+        reassembly::{Outcome, Segment, Segments},
+    },
 };
 use pcap_evidence_core::{json::Json, provenance::EvidenceBytes, Error, Result};
 use std::collections::BTreeMap;

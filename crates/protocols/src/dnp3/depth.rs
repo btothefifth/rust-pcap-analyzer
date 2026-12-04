@@ -1,7 +1,7 @@
 //! Additional DNP3 value/control/file observations, not endpoint emulation.
 //! Object bytes are scoped to ONE application fragment. Application fragments
 //! keep their own object headers; their raw object regions are never concatenated.
-use super::model::*;
+use crate::depth::model::*;
 use pcap_evidence_core::{json::Json, provenance::EvidenceBytes, Error, Result};
 
 #[derive(Clone, Copy)]

@@ -1,7 +1,7 @@
 //! OPC UA Binary types and explicitly unsecured service observations.
 //! No encrypted bytes are offered to this decoder as plaintext. The optional
 //! external transform adapter emits a DIFFERENT derived-evidence artifact.
-use super::model::*;
+use crate::depth::model::*;
 use pcap_evidence_core::{json::Json, provenance::EvidenceBytes, sha256, Error, Result};
 
 pub struct Binary<'a> {

@@ -1,6 +1,6 @@
 //! X.690 BER structural reader. Definite/constructed-indefinite forms, bounded
 //! depth and element count; no schema-free guess that a context tag is a number.
-use super::model::*;
+use crate::depth::model::*;
 use pcap_evidence_core::{json::Json, Error, Result};
 use std::ops::Range;
 #[derive(Clone, Debug)]
