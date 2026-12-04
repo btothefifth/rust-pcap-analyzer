@@ -53,7 +53,7 @@ pub fn adu(pdu: &[u8]) -> Vec<u8> {
     pcap_evidence_testkit::modbus::adu(42, 1, pdu)
 }
 pub fn stream(data: &[u8]) -> StreamResult {
-    let mut s = StreamAssembler::new(Some(1000), Limits::default());
+    let mut s = StreamAssembler::new(Some(1000), Limits::default()).unwrap();
     s.push(1001, evidence(data, 1)).unwrap();
     s.finish(OverlapPolicy::RejectConflict).unwrap()
 }

@@ -20,7 +20,7 @@ fuzz_target!(|data: &[u8]| {
                 None
             },
             support::limits(),
-        );
+        ).unwrap();
         let mut packets: Vec<&[u8]> = Vec::new();
         let mut fins = Vec::new();
         let mut at = 4;

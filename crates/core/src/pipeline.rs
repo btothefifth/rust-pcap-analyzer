@@ -952,7 +952,7 @@ impl LayerWalk {
             self.contexts.insert(
                 path.clone(),
                 Context {
-                    reassembly: Reassembly::new(self.config.contexts.limits.clone()),
+                    reassembly: Reassembly::new(self.config.contexts.limits.clone())?,
                     last_frame: at.frame,
                 },
             );

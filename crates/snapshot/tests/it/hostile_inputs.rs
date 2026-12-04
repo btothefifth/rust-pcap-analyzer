@@ -77,7 +77,7 @@ fn tiny_resource_budget_rejects_not_silently_truncates() {
         max_retained_payload: 3,
         ..Limits::default()
     };
-    let mut s = StreamAssembler::new(Some(1000), limits);
+    let mut s = StreamAssembler::new(Some(1000), limits).unwrap();
     s.push(1001, evidence(b"abc", 1)).unwrap();
     assert!(s.push(1001, evidence(b"abc", 2)).is_err());
     assert_eq!(
@@ -96,4 +96,27 @@ fn tiny_resource_budget_rejects_not_silently_truncates() {
     };
     let result = analyze(&fixture("dnp3_tcp.pcap"), config).unwrap();
     assert!(result.has_diagnostics());
+}
+
+#[test]
+fn reassemblers_check_their_limits_once_when_built() {
+    use pcap_evidence_core::fragment::FragmentReassembler;
+    use pcap_evidence_core::ErrorCode;
+    for invalid in [
+        Limits {
+            max_segments_per_flow: 0,
+            ..Limits::default()
+        },
+        Limits {
+            max_stream_span: 1 << 30,
+            ..Limits::default()
+        },
+    ] {
+        let refused = StreamAssembler::new(Some(1), invalid.clone())
+            .err()
+            .unwrap();
+        assert_eq!((refused.code, refused.field), (ErrorCode::Usage, "limits"));
+        let refused = FragmentReassembler::new(invalid).err().unwrap();
+        assert_eq!((refused.code, refused.field), (ErrorCode::Usage, "limits"));
+    }
 }

@@ -941,7 +941,7 @@ mod tests {
         frame[40..42].copy_from_slice(&1u16.to_be_bytes());
         let covered_at = udp_len.next_multiple_of(8);
         frame.resize(34 + covered_at + 16, 0);
-        let mut reassembler = FragmentReassembler::with_prefix_cache(Limits::default());
+        let mut reassembler = FragmentReassembler::with_prefix_cache(Limits::default()).unwrap();
         let mut calls = Vec::new();
         let mut inspect = |prefix: &Datagram, _: &[PacketId]| {
             let mut next = None;
@@ -995,7 +995,8 @@ mod tests {
                 let mut ip = FragmentReassembler::with_prefix_cache(Limits {
                     max_fragments_per_set: cap,
                     ..Limits::default()
-                });
+                })
+                .unwrap();
                 let mut calls = Vec::new();
                 let ranges = [
                     0..72,
@@ -1071,7 +1072,7 @@ mod tests {
     #[test]
     fn ordinary_udp_prefix_is_classified_once() {
         for fragments in [16, 32, 64] {
-            let mut ip = FragmentReassembler::new(Limits::default());
+            let mut ip = FragmentReassembler::new(Limits::default()).unwrap();
             let mut inspected = Vec::new();
             // Settled at once: additional bytes cannot change the classification.
             let mut inspect = |prefix: &Datagram, _: &[PacketId]| -> (Option<usize>, Option<()>) {

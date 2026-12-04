@@ -54,7 +54,8 @@ mod tests {
         let mut sets = FragmentReassembler::new(Limits {
             max_retained_payload: 24,
             ..Limits::default()
-        });
+        })
+        .unwrap();
         let pending = |result: crate::Result<FragmentOutcome>| {
             assert!(matches!(result.unwrap(), FragmentOutcome::Pending));
         };
@@ -83,7 +84,8 @@ mod tests {
             max_fragments_per_set: 4,
             max_retained_payload: 16,
             ..Limits::default()
-        });
+        })
+        .unwrap();
         let mut packets = Vec::new();
         assert_eq!(sets.stats().overlap_comparisons, 0);
         for frame in 1..=5 {

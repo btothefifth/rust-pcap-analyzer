@@ -101,7 +101,7 @@ fn bad_link_between_application_fragments_cannot_bridge_to_success() {
 fn tcp_gap_never_crosses_a_dnp_transport_assembly() {
     let data = fixture("dnp3_transport_wrap.bin");
     let (_, first_length) = dnp3::parse_link(&evidence(&data, 1), 0, 0).unwrap();
-    let mut s = StreamAssembler::new(Some(1000), Limits::default());
+    let mut s = StreamAssembler::new(Some(1000), Limits::default()).unwrap();
     s.push(1001, evidence(&data[..first_length], 1)).unwrap();
     s.push(
         1002 + first_length as u32,

@@ -99,7 +99,9 @@ pub struct FragmentReassembler<V = ()> {
     pub(super) stats: ReassemblyStats,
 }
 impl FragmentReassembler {
-    pub fn new(limits: Limits) -> Self {
+    /// Refuses limits that fail `Limits::validate`; they are checked here
+    /// once, not on every datagram.
+    pub fn new(limits: Limits) -> Result<Self> {
         Self::with_prefix_cache(limits)
     }
     pub fn push(&mut self, datagram: Datagram, frame: u64) -> Result<FragmentOutcome> {
@@ -119,14 +121,17 @@ impl FragmentReassembler {
 }
 
 impl<V> FragmentReassembler<V> {
-    pub fn with_prefix_cache(limits: Limits) -> Self {
-        Self {
+    /// Refuses limits that fail `Limits::validate`; they are checked here
+    /// once, not on every datagram.
+    pub fn with_prefix_cache(limits: Limits) -> Result<Self> {
+        limits.validate()?;
+        Ok(Self {
             sets: BTreeMap::new(),
             deadlines: BTreeSet::new(),
             retained: 0,
             limits,
             stats: ReassemblyStats::default(),
-        }
+        })
     }
     pub fn stats(&self) -> ReassemblyStats {
         self.stats
@@ -206,7 +211,6 @@ impl<V> FragmentReassembler<V> {
         inspector: &mut dyn PrefixInspector<V>,
         disputed: &mut Option<Disputed<V>>,
     ) -> Result<FragmentOutcome> {
-        self.limits.validate()?;
         datagram.require_complete()?;
         if ancestors.len() > self.limits.max_fragments_per_set {
             return Err(Error::limit("fragment_contributors"));

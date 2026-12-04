@@ -35,7 +35,7 @@ fn values<'a>(r: &'a semantics::Report<'_>, name: &str) -> Vec<&'a Value> {
         .collect()
 }
 fn root_message(raw: &EvidenceBytes, role: Role) -> pcap_evidence_protocols::modbus::ModbusMessage {
-    let mut s = StreamAssembler::new(Some(0), pcap_evidence_core::Limits::default());
+    let mut s = StreamAssembler::new(Some(0), pcap_evidence_core::Limits::default()).unwrap();
     s.push(1, raw.clone()).unwrap();
     pcap_evidence_protocols::modbus::decode(
         &s.finish(OverlapPolicy::RejectConflict).unwrap(),

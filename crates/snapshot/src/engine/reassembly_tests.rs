@@ -31,7 +31,7 @@ fn pending_checksum_verdict_keeps_its_capture_witness_until_retirement() {
     }));
     for (disputed, expire) in [(false, false), (true, false), (false, true)] {
         let mut tracker = TcpTracker::new(config.limits.clone(), config.idle_timeout_ns).unwrap();
-        let mut fragments = Reassembly::new(config.limits.clone());
+        let mut fragments = Reassembly::new(config.limits.clone()).unwrap();
         let classifier = DirectTcp {
             policy: config.checksum_policy,
         };

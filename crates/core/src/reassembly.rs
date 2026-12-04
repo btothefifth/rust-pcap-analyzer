@@ -336,10 +336,10 @@ pub struct Reassembly {
 }
 
 impl Reassembly {
-    pub fn new(limits: Limits) -> Self {
-        Self {
-            sets: FragmentReassembler::with_prefix_cache(limits),
-        }
+    pub fn new(limits: Limits) -> Result<Self> {
+        Ok(Self {
+            sets: FragmentReassembler::with_prefix_cache(limits)?,
+        })
     }
 
     pub fn stats(&self) -> ReassemblyStats {

@@ -27,7 +27,7 @@ fn fragment(frame: u64, offset: usize, more: bool, protocol: u8, bytes: &[u8]) -
 
 #[test]
 fn ipv6_nonzero_next_header_does_not_split_reassembly_identity() {
-    let mut r = FragmentReassembler::new(Limits::default());
+    let mut r = FragmentReassembler::new(Limits::default()).unwrap();
     assert!(matches!(
         r.push(fragment(1, 8, false, 6, b"ijklmnop"), 1).unwrap(),
         FragmentOutcome::Pending
@@ -44,7 +44,7 @@ fn ipv6_nonzero_next_header_does_not_split_reassembly_identity() {
 
 #[test]
 fn ipv6_next_header_variation_cannot_hide_an_overlap() {
-    let mut r = FragmentReassembler::new(Limits::default());
+    let mut r = FragmentReassembler::new(Limits::default()).unwrap();
     r.push(fragment(1, 0, true, 17, b"abcdefgh"), 1).unwrap();
     match r.push(fragment(2, 0, true, 6, b"XXXXXXXX"), 2).unwrap() {
         FragmentOutcome::Rejected(n) => assert_eq!(n.code, "ipv6_overlapping_fragments"),
@@ -63,7 +63,7 @@ fn identical_ipv4_overlap_uses_offset_order_for_source_spans() {
         [2, 0, 1],
         [2, 1, 0],
     ] {
-        let mut r = FragmentReassembler::new(Limits::default());
+        let mut r = FragmentReassembler::new(Limits::default()).unwrap();
         let ranges = [0..16, 16..32, 8..32, 32..40];
         for i in order.into_iter().chain([3]) {
             let range = ranges[i].clone();
@@ -94,7 +94,7 @@ fn fragment_deadline_keeps_original_strict_boundary() {
         fragment_frame_lifetime: 2,
         ..Limits::default()
     };
-    let mut r = FragmentReassembler::new(limits);
+    let mut r = FragmentReassembler::new(limits).unwrap();
     r.push(fragment(10, 0, true, 17, b"abcdefgh"), 10).unwrap();
     assert!(r.expire(12).is_empty());
     assert_eq!(r.expire(13)[0].code, "fragment_expired");
@@ -106,13 +106,15 @@ fn rejected_fragment_admission_does_not_leave_state_or_contributors() {
     let mut r = FragmentReassembler::new(Limits {
         max_retained_payload: 4,
         ..Limits::default()
-    });
+    })
+    .unwrap();
     assert!(r.push(fragment(1, 0, true, 17, b"abcdefgh"), 1).is_err());
     assert!(r.finish().is_empty());
     let mut valid = FragmentReassembler::new(Limits {
         max_retained_payload: 8,
         ..Limits::default()
-    });
+    })
+    .unwrap();
     assert!(matches!(
         valid
             .push(fragment(1, 0, true, 17, b"abcdefgh"), 1)
@@ -127,7 +129,8 @@ fn fragment_budget_failure_does_not_change_existing_terminal_length() {
     let mut r = FragmentReassembler::new(Limits {
         max_retained_payload: 12,
         ..Limits::default()
-    });
+    })
+    .unwrap();
     r.push(fragment(1, 0, true, 17, b"abcdefgh"), 1).unwrap();
     assert!(r.push(fragment(2, 8, false, 17, b"ijklmnop"), 2).is_err());
     match r.push(fragment(3, 8, false, 17, b"ijkl"), 3).unwrap() {

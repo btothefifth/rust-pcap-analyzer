@@ -74,8 +74,11 @@ pub fn sequence_delta(sequence: u32, anchor: u32) -> Result<i64> {
     Ok(i64::from(delta as i32))
 }
 impl StreamAssembler {
-    pub fn new(syn: Option<u32>, limits: Limits) -> Self {
-        Self {
+    /// Refuses limits that fail `Limits::validate`; they are checked here
+    /// once, not on every segment.
+    pub fn new(syn: Option<u32>, limits: Limits) -> Result<Self> {
+        limits.validate()?;
+        Ok(Self {
             base: syn.map(|n| n.wrapping_add(1)),
             anchored_by_syn: syn.is_some(),
             segments: Vec::new(),
@@ -84,10 +87,9 @@ impl StreamAssembler {
             fin: None,
             retained: 0,
             limits,
-        }
+        })
     }
     pub fn push(&mut self, sequence: u32, bytes: EvidenceBytes) -> Result<()> {
-        self.limits.validate()?;
         if bytes.is_empty() {
             return Ok(());
         }
@@ -135,7 +137,6 @@ impl StreamAssembler {
         Ok(())
     }
     pub fn end_at(&mut self, sequence_after_payload: u32) -> Result<()> {
-        self.limits.validate()?;
         // Even a FIN observed before any payload is evidence of an end position.
         // A subsequent earlier segment can have a negative unanchored offset.
         let base = self.base.unwrap_or(sequence_after_payload);
@@ -156,7 +157,6 @@ impl StreamAssembler {
         Ok(())
     }
     pub fn finish(self, policy: OverlapPolicy) -> Result<StreamResult> {
-        self.limits.validate()?;
         let mut result = StreamResult {
             base_sequence: self.base,
             anchored_by_syn: self.anchored_by_syn,

@@ -273,7 +273,7 @@ fn checksum_context_survives_fragment_reassembly_and_post_fragment_extensions() 
     let mut tail = data[..72].to_vec();
     tail.extend_from_slice(b"evidence");
     tail[66..68].copy_from_slice(&8u16.to_be_bytes());
-    let mut fragments = FragmentReassembler::new(Limits::default());
+    let mut fragments = FragmentReassembler::new(Limits::default()).unwrap();
     assert!(matches!(
         fragments
             .push(decode_packet(229, &tail, id(1), scope()).unwrap(), 1)
@@ -301,7 +301,7 @@ fn checksum_context_survives_fragment_reassembly_and_post_fragment_extensions() 
         raw.extend_from_slice(payload);
         decode_packet(229, &raw, id(frame), scope()).unwrap()
     };
-    let mut fragments = FragmentReassembler::new(Limits::default());
+    let mut fragments = FragmentReassembler::new(Limits::default()).unwrap();
     assert!(matches!(
         fragments
             .push(fragment(0, true, &full[40..56], 3), 3)
@@ -374,7 +374,7 @@ fn sll2_interfaces_partition_real_fragment_reassembly_and_preserve_container_sco
     let mut last = first[..20].to_vec();
     last.extend_from_slice(b"evidence");
     last[6..8].copy_from_slice(&1u16.to_be_bytes());
-    let mut fragments = FragmentReassembler::new(Limits::default());
+    let mut fragments = FragmentReassembler::new(Limits::default()).unwrap();
     let mut container = scope();
     container.section = 4;
     container.interface = 9;
@@ -415,7 +415,7 @@ fn sll2_interfaces_partition_real_fragment_reassembly_and_preserve_container_sco
     other_container.interface = 3;
     let b = decode_packet(276, &sll2(&last, 2), id(6), other_container).unwrap();
     assert_ne!(a.scope, b.scope);
-    let mut fragments = FragmentReassembler::new(Limits::default());
+    let mut fragments = FragmentReassembler::new(Limits::default()).unwrap();
     assert!(matches!(
         fragments.push(a, 5).unwrap(),
         FragmentOutcome::Pending

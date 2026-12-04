@@ -19,7 +19,7 @@ fn sequence_wrap_and_half_space_ambiguity() {
 }
 #[test]
 fn out_of_order_and_identical_retransmission_do_not_duplicate_stream() {
-    let mut s = StreamAssembler::new(Some(1000), Limits::default());
+    let mut s = StreamAssembler::new(Some(1000), Limits::default()).unwrap();
     s.push(1004, evidence(b"def", 1)).unwrap();
     s.push(1001, evidence(b"abc", 2)).unwrap();
     s.push(1001, evidence(b"abc", 3)).unwrap();
@@ -33,7 +33,7 @@ fn out_of_order_and_identical_retransmission_do_not_duplicate_stream() {
 }
 #[test]
 fn conflicting_overlap_is_an_explicit_gap_not_fabricated_payload() {
-    let mut s = StreamAssembler::new(Some(1000), Limits::default());
+    let mut s = StreamAssembler::new(Some(1000), Limits::default()).unwrap();
     s.push(1001, evidence(b"abcdef", 1)).unwrap();
     s.push(1004, evidence(b"XYZ", 2)).unwrap();
     let r = s.finish(OverlapPolicy::RejectConflict).unwrap();
@@ -49,7 +49,7 @@ fn explicit_first_last_policies_preserve_conflict_diagnostics() {
         (OverlapPolicy::FirstObserved, &b"abcdef"[..]),
         (OverlapPolicy::LastObserved, &b"abcXYZ"[..]),
     ] {
-        let mut s = StreamAssembler::new(Some(1000), Limits::default());
+        let mut s = StreamAssembler::new(Some(1000), Limits::default()).unwrap();
         s.push(1001, evidence(b"abcdef", 1)).unwrap();
         s.push(1004, evidence(b"XYZ", 2)).unwrap();
         let r = s.finish(policy).unwrap();
@@ -60,7 +60,7 @@ fn explicit_first_last_policies_preserve_conflict_diagnostics() {
 }
 #[test]
 fn missing_middle_keeps_two_contiguous_chunks() {
-    let mut s = StreamAssembler::new(Some(1000), Limits::default());
+    let mut s = StreamAssembler::new(Some(1000), Limits::default()).unwrap();
     s.push(1001, evidence(b"abc", 1)).unwrap();
     s.push(1007, evidence(b"ghi", 2)).unwrap();
     let r = s.finish(OverlapPolicy::RejectConflict).unwrap();
@@ -70,7 +70,7 @@ fn missing_middle_keeps_two_contiguous_chunks() {
 }
 #[test]
 fn syn_and_fin_expose_missing_edges() {
-    let mut s = StreamAssembler::new(Some(1000), Limits::default());
+    let mut s = StreamAssembler::new(Some(1000), Limits::default()).unwrap();
     s.push(1004, evidence(b"def", 1)).unwrap();
     s.end_at(1010).unwrap();
     let r = s.finish(OverlapPolicy::RejectConflict).unwrap();
@@ -80,7 +80,7 @@ fn syn_and_fin_expose_missing_edges() {
 }
 #[test]
 fn no_payload_with_observed_syn_fin_still_reports_missing_bytes() {
-    let mut s = StreamAssembler::new(Some(10), Limits::default());
+    let mut s = StreamAssembler::new(Some(10), Limits::default()).unwrap();
     s.end_at(20).unwrap();
     let r = s.finish(OverlapPolicy::RejectConflict).unwrap();
     assert!(r.chunks.is_empty());
@@ -88,7 +88,7 @@ fn no_payload_with_observed_syn_fin_still_reports_missing_bytes() {
 }
 #[test]
 fn data_after_fin_position_cannot_be_called_a_valid_stream() {
-    let mut s = StreamAssembler::new(Some(1000), Limits::default());
+    let mut s = StreamAssembler::new(Some(1000), Limits::default()).unwrap();
     s.push(1001, evidence(b"abcdef", 1)).unwrap();
     s.end_at(1004).unwrap();
     assert_eq!(
@@ -98,7 +98,7 @@ fn data_after_fin_position_cannot_be_called_a_valid_stream() {
 }
 #[test]
 fn payload_before_syn_and_excessive_span_rejected() {
-    let mut s = StreamAssembler::new(Some(1000), Limits::default());
+    let mut s = StreamAssembler::new(Some(1000), Limits::default()).unwrap();
     assert!(s.push(999, evidence(b"x", 1)).is_err());
     assert_eq!(
         s.push(1001 + 5 * 1024 * 1024, evidence(b"x", 2))
@@ -372,7 +372,7 @@ fn fragment(start: usize, more: bool, data: &[u8], frame: u64, ipv6: bool) -> Da
 }
 #[test]
 fn fragment_out_of_order_assembly_conserves_every_packet_reference() {
-    let mut r = FragmentReassembler::new(Limits::default());
+    let mut r = FragmentReassembler::new(Limits::default()).unwrap();
     assert!(matches!(
         r.push(fragment(8, false, b"ijklmnop", 1, false), 1)
             .unwrap(),
@@ -390,7 +390,7 @@ fn fragment_out_of_order_assembly_conserves_every_packet_reference() {
 }
 #[test]
 fn conflicting_ipv4_fragments_quarantine_set() {
-    let mut r = FragmentReassembler::new(Limits::default());
+    let mut r = FragmentReassembler::new(Limits::default()).unwrap();
     r.push(fragment(0, true, b"abcdefgh", 1, false), 1).unwrap();
     assert!(matches!(
         r.push(fragment(0, true, b"ABCDEFGH", 2, false), 2).unwrap(),
@@ -440,7 +440,8 @@ fn quarantine_exposes_only_the_contiguous_agreed_prefix() {
         let mut sets = FragmentReassembler::<()>::with_prefix_cache(Limits {
             max_fragments_per_set: capacity,
             ..Limits::default()
-        });
+        })
+        .unwrap();
         let mut observed = None;
         for (index, piece) in order.into_iter().enumerate() {
             let (offset, bytes) = pieces[piece];
@@ -501,7 +502,7 @@ fn quarantine_charges_only_retained_bytes_and_schedules_only_retained_progress()
             max_retained_payload: 13,
             ..Limits::default()
         };
-        let mut sets = FragmentReassembler::<()>::with_prefix_cache(limits);
+        let mut sets = FragmentReassembler::<()>::with_prefix_cache(limits).unwrap();
         let mut inspect = |_: &Datagram, _: &[PacketId]| (Some(next), None);
         for (i, d) in [
             fragment(0, true, b"abcd", 1, false),
@@ -567,7 +568,7 @@ fn quarantine_charges_only_retained_bytes_and_schedules_only_retained_progress()
 
 #[test]
 fn identical_ipv6_overlaps_are_still_rejected() {
-    let mut r = FragmentReassembler::new(Limits::default());
+    let mut r = FragmentReassembler::new(Limits::default()).unwrap();
     r.push(fragment(0, true, b"abcdefgh", 1, true), 1).unwrap();
     assert!(
         matches!(r.push(fragment(0, true, b"abcdefgh", 2, true), 2).unwrap(), FragmentOutcome::Rejected(n) if n.code == "ipv6_overlapping_fragments")
@@ -575,7 +576,7 @@ fn identical_ipv6_overlaps_are_still_rejected() {
 }
 #[test]
 fn identical_ipv4_fragment_duplicate_is_preserved_as_observation() {
-    let mut r = FragmentReassembler::new(Limits::default());
+    let mut r = FragmentReassembler::new(Limits::default()).unwrap();
     r.push(fragment(0, true, b"abcdefgh", 1, false), 1).unwrap();
     r.push(fragment(0, true, b"abcdefgh", 2, false), 2).unwrap();
     assert!(
@@ -589,7 +590,7 @@ fn fragment_expiry_is_explicit_and_uses_capture_progress_not_wall_clock() {
         fragment_frame_lifetime: 2,
         ..Limits::default()
     };
-    let mut r = FragmentReassembler::new(limits);
+    let mut r = FragmentReassembler::new(limits).unwrap();
     r.push(fragment(0, true, b"abcdefgh", 1, false), 1).unwrap();
     assert!(r.expire(3).is_empty());
     assert_eq!(r.expire(4)[0].packets, vec![id(1)]);
@@ -623,7 +624,7 @@ fn prefix_decoding_cannot_admit_partial_transport_or_fragment_bytes() {
         let partial = decode_packet_extent(1, prefix, id(1), scope(), true).unwrap();
         assert!(tcp_loss_header(&partial).is_some());
         assert!(decode_transport(&partial, ChecksumPolicy::Observe).is_err());
-        let mut assembly = FragmentReassembler::new(Limits::default());
+        let mut assembly = FragmentReassembler::new(Limits::default()).unwrap();
         assert!(assembly.push(partial, 1).is_err());
         assert!(assembly.finish().is_empty());
     }
@@ -674,7 +675,7 @@ fn failed_evidence_append_preserves_bytes_and_spans() {
 
 #[test]
 fn fin_seen_before_payload_cannot_be_forgotten() {
-    let mut s = StreamAssembler::new(None, Limits::default());
+    let mut s = StreamAssembler::new(None, Limits::default()).unwrap();
     s.end_at(1010).unwrap();
     s.push(1011, evidence(b"X", 2)).unwrap();
     assert_eq!(
@@ -685,7 +686,7 @@ fn fin_seen_before_payload_cannot_be_forgotten() {
 
 #[test]
 fn earlier_payload_after_fin_observation_is_still_reconstructible() {
-    let mut s = StreamAssembler::new(None, Limits::default());
+    let mut s = StreamAssembler::new(None, Limits::default()).unwrap();
     s.end_at(1010).unwrap();
     s.push(1000, evidence(b"0123456789", 2)).unwrap();
     let result = s.finish(OverlapPolicy::RejectConflict).unwrap();

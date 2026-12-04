@@ -17,8 +17,14 @@ pub struct DatagramAnalysis {
     pub data: Result<Dnp3Result>,
 }
 
+/// Refuses limits that fail `Limits::validate`.
 pub fn decode_dnp3_datagram(bytes: &EvidenceBytes, limits: &Limits) -> Result<Dnp3Result> {
     limits.validate()?;
+    decode_validated(bytes, limits)
+}
+
+/// `decode_dnp3_datagram` under limits the engine validated once.
+fn decode_validated(bytes: &EvidenceBytes, limits: &Limits) -> Result<Dnp3Result> {
     if bytes.len() > limits.max_application_bytes {
         return Err(Error::limit("dnp3_datagram_bytes"));
     }
@@ -50,14 +56,14 @@ pub fn decode_dnp3_datagram(bytes: &EvidenceBytes, limits: &Limits) -> Result<Dn
 
 /// Configured-port selection only. A successful result can contain incomplete
 /// fragments/issues; that fact must be preserved by every downstream report.
-pub fn analyze_udp(
+/// `limits` are the engine's, validated once when its run started.
+pub(crate) fn analyze_udp(
     scope: &Scope,
     datagram: &UdpDatagram,
     contributors: &[PacketId],
     dnp3_ports: &[u16],
     limits: &Limits,
 ) -> Result<Option<DatagramAnalysis>> {
-    limits.validate()?;
     if !dnp3_ports.contains(&datagram.source.port)
         && !dnp3_ports.contains(&datagram.destination.port)
     {
@@ -85,6 +91,6 @@ pub fn analyze_udp(
         destination: datagram.destination,
         packets,
         payload: datagram.payload.clone(),
-        data: decode_dnp3_datagram(&datagram.payload, limits),
+        data: decode_validated(&datagram.payload, limits),
     }))
 }

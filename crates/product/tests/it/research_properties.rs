@@ -136,7 +136,7 @@ fn tcp_sequence_wrap_reordering_and_duplicate_invariants() {
             [0, 2, 1],
             [1, 0, 2],
         ] {
-            let mut stream = StreamAssembler::new(Some(syn), Limits::default());
+            let mut stream = StreamAssembler::new(Some(syn), Limits::default()).unwrap();
             let parts: [&[u8]; 3] = [b"ab", b"cd", b"ef"];
             for i in order {
                 stream
@@ -173,7 +173,7 @@ fn tcp_conflicts_remain_gaps_not_majority_selected_bytes() {
         frame,
         record_offset: 24,
     };
-    let mut stream = StreamAssembler::new(Some(1000), Limits::default());
+    let mut stream = StreamAssembler::new(Some(1000), Limits::default()).unwrap();
     for frame in 1..=4 {
         stream
             .push(1001, EvidenceBytes::from_packet(b"abc", id(frame), 0))

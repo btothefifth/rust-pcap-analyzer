@@ -149,7 +149,7 @@ fn normalization_retains_checksum_context_before_removing_fragmentable_extension
         bytes.extend_from_slice(payload);
         wire::decode_packet(229, &bytes, id(frame), scope()).unwrap()
     };
-    let mut fragments = FragmentReassembler::new(Limits::default());
+    let mut fragments = FragmentReassembler::new(Limits::default()).unwrap();
     assert!(matches!(
         fragments
             .push(fragment(0, true, &full[40..56], 1), 1)

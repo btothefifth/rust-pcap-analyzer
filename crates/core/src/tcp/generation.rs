@@ -593,8 +593,8 @@ impl TcpTracker {
         }
         let mut output = Vec::with_capacity(self.flows.len());
         for mut flow in self.flows {
-            let mut a = StreamAssembler::new(flow.syn[0], self.limits.clone());
-            let mut b = StreamAssembler::new(flow.syn[1], self.limits.clone());
+            let mut a = StreamAssembler::new(flow.syn[0], self.limits.clone())?;
+            let mut b = StreamAssembler::new(flow.syn[1], self.limits.clone())?;
             let mut reconstruction_errors = Vec::new();
             let mut invalid = [false, false];
             let mut packets = Vec::new();
