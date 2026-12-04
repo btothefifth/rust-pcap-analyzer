@@ -28,6 +28,7 @@ pub fn scope() -> Scope {
         interface: 0,
         link_interface: None,
         vlans: vec![],
+        tunnel: Default::default(),
     }
 }
 pub fn endpoint(ip: &str, port: u16) -> Endpoint {

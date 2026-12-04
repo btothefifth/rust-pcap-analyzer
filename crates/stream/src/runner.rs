@@ -12,10 +12,11 @@ use pcap_evidence_core::{
     capture::{CaptureReader, PacketMeta, RecordKind},
     fragment::{FragmentNotice, FragmentOutcome, FragmentReassembler},
     json::Json,
-    layers::{self as network, Decoded},
+    layers::{self as network, Decoded, TcpWitness},
     provenance::{EvidenceBytes, PacketId},
     sha256::{self, Sha256},
     tcp::{Assignment, FlowResult, HeaderDisposition, TcpTracker},
+    tunnel::TunnelPath,
     wire::{self, Checksum, ChecksumPolicy, Endpoint, Scope, Transport},
 };
 use std::collections::{BTreeMap, BTreeSet};
@@ -85,20 +86,14 @@ impl EventSink for Meter<'_> {
 }
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
 struct Key {
+    // The scope's tunnel path sorts where the separate path field used to.
     scope: Scope,
-    path: Vec<String>,
     transport: u8,
     a: Endpoint,
     b: Endpoint,
 }
 impl Key {
-    fn new(
-        scope: Scope,
-        path: Vec<String>,
-        transport: u8,
-        src: Endpoint,
-        dst: Endpoint,
-    ) -> (Self, u8) {
+    fn new(scope: Scope, transport: u8, src: Endpoint, dst: Endpoint) -> (Self, u8) {
         let (a, b, d) = if src <= dst {
             (src, dst, 0)
         } else {
@@ -107,7 +102,6 @@ impl Key {
         (
             Self {
                 scope,
-                path,
                 transport,
                 a,
                 b,
@@ -137,7 +131,7 @@ impl Key {
             ),
             (
                 "tunnel_path",
-                Json::array(self.path.iter().cloned().map(Json::from)),
+                Json::array(self.scope.tunnel.v1_labels().into_iter().map(Json::from)),
             ),
         ])
     }
@@ -171,16 +165,9 @@ enum PrefixVerdict {
 fn prefix_tracker<'a>(
     active: &'a mut BTreeMap<Key, Active>,
     scope: &Scope,
-    path: &[String],
     header: wire::TcpHeader,
 ) -> Option<&'a mut TcpTracker> {
-    let (key, _) = Key::new(
-        scope.clone(),
-        path.to_vec(),
-        6,
-        header.source,
-        header.destination,
-    );
+    let (key, _) = Key::new(scope.clone(), 6, header.source, header.destination);
     active.get_mut(&key)?.tracker.as_mut()
 }
 
@@ -189,9 +176,13 @@ impl PrefixVerdict {
         let Some((header, disposition)) = self.observation() else {
             return;
         };
-        let (scope, path, segment, _) = &header.path;
+        let TcpWitness {
+            scope,
+            header: segment,
+            ..
+        } = &header.witness;
         if disposition == HeaderDisposition::RejectedPrefix || segment.payload_len == Some(0) {
-            if let Some(tracker) = prefix_tracker(active, scope, path, *segment) {
+            if let Some(tracker) = prefix_tracker(active, scope, *segment) {
                 tracker.invalidate_reassembly_extent(scope, *segment, packets);
             }
         }
@@ -199,18 +190,11 @@ impl PrefixVerdict {
 
     fn inspect(
         datagram: &wire::Datagram,
-        path: &[String],
         max_depth: usize,
         purpose: network::HeaderUse,
     ) -> (Option<usize>, Self) {
         let mut next = None;
-        match network::inspect_scheduled_tcp_path(
-            datagram,
-            path.to_vec(),
-            max_depth,
-            purpose,
-            &mut next,
-        ) {
+        match network::inspect_scheduled_tcp_path(datagram, max_depth, purpose, &mut next) {
             Ok(Some(header)) => return (next, Self::Pending(header)),
             Err(e) if e.code == pcap_evidence_core::ErrorCode::Truncated => {
                 return (Some(datagram.payload.len() + 1), Self::Unidentified)
@@ -219,7 +203,7 @@ impl PrefixVerdict {
         }
         // Recheck structural bounds before retaining an identity rejected by
         // checksum policy. A permissive walk is only for retiring existing evidence.
-        match network::agreed_tcp_header(datagram, path.to_vec(), max_depth) {
+        match network::agreed_tcp_header(datagram, max_depth) {
             Ok(Some(header)) => (None, Self::Rejected(header)),
             Err(e) if e.code == pcap_evidence_core::ErrorCode::Truncated => {
                 (Some(datagram.payload.len() + 1), Self::Unidentified)
@@ -247,12 +231,11 @@ enum WindowInput<'a> {
     Header(wire::TcpHeader, HeaderDisposition),
 }
 enum LayerReassembly {
-    Complete(wire::Datagram, Vec<PacketId>),
+    Complete(Box<wire::Datagram>, Vec<PacketId>),
     Incomplete { quarantined: bool, retained: bool },
 }
 struct LayerContext<'a> {
     ancestors: &'a [PacketId],
-    path: Vec<String>,
     depth: usize,
     frame: u64,
     time: Option<i128>,
@@ -266,7 +249,7 @@ struct State<'a> {
     namespace: [u8; 32],
     active: BTreeMap<Key, Active>,
     order: BTreeSet<(u64, Key)>,
-    fragments: BTreeMap<Vec<String>, FragSlot>,
+    fragments: BTreeMap<TunnelPath, FragSlot>,
     retained: usize,
     next_session: u64,
     next_window: u64,
@@ -433,8 +416,8 @@ impl<'a> State<'a> {
         verdict: Option<PrefixVerdict>,
     ) -> Result<()> {
         if let Some(PrefixVerdict::Rejected(header)) = verdict {
-            let (scope, path, segment, _) = header.path;
-            self.resolve_header(scope, path, segment, &notice.packets);
+            let TcpWitness { scope, header, .. } = header.witness;
+            self.resolve_header(scope, header, &notice.packets);
         }
         self.fragment_notice(notice)
     }
@@ -467,12 +450,12 @@ impl<'a> State<'a> {
     fn reassemble(
         &mut self,
         d: wire::Datagram,
-        path: &[String],
         frame: u64,
         ancestors: &[PacketId],
         inspect: &mut pcap_evidence_core::fragment::CachedPrefixObserver<'_, PrefixVerdict>,
         mut inspect_disputed: impl FnMut(&wire::Datagram) -> Option<usize>,
     ) -> Result<LayerReassembly> {
+        let path = &d.scope.tunnel.clone();
         if !self.fragments.contains_key(path) {
             if self.fragments.len() >= self.c.max_tunnel_contexts {
                 let oldest = self
@@ -495,7 +478,7 @@ impl<'a> State<'a> {
                 )?;
             }
             self.fragments.insert(
-                path.to_vec(),
+                path.clone(),
                 FragSlot {
                     reassembler: FragmentReassembler::with_prefix_cache(self.c.fragment_limits()),
                     last_frame: frame,
@@ -529,7 +512,9 @@ impl<'a> State<'a> {
                 quarantined,
                 retained: true,
             }),
-            Ok(FragmentOutcome::Complete(d, ids)) => Ok(LayerReassembly::Complete(d, ids)),
+            Ok(FragmentOutcome::Complete(d, ids)) => {
+                Ok(LayerReassembly::Complete(Box::new(d), ids))
+            }
             Ok(FragmentOutcome::Rejected(n)) => {
                 self.fragment_notice(n)?;
                 Ok(LayerReassembly::Incomplete {
@@ -637,6 +622,7 @@ impl<'a> State<'a> {
             interface: meta.interface,
             link_interface: None,
             vlans: vec![],
+            tunnel: Default::default(),
         };
         let decoded = match network::decode(meta.link_type, &raw, scope.clone()) {
             Ok(d) => d,
@@ -664,7 +650,6 @@ impl<'a> State<'a> {
         self.layers(
             decoded,
             LayerContext {
-                path: vec![],
                 ancestors: &[],
                 depth: 0,
                 frame: meta.frame,
@@ -677,14 +662,13 @@ impl<'a> State<'a> {
     fn layers(&mut self, decoded: Decoded, context: LayerContext<'_>) -> Result<()> {
         let LayerContext {
             ancestors,
-            mut path,
             depth,
             frame,
             time,
             raw,
             id,
         } = context;
-        let (d, extra) = match decoded {
+        let d = match decoded {
             Decoded::Metadata {
                 protocol,
                 data,
@@ -704,9 +688,8 @@ impl<'a> State<'a> {
                 self.sink.emit(&e)?;
                 return Ok(());
             }
-            Decoded::Ip(d, p) => (d, p),
+            Decoded::Ip(d) => d,
         };
-        path.extend(extra);
         if d.ip_checksum == Checksum::Invalid {
             self.diagnostic(
                 "invalid_ipv4_checksum_observed",
@@ -714,7 +697,7 @@ impl<'a> State<'a> {
                 EvidenceStatus::Incomplete,
             )?;
             if self.c.base.checksum_policy == ChecksumPolicy::RequireValid {
-                self.resolve_rejected_reassembly(&d, &path, depth, ancestors);
+                self.resolve_rejected_reassembly(&d, depth, ancestors);
                 return Ok(());
             }
         }
@@ -722,6 +705,7 @@ impl<'a> State<'a> {
         let max_depth = self.c.max_tunnel_depth.saturating_sub(depth);
         let policy = self.c.base.checksum_policy;
         let purpose = network::HeaderUse::Pending(policy);
+        let path = d.scope.tunnel.clone();
         let slot = self.fragments.get(&path);
         let previous = slot
             .and_then(|s| s.reassembler.last_prefix_verdict(&d))
@@ -736,7 +720,7 @@ impl<'a> State<'a> {
             let verdict = match slot.and_then(|s| s.reassembler.cached_prefix(&d)) {
                 Some(cached) => cached,
                 None => {
-                    classified = PrefixVerdict::inspect(&d, &path, max_depth, purpose).1;
+                    classified = PrefixVerdict::inspect(&d, max_depth, purpose).1;
                     &classified
                 }
             };
@@ -754,22 +738,26 @@ impl<'a> State<'a> {
             } else {
                 purpose
             };
-            let (next, mut verdict) = PrefixVerdict::inspect(prefix, &path, max_depth, purpose);
+            let (next, mut verdict) = PrefixVerdict::inspect(prefix, max_depth, purpose);
             if next.is_none() && matches!(verdict, PrefixVerdict::Unidentified) {
                 if let Some((earlier, _)) = &previous {
                     verdict = PrefixVerdict::Rejected(earlier.clone());
                 }
             }
-            let arriving = header.take().map(|h| h.3);
+            let arriving = header.take().map(|h| h.packet);
             if let Some((candidate, current)) = verdict.observation() {
-                let (scope, path, segment, packet) = &candidate.path;
+                let TcpWitness {
+                    scope,
+                    header: segment,
+                    packet,
+                } = &candidate.witness;
                 disposition = current;
                 if complete {
                     // Complete prefixes reach this callback only on capacity refusal.
-                    resolved = Some((scope.clone(), path.clone(), *segment, contributors.to_vec()));
+                    resolved = Some((scope.clone(), *segment, contributors.to_vec()));
                     if current != HeaderDisposition::RejectedPrefix {
                         disposition = HeaderDisposition::Omitted;
-                        header = Some(candidate.path.clone());
+                        header = Some(candidate.witness.clone());
                     }
                 } else {
                     if current == HeaderDisposition::RejectedPrefix
@@ -778,21 +766,20 @@ impl<'a> State<'a> {
                     {
                         refine_packets.extend_from_slice(contributors);
                     }
-                    header = Some((
-                        scope.clone(),
-                        path.clone(),
-                        *segment,
-                        arriving.unwrap_or(*packet),
-                    ));
+                    header = Some(TcpWitness {
+                        scope: scope.clone(),
+                        header: *segment,
+                        packet: arriving.unwrap_or(*packet),
+                    });
                 }
             }
             (next, Some(verdict))
         };
         let mut agreed_header = None;
-        let reassembly = self.reassemble(d, &path, frame, ancestors, &mut inspect, |prefix| {
-            match network::agreed_tcp_header(prefix, path.clone(), max_depth) {
+        let reassembly = self.reassemble(d, frame, ancestors, &mut inspect, |prefix| {
+            match network::agreed_tcp_header(prefix, max_depth) {
                 Ok(observation) => {
-                    agreed_header = observation.map(|h| h.path);
+                    agreed_header = observation.map(|h| h.witness);
                     None
                 }
                 Err(e) => (e.code == pcap_evidence_core::ErrorCode::Truncated)
@@ -800,23 +787,22 @@ impl<'a> State<'a> {
             }
         })?;
         let (datagram, mut contributors) = match reassembly {
-            LayerReassembly::Complete(d, ids) => (d, ids),
+            LayerReassembly::Complete(d, ids) => (*d, ids),
             LayerReassembly::Incomplete {
                 quarantined,
                 retained,
             } => {
-                if let Some((scope, path, segment, packets)) = resolved {
-                    self.resolve_header(scope, path, segment, &packets);
+                if let Some((scope, segment, packets)) = resolved {
+                    self.resolve_header(scope, segment, &packets);
                 }
                 if let Some(mut header) = header.or(agreed_header) {
                     // The header still identifies possible owners. The disputed
                     // outer bytes cannot establish the inner payload length.
                     if quarantined {
-                        header.2.payload_len = None;
+                        header.header.payload_len = None;
                         disposition = HeaderDisposition::AwaitingReassembly;
                     } else if !retained && disposition == HeaderDisposition::RejectedPrefix {
-                        let (scope, path, segment, _) = header;
-                        self.resolve_header(scope, path, segment, &refine_packets);
+                        self.resolve_header(header.scope, header.header, &refine_packets);
                         return Ok(());
                     }
                     self.apply_pending_header(header, disposition, &refine_packets, frame, time)?;
@@ -842,7 +828,7 @@ impl<'a> State<'a> {
                     ("ip_protocol", datagram.protocol.into()),
                     (
                         "tunnel_path",
-                        Json::array(path.iter().cloned().map(Json::from)),
+                        Json::array(path.v1_labels().into_iter().map(Json::from)),
                     ),
                 ]),
             );
@@ -864,7 +850,7 @@ impl<'a> State<'a> {
                     EvidenceStatus::Unsupported,
                 )?,
                 Err(e) => {
-                    self.resolve_rejected_reassembly(&datagram, &path, depth, &contributors);
+                    self.resolve_rejected_reassembly(&datagram, depth, &contributors);
                     self.diagnostic(e.to_string(), contributors, EvidenceStatus::Rejected)?;
                     return Ok(());
                 }
@@ -885,18 +871,16 @@ impl<'a> State<'a> {
                     EventKind::Network,
                     EvidenceStatus::Candidate,
                     Json::object([
-                        ("encapsulation", hop.clone().into()),
+                        ("encapsulation", hop.v1_label().into()),
                         ("source_ip", datagram.source.to_string().into()),
                         ("destination_ip", datagram.destination.to_string().into()),
                     ]),
                 );
                 e.evidence = Evidence::bytes(&datagram.payload);
                 self.sink.emit(&e)?;
-                path.push(hop);
                 return self.layers(
                     inner,
                     LayerContext {
-                        path,
                         depth: depth + 1,
                         ancestors: &contributors,
                         frame,
@@ -907,7 +891,7 @@ impl<'a> State<'a> {
                 );
             }
             Err(e) => {
-                self.resolve_rejected_reassembly(&datagram, &path, depth, &contributors);
+                self.resolve_rejected_reassembly(&datagram, depth, &contributors);
                 self.diagnostic(
                     format!("tunnel_candidate_rejected:{e}"),
                     contributors.clone(),
@@ -979,37 +963,29 @@ impl<'a> State<'a> {
         let transport = match wire::decode_transport(&datagram, self.c.base.checksum_policy) {
             Ok(t) => t,
             Err(e) => {
-                self.resolve_rejected_reassembly(&datagram, &path, depth, &contributors);
+                self.resolve_rejected_reassembly(&datagram, depth, &contributors);
                 self.diagnostic(e.to_string(), contributors, EvidenceStatus::Unsupported)?;
                 return Ok(());
             }
         };
-        self.transport(datagram.scope, path, transport, contributors, frame, time)
+        self.transport(datagram.scope, transport, contributors, frame, time)
     }
     fn resolve_rejected_reassembly(
         &mut self,
         datagram: &wire::Datagram,
-        path: &[String],
         depth: usize,
         packets: &[PacketId],
     ) {
-        if let Some((scope, path, header, _)) = network::tcp_prefix_path(
+        if let Some(witness) = network::tcp_prefix_path(
             datagram,
-            path.to_vec(),
             self.c.max_tunnel_depth.saturating_sub(depth),
             network::HeaderUse::Resolve,
         ) {
-            self.resolve_header(scope, path, header, packets);
+            self.resolve_header(witness.scope, witness.header, packets);
         }
     }
-    fn resolve_header(
-        &mut self,
-        scope: Scope,
-        path: Vec<String>,
-        header: wire::TcpHeader,
-        packets: &[PacketId],
-    ) {
-        let (key, _) = Key::new(scope.clone(), path, 6, header.source, header.destination);
+    fn resolve_header(&mut self, scope: Scope, header: wire::TcpHeader, packets: &[PacketId]) {
+        let (key, _) = Key::new(scope.clone(), 6, header.source, header.destination);
         if let Some(active) = self.active.get_mut(&key) {
             if let Some(tracker) = &mut active.tracker {
                 let released = tracker.resolve_reassembly(scope, header, packets);
@@ -1025,15 +1001,19 @@ impl<'a> State<'a> {
     }
     fn apply_pending_header(
         &mut self,
-        header: network::TcpPath,
+        header: TcpWitness,
         disposition: HeaderDisposition,
         contributors: &[PacketId],
         frame: u64,
         time: Option<i128>,
     ) -> Result<()> {
         if !contributors.is_empty() {
-            let (scope, path, segment, _) = &header;
-            if let Some(tracker) = prefix_tracker(&mut self.active, scope, path, *segment) {
+            let TcpWitness {
+                scope,
+                header: segment,
+                ..
+            } = &header;
+            if let Some(tracker) = prefix_tracker(&mut self.active, scope, *segment) {
                 tracker.set_reassembly_prefix_rejected(
                     scope,
                     *segment,
@@ -1046,12 +1026,16 @@ impl<'a> State<'a> {
     }
     fn observe_tcp_header(
         &mut self,
-        (scope, path, segment, id): (Scope, Vec<String>, wire::TcpHeader, PacketId),
+        TcpWitness {
+            scope,
+            header: segment,
+            packet: id,
+        }: TcpWitness,
         frame: u64,
         time: Option<i128>,
         disposition: HeaderDisposition,
     ) -> Result<()> {
-        let (key, _) = Key::new(scope.clone(), path, 6, segment.source, segment.destination);
+        let (key, _) = Key::new(scope.clone(), 6, segment.source, segment.destination);
         let mut active = self.admit_window(
             &key,
             frame,
@@ -1160,7 +1144,6 @@ impl<'a> State<'a> {
     fn transport(
         &mut self,
         scope: Scope,
-        path: Vec<String>,
         transport: Transport,
         packets: Vec<PacketId>,
         frame: u64,
@@ -1187,14 +1170,18 @@ impl<'a> State<'a> {
             if packets.len() > 1 {
                 // Retire provisional evidence before any idle or capacity cut.
                 // The complete segment now has the same admission as a whole packet.
-                self.resolve_header(scope.clone(), path.clone(), segment.header(), &packets);
+                self.resolve_header(scope.clone(), segment.header(), &packets);
             }
         }
         if bytes > self.c.window_payload || packets.len() > self.c.window_packets {
             if let Transport::Tcp(segment) = &transport {
                 if segment.contributes_stream_extent() {
                     self.observe_tcp_header(
-                        (scope, path, segment.header(), packets[0]),
+                        TcpWitness {
+                            scope,
+                            header: segment.header(),
+                            packet: packets[0],
+                        },
                         frame,
                         time,
                         HeaderDisposition::Omitted,
@@ -1208,7 +1195,7 @@ impl<'a> State<'a> {
             )?;
             return Ok(());
         }
-        let (key, direction) = Key::new(scope.clone(), path, protocol, source, destination);
+        let (key, direction) = Key::new(scope.clone(), protocol, source, destination);
         let input = match &transport {
             Transport::Tcp(segment) => WindowInput::Tcp(segment),
             Transport::Udp(_) => WindowInput::Udp,

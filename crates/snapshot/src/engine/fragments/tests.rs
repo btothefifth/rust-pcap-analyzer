@@ -39,6 +39,7 @@ fn pending_checksum_verdict_keeps_its_capture_witness_until_retirement() {
                     interface,
                     link_interface: None,
                     vlans: vec![],
+                    tunnel: Default::default(),
                 };
                 let datagram =
                     wire::decode_packet(meta.link_type, bytes, id, scope.clone()).unwrap();

@@ -37,6 +37,7 @@ mod tests {
                     interface: 0,
                     link_interface: None,
                     vlans: vec![],
+                    tunnel: Default::default(),
                 },
                 source: [192, 0, 2, 1].into(),
                 destination: [192, 0, 2, 2].into(),

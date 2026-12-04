@@ -316,6 +316,7 @@ pub fn analyze(input: &[u8], config: Config) -> Result<Analysis> {
             interface: metadata.interface,
             link_interface: None,
             vlans: Vec::new(),
+            tunnel: Default::default(),
         };
         let network = match wire::decode_packet(metadata.link_type, data, id, scope.clone()) {
             Ok(d) => d,

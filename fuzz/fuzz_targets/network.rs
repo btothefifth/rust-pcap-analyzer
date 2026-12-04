@@ -24,8 +24,9 @@ fuzz_target!(|data: &[u8]| {
             interface: 0,
             link_interface: None,
             vlans: vec![],
+            tunnel: Default::default(),
         };
-        if let Ok(Decoded::Ip(d, _)) = network::decode(link, &bytes, scope) {
+        if let Ok(Decoded::Ip(d)) = network::decode(link, &bytes, scope) {
             assert!(d.payload.validate());
             if d.fragment.is_none() {
                 if let Ok(d) = network::normalize(d) {

@@ -21,6 +21,7 @@ pub mod publish;
 pub mod sha256;
 pub mod tcp;
 pub mod time;
+pub mod tunnel;
 pub mod wire;
 pub mod writer;
 

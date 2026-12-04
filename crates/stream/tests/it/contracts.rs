@@ -50,6 +50,7 @@ fn scope() -> Scope {
         interface: 0,
         link_interface: None,
         vlans: vec![],
+        tunnel: Default::default(),
     }
 }
 fn dns() -> Vec<u8> {
