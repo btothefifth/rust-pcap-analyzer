@@ -7,7 +7,12 @@ use pcap_evidence_bgp::{
 };
 use pcap_evidence_core::depth::Limits;
 use pcap_evidence_core::{json::Json, sha256};
+use pcap_evidence_testkit::bgp::{
+    self, as_path_segment, attribute, mrt, prefix, Open, AS_PATH, AS_SEQUENCE, FLAG_TRANSITIVE,
+    NEXT_HOP, ORIGIN,
+};
 use std::io::{self, Cursor, Read, Seek, SeekFrom, Write};
+
 fn source() -> MrtSource {
     MrtSource {
         source_id: "collector-a".into(),
@@ -15,7 +20,7 @@ fn source() -> MrtSource {
     }
 }
 fn record(t: u32, kind: u16, subtype: u16, b: &[u8]) -> Vec<u8> {
-    pcap_evidence_testkit::bgp::mrt::record(t, kind, subtype, b)
+    mrt::record(t, kind, subtype, b)
 }
 fn store(raw: &[u8]) -> Vec<u8> {
     let mut out = Vec::new();
@@ -48,32 +53,53 @@ fn member<'a>(j: &'a Json, key: &str) -> Option<&'a Json> {
         None
     }
 }
+/// Collector 192.0.2.1, view "v", one four-octet peer 203.0.113.9 (AS 65551).
 fn table() -> Vec<u8> {
-    let mut b = vec![
-        192, 0, 2, 1, 0, 1, b'v', 0, 1, 2, 192, 0, 2, 2, 203, 0, 113, 9,
-    ];
-    b.extend(65551u32.to_be_bytes());
-    record(11, 13, 1, &b)
+    let peer = mrt::peer_entry(mrt::PEER_AS4, [192, 0, 2, 2], &[203, 0, 113, 9], 65_551);
+    record(
+        11,
+        mrt::TABLE_DUMP_V2,
+        mrt::PEER_INDEX_TABLE,
+        &mrt::peer_index_table([192, 0, 2, 1], b"v", &[peer]),
+    )
+}
+/// ORIGIN IGP, AS_SEQUENCE `[asn]` in four octets, NEXT_HOP `next_hop`.
+fn attrs_with(asn: u32, next_hop: [u8; 4]) -> Vec<u8> {
+    [
+        attribute(FLAG_TRANSITIVE, ORIGIN, &[0]),
+        attribute(
+            FLAG_TRANSITIVE,
+            AS_PATH,
+            &as_path_segment(AS_SEQUENCE, true, &[asn]),
+        ),
+        attribute(FLAG_TRANSITIVE, NEXT_HOP, &next_hop),
+    ]
+    .concat()
+}
+/// RIB_IPV4_UNICAST: sequence 7, 10.0.0.0/8, one entry from peer 0 originated at 10.
+fn rib_with(attributes: &[u8]) -> Vec<u8> {
+    record(
+        12,
+        mrt::TABLE_DUMP_V2,
+        mrt::RIB_IPV4_UNICAST,
+        &mrt::rib(7, &prefix(8, &[10]), &[mrt::rib_entry(0, 10, attributes)]),
+    )
 }
 fn rib() -> Vec<u8> {
-    let mut attrs = vec![0x40, 1, 1, 0, 0x40, 2, 6, 2, 1];
-    attrs.extend(65551u32.to_be_bytes());
-    attrs.extend([0x40, 3, 4, 192, 0, 2, 9]);
-    let mut b = vec![0, 0, 0, 7, 8, 10, 0, 1, 0, 0];
-    b.extend(10u32.to_be_bytes());
-    b.extend((attrs.len() as u16).to_be_bytes());
-    b.extend(attrs);
-    record(12, 13, 2, &b)
+    rib_with(&attrs_with(65_551, [192, 0, 2, 9]))
 }
 
 #[test]
 fn malformed_rib_as_path_value_streams_unsupported_occurrence_then_valid_neighbor() {
-    let attrs = [0x40, 1, 1, 0, 0x40, 2, 2, 2, 1, 0x40, 3, 4, 192, 0, 2, 9];
-    let mut body = vec![0, 0, 0, 7, 8, 10, 0, 1, 0, 0];
-    body.extend(10u32.to_be_bytes());
-    body.extend((attrs.len() as u16).to_be_bytes());
-    body.extend(attrs);
-    let malformed = record(12, 13, 2, &body);
+    // The AS_PATH value is a segment header that announces one AS number and has none.
+    let malformed = rib_with(
+        &[
+            attribute(FLAG_TRANSITIVE, ORIGIN, &[0]),
+            attribute(FLAG_TRANSITIVE, AS_PATH, &[AS_SEQUENCE, 1]),
+            attribute(FLAG_TRANSITIVE, NEXT_HOP, &[192, 0, 2, 9]),
+        ]
+        .concat(),
+    );
     let raw = [table(), malformed.clone(), rib()].concat();
     let mut rows = Vec::new();
     let receipt = visit(&raw, |e| {
@@ -399,34 +425,37 @@ fn actual_pit_offsets_and_digests_survive_opaque_addpath_series() {
     )
     .unwrap();
 }
-fn bgp(kind: u8, payload: &[u8]) -> Vec<u8> {
-    pcap_evidence_testkit::bgp::message(kind, payload)
+/// The two-octet BGP4MP common fields: peer 203.0.113.1 (AS `peer`), local 192.0.2.1
+/// (AS 65002), interface 1.
+fn container(peer: u16) -> mrt::Bgp4mp {
+    mrt::Bgp4mp::ipv4(u32::from(peer), 65_002, [203, 0, 113, 1], [192, 0, 2, 1]).interface(1)
 }
 fn outer(subtype: u16, payload: &[u8], peer: u16) -> Vec<u8> {
-    let mut b = peer.to_be_bytes().to_vec();
-    b.extend(65002u16.to_be_bytes());
-    b.extend([0, 1, 0, 1, 203, 0, 113, 1, 192, 0, 2, 1]);
-    b.extend(payload);
-    record(30, 16, subtype, &b)
+    record(30, mrt::BGP4MP, subtype, &container(peer).message(payload))
 }
 fn state(old: u16, new: u16) -> Vec<u8> {
-    outer(0, &[old.to_be_bytes(), new.to_be_bytes()].concat(), 65001)
+    record(
+        30,
+        mrt::BGP4MP,
+        mrt::STATE_CHANGE,
+        &container(65001).state_change(old, new),
+    )
 }
 fn open(asn: u16, id: u8) -> Vec<u8> {
-    let mut b = vec![4];
-    b.extend(asn.to_be_bytes());
-    b.extend([0, 90, 192, 0, 2, id, 0]);
-    bgp(1, &b)
+    Open::new(asn, [192, 0, 2, id]).message()
 }
 fn update() -> Vec<u8> {
-    let attrs = [
-        0x40, 1, 1, 0, 0x40, 2, 4, 2, 1, 0xfd, 0xe9, 0x40, 3, 4, 192, 0, 2, 9,
-    ];
-    let mut b = vec![0, 0];
-    b.extend((attrs.len() as u16).to_be_bytes());
-    b.extend(attrs);
-    b.extend([24, 198, 51, 100]);
-    bgp(2, &b)
+    let attributes = [
+        attribute(FLAG_TRANSITIVE, ORIGIN, &[0]),
+        attribute(
+            FLAG_TRANSITIVE,
+            AS_PATH,
+            &as_path_segment(AS_SEQUENCE, false, &[65_001]),
+        ),
+        attribute(FLAG_TRANSITIVE, NEXT_HOP, &[192, 0, 2, 9]),
+    ]
+    .concat();
+    bgp::update(&[], &attributes, &prefix(24, &[198, 51, 100]))
 }
 fn established() -> Vec<u8> {
     [
@@ -492,9 +521,13 @@ fn invalid_et_update_keeps_unknown_observation_time_in_stream_and_v1_replay() {
     let last = outer(1, &update(), 65001);
     for micros in [999_999u32, 1_000_000u32] {
         let mut raw = ordinary[..ordinary.len() - last.len()].to_vec();
-        let mut body = micros.to_be_bytes().to_vec();
-        body.extend_from_slice(&last[12..]);
-        raw.extend(record(30, 17, 1, &body));
+        raw.extend(mrt::record_et(
+            30,
+            micros,
+            mrt::BGP4MP_ET,
+            mrt::MESSAGE,
+            &last[12..],
+        ));
         let mut normalized = None;
         visit(&raw, |e| {
             if let Some(observation) = e.observation {
@@ -554,8 +587,8 @@ fn exact_record_discriminator_preserves_malformed_and_invalid_et_time() {
     let raw = [
         record(30, 16, 99, &[]),
         record(31, 17, 1, &[1, 2, 3]),
-        record(32, 17, 99, &1_000_000u32.to_be_bytes()),
-        record(33, 17, 99, &999_999u32.to_be_bytes()),
+        mrt::record_et(32, 1_000_000, mrt::BGP4MP_ET, 99, &[]),
+        mrt::record_et(33, 999_999, mrt::BGP4MP_ET, 99, &[]),
     ]
     .concat();
     let mut times = Vec::new();
@@ -765,10 +798,9 @@ fn virtual_source_above_batch_ceiling_has_constant_record_high_water() {
 
 #[test]
 fn known_invalid_rib_values_remain_unsupported_on_stream_replay() {
-    for (at, value) in [(37, [0; 4]), (44, [224, 0, 0, 1])] {
-        let mut invalid = rib();
-        // 12-byte header + 16-byte entry prefix + attribute-relative offset.
-        invalid[at..at + 4].copy_from_slice(&value);
+    // AS number 0 in the AS_PATH, or a multicast NEXT_HOP.
+    for (asn, next_hop) in [(0, [192, 0, 2, 9]), (65_551, [224, 0, 0, 1])] {
+        let invalid = rib_with(&attrs_with(asn, next_hop));
         let raw = [table(), invalid.clone(), rib()].concat();
         let mut rows = Vec::new();
         visit(&raw, |e| {
