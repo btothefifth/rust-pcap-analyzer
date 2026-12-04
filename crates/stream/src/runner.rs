@@ -489,10 +489,10 @@ impl<'a> Emitter<'a> {
                     && stream.gaps.is_empty()
                     && stream.conflicts.is_empty()
                     && flow.reconstruction_errors.is_empty(),
+                transport_loss: flow.has_transport_loss(),
             };
             protocol_inputs.push((ctx, stream));
         }
-        let first_record = messages.len();
         let mut output = RegistryOutput {
             sink: self.sink,
             records: messages,
@@ -501,13 +501,6 @@ impl<'a> Emitter<'a> {
         };
         self.registry
             .streams(&protocol_inputs, self.c, &mut output)?;
-        if flow.uncertain_payload.is_some() {
-            for r in &mut messages[first_record..] {
-                if r.pairing.uncertain_payload_is_ambiguous() {
-                    r.ambiguous = true;
-                }
-            }
-        }
         Ok(())
     }
     /// Publish a closed window: its flows, its UDP session, its correlations
@@ -569,11 +562,8 @@ impl<'a> Emitter<'a> {
             e.session = Some(id);
             self.sink.emit(&e)?;
         }
-        self.registry.correlate(
-            &a.messages,
-            self.sink,
-            self.c.base.limits.max_correlation_checks,
-        )?;
+        self.registry
+            .correlate(&a.messages, self.sink, &self.c.base.limits)?;
         self.registry.close_window(&a.retained, self.sink, self.c)?;
         let status = if reason == "eof" {
             EvidenceStatus::Observed
@@ -1249,6 +1239,7 @@ impl<'a> Windows<'a> {
                         transport: ProbeTransport::Udp,
                         ambiguous: false,
                         boundary_verified: true,
+                        transport_loss: false,
                     };
                     let mut output = RegistryOutput {
                         sink: em.sink,

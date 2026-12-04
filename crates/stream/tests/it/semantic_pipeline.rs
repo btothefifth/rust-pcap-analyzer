@@ -210,10 +210,11 @@ fn competing_modbus_observations_withhold_only_the_affected_group() {
             "{fixture}"
         );
         let stream = run(&bytes, StreamConfig::default());
+        // Unpairable messages are one-message `unsupported` transactions.
         let tx = stream
             .events
             .iter()
-            .find(|e| e.kind == EventKind::Transaction)
+            .find(|e| e.kind == EventKind::Transaction && e.status != EvidenceStatus::Unsupported)
             .unwrap();
         assert_eq!(
             tx.status,
@@ -396,7 +397,7 @@ fn device_competitors_and_echo_disagreements_reach_both_correlators() {
     let groups: Vec<_> = stream
         .events
         .iter()
-        .filter(|e| e.kind == EventKind::Transaction)
+        .filter(|e| e.kind == EventKind::Transaction && e.status != EvidenceStatus::Unsupported)
         .collect();
     assert_eq!((root_groups.len(), groups.len()), (8, 8));
     for (index, name) in [

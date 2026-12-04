@@ -126,13 +126,36 @@ pub struct Budget<'l> {
     limits: &'l Limits,
     messages: usize,
     work: usize,
+    competitors_are_messages: bool,
 }
 impl<'l> Budget<'l> {
+    /// A budget that counts each competing observation as a message, for a
+    /// decoder that bounds its messages and issues together under
+    /// `max_protocol_messages` (the snapshot engine).
     pub fn new(limits: &'l Limits) -> Self {
         Self {
             limits,
             messages: 0,
             work: 0,
+            competitors_are_messages: true,
+        }
+    }
+    /// A budget that charges each competing observation as one unit of work,
+    /// for a decoder that bounds only its messages under
+    /// `max_protocol_messages` and reports the units past that allowance as
+    /// issues (the streaming engine's per-window allowance).
+    pub fn competitors_as_work(limits: &'l Limits) -> Self {
+        Self {
+            competitors_are_messages: false,
+            ..Self::new(limits)
+        }
+    }
+    /// Counts one competing observation.
+    fn competitor(&mut self) -> Result<()> {
+        if self.competitors_are_messages {
+            self.message()
+        } else {
+            self.charge(1, "correlation_checks")
         }
     }
     pub fn limits(&self) -> &'l Limits {
@@ -282,7 +305,7 @@ pub fn correlate<P: Pairing, R: Clone, W: Copy>(
     for competitor in competitors {
         match competitor.witness {
             Some(witness) => {
-                budget.message()?;
+                budget.competitor()?;
                 evidence
                     .entry((competitor.capture, competitor.flow))
                     .or_default()

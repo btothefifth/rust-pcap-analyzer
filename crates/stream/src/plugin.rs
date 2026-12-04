@@ -3,9 +3,11 @@
 //!
 //! The [`Registry`] keeps its plugins in `pcap_evidence_protocols::registry::Registry`,
 //! the registry the snapshot engine dispatches through. Nothing here names a
-//! protocol: what a protocol's identifiers mean to the generic correlator is its
-//! plugin's [`Pairing`], and protocol state kept until a window closes is
-//! [`Retained`] by the plugin that projects it.
+//! protocol. Transactions come from the one correlator,
+//! `pcap_evidence_protocols::transaction`: a protocol with typed rules there
+//! (DNP3, Modbus) [`Retained`] its messages and correlates them when the window
+//! closes; other plugins emit [`MessageRecord`]s for the replaceable
+//! [`TransactionCorrelator`].
 use crate::{
     config::StreamConfig,
     events::{Event, EventKind, EventSink, Evidence, EvidenceStatus},
@@ -65,68 +67,9 @@ pub struct MessageRecord {
     pub complete: bool,
     pub ambiguous: bool,
     pub boundary_verified: bool,
-    /// The rules of the plugin that produced the record.
-    pub pairing: &'static dyn Pairing,
+    /// [`Context::transport_loss`] of the message's flow.
+    pub transport_loss: bool,
 }
-
-/// What a protocol's identifiers mean to the generic transaction correlator. Every
-/// method has the generic rule as its default; a plugin overrides what its
-/// protocol defines.
-pub trait Pairing: Send + Sync + std::fmt::Debug {
-    /// Whether a unique request and response agree.
-    fn compatible(&self, request: &str, response: &str) -> bool {
-        request.is_empty() || response.is_empty() || request == response
-    }
-    /// A store for this protocol's unpairable observations (incomplete, ambiguous
-    /// or without a role) that compete with a group of the same key, or `None`
-    /// when the protocol keeps no such evidence.
-    fn competing_evidence(&self) -> Option<Box<dyn Competing>> {
-        None
-    }
-    /// Whether several requests or responses under one key are ambiguous before a
-    /// missing partner is reported.
-    fn reuse_is_ambiguous(&self) -> bool {
-        false
-    }
-    /// Fields added to the verdict of a unique request and response.
-    fn verdict_fields(
-        &self,
-        _status: EvidenceStatus,
-        _reason: &'static str,
-        _request: &MessageRecord,
-        _response: &MessageRecord,
-    ) -> Vec<(&'static str, Json)> {
-        Vec::new()
-    }
-    /// The key under which a protocol issue is kept as competing evidence, if any.
-    fn issue_key(&self, _code: &str, _bytes: &EvidenceBytes, _out: &Output<'_>) -> Option<String> {
-        None
-    }
-    /// Whether uncertain TCP generation payload makes this protocol's records ambiguous.
-    fn uncertain_payload_is_ambiguous(&self) -> bool {
-        false
-    }
-}
-
-/// Unpairable observations of one protocol in one session, by correlation key.
-pub trait Competing {
-    fn record(&mut self, key: String, event: u64);
-    /// The events that compete with the group of `key`, charging each reference
-    /// to `budget`.
-    fn witnesses(
-        &self,
-        key: &str,
-        responses: &[&&MessageRecord],
-        budget: &mut usize,
-    ) -> Result<Vec<u64>>;
-    /// The verdict reason when witnesses exist.
-    fn reason(&self) -> &'static str;
-}
-
-/// The generic rules.
-#[derive(Debug)]
-pub struct GenericPairing;
-impl Pairing for GenericPairing {}
 
 #[derive(Clone, Debug)]
 pub struct Context {
@@ -139,6 +82,9 @@ pub struct Context {
     pub transport: ProbeTransport,
     pub ambiguous: bool,
     pub boundary_verified: bool,
+    /// The flow lost or rejected transport bytes in this window: a gap, a
+    /// rejected overlap, uncertain payload or a reconstruction error.
+    pub transport_loss: bool,
 }
 pub struct StreamInput<'a> {
     pub offset: i64,
@@ -167,6 +113,16 @@ impl Retained {
     }
 }
 
+/// A protocol issue a plugin keeps as competing evidence for its window-close
+/// correlation ([`AnalyzerPlugin::issue_key`]); retained with the issue's event.
+#[derive(Clone, Debug)]
+pub struct IssueEvidence {
+    pub key: String,
+    pub context: Context,
+    /// The capture the issue's bytes are bound to, if they are.
+    pub capture: Option<[u8; 32]>,
+}
+
 /// A unit an analyzer defers until every direction of the flow is framed, so that
 /// a per-flow message allowance is spent in capture completion order.
 pub struct Deferred {
@@ -187,7 +143,7 @@ pub struct Output<'a> {
     retained: &'a mut Vec<Retained>,
     deferred: Option<&'a mut Vec<(usize, Deferred)>>,
     plugin: usize,
-    pairing: &'static dyn Pairing,
+    rules: &'a dyn AnalyzerPlugin,
     sink_failed: bool,
 }
 
@@ -342,7 +298,7 @@ impl Output<'_> {
                 complete,
                 ambiguous: self.context.ambiguous,
                 boundary_verified: self.context.boundary_verified,
-                pairing: self.pairing,
+                transport_loss: self.context.transport_loss,
             });
         }
         Ok(id)
@@ -358,7 +314,7 @@ impl Output<'_> {
         }
         *self.remaining -= 1;
         let code: String = code.into();
-        let key = self.pairing.issue_key(&code, bytes, self);
+        let key = self.rules.issue_key(&code, bytes, self);
         let mut e = Event::new(
             EventKind::ProtocolIssue,
             EvidenceStatus::Incomplete,
@@ -370,21 +326,12 @@ impl Output<'_> {
         e.evidence = Evidence::bytes(bytes);
         let event = self.emit(&e)?;
         if let Some(key) = key {
-            self.records.push(MessageRecord {
-                event,
-                session: self.context.session,
-                direction: self.context.direction,
-                protocol,
-                hint: CorrelationHint {
-                    key,
-                    role: Role::Unknown,
-                    compatibility: String::new(),
-                },
-                complete: false,
-                ambiguous: self.context.ambiguous,
-                boundary_verified: false,
-                pairing: self.pairing,
-            });
+            let evidence = IssueEvidence {
+                key,
+                context: self.context.clone(),
+                capture: bytes.capture_scope(),
+            };
+            self.retain(vec![event], Box::new(evidence));
         }
         Ok(())
     }
@@ -404,9 +351,10 @@ pub trait DatagramAnalyzer: Send {
 pub trait AnalyzerPlugin: ProtocolDetector {
     fn stream(&self, limits: AnalyzerLimits) -> Option<Box<dyn StreamAnalyzer>>;
     fn datagram(&self, limits: AnalyzerLimits) -> Option<Box<dyn DatagramAnalyzer>>;
-    /// The rules the generic transaction correlator applies to this plugin's records.
-    fn pairing(&self) -> &'static dyn Pairing {
-        &GenericPairing
+    /// The key under which a protocol issue of this plugin is [`Retained`] as
+    /// competing evidence ([`IssueEvidence`]) for its window-close correlation.
+    fn issue_key(&self, _code: &str, _bytes: &EvidenceBytes, _out: &Output<'_>) -> Option<String> {
+        None
     }
     /// Emits a [`Deferred`] unit; `admitted` is false once the flow's native message
     /// allowance is spent.
@@ -430,12 +378,14 @@ pub trait AnalyzerPlugin: ProtocolDetector {
         Ok(())
     }
 }
+/// Correlates the [`MessageRecord`]s of one closing window under the configured
+/// `max_correlation_checks` and `max_protocol_messages`.
 pub trait TransactionCorrelator: Send + Sync {
     fn correlate(
         &self,
         records: &[MessageRecord],
         sink: &mut dyn EventSink,
-        max_checks: usize,
+        limits: &Limits,
     ) -> Result<()>;
 }
 
@@ -484,9 +434,9 @@ impl Registry {
         &self,
         records: &[MessageRecord],
         sink: &mut dyn EventSink,
-        max: usize,
+        limits: &Limits,
     ) -> Result<()> {
-        self.correlator.correlate(records, sink, max)
+        self.correlator.correlate(records, sink, limits)
     }
     /// Gives each plugin the state it retained in a closing window, in
     /// registration order.
@@ -705,7 +655,7 @@ impl Registry {
                         retained: &mut analysis.retained,
                         deferred: defer.then_some(&mut units),
                         plugin: index,
-                        pairing: factory.pairing(),
+                        rules: factory,
                         sink_failed: false,
                     };
                     let result = analyzer
@@ -781,7 +731,7 @@ impl Registry {
                 retained: &mut analysis.retained,
                 deferred: None,
                 plugin,
-                pairing: factory.pairing(),
+                rules: factory,
                 sink_failed: false,
             };
             factory.emit_deferred(&unit, ordinal < native_limit, &limits, &mut out)?;
@@ -883,7 +833,7 @@ impl Registry {
                 retained: output.retained,
                 deferred: None,
                 plugin: index,
-                pairing: factory.pairing(),
+                rules: factory,
                 sink_failed: false,
             };
             if let Err(e) = analyzer.analyze(&DatagramInput { bytes }, &mut out) {

@@ -202,8 +202,7 @@ fn verdict(status: &str, reason: &str) -> Expect {
     }))
 }
 
-/// Ports `engine::Config::default()` treats as Modbus and DNP3.
-const MODBUS_PORT: u16 = 502;
+/// The port `engine::Config::default()` treats as DNP3.
 const DNP3_PORT: u16 = 20000;
 
 fn flow_of(subject: &Subject) -> Option<&FlowId> {
@@ -218,21 +217,6 @@ fn flow_of(subject: &Subject) -> Option<&FlowId> {
 fn inside_tunnel(subject: &Subject) -> bool {
     flow_of(subject).is_some_and(|flow| !flow.tunnel_path.is_empty())
 }
-fn modbus_port(subject: &Subject) -> bool {
-    flow_of(subject).is_some_and(|flow| {
-        flow.tunnel_path.is_empty() && (flow.a.port == MODBUS_PORT || flow.b.port == MODBUS_PORT)
-    })
-}
-fn no_modbus_port(subject: &Subject) -> bool {
-    flow_of(subject).is_some_and(|flow| {
-        flow.tunnel_path.is_empty() && flow.a.port != MODBUS_PORT && flow.b.port != MODBUS_PORT
-    })
-}
-const ON_MODBUS_PORT: Option<SubjectTest> =
-    Some(("a flow with a configured Modbus port", modbus_port));
-const OFF_MODBUS_PORT: Option<SubjectTest> =
-    Some(("a flow without a configured Modbus port", no_modbus_port));
-
 pub fn rows() -> Vec<Row> {
     use Class::{Documented, KnownDivergence};
     use Expect::{Absent, Is, Present, Where};
@@ -310,6 +294,7 @@ pub fn rows() -> Vec<Row> {
                     Facet::Selection,
                     Facet::ModbusMessages,
                     Facet::ModbusRoles,
+                    Facet::ModbusPair,
                 ],
                 Absent,
                 Present,
@@ -344,40 +329,25 @@ pub fn rows() -> Vec<Row> {
             KnownDivergence(P5),
             "the HTTP/1 analyzer then fails on the SIP request line",
         ),
-        Row {
-            subjects: OFF_MODBUS_PORT,
-            ..row(
-                &[Facet::ModbusPair],
-                verdict(
-                    "unclassified",
-                    "invalid_or_unsupported_pdu_shape_or_endpoint_role",
-                ),
-                Absent,
-                KnownDivergence(P5),
-                "consequence of the role rule: snapshot lists the message as unpairable",
-            )
-        },
-        Row {
-            subjects: ON_MODBUS_PORT,
-            ..row(
-                &[Facet::ModbusPair],
-                verdict(
-                    "unclassified",
-                    "invalid_or_unsupported_pdu_shape_or_endpoint_role",
-                ),
-                Absent,
-                KnownDivergence(P5),
-                "unpairable Modbus message: snapshot emits a one-message transaction, \
-                 stream emits none",
-            )
-        },
+        row(
+            &[Facet::ModbusPair],
+            verdict(
+                "unclassified",
+                "invalid_or_unsupported_pdu_shape_or_endpoint_role",
+            ),
+            verdict(
+                "unsupported",
+                "invalid_or_unsupported_pdu_shape_or_endpoint_role",
+            ),
+            KnownDivergence(P5),
+            "verdict name: an unpairable Modbus message",
+        ),
         row(
             &[Facet::ModbusPair],
             verdict("unclassified", "modbus_transport_discontinuity"),
-            Absent,
+            verdict("incomplete", "modbus_transport_discontinuity"),
             KnownDivergence(P5),
-            "Modbus on a flow with possible loss: snapshot emits a one-message \
-             transaction naming the discontinuity, stream emits none",
+            "verdict name: a Modbus message on a flow with possible transport loss",
         ),
         row(
             &[Facet::ModbusPair, Facet::Dnp3Pair],
@@ -421,19 +391,18 @@ pub fn rows() -> Vec<Row> {
             ..row(
                 &[Facet::Dnp3Pair],
                 verdict("unanswered", "response_not_observed"),
-                Absent,
+                verdict("ambiguous", "ambiguous_stream_context"),
                 KnownDivergence(P5),
                 "DNP3 request on a flow with a gap or a rejected overlap: snapshot still \
-                 reports it unanswered, stream withholds every transaction verdict",
+                 reports it unanswered, stream keeps it out of pairing as ambiguous",
             )
         },
         row(
             &[Facet::Dnp3Pair],
             verdict("unsolicited", "no_request_required"),
-            Absent,
+            verdict("observed", "no_request_required"),
             KnownDivergence(P5),
-            "unsolicited DNP3 response: snapshot emits a one-message transaction, stream \
-             emits none",
+            "verdict name: an unsolicited DNP3 response",
         ),
         row(
             &[Facet::Dnp3Pair],
@@ -441,9 +410,12 @@ pub fn rows() -> Vec<Row> {
                 "confirmation",
                 "fragment_confirmation_observed_pairing_not_implemented",
             ),
-            Absent,
+            verdict(
+                "observed",
+                "fragment_confirmation_observed_pairing_not_implemented",
+            ),
             KnownDivergence(P5),
-            "DNP3 CONFIRM: snapshot emits a one-message transaction, stream emits none",
+            "verdict name: a DNP3 CONFIRM",
         ),
         row(
             &[Facet::ProtocolIssues],

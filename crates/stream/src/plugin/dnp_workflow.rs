@@ -1,11 +1,13 @@
 //! DNP3 projections share the root evidence and workflow decoders. In particular,
 //! fragment-local object bytes never masquerade as a complete application body.
-//! Confirmation candidates come from the one DNP3 confirmation correlator,
-//! [`Confirmations`], which the snapshot engine also calls; here it runs over the
-//! TCP decodes of a closing analysis window.
+//! Transactions and confirmation candidates come from the one transaction
+//! correlator ([`Dnp3Pairing`]) and the one DNP3 confirmation correlator
+//! ([`Confirmations`]), which the snapshot engine also calls; here they run over
+//! the TCP decodes of a closing analysis window.
 use super::{
     builtin::{native_limits, one_stream},
-    AnalyzerLimits, CorrelationHint, Output, Retained, Role,
+    correlate::transaction_event,
+    AnalyzerLimits, Output, Retained,
 };
 use crate::{
     config::StreamConfig,
@@ -19,8 +21,10 @@ use pcap_evidence_protocols::dnp3::{
         ConfirmationInput, Confirmations, Dnp3ConfirmationCandidate, Dnp3ConfirmationFragment,
     },
     objects,
+    pairing::{Dnp3Pairing, MessageAt},
     workflow::{self, FragmentWitness},
 };
+use pcap_evidence_protocols::transaction::{self, Budget, Input};
 use pcap_evidence_protocols::{
     report::{self as semantics},
     Correlator, ProbeTransport,
@@ -38,9 +42,12 @@ struct Decoded {
     direction: u8,
     ambiguous: bool,
     boundary_verified: bool,
+    transport_loss: bool,
     result: dnp3::Dnp3Result,
     /// Per fragment, the index in [`Retained::events`] of its fragment event.
     events: Vec<Option<usize>>,
+    /// Per message, the index in [`Retained::events`] of its message event.
+    messages: Vec<usize>,
 }
 
 fn retained_state(detail: &'static str) -> Error {
@@ -92,10 +99,11 @@ fn confirmation_fragment(
     out.emit(&event)
 }
 
-/// The DNP3 plugin's window-close projection: the confirmation correlator over
-/// the TCP decodes the window retained, under the configured limits. One flow is
-/// one session, window and TCP generation. Every candidate is computed before
-/// any event is emitted, so budget exhaustion cannot leave a partial projection.
+/// The DNP3 plugin's window-close projection: the transaction and the
+/// confirmation correlators over the TCP decodes the window retained, under the
+/// configured limits. One flow is one session, window and TCP generation. Every
+/// transaction and candidate is computed before any event is emitted, so budget
+/// exhaustion cannot leave a partial projection.
 pub(super) fn close_window(
     retained: &[&Retained],
     sink: &mut dyn EventSink,
@@ -114,8 +122,10 @@ pub(super) fn close_window(
             .entry((d.session, d.window, d.generation))
             .or_default();
     }
-    for (index, flow) in flows.values_mut().enumerate() {
+    let mut sessions = Vec::with_capacity(flows.len());
+    for (index, (key, flow)) in flows.iter_mut().enumerate() {
         *flow = index;
+        sessions.push(key.0);
     }
     let inputs: Vec<_> = decoded
         .iter()
@@ -134,8 +144,8 @@ pub(super) fn close_window(
         max_application_bytes: config.max_plugin_bytes,
         ..config.base.limits.clone()
     };
+    let mut events = transactions(&decoded, &flows, &sessions, &limits)?;
     let candidates = Confirmations { limits: &limits }.correlate(&inputs)?;
-    let mut events = Vec::new();
     for candidate in &candidates {
         if !candidate.confirms.is_empty() {
             events.push(confirmation_event(candidate, &decoded)?);
@@ -145,6 +155,48 @@ pub(super) fn close_window(
         sink.emit(event)?;
     }
     Ok(())
+}
+
+/// The transaction events of a window's DNP3 messages.
+fn transactions(
+    decoded: &[(&Decoded, &[u64])],
+    flows: &BTreeMap<(u64, u64, Option<usize>), usize>,
+    sessions: &[u64],
+    limits: &Limits,
+) -> Result<Vec<Event>> {
+    let mut inputs = Vec::new();
+    for (d, ids) in decoded {
+        for (index, event) in d.messages.iter().enumerate() {
+            let reference = *ids
+                .get(*event)
+                .ok_or_else(|| retained_state("DNP3 message without a message event"))?;
+            inputs.push(Input::<Dnp3Pairing, u64> {
+                context: transaction::Context {
+                    flow: flows[&(d.session, d.window, d.generation)],
+                    direction: usize::from(d.direction),
+                    ambiguous: d.ambiguous,
+                    transport_loss: d.transport_loss,
+                    boundary_verified: d.boundary_verified,
+                },
+                message: MessageAt {
+                    result: &d.result,
+                    index,
+                },
+                reference,
+            });
+        }
+    }
+    let transactions = transaction::correlate(
+        &Dnp3Pairing,
+        &inputs,
+        &[],
+        |event| *event,
+        &mut Budget::new(limits),
+    )?;
+    Ok(transactions
+        .iter()
+        .map(|t| transaction_event(sessions[t.flow], "dnp3", t.key.to_string(), t, Vec::new()))
+        .collect())
 }
 
 fn confirmation_event(
@@ -382,6 +434,7 @@ pub(super) fn decode(
     let mut referenced = vec![false; d.fragments().len()];
     let mut verification_work = 0usize;
     let mut fragment_events = Vec::new();
+    let mut message_events = Vec::new();
     let mut ids = Vec::new();
     if out.context.transport == ProbeTransport::Tcp {
         fragment_events = vec![None; d.fragments().len()];
@@ -418,12 +471,12 @@ pub(super) fn decode(
             referenced[index] = true;
             selected.append(d.fragments()[index].raw(), limits.max_buffer_bytes)?;
         }
-        let role = match message.class() {
-            dnp3::MessageClass::Request => Role::Request,
-            dnp3::MessageClass::Response => Role::Response,
-            _ => Role::Unknown,
-        };
-        let no_response = role == Role::Request
+        let class = message.class();
+        let solicited = matches!(
+            class,
+            dnp3::MessageClass::Request | dnp3::MessageClass::Response
+        );
+        let no_response = class == dnp3::MessageClass::Request
             && dnp3::FunctionCode::from_wire(message.function()).suppresses_response();
         let verified = workflow::message_direction(&d, index, &native, &mut verification_work);
         if verified
@@ -436,7 +489,7 @@ pub(super) fn decode(
             "incomplete"
         } else if no_response {
             "no_response_expected"
-        } else if role == Role::Unknown {
+        } else if !solicited {
             "not_a_solicited_request_response"
         } else if out.context.transport == ProbeTransport::Udp {
             "datagram_pairing_not_enabled"
@@ -447,21 +500,7 @@ pub(super) fn decode(
         } else {
             "eligible_identifier_candidate_only"
         };
-        let hint = if pairing == "eligible_identifier_candidate_only" {
-            let (controller, outstation) = if role == Role::Request {
-                (message.source(), message.destination())
-            } else {
-                (message.destination(), message.source())
-            };
-            Some(CorrelationHint {
-                key: format!("{controller}:{outstation}:{}", message.first_sequence()),
-                role,
-                compatibility: String::new(),
-            })
-        } else {
-            None
-        };
-        out.message(
+        let id = out.message(
             "dnp3",
             &selected,
             None,
@@ -540,9 +579,11 @@ pub(super) fn decode(
                     .into(),
                 ),
             ]),
-            hint,
+            None,
             message.complete(),
         )?;
+        ids.push(id);
+        message_events.push(ids.len() - 1);
     }
     for (index, fragment) in d.fragments().iter().enumerate() {
         if !referenced[index] {
@@ -579,8 +620,10 @@ pub(super) fn decode(
             direction: out.context.direction,
             ambiguous: out.context.ambiguous,
             boundary_verified: out.context.boundary_verified,
+            transport_loss: out.context.transport_loss,
             result: d,
             events: fragment_events,
+            messages: message_events,
         };
         out.retain(ids, Box::new(state));
     }
@@ -589,7 +632,7 @@ pub(super) fn decode(
 
 #[cfg(test)]
 mod tests {
-    use super::super::{Context, IdentifierCorrelator, MessageRecord, TransactionCorrelator};
+    use super::super::{Context, MessageRecord};
     use super::*;
     use crate::events::EventSink;
     use pcap_evidence_core::{provenance::PacketId, wire::Endpoint};
@@ -663,6 +706,7 @@ mod tests {
             },
             transport: ProbeTransport::Tcp,
             ambiguous: false,
+            transport_loss: false,
             boundary_verified: true,
         };
         let mut remaining = 1000;
@@ -678,7 +722,7 @@ mod tests {
             retained,
             deferred: None,
             plugin: 0,
-            pairing: &super::super::GenericPairing,
+            rules: &super::super::builtin::Builtin(super::super::builtin::Kind::Dnp3),
             sink_failed: false,
         };
         let limits = AnalyzerLimits {
@@ -762,43 +806,61 @@ mod tests {
         assert!(text.contains("application_object_evidence"));
         assert!(text.contains("application_fragment_evidence"));
         assert!(text.contains("\"objects\":{\"byte_length\""));
-        assert_eq!(records.len(), 1);
+        // DNP3 messages pair through the transaction correlator, not records.
+        assert!(records.is_empty());
+    }
+
+    /// The transaction events of `requests` (direction 0) and `responses`
+    /// (direction `response_direction`) at window close.
+    fn transactions_of(
+        requests: &[&str],
+        responses: &[&str],
+        response_direction: u8,
+    ) -> Vec<Event> {
+        let mut sink = Sink::default();
+        let mut records = Vec::new();
+        let mut retained = Vec::new();
+        observe_with_projection(requests, 0, &mut sink, &mut records, &mut retained);
+        observe_with_projection(
+            responses,
+            response_direction,
+            &mut sink,
+            &mut records,
+            &mut retained,
+        );
+        assert!(records.is_empty());
+        let before = sink.0.len();
+        project(&retained, &mut sink, 100_000).unwrap();
+        sink.0[before..]
+            .iter()
+            .filter(|e| e.kind == EventKind::Transaction)
+            .cloned()
+            .collect()
     }
 
     #[test]
     fn candidate_pairs_require_opposite_direction_and_reuse_stays_ambiguous() {
         for reused in [false, true] {
-            let mut sink = Sink::default();
-            let mut records = Vec::new();
             let requests: &[&str] = if reused {
                 &["class_scan_15", "class_scan_15"]
             } else {
                 &["class_scan_15"]
             };
-            observe(requests, 0, &mut sink, &mut records);
-            observe(&["event_response_15"], 1, &mut sink, &mut records);
-            IdentifierCorrelator
-                .correlate(&records, &mut sink, 1000)
-                .unwrap();
-            let transaction = sink.0.last().unwrap();
-            assert_eq!(transaction.kind, EventKind::Transaction);
+            let events = transactions_of(requests, &["event_response_15"], 1);
+            assert_eq!(events.len(), 1);
             assert_eq!(
-                transaction.status,
+                events[0].status,
                 if reused {
                     EvidenceStatus::Ambiguous
                 } else {
                     EvidenceStatus::Candidate
                 }
             );
+            assert_eq!(events[0].related_events.len(), requests.len() + 1);
         }
-        let mut sink = Sink::default();
-        let mut records = Vec::new();
-        observe(&["class_scan_15"], 0, &mut sink, &mut records);
-        observe(&["event_response_15"], 0, &mut sink, &mut records);
-        IdentifierCorrelator
-            .correlate(&records, &mut sink, 1000)
-            .unwrap();
-        assert_eq!(sink.0.last().unwrap().status, EvidenceStatus::Ambiguous);
+        let events = transactions_of(&["class_scan_15"], &["event_response_15"], 0);
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].status, EvidenceStatus::Ambiguous);
     }
 
     #[test]
@@ -897,11 +959,12 @@ mod tests {
         ];
         let before = sink.0.len();
         project(&separated, &mut sink, 100_000).unwrap();
-        assert_eq!(sink.0.len(), before + 1);
-        assert!(sink.0[before..]
+        let confirmations: Vec<_> = sink.0[before..]
             .iter()
-            .all(|event| event.kind == EventKind::Dnp3Confirmation
-                && event.status == EvidenceStatus::Incomplete));
+            .filter(|event| event.kind == EventKind::Dnp3Confirmation)
+            .collect();
+        assert_eq!(confirmations.len(), 1);
+        assert_eq!(confirmations[0].status, EvidenceStatus::Incomplete);
     }
 
     #[test]

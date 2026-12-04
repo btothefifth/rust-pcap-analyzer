@@ -1,8 +1,8 @@
 //! The built-in analyzers: DNP3, Modbus, DNS, HTTP/1, TLS, QUIC, DHCP, DHCPv6, SMB2.
 use super::{
-    dnp_workflow, AnalyzerLimits, AnalyzerPlugin, Competing, CorrelationHint, DatagramAnalyzer,
-    DatagramInput, Deferred, MessageRecord, Output, Pairing, ProtocolDetector, Retained, Role,
-    StreamAnalyzer, StreamInput,
+    correlate::transaction_event, dnp_workflow, AnalyzerLimits, AnalyzerPlugin, Context,
+    CorrelationHint, DatagramAnalyzer, DatagramInput, Deferred, IssueEvidence, Output,
+    ProtocolDetector, Retained, Role, StreamAnalyzer, StreamInput,
 };
 use crate::{
     config::StreamConfig,
@@ -16,9 +16,11 @@ use pcap_evidence_core::{
     Limits,
 };
 use pcap_evidence_protocols::{
-    modbus::{self, mbap},
+    modbus::{self, mbap, pairing::ModbusPairing, ModbusMessage},
+    transaction::{self, Budget, Competitor, Input, Verdict},
     Framing, ProbeInput, ProbeResult, ProbeStrength, ProbeTransport, ProtocolId,
 };
+use std::collections::BTreeMap;
 
 #[derive(Clone, Copy)]
 pub(super) enum Kind {
@@ -205,10 +207,10 @@ impl AnalyzerPlugin for Builtin {
             _ => None,
         }
     }
-    fn pairing(&self) -> &'static dyn Pairing {
+    fn issue_key(&self, code: &str, bytes: &EvidenceBytes, out: &Output<'_>) -> Option<String> {
         match self.0 {
-            Kind::Modbus => &ModbusPairing,
-            _ => &super::GenericPairing,
+            Kind::Modbus => modbus_issue_key(code, bytes, out),
+            _ => None,
         }
     }
     fn emit_deferred(
@@ -234,105 +236,181 @@ impl AnalyzerPlugin for Builtin {
     ) -> Result<()> {
         match self.0 {
             Kind::Dnp3 => dnp_workflow::close_window(retained, sink, config),
+            Kind::Modbus => modbus_close_window(retained, sink, config),
             _ => Ok(()),
         }
     }
 }
 
-/// Modbus identifiers: unpairable observations of a transaction key compete with
-/// its group, PDU summaries decide agreement, and a unique pair carries its read
-/// mapping or disagreeing fields.
-#[derive(Debug)]
-struct ModbusPairing;
-impl Pairing for ModbusPairing {
-    fn compatible(&self, request: &str, response: &str) -> bool {
-        modbus::fields::compatibility_matches(request, response)
+/// The key under which a Modbus issue competes with the transactions of its
+/// window: an incomplete or refused unit by its captured transaction prefix,
+/// any other issue (a framing failure) with every transaction of the flow.
+fn modbus_issue_key(code: &str, bytes: &EvidenceBytes, out: &Output<'_>) -> Option<String> {
+    if !matches!(
+        code,
+        "incomplete_application_at_gap_or_window_end"
+            | "modbus_application_bytes"
+            | "modbus_protocol_messages"
+    ) {
+        return Some(String::new());
     }
-    fn competing_evidence(&self) -> Option<Box<dyn Competing>> {
-        Some(Box::new(ModbusCompeting::default()))
-    }
-    fn reuse_is_ambiguous(&self) -> bool {
-        true
-    }
-    fn verdict_fields(
-        &self,
-        status: EvidenceStatus,
-        reason: &'static str,
-        request: &MessageRecord,
-        response: &MessageRecord,
-    ) -> Vec<(&'static str, Json)> {
-        let mut fields = Vec::new();
-        if status == EvidenceStatus::Candidate {
-            let boundary = if reason == "candidate_unverified_boundary" {
-                reason
-            } else {
-                "candidate_pair"
-            };
-            if let Some(mapping) = modbus::pair_projection(
-                &request.hint.compatibility,
-                &response.hint.compatibility,
-                boundary,
-                request.event.to_string().into(),
-                response.event.to_string().into(),
-            ) {
-                fields.push(("read_mapping", mapping));
-            }
-        }
-        if reason == "inconsistent_response" {
-            if let Some(names) =
-                modbus::mismatch_fields(&request.hint.compatibility, &response.hint.compatibility)
-            {
-                fields.push(("disagreeing_fields", names));
-            }
-        }
-        fields
-    }
-    fn issue_key(&self, code: &str, bytes: &EvidenceBytes, out: &Output<'_>) -> Option<String> {
-        if !matches!(
-            code,
-            "incomplete_application_at_gap_or_window_end"
-                | "modbus_application_bytes"
-                | "modbus_protocol_messages"
-        ) {
-            return Some(String::new());
-        }
-        let role = if out.ports.contains(&out.context.source.port)
-            && !out.ports.contains(&out.context.destination.port)
-        {
-            modbus::Role::Response
-        } else {
-            modbus::Role::Unknown
-        };
-        Some(modbus::observation_prefix(bytes.data(), role))
-    }
-    fn uncertain_payload_is_ambiguous(&self) -> bool {
-        true
-    }
+    let role = if out.ports.contains(&out.context.source.port)
+        && !out.ports.contains(&out.context.destination.port)
+    {
+        modbus::Role::Response
+    } else {
+        modbus::Role::Unknown
+    };
+    Some(modbus::observation_prefix(bytes.data(), role))
 }
 
-/// Unpairable Modbus observations by transaction prefix; an exception response
-/// also competes with opaque requests of its key.
-#[derive(Default)]
-struct ModbusCompeting(modbus::CompetingEvidence<u64>);
-impl Competing for ModbusCompeting {
-    fn record(&mut self, key: String, event: u64) {
-        self.0.record(key, event);
-    }
-    fn witnesses(
-        &self,
-        key: &str,
-        responses: &[&&MessageRecord],
-        budget: &mut usize,
-    ) -> Result<Vec<u64>> {
-        let exception = responses
-            .iter()
-            .any(|r| r.hint.compatibility == "modbus-pdu-v2:");
-        self.0.witnesses(key, exception, budget)
-    }
-    fn reason(&self) -> &'static str {
-        "competing_modbus_observation"
-    }
+/// One Modbus ADU of a window, retained for the transaction correlator.
+struct ModbusUnit {
+    context: Context,
+    message: ModbusMessage,
 }
+
+fn retained_state(detail: &'static str) -> Error {
+    Error::new(
+        crate::ErrorCode::Invariant,
+        0,
+        "modbus_retained_state",
+        detail,
+    )
+}
+
+/// The Modbus plugin's window-close projection: the one transaction correlator
+/// over the window's ADUs, with its issues as competing evidence, under the
+/// configured limits. One flow is one session, window and TCP generation.
+/// Every transaction is computed before any event is emitted.
+fn modbus_close_window(
+    retained: &[&Retained],
+    sink: &mut dyn EventSink,
+    config: &StreamConfig,
+) -> Result<()> {
+    type FlowKey = (u64, u64, Option<usize>);
+    let flow_key = |c: &Context| (c.session, c.window, c.generation);
+    let mut flows: BTreeMap<FlowKey, usize> = BTreeMap::new();
+    let mut units = Vec::new();
+    let mut issues = Vec::new();
+    for item in retained {
+        let event = *item
+            .events()
+            .first()
+            .ok_or_else(|| retained_state("retained Modbus state without its event"))?;
+        if let Some(unit) = item.state::<ModbusUnit>() {
+            flows.insert(flow_key(&unit.context), 0);
+            units.push((unit, event));
+        } else if let Some(issue) = item.state::<IssueEvidence>() {
+            flows.insert(flow_key(&issue.context), 0);
+            issues.push((issue, event));
+        } else {
+            return Err(retained_state("Modbus state of another type"));
+        }
+    }
+    let mut sessions = Vec::with_capacity(flows.len());
+    for (index, (key, flow)) in flows.iter_mut().enumerate() {
+        *flow = index;
+        sessions.push(key.0);
+    }
+    let inputs: Vec<Input<'_, ModbusPairing, u64>> = units
+        .iter()
+        .map(|(unit, event)| Input {
+            context: transaction::Context {
+                flow: flows[&flow_key(&unit.context)],
+                direction: usize::from(unit.context.direction),
+                ambiguous: unit.context.ambiguous,
+                transport_loss: unit.context.transport_loss,
+                boundary_verified: unit.context.boundary_verified,
+            },
+            message: &unit.message,
+            reference: *event,
+        })
+        .collect();
+    // An issue without capture-bound bytes marks a gap, where transport loss
+    // already keeps every message of the flow out of pairing.
+    let competitors: Vec<_> = issues
+        .iter()
+        .filter_map(|(issue, event)| {
+            Some(Competitor {
+                flow: flows[&flow_key(&issue.context)],
+                capture: issue.capture?,
+                prefix: issue.key.clone(),
+                witness: Some(*event),
+            })
+        })
+        .collect();
+    let transactions = transaction::correlate(
+        &ModbusPairing,
+        &inputs,
+        &competitors,
+        |event| *event,
+        &mut Budget::competitors_as_work(&config.base.limits),
+    )?;
+    let messages: BTreeMap<u64, &ModbusMessage> = units
+        .iter()
+        .map(|(unit, event)| (*event, &unit.message))
+        .collect();
+    let mut events = Vec::with_capacity(transactions.len());
+    for t in &transactions {
+        let fields = match (t.requests.as_slice(), t.responses.as_slice()) {
+            ([request], [response]) => {
+                modbus_pair_fields(t.verdict, *request, *response, &messages)
+            }
+            _ => Vec::new(),
+        };
+        events.push(transaction_event(
+            sessions[t.flow],
+            "modbus",
+            t.key.to_string(),
+            t,
+            fields,
+        ));
+    }
+    for event in &events {
+        sink.emit(event)?;
+    }
+    Ok(())
+}
+
+/// The read mapping of a candidate pair, or the disagreeing fields of an
+/// inconsistent one.
+fn modbus_pair_fields(
+    verdict: Verdict,
+    request: u64,
+    response: u64,
+    messages: &BTreeMap<u64, &ModbusMessage>,
+) -> Vec<(&'static str, Json)> {
+    let Some((a, b)) = messages
+        .get(&request)
+        .zip(messages.get(&response))
+        .and_then(|(q, r)| modbus::pair_summaries(q, r))
+    else {
+        return Vec::new();
+    };
+    let field = match verdict {
+        Verdict::Pair | Verdict::PairUnverifiedBoundary => {
+            let status = if verdict == Verdict::Pair {
+                "candidate_pair"
+            } else {
+                "candidate_unverified_boundary"
+            };
+            a.read_mapping(
+                &b,
+                status,
+                request.to_string().into(),
+                response.to_string().into(),
+            )
+            .map(|mapping| ("read_mapping", mapping))
+        }
+        Verdict::Inconsistent => a
+            .disagreeing_fields(&b)
+            .map(|names| ("disagreeing_fields", names)),
+        _ => None,
+    };
+    field.into_iter().collect()
+}
+
 struct UdpBuiltin {
     kind: Kind,
     limits: AnalyzerLimits,
@@ -713,21 +791,6 @@ fn emit_modbus(
         Role::Response => modbus::Role::Response,
         Role::Unknown => modbus::Role::Unknown,
     };
-    let hint = if valid && supported && role != Role::Unknown {
-        Some(CorrelationHint {
-            key: format!("{}:{}:{}", transaction, unit, function & 0x7f),
-            role,
-            compatibility: parsed
-                .token(decoded_role)
-                .ok_or_else(|| malformed("modbus", "missing compatibility summary"))?,
-        })
-    } else {
-        Some(CorrelationHint {
-            key: modbus::observation_prefix(raw.data(), decoded_role),
-            role: Role::Unknown,
-            compatibility: String::new(),
-        })
-    };
     let status = if valid {
         EvidenceStatus::Candidate
     } else if supported && matches!(function & 0x7f, 20..=24 | 43) {
@@ -735,7 +798,7 @@ fn emit_modbus(
     } else {
         EvidenceStatus::Incomplete
     };
-    out.emit_message(
+    let id = out.emit_message(
         "modbus",
         raw,
         Some((at, at + raw.len() as i64)),
@@ -757,8 +820,14 @@ fn emit_modbus(
                 ),
             ),
         ]),
-        hint,
+        None,
         status,
     )?;
+    let message = ModbusMessage::from_adu(raw.clone(), decoded_role, at, boundary)?;
+    let unit = ModbusUnit {
+        context: out.context.clone(),
+        message,
+    };
+    out.retain(vec![id], Box::new(unit));
     Ok(())
 }

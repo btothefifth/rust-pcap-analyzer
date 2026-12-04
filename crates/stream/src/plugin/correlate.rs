@@ -1,13 +1,148 @@
-//! Window-close correlation of generic transaction candidates. What a protocol's
-//! identifiers mean comes from each record's [`Pairing`]; nothing here names a
-//! protocol.
-use super::{Competing, MessageRecord, Role, TransactionCorrelator};
+//! Window-close transaction events from the one transaction correlator,
+//! `pcap_evidence_protocols::transaction`. [`stream_v1`] is the one table from
+//! its typed verdicts to the stream status and reason; [`RecordPairing`] holds
+//! the rules for the [`MessageRecord`]s of plugins without typed rules in
+//! `protocols`.
+use super::{MessageRecord, Role, TransactionCorrelator};
 use crate::{
     events::{Event, EventKind, EventSink, EvidenceStatus},
     Error, Result,
 };
-use pcap_evidence_core::json::Json;
-use std::collections::{btree_map::Entry, BTreeMap};
+use pcap_evidence_core::{json::Json, Limits};
+use pcap_evidence_protocols::transaction::{
+    self, Admission, Admitted, Ambiguity, Budget, Context, Input, Pairing, Side, Single, Verdict,
+};
+
+/// The stream event v1 status and reason for a correlator verdict.
+pub(super) fn stream_v1(protocol: &str, verdict: Verdict) -> (EvidenceStatus, &'static str) {
+    use EvidenceStatus::{Ambiguous, Candidate, Incomplete, Observed, Rejected, Unsupported};
+    match verdict {
+        Verdict::Pair => (Candidate, "matching_identifiers_not_causality"),
+        Verdict::PairUnverifiedBoundary => (Candidate, "candidate_unverified_boundary"),
+        Verdict::Inconsistent => (Rejected, "inconsistent_response"),
+        Verdict::Ambiguous(Ambiguity::CompetingObservation) => {
+            (Ambiguous, "competing_modbus_observation")
+        }
+        Verdict::Ambiguous(Ambiguity::IdentifierReuse | Ambiguity::DirectionsNotOpposite) => {
+            (Ambiguous, "identifier_reuse_or_direction_conflict")
+        }
+        Verdict::Unanswered => (Incomplete, "unanswered_in_window"),
+        Verdict::Orphan => (Incomplete, "orphan_response"),
+        Verdict::Single(single) => match single {
+            Single::Incomplete => (Incomplete, "application_fragments_missing"),
+            Single::Unverified(field) => (Unsupported, field),
+            Single::NoResponseExpected => {
+                (Observed, "captured_function_explicitly_suppresses_response")
+            }
+            Single::Unsolicited => (Observed, "no_request_required"),
+            Single::Confirmation => (
+                Observed,
+                "fragment_confirmation_observed_pairing_not_implemented",
+            ),
+            Single::UnsupportedFunctionOrRole => (Unsupported, "function_or_role_not_supported"),
+            Single::TransportDiscontinuity => (
+                Incomplete,
+                if protocol == "modbus" {
+                    "modbus_transport_discontinuity"
+                } else {
+                    "transport_discontinuity"
+                },
+            ),
+            Single::CaptureScopeInvalid => {
+                (Unsupported, "modbus_transaction_capture_scope_invalid")
+            }
+            Single::MetadataMismatch => (Unsupported, "modbus_mbap_metadata_mismatch"),
+            Single::UnpairableShapeOrRole => (
+                Unsupported,
+                "invalid_or_unsupported_pdu_shape_or_endpoint_role",
+            ),
+            Single::AmbiguousContext => (Ambiguous, "ambiguous_stream_context"),
+        },
+    }
+}
+
+/// One transaction event. `requests` and `responses` are message event ids,
+/// `competing` the ids of competing observations; `fields` are added to the data.
+pub(super) fn transaction_event(
+    session: u64,
+    protocol: &'static str,
+    key: String,
+    transaction: &transaction::Transaction<impl Sized, u64, u64>,
+    fields: Vec<(&'static str, Json)>,
+) -> Event {
+    let (status, reason) = stream_v1(protocol, transaction.verdict);
+    let mut data = vec![
+        ("reason", reason.into()),
+        ("correlation_key", key.into()),
+        (
+            "requests",
+            Json::array(transaction.requests.iter().map(|r| r.to_string().into())),
+        ),
+        (
+            "responses",
+            Json::array(transaction.responses.iter().map(|r| r.to_string().into())),
+        ),
+        ("scope", "bounded_analysis_window".into()),
+    ];
+    data.extend(fields);
+    let mut e = Event::new(EventKind::Transaction, status, Json::object(data));
+    e.session = Some(session);
+    e.protocol = Some(protocol.into());
+    e.related_events = transaction
+        .requests
+        .iter()
+        .chain(&transaction.responses)
+        .chain(&transaction.competing)
+        .copied()
+        .collect();
+    e
+}
+
+/// The rules for [`MessageRecord`]s: a complete record with a role pairs with
+/// records of its protocol, session and key; equal or empty compatibility
+/// strings agree; transport loss keeps a record out of pairing.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct RecordPairing;
+impl Pairing for RecordPairing {
+    type Message<'m> = &'m MessageRecord;
+    type Key = (&'static str, String);
+    type Summary = String;
+    fn admit(
+        &self,
+        record: &&MessageRecord,
+        _: &Context,
+        budget: &mut Budget<'_>,
+    ) -> Result<Admission<Self::Key, String>> {
+        budget.charge(1, "correlation_checks")?;
+        let admitted = if !record.complete {
+            Err(Single::Incomplete)
+        } else if record.hint.role == Role::Unknown {
+            Err(Single::UnpairableShapeOrRole)
+        } else {
+            Ok(Admitted {
+                // Every packet of a run shares one namespace.
+                capture: [0; 32],
+                summary: record.hint.compatibility.clone(),
+                boundary_verified: record.boundary_verified,
+            })
+        };
+        Ok(Admission {
+            key: (record.protocol, record.hint.key.clone()),
+            side: if record.hint.role == Role::Request {
+                Side::Request
+            } else {
+                Side::Response
+            },
+            admitted,
+        })
+    }
+    fn compatible(&self, request: &String, response: &String) -> bool {
+        request.is_empty() || response.is_empty() || request == response
+    }
+    fn loss_blocks_pairing(&self) -> bool {
+        true
+    }
+}
 
 /// Conservative grouping within ONE retained analysis window. Reused identifiers
 /// are reported as ambiguous, not greedily paired using an invented time rule.
@@ -17,100 +152,39 @@ impl TransactionCorrelator for IdentifierCorrelator {
         &self,
         records: &[MessageRecord],
         sink: &mut dyn EventSink,
-        max_checks: usize,
+        limits: &Limits,
     ) -> Result<()> {
-        if records.len() > max_checks {
-            return Err(Error::limit("correlation_checks"));
+        let mut inputs = Vec::with_capacity(records.len());
+        for record in records {
+            inputs.push(Input::<RecordPairing, u64> {
+                context: Context {
+                    flow: usize::try_from(record.session)
+                        .map_err(|_| Error::limit("correlation_session"))?,
+                    direction: usize::from(record.direction),
+                    ambiguous: record.ambiguous,
+                    transport_loss: record.transport_loss,
+                    boundary_verified: record.boundary_verified,
+                },
+                message: record,
+                reference: record.event,
+            });
         }
-        let mut groups: BTreeMap<(u64, &'static str, String), Vec<&MessageRecord>> =
-            BTreeMap::new();
-        let mut competing: BTreeMap<(u64, &'static str), Box<dyn Competing>> = BTreeMap::new();
-        let mut reference_budget = max_checks - records.len();
-        for r in records {
-            if !r.complete || r.hint.role == Role::Unknown || r.ambiguous {
-                let store = match competing.entry((r.session, r.protocol)) {
-                    Entry::Occupied(store) => Some(store.into_mut()),
-                    Entry::Vacant(slot) => r
-                        .pairing
-                        .competing_evidence()
-                        .map(|store| slot.insert(store)),
-                };
-                if let Some(store) = store {
-                    store.record(r.hint.key.clone(), r.event);
-                }
-            }
-            if r.complete && !r.ambiguous && r.hint.role != Role::Unknown {
-                groups
-                    .entry((r.session, r.protocol, r.hint.key.clone()))
-                    .or_default()
-                    .push(r);
-            }
-        }
-        for ((session, protocol, key), group) in groups {
-            let rules = group[0].pairing;
-            let req: Vec<_> = group
-                .iter()
-                .filter(|r| r.hint.role == Role::Request)
-                .collect();
-            let rsp: Vec<_> = group
-                .iter()
-                .filter(|r| r.hint.role == Role::Response)
-                .collect();
-            let unique = req.len() == 1 && rsp.len() == 1;
-            let compatible =
-                unique && rules.compatible(&req[0].hint.compatibility, &rsp[0].hint.compatibility);
-            let evidence = competing.get(&(session, protocol));
-            let witnesses = match evidence {
-                Some(store) => store.witnesses(&key, &rsp, &mut reference_budget)?,
-                None => Vec::new(),
-            };
-            let (status, reason) = if let Some(store) = evidence.filter(|_| !witnesses.is_empty()) {
-                (EvidenceStatus::Ambiguous, store.reason())
-            } else if rules.reuse_is_ambiguous() && (req.len() > 1 || rsp.len() > 1) {
-                (
-                    EvidenceStatus::Ambiguous,
-                    "identifier_reuse_or_direction_conflict",
-                )
-            } else if req.is_empty() {
-                (EvidenceStatus::Incomplete, "orphan_response")
-            } else if rsp.is_empty() {
-                (EvidenceStatus::Incomplete, "unanswered_in_window")
-            } else if !unique || req[0].direction == rsp[0].direction {
-                (
-                    EvidenceStatus::Ambiguous,
-                    "identifier_reuse_or_direction_conflict",
-                )
-            } else if !compatible {
-                (EvidenceStatus::Rejected, "inconsistent_response")
-            } else if !req[0].boundary_verified || !rsp[0].boundary_verified {
-                (EvidenceStatus::Candidate, "candidate_unverified_boundary")
-            } else {
-                (
-                    EvidenceStatus::Candidate,
-                    "matching_identifiers_not_causality",
-                )
-            };
-            let mut fields = vec![
-                ("reason", reason.into()),
-                ("correlation_key", key.into()),
-                (
-                    "requests",
-                    Json::array(req.iter().map(|r| r.event.to_string().into())),
-                ),
-                (
-                    "responses",
-                    Json::array(rsp.iter().map(|r| r.event.to_string().into())),
-                ),
-                ("scope", "bounded_analysis_window".into()),
-            ];
-            if unique {
-                fields.extend(rules.verdict_fields(status, reason, req[0], rsp[0]));
-            }
-            let mut e = Event::new(EventKind::Transaction, status, Json::object(fields));
-            e.session = Some(session);
-            e.protocol = Some(protocol.into());
-            e.related_events = group.iter().map(|r| r.event).chain(witnesses).collect();
-            sink.emit(&e)?;
+        let transactions = transaction::correlate(
+            &RecordPairing,
+            &inputs,
+            &[],
+            |event| *event,
+            &mut Budget::new(limits),
+        )?;
+        for t in &transactions {
+            let (protocol, key) = t.key.clone();
+            sink.emit(&transaction_event(
+                t.flow as u64,
+                protocol,
+                key,
+                t,
+                Vec::new(),
+            ))?;
         }
         Ok(())
     }
