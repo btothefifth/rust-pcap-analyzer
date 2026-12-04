@@ -143,7 +143,7 @@ fn gre_rejection_notices_replay_from_the_sealed_store() {
     let rejected = NoticeKind::TunnelRejected(ErrorCode::ProtocolFraming);
     check_replay(
         "gre-checksum.pcap",
-        "gre-checksum-v3",
+        "gre-checksum-v4",
         &[(rejected, &[1]), (rejected, &[2])],
     );
 }
@@ -155,7 +155,7 @@ fn ipv4_rejection_precedence_replays_from_the_sealed_store() {
     let fragment = NoticeKind::Fragment;
     check_replay(
         "ipv4-notices.pcap",
-        "ipv4-notices-v3",
+        "ipv4-notices-v4",
         &[
             (NoticeKind::NetworkDecode(ErrorCode::Truncated), &[2]),
             (fragment(FragmentNotice::OutsideTerminalLength), &[3, 4]),

@@ -7,8 +7,9 @@ JSON is rejected. A valid seal establishes byte integrity, never source
 identity authenticity, router acceptance, installed routes or reachability.
 
 The CLI emits a create-new file only after full bounded encoding succeeds. Existing
-outputs are preserved. A failed attempt may retain an unreachable `.partial`
-file for explicit recovery; it never replaces an existing output. Source stores
+outputs are preserved. The file is written through `core::publish` (owner-only,
+hard-linked into place); a failed attempt leaves no temporary file and never
+replaces an existing output. Source stores
 are read in place and are never copied by this consumer.
 
 ## Strict policy profile

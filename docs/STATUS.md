@@ -56,15 +56,16 @@ Found while refactoring and not yet fixed: none open. Fixed since the refactor:
   is no longer selected as HTTP.
 - The snapshot engine decodes tunnels by default (`Config::tunnels`, depth 4;
   `--tunnel-depth 0` turns it off), so GRE is no longer an unsupported
-  transport in its default walk. The stream engine keeps tunnels off unless
-  `max_tunnel_depth` is set.
+  transport in its default walk. The stream engine already decoded up to four
+  tunnels by default (`max_tunnel_depth`).
 - Modbus messages have private fields; DNP3 Group 70 file objects have one
   parser (`protocols::dnp3::file_object`) for the semantic, depth and
   file-transfer readers.
-- A stream DNP3 analyzer that fails mid-window leaves its flow's transactions
-  and confirmations ambiguous, as in the snapshot engine.
-- A DNP3 transport fragment dropped before its final segment competes with the
-  transactions of its key in both engines.
+- A stream DNP3 analyzer that fails mid-window blocks its flow's transactions
+  (`competing_observation`) and makes its confirmations ambiguous, as in the
+  snapshot engine.
+- A DNP3 transport fragment dropped before its final segment competes with a
+  transaction of its key that it could complete, in both engines.
 
 ## Not done
 

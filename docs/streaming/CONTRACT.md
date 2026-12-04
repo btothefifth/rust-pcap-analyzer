@@ -191,23 +191,29 @@ rendered `transaction:unit:function` text.
   `unclassified_messages`, not as a request or a response.
 - A message that cannot enter pairing is a one-message transaction with a typed reason.
   When it was observed with a role and a key but kept out for a reason that leaves it a
-  possible counterpart (incomplete, unverified, transport discontinuity, capture scope or
-  metadata mismatch, ambiguous context), it competes with the group of that key in its
+  possible counterpart (incomplete, unverified, transport discontinuity, capture scope,
+  ambiguous context), it competes with the group of that key in its
   flow and capture (in every capture when its own capture is unknown) if the group has a
   message it could answer: a group missing that side cannot be `unanswered`,
   `orphan_response` or missing a side in transport loss, and a request and response
   cannot be a unique pair; the group is `ambiguous` (`competing_observation`) and lists
   the message as competing. A DNP3 unsolicited response or confirmation, complete or
   not, has its own sequence space and competes with no request. A Modbus message bound
-  to a capture competes through the MBAP prefix its bytes carry, not through its decoded
-  key, which a metadata mismatch leaves untrusted. A DNP3 transport reassembly that
-  never yields a message (a lone first segment with no final one) produces no
-  competitor, so it does not make a group `ambiguous`; this is a known gap.
+  to a capture competes through the MBAP prefix its bytes carry. A DNP3 transport
+  fragment dropped before its final segment (a gap, a restart, a link error or the end
+  of the bytes) competes, in both engines, with a group of its key that it could
+  complete: as a request when the group has a response, as a response when it has a
+  request, and under both orientations when only its application control octet was
+  observed (its sequence is unknown too when no application octet was). A fragment of
+  an unsolicited response, a confirmation, a request that suppresses its response, or
+  one continuing a multi-fragment message (reported as an incomplete message instead)
+  competes with nothing, and neither does one whose link frames span captures.
 - A decoder that fails on one direction (a limit or an invariant) in the snapshot engine
   leaves that direction's messages unknown: every transaction group of its flow is
   `ambiguous` (`competing_observation`), and a DNP3 failure makes the flow's confirmation
-  context ambiguous. The stream engine aborts the capture on such a budget failure
-  instead (below).
+  context ambiguous. The stream engine does the same for a DNP3 analyzer that fails
+  with any other error mid-window (when the failed bytes span captures, the flow's
+  context is ambiguous instead), and aborts the capture on a budget failure (below).
 - A DNP3 message whose function is outside the request/response model (class unknown,
   such as Secure Authentication) has no role and is listed under `unclassified_messages`.
 - An analyzer that exhausts a budget (a `LimitExceeded` error) aborts the capture. A
@@ -308,7 +314,9 @@ The stream engine has plugins the snapshot report lacks (HTTP/1, TLS, DNS, QUIC,
 DHCPv6, SMB2); the snapshot decodes DNP3 and Modbus only. A stream selection of such a
 plugin has no snapshot counterpart, and neither has a protocol issue it raises. The
 HTTP/1 detector accepts a status line or a request line that ends in `HTTP/1.0` or
-`HTTP/1.1`, so a SIP request (`OPTIONS sip:x SIP/2.0`) is not selected as HTTP.
+`HTTP/1.1`, so a SIP request (`OPTIONS sip:x SIP/2.0`) is not selected as HTTP. A
+request line that does not end within the probe window (`max_probe_bytes`, 4096 by
+default) is not selected either.
 
 UDP payload evidence: the stream engine reports every reconstructed UDP datagram with its
 payload evidence. The snapshot report keeps a datagram's payload only when a port is a

@@ -24,7 +24,7 @@ fuzz_target!(|data: &[u8]| {
         if let Ok(parsed) = modbus::decode(&stream, role, &limits) {
             assert!(parsed.messages.len() + parsed.issues.len() <= limits.max_protocol_messages);
             for message in &parsed.messages {
-                support::assert_source(data, &message.raw);
+                support::assert_source(data, message.raw());
             }
         }
     }

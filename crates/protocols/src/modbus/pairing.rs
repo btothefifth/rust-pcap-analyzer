@@ -125,6 +125,7 @@ impl Pairing for ModbusPairing {
         &self,
         evidence: &Evidence<W>,
         key: &Key,
+        _requests: usize,
         responses: &[&PairSummary],
         remaining: &mut usize,
     ) -> Result<Vec<W>> {

@@ -23,7 +23,7 @@ pub use crate::model::prefix::PrefixIdentity;
 
 pub const SCHEMA: &str = "pcap-evidence.bgp.candidate-state.v1";
 
-mod imported;
+pub(crate) mod imported;
 mod journal;
 pub(crate) use imported::{ImportedObservation, ImportedRoute, ImportedUpdate};
 use journal::{identity_text, optional_member};

@@ -364,14 +364,105 @@ fn imported_route(
     })
 }
 
-#[cfg(test)]
-mod tests {
-    use super::super::message_tests::{frame, mutations, open, updates};
+/// Replay walkers shared by the differential tests and the `bgp_mrt` and
+/// `bgp_bmp` fuzz targets ([`crate::fuzzing`]): every UPDATE an MRT or BMP
+/// input replays to, under `replay` limits. An input that is not a container
+/// visits nothing.
+#[cfg(any(test, feature = "fuzzing"))]
+pub(crate) mod differential {
     use super::{ImportedObservation, ImportedUpdate, Observation};
     use crate::import::bmp::container::{BmpBatch, BmpLimits, BmpSource};
     use crate::import::bmp::replay as bmp;
     use crate::import::mrt::bgp4mp_replay as mrt;
     use crate::import::mrt::container::{Bgp4mpPayload, MrtBatch, MrtBody, MrtLimits, MrtSource};
+    use pcap_evidence_core::depth::Limits;
+
+    /// The typed construction of `update` and the journal reader's
+    /// construction from its rendered envelope, under the update's own replay
+    /// limits, as their debug forms.
+    pub(crate) fn constructions(update: &ImportedUpdate) -> (String, String) {
+        let typed = Observation::from_imported_update(update);
+        let journal = Observation::from_normalized(update.json(), None, &update.limits);
+        (format!("{typed:?}"), format!("{journal:?}"))
+    }
+
+    pub(crate) fn mrt_replay(
+        input: &[u8],
+        replay: &Limits,
+        visit: &mut dyn FnMut(&ImportedUpdate),
+    ) {
+        let Ok(batch) = MrtBatch::parse(
+            input,
+            MrtSource {
+                source_id: "imported-source".into(),
+                checkpoint_id: "imported-checkpoint".into(),
+            },
+            &MrtLimits::default(),
+        ) else {
+            return;
+        };
+        let mut state = mrt::ReplayState::default();
+        for (index, record) in batch.records.iter().enumerate() {
+            match &record.body {
+                MrtBody::Bgp4mp(outer) => match outer.payload {
+                    Bgp4mpPayload::State { .. } => {
+                        let _ = mrt::replay_state_record(&batch, index, record, replay, &mut state);
+                    }
+                    Bgp4mpPayload::Message(_) => {
+                        let Ok(Some(range)) = batch.bgp4mp_message_source_range(index) else {
+                            continue;
+                        };
+                        let Ok(replayed) = mrt::replay_message_record(
+                            &batch, index, record, range, replay, &mut state,
+                        ) else {
+                            continue;
+                        };
+                        if let Some(update) = &replayed.observation {
+                            visit(update);
+                        }
+                    }
+                },
+                _ => {
+                    let _ = mrt::replay_malformed_record(&batch, index, record, replay, &mut state);
+                }
+            }
+        }
+    }
+
+    pub(crate) fn bmp_replay(
+        input: &[u8],
+        replay: &Limits,
+        visit: &mut dyn FnMut(&ImportedUpdate),
+    ) {
+        let Ok(batch) = BmpBatch::parse(
+            input,
+            BmpSource {
+                source_id: "imported-source".into(),
+                checkpoint_id: "imported-checkpoint".into(),
+            },
+            &BmpLimits::default(),
+        ) else {
+            return;
+        };
+        let mut state = bmp::ReplayState::new(None);
+        for index in 0..batch.records.len() {
+            let Ok(replayed) = bmp::replay_record(&batch, index, replay, 16, &mut state) else {
+                continue;
+            };
+            for observation in &replayed.observations {
+                if let ImportedObservation::Update(update) = observation {
+                    visit(update);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::message_tests::{frame, mutations, open, updates};
+    use super::differential::{bmp_replay, constructions, mrt_replay};
+    use super::{ImportedUpdate, Observation};
     use pcap_evidence_core::depth::Limits;
     use std::collections::BTreeMap;
 
@@ -388,14 +479,14 @@ mod tests {
         /// limits the update was replayed with.
         fn compare(&mut self, update: &ImportedUpdate) {
             let limits = &update.limits;
-            let typed = Observation::from_imported_update(update);
-            let journal = Observation::from_normalized(update.json(), None, limits);
+            let (typed_form, journal_form) = constructions(update);
             assert_eq!(
-                format!("{typed:?}"),
-                format!("{journal:?}"),
+                typed_form,
+                journal_form,
                 "{limits:?}: {}",
                 update.json().encode()
             );
+            let typed = Observation::from_imported_update(update);
             self.compared += 1;
             let outcome = match &typed {
                 Ok(_) => "accepted".to_string(),
@@ -523,44 +614,6 @@ mod tests {
         inputs
     }
 
-    fn mrt_replay(input: &[u8], replay: &Limits, visit: &mut dyn FnMut(&ImportedUpdate)) {
-        let batch = MrtBatch::parse(
-            input,
-            MrtSource {
-                source_id: "imported-source".into(),
-                checkpoint_id: "imported-checkpoint".into(),
-            },
-            &MrtLimits::default(),
-        )
-        .unwrap();
-        let mut state = mrt::ReplayState::default();
-        for (index, record) in batch.records.iter().enumerate() {
-            match &record.body {
-                MrtBody::Bgp4mp(outer) => match outer.payload {
-                    Bgp4mpPayload::State { .. } => {
-                        let _ = mrt::replay_state_record(&batch, index, record, replay, &mut state);
-                    }
-                    Bgp4mpPayload::Message(_) => {
-                        let Ok(Some(range)) = batch.bgp4mp_message_source_range(index) else {
-                            continue;
-                        };
-                        let Ok(replayed) = mrt::replay_message_record(
-                            &batch, index, record, range, replay, &mut state,
-                        ) else {
-                            continue;
-                        };
-                        if let Some(update) = &replayed.observation {
-                            visit(update);
-                        }
-                    }
-                },
-                _ => {
-                    let _ = mrt::replay_malformed_record(&batch, index, record, replay, &mut state);
-                }
-            }
-        }
-    }
-
     fn bmp_frame(kind: u8, body: &[u8]) -> Vec<u8> {
         let mut bytes = vec![3];
         bytes.extend(u32::try_from(body.len() + 6).unwrap().to_be_bytes());
@@ -598,29 +651,6 @@ mod tests {
             }));
         }
         inputs
-    }
-
-    fn bmp_replay(input: &[u8], replay: &Limits, visit: &mut dyn FnMut(&ImportedUpdate)) {
-        let batch = BmpBatch::parse(
-            input,
-            BmpSource {
-                source_id: "imported-source".into(),
-                checkpoint_id: "imported-checkpoint".into(),
-            },
-            &BmpLimits::default(),
-        )
-        .unwrap();
-        let mut state = bmp::ReplayState::new(None);
-        for index in 0..batch.records.len() {
-            let Ok(replayed) = bmp::replay_record(&batch, index, replay, 16, &mut state) else {
-                continue;
-            };
-            for observation in &replayed.observations {
-                if let ImportedObservation::Update(update) = observation {
-                    visit(update);
-                }
-            }
-        }
     }
 
     /// The typed construction of every UPDATE the MRT and BMP replays

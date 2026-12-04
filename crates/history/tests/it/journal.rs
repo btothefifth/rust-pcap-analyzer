@@ -162,9 +162,9 @@ fn earlier_history_engine_requires_rebuild_from_original_capture() {
     analyze_file(&source, &dir, Config::default(), &Cancellation::default()).unwrap();
     let path = dir.join("journal.bin");
     let current = fs::read(&path).unwrap();
-    assert_eq!(&current[..8], b"PCHIST03");
+    assert_eq!(&current[..8], b"PCHIST04");
     assert_eq!(current[..8], journal::MAGIC);
-    for earlier in [b"PCHIST01", b"PCHIST02"] {
+    for earlier in [b"PCHIST01", b"PCHIST02", b"PCHIST03"] {
         let mut bytes = current.clone();
         bytes[..8].copy_from_slice(earlier);
         fs::write(&path, bytes).unwrap();

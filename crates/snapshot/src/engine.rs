@@ -111,14 +111,15 @@ impl Config {
                     "tunnel depth must be 1-16 and contexts 1-256",
                 ));
             }
-            // Each context gets an equal share of the fragment sets; fewer sets
-            // than contexts would round every share up and exceed the cap.
+            // Each tunnel context gets an equal share of the fragment sets;
+            // fewer sets than contexts would leave a share of none.
             if self.limits.max_fragment_sets < tunnels.max_contexts {
                 return Err(Error::new(
                     ErrorCode::Usage,
                     0,
                     "tunnels",
-                    "fragment sets must be at least the tunnel contexts",
+                    "with tunnel decoding (the default), max_fragment_sets must be at least \
+                     tunnels.max_contexts; lower max_contexts or set tunnels to None",
                 ));
             }
         }

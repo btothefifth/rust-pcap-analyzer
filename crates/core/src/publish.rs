@@ -37,6 +37,17 @@ impl Drop for Temporary {
 /// links. A competing existing destination wins; it is never overwritten.
 /// A failure after the link commit explicitly says the output was committed.
 pub fn write_new(path: &Path, bytes: &[u8]) -> Result<Publication> {
+    write_new_with(path, u64::MAX, |file| Ok(file.write_all(bytes)?))
+}
+
+/// [`write_new`] with the content produced by `write`, which may write at most
+/// `maximum` bytes: a write past it fails with an I/O error and nothing is
+/// published. The temporary file is removed on any failure before the commit.
+pub fn write_new_with(
+    path: &Path,
+    maximum: u64,
+    write: impl FnOnce(&mut dyn Write) -> Result<()>,
+) -> Result<Publication> {
     let parent = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -74,7 +85,7 @@ pub fn write_new(path: &Path, bytes: &[u8]) -> Result<Publication> {
             Err(e) => return Err(e.into()),
         }
     }
-    let (mut temporary, mut file) = opened.ok_or_else(|| {
+    let (mut temporary, file) = opened.ok_or_else(|| {
         Error::new(
             ErrorCode::Io,
             0,
@@ -82,7 +93,13 @@ pub fn write_new(path: &Path, bytes: &[u8]) -> Result<Publication> {
             "temporary-name budget exhausted",
         )
     })?;
-    file.write_all(bytes)?;
+    let mut budgeted = Budgeted {
+        inner: std::io::BufWriter::new(file),
+        remaining: maximum,
+    };
+    write(&mut budgeted)?;
+    budgeted.flush()?;
+    let file = budgeted.inner.into_inner().map_err(|e| e.into_error())?;
     file.sync_all()?;
     drop(file);
     // Hard-link creation is the atomic commit/no-replace operation. No unsafe
@@ -107,6 +124,26 @@ pub fn write_new(path: &Path, bytes: &[u8]) -> Result<Publication> {
         file_synced: true,
         directory_synced,
     })
+}
+
+/// Refuses any write that would take the output past `remaining` bytes.
+struct Budgeted<W: Write> {
+    inner: W,
+    remaining: u64,
+}
+
+impl<W: Write> Write for Budgeted<W> {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        if bytes.len() as u64 > self.remaining {
+            return Err(std::io::Error::other("output byte budget exceeded"));
+        }
+        let written = self.inner.write(bytes)?;
+        self.remaining -= written as u64;
+        Ok(written)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.inner.flush()
+    }
 }
 
 /// Flush a directory's entries to stable storage. Returns `false` where the
@@ -358,6 +395,35 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn a_streamed_write_past_its_budget_publishes_nothing_and_leaves_nothing() {
+        let scratch = Scratch::new("streamed");
+        let path = scratch.0.join("out.json");
+        let error = write_new_with(&path, 3, |w| Ok(w.write_all(b"four")?)).unwrap_err();
+        assert_eq!(error.code, ErrorCode::Io);
+        let failed = write_new_with(&path, 10, |w| {
+            w.write_all(b"ab")?;
+            Err(Error::limit("producer"))
+        })
+        .unwrap_err();
+        assert_eq!(failed.field, "producer");
+        assert!(scratch.names().is_empty());
+        write_new_with(&path, 4, |w| Ok(w.write_all(b"four")?)).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"four");
+        assert_eq!(scratch.names(), ["out.json"]);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
+        let exists = write_new_with(&path, 4, |_| Ok(())).unwrap_err();
+        assert_eq!(exists.code, ErrorCode::OutputExists);
+        assert_eq!(exists.field, "output");
     }
 
     #[test]

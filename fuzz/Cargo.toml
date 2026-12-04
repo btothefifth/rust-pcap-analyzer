@@ -13,7 +13,7 @@ pcap-evidence = { path = "../crates/snapshot" }
 pcap-evidence-stream = { path = "../crates/stream" }
 pcap-evidence-history = { path = "../crates/history" }
 pcap-evidence-product = { path = "../crates/product" }
-pcap-evidence-bgp = { path = "../crates/bgp" }
+pcap-evidence-bgp = { path = "../crates/bgp", features = ["fuzzing"] }
 pcap-evidence-core = { path = "../crates/core" }
 pcap-evidence-protocols = { path = "../crates/protocols" }
 

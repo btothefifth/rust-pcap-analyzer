@@ -15,6 +15,8 @@ use pcap_evidence_core::{sha256, Error, Result};
 use std::path::Path;
 
 pub(super) struct ReplayInputs {
+    /// A captured journal (otherwise an imported MRT or BMP archive).
+    pub captured: bool,
     pub receipt: Json,
     pub digest: String,
     pub namespace: String,
@@ -121,6 +123,7 @@ impl ReplayInputs {
                     sha256::hex(&a.receipt.capture_namespace)
                 );
                 Self {
+                    captured: true,
                     receipt: a.receipt.json(),
                     digest,
                     namespace,
@@ -149,6 +152,7 @@ impl ReplayInputs {
                 source_events = a.bgp4mp_events.into_iter().map(|e| e.rendered).collect();
                 let digest = sha256::hex(&a.receipt.terminal_sha256);
                 Self {
+                    captured: false,
                     receipt: a.receipt.json(),
                     digest,
                     namespace,
@@ -175,6 +179,7 @@ impl ReplayInputs {
                     a.receipt.checkpoint_id
                 );
                 Self {
+                    captured: false,
                     receipt: a.receipt.json(),
                     digest,
                     namespace,

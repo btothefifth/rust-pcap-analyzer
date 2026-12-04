@@ -1558,7 +1558,12 @@ fn canonical_exact_output_no_overwrite_projection_and_corruption() {
     ])
     .success());
     assert!(!small.exists());
-    assert!(!s.join("small.json.partial").exists());
+    // No temporary of the refused output remains.
+    assert!(fs::read_dir(&s).unwrap().all(|entry| !entry
+        .unwrap()
+        .file_name()
+        .to_string_lossy()
+        .contains(".partial")));
     assert!(!cli(&["bgp", "query", text(&source), "--output", text(&a)]).success());
     assert_eq!(bytes, fs::read(&a).unwrap());
     let projection = s.join("projection.json");

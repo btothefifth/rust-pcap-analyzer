@@ -7,7 +7,8 @@
 //! whose function suppresses a response and other classes are single-message
 //! transactions. Link frames delimit themselves and carry CRCs, so transport
 //! loss on the flow does not keep complete messages out of pairing. A transport
-//! fragment dropped before its final segment competes with the groups of its key.
+//! fragment dropped before its final segment competes with a group of its key
+//! that it could complete.
 use super::{Dnp3Result, FunctionCode, MessageClass};
 use crate::transaction::{Admission, Admitted, Budget, Context, Evidence, Pairing, Side, Single};
 use crate::{Error, ErrorCode, Result};
@@ -143,18 +144,33 @@ impl Pairing for Dnp3Pairing {
         true
     }
 
-    /// An unfinished transport fragment of the same key, or one whose
-    /// application header was too short to name a key
-    /// ([`super::UnfinishedFragment`]).
+    /// Unfinished transport fragments ([`super::UnfinishedFragment`]) that
+    /// could be a missing member of the group of `key`: a request when the
+    /// group has a response, a response when it has a request, and one whose
+    /// role is unknown (under its sequence, or any sequence when that is
+    /// unknown too).
     fn competing<W: Copy>(
         &self,
         evidence: &Evidence<W>,
         key: &Key,
-        _responses: &[&()],
+        requests: usize,
+        responses: &[&()],
         remaining: &mut usize,
     ) -> Result<Vec<W>> {
+        use super::transport::{unfinished_prefix, Side as Role};
+        let (c, o, s) = (key.controller, key.outstation, Some(key.sequence));
+        let mut prefixes = vec![
+            unfinished_prefix(c, o, s, Role::Unknown),
+            unfinished_prefix(c, o, None, Role::Unknown),
+        ];
+        if requests > 0 {
+            prefixes.push(unfinished_prefix(c, o, s, Role::Response));
+        }
+        if !responses.is_empty() {
+            prefixes.push(unfinished_prefix(c, o, s, Role::Request));
+        }
         let mut witnesses = Vec::new();
-        for prefix in [key.to_string(), String::new()] {
+        for prefix in prefixes {
             let items = evidence.get(&prefix);
             *remaining = remaining
                 .checked_sub(items.len())

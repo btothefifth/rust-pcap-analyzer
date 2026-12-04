@@ -37,10 +37,7 @@ pub(super) struct Segment<'a> {
 }
 
 /// Report the drop of `partial` (whose link addresses are `key`) as `code`
-/// over `packets`, and record it as an unfinished fragment when its bytes came
-/// from one capture. A partial whose first application octets name an
-/// unsolicited response, a confirmation or a function outside the
-/// request/response model answers no request, so it competes with nothing.
+/// over `packets`, then record it as unfinished ([`record_unfinished`]).
 fn drop_partial(
     out: &mut Dnp3Result,
     key: Key,
@@ -52,29 +49,104 @@ fn drop_partial(
 ) -> Result<()> {
     let index = out.issues.len();
     issue(out, code, packets, at, limits)?;
-    let Some(capture) = partial.bytes.capture_scope() else {
+    record_unfinished(out, key, partial, index)
+}
+
+/// Record a dropped partial fragment whose drop issue is `issue`, when it may
+/// be the request or response another message's transaction lacks.
+///
+/// Its capture is the one capture of every link frame that carried it. Its
+/// side follows the function code of its first application octets; with only
+/// the application control octet the side and the orientation are unknown (a
+/// competitor is recorded for both orientations), and with no application
+/// octet the sequence is unknown too. Nothing is recorded for a fragment that
+/// continues a multi-fragment message (its message is reported incomplete and
+/// competes as such), nor for one that can answer or be answered by nothing in
+/// the request/response model: an unsolicited response, a confirmation, a
+/// request that suppresses its response or an unknown function.
+fn record_unfinished(
+    out: &mut Dnp3Result,
+    key: Key,
+    partial: &Assembly,
+    issue: usize,
+) -> Result<()> {
+    let mut captures = partial
+        .frames
+        .iter()
+        .map(|frame| out.frames.get(*frame).and_then(|f| f.raw().capture_scope()));
+    let Some(Some(capture)) = captures.next() else {
         return Ok(());
     };
+    if !captures.all(|other| other == Some(capture)) {
+        return Ok(());
+    }
     let (source, destination) = key;
-    let prefix = match partial.bytes.data() {
-        [control, function, ..] => {
-            let unsolicited = control & 0x10 != 0;
-            let (controller, outstation) =
-                match FunctionCode::from_wire(*function).class(unsolicited) {
-                    MessageClass::Request => (source, destination),
-                    MessageClass::Response => (destination, source),
-                    _ => return Ok(()),
-                };
-            format!("{controller}:{outstation}:{}", control & 0x0f)
+    let (orientations, sequence, side) = match partial.bytes.data() {
+        [] => (2, None, Side::Unknown),
+        [control, rest @ ..] => {
+            if control & 0x80 == 0 {
+                return Ok(());
+            }
+            let sequence = Some(control & 0x0f);
+            match rest.first() {
+                // An unsolicited response has its own sequence space.
+                None if control & 0x10 != 0 => return Ok(()),
+                None => (2, sequence, Side::Unknown),
+                Some(function) => {
+                    let function = FunctionCode::from_wire(*function);
+                    match function.class(control & 0x10 != 0) {
+                        MessageClass::Request if !function.suppresses_response() => {
+                            (1, sequence, Side::Request)
+                        }
+                        MessageClass::Response => (1, sequence, Side::Response),
+                        _ => return Ok(()),
+                    }
+                }
+            }
         }
-        _ => String::new(),
     };
-    out.unfinished.push(UnfinishedFragment {
-        capture,
-        prefix,
-        issue: index,
-    });
+    // A request travels from the controller; a response from the outstation.
+    let (controller, outstation) = match side {
+        Side::Response => (destination, source),
+        _ => (source, destination),
+    };
+    let mut pairs = vec![(controller, outstation)];
+    if orientations == 2 && controller != outstation {
+        pairs.push((outstation, controller));
+    }
+    for (controller, outstation) in pairs {
+        out.unfinished.push(UnfinishedFragment {
+            capture,
+            prefix: unfinished_prefix(controller, outstation, sequence, side),
+            issue,
+        });
+    }
     Ok(())
+}
+
+/// The role an unfinished fragment would have had.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Side {
+    Request,
+    Response,
+    Unknown,
+}
+
+/// The competing-evidence prefix of an unfinished fragment:
+/// `controller:outstation:sequence|side`, with `*` for an unknown sequence.
+pub(super) fn unfinished_prefix(
+    controller: u16,
+    outstation: u16,
+    sequence: Option<u8>,
+    side: Side,
+) -> String {
+    let sequence = sequence.map_or_else(|| "*".to_string(), |s| s.to_string());
+    let side = match side {
+        Side::Request => "request",
+        Side::Response => "response",
+        Side::Unknown => "unknown",
+    };
+    format!("{controller}:{outstation}:{sequence}|{side}")
 }
 
 #[derive(Default)]
@@ -89,8 +161,13 @@ impl Transport {
             .is_some_and(|p| p.direction != direction)
     }
 
-    pub(super) fn remove(&mut self, key: Key) {
-        self.assemblies.remove(&key);
+    /// Drop the partial fragment of `key` after the link-layer issue at
+    /// index `issue` interrupted it, recording it as unfinished.
+    pub(super) fn abandon(&mut self, out: &mut Dnp3Result, key: Key, issue: usize) -> Result<()> {
+        match self.assemblies.remove(&key) {
+            Some(partial) => record_unfinished(out, key, &partial, issue),
+            None => Ok(()),
+        }
     }
 
     /// Drop every partial fragment, reporting each with `code` at `at`.

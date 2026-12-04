@@ -15,7 +15,7 @@ from pathlib import Path
 
 from tools.evidence.containers import Reader as CaptureReader
 
-ENGINE = 3
+ENGINE = 4
 MAGIC = b"PCHIST%02d" % ENGINE
 DOMAIN = b"pcap-evidence/history-record/v1\0"
 MAX_RECORD = 16 * 1024 * 1024

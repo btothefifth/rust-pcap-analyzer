@@ -76,8 +76,8 @@ negotiation, reachability, causality, or source authenticity.
 
 `--max-journal-bytes` bounds accepted input and `--max-output-bytes` bounds new
 output; both default to 1 GiB. The analyze path separately accepts `--max-bgp-journal-bytes`. A budget
-failure leaves a `.partial` recovery artifact and never publishes the requested
-final path.
+failure publishes nothing at the requested path and leaves no temporary file
+(`core::publish::write_new_with`).
 
 Every command that reads a journal replays it with the same session, retention,
 work and output limits: the 64 MiB source profile that the MRT and BMP stores

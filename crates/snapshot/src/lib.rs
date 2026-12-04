@@ -15,3 +15,8 @@ pub mod report;
 // Streaming handoff: content dispatch and shared CLI parsing.
 pub mod cli_ports;
 pub mod detection;
+
+// The Rust examples in the API guide compile as doctests.
+#[cfg(doctest)]
+#[doc = include_str!("../../../docs/API.md")]
+mod api_guide {}

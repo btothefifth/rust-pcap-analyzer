@@ -4,7 +4,7 @@
 
 The two captures are built here byte for byte. Each store is then written by the
 `pcap-history build` binary under test (default: target/debug, or CARGO_TARGET_DIR) into
-a temporary directory and compared with, or copied to, `<capture>-v3/` beside the
+a temporary directory and compared with, or copied to, `<capture>-vN/` (N the engine) beside the
 capture. A store names its history engine; a new engine writes new `-vN` stores.
 
 Traffic is synthetic documentation-address traffic, never transmitted.
@@ -20,7 +20,7 @@ from scripts import fixture_builder as build
 from scripts.fixture_builder import ROOT
 
 DIRECTORY = ROOT / "crates" / "history" / "fixtures"
-ENGINE = 3
+ENGINE = 4
 STORE_FILES = ("journal.bin", "packets.idx", "ranges.idx")
 CLIENT = bytes([192, 0, 2, 1])
 SERVER = bytes([192, 0, 2, 2])

@@ -54,8 +54,10 @@ pub struct Dnp3Result {
 pub struct UnfinishedFragment {
     /// The one capture its bytes came from.
     pub capture: [u8; 32],
-    /// `controller:outstation:sequence` of a request or solicited response,
-    /// or empty when the application header does not name its function.
+    /// `controller:outstation:sequence|side`: `side` is `request`,
+    /// `response` or `unknown` (the function was not observed; then one
+    /// fragment is recorded under both orientations), and `sequence` is `*`
+    /// when no application octet was observed.
     pub prefix: String,
     /// Index of the issue that reported the drop in [`Dnp3Result::issues`].
     pub issue: usize,
@@ -258,8 +260,9 @@ pub fn decode(stream: &StreamResult, limits: &Limits) -> Result<Dnp3Result> {
             let link_packets = frame.raw().packets();
             out.frames.push(frame);
             if let Some((_, code)) = link_issue {
+                let index = out.issues.len();
                 issue(&mut out, code, link_packets, at, limits)?;
-                transport.remove(key);
+                transport.abandon(&mut out, key, index)?;
                 applications.interrupt(&mut out, key, limits)?;
                 continue;
             }
@@ -267,6 +270,7 @@ pub fn decode(stream: &StreamResult, limits: &Limits) -> Result<Dnp3Result> {
                 continue;
             }
             if !primary_user_data {
+                let index = out.issues.len();
                 issue(
                     &mut out,
                     "unsupported_dnp3_link_function_with_data",
@@ -274,7 +278,7 @@ pub fn decode(stream: &StreamResult, limits: &Limits) -> Result<Dnp3Result> {
                     at,
                     limits,
                 )?;
-                transport.remove(key);
+                transport.abandon(&mut out, key, index)?;
                 applications.interrupt(&mut out, key, limits)?;
                 continue;
             }
@@ -282,6 +286,7 @@ pub fn decode(stream: &StreamResult, limits: &Limits) -> Result<Dnp3Result> {
             if transport.direction_changed(key, direction)
                 || applications.direction_changed(key, direction)
             {
+                let index = out.issues.len();
                 issue(
                     &mut out,
                     "dnp3_link_direction_changed_within_assembly",
@@ -289,7 +294,7 @@ pub fn decode(stream: &StreamResult, limits: &Limits) -> Result<Dnp3Result> {
                     at,
                     limits,
                 )?;
-                transport.remove(key);
+                transport.abandon(&mut out, key, index)?;
                 applications.interrupt(&mut out, key, limits)?;
             }
             let segment = Segment {

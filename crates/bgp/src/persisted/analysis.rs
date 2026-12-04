@@ -544,7 +544,7 @@ fn native_scope(store: &VerifiedStore, index: usize, limits: &Limits) -> Result<
         peer: s.peer.clone(),
         checkpoint: o.import_context().map(|c| c.checkpoint_id.clone()),
         lifecycle: store
-            .captured_observation_evidence
+            .captured_observation_evidence()
             .get(index)
             .map(|c| c.lifecycle),
     })
@@ -754,7 +754,7 @@ fn expectation_route(e: &Expectation, r: &RouteObservation) -> bool {
 }
 fn observation_reference(store: &VerifiedStore, index: usize) -> Json {
     let o = &store.observations[index];
-    let c = store.captured_observation_evidence.get(index);
+    let c = store.captured_observation_evidence().get(index);
     Json::object([
         ("observation_index", index.number()),
         ("source_occurrence_id", store.occurrence_id(index).into()),
@@ -830,7 +830,7 @@ impl VerifiedStore {
             .try_fold(0usize, |n, o| n.checked_add(o.routes().len()))
             .ok_or_else(|| Error::limit("bgp_expectation_work"))?;
         let cut_members = self
-            .imported_source_events
+            .imported_source_events()
             .iter()
             .try_fold(0usize, |n, e| {
                 n.checked_add(e.continuity_cuts.len())
@@ -843,8 +843,8 @@ impl VerifiedStore {
             .checked_mul(
                 self.observations
                     .len()
-                    .checked_add(self.captured_source_events.len())
-                    .and_then(|n| n.checked_add(self.imported_source_events.len()))
+                    .checked_add(self.captured_source_events().len())
+                    .and_then(|n| n.checked_add(self.imported_source_events().len()))
                     .and_then(|n| n.checked_add(route_members))
                     .and_then(|n| n.checked_add(cut_members))
                     .ok_or_else(|| Error::limit("bgp_expectation_work"))?,
@@ -917,7 +917,7 @@ impl VerifiedStore {
             }
             // Journal gaps, resets, end/clear and rejected containers remain scope-
             // bound uncertainty; they can never be converted to missing routes.
-            for (ei, event) in self.captured_source_events.iter().enumerate() {
+            for (ei, event) in self.captured_source_events().iter().enumerate() {
                 work.charge_as(1, "bgp_expectation_work")?;
                 let mut relevant = false;
                 if event.continuity.is_some() {
@@ -952,7 +952,7 @@ impl VerifiedStore {
                     evaluation.boundary_witnesses.push(ei);
                 }
             }
-            for (ei, event) in self.imported_source_events.iter().enumerate() {
+            for (ei, event) in self.imported_source_events().iter().enumerate() {
                 work.charge_as(1, "bgp_expectation_work")?;
                 work.charge_as(event.continuity_cuts.len(), "bgp_expectation_work")?;
                 let mut matches = false;
@@ -1028,7 +1028,7 @@ impl VerifiedStore {
             }
             for &ei in &evaluation.boundary_witnesses {
                 admit_allocation(
-                    self.captured_source_events[ei]
+                    self.captured_source_events()[ei]
                         .retained_charge()
                         .saturating_mul(12),
                     &mut allocation,
@@ -1037,7 +1037,7 @@ impl VerifiedStore {
             }
             for &ei in &evaluation.imported_boundary_witnesses {
                 admit_allocation(
-                    imported_source_event_charge(&self.imported_source_events[ei], limits)?
+                    imported_source_event_charge(&self.imported_source_events()[ei], limits)?
                         .saturating_mul(12),
                     &mut allocation,
                     limits,
@@ -1180,7 +1180,7 @@ fn expectation_document(
                         Json::array(
                             r.boundary_witnesses
                                 .iter()
-                                .map(|&ei| store.captured_source_events[ei].json()),
+                                .map(|&ei| store.captured_source_events()[ei].json()),
                         ),
                     ),
                     (
@@ -1188,7 +1188,7 @@ fn expectation_document(
                         Json::array(
                             r.imported_boundary_witnesses
                                 .iter()
-                                .map(|&ei| store.imported_source_events[ei].reference.clone()),
+                                .map(|&ei| store.imported_source_events()[ei].reference.clone()),
                         ),
                     ),
                 ])
@@ -1427,8 +1427,8 @@ impl VerifiedStore {
         let count = self
             .observations
             .len()
-            .checked_add(self.captured_source_events.len())
-            .and_then(|n| n.checked_add(self.imported_source_events.len()))
+            .checked_add(self.captured_source_events().len())
+            .and_then(|n| n.checked_add(self.imported_source_events().len()))
             .ok_or_else(|| Error::limit("bgp_changes_items"))?;
         let route_count = self
             .observations
@@ -1455,7 +1455,7 @@ impl VerifiedStore {
             .try_reserve_exact(count)
             .map_err(|_| Error::limit("bgp_changes_allocation"))?;
         let mut imported_order = vec![None; self.observations.len()];
-        for event in &self.imported_source_events {
+        for event in self.imported_source_events() {
             if let Some(oi) = event.observation_index {
                 let slot = imported_order.get_mut(oi).ok_or_else(|| {
                     bad(
@@ -1477,7 +1477,7 @@ impl VerifiedStore {
         // This vector is allocated at exactly observations.len() and never resized.
         // Enumeration preserves every verified observation's original index.
         for (oi, imported_record) in imported_order.iter().enumerate() {
-            let record = if let Some(c) = self.captured_observation_evidence.get(oi) {
+            let record = if let Some(c) = self.captured_observation_evidence().get(oi) {
                 c.source_record_index
             } else {
                 imported_record.ok_or_else(|| {
@@ -1494,14 +1494,14 @@ impl VerifiedStore {
                 item: SourceItem::Observation(oi),
             });
         }
-        for (ei, e) in self.captured_source_events.iter().enumerate() {
+        for (ei, e) in self.captured_source_events().iter().enumerate() {
             items.push(OrderedItem {
                 record: e.source_record_index,
                 suborder: 0,
                 item: SourceItem::CapturedBoundary(ei),
             });
         }
-        for (ei, e) in self.imported_source_events.iter().enumerate() {
+        for (ei, e) in self.imported_source_events().iter().enumerate() {
             if e.observation_index.is_none()
                 || !e.continuity_cuts.is_empty()
                 || imported_event_breaks_continuity(e)
@@ -1607,7 +1607,7 @@ impl VerifiedStore {
                     }
                 }
                 SourceItem::CapturedBoundary(ei) => {
-                    let e = &self.captured_source_events[ei];
+                    let e = &self.captured_source_events()[ei];
                     if e.continuity.is_some() {
                         // Reduce the complete source order before query filtering.
                         // Fallible canonical matching admits its aggregate copy work.
@@ -1681,7 +1681,7 @@ impl VerifiedStore {
                     }
                 }
                 SourceItem::ImportedBoundary(ei) => {
-                    let e = &self.imported_source_events[ei];
+                    let e = &self.imported_source_events()[ei];
                     charge_work(
                         &mut work,
                         e.native_continuity
@@ -1725,14 +1725,14 @@ impl VerifiedStore {
                     }
                 }
                 SourceItem::CapturedBoundary(ei) => admit_allocation(
-                    self.captured_source_events[ei]
+                    self.captured_source_events()[ei]
                         .retained_charge()
                         .saturating_mul(12),
                     &mut allocation,
                     limits,
                 )?,
                 SourceItem::ImportedBoundary(ei) => admit_allocation(
-                    imported_source_event_charge(&self.imported_source_events[ei], limits)?
+                    imported_source_event_charge(&self.imported_source_events()[ei], limits)?
                         .saturating_mul(12),
                     &mut allocation,
                     limits,
@@ -1784,7 +1784,7 @@ fn capture_event_matches(
     work: &mut Meter,
     limits: &Limits,
 ) -> Result<bool> {
-    let e = &store.captured_source_events[event_index];
+    let e = &store.captured_source_events()[event_index];
     if q.checkpoint.is_some() {
         return Ok(false);
     }
@@ -2059,13 +2059,16 @@ fn changes_document(
                 }
                 SourceItem::CapturedBoundary(ei) => Json::object([
                     ("ordinal", ordinal.number()),
-                    ("kind", store.captured_source_events[ei].kind.name().into()),
+                    (
+                        "kind",
+                        store.captured_source_events()[ei].kind.name().into()
+                    ),
                     ("difference", c.difference.into()),
                     ("native_partition_id", store.namespace.clone().into()),
-                    ("reference", store.captured_source_events[ei].json()),
+                    ("reference", store.captured_source_events()[ei].json()),
                 ]),
                 SourceItem::ImportedBoundary(ei) => {
-                    let e = &store.imported_source_events[ei];
+                    let e = &store.imported_source_events()[ei];
                     Json::object([
                         ("ordinal", ordinal.number()),
                         ("kind", format!("{:?}", e.kind).into()),

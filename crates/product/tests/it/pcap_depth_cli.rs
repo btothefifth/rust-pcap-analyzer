@@ -887,7 +887,14 @@ fn bgp_pcap_depth_emits_normalized_route_evidence() {
     );
     assert!(!limited_output.success());
     assert!(!limited_state.exists());
-    assert!(root.join("limited-state.json.partial").exists());
+    // A refused output leaves no temporary behind (`core::publish`).
+    assert!(fs::read_dir(&root)
+        .expect("list output directory")
+        .all(|entry| !entry
+            .expect("entry")
+            .file_name()
+            .to_string_lossy()
+            .ends_with(".partial")));
 
     let limited_workspace = root.join("limited-journal");
     let limited_journal = cli::run(
@@ -1117,7 +1124,14 @@ fn bgp_mrt_cli_persists_replays_queries_and_exports_source_bound_candidates() {
     );
     assert!(!limited_result.success());
     assert!(!limited.exists());
-    assert!(root.join("limited-mrt-state.json.partial").exists());
+    // A refused output leaves no temporary behind (`core::publish`).
+    assert!(fs::read_dir(&root)
+        .expect("list output directory")
+        .all(|entry| !entry
+            .expect("entry")
+            .file_name()
+            .to_string_lossy()
+            .ends_with(".partial")));
 
     let corrupt = root.join("corrupt.mrt-store");
     let mut corrupt_bytes = fs::read(&store).expect("read MRT store");

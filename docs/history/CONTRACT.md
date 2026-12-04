@@ -89,8 +89,10 @@ width, not host layouts. Binary fields are never produced by serializing a Rust
 struct's memory representation.
 
 Header: magic, u32 body length, body, SHA-256(prefix + body). The magic is `PCHIST`
-followed by the engine number as two decimal digits; the current engine is 3
-(`journal::ENGINE`), so the magic is `PCHIST03`. The engine number names every record
+followed by the engine number as two decimal digits; the current engine is 4
+(`journal::ENGINE`), so the magic is `PCHIST04`. Engine 4 stopped reporting outer-UDP
+checksum notices for UDP outside the VXLAN and Geneve ports (plain UDP is not a tunnel
+layer). The engine number names every record
 layout, notice and reason code, the key encoding and the state policy: any change to
 the bytes a build writes for the same capture and replay profile takes a new engine.
 Body is source SHA-256[32], source length u64, length-prefixed replay profile.

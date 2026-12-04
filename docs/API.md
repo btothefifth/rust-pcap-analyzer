@@ -302,7 +302,9 @@ use the library config for lists. `--tunnel-depth N` (0-16, default 4) sets
 engine does, reports tunnelled TCP flows with a `tunnel_path` in their scope and packets,
 and echoes `tunnels` in its configuration; a UDP datagram whose tunnel candidate was
 rejected keeps the rejection as a packet warning (`tunnel_candidate_rejected:<reason>`).
-The context with no tunnel path keeps the whole fragment budget; tunnel contexts share it.
+The context with no tunnel path keeps the whole fragment budget; tunnel contexts share it,
+so the walk retains less than twice `max_retained_payload` in fragments. With tunnels on,
+`max_fragment_sets` must be at least `Tunnels::max_contexts`.
 `--tunnel-depth 0` decodes the capture link straight to IP and reports a tunnel protocol
 as an unsupported transport. No environment variable silently changes analysis.
 
@@ -333,13 +335,15 @@ field ranges and explicit unsupported/incomplete/ambiguous notes.
 The pcap-depth command provides deliberately separate decode, capture, and BGP
 journal workflows:
 
-    pcap-depth decode opcua_tcp unit.bin --ua-security-none
-    pcap-depth analyze capture.pcap --workspace NEW_DIRECTORY --format ndjson
-    pcap-depth bgp import-mrt dump.mrt --workspace NEW_DIRECTORY --source-id ID --checkpoint ID
-    pcap-depth bgp replay NEW_DIRECTORY/bgp.journal --output NEW_FILE
-    pcap-depth bgp state NEW_DIRECTORY/bgp.journal --output NEW_FILE
-    pcap-depth bgp query NEW_DIRECTORY/bgp.journal --session N --output NEW_FILE
-    pcap-depth bgp export NEW_DIRECTORY/bgp.journal --output NEW_FILE
+```sh
+pcap-depth decode opcua_tcp unit.bin --ua-security-none
+pcap-depth analyze capture.pcap --workspace NEW_DIRECTORY --format ndjson
+pcap-depth bgp import-mrt dump.mrt --workspace NEW_DIRECTORY --source-id ID --checkpoint ID
+pcap-depth bgp replay NEW_DIRECTORY/bgp.journal --output NEW_FILE
+pcap-depth bgp state NEW_DIRECTORY/bgp.journal --output NEW_FILE
+pcap-depth bgp query NEW_DIRECTORY/bgp.journal --session N --output NEW_FILE
+pcap-depth bgp export NEW_DIRECTORY/bgp.journal --output NEW_FILE
+```
 
 The first command reads one standalone protocol unit and does not parse a PCAP.
 The second augments the existing event pipeline after independently hashing the

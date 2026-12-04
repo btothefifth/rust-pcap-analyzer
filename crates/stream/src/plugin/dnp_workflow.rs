@@ -115,15 +115,20 @@ pub(super) fn close_window(
     spent: &mut Spent,
 ) -> Result<()> {
     let mut decoded = Vec::with_capacity(retained.len());
-    // Flows where the analyzer failed: the messages it did not decode are
-    // unknown, so the flow's context is ambiguous, as in the snapshot engine.
-    let mut failed = BTreeSet::new();
+    // Flows where the analyzer failed, with the capture of each failed
+    // chunk: the messages it did not decode are unknown, as in the snapshot
+    // engine (a blanket competitor of the capture for transactions, an
+    // ambiguous context for confirmations).
+    let mut failed: BTreeMap<FlowKey, BTreeSet<Option<[u8; 32]>>> = BTreeMap::new();
     for item in retained {
         if let Some(state) = item.state::<Decoded>() {
             decoded.push((state, item.events()));
         } else if let Some(issue) = item.state::<IssueEvidence>() {
             let c = &issue.context;
-            failed.insert((c.session, c.window, c.generation));
+            failed
+                .entry((c.session, c.window, c.generation))
+                .or_default()
+                .insert(issue.capture);
         } else {
             return Err(retained_state("DNP3 state of another type"));
         }
@@ -147,7 +152,7 @@ pub(super) fn close_window(
             protocol: "dnp3",
             dnp3: Some(&d.result),
             ambiguous: d.confirmation_ambiguous
-                || failed.contains(&(d.session, d.window, d.generation)),
+                || failed.contains_key(&(d.session, d.window, d.generation)),
             boundary_verified: d.boundary_verified,
         })
         .collect();
@@ -170,11 +175,14 @@ pub(super) fn close_window(
     Ok(())
 }
 
+/// A flow: session, window and TCP generation.
+type FlowKey = (u64, u64, Option<usize>);
+
 /// The transaction events of a window's DNP3 messages.
 fn transactions(
     decoded: &[(&Decoded, &[u64])],
     flows: &BTreeMap<(u64, u64, Option<usize>), usize>,
-    failed: &BTreeSet<(u64, u64, Option<usize>)>,
+    failed: &BTreeMap<FlowKey, BTreeSet<Option<[u8; 32]>>>,
     sessions: &[u64],
     limits: &Limits,
     spent: &mut Spent,
@@ -192,8 +200,12 @@ fn transactions(
                     // Transport loss does not keep DNP3 out of pairing: a pair
                     // on such a flow has an unverified boundary, and a missing
                     // side may lie in the lost bytes.
+                    // A failed chunk whose bytes span captures blocks no
+                    // one capture: the context is ambiguous instead.
                     ambiguous: d.ambiguous_beyond_loss
-                        || failed.contains(&(d.session, d.window, d.generation)),
+                        || failed
+                            .get(&(d.session, d.window, d.generation))
+                            .is_some_and(|captures| captures.contains(&None)),
                     transport_loss: d.transport_loss,
                     boundary_verified: d.boundary_verified,
                 },
@@ -221,7 +233,23 @@ fn transactions(
             });
         }
     }
-    let mut budget = Budget::new(limits).with_spent(*spent);
+    for (key, captures) in failed {
+        let Some(flow) = flows.get(key) else {
+            continue;
+        };
+        for capture in captures.iter().flatten() {
+            competitors.push(Competitor {
+                flow: *flow,
+                capture: *capture,
+                prefix: String::new(),
+                witness: None,
+            });
+        }
+    }
+    // Competing issues are charged as work, not messages (the stream
+    // contract): the decoder caps messages per window and reports the units
+    // past the cap as issues.
+    let mut budget = Budget::competitors_as_work(limits).with_spent(*spent);
     let transactions = transaction::correlate(
         &Dnp3Pairing,
         &inputs,
@@ -1033,8 +1061,10 @@ mod tests {
                 .collect();
             assert_eq!(verdicts.len(), 1);
             if failed {
+                // As in the snapshot: the group is blocked by the failed
+                // decode of its capture.
                 assert!(
-                    verdicts[0].contains("ambiguous_stream_context"),
+                    verdicts[0].contains("competing_observation"),
                     "{}",
                     verdicts[0]
                 );

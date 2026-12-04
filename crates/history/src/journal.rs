@@ -18,7 +18,7 @@ use std::{
 /// build writes for the same capture and profile takes a new engine number.
 /// A journal of another engine is refused, never migrated: rebuild it from
 /// the original capture.
-pub const ENGINE: u8 = 3;
+pub const ENGINE: u8 = 4;
 /// `PCHIST` and the engine as two decimal digits.
 pub const MAGIC: [u8; 8] = [
     b'P',

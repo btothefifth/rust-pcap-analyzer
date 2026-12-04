@@ -363,12 +363,14 @@ pub trait Pairing {
     fn competing_prefix(&self, _message: &Self::Message<'_>) -> Option<([u8; 32], String)> {
         None
     }
-    /// The recorded observations that compete with the group of `key`,
-    /// charging every reference to `remaining`.
+    /// The recorded observations that compete with the group of `key`, which
+    /// has `requests` requests and `responses`, charging every reference to
+    /// `remaining`.
     fn competing<W: Copy>(
         &self,
         _evidence: &Evidence<W>,
         _key: &Self::Key,
+        _requests: usize,
         _responses: &[&Self::Summary],
         _remaining: &mut usize,
     ) -> Result<Vec<W>> {
@@ -515,6 +517,7 @@ pub fn correlate<P: Pairing, R: Clone, W: Copy>(
         let mut competing = pairing.competing(
             evidence.get(&(capture, flow)).unwrap_or(&empty),
             &key,
+            requests.len(),
             &summaries,
             &mut remaining,
         )?;
@@ -656,6 +659,7 @@ mod tests {
             &self,
             evidence: &Evidence<W>,
             key: &u8,
+            _: usize,
             _: &[&u8],
             remaining: &mut usize,
         ) -> Result<Vec<W>> {

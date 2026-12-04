@@ -11,6 +11,11 @@ publish.workspace = true
 name = "pcap_evidence_bgp"
 path = "src/lib.rs"
 
+[features]
+# Exposes `fuzzing`, the checks the fuzz targets run against crate-private
+# replay. Not for production builds.
+fuzzing = []
+
 [dependencies]
 pcap-evidence-core = { path = "../core" }
 

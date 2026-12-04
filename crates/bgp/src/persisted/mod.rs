@@ -448,12 +448,23 @@ pub struct VerifiedStore {
     namespace: String,
     rows: Vec<RouteRow>,
     observations: Vec<Observation>,
-    captured_observation_evidence: Vec<bgp_store::CapturedObservationEvidence>,
-    peer_relationship: Option<bgp::PeerRelationship>,
+    /// Every source event as rendered, in the order of the kind's typed events.
     source_events: Vec<Json>,
-    captured_source_events: Vec<bgp_store::CapturedSourceEvent>,
-    imported_source_events: Vec<crate::import::context::ImportedSourceEvent>,
+    kind: KindEvidence,
     source_route_occurrences: Vec<SourceRouteOccurrence>,
+}
+/// What only one store kind carries: a captured journal binds each
+/// observation and source event to its journal record; an imported MRT or BMP
+/// archive carries its replay context and the caller's peer relationship.
+enum KindEvidence {
+    Captured {
+        observation_evidence: Vec<bgp_store::CapturedObservationEvidence>,
+        source_events: Vec<bgp_store::CapturedSourceEvent>,
+    },
+    Imported {
+        source_events: Vec<crate::import::context::ImportedSourceEvent>,
+        peer_relationship: Option<bgp::PeerRelationship>,
+    },
 }
 type NativePolicyScope = (
     String,
@@ -549,6 +560,7 @@ impl VerifiedStore {
         options: bgp_mrt_store::MrtReplayOptions,
     ) -> Result<Self> {
         let replay::ReplayInputs {
+            captured: is_captured,
             receipt,
             digest,
             namespace,
@@ -954,11 +966,18 @@ impl VerifiedStore {
             namespace,
             rows,
             observations,
-            captured_observation_evidence,
-            peer_relationship: options.peer_relationship,
             source_events,
-            captured_source_events,
-            imported_source_events,
+            kind: if is_captured {
+                KindEvidence::Captured {
+                    observation_evidence: captured_observation_evidence,
+                    source_events: captured_source_events,
+                }
+            } else {
+                KindEvidence::Imported {
+                    source_events: imported_source_events,
+                    peer_relationship: options.peer_relationship,
+                }
+            },
             source_route_occurrences,
         };
         preflight_store(&result, &limits)?;
@@ -982,7 +1001,7 @@ impl VerifiedStore {
                 && r.key.path_id == PathId::from(route.path_id())
                 && r.witnesses.contains(&sha256::hex(&o.sha256()))
                 && r.lifecycle.is_none_or(|life| {
-                    self.captured_observation_evidence
+                    self.captured_observation_evidence()
                         .get(oi)
                         .is_some_and(|e| e.lifecycle == life)
                 })
@@ -991,7 +1010,7 @@ impl VerifiedStore {
     fn occurrence_id(&self, oi: usize) -> String {
         observation_occurrence_id(
             &self.observations[oi],
-            self.captured_observation_evidence.get(oi),
+            self.captured_observation_evidence().get(oi),
         )
     }
 
@@ -1002,13 +1021,13 @@ impl VerifiedStore {
             ("original_namespace", self.namespace.clone().into()),
             (
                 "peer_relationship",
-                self.peer_relationship
+                self.peer_relationship()
                     .map_or("unknown", bgp::PeerRelationship::as_str)
                     .into(),
             ),
             (
                 "peer_relationship_basis",
-                if self.peer_relationship.is_some() {
+                if self.peer_relationship().is_some() {
                     "explicit_configuration"
                 } else {
                     "default_unknown"
@@ -1106,7 +1125,7 @@ impl VerifiedStore {
             return crate::session::observer::SourcePartition::from_import_context(c, limits);
         }
         let lifecycle = self
-            .captured_observation_evidence
+            .captured_observation_evidence()
             .get(index)
             .ok_or_else(|| {
                 bad(
@@ -1148,7 +1167,7 @@ impl VerifiedStore {
     ) -> Result<bool> {
         limits.validate()?;
         let event = self
-            .captured_source_events
+            .captured_source_events()
             .get(event_index)
             .ok_or_else(|| bad("bgp_persisted_continuity", 0, "source event index missing"))?;
         let Some(bound) = &event.continuity else {
@@ -1165,7 +1184,7 @@ impl VerifiedStore {
             return Ok(false);
         }
         let evidence = self
-            .captured_observation_evidence
+            .captured_observation_evidence()
             .get(observation_index)
             .ok_or_else(|| bad("bgp_persisted_continuity", 0, "captured lifecycle missing"))?;
         if event.scopes.len() != 1 || event.scopes[0].lifecycle != evidence.lifecycle {
@@ -1195,14 +1214,40 @@ impl VerifiedStore {
     pub fn observations(&self) -> &[Observation] {
         &self.observations
     }
+    /// A captured store's typed source events; empty for an imported store.
     pub fn captured_source_events(&self) -> &[bgp_store::CapturedSourceEvent] {
-        &self.captured_source_events
+        match &self.kind {
+            KindEvidence::Captured { source_events, .. } => source_events,
+            KindEvidence::Imported { .. } => &[],
+        }
     }
+    /// An imported store's typed source events; empty for a captured store.
     pub fn imported_source_events(&self) -> &[crate::import::context::ImportedSourceEvent] {
-        &self.imported_source_events
+        match &self.kind {
+            KindEvidence::Imported { source_events, .. } => source_events,
+            KindEvidence::Captured { .. } => &[],
+        }
     }
+    /// A captured store's per-observation journal evidence, by observation
+    /// index; empty for an imported store.
     pub fn captured_observation_evidence(&self) -> &[bgp_store::CapturedObservationEvidence] {
-        &self.captured_observation_evidence
+        match &self.kind {
+            KindEvidence::Captured {
+                observation_evidence,
+                ..
+            } => observation_evidence,
+            KindEvidence::Imported { .. } => &[],
+        }
+    }
+    /// The caller's peer relationship of an imported store (a captured store
+    /// refuses one when it is opened).
+    pub fn peer_relationship(&self) -> Option<bgp::PeerRelationship> {
+        match &self.kind {
+            KindEvidence::Imported {
+                peer_relationship, ..
+            } => *peer_relationship,
+            KindEvidence::Captured { .. } => None,
+        }
     }
     pub fn policy(
         &self,
@@ -1541,7 +1586,7 @@ impl VerifiedStore {
                 kind, &witness, limits,
             )?);
         }
-        for (index, event) in self.captured_source_events.iter().enumerate() {
+        for (index, event) in self.captured_source_events().iter().enumerate() {
             let kind = match event.kind {
                 bgp_store::CapturedSourceEventKind::Gap
                 | bgp_store::CapturedSourceEventKind::DecodedGap => {
@@ -1596,7 +1641,7 @@ impl VerifiedStore {
                 kind, &witness, limits,
             )?);
         }
-        for (index, event) in self.imported_source_events.iter().enumerate() {
+        for (index, event) in self.imported_source_events().iter().enumerate() {
             use crate::model::source::ImportedSourceEventKind as K;
             let kind = match event.kind {
                 K::Open => association::SourceEventKind::Open,
@@ -2024,7 +2069,7 @@ fn preflight_source_notes(
         for value in store
             .source_events
             .iter()
-            .take(store.captured_source_events.len())
+            .take(store.captured_source_events().len())
         {
             count = count
                 .checked_add(1)
@@ -2048,7 +2093,7 @@ fn preflight_source_notes(
                 )
                 .ok_or_else(|| Error::limit("bgp_persisted_notes"))?;
         }
-        for event in &store.imported_source_events {
+        for event in store.imported_source_events() {
             count = count
                 .checked_add(1)
                 .ok_or_else(|| Error::limit("bgp_persisted_notes"))?;
@@ -2578,12 +2623,12 @@ fn preflight_store(store: &VerifiedStore, limits: &Limits) -> Result<()> {
             )
             .ok_or_else(|| Error::limit("bgp_persisted_retained"))?;
     }
-    for event in &store.captured_source_events {
+    for event in store.captured_source_events() {
         sum = sum
             .checked_add(event.retained_charge().saturating_mul(6))
             .ok_or_else(|| Error::limit("bgp_persisted_retained"))?;
     }
-    for event in &store.imported_source_events {
+    for event in store.imported_source_events() {
         sum = sum
             .checked_add(imported_source_event_charge(event, limits)?.saturating_mul(6))
             .ok_or_else(|| Error::limit("bgp_persisted_retained"))?;
@@ -2808,11 +2853,11 @@ mod prospective_note_tests {
             namespace: "typed-budget-source".into(),
             rows: Vec::new(),
             observations: Vec::new(),
-            captured_observation_evidence: Vec::new(),
-            peer_relationship: None,
             source_events: Vec::new(),
-            captured_source_events: Vec::new(),
-            imported_source_events: events,
+            kind: KindEvidence::Imported {
+                source_events: events,
+                peer_relationship: None,
+            },
             source_route_occurrences: Vec::new(),
         }
     }

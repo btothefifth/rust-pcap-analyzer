@@ -70,7 +70,7 @@ fuzz_target!(|data: &[u8]| {
                 ApplicationData::Dnp3(d) => dnp_bytes(d, &check),
                 ApplicationData::Modbus(m) => {
                     for message in &m.messages {
-                        check(&message.raw);
+                        check(message.raw());
                     }
                 }
                 ApplicationData::Failed(_) | ApplicationData::DecodeFailed { .. } => {}

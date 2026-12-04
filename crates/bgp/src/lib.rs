@@ -11,6 +11,8 @@
 pub mod analysis;
 pub mod budget;
 pub mod cli;
+#[cfg(feature = "fuzzing")]
+pub mod fuzzing;
 pub mod import;
 pub mod model;
 pub mod persisted;
@@ -21,3 +23,14 @@ pub mod session;
 pub mod store;
 mod util;
 pub mod wire;
+
+// The Rust examples in the BGP guides compile as doctests.
+#[cfg(doctest)]
+#[doc = include_str!("../../../docs/product/BGP_ASSOCIATION.md")]
+mod bgp_association_guide {}
+#[cfg(doctest)]
+#[doc = include_str!("../../../docs/product/BGP_IMPORT.md")]
+mod bgp_import_guide {}
+#[cfg(doctest)]
+#[doc = include_str!("../../../docs/product/BGP_STATE.md")]
+mod bgp_state_guide {}

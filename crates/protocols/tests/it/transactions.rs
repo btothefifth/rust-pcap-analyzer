@@ -116,15 +116,15 @@ fn dnp3_unfinished(application: &[u8], frame: u64) -> Dnp3Result {
 }
 
 #[test]
-fn an_unfinished_transport_fragment_competes_with_the_groups_of_its_key() {
-    // A solicited response (sequence 3) dropped before its final segment: its
-    // key is the request's, so the request's absence verdict is unsupported.
+fn an_unfinished_transport_fragment_competes_with_a_group_it_could_complete() {
+    // A solicited response (sequence 3) dropped before its final segment: it
+    // could be the response the request of key 1:10:3 lacks.
     let partial = dnp3_unfinished(&[0xc3, 0x81, 0, 0], 2);
     assert!(partial.messages().is_empty());
     let [unfinished] = partial.unfinished() else {
         panic!("one unfinished fragment: {:?}", partial.unfinished())
     };
-    assert_eq!(unfinished.prefix, "1:10:3");
+    assert_eq!(unfinished.prefix, "1:10:3|response");
     assert_eq!(unfinished.capture, [7; 32]);
     assert_eq!(
         partial.issues()[unfinished.issue].code,
@@ -132,24 +132,28 @@ fn an_unfinished_transport_fragment_competes_with_the_groups_of_its_key() {
     );
 
     let request = dnp3_decode(1, 3, false, 1);
-    let inputs = [Input::<Dnp3Pairing, usize> {
-        context: context(0),
-        message: MessageAt {
-            result: &request,
-            index: 0,
-        },
-        reference: 0,
-    }];
+    let response = dnp3_decode(0x81, 3, false, 3);
     let limits = Limits::default();
-    let run = |competitors: &[Competitor<usize>]| {
-        correlate(
+    let run = |decodes: &[(&Dnp3Result, Context)], competitors: &[Competitor<usize>]| {
+        let inputs: Vec<Input<'_, Dnp3Pairing, usize>> = decodes
+            .iter()
+            .enumerate()
+            .map(|(reference, (result, context))| Input {
+                context: *context,
+                message: MessageAt { result, index: 0 },
+                reference,
+            })
+            .collect();
+        let transactions = correlate(
             &Dnp3Pairing,
             &inputs,
             competitors,
             |r| *r,
             &mut Budget::new(&limits),
         )
-        .unwrap()
+        .unwrap();
+        assert_eq!(transactions.len(), 1);
+        (transactions[0].verdict, transactions[0].competing.clone())
     };
     let competitor = |prefix: &str| Competitor {
         flow: 0,
@@ -157,31 +161,131 @@ fn an_unfinished_transport_fragment_competes_with_the_groups_of_its_key() {
         prefix: prefix.into(),
         witness: Some(99),
     };
-    assert_eq!(run(&[])[0].verdict, Verdict::Unanswered);
-    for prefix in ["1:10:3", ""] {
-        let competed = run(&[competitor(prefix)]);
-        assert_eq!(
-            competed[0].verdict,
-            Verdict::Ambiguous(Ambiguity::CompetingObservation)
-        );
-        assert_eq!(competed[0].competing, [99]);
+    let lone = [(&request, context(0))];
+    let ambiguous = (
+        Verdict::Ambiguous(Ambiguity::CompetingObservation),
+        vec![99],
+    );
+    assert_eq!(run(&lone, &[]).0, Verdict::Unanswered);
+    for prefix in ["1:10:3|response", "1:10:3|unknown", "1:10:*|unknown"] {
+        assert_eq!(run(&lone, &[competitor(prefix)]), ambiguous, "{prefix}");
     }
-    // Another sequence, or another capture, does not compete.
-    assert_eq!(run(&[competitor("1:10:4")])[0].verdict, Verdict::Unanswered);
+    // A partial request cannot answer a lone request; another sequence,
+    // orientation or capture is not this group.
+    for prefix in ["1:10:3|request", "1:10:4|response", "10:1:3|response"] {
+        assert_eq!(
+            run(&lone, &[competitor(prefix)]).0,
+            Verdict::Unanswered,
+            "{prefix}"
+        );
+    }
     let other_capture = Competitor {
         capture: [8; 32],
-        ..competitor("1:10:3")
+        ..competitor("1:10:3|response")
     };
-    assert_eq!(run(&[other_capture])[0].verdict, Verdict::Unanswered);
+    assert_eq!(run(&lone, &[other_capture]).0, Verdict::Unanswered);
+    // A partial request could be the request of a lone response.
+    let orphan = [(&response, context(1))];
+    assert_eq!(run(&orphan, &[]).0, Verdict::Orphan);
+    assert_eq!(run(&orphan, &[competitor("1:10:3|request")]), ambiguous);
+    assert_eq!(
+        run(&orphan, &[competitor("1:10:3|response")]).0,
+        Verdict::Orphan
+    );
 
-    // An unsolicited response has its own sequence space: no competitor.
+    // An unsolicited response has its own sequence space, and a continuation
+    // fragment (no application FIR) belongs to a message reported incomplete:
+    // neither is recorded.
     assert!(dnp3_unfinished(&[0xd3, 0x82, 0, 0], 3)
         .unfinished()
         .is_empty());
-    // A header too short to name a function competes with every key.
+    assert!(dnp3_unfinished(&[0x43, 0x81, 0, 0], 3)
+        .unfinished()
+        .is_empty());
+    // A request that suppresses its response answers nothing.
+    let no_response = dnp3_unfinished(&[0xc3, 0x06], 3);
+    assert!(no_response.unfinished().is_empty());
+    // A control octet with UNS set is an unsolicited response.
+    assert!(dnp3_unfinished(&[0xd3], 4).unfinished().is_empty());
+    // With only the control octet the role is unknown: both orientations.
     let short = dnp3_unfinished(&[0xc3], 4);
-    assert_eq!(short.unfinished().len(), 1);
-    assert_eq!(short.unfinished()[0].prefix, "");
+    let prefixes: Vec<_> = short
+        .unfinished()
+        .iter()
+        .map(|u| u.prefix.as_str())
+        .collect();
+    assert_eq!(prefixes, ["10:1:3|unknown", "1:10:3|unknown"]);
+    // With no application octet the sequence is unknown too.
+    let empty = dnp3_unfinished(&[], 5);
+    let prefixes: Vec<_> = empty
+        .unfinished()
+        .iter()
+        .map(|u| u.prefix.as_str())
+        .collect();
+    assert_eq!(prefixes, ["10:1:*|unknown", "1:10:*|unknown"]);
+}
+
+#[test]
+fn an_unfinished_fragment_whose_link_header_is_from_another_capture_is_not_recorded() {
+    let wire = frames::link_frame(0x44, MASTER, OUTSTATION, &[0x40, 0xc3, 0x81, 0, 0]);
+    let mut split = bytes(&wire[..10], 1);
+    let other = EvidenceBytes::from_packet(
+        &wire[10..],
+        PacketId {
+            capture: [8; 32],
+            frame: 2,
+            record_offset: 48,
+        },
+        54,
+    );
+    split.append(&other, 1 << 16).unwrap();
+    let stream = StreamResult {
+        base_sequence: None,
+        anchored_by_syn: true,
+        chunks: vec![StreamChunk {
+            offset: 0,
+            bytes: split,
+        }],
+        gaps: vec![],
+        conflicts: vec![],
+        duplicate_observed_bytes: 0,
+    };
+    let result = dnp3::decode(&stream, &Limits::default()).expect("DNP3 decode");
+    assert!(result
+        .issues()
+        .iter()
+        .any(|i| i.code == "incomplete_dnp3_transport_at_gap_or_eof"));
+    assert!(result.unfinished().is_empty(), "{:?}", result.unfinished());
+}
+
+#[test]
+fn a_link_error_that_interrupts_a_partial_fragment_records_it() {
+    // The first segment of a response, then a frame between the same
+    // addresses with a link-layer error: the partial is abandoned with the
+    // link issue as its witness.
+    let mut wire = frames::link_frame(0x44, MASTER, OUTSTATION, &[0x40, 0xc3, 0x81, 0, 0]);
+    // Unconfirmed user data with FCV set: the link checks reject the frame.
+    wire.extend(frames::link_frame(0x54, MASTER, OUTSTATION, &[0x81]));
+    let stream = StreamResult {
+        base_sequence: None,
+        anchored_by_syn: true,
+        chunks: vec![StreamChunk {
+            offset: 0,
+            bytes: bytes(&wire, 1),
+        }],
+        gaps: vec![],
+        conflicts: vec![],
+        duplicate_observed_bytes: 0,
+    };
+    let result = dnp3::decode(&stream, &Limits::default()).expect("DNP3 decode");
+    let [unfinished] = result.unfinished() else {
+        panic!("{:?} {:?}", result.unfinished(), result.issues())
+    };
+    assert_eq!(unfinished.prefix, "1:10:3|response");
+    assert_eq!(
+        result.issues()[unfinished.issue].code,
+        "dnp3_link_fcv_function_conflict"
+    );
 }
 
 fn dnp3_verdicts(decodes: &[(&Dnp3Result, Context)]) -> Vec<Verdict> {
