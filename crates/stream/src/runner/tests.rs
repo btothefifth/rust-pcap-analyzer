@@ -1,4 +1,5 @@
 use super::*;
+use pcap_evidence_core::reassembly::PrefixVerdict;
 
 #[derive(Default)]
 struct Events(Vec<Event>);
@@ -58,9 +59,12 @@ fn provisional_rejection_and_quarantine_keep_the_original_transaction_witness() 
                 else {
                     panic!("expected IP")
                 };
-                let (_, verdict) = PrefixVerdict::inspect(
+                let classifier = TunnelledTcp {
+                    policy: ChecksumPolicy::Observe,
+                    max_depth: 0,
+                };
+                let (_, verdict) = classifier.walk(
                     &datagram,
-                    0,
                     network::HeaderUse::Pending(ChecksumPolicy::Observe),
                 );
                 let PrefixVerdict::Pending(header) = verdict else {
@@ -88,21 +92,27 @@ fn provisional_rejection_and_quarantine_keep_the_original_transaction_witness() 
             )
             .unwrap();
         let verdict = if rejected {
-            state
-                .apply_pending_header(
-                    header.witness.clone(),
-                    HeaderDisposition::RejectedPrefix,
-                    &packets,
-                    9,
-                    None,
-                )
-                .unwrap();
+            let refine = ReassemblyEvent::Refine {
+                scope: header.witness.scope.clone(),
+                header: header.witness.header,
+                packets: packets.to_vec(),
+                rejected: true,
+            };
+            let observe = ReassemblyEvent::Observe {
+                witness: header.witness.clone(),
+                disposition: HeaderDisposition::RejectedPrefix,
+            };
+            for event in [refine, observe] {
+                state.reassembly_event(event, 9, None).unwrap();
+            }
             PrefixVerdict::Rejected(header)
         } else {
             PrefixVerdict::Pending(header)
         };
         if quarantined {
-            verdict.invalidate(&mut state.active, &packets);
+            if let Some(retraction) = verdict.retraction(&packets) {
+                state.reassembly_event(retraction, 9, None).unwrap();
+            }
         }
         state.finish().unwrap();
         let session = original_session.unwrap();
