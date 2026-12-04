@@ -8,3 +8,4 @@ mod modbus_mbap;
 mod modbus_register_map;
 mod modbus_summary;
 mod protocol_id;
+mod registry;

@@ -1,22 +1,49 @@
-//! Content-first selection for the existing snapshot engine. The streaming crate
-//! has an open analyzer registry; this compatibility adapter selects its two native
-//! industrial analyzers and preserves the legacy port fallback explicitly.
+//! Content-first selection for the snapshot engine. Every registered application
+//! is probed on every chunk of a flow; configured ports remain an explicitly
+//! reported fallback. The engine stores each flow's [`Selection`] in its
+//! `Analysis`, and the report reads it from there.
 use crate::{
     engine::{Analysis, Config},
-    protocol::{ProbeInput, ProbeRegistry, ProbeResult, ProbeTransport},
+    protocol::{Application, ProbeInput, ProbeRegistry, ProbeResult, ProbeTransport},
 };
 use pcap_evidence_core::{json::Json, tcp::FlowResult, Result};
+
 #[derive(Clone, Debug)]
 pub struct Selection {
-    pub dnp3: bool,
-    pub modbus: bool,
     pub basis: &'static str,
+    /// Selected protocols in registration order.
     pub matched: Vec<&'static str>,
+    /// Their indices in the registry that selected them.
+    entries: Vec<usize>,
 }
+impl Selection {
+    /// More than one interpretation remains; the engine decodes none of them.
+    pub fn ambiguous(&self) -> bool {
+        self.matched.len() > 1
+    }
+    /// The registry index of the one selected application.
+    pub(crate) fn single(&self) -> Option<usize> {
+        match self.entries[..] {
+            [index] => Some(index),
+            _ => None,
+        }
+    }
+}
+
+/// [`classify`] with the built-in applications.
 pub fn classify_flow(flow: &FlowResult, config: &Config) -> Result<Selection> {
-    let registry = ProbeRegistry::builtins()?;
-    let mut content_dnp3 = false;
-    let mut content_modbus = false;
+    classify(&ProbeRegistry::applications()?, flow, config)
+}
+
+/// Content matches over every chunk of both directions, joined with the protocols
+/// whose configured ports either endpoint uses.
+pub fn classify(
+    registry: &ProbeRegistry<dyn Application>,
+    flow: &FlowResult,
+    config: &Config,
+) -> Result<Selection> {
+    let entries = registry.entries();
+    let mut content = vec![false; entries.len()];
     for (direction, stream) in flow.streams.iter().enumerate() {
         let Some(stream) = stream else {
             continue;
@@ -31,55 +58,51 @@ pub fn classify_flow(flow: &FlowResult, config: &Config) -> Result<Selection> {
                 (flow.key.b.port, flow.key.a.port)
             };
             let prefix = &chunk.bytes.data()[..chunk.bytes.len().min(4096)];
-            for observation in registry.inspect(&ProbeInput {
+            let observations = registry.inspect(&ProbeInput {
                 transport: ProbeTransport::Tcp,
                 source_port,
                 destination_port,
                 prefix,
-            })? {
-                if let ProbeResult::Match { protocol, .. } = observation.result {
-                    match protocol {
-                        "dnp3" => content_dnp3 = true,
-                        "modbus" => content_modbus = true,
-                        _ => {}
-                    }
-                }
+            })?;
+            for (matched, observation) in content.iter_mut().zip(observations) {
+                *matched |= matches!(observation.result, ProbeResult::Match { .. });
             }
         }
     }
-    let hint_dnp3 = config.dnp3_ports.contains(&flow.key.a.port)
-        || config.dnp3_ports.contains(&flow.key.b.port);
-    let hint_modbus = config.modbus_ports.contains(&flow.key.a.port)
-        || config.modbus_ports.contains(&flow.key.b.port);
+    let hinted: Vec<bool> = entries
+        .iter()
+        .map(|entry| {
+            let ports = config.ports(entry.id());
+            ports.contains(&flow.key.a.port) || ports.contains(&flow.key.b.port)
+        })
+        .collect();
     // A configured port is a hint, not a forced answer. If it conflicts with a
     // content match, retain both interpretations so the caller can report an
     // explicit ambiguity instead of silently trusting either source.
-    let dnp3 = content_dnp3 || hint_dnp3;
-    let modbus = content_modbus || hint_modbus;
-    let basis = if content_dnp3 || content_modbus {
-        let conflicting_hint = (content_dnp3 && hint_modbus) || (content_modbus && hint_dnp3);
+    let any_content = content.contains(&true);
+    let conflicting_hint =
+        (0..entries.len()).any(|c| content[c] && (0..entries.len()).any(|h| h != c && hinted[h]));
+    let selected: Vec<usize> = (0..entries.len())
+        .filter(|&index| content[index] || hinted[index])
+        .collect();
+    let basis = if any_content {
         if conflicting_hint {
             "content_and_configured_port_hint"
         } else {
             "content"
         }
-    } else if dnp3 || modbus {
+    } else if !selected.is_empty() {
         "configured_port_hint_unconfirmed_by_probe"
     } else {
         "none"
     };
-    let mut matched = Vec::new();
-    if dnp3 {
-        matched.push("dnp3");
-    }
-    if modbus {
-        matched.push("modbus");
-    }
     Ok(Selection {
-        dnp3,
-        modbus,
         basis,
-        matched,
+        matched: selected
+            .iter()
+            .map(|&index| entries[index].protocol())
+            .collect(),
+        entries: selected,
     })
 }
 pub fn analysis_json(analysis: &Analysis) -> Result<Json> {
@@ -87,16 +110,19 @@ pub fn analysis_json(analysis: &Analysis) -> Result<Json> {
 }
 
 pub(crate) fn flow_records(analysis: &Analysis) -> impl Iterator<Item = Result<Json>> + '_ {
-    analysis.flows().iter().map(|flow| {
-        let s = classify_flow(flow, analysis.config())?;
-        Ok(Json::object([
-            ("flow", flow.id.into()),
-            ("basis", s.basis.into()),
-            (
-                "matches",
-                Json::array(s.matched.into_iter().map(Json::from)),
-            ),
-            ("ambiguous", (s.dnp3 && s.modbus).into()),
-        ]))
-    })
+    analysis
+        .flows()
+        .iter()
+        .zip(analysis.selections())
+        .map(|(flow, s)| {
+            Ok(Json::object([
+                ("flow", flow.id.into()),
+                ("basis", s.basis.into()),
+                (
+                    "matches",
+                    Json::array(s.matched.iter().map(|name| Json::from(*name))),
+                ),
+                ("ambiguous", s.ambiguous().into()),
+            ]))
+        })
 }

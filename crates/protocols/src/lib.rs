@@ -4,7 +4,7 @@
 //! advisory [`Probe`], a [`Framer`] from stream bytes to units, a [`Decoder`]
 //! from a unit to a typed message, an optional [`Session`], an optional
 //! [`Correlator`] and a [`Projection`] to output JSON. [`ProtocolId`] names the
-//! protocols. Drivers (snapshot, stream, history) and sinks are adapters over this
+//! protocols, and every driver keeps its protocol entries in one [`registry::Registry`]. Drivers (snapshot, stream, history) and sinks are adapters over this
 //! crate and contain no protocol field offsets.
 //!
 //! Decoded results that carry a validated claim are opaque: their fields are
@@ -27,6 +27,7 @@ pub mod iso;
 pub mod it;
 pub mod modbus;
 pub mod opcua;
+pub mod registry;
 pub mod stp;
 pub mod zigbee;
 

@@ -566,11 +566,7 @@ pub fn match_attempts(analysis: &Analysis, labels: &[AttemptLabel]) -> Result<Ve
     let mut checks = 0usize;
     let budget = analysis.config().limits.max_correlation_checks;
     for (ai, application) in analysis.applications().iter().enumerate() {
-        let message_packets: Vec<Vec<PacketId>> = match &application.data {
-            ApplicationData::Dnp3(d) => d.messages().iter().map(|m| m.packets().to_vec()).collect(),
-            ApplicationData::Modbus(m) => m.messages.iter().map(|m| m.raw.packets()).collect(),
-            ApplicationData::Failed(_) | ApplicationData::ModbusFailed { .. } => Vec::new(),
-        };
+        let message_packets = application.data.message_packets();
         for (mi, ids) in message_packets.into_iter().enumerate() {
             for id in ids {
                 checks += 1;

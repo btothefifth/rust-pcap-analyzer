@@ -1,5 +1,6 @@
 //! Capture analysis, transport reconstruction, and protocol correlation.
 use crate::correlate::{AttemptMatch, Transaction};
+use crate::protocol::{Direction, ProbeRegistry};
 use pcap_evidence_core::capture::{CaptureIter, PacketMeta, ParseMode, RecordKind};
 use pcap_evidence_core::fragment::FragmentNotice;
 use pcap_evidence_core::pipeline::{
@@ -10,8 +11,9 @@ use pcap_evidence_core::sha256;
 use pcap_evidence_core::tcp::{FlowResult, OverlapPolicy};
 use pcap_evidence_core::wire::{ChecksumPolicy, Endpoint};
 use pcap_evidence_core::{Error, ErrorCode, Limits, Result};
-use pcap_evidence_protocols::dnp3::{self, Dnp3Result};
-use pcap_evidence_protocols::modbus::{self, ModbusResult, Role};
+use pcap_evidence_protocols::dnp3::Dnp3Result;
+use pcap_evidence_protocols::modbus::ModbusResult;
+use pcap_evidence_protocols::ProtocolId;
 
 mod ledger;
 
@@ -39,6 +41,15 @@ impl Default for Config {
     }
 }
 impl Config {
+    /// The configured server ports of a protocol: a reported selection hint, and
+    /// for Modbus the side that fixes the message role.
+    pub fn ports(&self, protocol: ProtocolId) -> &[u16] {
+        match protocol {
+            ProtocolId::Dnp3 => &self.dnp3_ports,
+            ProtocolId::Modbus => &self.modbus_ports,
+            _ => &[],
+        }
+    }
     pub fn validate(&self) -> Result<()> {
         self.limits.validate()?;
         if self.idle_timeout_ns <= 0 {
@@ -112,6 +123,25 @@ pub enum ApplicationData {
         error: Error,
     },
 }
+impl ApplicationData {
+    /// Whether the result carries a decode failure, a protocol issue or an
+    /// incomplete message.
+    pub fn has_diagnostics(&self) -> bool {
+        match self {
+            Self::Failed(_) | Self::ModbusFailed { .. } => true,
+            Self::Dnp3(d) => !d.issues().is_empty() || d.messages().iter().any(|m| !m.complete()),
+            Self::Modbus(m) => !m.issues.is_empty(),
+        }
+    }
+    /// The source packets of each decoded message, in message order.
+    pub fn message_packets(&self) -> Vec<Vec<PacketId>> {
+        match self {
+            Self::Dnp3(d) => d.messages().iter().map(|m| m.packets().to_vec()).collect(),
+            Self::Modbus(m) => m.messages.iter().map(|m| m.raw.packets()).collect(),
+            Self::Failed(_) | Self::ModbusFailed { .. } => Vec::new(),
+        }
+    }
+}
 #[derive(Clone, Debug)]
 pub struct ApplicationAnalysis {
     pub flow: usize,
@@ -130,6 +160,7 @@ pub struct Analysis {
     pub secret_blocks: usize,
     pub packets: Vec<PacketObservation>,
     flows: Vec<FlowResult>,
+    selections: Vec<crate::detection::Selection>,
     applications: Vec<ApplicationAnalysis>,
     pub datagrams: Vec<crate::datagram::DatagramAnalysis>,
     pub fragment_notices: Vec<FragmentNotice>,
@@ -161,6 +192,12 @@ impl Analysis {
     /// ```
     pub fn flows(&self) -> &[FlowResult] {
         &self.flows
+    }
+
+    /// The protocol selection made for each flow, in flow order. The report reads
+    /// it here; nothing recomputes it.
+    pub fn selections(&self) -> &[crate::detection::Selection] {
+        &self.selections
     }
 
     /// The application observations used to finalize the snapshot's transactions.
@@ -199,13 +236,7 @@ impl Analysis {
                         .flatten()
                         .any(|s| !s.gaps.is_empty() || !s.conflicts.is_empty())
             })
-            || self.applications.iter().any(|a| match &a.data {
-                ApplicationData::Failed(_) | ApplicationData::ModbusFailed { .. } => true,
-                ApplicationData::Dnp3(d) => {
-                    !d.issues().is_empty() || d.messages().iter().any(|m| !m.complete())
-                }
-                ApplicationData::Modbus(m) => !m.issues.is_empty(),
-            })
+            || self.applications.iter().any(|a| a.data.has_diagnostics())
     }
 }
 fn each_packet<F: FnMut(&mut PacketObservation)>(
@@ -318,7 +349,9 @@ pub fn analyze(input: &[u8], config: Config) -> Result<Analysis> {
         flows,
         ..
     } = ledger;
+    let registry = ProbeRegistry::applications()?;
     let mut applications = Vec::new();
+    let mut selections = Vec::with_capacity(flows.len());
     for flow in &flows {
         each_packet(&mut packets, &flow.outside_syn_span, |p| {
             p.disposition = Disposition::Rejected {
@@ -327,15 +360,13 @@ pub fn analyze(input: &[u8], config: Config) -> Result<Analysis> {
                     .into(),
             };
         })?;
-        let detected = crate::detection::classify_flow(flow, &config)?;
-        let dnp = detected.dnp3;
-        let modbus = detected.modbus;
+        let selection = crate::detection::classify(&registry, flow, &config)?;
         for direction in 0..2 {
             let stream = match &flow.streams[direction] {
                 Some(s) if !s.chunks.is_empty() => s,
                 _ => continue,
             };
-            let (protocol, data) = if dnp && modbus {
+            let (protocol, data) = if selection.ambiguous() {
                 (
                     "ambiguous",
                     ApplicationData::Failed(Error::new(
@@ -345,33 +376,17 @@ pub fn analyze(input: &[u8], config: Config) -> Result<Analysis> {
                         "multiple content/configuration interpretations remain unresolved",
                     )),
                 )
-            } else if dnp {
+            } else if let Some(index) = selection.single() {
+                let application = &registry.entries()[index];
                 (
-                    "dnp3",
-                    match dnp3::decode(stream, &config.limits) {
-                        Ok(d) => ApplicationData::Dnp3(d),
-                        Err(e) => ApplicationData::Failed(e),
-                    },
-                )
-            } else if modbus {
-                let a_server = config.modbus_ports.contains(&flow.key.a.port);
-                let b_server = config.modbus_ports.contains(&flow.key.b.port);
-                let role = if a_server == b_server {
-                    Role::Unknown
-                } else if (direction == 0 && a_server) || (direction == 1 && b_server) {
-                    Role::Response
-                } else {
-                    Role::Request
-                };
-                (
-                    "modbus",
-                    match modbus::decode(stream, role, &config.limits) {
-                        Ok(d) => ApplicationData::Modbus(d),
-                        Err(error) => ApplicationData::ModbusFailed {
-                            capture: identity,
-                            error,
-                        },
-                    },
+                    application.protocol(),
+                    application.decode(&Direction {
+                        capture: identity,
+                        flow,
+                        direction,
+                        stream,
+                        config: &config,
+                    }),
                 )
             } else {
                 continue;
@@ -383,6 +398,7 @@ pub fn analyze(input: &[u8], config: Config) -> Result<Analysis> {
                 data,
             });
         }
+        selections.push(selection);
     }
     let (transactions, correlation_error) =
         match crate::correlate::transactions_with_flows(&applications, &config.limits, &flows) {
@@ -404,6 +420,7 @@ pub fn analyze(input: &[u8], config: Config) -> Result<Analysis> {
         secret_blocks,
         packets,
         flows,
+        selections,
         applications,
         datagrams,
         fragment_notices: notices,
