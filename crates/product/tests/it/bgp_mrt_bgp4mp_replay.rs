@@ -8,6 +8,10 @@ use pcap_evidence_bgp::{
 };
 use pcap_evidence_core::depth::Limits;
 use pcap_evidence_core::{json::Json, sha256};
+use pcap_evidence_testkit::bgp::{
+    self, as_path_segment, attribute, mrt, prefix, Open, AS_PATH, AS_SEQUENCE, AS_TRANS,
+    ATOMIC_AGGREGATE, FLAG_OPTIONAL, FLAG_TRANSITIVE, LOCAL_PREF, MP_REACH_NLRI, NEXT_HOP, ORIGIN,
+};
 use pcap_evidence_testkit::scratch;
 use std::{fs, path::PathBuf, process::Command};
 
@@ -31,77 +35,71 @@ fn source(checkpoint_id: &str) -> MrtSource {
 }
 
 fn mrt_record(seconds: u32, record_type: u16, subtype: u16, body: &[u8]) -> Vec<u8> {
-    let mut out = Vec::new();
-    out.extend_from_slice(&seconds.to_be_bytes());
-    out.extend_from_slice(&record_type.to_be_bytes());
-    out.extend_from_slice(&subtype.to_be_bytes());
-    out.extend_from_slice(
-        &u32::try_from(body.len())
-            .expect("fixture length fits MRT")
-            .to_be_bytes(),
-    );
-    out.extend_from_slice(body);
-    out
+    mrt::record(seconds, record_type, subtype, body)
 }
 
 fn bgp_message(message_type: u8, payload: &[u8]) -> Vec<u8> {
-    let length = 19 + payload.len();
-    let mut out = vec![0xff; 16];
-    out.extend_from_slice(
-        &u16::try_from(length)
-            .expect("fixture fits BGP")
-            .to_be_bytes(),
-    );
-    out.push(message_type);
-    out.extend_from_slice(payload);
-    out
+    bgp::message(message_type, payload)
 }
 
+/// An OPEN from `actual_asn`. With `as4` the two-octet field holds AS_TRANS and the only
+/// optional parameter is the four-octet AS capability; otherwise there are none.
 fn open(actual_asn: u32, as4: bool, identifier: [u8; 4]) -> Vec<u8> {
-    let legacy_asn = if as4 { 23_456 } else { actual_asn as u16 };
-    let mut payload = vec![4];
-    payload.extend_from_slice(&legacy_asn.to_be_bytes());
-    payload.extend_from_slice(&90u16.to_be_bytes());
-    payload.extend_from_slice(&identifier);
     if as4 {
-        payload.push(8);
-        payload.extend_from_slice(&[2, 6, 65, 4]);
-        payload.extend_from_slice(&actual_asn.to_be_bytes());
+        Open::new(AS_TRANS, identifier)
+            .capabilities(&bgp::four_octet_as_capability(actual_asn))
+            .message()
     } else {
-        payload.push(0);
+        Open::new(two_octet(actual_asn), identifier).message()
     }
-    bgp_message(1, &payload)
 }
 
+fn two_octet(asn: u32) -> u16 {
+    u16::try_from(asn).expect("fixture ASN fits two octets")
+}
+
+/// A two-octet OPEN whose only capability has the unassigned code 99 and no value.
 fn open_with_unknown_capability(actual_asn: u32, identifier: [u8; 4]) -> Vec<u8> {
-    let mut message = open(actual_asn, false, identifier);
-    message[16..18].copy_from_slice(&33u16.to_be_bytes());
-    message[28] = 4;
-    message.extend_from_slice(&[2, 2, 99, 0]);
-    message
+    Open::new(two_octet(actual_asn), identifier)
+        .capabilities(&bgp::capability(99, &[]))
+        .message()
+}
+
+/// ORIGIN IGP, a one-number AS_SEQUENCE (65551 in four octets or 64512 in two) and
+/// NEXT_HOP 192.0.2.9.
+fn route_attributes(asn_width: u8) -> Vec<u8> {
+    let four_octet = asn_width == 4;
+    let asn = if four_octet { 65_551 } else { 64_512 };
+    [
+        attribute(FLAG_TRANSITIVE, ORIGIN, &[0]),
+        attribute(
+            FLAG_TRANSITIVE,
+            AS_PATH,
+            &as_path_segment(AS_SEQUENCE, four_octet, &[asn]),
+        ),
+        attribute(FLAG_TRANSITIVE, NEXT_HOP, &[192, 0, 2, 9]),
+    ]
+    .concat()
+}
+
+/// LOCAL_PREF 100.
+fn local_pref() -> Vec<u8> {
+    attribute(FLAG_TRANSITIVE, LOCAL_PREF, &100u32.to_be_bytes())
+}
+
+/// 198.51.100.0/24, behind ADD-PATH path identifier 7 when `add_path` is set.
+fn route_nlri(add_path: bool) -> Vec<u8> {
+    let mut nlri = if add_path {
+        7u32.to_be_bytes().to_vec()
+    } else {
+        Vec::new()
+    };
+    nlri.extend(prefix(24, &[198, 51, 100]));
+    nlri
 }
 
 fn update(asn_width: u8, add_path: bool) -> Vec<u8> {
-    let as_path_length = if asn_width == 4 { 6 } else { 4 };
-    let mut attributes = vec![0x40, 1, 1, 0, 0x40, 2, as_path_length, 2, 1];
-    if asn_width == 4 {
-        attributes.extend_from_slice(&65_551u32.to_be_bytes());
-    } else {
-        attributes.extend_from_slice(&64_512u16.to_be_bytes());
-    }
-    attributes.extend_from_slice(&[0x40, 3, 4, 192, 0, 2, 9]);
-    let mut payload = vec![0, 0];
-    payload.extend_from_slice(
-        &u16::try_from(attributes.len())
-            .expect("fixture attributes fit BGP")
-            .to_be_bytes(),
-    );
-    payload.extend_from_slice(&attributes);
-    if add_path {
-        payload.extend_from_slice(&7u32.to_be_bytes());
-    }
-    payload.extend_from_slice(&[24, 198, 51, 100]);
-    bgp_message(2, &payload)
+    bgp::update(&[], &route_attributes(asn_width), &route_nlri(add_path))
 }
 
 #[derive(Clone, Copy)]
@@ -121,6 +119,23 @@ impl Bgp4mpMetadata {
             interface_index,
         }
     }
+
+    /// The BGP4MP common fields: IPv4 peer 198.51.100.1, local 198.51.100.2, AS numbers in
+    /// `width` octets.
+    fn container(self) -> mrt::Bgp4mp {
+        let container = mrt::Bgp4mp::ipv4(
+            self.peer_asn,
+            self.local_asn,
+            [198, 51, 100, 1],
+            [198, 51, 100, 2],
+        )
+        .interface(self.interface_index);
+        if self.width == 2 {
+            container
+        } else {
+            container.as4()
+        }
+    }
 }
 
 fn state_record(
@@ -130,28 +145,12 @@ fn state_record(
     old: u16,
     new: u16,
 ) -> Vec<u8> {
-    let mut body = Vec::new();
-    if metadata.width == 2 {
-        body.extend_from_slice(
-            &u16::try_from(metadata.peer_asn)
-                .expect("fixture peer ASN fits")
-                .to_be_bytes(),
-        );
-        body.extend_from_slice(
-            &u16::try_from(metadata.local_asn)
-                .expect("fixture local ASN fits")
-                .to_be_bytes(),
-        );
-    } else {
-        body.extend_from_slice(&metadata.peer_asn.to_be_bytes());
-        body.extend_from_slice(&metadata.local_asn.to_be_bytes());
-    }
-    body.extend_from_slice(&metadata.interface_index.to_be_bytes());
-    body.extend_from_slice(&1u16.to_be_bytes());
-    body.extend_from_slice(&[198, 51, 100, 1, 198, 51, 100, 2]);
-    body.extend_from_slice(&old.to_be_bytes());
-    body.extend_from_slice(&new.to_be_bytes());
-    mrt_record(seconds, 16, subtype, &body)
+    mrt_record(
+        seconds,
+        mrt::BGP4MP,
+        subtype,
+        &metadata.container().state_change(old, new),
+    )
 }
 
 struct MessageRecordMetadata {
@@ -184,44 +183,27 @@ impl MessageRecordMetadata {
 }
 
 fn message_record(metadata: MessageRecordMetadata, message: &[u8]) -> Vec<u8> {
-    let mut body = Vec::new();
-    if let Some(microseconds) = metadata.microseconds {
-        body.extend_from_slice(&microseconds.to_be_bytes());
-    }
-    if metadata.bgp4mp.width == 2 {
-        body.extend_from_slice(
-            &u16::try_from(metadata.bgp4mp.peer_asn)
-                .expect("fixture peer ASN fits")
-                .to_be_bytes(),
-        );
-        body.extend_from_slice(
-            &u16::try_from(metadata.bgp4mp.local_asn)
-                .expect("fixture local ASN fits")
-                .to_be_bytes(),
-        );
-    } else {
-        body.extend_from_slice(&metadata.bgp4mp.peer_asn.to_be_bytes());
-        body.extend_from_slice(&metadata.bgp4mp.local_asn.to_be_bytes());
-    }
-    body.extend_from_slice(&metadata.bgp4mp.interface_index.to_be_bytes());
-    body.extend_from_slice(&1u16.to_be_bytes());
-    body.extend_from_slice(&[198, 51, 100, 1, 198, 51, 100, 2]);
-    body.extend_from_slice(message);
-    let message_subtype = if metadata.locally_generated {
-        if metadata.bgp4mp.width == 2 {
-            6
-        } else {
-            7
-        }
-    } else {
-        metadata.subtype
+    let body = metadata.bgp4mp.container().message(message);
+    let message_subtype = match (metadata.locally_generated, metadata.bgp4mp.width) {
+        (true, 2) => mrt::MESSAGE_LOCAL,
+        (true, _) => mrt::MESSAGE_AS4_LOCAL,
+        (false, _) => metadata.subtype,
     };
-    mrt_record(
-        metadata.seconds,
-        metadata.record_type,
-        message_subtype,
-        &body,
-    )
+    match metadata.microseconds {
+        Some(microseconds) => mrt::record_et(
+            metadata.seconds,
+            microseconds,
+            metadata.record_type,
+            message_subtype,
+            &body,
+        ),
+        None => mrt_record(
+            metadata.seconds,
+            metadata.record_type,
+            message_subtype,
+            &body,
+        ),
+    }
 }
 
 fn established_flow(message_subtype: u16, add_path_wire: bool, microseconds: u32) -> Vec<u8> {
@@ -240,19 +222,22 @@ fn established_flow_with_as4_capability(
         microseconds,
         force_as4_capability,
         false,
+        &[],
     )
 }
 
 fn established_flow_with_unknown_capability() -> Vec<u8> {
-    established_flow_with_options(1, false, 654_321, false, true)
+    established_flow_with_options(1, false, 654_321, false, true, &[])
 }
 
+/// `extra_attributes` follow the three [`route_attributes`] in the final UPDATE.
 fn established_flow_with_options(
     message_subtype: u16,
     add_path_wire: bool,
     microseconds: u32,
     force_as4_capability: bool,
     unknown_capability: bool,
+    extra_attributes: &[u8],
 ) -> Vec<u8> {
     let width = if matches!(message_subtype, 1 | 8) {
         2
@@ -336,7 +321,11 @@ fn established_flow_with_options(
             6,
         ),
     ];
-    let update = update(width, add_path_wire);
+    let update = bgp::update(
+        &[],
+        &[route_attributes(width), extra_attributes.to_vec()].concat(),
+        &route_nlri(add_path_wire),
+    );
     let update_record = message_record(
         MessageRecordMetadata::new(
             Bgp4mpMetadata::new(width, peer_asn, local_asn, 7),
@@ -353,13 +342,20 @@ fn established_flow_with_options(
 }
 
 fn two_generation_fixture() -> Vec<u8> {
+    two_generation_fixture_with(&[])
+}
+
+/// Two established four-octet generations separated by a NOTIFICATION; each generation's
+/// UPDATE carries `extra_attributes` after the three [`route_attributes`].
+fn two_generation_fixture_with(extra_attributes: &[u8]) -> Vec<u8> {
     let metadata = Bgp4mpMetadata::new(4, 65_551, 65_552, 7);
-    let mut bytes = established_flow(4, false, 654_321);
+    let flow = || established_flow_with_options(4, false, 654_321, false, false, extra_attributes);
+    let mut bytes = flow();
     bytes.extend(message_record(
         MessageRecordMetadata::new(metadata, 16, 4, 25, None, false),
         &bgp_message(3, &[6, 0]),
     ));
-    bytes.extend(established_flow(4, false, 654_321));
+    bytes.extend(flow());
     bytes.extend(state_record(metadata, 5, 10, 6, 1));
     bytes
 }
@@ -1032,11 +1028,17 @@ fn feedback_malformed_state_metadata_is_scoped_and_unsupported_opaque_is_exclude
         assert_eq!(archive.state.observations().len(), 3);
         feedback_fresh_selection(&path, &archive, 2);
     }
-    let mut unsupported_afi = message_record(
-        MessageRecordMetadata::new(metadata, 16, 4, 0, None, false),
-        &[],
+    // AFI 25 with IPv4-sized addresses and an empty message.
+    let unsupported_afi = mrt_record(
+        0,
+        mrt::BGP4MP,
+        mrt::MESSAGE_AS4,
+        &mrt::Bgp4mp {
+            afi: 25,
+            ..metadata.container()
+        }
+        .message(&[]),
     );
-    unsupported_afi[22..24].copy_from_slice(&25u16.to_be_bytes());
     for (case, unsupported) in [
         ("subtype", mrt_record(0, 16, 12, &[0])),
         ("afi", unsupported_afi),
@@ -1052,25 +1054,53 @@ fn feedback_malformed_state_metadata_is_scoped_and_unsupported_opaque_is_exclude
     }
 }
 
-fn unsupported_rib_fixture() -> (Vec<u8>, Vec<u8>) {
-    let mut peer_table = vec![
-        192, 0, 2, 1, 0, 1, b'v', 0, 1, 2, 192, 0, 2, 2, 203, 0, 113, 9,
-    ];
-    peer_table.extend_from_slice(&65_551u32.to_be_bytes());
-    let peer_record = mrt_record(10, 13, 1, &peer_table);
+/// ORIGIN IGP, AS_SEQUENCE `[asn]` in four octets, NEXT_HOP `next_hop`.
+fn rib_attributes(asn: u32, next_hop: [u8; 4]) -> Vec<u8> {
+    [
+        attribute(FLAG_TRANSITIVE, ORIGIN, &[0]),
+        attribute(
+            FLAG_TRANSITIVE,
+            AS_PATH,
+            &as_path_segment(AS_SEQUENCE, true, &[asn]),
+        ),
+        attribute(FLAG_TRANSITIVE, NEXT_HOP, &next_hop),
+    ]
+    .concat()
+}
 
-    let mut attributes = vec![0x40, 1, 1, 0, 0x40, 2, 6, 2, 1];
-    attributes.extend_from_slice(&65_551u32.to_be_bytes());
-    attributes.extend_from_slice(&[0x40, 3, 4, 192, 0, 2, 9]);
+/// A RIB_IPV4_UNICAST record at second 11: sequence 7, 10.0.0.0/8, one entry from peer 0
+/// originated at 10.
+fn rib_record(attributes: &[u8]) -> Vec<u8> {
+    mrt_record(
+        11,
+        mrt::TABLE_DUMP_V2,
+        mrt::RIB_IPV4_UNICAST,
+        &mrt::rib(7, &prefix(8, &[10]), &[mrt::rib_entry(0, 10, attributes)]),
+    )
+}
+
+fn unsupported_rib_fixture() -> (Vec<u8>, Vec<u8>) {
+    // Collector 192.0.2.1, view "v", one four-octet IPv4 peer.
+    let peer_table = mrt::peer_index_table(
+        [192, 0, 2, 1],
+        b"v",
+        &[mrt::peer_entry(
+            mrt::PEER_AS4,
+            [192, 0, 2, 2],
+            &[203, 0, 113, 9],
+            65_551,
+        )],
+    );
+    let peer_record = mrt_record(10, mrt::TABLE_DUMP_V2, mrt::PEER_INDEX_TABLE, &peer_table);
+
     // Unknown optional-transitive attribute: retain the RIB source evidence,
     // but do not project an incomplete route candidate.
-    attributes.extend_from_slice(&[0xc0, 99, 1, 42]);
-
-    let mut rib = vec![0, 0, 0, 7, 8, 10, 0, 1, 0, 0];
-    rib.extend_from_slice(&10u32.to_be_bytes());
-    rib.extend_from_slice(&(attributes.len() as u16).to_be_bytes());
-    rib.extend_from_slice(&attributes);
-    let rib_record = mrt_record(11, 13, 2, &rib);
+    let attributes = [
+        rib_attributes(65_551, [192, 0, 2, 9]),
+        attribute(FLAG_OPTIONAL | FLAG_TRANSITIVE, 99, &[42]),
+    ]
+    .concat();
+    let rib_record = rib_record(&attributes);
 
     ([peer_record, rib_record].concat(), attributes)
 }
@@ -2201,11 +2231,8 @@ fn withdrawal(path_id: Option<u32>) -> Vec<u8> {
     if let Some(path_id) = path_id {
         withdrawn.extend_from_slice(&path_id.to_be_bytes());
     }
-    withdrawn.extend_from_slice(&[24, 198, 51, 100]);
-    let mut payload = (withdrawn.len() as u16).to_be_bytes().to_vec();
-    payload.extend(withdrawn);
-    payload.extend_from_slice(&[0, 0]);
-    bgp_message(2, &payload)
+    withdrawn.extend(prefix(24, &[198, 51, 100]));
+    bgp::update(&withdrawn, &[], &[])
 }
 
 #[test]
@@ -2704,16 +2731,12 @@ fn cli_malformed_source_roundtrip_keeps_exact_ranges_and_quarantined_rib() {
     }
 }
 
-fn continuity_internal_update(local_pref: bool) -> Vec<u8> {
-    let mut wire = update(4, false);
-    if local_pref {
-        let attrs = u16::from_be_bytes([wire[21], wire[22]]) as usize;
-        wire.splice(23 + attrs..23 + attrs, [0x40, 5, 4, 0, 0, 0, 100]);
-        wire[21..23].copy_from_slice(&((attrs + 7) as u16).to_be_bytes());
-        let length = wire.len() as u16;
-        wire[16..18].copy_from_slice(&length.to_be_bytes());
+fn continuity_internal_update(with_local_pref: bool) -> Vec<u8> {
+    let mut attributes = route_attributes(4);
+    if with_local_pref {
+        attributes.extend(local_pref());
     }
-    wire
+    bgp::update(&[], &attributes, &route_nlri(false))
 }
 fn continuity_internal_message(interface: u16, local_pref: bool) -> Vec<u8> {
     message_record(
@@ -2936,51 +2959,25 @@ fn opaque_mrt_multiprotocol_payload_and_stronger_dispositions_keep_distinct_sema
 }
 
 fn continuity_opaque_mp_reach(conventional: bool) -> Vec<u8> {
-    let mut wire = continuity_internal_update(true);
-    let attrs = u16::from_be_bytes([wire[21], wire[22]]) as usize;
-    let mp = [0x80, 14, 13, 0, 1, 1, 4, 192, 0, 2, 9, 0, 24, 198, 51, 100];
-    wire.splice(23 + attrs..23 + attrs, mp);
-    wire[21..23].copy_from_slice(&((attrs + mp.len()) as u16).to_be_bytes());
-    if !conventional {
-        wire.truncate(23 + attrs + mp.len());
-    }
-    let length = wire.len() as u16;
-    wire[16..18].copy_from_slice(&length.to_be_bytes());
-    wire
+    // MP_REACH_NLRI for IPv4 unicast: next hop 192.0.2.9, no SNPA, 198.51.100.0/24.
+    let mp_reach = attribute(
+        FLAG_OPTIONAL,
+        MP_REACH_NLRI,
+        &[0, 1, 1, 4, 192, 0, 2, 9, 0, 24, 198, 51, 100],
+    );
+    let attributes = [route_attributes(4), local_pref(), mp_reach].concat();
+    let nlri = if conventional {
+        route_nlri(false)
+    } else {
+        Vec::new()
+    };
+    bgp::update(&[], &attributes, &nlri)
 }
 
 // This CLI witness explicitly requests internal replay and must therefore
 // supply LOCAL_PREF on both generations' valid announcements.
 fn continuity_internal_cli_fixture() -> Vec<u8> {
-    let mut bytes = two_generation_fixture();
-    let mut at = 0;
-    while at < bytes.len() {
-        let record_type = u16::from_be_bytes(bytes[at + 4..at + 6].try_into().unwrap());
-        let subtype = u16::from_be_bytes(bytes[at + 6..at + 8].try_into().unwrap());
-        let mut body_length =
-            u32::from_be_bytes(bytes[at + 8..at + 12].try_into().unwrap()) as usize;
-        if matches!(subtype, 4 | 7) {
-            let message = at + 12 + usize::from(record_type == 17) * 4 + 20;
-            if bytes[message + 18] == 2 {
-                let attrs =
-                    u16::from_be_bytes(bytes[message + 21..message + 23].try_into().unwrap())
-                        as usize;
-                bytes.splice(
-                    message + 23 + attrs..message + 23 + attrs,
-                    [0x40, 5, 4, 0, 0, 0, 100],
-                );
-                bytes[message + 21..message + 23]
-                    .copy_from_slice(&((attrs + 7) as u16).to_be_bytes());
-                let length =
-                    u16::from_be_bytes(bytes[message + 16..message + 18].try_into().unwrap());
-                bytes[message + 16..message + 18].copy_from_slice(&(length + 7).to_be_bytes());
-                body_length += 7;
-                bytes[at + 8..at + 12].copy_from_slice(&(body_length as u32).to_be_bytes());
-            }
-        }
-        at += 12 + body_length;
-    }
-    bytes
+    two_generation_fixture_with(&local_pref())
 }
 
 #[test]
@@ -3527,11 +3524,11 @@ fn identical_repeated_receiver_open_qualifies_enhanced_refresh_sender_layout() {
             [198, 51, 100, 2],
             [198, 51, 100, if changed { 3 } else { 2 }],
         ] {
-            let mut receiver = open(65_552, true, identifier);
-            receiver[28] += 4;
-            receiver.extend_from_slice(&[2, 2, 70, 0]);
-            let length = receiver.len() as u16;
-            receiver[16..18].copy_from_slice(&length.to_be_bytes());
+            // A second Capabilities parameter: Enhanced Route Refresh (70), no value.
+            let receiver = Open::new(AS_TRANS, identifier)
+                .capabilities(&bgp::four_octet_as_capability(65_552))
+                .capabilities(&bgp::capability(70, &[]))
+                .message();
             bytes.extend(message_record(
                 MessageRecordMetadata::new(metadata, 16, 4, 2, None, true),
                 &receiver,
@@ -3890,10 +3887,11 @@ fn native_mrt_versions_bind_exact_observation_occurrence_and_route_ordinal() {
     let options = bgp_mrt_store::MrtReplayOptions {
         peer_relationship: Some(PeerRelationship::Internal),
     };
-    let mut wire = continuity_internal_update(true);
-    wire.extend_from_slice(&[24, 198, 51, 101]);
-    let length = wire.len() as u16;
-    wire[16..18].copy_from_slice(&length.to_be_bytes());
+    let wire = bgp::update(
+        &[],
+        &[route_attributes(4), local_pref()].concat(),
+        &[route_nlri(false), prefix(24, &[198, 51, 101])].concat(),
+    );
     let update = message_record(
         MessageRecordMetadata::new(
             Bgp4mpMetadata::new(4, 65_551, 65_552, 7),
@@ -4026,12 +4024,14 @@ fn delay_open_and_sender_keepalive_preserve_negotiation_on_fresh_replay() {
 #[test]
 fn atomic_aggregate_uses_first_accepted_occurrence_on_fresh_replay() {
     let scratch = Scratch::new();
+    // ATOMIC_AGGREGATE is valid only with an empty value.
+    let atomic = |value: &[u8]| attribute(FLAG_TRANSITIVE, ATOMIC_AGGREGATE, value);
     for (index, (extra, expected)) in [
         (vec![], false),
-        (vec![0x40, 6, 0], true),
-        (vec![0x40, 6, 1, 0], false),
-        (vec![0x40, 6, 1, 0, 0x40, 6, 0], false),
-        (vec![0x40, 6, 0, 0x40, 6, 1, 0], true),
+        (atomic(&[]), true),
+        (atomic(&[0]), false),
+        ([atomic(&[0]), atomic(&[])].concat(), false),
+        ([atomic(&[]), atomic(&[0])].concat(), true),
     ]
     .into_iter()
     .enumerate()
@@ -4040,12 +4040,11 @@ fn atomic_aggregate_uses_first_accepted_occurrence_on_fresh_replay() {
         let batch = MrtBatch::parse(&flow, source("atomic"), &MrtLimits::default()).unwrap();
         let end = batch.records.last().unwrap().offset as usize;
         let mut bytes = flow[..end].to_vec();
-        let mut raw = update(2, false);
-        let attr_len = u16::from_be_bytes([raw[21], raw[22]]) as usize;
-        raw.splice(23 + attr_len..23 + attr_len, extra.clone());
-        raw[21..23].copy_from_slice(&((attr_len + extra.len()) as u16).to_be_bytes());
-        let total = raw.len() as u16;
-        raw[16..18].copy_from_slice(&total.to_be_bytes());
+        let raw = bgp::update(
+            &[],
+            &[route_attributes(2), extra.clone()].concat(),
+            &route_nlri(false),
+        );
         bytes.extend(message_record(
             MessageRecordMetadata::new(
                 Bgp4mpMetadata::new(2, 64_512, 64_513, 7),
@@ -4122,13 +4121,14 @@ fn invalid_rib_values_preserve_sealed_evidence_and_valid_neighbor() {
     let (bytes, _) = unsupported_rib_fixture();
     let batch = MrtBatch::parse(&bytes, source("rib-values"), &MrtLimits::default()).unwrap();
     let start = batch.records[1].offset as usize;
-    let mut valid = bytes[start..bytes.len() - 4].to_vec();
-    let body_len = (valid.len() - 12) as u32;
-    valid[8..12].copy_from_slice(&body_len.to_be_bytes());
-    valid[26..28].copy_from_slice(&20u16.to_be_bytes());
-    for (index, (at, value)) in [(37, [0; 4]), (44, [224, 0, 0, 1])].into_iter().enumerate() {
-        let mut invalid = valid.clone();
-        invalid[at..at + 4].copy_from_slice(&value);
+    // The fixture's RIB record without its unknown attribute, then with AS number 0 in
+    // the AS_PATH or a multicast NEXT_HOP.
+    let valid = rib_record(&rib_attributes(65_551, [192, 0, 2, 9]));
+    for (index, (asn, next_hop)) in [(0, [192, 0, 2, 9]), (65_551, [224, 0, 0, 1])]
+        .into_iter()
+        .enumerate()
+    {
+        let invalid = rib_record(&rib_attributes(asn, next_hop));
         let raw = [bytes[..start].to_vec(), invalid.clone(), valid.clone()].concat();
         let path = scratch.file(&format!("rib-values-{index}"));
         let archive = import(&path, &raw, "rib-values");
