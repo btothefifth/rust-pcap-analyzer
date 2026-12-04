@@ -30,7 +30,10 @@ The no-overwrite import command requires a new workspace:
     pcap-depth bgp import-mrt dump.mrt --workspace mrt-run \
       --source-id collector-a --checkpoint dump-2026-09-22
 
-It publishes `mrt-run/bgp.mrt` and `mrt-run/receipt.json`. The optional
+It publishes `mrt-run/bgp.mrt` and `mrt-run/receipt.json`. The workspace is
+created only after the source has been parsed, replayed and sealed, so a
+rejected source leaves no workspace and the same command can be rerun; the
+same holds for `bgp import-bmp`. The optional
 `--max-mrt-bytes` cap cannot exceed 64 MiB in this version, and
 `--max-journal-bytes` bounds the sealed output. Larger sources must be split at
 valid MRT record boundaries and imported as distinct checkpoints.

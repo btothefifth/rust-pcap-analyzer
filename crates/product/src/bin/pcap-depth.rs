@@ -371,10 +371,7 @@ fn import_mrt(v: &[String]) -> Result<()> {
         return Err(usage());
     }
     let bytes = deep::bgp_mrt_store::read_source(&input, max_mrt)?;
-    fs::create_dir(&workspace)?;
-    let partial = workspace.join("bgp.mrt.partial");
-    let archive = deep::bgp_mrt_store::create_with_options(
-        &partial,
+    let prepared = deep::bgp_mrt_store::prepare(
         &bytes,
         deep::bgp_mrt::MrtSource {
             source_id,
@@ -385,6 +382,9 @@ fn import_mrt(v: &[String]) -> Result<()> {
         limits,
         deep::bgp_mrt_store::MrtReplayOptions { peer_relationship },
     )?;
+    fs::create_dir(&workspace)?;
+    let partial = workspace.join("bgp.mrt.partial");
+    let archive = prepared.write_new(&partial)?;
     let receipt = Json::object([
         ("schema", "pcap-evidence.bgp.mrt-import-receipt.v2".into()),
         ("store", archive.receipt.json()),
@@ -474,10 +474,7 @@ fn import_bmp(v: &[String]) -> Result<()> {
     let profile = Profile::for_source(max_bmp).ok_or_else(usage)?;
     let (bmp_limits, limits) = (profile.bmp()?, profile.state()?);
     let bytes = deep::bgp_bmp_store::read_source(&input, max_bmp)?;
-    fs::create_dir(&workspace)?;
-    let partial = workspace.join("bgp.bmp.partial");
-    let archive = deep::bgp_bmp_store::create_with_options(
-        &partial,
+    let prepared = deep::bgp_bmp_store::prepare(
         &bytes,
         source,
         max_store,
@@ -485,6 +482,9 @@ fn import_bmp(v: &[String]) -> Result<()> {
         limits.clone(),
         deep::bgp_bmp_store::BmpReplayOptions { peer_relationship },
     )?;
+    fs::create_dir(&workspace)?;
+    let partial = workspace.join("bgp.bmp.partial");
+    let archive = prepared.write_new(&partial)?;
     let receipt = Json::object([
         ("schema", "pcap-evidence.bgp.bmp-import-receipt.v1".into()),
         ("store", archive.receipt.json()),

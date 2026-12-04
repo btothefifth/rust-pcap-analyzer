@@ -829,6 +829,59 @@ fn bgp_pcap_depth_emits_normalized_route_evidence() {
     fs::remove_dir_all(root).expect("remove isolated test workspace");
 }
 
+/// Named fix: `bgp import-mrt` and `bgp import-bmp` create the workspace only
+/// after the input was accepted, so a rejected import leaves nothing behind
+/// and the same command succeeds once the input is fixed.
+#[test]
+fn rejected_import_leaves_no_workspace_and_a_retry_succeeds() {
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("clock after epoch")
+        .as_nanos();
+    let root = std::env::temp_dir().join(format!(
+        "pcap-evidence-depth-retry-{}-{nonce}",
+        std::process::id()
+    ));
+    fs::create_dir(&root).expect("create isolated test root");
+    for command in ["import-mrt", "import-bmp"] {
+        let input = root.join(format!("{command}.source"));
+        let workspace = root.join(format!("{command}.workspace"));
+        let import = || {
+            Command::new(env!("CARGO_BIN_EXE_pcap-depth"))
+                .args([
+                    "bgp",
+                    command,
+                    input.to_str().expect("source path is UTF-8"),
+                    "--workspace",
+                    workspace.to_str().expect("workspace path is UTF-8"),
+                    "--source-id",
+                    "collector-a",
+                    "--checkpoint",
+                    "dump-7",
+                ])
+                .output()
+                .expect("import process runs")
+        };
+        // Neither an MRT record nor a BMP message: rejected while parsing.
+        fs::write(&input, [0xffu8; 64]).expect("write malformed source");
+        let rejected = import();
+        assert_eq!(rejected.status.code(), Some(4), "{command}");
+        assert!(!workspace.exists(), "{command} left a workspace behind");
+        if command == "import-mrt" {
+            fs::write(&input, mrt_fixture()).expect("write MRT source");
+            let retried = import();
+            assert!(
+                retried.status.success(),
+                "retry failed: {}",
+                String::from_utf8_lossy(&retried.stderr)
+            );
+            assert!(workspace.join("bgp.mrt").is_file());
+            assert!(workspace.join("receipt.json").is_file());
+        }
+    }
+    fs::remove_dir_all(root).expect("remove isolated test root");
+}
+
 #[test]
 fn bgp_mrt_cli_persists_replays_queries_and_exports_source_bound_candidates() {
     let nonce = SystemTime::now()
