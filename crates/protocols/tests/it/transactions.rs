@@ -1,0 +1,166 @@
+//! The DNP3 and Modbus rules of the one transaction correlator.
+use pcap_evidence_core::provenance::{EvidenceBytes, PacketId};
+use pcap_evidence_core::tcp::{StreamChunk, StreamResult};
+use pcap_evidence_core::Limits;
+use pcap_evidence_protocols::dnp3::pairing::{Dnp3Pairing, MessageAt};
+use pcap_evidence_protocols::dnp3::{self, Dnp3Result};
+use pcap_evidence_protocols::modbus::pairing::ModbusPairing;
+use pcap_evidence_protocols::modbus::{ModbusMessage, Role};
+use pcap_evidence_protocols::transaction::{
+    correlate, Budget, Context, Input, Pairing, Transaction, Verdict,
+};
+use pcap_evidence_testkit::{dnp3 as frames, modbus};
+
+const MASTER: u16 = 1;
+const OUTSTATION: u16 = 10;
+
+fn bytes(data: &[u8], frame: u64) -> EvidenceBytes {
+    EvidenceBytes::from_packet(
+        data,
+        PacketId {
+            capture: [7; 32],
+            frame,
+            record_offset: 24 * frame,
+        },
+        54,
+    )
+}
+
+fn context(direction: usize) -> Context {
+    Context {
+        flow: 0,
+        direction,
+        ambiguous: false,
+        transport_loss: false,
+        boundary_verified: true,
+    }
+}
+
+/// One DNP3 application message in one link frame. A request travels from the
+/// master (link DIR set), anything else from the outstation.
+fn dnp3_decode(function: u8, sequence: u8, unsolicited: bool, frame: u64) -> Dnp3Result {
+    let request = function < 0x81 && function != 0;
+    let mut user = vec![0xc0 | (sequence & 0x3f)];
+    let control = 0xc0 | (u8::from(unsolicited) << 4) | (sequence & 0x0f);
+    user.extend_from_slice(&[control, function]);
+    if !request && function != 0 {
+        user.extend_from_slice(&[0, 0]); // IIN
+    }
+    if function == 1 {
+        user.extend_from_slice(&[0x3c, 0x02, 0x06]); // class 1 data
+    }
+    let wire = if request || (function == 0 && !unsolicited) {
+        frames::link_frame(0xc4, OUTSTATION, MASTER, &user)
+    } else {
+        frames::link_frame(0x44, MASTER, OUTSTATION, &user)
+    };
+    let stream = StreamResult {
+        base_sequence: None,
+        anchored_by_syn: true,
+        chunks: vec![StreamChunk {
+            offset: 0,
+            bytes: bytes(&wire, frame),
+        }],
+        gaps: vec![],
+        conflicts: vec![],
+        duplicate_observed_bytes: 0,
+    };
+    let result = dnp3::decode(&stream, &Limits::default()).expect("DNP3 decode");
+    assert_eq!(result.messages().len(), 1, "one message per decode");
+    result
+}
+
+fn run_dnp3(
+    decodes: &[(&Dnp3Result, Context)],
+) -> Vec<Transaction<dnp3::pairing::Key, usize, usize>> {
+    let inputs: Vec<Input<'_, Dnp3Pairing, usize>> = decodes
+        .iter()
+        .enumerate()
+        .map(|(reference, (result, context))| Input {
+            context: *context,
+            message: MessageAt { result, index: 0 },
+            reference,
+        })
+        .collect();
+    let limits = Limits::default();
+    correlate(
+        &Dnp3Pairing,
+        &inputs,
+        &[],
+        |r| *r,
+        &mut Budget::new(&limits),
+    )
+    .unwrap()
+}
+
+fn dnp3_verdicts(decodes: &[(&Dnp3Result, Context)]) -> Vec<Verdict> {
+    run_dnp3(decodes).iter().map(|t| t.verdict).collect()
+}
+
+#[test]
+fn dnp3_request_and_response_pair_and_an_unverified_boundary_qualifies_the_pair() {
+    let request = dnp3_decode(1, 3, false, 1);
+    let response = dnp3_decode(0x81, 3, false, 2);
+    let pair = run_dnp3(&[(&request, context(0)), (&response, context(1))]);
+    assert_eq!(pair.len(), 1);
+    assert_eq!(pair[0].verdict, Verdict::Pair);
+    assert_eq!(pair[0].key.to_string(), "1:10:3");
+    assert_eq!(
+        (pair[0].requests.clone(), pair[0].responses.clone()),
+        (vec![0], vec![1])
+    );
+    let mut midstream = context(1);
+    midstream.boundary_verified = false;
+    assert_eq!(
+        dnp3_verdicts(&[(&request, context(0)), (&response, midstream)]),
+        [Verdict::PairUnverifiedBoundary]
+    );
+}
+
+fn modbus_message(transaction: u16, pdu: &[u8], role: Role, frame: u64) -> ModbusMessage {
+    let raw = bytes(&modbus::adu(transaction, 1, pdu), frame);
+    ModbusMessage::from_adu(raw, role, 0, true).expect("Modbus ADU")
+}
+
+fn run_modbus(messages: &[(&ModbusMessage, Context)]) -> Vec<Verdict> {
+    let inputs: Vec<Input<'_, ModbusPairing, usize>> = messages
+        .iter()
+        .enumerate()
+        .map(|(reference, (message, context))| Input {
+            context: *context,
+            message: *message,
+            reference,
+        })
+        .collect();
+    let limits = Limits::default();
+    correlate(
+        &ModbusPairing,
+        &inputs,
+        &[],
+        |r| *r,
+        &mut Budget::new(&limits),
+    )
+    .unwrap()
+    .iter()
+    .map(|t| t.verdict)
+    .collect()
+}
+
+const READ: [u8; 5] = [3, 0, 8, 0, 1];
+const DATA: [u8; 4] = [3, 2, 0, 42];
+
+#[test]
+fn modbus_pairs_agree_on_their_summaries() {
+    let request = modbus_message(5, &READ, Role::Request, 1);
+    let response = modbus_message(5, &DATA, Role::Response, 2);
+    assert_eq!(
+        run_modbus(&[(&request, context(0)), (&response, context(1))]),
+        [Verdict::Pair]
+    );
+    let wrong = modbus_message(5, &[3, 4, 0, 42, 0, 1], Role::Response, 2);
+    assert_eq!(
+        run_modbus(&[(&request, context(0)), (&wrong, context(1))]),
+        [Verdict::Inconsistent]
+    );
+    assert!(ModbusPairing.reuse_is_ambiguous());
+}

@@ -98,7 +98,11 @@ fn v1_vocabulary(protocol: &'static str, verdict: Verdict) -> (&'static str, &'s
         ),
         Verdict::PairUnverifiedBoundary => (
             "candidate_unverified_boundary",
-            "midstream_mbap_alignment_not_independently_proven",
+            if dnp3 {
+                "stream_start_boundary_not_verified"
+            } else {
+                "midstream_mbap_alignment_not_independently_proven"
+            },
         ),
         Verdict::Inconsistent => (
             "inconsistent_response",
@@ -162,6 +166,20 @@ pub(crate) fn transactions_with_flows(
     let mut modbus = Vec::new();
     let mut competitors = Vec::new();
     for (ai, application) in applications.iter().enumerate() {
+        let flow = flows.get(application.flow);
+        // Without flows (the public `transactions`) transport is not checked.
+        let boundary_verified = flow.is_none_or(|flow| {
+            flow.reconstruction_errors.is_empty()
+                && flow
+                    .streams
+                    .get(application.direction)
+                    .and_then(Option::as_ref)
+                    .is_some_and(|stream| {
+                        stream.anchored_by_syn
+                            && stream.gaps.is_empty()
+                            && stream.conflicts.is_empty()
+                    })
+        });
         let context = |protocol: ProtocolId, transport_loss: bool| Context {
             flow: application.flow,
             // A protocol label that disagrees with the data leaves the direction unknown.
@@ -172,7 +190,9 @@ pub(crate) fn transactions_with_flows(
             },
             ambiguous: false,
             transport_loss,
-            boundary_verified: true,
+            // The stream engine's rule: a SYN anchor and no gap, conflict or
+            // reconstruction error. Modbus messages carry their own boundary.
+            boundary_verified,
         };
         match &application.data {
             ApplicationData::Dnp3(result) => {
@@ -196,9 +216,8 @@ pub(crate) fn transactions_with_flows(
                         witness: Some((ai, "issue", *index)),
                     });
                 }
-                let discontinuous = flows
-                    .get(application.flow)
-                    .is_some_and(pcap_evidence_core::tcp::FlowResult::has_transport_loss);
+                let discontinuous =
+                    flow.is_some_and(pcap_evidence_core::tcp::FlowResult::has_transport_loss);
                 for (mi, message) in result.messages.iter().enumerate() {
                     modbus.push(Input {
                         context: context(ProtocolId::Modbus, discontinuous),
