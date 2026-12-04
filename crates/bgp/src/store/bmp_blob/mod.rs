@@ -7,9 +7,10 @@ use crate::session::observer::SourcePartition;
 use crate::util::value_at;
 use crate::wire::PeerRelationship;
 use pcap_evidence_core::depth::{bad, Limits};
+use pcap_evidence_core::sealed::{self, Fault, LabelPolicy};
 use pcap_evidence_core::{json::Json, sha256, Error, ErrorCode, Result};
-use std::fs::{File, OpenOptions};
-use std::io::{Read, Write};
+use std::fs::File;
+use std::io::Read;
 use std::path::Path;
 mod output;
 
@@ -205,7 +206,7 @@ pub fn create_with_options(
 ) -> Result<BmpReplayArchive> {
     limits.validate()?;
     bmp_limits.validate()?;
-    let size = encoded_size(
+    let size = STORE.encoded_size(
         input.len(),
         source.source_id.len(),
         source.checkpoint_id.len(),
@@ -214,28 +215,9 @@ pub fn create_with_options(
         return Err(Error::limit("bmp_store_disk"));
     }
     let batch = BmpBatch::parse(input, source.clone(), &bmp_limits)?;
-    let mut header = Vec::new();
-    let header_size = size - input.len() - 32;
-    header
-        .try_reserve_exact(header_size)
-        .map_err(|_| Error::limit("bmp_store_header"))?;
-    header.extend_from_slice(MAGIC);
-    header.extend_from_slice(&VERSION.to_le_bytes());
-    put_text(&mut header, &source.source_id)?;
-    put_text(&mut header, &source.checkpoint_id)?;
-    header.extend_from_slice(&(input.len() as u64).to_le_bytes());
-    header.extend_from_slice(&sha256::digest(input));
-    let mut digest = sha256::Sha256::new();
-    digest.update(SEAL_DOMAIN);
-    digest.update(&header);
-    digest.update(input);
-    let terminal = digest.finalize();
-    let archive = build_archive(batch, terminal, &bmp_limits, limits, options)?;
-    let mut file = OpenOptions::new().write(true).create_new(true).open(path)?;
-    file.write_all(&header)?;
-    file.write_all(input)?;
-    file.write_all(&terminal)?;
-    file.sync_all()?;
+    let sealed = STORE.seal(&source.source_id, &source.checkpoint_id, input)?;
+    let archive = build_archive(batch, sealed.terminal(), &bmp_limits, limits, options)?;
+    sealed.write_new(path, input)?;
     Ok(archive)
 }
 pub fn replay(
@@ -261,89 +243,25 @@ pub fn replay_with_options(
 ) -> Result<BmpReplayArchive> {
     limits.validate()?;
     bmp_limits.validate()?;
+    let bounds = bounds(&bmp_limits);
     let mut file = File::open(path)?;
     let metadata = file.metadata()?;
-    let max_envelope = encoded_size(bmp_limits.input_bytes, 1024, 1024)?;
+    let max_envelope = STORE.envelope(&bounds)?;
     if !metadata.is_file() || metadata.len() > maximum || metadata.len() > max_envelope as u64 {
         return Err(Error::limit("bmp_store_disk"));
     }
     let size = usize::try_from(metadata.len()).map_err(|_| Error::limit("bmp_store_disk"))?;
     let bytes = read_snapshot(&mut file, size)?;
-    if bytes.len() < 90 + 2 + 1 {
-        return Err(Error::new(
-            ErrorCode::Truncated,
-            0,
-            "bmp_store",
-            "truncated source store",
-        ));
-    }
-    let seal_offset = bytes.len() - 32;
-    let mut terminal = [0; 32];
-    terminal.copy_from_slice(&bytes[seal_offset..]);
-    let mut digest = sha256::Sha256::new();
-    digest.update(SEAL_DOMAIN);
-    digest.update(&bytes[..seal_offset]);
-    if digest.finalize() != terminal {
-        return Err(Error::new(
-            ErrorCode::SourceMismatch,
-            seal_offset as u64,
-            "bmp_store_seal",
-            "terminal digest mismatch",
-        ));
-    }
-    let mut cursor = Cursor {
-        bytes: &bytes[..seal_offset],
-        position: 0,
-    };
-    if cursor.take(8)? != MAGIC {
-        return Err(Error::new(
-            ErrorCode::BadMagic,
-            0,
-            "bmp_store_magic",
-            "not a BMP source store",
-        ));
-    }
-    if u16::from_le_bytes(cursor.take(2)?.try_into().unwrap()) != VERSION {
-        return Err(Error::new(
-            ErrorCode::UnsupportedVersion,
-            8,
-            "bmp_store_version",
-            "unsupported store version",
-        ));
-    }
-    let source_id = cursor.text()?;
-    let checkpoint_id = cursor.text()?;
-    let source_len = usize::try_from(u64::from_le_bytes(cursor.take(8)?.try_into().unwrap()))
-        .map_err(|_| Error::limit("bmp_source"))?;
-    if source_len == 0 || source_len > bmp_limits.input_bytes {
-        return Err(Error::limit("bmp_source"));
-    }
-    let expected = cursor.take(32)?;
-    let source_bytes = cursor.take(source_len)?;
-    if cursor.position != seal_offset {
-        return Err(bad(
-            "bmp_store_trailing",
-            cursor.position,
-            "unexpected store data",
-        ));
-    }
-    if expected != sha256::digest(source_bytes) {
-        return Err(Error::new(
-            ErrorCode::SourceMismatch,
-            0,
-            "bmp_source_hash",
-            "source digest mismatch",
-        ));
-    }
+    let opened = STORE.open(&bytes, &bounds)?;
     let batch = BmpBatch::parse(
-        source_bytes,
+        opened.source,
         BmpSource {
-            source_id,
-            checkpoint_id,
+            source_id: opened.source_id,
+            checkpoint_id: opened.checkpoint_id,
         },
         &bmp_limits,
     )?;
-    build_archive(batch, terminal, &bmp_limits, limits, options)
+    build_archive(batch, opened.terminal, &bmp_limits, limits, options)
 }
 fn build_archive(
     batch: BmpBatch,
@@ -837,48 +755,73 @@ fn scope(context: &ImportContext, limits: &Limits) -> Result<RibScope> {
         peer: context.peer.clone(),
     })
 }
-fn encoded_size(input: usize, source: usize, checkpoint: usize) -> Result<usize> {
-    90usize
-        .checked_add(input)
-        .and_then(|n| n.checked_add(source))
-        .and_then(|n| n.checked_add(checkpoint))
-        .ok_or_else(|| Error::limit("bmp_store_bytes"))
-}
-fn put_text(bytes: &mut Vec<u8>, value: &str) -> Result<()> {
-    let len = u32::try_from(value.len()).map_err(|_| Error::limit("bmp_label"))?;
-    bytes.extend_from_slice(&len.to_le_bytes());
-    bytes.extend_from_slice(value.as_bytes());
-    Ok(())
-}
-struct Cursor<'a> {
-    bytes: &'a [u8],
-    position: usize,
-}
-impl<'a> Cursor<'a> {
-    fn take(&mut self, length: usize) -> Result<&'a [u8]> {
-        let end = self
-            .position
-            .checked_add(length)
-            .ok_or_else(|| Error::limit("bmp_store_length"))?;
-        let value = self.bytes.get(self.position..end).ok_or_else(|| {
-            Error::new(
-                ErrorCode::Truncated,
-                self.position as u64,
-                "bmp_store",
-                "truncated field",
-            )
-        })?;
-        self.position = end;
-        Ok(value)
+const STORE: sealed::Format = sealed::Format {
+    magic: MAGIC,
+    version: VERSION,
+    domain: SEAL_DOMAIN,
+    error: store_error,
+};
+
+fn bounds(bmp_limits: &BmpLimits) -> sealed::Bounds {
+    sealed::Bounds {
+        label: LabelPolicy {
+            max_bytes: 1024,
+            printable: false,
+        },
+        source_bytes: bmp_limits.input_bytes,
     }
-    fn text(&mut self) -> Result<String> {
-        let length = u32::from_le_bytes(self.take(4)?.try_into().unwrap()) as usize;
-        if length == 0 || length > 1024 {
-            return Err(Error::limit("bmp_label"));
-        }
-        std::str::from_utf8(self.take(length)?)
-            .map(str::to_owned)
-            .map_err(|_| bad("bmp_label", self.position, "invalid UTF-8 label"))
+}
+
+/// The v1 error vocabulary of the sealed BMP source store.
+fn store_error(fault: Fault) -> Error {
+    match fault {
+        Fault::Short => Error::new(
+            ErrorCode::Truncated,
+            0,
+            "bmp_store",
+            "truncated source store",
+        ),
+        Fault::Size => Error::limit("bmp_store_bytes"),
+        Fault::Reserve => Error::limit("bmp_store_header"),
+        Fault::Seal { at } => Error::new(
+            ErrorCode::SourceMismatch,
+            at as u64,
+            "bmp_store_seal",
+            "terminal digest mismatch",
+        ),
+        Fault::Truncated { at, .. } => Error::new(
+            ErrorCode::Truncated,
+            at as u64,
+            "bmp_store",
+            "truncated field",
+        ),
+        Fault::Magic => Error::new(
+            ErrorCode::BadMagic,
+            0,
+            "bmp_store_magic",
+            "not a BMP source store",
+        ),
+        Fault::Version => Error::new(
+            ErrorCode::UnsupportedVersion,
+            8,
+            "bmp_store_version",
+            "unsupported store version",
+        ),
+        Fault::LabelLength(_) => Error::limit("bmp_label"),
+        Fault::LabelUtf8(_, at) => bad("bmp_label", at, "invalid UTF-8 label"),
+        Fault::LabelRejected(_) => bad(
+            "bmp_label",
+            0,
+            "nonempty bounded control-free source label required",
+        ),
+        Fault::SourceLength => Error::limit("bmp_source"),
+        Fault::Trailing { at } => bad("bmp_store_trailing", at, "unexpected store data"),
+        Fault::SourceDigest => Error::new(
+            ErrorCode::SourceMismatch,
+            0,
+            "bmp_source_hash",
+            "source digest mismatch",
+        ),
     }
 }
 fn read_snapshot(reader: &mut impl Read, size: usize) -> Result<Vec<u8>> {

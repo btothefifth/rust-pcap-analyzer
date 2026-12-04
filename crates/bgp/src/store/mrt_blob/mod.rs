@@ -27,12 +27,12 @@ use crate::store::rib_support::{self, bgp4mp_reset_generation};
 use crate::util::{require_sha256_hex, text_at};
 use crate::wire::{self as bgp, RouteAction, SourceKind};
 use pcap_evidence_core::depth::{bad, Limits};
+use pcap_evidence_core::sealed::{self, Fault, Label, LabelPolicy, Part};
 use pcap_evidence_core::{json::Json, sha256, Error, ErrorCode, Result};
 use std::{
     collections::{BTreeMap, HashSet},
     fmt::Write as _,
-    fs::{File, OpenOptions},
-    io::Write,
+    fs::File,
     net::{Ipv4Addr, Ipv6Addr},
     path::Path,
 };
@@ -42,8 +42,6 @@ pub const REPLAY_SCHEMA: &str = "pcap-evidence.bgp.mrt-replay.v4";
 pub const MAGIC: &[u8; 8] = b"PCBMRT01";
 const VERSION: u16 = 1;
 const SEAL_DOMAIN: &[u8] = b"pcap-evidence/bgp-mrt-source-store/v1\0";
-const FIXED_HEADER: usize = 8 + 2;
-const DIGEST_BYTES: usize = 32;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct MrtStoreReceipt {
@@ -600,9 +598,10 @@ pub fn create_with_options(
 ) -> Result<MrtReplayArchive> {
     limits.validate()?;
     mrt_limits.validate()?;
-    check_text(&source.source_id, &limits, "bgp_mrt_source")?;
-    check_text(&source.checkpoint_id, &limits, "bgp_mrt_checkpoint")?;
-    let total_size = io_support::encoded_size(
+    let bounds = bounds(&mrt_limits, &limits);
+    check_label(&source.source_id, &bounds, Label::Source)?;
+    check_label(&source.checkpoint_id, &bounds, Label::Checkpoint)?;
+    let total_size = STORE.encoded_size(
         input.len(),
         source.source_id.len(),
         source.checkpoint_id.len(),
@@ -611,34 +610,11 @@ pub fn create_with_options(
         return Err(Error::limit("bgp_mrt_store_disk"));
     }
     let batch = MrtBatch::parse(input, source.clone(), &mrt_limits)?;
-    let source_sha256 = sha256::digest(input);
     // Retain only the small header here. The caller already owns the source;
     // hashing and writing its borrowed bytes preserves the exact v1 seal.
-    let header_size = total_size
-        .checked_sub(input.len())
-        .and_then(|size| size.checked_sub(DIGEST_BYTES))
-        .ok_or_else(|| Error::limit("bgp_mrt_store_bytes"))?;
-    let mut header = Vec::new();
-    header
-        .try_reserve_exact(header_size)
-        .map_err(|_| Error::limit("bgp_mrt_store_bytes"))?;
-    header.extend_from_slice(MAGIC);
-    header.extend_from_slice(&VERSION.to_le_bytes());
-    put_text(&mut header, &source.source_id)?;
-    put_text(&mut header, &source.checkpoint_id)?;
-    header.extend_from_slice(&as_u64(input.len(), "bgp_mrt_source_bytes")?.to_le_bytes());
-    header.extend_from_slice(&source_sha256);
-    let mut digest = sha256::Sha256::new();
-    digest.update(SEAL_DOMAIN);
-    digest.update(&header);
-    digest.update(input);
-    let terminal = digest.finalize();
-    let archive = archive::build_archive(batch, terminal, input, limits, options)?;
-    let mut file = OpenOptions::new().write(true).create_new(true).open(path)?;
-    file.write_all(&header)?;
-    file.write_all(input)?;
-    file.write_all(&terminal)?;
-    file.sync_all()?;
+    let sealed = STORE.seal(&source.source_id, &source.checkpoint_id, input)?;
+    let archive = archive::build_archive(batch, sealed.terminal(), input, limits, options)?;
+    sealed.write_new(path, input)?;
     Ok(archive)
 }
 
@@ -670,95 +646,33 @@ pub fn replay_with_options(
 ) -> Result<MrtReplayArchive> {
     limits.validate()?;
     mrt_limits.validate()?;
+    let bounds = bounds(&mrt_limits, &limits);
     let mut file = File::open(path)?;
     let metadata = file.metadata()?;
     // The source cap is much tighter than a caller's generic journal/disk cap.
     // Reject an impossible envelope BEFORE reserving or reading its large body.
-    let maximum_envelope = io_support::encoded_size(
-        mrt_limits.input_bytes,
-        limits.input_bytes.min(4096),
-        limits.input_bytes.min(4096),
-    )?;
+    let maximum_envelope = STORE.envelope(&bounds)?;
     if !metadata.is_file()
         || metadata.len() > maximum
         || metadata.len() > as_u64(maximum_envelope, "bgp_mrt_store_disk")?
     {
         return Err(Error::limit("bgp_mrt_store_disk"));
     }
-    let minimum = FIXED_HEADER + 4 + 1 + 4 + 1 + 8 + DIGEST_BYTES + 1 + DIGEST_BYTES;
-    if metadata.len() < as_u64(minimum, "bgp_mrt_store_bytes")? {
-        return Err(Error::new(
-            ErrorCode::Truncated,
-            0,
-            "bgp_mrt_store",
-            "MRT source store is truncated",
-        ));
+    if metadata.len() < as_u64(sealed::MINIMUM_BYTES, "bgp_mrt_store_bytes")? {
+        return Err(store_error(Fault::Short));
     }
     let size = usize::try_from(metadata.len()).map_err(|_| Error::limit("bgp_mrt_store_disk"))?;
     let bytes = io_support::read_snapshot(&mut file, size)?;
-    let seal_offset = bytes
-        .len()
-        .checked_sub(DIGEST_BYTES)
-        .ok_or_else(|| Error::limit("bgp_mrt_store"))?;
-    let mut terminal = [0u8; 32];
-    terminal.copy_from_slice(&bytes[seal_offset..]);
-    if seal(&bytes[..seal_offset]) != terminal {
-        return Err(Error::new(
-            ErrorCode::SourceMismatch,
-            seal_offset as u64,
-            "bgp_mrt_store_seal",
-            "terminal digest does not match source store",
-        ));
-    }
-    let (source_id, checkpoint_id, source_bytes, expected) = {
-        let mut decoder = Decoder::new(&bytes[..seal_offset], &limits);
-        if decoder.take(8, "bgp_mrt_store_magic")? != MAGIC {
-            return Err(Error::new(
-                ErrorCode::BadMagic,
-                0,
-                "bgp_mrt_store_magic",
-                "not a BGP MRT source store",
-            ));
-        }
-        if decoder.u16()? != VERSION {
-            return Err(Error::new(
-                ErrorCode::UnsupportedVersion,
-                8,
-                "bgp_mrt_store_version",
-                "unsupported BGP MRT source-store version",
-            ));
-        }
-        let source_id = decoder.text("bgp_mrt_source")?;
-        let checkpoint_id = decoder.text("bgp_mrt_checkpoint")?;
-        let source_len =
-            usize::try_from(decoder.u64()?).map_err(|_| Error::limit("bgp_mrt_source_bytes"))?;
-        if source_len == 0 || source_len > mrt_limits.input_bytes {
-            return Err(Error::limit("bgp_mrt_source_bytes"));
-        }
-        let mut expected = [0u8; 32];
-        expected.copy_from_slice(decoder.take(DIGEST_BYTES, "bgp_mrt_source_sha256")?);
-        let source_bytes = decoder.take(source_len, "bgp_mrt_source_bytes")?;
-        decoder.finish()?;
-        (source_id, checkpoint_id, source_bytes, expected)
-    };
-    let actual = sha256::digest(source_bytes);
-    if expected != actual {
-        return Err(Error::new(
-            ErrorCode::SourceMismatch,
-            0,
-            "bgp_mrt_source_sha256",
-            "stored MRT source hash does not match bytes",
-        ));
-    }
+    let opened = STORE.open(&bytes, &bounds)?;
     let batch = MrtBatch::parse(
-        source_bytes,
+        opened.source,
         MrtSource {
-            source_id,
-            checkpoint_id,
+            source_id: opened.source_id,
+            checkpoint_id: opened.checkpoint_id,
         },
         &mrt_limits,
     )?;
-    archive::build_archive(batch, terminal, source_bytes, limits, options)
+    archive::build_archive(batch, opened.terminal, opened.source, limits, options)
 }
 
 #[derive(Debug)]
@@ -1218,29 +1132,88 @@ fn record_json(record: &crate::import::mrt::container::MrtRecord) -> Json {
     ])
 }
 
-fn seal(bytes: &[u8]) -> [u8; 32] {
-    let mut digest = sha256::Sha256::new();
-    digest.update(SEAL_DOMAIN);
-    digest.update(bytes);
-    digest.finalize()
-}
+const STORE: sealed::Format = sealed::Format {
+    magic: MAGIC,
+    version: VERSION,
+    domain: SEAL_DOMAIN,
+    error: store_error,
+};
 
-fn put_text(output: &mut Vec<u8>, value: &str) -> Result<()> {
-    let length = u32::try_from(value.len()).map_err(|_| Error::limit("bgp_mrt_text"))?;
-    output.extend_from_slice(&length.to_le_bytes());
-    output.extend_from_slice(value.as_bytes());
-    Ok(())
-}
-
-fn check_text(value: &str, limits: &Limits, field: &'static str) -> Result<()> {
-    if value.is_empty()
-        || value.len() > limits.input_bytes.min(4096)
-        || value.chars().any(char::is_control)
-        || value.trim().is_empty()
-    {
-        return Err(bad(field, 0, "nonempty bounded source label required"));
+fn bounds(mrt_limits: &MrtLimits, limits: &Limits) -> sealed::Bounds {
+    sealed::Bounds {
+        label: LabelPolicy {
+            max_bytes: limits.input_bytes.min(4096),
+            printable: true,
+        },
+        source_bytes: mrt_limits.input_bytes,
     }
-    Ok(())
+}
+
+fn label_field(label: Label) -> &'static str {
+    match label {
+        Label::Source => "bgp_mrt_source",
+        Label::Checkpoint => "bgp_mrt_checkpoint",
+    }
+}
+
+fn check_label(value: &str, bounds: &sealed::Bounds, label: Label) -> Result<()> {
+    if bounds.label.admits(value) {
+        Ok(())
+    } else {
+        Err(store_error(Fault::LabelRejected(label)))
+    }
+}
+
+/// The v1 error vocabulary of the sealed MRT source store.
+fn store_error(fault: Fault) -> Error {
+    const TRUNCATED: &str = "MRT source store is truncated";
+    match fault {
+        Fault::Short => Error::new(ErrorCode::Truncated, 0, "bgp_mrt_store", TRUNCATED),
+        Fault::Size | Fault::Reserve => Error::limit("bgp_mrt_store_bytes"),
+        Fault::Seal { at } => Error::new(
+            ErrorCode::SourceMismatch,
+            at as u64,
+            "bgp_mrt_store_seal",
+            "terminal digest does not match source store",
+        ),
+        Fault::Truncated { part, at } => {
+            let field = match part {
+                Part::Magic => "bgp_mrt_store_magic",
+                Part::Version | Part::LabelLength(_) | Part::SourceLength => "bgp_mrt_integer",
+                Part::Label(label) => label_field(label),
+                Part::SourceDigest => "bgp_mrt_source_sha256",
+                Part::Source => "bgp_mrt_source_bytes",
+            };
+            bad(field, at, TRUNCATED)
+        }
+        Fault::Magic => Error::new(
+            ErrorCode::BadMagic,
+            0,
+            "bgp_mrt_store_magic",
+            "not a BGP MRT source store",
+        ),
+        Fault::Version => Error::new(
+            ErrorCode::UnsupportedVersion,
+            8,
+            "bgp_mrt_store_version",
+            "unsupported BGP MRT source-store version",
+        ),
+        Fault::LabelLength(label) => Error::limit(label_field(label)),
+        Fault::LabelUtf8(label, at) => bad(label_field(label), at, "MRT source label is not UTF-8"),
+        Fault::LabelRejected(label) => bad(
+            label_field(label),
+            0,
+            "nonempty bounded source label required",
+        ),
+        Fault::SourceLength => Error::limit("bgp_mrt_source_bytes"),
+        Fault::Trailing { at } => bad("bgp_mrt_store", at, "trailing bytes before terminal digest"),
+        Fault::SourceDigest => Error::new(
+            ErrorCode::SourceMismatch,
+            0,
+            "bgp_mrt_source_sha256",
+            "stored MRT source hash does not match bytes",
+        ),
+    }
 }
 
 fn increment(value: u64, field: &'static str) -> Result<u64> {
@@ -1424,80 +1397,6 @@ fn decode_hex_32(value: &str) -> Result<[u8; 32]> {
             .map_err(|_| bad("bgp_mrt_source_sha256", index * 2, "invalid digest"))?;
     }
     Ok(output)
-}
-
-struct Decoder<'bytes, 'limits> {
-    bytes: &'bytes [u8],
-    at: usize,
-    limits: &'limits Limits,
-}
-
-impl<'bytes, 'limits> Decoder<'bytes, 'limits> {
-    fn new(bytes: &'bytes [u8], limits: &'limits Limits) -> Self {
-        Self {
-            bytes,
-            at: 0,
-            limits,
-        }
-    }
-
-    fn take(&mut self, length: usize, field: &'static str) -> Result<&'bytes [u8]> {
-        let end = self
-            .at
-            .checked_add(length)
-            .filter(|end| *end <= self.bytes.len())
-            .ok_or_else(|| bad(field, self.at, "MRT source store is truncated"))?;
-        let output = &self.bytes[self.at..end];
-        self.at = end;
-        Ok(output)
-    }
-
-    fn u16(&mut self) -> Result<u16> {
-        Ok(u16::from_le_bytes(
-            self.take(2, "bgp_mrt_integer")?
-                .try_into()
-                .expect("fixed slice"),
-        ))
-    }
-
-    fn u32(&mut self) -> Result<u32> {
-        Ok(u32::from_le_bytes(
-            self.take(4, "bgp_mrt_integer")?
-                .try_into()
-                .expect("fixed slice"),
-        ))
-    }
-
-    fn u64(&mut self) -> Result<u64> {
-        Ok(u64::from_le_bytes(
-            self.take(8, "bgp_mrt_integer")?
-                .try_into()
-                .expect("fixed slice"),
-        ))
-    }
-
-    fn text(&mut self, field: &'static str) -> Result<String> {
-        let length = usize::try_from(self.u32()?).expect("u32 fits usize");
-        if length == 0 || length > self.limits.input_bytes.min(4096) {
-            return Err(Error::limit(field));
-        }
-        let value = std::str::from_utf8(self.take(length, field)?)
-            .map_err(|_| bad(field, self.at, "MRT source label is not UTF-8"))?
-            .to_owned();
-        check_text(&value, self.limits, field)?;
-        Ok(value)
-    }
-
-    fn finish(&self) -> Result<()> {
-        if self.at != self.bytes.len() {
-            return Err(bad(
-                "bgp_mrt_store",
-                self.at,
-                "trailing bytes before terminal digest",
-            ));
-        }
-        Ok(())
-    }
 }
 
 impl MrtReplayArchive {

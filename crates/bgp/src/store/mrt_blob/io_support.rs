@@ -1,7 +1,6 @@
 //! Fixed-snapshot reads: admit a size, reserve it fallibly, and never read an
 //! unbounded append stream. A one-byte probe detects growth without growing the
 //! source buffer. These checks establish byte consistency, not authenticity.
-use super::{DIGEST_BYTES, FIXED_HEADER};
 use pcap_evidence_core::{Error, ErrorCode, Result};
 use std::fs::File;
 use std::io::{ErrorKind, Read};
@@ -58,21 +57,6 @@ pub fn read_source(path: &Path, maximum: u64) -> Result<Vec<u8>> {
     read_snapshot(&mut file, size)
 }
 
-/// Exact v1 size: magic/version, two length-prefixed labels, source length,
-/// source hash, source bytes, and terminal hash. Checked before large buffers.
-pub(super) fn encoded_size(input: usize, source: usize, checkpoint: usize) -> Result<usize> {
-    FIXED_HEADER
-        .checked_add(4)
-        .and_then(|n| n.checked_add(source))
-        .and_then(|n| n.checked_add(4))
-        .and_then(|n| n.checked_add(checkpoint))
-        .and_then(|n| n.checked_add(8))
-        .and_then(|n| n.checked_add(DIGEST_BYTES))
-        .and_then(|n| n.checked_add(input))
-        .and_then(|n| n.checked_add(DIGEST_BYTES))
-        .ok_or_else(|| Error::limit("bgp_mrt_store_bytes"))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -91,6 +75,8 @@ mod tests {
 
     #[test]
     fn serialized_size_matches_v1_layout_and_rejects_overflow() {
+        let encoded_size =
+            |input, source, checkpoint| super::super::STORE.encoded_size(input, source, checkpoint);
         assert_eq!(encoded_size(17, 3, 4).unwrap(), 90 + 17 + 3 + 4);
         assert!(encoded_size(usize::MAX, 1, 1).is_err());
         assert!(encoded_size(1, usize::MAX, 1).is_err());
