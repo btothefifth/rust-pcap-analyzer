@@ -10,7 +10,7 @@ use pcap_evidence_product::deep::{
     bgp_pipeline::CapturedSessionPipeline,
     bgp_policy::{self, BestPathInputs, PolicyCandidate, PolicyConfig, StepResult},
     bgp_rib::{
-        AdjRibIn, ApplyStatus, PathId, RibAction, RibEvent, RibEventKind, RibScope, RouteStatus,
+        AdjRibIn, PathId, RibAction, RibApplyStatus, RibEvent, RibEventKind, RibScope, RouteStatus,
     },
     bgp_session::{Family, PartitionKind, SourcePartition},
     bgp_state::PrefixIdentity,
@@ -223,11 +223,14 @@ pub fn rib_property(value: u64, input: usize, retained: usize) {
         },
     })
     .unwrap();
-    assert_eq!(rib.apply(original).unwrap(), ApplyStatus::IdenticalReplay);
+    assert_eq!(
+        rib.apply(original).unwrap(),
+        RibApplyStatus::IdenticalReplay
+    );
     assert_eq!(
         rib.apply(announce("a", 0, "late-old", value as u32, value))
             .unwrap(),
-        ApplyStatus::Historical
+        RibApplyStatus::Historical
     );
     let active: Vec<_> = rib
         .entries()

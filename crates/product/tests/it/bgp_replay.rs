@@ -1417,7 +1417,7 @@ fn missing_direction_is_retained_without_inventing_a_session_boundary() {
         .unwrap();
     assert_eq!(
         r.candidate_state().unwrap().outcomes()[0].status,
-        pcap_evidence_product::deep::bgp_state::ApplyStatus::MissingScope
+        pcap_evidence_product::deep::bgp_state::CandidateApplyStatus::MissingScope
     );
     assert!(r.candidate_state().unwrap().routes().is_empty());
     let b = page(

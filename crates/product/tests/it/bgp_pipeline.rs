@@ -10,8 +10,8 @@ use pcap_evidence_product::deep::{
     bgp_mrt_store::MrtReplayOptions,
     bgp_persisted::{PolicyProfile, Query, VerifiedStore},
     bgp_pipeline::CapturedSessionPipeline,
-    bgp_rib::{ApplyStatus as RibApplyStatus, RouteStatus},
-    bgp_session::{ApplyStatus as SessionApplyStatus, CapabilityContext},
+    bgp_rib::{RibApplyStatus, RouteStatus},
+    bgp_session::{CapabilityContext, SessionApplyStatus},
     bgp_store::{self, JournalWriter},
     Limits,
 };

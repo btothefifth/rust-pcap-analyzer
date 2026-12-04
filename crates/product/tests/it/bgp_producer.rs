@@ -17,7 +17,7 @@ use pcap_evidence_product::deep::{
     },
     bgp_import::{self, ClockPolicy, ImportContext, ObservationClock, SourceBatch, SourceRange},
     bgp_replay::{Completion, FeedEnvelope, FeedRecord, FeedReplay, ReplayStatus},
-    bgp_state::{ApplyStatus, CandidateState, EffectKind, Observation},
+    bgp_state::{CandidateApplyStatus, CandidateState, EffectKind, Observation},
     Limits,
 };
 
@@ -1208,7 +1208,7 @@ fn existing_candidate_admission_and_exact_normalized_replay_are_unchanged() {
     let before = state.encode().to_owned();
     assert_eq!(
         state.apply(observation).unwrap().status,
-        ApplyStatus::IdenticalReplay
+        CandidateApplyStatus::IdenticalReplay
     );
     assert_eq!(state.encode(), before);
 }

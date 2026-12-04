@@ -10,7 +10,8 @@ use pcap_evidence_product::deep::{
         SessionState, SourceKind,
     },
     bgp_state::{
-        ApplyStatus, CandidateState, EffectKind, ImportScope, Observation, RoutePathId, Source,
+        CandidateApplyStatus, CandidateState, EffectKind, ImportScope, Observation, RoutePathId,
+        Source,
     },
     Limits,
 };
@@ -361,7 +362,7 @@ fn generation_advance_clears_both_directions_and_late_withdrawal_is_inert() {
     let outcome = state
         .apply(scoped("old", 10, 0, RouteAction::Withdraw, 0))
         .unwrap();
-    assert_eq!(outcome.status, ApplyStatus::LateGeneration);
+    assert_eq!(outcome.status, CandidateApplyStatus::LateGeneration);
     assert_eq!(state.routes().len(), 1);
     assert_eq!(state.observations().len(), 4);
 }
@@ -384,14 +385,14 @@ fn captured_notification_closes_only_its_session_and_generation() {
     let notification = captured("notification", "n", 3, None, &mut decoder);
     assert_eq!(
         state.apply(observe(&notification, None)).unwrap().status,
-        ApplyStatus::Notification
+        CandidateApplyStatus::Notification
     );
     assert_eq!(state.routes().len(), 1); // independent imported scope survives
     let mut late = old.clone();
     set(&mut late, "record_id", "late".into());
     assert_eq!(
         state.apply(observe(&late, None)).unwrap().status,
-        ApplyStatus::ClosedGeneration
+        CandidateApplyStatus::ClosedGeneration
     );
     state
         .apply(observe(
@@ -406,7 +407,7 @@ fn captured_notification_closes_only_its_session_and_generation() {
     // A replayed old notification must not close the newer generation.
     assert_eq!(
         state.apply(observe(&notification, None)).unwrap().status,
-        ApplyStatus::IdenticalReplay
+        CandidateApplyStatus::IdenticalReplay
     );
     assert_eq!(state.routes().len(), 2);
 }
@@ -425,16 +426,19 @@ fn explicit_reset_is_source_bound_replay_safe_and_never_wraps() {
     .unwrap();
     assert_eq!(
         state.apply(reset.clone()).unwrap().status,
-        ApplyStatus::Reset
+        CandidateApplyStatus::Reset
     );
     assert!(state.routes().is_empty());
-    assert_eq!(state.apply(a).unwrap().status, ApplyStatus::IdenticalReplay);
+    assert_eq!(
+        state.apply(a).unwrap().status,
+        CandidateApplyStatus::IdenticalReplay
+    );
     state
         .apply(scoped("next", u64::MAX, 0, RouteAction::Announce, 2))
         .unwrap();
     assert_eq!(
         state.apply(reset).unwrap().status,
-        ApplyStatus::IdenticalReplay
+        CandidateApplyStatus::IdenticalReplay
     );
     let nonadvancing = Observation::reset(
         source(SourceKind::Imported, "r2", u64::MAX),
@@ -445,14 +449,14 @@ fn explicit_reset_is_source_bound_replay_safe_and_never_wraps() {
     .unwrap();
     assert_eq!(
         state.apply(nonadvancing).unwrap().status,
-        ApplyStatus::NonAdvancingReset
+        CandidateApplyStatus::NonAdvancingReset
     );
     assert_eq!(
         state
             .apply(scoped("wrapped", 0, 0, RouteAction::Withdraw, 0))
             .unwrap()
             .status,
-        ApplyStatus::LateGeneration
+        CandidateApplyStatus::LateGeneration
     );
     assert_eq!(state.routes().len(), 1);
 }
@@ -478,7 +482,7 @@ fn identical_replay_is_byte_for_byte_idempotent() {
     for _ in 0..5 {
         assert_eq!(
             state.apply(o.clone()).unwrap().status,
-            ApplyStatus::IdenticalReplay
+            CandidateApplyStatus::IdenticalReplay
         );
         assert_eq!(state.encode(), before);
         assert_eq!(state.retained_bytes(), retained);
@@ -521,16 +525,22 @@ fn conflicting_record_identity_quarantines_old_and_new_effects() {
     let outcome = state
         .apply(scoped("same", 0, 0, RouteAction::Announce, 3))
         .unwrap();
-    assert_eq!(outcome.status, ApplyStatus::IdentityConflict);
+    assert_eq!(outcome.status, CandidateApplyStatus::IdentityConflict);
     assert!(state.sessions()[0].identity_conflict);
     assert!(state.routes().is_empty()); // no formerly selected winner survives
-    assert_eq!(state.outcomes()[1].status, ApplyStatus::IdentityConflict);
-    assert_eq!(state.outcomes()[0].status, ApplyStatus::IdentityConflict);
+    assert_eq!(
+        state.outcomes()[1].status,
+        CandidateApplyStatus::IdentityConflict
+    );
+    assert_eq!(
+        state.outcomes()[0].status,
+        CandidateApplyStatus::IdentityConflict
+    );
     assert_eq!(state.observations().len(), 3); // all alternatives remain inspectable
     let other = scoped("new-generation", 1, 0, RouteAction::Announce, 4);
     assert_eq!(
         state.apply(other).unwrap().status,
-        ApplyStatus::IdentityConflict
+        CandidateApplyStatus::IdentityConflict
     );
 }
 
@@ -656,12 +666,12 @@ fn missing_scope_is_unresolved_not_zero_direction_or_generation() {
     assert_eq!(imported.source().generation, None);
     assert_eq!(
         state.apply(imported).unwrap().status,
-        ApplyStatus::MissingScope
+        CandidateApplyStatus::MissingScope
     );
     let captured = captured("announce", "b", 1, None, &mut SessionState::default());
     assert_eq!(
         state.apply(observe(&captured, None)).unwrap().status,
-        ApplyStatus::MissingScope
+        CandidateApplyStatus::MissingScope
     );
     let mut missing = input("c", RouteAction::Announce, 0);
     set(&mut missing, "session", Json::Null);
@@ -676,7 +686,7 @@ fn missing_scope_is_unresolved_not_zero_direction_or_generation() {
             ))
             .unwrap()
             .status,
-        ApplyStatus::MissingScope
+        CandidateApplyStatus::MissingScope
     );
     assert!(state.routes().is_empty());
 }
@@ -733,7 +743,7 @@ fn deterministic_json_and_object_key_order_independent_replay() {
         ))
         .unwrap()
         .status,
-        ApplyStatus::IdenticalReplay
+        CandidateApplyStatus::IdenticalReplay
     );
     assert_eq!(a.encode(), before);
 }
@@ -933,7 +943,7 @@ fn retention_element_session_output_and_work_limits_are_atomic() {
     assert_eq!(state.encode(), before);
     assert_eq!(
         state.apply(observation.clone()).unwrap().status,
-        ApplyStatus::IdenticalReplay
+        CandidateApplyStatus::IdenticalReplay
     );
     let empty_size = fresh().encode().len();
     for limits in [
@@ -1018,10 +1028,10 @@ fn context_free_batch_matches_final_sequential_state_and_preserves_replay_confli
     assert_eq!(batched.encode(), sequential.encode());
     assert_eq!(batched.outcomes(), sequential.outcomes());
     assert_eq!(receipts.len(), 5);
-    assert_eq!(receipts[1].status, ApplyStatus::IdenticalReplay);
+    assert_eq!(receipts[1].status, CandidateApplyStatus::IdenticalReplay);
     assert_eq!(receipts[1].observation, 0);
-    assert_eq!(receipts[2].status, ApplyStatus::IdentityConflict);
-    assert_eq!(receipts[3].status, ApplyStatus::IdentityConflict);
+    assert_eq!(receipts[2].status, CandidateApplyStatus::IdentityConflict);
+    assert_eq!(receipts[3].status, CandidateApplyStatus::IdentityConflict);
 }
 
 #[test]
@@ -1187,7 +1197,7 @@ fn late_notification_and_new_generation_withdrawal_do_not_clear_current_routes()
             .apply(observe(&old_notification, None))
             .unwrap()
             .status,
-        ApplyStatus::LateGeneration
+        CandidateApplyStatus::LateGeneration
     );
     assert_eq!(state.routes().len(), 1);
     let withdrawal = captured("withdraw", "w", 3, Some(1), &mut decoder);
@@ -1305,7 +1315,7 @@ fn keepalive_is_metadata_only_and_never_a_route_state_assertion() {
     let v = captured("keepalive", "k", 1, Some(0), &mut SessionState::default());
     let mut state = fresh();
     let outcome = state.apply(observe(&v, None)).unwrap();
-    assert_eq!(outcome.status, ApplyStatus::MetadataOnly);
+    assert_eq!(outcome.status, CandidateApplyStatus::MetadataOnly);
     assert!(outcome.effects.is_empty());
     assert!(state.routes().is_empty());
 }

@@ -980,7 +980,7 @@ fn decoded_continuity_family_preserves_actual_gap_reset_and_conflict_outcomes() 
         if case == "identity-conflict" {
             assert_eq!(
                 c.decision.native_status,
-                Some(pcap_evidence_product::deep::bgp_rib::ApplyStatus::IdentityConflict)
+                Some(pcap_evidence_product::deep::bgp_rib::RibApplyStatus::IdentityConflict)
             );
         }
     }

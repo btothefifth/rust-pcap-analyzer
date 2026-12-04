@@ -1,17 +1,14 @@
 //! Atomic join from captured BGP messages to the offline session observer and
 //! Adj-RIB-In candidate model. This is evidence reduction, not an active speaker.
 use crate::rib::adj_rib_in::{
-    AdjRibIn, ApplyStatus as RibApplyStatus, PathId, RibAction, RibEvent, RibEventKind, RibScope,
+    AdjRibIn, PathId, RibAction, RibApplyStatus, RibEvent, RibEventKind, RibScope,
 };
-use crate::rib::legacy::candidate_state::{
-    self as bgp_state, Observation, ObservationKind, RoutePathId,
-};
+use crate::rib::legacy::candidate_state::{self as bgp_state, Observation, ObservationKind};
 use crate::session::decode::decode_message;
 use crate::session::layout::SessionState;
 use crate::session::observer::{
-    ApplyStatus as SessionApplyStatus, Capability, Event, EventKind, Family, OpenAdvertisement,
-    OpenContinuityVerdict, PartitionKind, ProtocolResetKind, SessionKey, SessionObserver,
-    SourcePartition,
+    Capability, Event, EventKind, Family, OpenAdvertisement, OpenContinuityVerdict, PartitionKind,
+    ProtocolResetKind, SessionApplyStatus, SessionKey, SessionObserver, SourcePartition,
 };
 use crate::wire::{
     DecodedUpdate, Message, MessageDetail, OpenDetail, PcapMetadata, RouteAction, SourceKind,
@@ -965,10 +962,7 @@ fn rib_event(
         EventKind::Update => {
             let mut actions = Vec::with_capacity(observation.routes().len());
             for route in observation.routes() {
-                let path_id = match route.path_id() {
-                    RoutePathId::Absent => PathId::Absent,
-                    RoutePathId::Present(value) => PathId::Present(value),
-                };
+                let path_id = PathId::from(route.path_id());
                 let action = match route.action() {
                     RouteAction::Withdraw => RibAction::Withdraw {
                         prefix: route.prefix().clone(),

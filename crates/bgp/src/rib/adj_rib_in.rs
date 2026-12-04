@@ -1,7 +1,6 @@
 //! Versioned, source-partitioned Adj-RIB-In *candidates*. No endpoint RIB is read.
 //! Input order is an explicit replay assertion; clocks and labels never order it.
 use crate::budget::tree_budget;
-use crate::model::path_id::RoutePathId;
 use crate::model::prefix::PrefixIdentity;
 use crate::rib::legacy::candidate_state::CandidateState;
 use crate::session::observer::{Family, PartitionKind, SessionKey, SourcePartition, StaleKind};
@@ -205,12 +204,23 @@ pub struct RejectedRecord {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum ApplyStatus {
+pub enum RibApplyStatus {
     Applied,
     IdenticalReplay,
     Historical,
     MissingScope,
     IdentityConflict,
+}
+impl RibApplyStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Applied => "applied",
+            Self::IdenticalReplay => "identical_replay",
+            Self::Historical => "historical",
+            Self::MissingScope => "missing_scope",
+            Self::IdentityConflict => "identity_conflict",
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -270,7 +280,7 @@ pub(crate) enum NativeContinuityEffect {
 pub(crate) struct NativeContinuityRef<'a> {
     pub(crate) record_id: &'a str,
     pub(crate) scope: &'a RibScope,
-    pub(crate) status: ApplyStatus,
+    pub(crate) status: RibApplyStatus,
     pub(crate) kind: NativeContinuityKind,
     pub(crate) effect: NativeContinuityEffect,
     pub(crate) reason: &'a str,
@@ -311,7 +321,7 @@ pub(crate) struct PreparedRibEvent {
     owner: Arc<()>,
     diagnostics: RibTransactionDiagnostics,
     revision: usize,
-    status: ApplyStatus,
+    status: RibApplyStatus,
     event: Option<RibEvent>,
     stage: AdjRibIn,
     charges: BTreeMap<RouteKey, usize>,
@@ -332,7 +342,7 @@ impl PreparedRibEvent {
     pub(crate) fn prospective_work(&self) -> usize {
         self.work
     }
-    pub(crate) fn status(&self) -> ApplyStatus {
+    pub(crate) fn status(&self) -> RibApplyStatus {
         self.status
     }
     pub(crate) fn continuity_effect(&self) -> Option<NativeContinuityRef<'_>> {
@@ -340,17 +350,17 @@ impl PreparedRibEvent {
         // The staged gap inventory is actual mutation evidence: a tainted
         // no-op or directionless missing scope has no newly staged gap.
         let (kind, effect, reason) = match self.status {
-            ApplyStatus::IdentityConflict if !self.stage.gaps.is_empty() => (
+            RibApplyStatus::IdentityConflict if !self.stage.gaps.is_empty() => (
                 NativeContinuityKind::Gap,
                 NativeContinuityEffect::SessionAllGenerations,
                 "record_identity_conflict",
             ),
-            ApplyStatus::MissingScope if !self.stage.gaps.is_empty() => (
+            RibApplyStatus::MissingScope if !self.stage.gaps.is_empty() => (
                 NativeContinuityKind::Gap,
                 NativeContinuityEffect::BaseDirectionalGeneration,
                 "peer_binding_mismatch",
             ),
-            ApplyStatus::Applied => match &event.kind {
+            RibApplyStatus::Applied => match &event.kind {
                 RibEventKind::Gap { reason } if !self.stage.gaps.is_empty() => (
                     NativeContinuityKind::Gap,
                     NativeContinuityEffect::SessionGeneration,
@@ -451,7 +461,7 @@ impl AdjRibIn {
         self.work
     }
 
-    pub fn apply(&mut self, event: RibEvent) -> Result<ApplyStatus> {
+    pub fn apply(&mut self, event: RibEvent) -> Result<RibApplyStatus> {
         let plan = self.prepare(event)?;
         let status = plan.status();
         debug_assert!(self.prepared_current(&plan));
@@ -464,7 +474,7 @@ impl AdjRibIn {
         &mut self,
         event: RibEvent,
         observation_sha256: [u8; 32],
-    ) -> Result<ApplyStatus> {
+    ) -> Result<RibApplyStatus> {
         let plan = self.prepare_with_origin(event, observation_sha256)?;
         let status = plan.status();
         self.commit(plan);
@@ -788,7 +798,7 @@ impl AdjRibIn {
             rejection_growth,
         })
     }
-    pub(crate) fn commit(&mut self, mut plan: PreparedRibEvent) -> ApplyStatus {
+    pub(crate) fn commit(&mut self, mut plan: PreparedRibEvent) -> RibApplyStatus {
         // Exclusive caller checks revision before its first publication; no
         // fallible validation or reservation is deferred until this point.
         assert!(
@@ -999,7 +1009,7 @@ impl AdjRibIn {
             owner: Arc::clone(&self.owner),
             diagnostics,
             revision: self.events.len(),
-            status: ApplyStatus::IdenticalReplay,
+            status: RibApplyStatus::IdenticalReplay,
             event: None,
             stage,
             charges,
@@ -1077,10 +1087,10 @@ impl AdjRibIn {
         peer_mismatch: bool,
         event_index: usize,
         origin: Option<[u8; 32]>,
-    ) -> Result<ApplyStatus> {
+    ) -> Result<RibApplyStatus> {
         let session = event.scope.session_key();
         if self.tainted_sessions.contains(&session) {
-            return Ok(ApplyStatus::IdentityConflict);
+            return Ok(RibApplyStatus::IdentityConflict);
         }
         if conflict {
             self.quarantine_session(&session);
@@ -1132,7 +1142,7 @@ impl AdjRibIn {
             self.finish_origin(event_index, origin);
             self.gaps
                 .push((event.scope.clone(), event.record_id.clone()));
-            return Ok(ApplyStatus::IdentityConflict);
+            return Ok(RibApplyStatus::IdentityConflict);
         }
         let current = self.generations.get(&session).copied();
         if let RibEventKind::Reset {
@@ -1164,10 +1174,10 @@ impl AdjRibIn {
                 }
             }
             self.generations.insert(session, event.scope.generation);
-            return Ok(ApplyStatus::Applied);
+            return Ok(RibApplyStatus::Applied);
         }
         if current.is_some_and(|g| event.scope.generation < g) {
-            return Ok(ApplyStatus::Historical);
+            return Ok(RibApplyStatus::Historical);
         }
         if current.is_some_and(|g| event.scope.generation > g) {
             return Err(bad(
@@ -1181,7 +1191,7 @@ impl AdjRibIn {
                 .insert(session.clone(), event.scope.generation);
         }
         if event.scope.direction.is_none() && !matches!(event.kind, RibEventKind::Gap { .. }) {
-            return Ok(ApplyStatus::MissingScope);
+            return Ok(RibApplyStatus::MissingScope);
         }
         if matches!(
             event.kind,
@@ -1191,7 +1201,7 @@ impl AdjRibIn {
             self.quarantine_scope(&event.scope);
             self.gaps
                 .push((event.scope.clone(), event.record_id.clone()));
-            return Ok(ApplyStatus::MissingScope);
+            return Ok(RibApplyStatus::MissingScope);
         }
         match &event.kind {
             RibEventKind::Gap { .. } => {
@@ -1249,7 +1259,7 @@ impl AdjRibIn {
             }
             RibEventKind::Reset { .. } => unreachable!(),
         }
-        Ok(ApplyStatus::Applied)
+        Ok(RibApplyStatus::Applied)
     }
     fn finish_origin(&mut self, event_index: usize, origin: Option<[u8; 32]>) {
         if self.version_bindings.contains_key(&event_index) {
@@ -1471,10 +1481,7 @@ impl AdjRibIn {
                     afi: old.prefix.afi,
                     safi: old.prefix.safi,
                 },
-                path_id: match old.path_id {
-                    RoutePathId::Absent => PathId::Absent,
-                    RoutePathId::Present(value) => PathId::Present(value),
-                },
+                path_id: PathId::from(old.path_id),
                 prefix: old.prefix.clone(),
             };
             let mut versions = Vec::new();
@@ -2125,7 +2132,7 @@ mod prepared_transaction_tests {
     fn prepared_rib_owner_revision_and_no_publication() {
         let mut rib = AdjRibIn::new(Limits::default()).unwrap();
         let plan = rib.prepare(gap("a")).unwrap();
-        assert_eq!(plan.status(), ApplyStatus::Applied);
+        assert_eq!(plan.status(), RibApplyStatus::Applied);
         assert!(rib.events().is_empty() && rib.gaps().is_empty());
         assert_eq!((rib.retained_bytes(), rib.accounted_work()), (0, 0));
         assert!(rib.prepared_current(&plan));
@@ -2150,7 +2157,7 @@ mod prepared_transaction_tests {
         );
         let current = rib.prepare(gap("c")).unwrap();
         assert!(rib.prepared_current(&current));
-        assert_eq!(rib.commit(current), ApplyStatus::Applied);
+        assert_eq!(rib.commit(current), RibApplyStatus::Applied);
         assert_eq!(rib.events().len(), 2);
     }
     #[test]
@@ -2172,7 +2179,7 @@ mod prepared_transaction_tests {
         rib.apply_with_origin(event.clone(), [1; 32]).unwrap();
         let plan = rib.prepare_with_origin(event.clone(), [2; 32]).unwrap();
         let stale = rib.prepare_with_origin(event.clone(), [3; 32]).unwrap();
-        assert_eq!(plan.status(), ApplyStatus::IdenticalReplay);
+        assert_eq!(plan.status(), RibApplyStatus::IdenticalReplay);
         assert_eq!(
             rib.entries().values().next().unwrap().versions[0]
                 .occurrences
@@ -2221,7 +2228,7 @@ mod prepared_transaction_tests {
             .apply(gap("g"))
             .is_err());
         let mut rib = AdjRibIn::for_embedded_projection(limits).unwrap();
-        assert_eq!(rib.apply(gap("g")).unwrap(), ApplyStatus::Applied);
+        assert_eq!(rib.apply(gap("g")).unwrap(), RibApplyStatus::Applied);
         assert_eq!((rib.retained_bytes(), rib.accounted_work()), (5026, 13086));
         for limits in [
             Limits {
@@ -2318,7 +2325,7 @@ mod prepared_transaction_tests {
         boundary.scope.peer = Some("reported-peer".into());
         let plan = rib.prepare(boundary.clone()).unwrap();
         let effect = plan.continuity_effect().unwrap();
-        assert_eq!(effect.status, ApplyStatus::Applied);
+        assert_eq!(effect.status, RibApplyStatus::Applied);
         assert_eq!(effect.kind, NativeContinuityKind::Gap);
         assert_eq!(effect.effect, NativeContinuityEffect::SessionGeneration);
         assert_eq!(effect.reason, "x");
@@ -2394,7 +2401,7 @@ mod prepared_transaction_tests {
         assert!(rib.prepare(reset).unwrap().continuity_effect().is_none());
         boundary.record_id = "historical-gap".into();
         let historical = rib.prepare(boundary).unwrap();
-        assert_eq!(historical.status(), ApplyStatus::Historical);
+        assert_eq!(historical.status(), RibApplyStatus::Historical);
         assert!(historical.continuity_effect().is_none());
     }
     #[test]
@@ -2420,7 +2427,7 @@ mod prepared_transaction_tests {
         }
         let plan = rib.prepare(conflict).unwrap();
         let effect = plan.continuity_effect().unwrap();
-        assert_eq!(effect.status, ApplyStatus::IdentityConflict);
+        assert_eq!(effect.status, RibApplyStatus::IdentityConflict);
         assert_eq!(effect.effect, NativeContinuityEffect::SessionAllGenerations);
         assert_eq!(effect.reason, "record_identity_conflict");
         for generation in [0, 1, 2] {
@@ -2447,10 +2454,10 @@ mod prepared_transaction_tests {
         let mut tainted = update("new-tainted");
         tainted.scope.generation = 1;
         let plan = rib.prepare(tainted).unwrap();
-        assert_eq!(plan.status(), ApplyStatus::IdentityConflict);
+        assert_eq!(plan.status(), RibApplyStatus::IdentityConflict);
         assert!(plan.continuity_effect().is_none());
         let replay = rib.prepare(first).unwrap();
-        assert_eq!(replay.status(), ApplyStatus::IdenticalReplay);
+        assert_eq!(replay.status(), RibApplyStatus::IdenticalReplay);
         assert!(replay.continuity_effect().is_none());
     }
     #[test]
@@ -2470,22 +2477,22 @@ mod prepared_transaction_tests {
             let mut event = update("ordinary-control");
             event.kind = kind;
             let plan = rib.prepare(event).unwrap();
-            assert_eq!(plan.status(), ApplyStatus::Applied);
+            assert_eq!(plan.status(), RibApplyStatus::Applied);
             assert!(plan.continuity_effect().is_none());
         }
         let mut directionless = update("directionless");
         directionless.scope.direction = None;
         let missing = rib.prepare(directionless).unwrap();
-        assert_eq!(missing.status(), ApplyStatus::MissingScope);
+        assert_eq!(missing.status(), RibApplyStatus::MissingScope);
         assert!(missing.continuity_effect().is_none());
         let origin_only = rib.prepare_with_origin(first.clone(), [2; 32]).unwrap();
-        assert_eq!(origin_only.status(), ApplyStatus::IdenticalReplay);
+        assert_eq!(origin_only.status(), RibApplyStatus::IdenticalReplay);
         assert!(origin_only.continuity_effect().is_none());
         let mut drift = update("drift");
         drift.scope.peer = Some("peer-b".into());
         let plan = rib.prepare(drift.clone()).unwrap();
         let effect = plan.continuity_effect().unwrap();
-        assert_eq!(effect.status, ApplyStatus::MissingScope);
+        assert_eq!(effect.status, RibApplyStatus::MissingScope);
         assert_eq!(
             effect.effect,
             NativeContinuityEffect::BaseDirectionalGeneration

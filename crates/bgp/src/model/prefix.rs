@@ -33,7 +33,9 @@ impl Prefix {
             address: canonical(address.to_vec(), length),
         })
     }
-    pub(crate) fn json(&self) -> Json {
+    /// The reducer key spelling of this decoded prefix: dotted or RFC 5952
+    /// text for IPv4/IPv6, and the address digest for anything else.
+    pub fn identity(&self) -> PrefixIdentity {
         let address = if self.afi == 1 && self.address.len() == 4 {
             Ipv4Addr::new(
                 self.address[0],
@@ -49,12 +51,18 @@ impl Prefix {
         } else {
             sha256::hex(&self.address)
         };
-        Json::object([
-            ("afi", self.afi.into()),
-            ("safi", self.safi.into()),
-            ("length", self.length.into()),
-            ("address", address.into()),
-        ])
+        PrefixIdentity {
+            afi: self.afi,
+            safi: self.safi,
+            length: self.length,
+            address,
+        }
+    }
+    /// The rendered address string is moved, not copied, into the object:
+    /// retained-byte accounting measures allocation capacity, so this must
+    /// keep the capacity `to_string` produced.
+    pub(crate) fn json(&self) -> Json {
+        self.identity().into_json()
     }
 }
 
@@ -74,6 +82,10 @@ pub(crate) fn canonical(mut address: Vec<u8>, length: u8) -> Vec<u8> {
 
 /// The exact normalized prefix key. Noncanonical IP addresses are rejected, not
 /// silently masked. Other AFI/SAFI values survive as unsupported observations.
+///
+/// It is kept distinct from [`Prefix`]: its address is text, so its `Ord`
+/// (and every `BTreeMap` keyed by it) orders by that text, and a journalled
+/// unsupported-family address is an opaque string with no byte form.
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub struct PrefixIdentity {
     pub afi: u16,
@@ -85,12 +97,16 @@ impl PrefixIdentity {
     pub(crate) fn supported(&self) -> bool {
         matches!(self.afi, 1 | 2) && matches!(self.safi, 1 | 2)
     }
+    /// The one `{afi, safi, length, address}` prefix object writer.
     pub(crate) fn json(&self) -> Json {
+        self.clone().into_json()
+    }
+    pub(crate) fn into_json(self) -> Json {
         Json::object([
             ("afi", self.afi.into()),
             ("safi", self.safi.into()),
             ("length", self.length.into()),
-            ("address", self.address.clone().into()),
+            ("address", self.address.into()),
         ])
     }
 }

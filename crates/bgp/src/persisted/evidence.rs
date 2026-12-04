@@ -984,23 +984,8 @@ fn route_field_availability(
                 };
                 routes.push(Json::object([
                     ("route_index", index.to_string().into()),
-                    (
-                        "action",
-                        match route.action() {
-                            RouteAction::Announce => "announce",
-                            RouteAction::Withdraw => "withdraw",
-                        }
-                        .into(),
-                    ),
-                    (
-                        "prefix",
-                        Json::object([
-                            ("afi", prefix.afi.into()),
-                            ("safi", prefix.safi.into()),
-                            ("length", prefix.length.into()),
-                            ("address", prefix.address.clone().into()),
-                        ]),
-                    ),
+                    ("action", route.action().as_str().into()),
+                    ("prefix", prefix.json()),
                     ("path_id", path_id),
                 ]));
             }
@@ -1243,9 +1228,8 @@ fn domain_digest(domain: &str, bytes: &[u8]) -> String {
     sha256::hex(&hash.finalize())
 }
 fn relationship(options: &MrtReplayOptions) -> &'static str {
-    match options.peer_relationship {
-        Some(PeerRelationship::Internal) => "internal",
-        Some(PeerRelationship::External) => "external",
-        Some(PeerRelationship::Unknown) | None => "unknown",
-    }
+    options
+        .peer_relationship
+        .unwrap_or(PeerRelationship::Unknown)
+        .as_str()
 }

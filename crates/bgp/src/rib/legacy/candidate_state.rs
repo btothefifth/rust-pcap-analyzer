@@ -570,7 +570,7 @@ impl Observation {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum ApplyStatus {
+pub enum CandidateApplyStatus {
     Applied,
     IdenticalReplay,
     MissingScope,
@@ -582,8 +582,8 @@ pub enum ApplyStatus {
     Notification,
     MetadataOnly,
 }
-impl ApplyStatus {
-    fn name(self) -> &'static str {
+impl CandidateApplyStatus {
+    pub fn as_str(self) -> &'static str {
         match self {
             Self::Applied => "applied",
             Self::IdenticalReplay => "identical_replay",
@@ -632,7 +632,7 @@ pub struct RouteEffect {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ApplyOutcome {
     pub observation: usize,
-    pub status: ApplyStatus,
+    pub status: CandidateApplyStatus,
     pub effects: Vec<RouteEffect>,
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -810,7 +810,7 @@ impl CandidateState {
             // committed classification, including conflicts introduced later
             // in this mixed batch. Identical replay stays a replay receipt.
             for outcome in &mut outcomes {
-                if outcome.status != ApplyStatus::IdenticalReplay {
+                if outcome.status != CandidateApplyStatus::IdenticalReplay {
                     *outcome = staged
                         .outcomes
                         .get(outcome.observation)
@@ -911,7 +911,7 @@ impl CandidateState {
             {
                 input_outcomes[input_index] = Some(ApplyOutcome {
                     observation: index,
-                    status: ApplyStatus::IdenticalReplay,
+                    status: CandidateApplyStatus::IdenticalReplay,
                     effects: Vec::new(),
                 });
                 continue;
@@ -1089,7 +1089,7 @@ impl CandidateState {
                 self.last_work = work.used;
                 return Ok(ApplyOutcome {
                     observation: index,
-                    status: ApplyStatus::IdenticalReplay,
+                    status: CandidateApplyStatus::IdenticalReplay,
                     effects: Vec::new(),
                 });
             }
@@ -1198,19 +1198,19 @@ fn reduce(observations: &[Observation], limits: &Limits, work: &mut Work) -> Res
         work.charge(1)?;
         let mut outcome = ApplyOutcome {
             observation: index,
-            status: ApplyStatus::MissingScope,
+            status: CandidateApplyStatus::MissingScope,
             effects: Vec::new(),
         };
         let Some(key) = o.session_key() else {
             if conflicting_rows.contains(&index) {
-                outcome.status = ApplyStatus::IdentityConflict;
+                outcome.status = CandidateApplyStatus::IdentityConflict;
             }
             outcomes.push(outcome);
             continue;
         };
         let Some(generation) = o.source.generation else {
             if conflicting_rows.contains(&index) {
-                outcome.status = ApplyStatus::IdentityConflict;
+                outcome.status = CandidateApplyStatus::IdentityConflict;
             }
             outcomes.push(outcome);
             continue;
@@ -1225,7 +1225,7 @@ fn reduce(observations: &[Observation], limits: &Limits, work: &mut Work) -> Res
                 .entry(key.clone())
                 .or_insert_with(|| session_view(o, generation, index));
             session.identity_conflict = true;
-            outcome.status = ApplyStatus::IdentityConflict;
+            outcome.status = CandidateApplyStatus::IdentityConflict;
             outcomes.push(outcome);
             continue;
         }
@@ -1236,12 +1236,12 @@ fn reduce(observations: &[Observation], limits: &Limits, work: &mut Work) -> Res
         }
         let previous = sessions.get(&key).map(|s| (s.generation, s.closed));
         if previous.is_some_and(|(old, _)| generation < old) {
-            outcome.status = ApplyStatus::LateGeneration;
+            outcome.status = CandidateApplyStatus::LateGeneration;
             outcomes.push(outcome);
             continue;
         }
         if o.kind == ObservationKind::Reset && previous.is_some_and(|(old, _)| generation <= old) {
-            outcome.status = ApplyStatus::NonAdvancingReset;
+            outcome.status = CandidateApplyStatus::NonAdvancingReset;
             outcomes.push(outcome);
             continue;
         }
@@ -1254,18 +1254,18 @@ fn reduce(observations: &[Observation], limits: &Limits, work: &mut Work) -> Res
             .get_mut(&key)
             .ok_or_else(|| bad("bgp_state", 0, "missing session"))?;
         if session.closed {
-            outcome.status = ApplyStatus::ClosedGeneration;
+            outcome.status = CandidateApplyStatus::ClosedGeneration;
         } else if o.kind == ObservationKind::Notification {
             session.closed = true;
             work.charge(routes.len())?;
             routes.retain(|(k, _, _, _), _| k != &key);
-            outcome.status = ApplyStatus::Notification;
+            outcome.status = CandidateApplyStatus::Notification;
         } else if o.kind == ObservationKind::Reset {
-            outcome.status = ApplyStatus::Reset;
+            outcome.status = CandidateApplyStatus::Reset;
         } else if o.kind != ObservationKind::Routes {
-            outcome.status = ApplyStatus::MetadataOnly;
+            outcome.status = CandidateApplyStatus::MetadataOnly;
         } else {
-            outcome.status = ApplyStatus::Applied;
+            outcome.status = CandidateApplyStatus::Applied;
             let direction = o
                 .source
                 .direction
@@ -1413,7 +1413,7 @@ fn snapshot_json(
             Json::array(outcomes.iter().map(|o| {
                 Json::object([
                     ("observation", o.observation.to_string().into()),
-                    ("status", o.status.name().into()),
+                    ("status", o.status.as_str().into()),
                     ("effects", Json::array(o.effects.iter().map(effect_json))),
                 ])
             })),
@@ -1422,7 +1422,7 @@ fn snapshot_json(
             "sessions",
             Json::array(sessions.iter().map(|s| {
                 Json::object([
-                    ("source_kind", source_name(s.source_kind).into()),
+                    ("source_kind", s.source_kind.as_str().into()),
                     ("source_id", s.source_id.clone().into()),
                     ("session", s.session.clone().into()),
                     ("generation", s.generation.to_string().into()),
@@ -1460,7 +1460,7 @@ fn effect_json(effect: &RouteEffect) -> Json {
 }
 fn candidate_json(route: &CandidateRoute) -> Json {
     let mut fields = vec![
-        ("source_kind", source_name(route.source_kind).into()),
+        ("source_kind", route.source_kind.as_str().into()),
         ("source_id", route.source_id.clone().into()),
         ("session", route.session.clone().into()),
         ("generation", route.generation.to_string().into()),
@@ -1486,7 +1486,7 @@ fn candidate_json(route: &CandidateRoute) -> Json {
             "alternatives",
             Json::array(route.alternatives.iter().map(|alternative| {
                 Json::object([
-                    ("action", action_name(alternative.action).into()),
+                    ("action", alternative.action.as_str().into()),
                     ("attributes", alternative.attributes.clone()),
                     ("attribute_identity", alternative.attribute_identity.clone()),
                     (
@@ -1513,7 +1513,7 @@ fn candidate_json(route: &CandidateRoute) -> Json {
 }
 fn source_json(s: &Source) -> Json {
     Json::object([
-        ("source_kind", source_name(s.kind).into()),
+        ("source_kind", s.kind.as_str().into()),
         ("source_id", s.source_id.clone().into()),
         ("record_id", s.record_id.clone().into()),
         ("session", optional_string(&s.session)),
@@ -1538,18 +1538,6 @@ fn source_code(k: SourceKind) -> u8 {
     match k {
         SourceKind::Captured => 0,
         SourceKind::Imported => 1,
-    }
-}
-fn source_name(k: SourceKind) -> &'static str {
-    match k {
-        SourceKind::Captured => "captured",
-        SourceKind::Imported => "imported",
-    }
-}
-fn action_name(k: RouteAction) -> &'static str {
-    match k {
-        RouteAction::Announce => "announce",
-        RouteAction::Withdraw => "withdraw",
     }
 }
 

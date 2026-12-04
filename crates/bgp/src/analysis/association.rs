@@ -4,7 +4,7 @@
 //! module does no I/O, source authentication, route selection or state mutation.
 use crate::model::source::{ClockPolicy, ObservationClock, SourceBatch, SourceRange};
 use crate::rib::legacy::candidate_state::{
-    ApplyStatus, CandidateState, Observation, PrefixIdentity, RoutePathId,
+    CandidateApplyStatus, CandidateState, Observation, PrefixIdentity, RoutePathId,
 };
 use crate::util::{self, canonical_json as canonical, require_sha256_hex};
 use crate::wire::{RouteAction, SourceKind};
@@ -582,7 +582,7 @@ impl RouteEvidence {
             Json::Null
         };
         let record_identity = canonical(&Json::object([
-            ("kind", source_name(source.kind).into()),
+            ("kind", source.kind.as_str().into()),
             ("source_id", source.source_id.clone().into()),
             ("session", optional(&source.session)),
             ("record_id", source.record_id.clone().into()),
@@ -602,13 +602,13 @@ impl RouteEvidence {
         ]);
         let record_content = canonical(&record).encode_bounded(l.input_bytes)?;
         let mut native_key_fields = vec![
-            ("source_kind", source_name(source.kind).into()),
+            ("source_kind", source.kind.as_str().into()),
             ("source_id", source.source_id.clone().into()),
             ("session", optional(&source.session)),
             ("generation", unsigned(source.generation)),
             ("direction", source.direction.map_or(Json::Null, Json::from)),
             ("partition", partition),
-            ("prefix", prefix_json(r.prefix())),
+            ("prefix", r.prefix().json()),
         ];
         if let RoutePathId::Present(path_id) = r.path_id() {
             native_key_fields.push(("path_id", path_id.into()));
@@ -1011,7 +1011,7 @@ impl RouteBatch {
                 budget.bytes(o.normalized().encode_bounded(l.input_bytes)?.len())?;
                 budget.spans(reference_count(o.normalized(), l)?)?;
                 notes.push(SelectionNote {
-                    reason: if outcome.status == ApplyStatus::IdentityConflict {
+                    reason: if outcome.status == CandidateApplyStatus::IdentityConflict {
                         Reason::ChangedContentConflict
                     } else {
                         Reason::MetadataOnly
@@ -1032,10 +1032,10 @@ impl RouteBatch {
                 if active.get(&(oi, ri)) == Some(&true) {
                     row.reasons.push(Reason::ConflictingAttributes);
                 }
-                if outcome.status == ApplyStatus::IdentityConflict {
+                if outcome.status == CandidateApplyStatus::IdentityConflict {
                     row.reasons.push(Reason::ChangedContentConflict);
                 }
-                if outcome.status == ApplyStatus::MissingScope {
+                if outcome.status == CandidateApplyStatus::MissingScope {
                     row.reasons.push(Reason::InsufficientCoverage);
                 }
                 let mut data = row.frozen.data.clone();
@@ -2129,12 +2129,6 @@ fn unsigned(v: Option<u64>) -> Json {
 fn wide(v: Option<u128>) -> Json {
     v.map_or(Json::Null, |v| v.to_string().into())
 }
-fn source_name(v: SourceKind) -> &'static str {
-    match v {
-        SourceKind::Captured => "captured",
-        SourceKind::Imported => "imported",
-    }
-}
 fn internal_name(v: InternalKind) -> &'static str {
     match v {
         InternalKind::Flow => "internal_flow",
@@ -2156,14 +2150,6 @@ fn clock_name(v: ClockPolicy) -> &'static str {
         ClockPolicy::IngestionLabel => "ingestion_label",
     }
 }
-fn prefix_json(p: &PrefixIdentity) -> Json {
-    Json::object([
-        ("afi", p.afi.into()),
-        ("safi", p.safi.into()),
-        ("length", p.length.into()),
-        ("address", p.address.clone().into()),
-    ])
-}
 fn endpoint_json(e: &EndpointIdentity) -> Json {
     Json::object([("afi", e.afi.into()), ("address", e.address.clone().into())])
 }
@@ -2179,7 +2165,10 @@ fn scope_json(s: &Scope) -> Json {
 fn dimensions_json(d: &Dimensions) -> Json {
     Json::object([
         ("scope", scope_json(&d.scope)),
-        ("prefix", d.prefix.as_ref().map_or(Json::Null, prefix_json)),
+        (
+            "prefix",
+            d.prefix.as_ref().map_or(Json::Null, PrefixIdentity::json),
+        ),
         (
             "endpoint",
             d.endpoint.as_ref().map_or(Json::Null, endpoint_json),
