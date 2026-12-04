@@ -2,7 +2,7 @@
 //! Input order is an explicit replay assertion; clocks and labels never order it.
 use crate::budget::tree_budget;
 use crate::model::prefix::PrefixIdentity;
-use crate::rib::legacy::candidate_state::CandidateState;
+pub use crate::rib::legacy::projection::LegacyAdapter;
 use crate::session::observer::{Family, PartitionKind, SessionKey, SourcePartition, StaleKind};
 use pcap_evidence_core::depth::{bad, Limits};
 use pcap_evidence_core::{json::Json, sha256, Error, Result};
@@ -220,18 +220,6 @@ impl RibApplyStatus {
             Self::MissingScope => "missing_scope",
             Self::IdentityConflict => "identity_conflict",
         }
-    }
-}
-
-#[derive(Clone)]
-pub struct LegacyAdapter {
-    snapshot: CandidateState,
-}
-impl LegacyAdapter {
-    /// Exact original journal, outcomes, partitions and alternatives are retained
-    /// so projection cannot silently erase ambiguity or old witnesses.
-    pub fn snapshot(&self) -> &CandidateState {
-        &self.snapshot
     }
 }
 
@@ -1410,6 +1398,28 @@ impl AdjRibIn {
             .get(&base_scope(scope))
             .is_some_and(|peers| peers.len() > 1 || !peers.contains(&scope.peer))
     }
+    /// Install a read-only projection: its entries, the adapter that retains
+    /// the projected snapshot, and that snapshot's retained charge.
+    pub(crate) fn install_legacy_projection(
+        &mut self,
+        entries: Vec<RouteEntry>,
+        adapter: LegacyAdapter,
+        snapshot_retained: usize,
+    ) -> Result<()> {
+        for entry in entries {
+            self.entries.insert(entry.key.clone(), entry);
+        }
+        self.legacy = Some(adapter);
+        for (key, entry) in &self.entries {
+            let charge = charge_stored_entry(key, entry);
+            self.retained = self.retained.saturating_add(charge);
+            self.versions = self.versions.saturating_add(entry.versions.len());
+            self.entry_charges.insert(key.clone(), charge);
+        }
+        self.retained = self.retained.saturating_add(snapshot_retained);
+        self.work = self.retained.saturating_mul(3);
+        self.check_budget()
+    }
     fn check_budget(&self) -> Result<()> {
         if self
             .actions
@@ -1422,116 +1432,6 @@ impl AdjRibIn {
         }
         self.check_sizes(self.retained)?;
         self.check_work(0)
-    }
-    /// Explicit compatibility bridge. The exact legacy snapshot is retained and
-    /// cannot accept new v1 events; migration requires replaying source records.
-    pub fn from_candidate_state(state: &CandidateState, limits: Limits) -> Result<Self> {
-        let mut rib = Self::new(limits)?;
-        let legacy_partition = format!(
-            "legacy_snapshot:{}",
-            sha256::hex(&sha256::digest(state.encode().as_bytes()))
-        );
-        for old in state.routes() {
-            let source = SourcePartition {
-                kind: match old.source_kind {
-                    crate::wire::SourceKind::Captured => {
-                        crate::session::observer::PartitionKind::Captured
-                    }
-                    crate::wire::SourceKind::Imported => {
-                        crate::session::observer::PartitionKind::Imported
-                    }
-                },
-                source_id: old.source_id.clone(),
-                partition_id: old
-                    .import_partition
-                    .as_ref()
-                    .map(|p| {
-                        p.json()
-                            .encode_bounded(rib.limits.input_bytes)
-                            .map(|bytes| {
-                                format!(
-                                    "import-context-v1:{}",
-                                    sha256::hex(&sha256::digest(bytes.as_bytes()))
-                                )
-                            })
-                    })
-                    .transpose()?
-                    .unwrap_or_else(|| legacy_partition.clone()),
-            };
-            let peer = old
-                .alternatives
-                .iter()
-                .flat_map(|a| &a.witnesses)
-                .find_map(|w| {
-                    state
-                        .observations()
-                        .get(w.observation)
-                        .and_then(|o| o.source().peer.clone())
-                });
-            let scope = RibScope {
-                source,
-                session: old.session.clone(),
-                generation: old.generation,
-                direction: Some(old.direction),
-                peer,
-            };
-            let key = RouteKey {
-                scope,
-                family: Family {
-                    afi: old.prefix.afi,
-                    safi: old.prefix.safi,
-                },
-                path_id: PathId::from(old.path_id),
-                prefix: old.prefix.clone(),
-            };
-            let mut versions = Vec::new();
-            for a in &old.alternatives {
-                let mut witnesses = Vec::new();
-                for w in &a.witnesses {
-                    let observation = state
-                        .observations()
-                        .get(w.observation)
-                        .ok_or_else(|| bad("bgp_rib_legacy", 0, "dangling legacy witness"))?;
-                    witnesses.push(format!("{}:{}", observation.source().record_id, w.route));
-                }
-                versions.push(RouteVersion {
-                    attributes: a.attributes.clone(),
-                    attribute_identity: a
-                        .attribute_identity
-                        .encode_bounded(rib.limits.input_bytes)?,
-                    witnesses,
-                    occurrences: Vec::new(),
-                    disposition: VersionDisposition::Current,
-                });
-            }
-            rib.entries.insert(
-                key.clone(),
-                RouteEntry {
-                    key,
-                    versions,
-                    status: RouteStatus::Unresolved,
-                    last_witness: "legacy_projection".into(),
-                },
-            );
-        }
-        rib.legacy = Some(LegacyAdapter {
-            snapshot: state.clone(),
-        });
-        for (key, entry) in &rib.entries {
-            let charge = charge_stored_entry(key, entry);
-            rib.retained = rib.retained.saturating_add(charge);
-            rib.versions = rib.versions.saturating_add(entry.versions.len());
-            rib.entry_charges.insert(key.clone(), charge);
-        }
-        rib.retained = rib.retained.saturating_add(state.retained_bytes());
-        rib.work = rib.retained.saturating_mul(3);
-        rib.check_budget()?;
-        Ok(rib)
-    }
-    pub fn legacy_snapshot_sha256(&self) -> Option<[u8; 32]> {
-        self.legacy
-            .as_ref()
-            .map(|l| sha256::digest(l.snapshot.encode().as_bytes()))
     }
 }
 

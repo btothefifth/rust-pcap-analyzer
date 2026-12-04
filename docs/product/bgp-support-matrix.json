@@ -146,6 +146,7 @@
         "crates/bgp/src/analysis/replay.rs",
         "crates/bgp/src/session/observer.rs",
         "crates/bgp/src/rib/adj_rib_in.rs",
+        "crates/bgp/src/rib/legacy/projection.rs",
         "crates/bgp/src/pipeline/captured.rs",
         "crates/bgp/src/pipeline/manager.rs",
         "crates/bgp/src/store/rib_support.rs",
