@@ -675,6 +675,19 @@ pub struct PrefixHeader {
 }
 
 impl PrefixHeader {
+    /// The header `observation` found directly in `datagram`, without a tunnel walk.
+    pub fn direct(datagram: &Datagram, observation: &wire::TcpHeaderObservation) -> Self {
+        Self {
+            witness: TcpWitness {
+                scope: datagram.scope.clone(),
+                header: observation.header,
+                packet: observation.packet,
+            },
+            // The observation was read from this datagram's own spans.
+            offset: prefix_offset(datagram, observation).unwrap_or(0),
+        }
+    }
+
     pub fn witness_for(&self, incoming: &Datagram) -> TcpWitness {
         let mut witness = self.witness.clone();
         // A shorter duplicate may not independently identify the header.
@@ -687,6 +700,15 @@ impl PrefixHeader {
         }
         witness
     }
+}
+
+/// Where the observed TCP header starts within `first`'s payload. A tunnel walk
+/// preserves packet coordinates across payload slices.
+fn prefix_offset(first: &Datagram, observation: &wire::TcpHeaderObservation) -> Option<usize> {
+    first.payload.spans().iter().find_map(|s| {
+        let within = observation.packet_start.checked_sub(s.packet_start)?;
+        (s.packet == observation.packet && within < s.end - s.start).then(|| s.start + within)
+    })
 }
 
 pub fn tcp_prefix_path(
@@ -759,24 +781,14 @@ pub fn inspect_scheduled_tcp_path(
             let Some(header) = header else {
                 return Ok(None);
             };
-            // A tunnel walk preserves packet coordinates across payload slices.
-            let offset = first
-                .payload
-                .spans()
-                .iter()
-                .find_map(|s| {
-                    let within = observation.packet_start.checked_sub(s.packet_start)?;
-                    (s.packet == observation.packet && within < s.end - s.start)
-                        .then(|| s.start + within)
-                })
-                .ok_or_else(|| {
-                    Error::new(
-                        crate::ErrorCode::Invariant,
-                        0,
-                        "tcp_prefix",
-                        "TCP header lost its source span",
-                    )
-                })?;
+            let offset = prefix_offset(first, &observation).ok_or_else(|| {
+                Error::new(
+                    crate::ErrorCode::Invariant,
+                    0,
+                    "tcp_prefix",
+                    "TCP header lost its source span",
+                )
+            })?;
             return Ok(Some(PrefixHeader {
                 witness: TcpWitness {
                     scope: datagram.scope.clone(),
