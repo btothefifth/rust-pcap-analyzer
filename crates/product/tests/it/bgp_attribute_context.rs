@@ -14,13 +14,8 @@ use pcap_evidence_bgp::{
     session::layout::SessionState, wire::PcapMetadata, wire::PeerRelationship,
 };
 use pcap_evidence_core::depth::Limits;
-use std::{
-    fs, io,
-    path::PathBuf,
-    sync::atomic::{AtomicU64, Ordering},
-};
-
-static SCRATCH_SERIAL: AtomicU64 = AtomicU64::new(0);
+use pcap_evidence_testkit::scratch;
+use std::path::PathBuf;
 
 fn attribute(flags: u8, code: u8, payload: &[u8]) -> Vec<u8> {
     let mut bytes = vec![
@@ -933,33 +928,15 @@ fn unrelated_attributes_keep_their_existing_disposition_under_unknown_peer_conte
     assert_eq!(route_action(&result), Some(&Json::from("announce")));
 }
 
-struct Scratch(PathBuf);
+struct Scratch(pcap_evidence_testkit::scratch::Scratch);
 
 impl Scratch {
     fn new() -> Self {
-        for _ in 0..1024 {
-            let path = std::env::temp_dir().join(format!(
-                "pcap-bgp-attribute-context-{}-{}",
-                std::process::id(),
-                SCRATCH_SERIAL.fetch_add(1, Ordering::Relaxed),
-            ));
-            match fs::create_dir(&path) {
-                Ok(()) => return Self(path),
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
-                Err(error) => panic!("create isolated test directory: {error}"),
-            }
-        }
-        panic!("temporary test directory namespace exhausted");
+        Self(scratch!("pcap-bgp-attribute-context"))
     }
 
     fn file(&self) -> PathBuf {
         self.0.join("unknown-peer.mrt-store")
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
     }
 }
 

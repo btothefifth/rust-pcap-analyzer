@@ -12,31 +12,19 @@ use pcap_evidence_bgp::{
     wire::PcapMetadata,
 };
 use pcap_evidence_core::depth::Limits;
+use pcap_evidence_testkit::scratch;
 use std::{
     fs,
     path::{Path, PathBuf},
     process::Command,
-    sync::atomic::{AtomicU64, Ordering},
 };
-static NEXT: AtomicU64 = AtomicU64::new(0);
-struct Scratch(PathBuf);
+struct Scratch(pcap_evidence_testkit::scratch::Scratch);
 impl Scratch {
     fn new() -> Self {
-        let path = std::env::temp_dir().join(format!(
-            "bgp-selectors-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        fs::create_dir(&path).unwrap();
-        Self(path)
+        Self(scratch!("bgp-selectors"))
     }
     fn path(&self, name: &str) -> PathBuf {
         self.0.join(name)
-    }
-}
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        fs::remove_dir_all(&self.0).unwrap();
     }
 }
 fn envelope(kind: u8, body: &[u8]) -> Vec<u8> {

@@ -10,24 +10,17 @@ use pcap_evidence_bgp::{
     store::mrt_stream::{write_stream, MrtStreamLimits},
 };
 use pcap_evidence_core::depth::Limits;
+use pcap_evidence_testkit::scratch;
 use std::{
-    fs::{self, OpenOptions},
+    fs::OpenOptions,
     io::{self, Cursor, Read},
     path::PathBuf,
-    sync::atomic::{AtomicU64, Ordering},
 };
 
-static NEXT: AtomicU64 = AtomicU64::new(0);
-struct Scratch(PathBuf);
+struct Scratch(pcap_evidence_testkit::scratch::Scratch);
 impl Scratch {
     fn new() -> Self {
-        let path = std::env::temp_dir().join(format!(
-            "bgp-evidence-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        fs::create_dir(&path).unwrap();
-        Self(path)
+        Self(scratch!("bgp-evidence"))
     }
     fn store(&self, name: &str, source_id: &str, raw: &[u8], split: usize) -> PathBuf {
         let path = self.0.join(name);
@@ -52,11 +45,6 @@ impl Scratch {
         )
         .unwrap();
         path
-    }
-}
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        fs::remove_dir_all(&self.0).unwrap();
     }
 }
 struct Split<'a> {

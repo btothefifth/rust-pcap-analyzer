@@ -15,11 +15,9 @@ use pcap_evidence_core::depth::Limits;
 #[cfg(all(feature = "standard", feature = "binary"))]
 use pcap_evidence_product::protocols::Protocol;
 #[cfg(all(feature = "standard", feature = "binary"))]
-use std::{
-    fs,
-    process::Command,
-    time::{SystemTime, UNIX_EPOCH},
-};
+use pcap_evidence_testkit::{cli, scratch};
+#[cfg(all(feature = "standard", feature = "binary"))]
+use std::fs;
 
 fn packet(frame: u64) -> PacketId {
     PacketId {

@@ -16,37 +16,15 @@ use pcap_evidence_bgp::{
     wire::PcapMetadata,
 };
 use pcap_evidence_core::depth::Limits;
-use std::{
-    fs, io,
-    path::PathBuf,
-    process::Command,
-    sync::atomic::{AtomicU64, Ordering},
-};
-static SERIAL: AtomicU64 = AtomicU64::new(0);
-struct Scratch(PathBuf);
+use pcap_evidence_testkit::scratch;
+use std::{fs, path::PathBuf, process::Command};
+struct Scratch(pcap_evidence_testkit::scratch::Scratch);
 impl Scratch {
     fn new() -> Self {
-        for _ in 0..1024 {
-            let path = std::env::temp_dir().join(format!(
-                "pcap-bmp-{}-{}",
-                std::process::id(),
-                SERIAL.fetch_add(1, Ordering::Relaxed)
-            ));
-            match fs::create_dir(&path) {
-                Ok(()) => return Self(path),
-                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
-                Err(e) => panic!("scratch: {e}"),
-            }
-        }
-        panic!("scratch namespace exhausted")
+        Self(scratch!("pcap-bmp"))
     }
     fn file(&self, name: &str) -> PathBuf {
         self.0.join(name)
-    }
-}
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
     }
 }
 fn source(label: &str) -> BmpSource {

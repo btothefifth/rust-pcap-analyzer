@@ -8,42 +8,18 @@ use pcap_evidence_bgp::{
     wire::RouteAction,
 };
 use pcap_evidence_core::depth::Limits;
-use std::{
-    fs, io,
-    path::PathBuf,
-    process::Command,
-    sync::atomic::{AtomicU64, Ordering},
-};
+use pcap_evidence_testkit::scratch;
+use std::{fs, path::PathBuf, process::Command};
 
-static SERIAL: AtomicU64 = AtomicU64::new(0);
-
-struct Scratch(PathBuf);
+struct Scratch(pcap_evidence_testkit::scratch::Scratch);
 
 impl Scratch {
     fn new() -> Self {
-        for _ in 0..1024 {
-            let path = std::env::temp_dir().join(format!(
-                "pcap-bgp4mp-replay-{}-{}",
-                std::process::id(),
-                SERIAL.fetch_add(1, Ordering::Relaxed),
-            ));
-            match fs::create_dir(&path) {
-                Ok(()) => return Self(path),
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
-                Err(error) => panic!("create isolated test directory: {error}"),
-            }
-        }
-        panic!("test directory namespace exhausted");
+        Self(scratch!("pcap-bgp4mp-replay"))
     }
 
     fn file(&self, name: &str) -> PathBuf {
         self.0.join(name)
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
     }
 }
 

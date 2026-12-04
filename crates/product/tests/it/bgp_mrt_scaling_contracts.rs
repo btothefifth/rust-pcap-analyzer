@@ -11,38 +11,20 @@ use pcap_evidence_bgp::{
     store::mrt_blob as bgp_mrt_store,
 };
 use pcap_evidence_core::depth::Limits;
+use pcap_evidence_testkit::scratch;
 use std::{
     fs,
     io::{self, Write},
     path::{Path, PathBuf},
-    sync::atomic::{AtomicU64, Ordering},
 };
 
-static SERIAL: AtomicU64 = AtomicU64::new(0);
-struct Scratch(PathBuf);
+struct Scratch(pcap_evidence_testkit::scratch::Scratch);
 impl Scratch {
     fn new() -> Self {
-        for _ in 0..1024 {
-            let path = std::env::temp_dir().join(format!(
-                "pcap-mrt-contract-{}-{}",
-                std::process::id(),
-                SERIAL.fetch_add(1, Ordering::Relaxed),
-            ));
-            match fs::create_dir(&path) {
-                Ok(()) => return Self(path),
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
-                Err(error) => panic!("create owned test directory: {error}"),
-            }
-        }
-        panic!("test directory namespace exhausted");
+        Self(scratch!("pcap-mrt-contract"))
     }
     fn file(&self, name: &str) -> PathBuf {
         self.0.join(name)
-    }
-}
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
     }
 }
 

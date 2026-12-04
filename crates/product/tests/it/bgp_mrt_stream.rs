@@ -497,7 +497,6 @@ fn bgp4mp_open_fsm_and_update_grammar_continues_across_records() {
 }
 #[test]
 fn invalid_et_update_keeps_unknown_observation_time_in_stream_and_v1_replay() {
-    static SERIAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let ordinary = established();
     let last = outer(1, &update(), 65001);
     for micros in [999_999u32, 1_000_000u32] {
@@ -527,12 +526,7 @@ fn invalid_et_update_keeps_unknown_observation_time_in_stream_and_v1_replay() {
         }
 
         // The existing whole-source store reaches the same canonical owner.
-        let directory = std::env::temp_dir().join(format!(
-            "pcap-mrt-et-clock-{}-{}",
-            std::process::id(),
-            SERIAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-        ));
-        std::fs::create_dir(&directory).unwrap();
+        let directory = pcap_evidence_testkit::scratch!("pcap-mrt-et-clock");
         let path = directory.join("source-v1.pcbmrt");
         let archive = pcap_evidence_bgp::store::mrt_blob::create(
             &path,
@@ -560,7 +554,7 @@ fn invalid_et_update_keeps_unknown_observation_time_in_stream_and_v1_replay() {
         assert_eq!(observation.normalized(), stream_observation.normalized());
         assert_eq!(observation.sha256(), stream_observation.sha256());
         std::fs::remove_file(path).unwrap();
-        std::fs::remove_dir(directory).unwrap();
+        std::fs::remove_dir(directory.path()).unwrap();
     }
 }
 

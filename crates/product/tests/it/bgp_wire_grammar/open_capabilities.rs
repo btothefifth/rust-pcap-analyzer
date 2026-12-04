@@ -346,36 +346,26 @@ fn typed_open_capability_reaches_real_pcap_depth_output() {
     pcap.extend(record_header);
     pcap.extend(packet);
 
-    let nonce = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let root = std::env::temp_dir().join(format!("bgp-phase1-pcap-{}-{nonce}", std::process::id()));
-    fs::create_dir(&root).unwrap();
+    let root = scratch!("bgp-phase1-pcap");
     let input = root.join("input.pcap");
     let output = root.join("output");
     fs::write(&input, pcap).unwrap();
-    let result = Command::new(env!("CARGO_BIN_EXE_pcap-depth"))
-        .args([
+    cli::run(
+        env!("CARGO_BIN_EXE_pcap-depth"),
+        [
             "analyze",
             input.to_str().unwrap(),
             "--workspace",
             output.to_str().unwrap(),
             "--format",
             "ndjson",
-        ])
-        .output()
-        .unwrap();
-    assert!(
-        result.status.success(),
-        "{}",
-        String::from_utf8_lossy(&result.stderr)
-    );
+        ],
+    )
+    .expect_success();
     let events = fs::read_to_string(output.join("events.ndjson")).unwrap();
     assert!(events.contains("\"depth_bgp\""));
     assert!(events.contains("\"four_octet_asn\":70000"));
     assert!(events.contains("\"negotiation_established\":false"));
-    fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
