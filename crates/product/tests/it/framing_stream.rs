@@ -133,6 +133,7 @@ fn run(raw: &[u8], piece: usize, profile: bool, buffer: usize, p: Protocol) -> V
         },
         transport: ProbeTransport::Tcp,
         ambiguous: false,
+        ambiguous_beyond_loss: false,
         transport_loss: false,
         boundary_verified: true,
     };

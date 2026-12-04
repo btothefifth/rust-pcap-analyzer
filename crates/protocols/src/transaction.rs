@@ -76,6 +76,10 @@ pub enum Verdict {
     Unanswered,
     /// Responses without a request.
     Orphan,
+    /// Requests without a response, or responses without a request, on a flow
+    /// that lost or rejected transport bytes: the missing side (the [`Side`])
+    /// may lie in the lost bytes, so its absence is not an observation.
+    MissingInTransportLoss(Side),
     /// One message that does not enter pairing.
     Single(Single),
 }
@@ -284,6 +288,7 @@ struct Member<'a, S, R> {
     direction: usize,
     summary: S,
     boundary_verified: bool,
+    transport_loss: bool,
     reference: &'a R,
 }
 
@@ -358,6 +363,7 @@ pub fn correlate<P: Pairing, R: Clone, W: Copy>(
                     direction: context.direction,
                     summary: admitted.summary,
                     boundary_verified: admitted.boundary_verified,
+                    transport_loss: context.transport_loss,
                     reference: &input.reference,
                 }),
         }
@@ -406,6 +412,7 @@ fn verdict<P: Pairing, R>(
         ([request], [response]) => Some((request, response)),
         _ => None,
     };
+    let loss = requests.iter().chain(responses).any(|m| m.transport_loss);
     if competing {
         Verdict::Ambiguous(Ambiguity::CompetingObservation)
     } else if pairing.reuse_is_ambiguous() && (requests.len() > 1 || responses.len() > 1) {
@@ -421,9 +428,17 @@ fn verdict<P: Pairing, R>(
             Verdict::Pair
         }
     } else if requests.is_empty() {
-        Verdict::Orphan
+        if loss {
+            Verdict::MissingInTransportLoss(Side::Request)
+        } else {
+            Verdict::Orphan
+        }
     } else if responses.is_empty() {
-        Verdict::Unanswered
+        if loss {
+            Verdict::MissingInTransportLoss(Side::Response)
+        } else {
+            Verdict::Unanswered
+        }
     } else {
         Verdict::Ambiguous(Ambiguity::IdentifierReuse)
     }
@@ -652,7 +667,23 @@ mod tests {
         let mut lossy = context(0);
         lossy.transport_loss = true;
         let request = (message(1, Side::Request), lossy);
-        assert_eq!(verdicts(&TOY, &[request.clone()]), [Verdict::Unanswered]);
+        // A protocol that pairs across loss: the missing response may be lost.
+        assert_eq!(
+            verdicts(&TOY, &[request.clone()]),
+            [Verdict::MissingInTransportLoss(Side::Response)]
+        );
+        assert_eq!(
+            verdicts(&TOY, &[(message(1, Side::Response), lossy)]),
+            [Verdict::MissingInTransportLoss(Side::Request)]
+        );
+        let mut answered = message(1, Side::Response);
+        answered.boundary = false;
+        let mut lossy_response = context(1);
+        lossy_response.transport_loss = true;
+        assert_eq!(
+            verdicts(&TOY, &[request.clone(), (answered, lossy_response)]),
+            [Verdict::PairUnverifiedBoundary]
+        );
         let blocks = Toy {
             reuse: false,
             loss_blocks: true,

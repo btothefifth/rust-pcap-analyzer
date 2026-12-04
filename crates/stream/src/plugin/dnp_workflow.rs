@@ -41,6 +41,8 @@ struct Decoded {
     generation: Option<usize>,
     direction: u8,
     ambiguous: bool,
+    /// `ambiguous` for a reason other than transport loss.
+    ambiguous_beyond_loss: bool,
     boundary_verified: bool,
     transport_loss: bool,
     result: dnp3::Dnp3Result,
@@ -174,7 +176,10 @@ fn transactions(
                 context: transaction::Context {
                     flow: flows[&(d.session, d.window, d.generation)],
                     direction: usize::from(d.direction),
-                    ambiguous: d.ambiguous,
+                    // Transport loss does not keep DNP3 out of pairing: a pair
+                    // on such a flow has an unverified boundary, and a missing
+                    // side may lie in the lost bytes.
+                    ambiguous: d.ambiguous_beyond_loss,
                     transport_loss: d.transport_loss,
                     boundary_verified: d.boundary_verified,
                 },
@@ -619,6 +624,7 @@ pub(super) fn decode(
             generation: out.context.generation,
             direction: out.context.direction,
             ambiguous: out.context.ambiguous,
+            ambiguous_beyond_loss: out.context.ambiguous_beyond_loss,
             boundary_verified: out.context.boundary_verified,
             transport_loss: out.context.transport_loss,
             result: d,
@@ -706,6 +712,7 @@ mod tests {
             },
             transport: ProbeTransport::Tcp,
             ambiguous: false,
+            ambiguous_beyond_loss: false,
             transport_loss: false,
             boundary_verified: true,
         };

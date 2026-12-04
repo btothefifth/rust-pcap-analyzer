@@ -383,20 +383,6 @@ pub fn rows() -> Vec<Row> {
             KnownDivergence(P5),
             "verdict name: a response without a request",
         ),
-        Row {
-            captures: &[
-                "fixtures/semantics/dnp3_split_conflict.pcap",
-                "fixtures/semantics/dnp3_split_gap.pcap",
-            ],
-            ..row(
-                &[Facet::Dnp3Pair],
-                verdict("unanswered", "response_not_observed"),
-                verdict("ambiguous", "ambiguous_stream_context"),
-                KnownDivergence(P5),
-                "DNP3 request on a flow with a gap or a rejected overlap: snapshot still \
-                 reports it unanswered, stream keeps it out of pairing as ambiguous",
-            )
-        },
         row(
             &[Facet::Dnp3Pair],
             verdict("unsolicited", "no_request_required"),

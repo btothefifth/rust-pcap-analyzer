@@ -80,7 +80,12 @@ pub struct Context {
     pub source: Endpoint,
     pub destination: Endpoint,
     pub transport: ProbeTransport,
+    /// The bytes are open to more than one interpretation: transport loss, a
+    /// flow anomaly or more than one selected analyzer.
     pub ambiguous: bool,
+    /// [`Context::ambiguous`] for a reason other than transport loss: a flow
+    /// anomaly or more than one selected analyzer.
+    pub ambiguous_beyond_loss: bool,
     pub boundary_verified: bool,
     /// The flow lost or rejected transport bytes in this window: a gap, a
     /// rejected overlap, uncertain payload or a reconstruction error.
@@ -611,6 +616,7 @@ impl Registry {
                 let indices = self.selection(ctx, &chunk.bytes, c, output.sink)?;
                 let mut context = ctx.clone();
                 context.ambiguous = ctx.ambiguous || indices.len() > 1;
+                context.ambiguous_beyond_loss = ctx.ambiguous_beyond_loss || indices.len() > 1;
                 // The runner has already evaluated the complete flow's gaps,
                 // conflicts and SYN anchor. Preserve that verdict for every
                 // event produced from this contiguous chunk.
@@ -816,6 +822,7 @@ impl Registry {
         let indices = self.selection(ctx, bytes, c, output.sink)?;
         let mut context = ctx.clone();
         context.ambiguous = ctx.ambiguous || indices.len() > 1;
+        context.ambiguous_beyond_loss = ctx.ambiguous_beyond_loss || indices.len() > 1;
         context.boundary_verified = true;
         for index in indices {
             let factory = self.plugin(index);

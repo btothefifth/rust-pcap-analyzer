@@ -485,6 +485,7 @@ impl<'a> Emitter<'a> {
                 destination,
                 transport: ProbeTransport::Tcp,
                 ambiguous: flow_ambiguous,
+                ambiguous_beyond_loss: !flow.anomalies.is_empty(),
                 boundary_verified: stream.anchored_by_syn
                     && stream.gaps.is_empty()
                     && stream.conflicts.is_empty()
@@ -1238,6 +1239,7 @@ impl<'a> Windows<'a> {
                         destination,
                         transport: ProbeTransport::Udp,
                         ambiguous: false,
+                        ambiguous_beyond_loss: false,
                         boundary_verified: true,
                         transport_loss: false,
                     };

@@ -42,7 +42,7 @@ use pcap_evidence_core::{Error, ErrorCode, Limits, Result};
 use pcap_evidence_protocols::dnp3::pairing::{Dnp3Pairing, MessageAt};
 use pcap_evidence_protocols::modbus::pairing::ModbusPairing;
 use pcap_evidence_protocols::transaction::{
-    self, Ambiguity, Budget, Competitor, Context, Input, Single, Verdict,
+    self, Ambiguity, Budget, Competitor, Context, Input, Side, Single, Verdict,
 };
 use pcap_evidence_protocols::ProtocolId;
 use std::collections::{BTreeMap, BTreeSet};
@@ -125,6 +125,12 @@ fn v1_vocabulary(protocol: &'static str, verdict: Verdict) -> (&'static str, &'s
         ),
         Verdict::Unanswered => ("unanswered", "response_not_observed"),
         Verdict::Orphan => ("orphan_response", "request_not_observed"),
+        Verdict::MissingInTransportLoss(Side::Response) => {
+            ("incomplete", "response_may_lie_in_transport_loss")
+        }
+        Verdict::MissingInTransportLoss(Side::Request) => {
+            ("incomplete", "request_may_lie_in_transport_loss")
+        }
         Verdict::Single(single) => match single {
             Single::Incomplete => ("incomplete", "application_fragments_missing"),
             Single::Unverified(field) => ("unclassified", field),
@@ -180,6 +186,7 @@ pub(crate) fn transactions_with_flows(
                             && stream.conflicts.is_empty()
                     })
         });
+        let loss = flow.is_some_and(pcap_evidence_core::tcp::FlowResult::has_transport_loss);
         let context = |protocol: ProtocolId, transport_loss: bool| Context {
             flow: application.flow,
             // A protocol label that disagrees with the data leaves the direction unknown.
@@ -198,7 +205,7 @@ pub(crate) fn transactions_with_flows(
             ApplicationData::Dnp3(result) => {
                 for index in 0..result.messages().len() {
                     dnp3.push(Input {
-                        context: context(ProtocolId::Dnp3, false),
+                        context: context(ProtocolId::Dnp3, loss),
                         message: MessageAt { result, index },
                         reference: MessageRef {
                             application: ai,
@@ -216,11 +223,9 @@ pub(crate) fn transactions_with_flows(
                         witness: Some((ai, "issue", *index)),
                     });
                 }
-                let discontinuous =
-                    flow.is_some_and(pcap_evidence_core::tcp::FlowResult::has_transport_loss);
                 for (mi, message) in result.messages.iter().enumerate() {
                     modbus.push(Input {
-                        context: context(ProtocolId::Modbus, discontinuous),
+                        context: context(ProtocolId::Modbus, loss),
                         message,
                         reference: MessageRef {
                             application: ai,

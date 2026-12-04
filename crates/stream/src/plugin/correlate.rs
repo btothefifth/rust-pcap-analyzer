@@ -28,6 +28,12 @@ pub(super) fn stream_v1(protocol: &str, verdict: Verdict) -> (EvidenceStatus, &'
         }
         Verdict::Unanswered => (Incomplete, "unanswered_in_window"),
         Verdict::Orphan => (Incomplete, "orphan_response"),
+        Verdict::MissingInTransportLoss(Side::Response) => {
+            (Incomplete, "response_may_lie_in_transport_loss")
+        }
+        Verdict::MissingInTransportLoss(Side::Request) => {
+            (Incomplete, "request_may_lie_in_transport_loss")
+        }
         Verdict::Single(single) => match single {
             Single::Incomplete => (Incomplete, "application_fragments_missing"),
             Single::Unverified(field) => (Unsupported, field),

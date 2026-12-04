@@ -7,7 +7,7 @@ use pcap_evidence_protocols::dnp3::{self, Dnp3Result};
 use pcap_evidence_protocols::modbus::pairing::ModbusPairing;
 use pcap_evidence_protocols::modbus::{ModbusMessage, Role};
 use pcap_evidence_protocols::transaction::{
-    correlate, Budget, Context, Input, Pairing, Transaction, Verdict,
+    correlate, Budget, Context, Input, Pairing, Side, Single, Transaction, Verdict,
 };
 use pcap_evidence_testkit::{dnp3 as frames, modbus};
 
@@ -163,4 +163,90 @@ fn modbus_pairs_agree_on_their_summaries() {
         [Verdict::Inconsistent]
     );
     assert!(ModbusPairing.reuse_is_ambiguous());
+}
+
+fn lossy(direction: usize) -> Context {
+    Context {
+        transport_loss: true,
+        // The drivers' boundary rule: a flow with a gap or a conflict has no
+        // verified boundary.
+        boundary_verified: false,
+        ..context(direction)
+    }
+}
+
+/// R1: the driver states the role; a message without one never pairs.
+#[test]
+fn r1_a_modbus_message_without_a_role_is_an_unpairable_single() {
+    let request = modbus_message(5, &READ, Role::Unknown, 1);
+    let response = modbus_message(5, &DATA, Role::Unknown, 2);
+    assert_eq!(
+        run_modbus(&[(&request, context(0)), (&response, context(1))]),
+        [
+            Verdict::Single(Single::UnpairableShapeOrRole),
+            Verdict::Single(Single::UnpairableShapeOrRole)
+        ]
+    );
+}
+
+/// R2: every message that cannot enter pairing is a one-message transaction
+/// with a typed reason.
+#[test]
+fn r2_messages_outside_pairing_are_typed_singles() {
+    let unsolicited = dnp3_decode(0x82, 4, true, 1);
+    let confirm = dnp3_decode(0, 4, false, 2);
+    let transactions = run_dnp3(&[(&unsolicited, context(1)), (&confirm, context(0))]);
+    let shapes: Vec<_> = transactions
+        .iter()
+        .map(|t| (t.verdict, t.requests.len() + t.responses.len()))
+        .collect();
+    assert_eq!(
+        shapes,
+        [
+            (Verdict::Single(Single::Unsolicited), 1),
+            (Verdict::Single(Single::Confirmation), 1)
+        ]
+    );
+}
+
+/// R3: Modbus never pairs across transport loss; each message says why.
+#[test]
+fn r3_modbus_on_a_lossy_flow_is_a_transport_discontinuity_single() {
+    let request = modbus_message(5, &READ, Role::Request, 1);
+    let response = modbus_message(5, &DATA, Role::Response, 2);
+    assert!(ModbusPairing.loss_blocks_pairing());
+    assert_eq!(
+        run_modbus(&[(&request, lossy(0)), (&response, lossy(1))]),
+        [
+            Verdict::Single(Single::TransportDiscontinuity),
+            Verdict::Single(Single::TransportDiscontinuity)
+        ]
+    );
+}
+
+/// R4: DNP3 pairs across transport loss with a qualified boundary, and an
+/// unmatched message is not reported unanswered or orphaned: the missing side
+/// may lie in the lost bytes.
+#[test]
+fn r4_dnp3_on_a_lossy_flow_pairs_and_does_not_claim_absence() {
+    let request = dnp3_decode(1, 3, false, 1);
+    let response = dnp3_decode(0x81, 3, false, 2);
+    assert_eq!(
+        dnp3_verdicts(&[(&request, lossy(0)), (&response, lossy(1))]),
+        [Verdict::PairUnverifiedBoundary]
+    );
+    assert_eq!(
+        dnp3_verdicts(&[(&request, lossy(0))]),
+        [Verdict::MissingInTransportLoss(Side::Response)]
+    );
+    assert_eq!(
+        dnp3_verdicts(&[(&response, lossy(1))]),
+        [Verdict::MissingInTransportLoss(Side::Request)]
+    );
+    // Without loss the same absences are observations.
+    assert_eq!(
+        dnp3_verdicts(&[(&request, context(0))]),
+        [Verdict::Unanswered]
+    );
+    assert_eq!(dnp3_verdicts(&[(&response, context(1))]), [Verdict::Orphan]);
 }
