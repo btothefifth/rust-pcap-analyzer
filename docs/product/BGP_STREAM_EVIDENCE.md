@@ -306,8 +306,10 @@ MP_REACH_NLRI value that lists every prefix, so the charge grows with the
 route count times the attribute size; an UPDATE beyond the budget fails the
 export explicitly. `--max-record-bytes` also bounds one normalized
 observation, which repeats the message's attribute occurrence inventory for
-each route. CLI output admission defaults to 64 MiB and has a 256 MiB
-ceiling. CLI admission also bounds a source to 8 GiB, a store to 16 GiB, a record
+each route. CLI output admission defaults to 64 MiB and has a 16 GiB
+ceiling; exports are written as they are produced, so the ceiling bounds disk,
+not memory. A replay tracks up to 4,096 peer sessions (a route collector's file
+carries hundreds). CLI admission also bounds a source to 8 GiB, a store to 16 GiB, a record
 to 16 MiB and record count to ten million. These are command ceilings, not
 measured scale qualifications or an aggregate filesystem quota. The local
 repository storage constraint continues to cover all project artifacts.

@@ -1,6 +1,6 @@
 //! `bgp chronology STORE …` and `bgp window STORE …`: export the evidence
 //! sequence of one or more PCBMRT02 stores, whole or within a window.
-use super::stream::{new_file, publish_link, validate_storage, write_json};
+use super::stream::{new_file, publish_link, validate_storage, write_json, MAX_EXPORT_BYTES};
 use super::{parse_peer_relationship, parse_session_context, Flags};
 use crate::budget::Profile;
 use pcap_evidence_core::depth::Limits;
@@ -97,7 +97,7 @@ pub(super) fn run(v: &[String], usage: fn() -> Error) -> Result<()> {
     evidence.source_bytes = stream.source_bytes;
     evidence.store_bytes = stream.store_bytes;
     evidence.work = stream.work;
-    if evidence.output_bytes == 0 || evidence.output_bytes > 256 * 1024 * 1024 {
+    if evidence.output_bytes == 0 || evidence.output_bytes as u64 > MAX_EXPORT_BYTES {
         return Err(usage());
     }
     let selector = if v[1] == "window" {
@@ -146,6 +146,7 @@ pub(super) fn run(v: &[String], usage: fn() -> Error) -> Result<()> {
     let limits = Limits {
         input_bytes: stream.record_bytes,
         fields: record_fields,
+        active: stream.sessions,
         ..Limits::default()
     };
     let manifest = crate::persisted::evidence::export_sequence(

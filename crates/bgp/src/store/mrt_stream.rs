@@ -40,7 +40,8 @@ impl Default for MrtStreamLimits {
             records: 1_000_000,
             record_bytes: 1024 * 1024,
             peers: 4096,
-            sessions: 128,
+            // A route collector's file carries hundreds of peer sessions.
+            sessions: 4096,
             work: 32 * 1024 * 1024 * 1024,
             output_bytes: 1024 * 1024 * 1024,
         }

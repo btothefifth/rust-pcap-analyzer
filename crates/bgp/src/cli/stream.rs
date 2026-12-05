@@ -34,6 +34,10 @@ pub(super) fn publish_link(workspace: &Path, name: &str) -> Result<()> {
     Ok(())
 }
 
+/// The largest `--max-output-bytes` an export admits. Exports are written as they
+/// are produced, so this bounds disk use, not memory.
+pub(super) const MAX_EXPORT_BYTES: u64 = 16 * 1024 * 1024 * 1024;
+
 pub(super) fn validate_storage(limits: &MrtStreamLimits, usage: fn() -> Error) -> Result<()> {
     limits.validate()?;
     // Explicit admission for this command family, including input/store and
@@ -49,7 +53,7 @@ pub(super) fn validate_storage(limits: &MrtStreamLimits, usage: fn() -> Error) -
         || limits.work == 0
         || limits.work > 1024 * 1024 * 1024 * 1024
         || limits.output_bytes == 0
-        || limits.output_bytes > 256 * 1024 * 1024
+        || limits.output_bytes > MAX_EXPORT_BYTES
     {
         return Err(usage());
     }

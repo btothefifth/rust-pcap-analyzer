@@ -359,13 +359,6 @@ impl Profile {
             ..EvidenceLimits::default()
         })
     }
-    /// Shared state limits for one PCBMRT02 record.
-    pub fn stream_state(&self) -> Limits {
-        Limits {
-            input_bytes: self.stream.record_bytes,
-            ..Limits::default()
-        }
-    }
 }
 
 /// BMP container limits with the same scale as `mrt`.

@@ -503,3 +503,36 @@ fn many_route_update_needs_an_explicit_record_field_budget() {
     let rows = std::fs::read_to_string(scratch.join("raised/evidence.ndjson")).unwrap();
     assert!(rows.contains(BASIS) && rows.contains(ISSUE));
 }
+
+#[test]
+fn a_collector_file_with_hundreds_of_peer_sessions_replays() {
+    // A route collector's file carries hundreds of peers; each is one session.
+    let scratch = scratch!("pcap-bgp4mp-session-context");
+    let source = scratch.join("collector.mrt");
+    let records: Vec<u8> = (1..=200u8)
+        .flat_map(|octet| state(&peer(octet, 65_000 + u32::from(octet), 65_552), 100, 1, 2))
+        .collect();
+    std::fs::write(&source, records).unwrap();
+    let depth = |arguments: &[&str]| cli::run(env!("CARGO_BIN_EXE_pcap-depth"), arguments);
+    let path = |name: &str| scratch.join(name).display().to_string();
+    let stream = depth(&[
+        "bgp",
+        "import-mrt-stream",
+        &source.display().to_string(),
+        "--workspace",
+        &path("stream"),
+        "--source-id",
+        "collector-a",
+        "--checkpoint",
+        "dump-a",
+    ]);
+    assert!(stream.success(), "{}", stream.stderr_text());
+    let chronology = depth(&[
+        "bgp",
+        "chronology",
+        &path("stream/bgp.mrt-stream"),
+        "--workspace",
+        &path("chronology"),
+    ]);
+    assert!(chronology.success(), "{}", chronology.stderr_text());
+}
