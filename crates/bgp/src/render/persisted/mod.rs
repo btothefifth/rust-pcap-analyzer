@@ -10,7 +10,7 @@ use crate::model::source::ObservationClock;
 use crate::persisted::{clock_json, observation_occurrence_id};
 use crate::render::claims;
 use crate::rib::adj_rib_in::{NativeVersionOccurrence, RouteKey};
-use crate::rib::legacy::candidate_state::Observation;
+use crate::rib::candidate_state::Observation;
 use crate::session::observer::PartitionKind;
 use crate::store::captured as bgp_store;
 use crate::util::value_at;

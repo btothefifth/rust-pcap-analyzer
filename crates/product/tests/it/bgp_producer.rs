@@ -12,7 +12,7 @@ use pcap_evidence_bgp::{
     model::source::ObservationClock,
     model::source::SourceBatch,
     model::source::SourceRange,
-    rib::legacy::candidate_state::{ApplyStatus, CandidateState, EffectKind, Observation},
+    rib::candidate_state::{ApplyStatus, CandidateState, EffectKind, Observation},
     session::layout::SessionState,
     wire::ImportedRouteObservation,
     wire::PathAttributes,

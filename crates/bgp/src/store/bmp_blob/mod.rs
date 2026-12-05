@@ -3,7 +3,7 @@ use crate::import::bmp::container::{BmpBatch, BmpLimits, BmpSource};
 use crate::import::event::BmpEvent;
 use crate::model::source::ImportContext;
 use crate::rib::adj_rib_in::{AdjRibIn, RibEvent, RibEventKind, RibScope};
-use crate::rib::legacy::candidate_state::CandidateState;
+use crate::rib::candidate_state::CandidateState;
 use crate::session::observer::SourcePartition;
 use crate::wire::PeerRelationship;
 use pcap_evidence_core::depth::{bad, Limits};
@@ -354,18 +354,12 @@ fn build_archive(
                 .import_context()
                 .ok_or_else(|| bad("bmp_source_event_context", index, "exact context required"))?;
             let source_kind = match observation.kind() {
-                crate::rib::legacy::candidate_state::ObservationKind::Open => K::Open,
-                crate::rib::legacy::candidate_state::ObservationKind::Notification => {
-                    K::Notification
-                }
-                crate::rib::legacy::candidate_state::ObservationKind::Keepalive => K::Keepalive,
-                crate::rib::legacy::candidate_state::ObservationKind::RouteRefresh => {
-                    K::RouteRefresh
-                }
-                crate::rib::legacy::candidate_state::ObservationKind::Reset => {
-                    K::GenerationBoundary
-                }
-                crate::rib::legacy::candidate_state::ObservationKind::Routes => {
+                crate::rib::candidate_state::ObservationKind::Open => K::Open,
+                crate::rib::candidate_state::ObservationKind::Notification => K::Notification,
+                crate::rib::candidate_state::ObservationKind::Keepalive => K::Keepalive,
+                crate::rib::candidate_state::ObservationKind::RouteRefresh => K::RouteRefresh,
+                crate::rib::candidate_state::ObservationKind::Reset => K::GenerationBoundary,
+                crate::rib::candidate_state::ObservationKind::Routes => {
                     if crate::store::rib_support::route_projection_incomplete(&observation) {
                         K::ContinuityGap
                     } else {

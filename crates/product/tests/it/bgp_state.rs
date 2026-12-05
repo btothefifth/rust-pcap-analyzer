@@ -1,5 +1,5 @@
 //! Independent expected state transitions; no reference RIB or majority oracle.
-use pcap_evidence_bgp::rib::legacy::candidate_state::{
+use pcap_evidence_bgp::rib::candidate_state::{
     ApplyStatus, CandidateState, EffectKind, ImportScope, Observation, PathId, Source,
 };
 use pcap_evidence_bgp::{

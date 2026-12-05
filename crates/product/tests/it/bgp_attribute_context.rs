@@ -2,7 +2,7 @@
 //! relationship; unknown context must remain evidence-only and non-admitting.
 use pcap_evidence_bgp::{
     import::mrt::container::{MrtLimits, MrtSource},
-    rib::legacy::candidate_state::Observation,
+    rib::candidate_state::Observation,
     store::mrt_blob as bgp_mrt_store,
 };
 use pcap_evidence_bgp::{

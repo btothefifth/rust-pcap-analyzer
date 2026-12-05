@@ -2,7 +2,7 @@
 //! session query, export headers, and an MRT export's observation lines.
 use crate::pipeline::manager::SessionSnapshot;
 use crate::render::claims;
-use crate::rib::legacy::candidate_state::Observation;
+use crate::rib::candidate_state::Observation;
 use crate::store::captured::JournalReceipt;
 use crate::store::mrt_blob::MrtStoreReceipt;
 use pcap_evidence_core::json::Json;

@@ -2,7 +2,6 @@
 //! Input order is an explicit replay assertion; clocks and labels never order it.
 use crate::budget::{total, tree_budget, JsonCharges};
 use crate::model::prefix::Prefix;
-pub use crate::rib::legacy::projection::LegacyAdapter;
 use crate::session::observer::{Family, PartitionKind, SessionKey, SourcePartition, StaleKind};
 use pcap_evidence_core::depth::{bad, Limits};
 use pcap_evidence_core::json::Integer;
@@ -235,7 +234,6 @@ pub struct AdjRibIn {
     eors: Vec<FamilyMarker>,
     rejections: Vec<RejectedRecord>,
     tainted_sessions: BTreeSet<SessionKey>,
-    legacy: Option<LegacyAdapter>,
     record_index: BTreeMap<(SessionKey, String), Vec<usize>>,
     gap_index: BTreeSet<(SessionKey, u64)>,
     peer_index: BTreeMap<RibScope, BTreeSet<Option<String>>>,
@@ -403,7 +401,6 @@ impl AdjRibIn {
             eors: Vec::new(),
             rejections: Vec::new(),
             tainted_sessions: BTreeSet::new(),
-            legacy: None,
             record_index: BTreeMap::new(),
             gap_index: BTreeSet::new(),
             peer_index: BTreeMap::new(),
@@ -431,9 +428,6 @@ impl AdjRibIn {
     }
     pub fn gaps(&self) -> &[(RibScope, String)] {
         &self.gaps
-    }
-    pub fn legacy(&self) -> Option<&LegacyAdapter> {
-        self.legacy.as_ref()
     }
     /// Conservative typed logical-content charge, including all private indexes.
     /// This is deterministic across allocator/platform changes, not measured RSS.
@@ -485,9 +479,6 @@ impl AdjRibIn {
         self.prepare_inner(event, Some(observation_sha256))
     }
     fn prepare_inner(&self, event: RibEvent, origin: Option<[u8; 32]>) -> Result<PreparedRibEvent> {
-        if self.legacy.is_some() {
-            return Err(bad("bgp_rib_legacy", 0, "legacy projection is read only"));
-        }
         validate_event(&event, &self.limits)?;
         let event_size = charge_event(&event);
         let session = event.scope.session_key();
@@ -1399,41 +1390,6 @@ impl AdjRibIn {
             .get(&base_scope(scope))
             .is_some_and(|peers| peers.len() > 1 || !peers.contains(&scope.peer))
     }
-    /// Install a read-only projection: its entries, the adapter that retains
-    /// the projected snapshot, and that snapshot's retained charge.
-    pub(crate) fn install_legacy_projection(
-        &mut self,
-        entries: Vec<RouteEntry>,
-        adapter: LegacyAdapter,
-        snapshot_retained: usize,
-    ) -> Result<()> {
-        for entry in entries {
-            self.entries.insert(entry.key.clone(), entry);
-        }
-        self.legacy = Some(adapter);
-        for (key, entry) in &self.entries {
-            let charge = charge_stored_entry(key, entry);
-            self.retained = self.retained.saturating_add(charge);
-            self.versions = self.versions.saturating_add(entry.versions.len());
-            self.entry_charges.insert(key.clone(), charge);
-        }
-        self.retained = self.retained.saturating_add(snapshot_retained);
-        self.work = self.retained.saturating_mul(3);
-        self.check_budget()
-    }
-    fn check_budget(&self) -> Result<()> {
-        if self
-            .actions
-            .saturating_add(self.versions)
-            .saturating_add(self.origin_elements)
-            > self.limits.elements
-            || self.entries.len() > self.limits.active
-        {
-            return Err(Error::limit("bgp_rib_elements"));
-        }
-        self.check_sizes(self.retained)?;
-        self.check_work(0)
-    }
 }
 
 fn same_family_scope(key: &RouteKey, scope: &RibScope, family: Family) -> bool {
@@ -1673,7 +1629,6 @@ impl Clone for AdjRibIn {
             eors: self.eors.clone(),
             rejections: self.rejections.clone(),
             tainted_sessions: self.tainted_sessions.clone(),
-            legacy: self.legacy.clone(),
             record_index: self.record_index.clone(),
             gap_index: self.gap_index.clone(),
             peer_index: self.peer_index.clone(),

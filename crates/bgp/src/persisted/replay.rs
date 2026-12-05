@@ -6,7 +6,7 @@ use super::{
 };
 use crate::import::mrt::container::MrtLimits;
 use crate::rib::adj_rib_in::{RouteKey, RouteStatus, VersionDisposition};
-use crate::rib::legacy::candidate_state::Observation;
+use crate::rib::candidate_state::Observation;
 use crate::session::observer::Family;
 use crate::store::{captured as bgp_store, mrt_blob as bgp_mrt_store, Replayed};
 use pcap_evidence_core::depth::{bad, Limits};

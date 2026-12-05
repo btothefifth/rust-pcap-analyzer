@@ -2,7 +2,7 @@
 //! Adj-RIB-In, as a tree and as a borrowed stream with the same bytes.
 use crate::render::claims;
 use crate::rib::adj_rib_in::{AdjRibIn, RibScope, VersionDisposition, SCHEMA};
-use crate::rib::legacy::candidate_state::Prefix;
+use crate::rib::candidate_state::Prefix;
 use crate::store::mrt_blob::output::Projection;
 use pcap_evidence_core::{json::Json, Result};
 

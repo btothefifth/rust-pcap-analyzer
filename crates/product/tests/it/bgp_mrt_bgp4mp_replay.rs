@@ -2,7 +2,7 @@
 //! Fixtures are synthetic and prove parser behavior only, not collector truth.
 use pcap_evidence_bgp::{
     import::mrt::container::{MrtBatch, MrtLimits, MrtSource},
-    rib::legacy::candidate_state::{ApplyStatus, CandidateState, ObservationKind},
+    rib::candidate_state::{ApplyStatus, CandidateState, ObservationKind},
     store::mrt_blob as bgp_mrt_store,
     wire::RouteAction,
 };
@@ -3332,7 +3332,7 @@ fn incremental_bgp4mp_semantic_rejection_carries_exact_pre_route_cut() {
                 if event.record_offset > offset as u64 {
                     if let Some(normalized) = event.observation {
                         let observation =
-                            pcap_evidence_bgp::rib::legacy::candidate_state::Observation::from_normalized(
+                            pcap_evidence_bgp::rib::candidate_state::Observation::from_normalized(
                                 normalized,
                                 None,
                                 &Limits::default(),

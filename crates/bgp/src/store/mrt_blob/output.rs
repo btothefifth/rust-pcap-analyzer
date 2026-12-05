@@ -301,7 +301,7 @@ mod tests {
     use super::*;
     use crate::render::store::rib::rib_json;
     use crate::rib::adj_rib_in::{AdjRibIn, PathId, RibAction, RibEvent, RibEventKind, RibScope};
-    use crate::rib::legacy::candidate_state::Prefix;
+    use crate::rib::candidate_state::Prefix;
     use crate::session::observer::{PartitionKind, SourcePartition};
     use pcap_evidence_core::depth::Limits;
 

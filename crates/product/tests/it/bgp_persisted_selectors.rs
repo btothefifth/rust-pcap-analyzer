@@ -727,7 +727,7 @@ fn captured_raw_values_preserve_malformed_neighbors_and_literal_nonmatches() {
 #[test]
 fn captured_raw_values_validate_digest_ranges_and_keep_attribute_identity() {
     use pcap_evidence_bgp::{
-        rib::legacy::candidate_state::Observation, session::decode::decode_pcap,
+        rib::candidate_state::Observation, session::decode::decode_pcap,
         session::layout::SessionState,
     };
     use pcap_evidence_core::json::Json;

@@ -14,7 +14,7 @@ use crate::model::source::{
     ImportContext, ImportContinuityCut, ImportPartition, ImportedSourceEventKind,
 };
 use crate::rib::adj_rib_in::AdjRibIn;
-use crate::rib::legacy::candidate_state::{CandidateState, Observation, ObservationKind};
+use crate::rib::candidate_state::{CandidateState, Observation, ObservationKind};
 use crate::store::rib_support;
 use crate::wire::SourceKind;
 use pcap_evidence_core::depth::{bad, Limits};

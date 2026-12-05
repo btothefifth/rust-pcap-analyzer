@@ -362,7 +362,7 @@ pub struct ReplayArchive {
     pub route_entries: Vec<crate::rib::adj_rib_in::RouteEntry>,
     pub route_rejections: Vec<CapturedRejection>,
     /// Successful normalized observations rebuilt from verified source bytes.
-    pub observations: Vec<crate::rib::legacy::candidate_state::Observation>,
+    pub observations: Vec<crate::rib::candidate_state::Observation>,
     pub route_entry_evidence: Vec<CapturedEntryEvidence>,
     pub observation_evidence: Vec<CapturedObservationEvidence>,
     pub source_events: Vec<CapturedSourceEvent>,
@@ -488,7 +488,7 @@ pub fn replay(path: &Path, maximum: u64, limits: Limits) -> Result<ReplayArchive
                 match manager.apply_message(session, &bytes, metadata) {
                     Ok(receipt) => {
                         let observation =
-                            crate::rib::legacy::candidate_state::Observation::from_normalized(
+                            crate::rib::candidate_state::Observation::from_normalized(
                                 &receipt.normalized,
                                 None,
                                 &limits,

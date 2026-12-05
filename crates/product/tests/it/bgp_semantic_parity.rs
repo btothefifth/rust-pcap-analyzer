@@ -3,7 +3,7 @@
 use pcap_evidence_bgp::{
     import::mrt::container::{MrtLimits, MrtSource},
     pipeline::captured::CapturedSessionPipeline,
-    rib::legacy::candidate_state::Observation,
+    rib::candidate_state::Observation,
     store::captured as bgp_store,
     store::mrt_blob as bgp_mrt_store,
 };

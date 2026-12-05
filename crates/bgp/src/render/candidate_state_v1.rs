@@ -9,7 +9,7 @@ use crate::model::attrs::{AttributeRange, PathAttributes};
 use crate::model::source::ImportPartition;
 use crate::render::claims;
 use crate::render::route_evidence_v2::{attribute_range, attributes};
-use crate::rib::legacy::candidate_state::{
+use crate::rib::candidate_state::{
     ApplyOutcome, CandidateRoute, Observation, ObservationKind, PathId, RouteEffect, SessionView,
     Source, SCHEMA,
 };

@@ -7,7 +7,7 @@ use crate::model::source::{ClockPolicy, ObservationClock};
 pub use crate::persisted::evidence::{AsnRole, AsnSelector};
 use crate::render::persisted::query as render;
 use crate::rib::adj_rib_in::{PathId, RouteKey, VersionDisposition};
-use crate::rib::legacy::candidate_state::{Observation, Prefix, RouteObservation};
+use crate::rib::candidate_state::{Observation, Prefix, RouteObservation};
 use crate::util::{number_at, value_at};
 use pcap_evidence_core::depth::{bad, Limits};
 use pcap_evidence_core::json::Integer;

@@ -6,7 +6,7 @@ use crate::persisted::evidence::{
     MANIFEST_SCHEMA_V2, ROW_SCHEMA, ROW_SCHEMA_V2, SEQUENCE_SCHEMA,
 };
 use crate::render::claims;
-use crate::rib::legacy::candidate_state::{PathId, RouteObservation};
+use crate::rib::candidate_state::{PathId, RouteObservation};
 use crate::store::mrt_stream_visit::StreamEvent;
 use crate::wire as bgp;
 use pcap_evidence_core::json::Json;

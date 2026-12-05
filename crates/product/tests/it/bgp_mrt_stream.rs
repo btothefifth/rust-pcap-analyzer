@@ -569,7 +569,7 @@ fn invalid_et_update_keeps_unknown_observation_time_in_stream_and_v1_replay() {
         // must traverse the real observation consumer before parity comparison;
         // its canonical object ordering retains all fields and array order.
         let stream_observation =
-            pcap_evidence_bgp::rib::legacy::candidate_state::Observation::from_normalized(
+            pcap_evidence_bgp::rib::candidate_state::Observation::from_normalized(
                 &normalized,
                 None,
                 &Limits::default(),

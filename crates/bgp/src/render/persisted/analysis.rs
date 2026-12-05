@@ -7,7 +7,7 @@ use crate::persisted::analysis::{
 use crate::persisted::{clock_json, observation_clock, VerifiedStore};
 use crate::render::claims;
 use crate::rib::adj_rib_in::PathId;
-use crate::rib::legacy::candidate_state::{Observation, ObservationKind};
+use crate::rib::candidate_state::{Observation, ObservationKind};
 use crate::session::observer::PartitionKind;
 use crate::wire as bgp;
 use pcap_evidence_core::json::{Integer, Json};
