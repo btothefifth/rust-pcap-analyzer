@@ -258,6 +258,10 @@ pub(crate) fn json_memory(value: &Json) -> usize {
     retained.0
 }
 
+/// The decoder field budget of [`Profile::state`], and the ceiling an explicit
+/// per-record raise on the stream commands may reach.
+pub(crate) const STATE_FIELDS: usize = 65_536;
+
 /// Limits for one sealed-source run, derived from one source ceiling.
 ///
 /// `source_bytes` bounds an MRT or BMP source held in memory; the MRT, BMP and
@@ -331,7 +335,7 @@ impl Profile {
         let entries = self.entries();
         let state = Limits {
             input_bytes: input.max(1024 * 1024),
-            fields: 65_536,
+            fields: STATE_FIELDS,
             elements: entries.max(1024),
             depth: 64,
             spans: self.records().max(4096),

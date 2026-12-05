@@ -144,6 +144,7 @@ fn fixture_labeled_with_limits(
     let path = root.join("source.store");
     let options = MrtReplayOptions {
         peer_relationship: Some(PeerRelationship::Internal),
+        ..Default::default()
     };
     if format == "bmp" {
         bgp_bmp_store::create_with_options(

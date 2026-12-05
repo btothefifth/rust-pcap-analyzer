@@ -594,6 +594,7 @@ fn native_import_fixture(format: &str, gap: bool, sibling: bool) -> (Scratch, Ve
     let bytes = imported_source(format, gap, sibling);
     let options = MrtReplayOptions {
         peer_relationship: Some(PeerRelationship::Internal),
+        ..Default::default()
     };
     if format == "mrt" {
         bgp_mrt_store::create_with_options(

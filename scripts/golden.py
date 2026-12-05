@@ -101,6 +101,29 @@ def mrt_source() -> bytes:
     )
 
 
+def mid_session_source() -> bytes:
+    """Two AS4-subtype UPDATEs (one an RFC 8050 ADD-PATH subtype) of a session
+    whose state and OPENs the source never recorded, as in a collector updates
+    file that starts mid-session."""
+
+    def record(subtype: int, payload: bytes) -> bytes:
+        body = struct.pack(">IIHH", 65001, 65000, 0, 1) + bytes([192, 0, 2, 1, 192, 0, 2, 254])
+        body += payload
+        return struct.pack(">IHHI", 100, 16, subtype, len(body)) + body
+
+    # ORIGIN, a four-octet AS_PATH and NEXT_HOP: no LOCAL_PREF, as from an
+    # external peer, so the unknown peer relationship leaves routes decoded.
+    attributes = bytes([0x40, 1, 1, 0, 0x40, 2, 6, 2, 1]) + struct.pack(">I", 65001)
+    attributes += bytes([0x40, 3, 4, 192, 0, 2, 1])
+
+    def update(nlri: bytes) -> bytes:
+        return _bgp(2, b"\x00\x00" + struct.pack(">H", len(attributes)) + attributes + nlri)
+
+    return record(4, update(bytes([24, 198, 51, 100]))) + record(
+        9, update(struct.pack(">I", 7) + bytes([24, 203, 0, 113]))
+    )
+
+
 def rib_source() -> bytes:
     """A TABLE_DUMP_V2 peer index table and one IPv4 unicast RIB entry."""
 
@@ -371,6 +394,7 @@ def collect() -> dict[str, dict]:
         (bgp / "source.mrt").write_bytes(mrt_source())
         (bgp / "source.bmp").write_bytes(bmp_source())
         (bgp / "rib.mrt").write_bytes(rib_source())
+        (bgp / "mid-session.mrt").write_bytes(mid_session_source())
         stores: dict[str, Path] = {}
         for kind in ("mrt", "bmp"):
             workspace = bgp / f"{kind}-workspace"
@@ -720,6 +744,60 @@ def collect() -> dict[str, dict]:
                 scrub,
                 fields,
             )
+            # A source without session evidence: quarantined by default,
+            # decoded and labelled under --session-context mrt-subtype.
+            mid_workspace = bgp / "mid-session-stream-workspace"
+            mid_import = run(
+                "pcap-depth",
+                [
+                    "bgp",
+                    "import-mrt-stream",
+                    str(bgp / "mid-session.mrt"),
+                    "--workspace",
+                    str(mid_workspace),
+                    "--source-id",
+                    "golden-mid-session",
+                    "--checkpoint",
+                    "golden",
+                    "--max-source-bytes",
+                    "1048576",
+                    "--max-store-bytes",
+                    "1048576",
+                    "--max-record-bytes",
+                    "65536",
+                    "--max-records",
+                    "1024",
+                    "--max-work",
+                    "16777216",
+                ],
+                scrub,
+                mid_workspace,
+            )
+            cases["bgp/import-mrt-stream-mid-session"] = mid_import
+            for context in ("observed", "mrt-subtype"):
+                mid_fields = bgp / f"mid-session-{context}-workspace"
+                cases[f"bgp/chronology-fields/mid-session-{context}"] = run(
+                    "pcap-depth",
+                    [
+                        "bgp",
+                        "chronology",
+                        str(mid_workspace / "bgp.mrt-stream"),
+                        "--workspace",
+                        str(mid_fields),
+                        "--session-context",
+                        context,
+                        "--comparison-fields",
+                        "per-field-v2",
+                        "--max-source-bytes",
+                        "1048576",
+                        "--max-store-bytes",
+                        "4194304",
+                        "--max-output-bytes",
+                        "2097152",
+                    ],
+                    scrub,
+                    mid_fields,
+                )
             rib_fields = bgp / "rib-chronology-fields-workspace"
             cases["bgp/chronology-fields/rib"] = run(
                 "pcap-depth",

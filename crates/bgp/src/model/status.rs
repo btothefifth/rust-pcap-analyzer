@@ -50,6 +50,32 @@ impl PeerRelationship {
     }
 }
 
+/// Which evidence imported BGP4MP replay requires before it decodes an UPDATE.
+///
+/// `Observed` (the default) decodes an UPDATE only in a reported Established
+/// state with unambiguous bilateral OPEN evidence. `MrtSubtype` additionally
+/// decodes an UPDATE of a session for which the source holds no state or OPEN
+/// evidence at all, using the wire grammar the MRT subtype declares (RFC 6396
+/// AS4 subtypes, RFC 8050 ADD-PATH subtypes). Such output carries the
+/// `mrt_subtype_declared` capability basis and the `session_state_not_observed`
+/// issue. Evidence that is present and contradicts or does not establish
+/// Established still quarantines exactly as under `Observed`.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum SessionContext {
+    #[default]
+    Observed,
+    MrtSubtype,
+}
+
+impl SessionContext {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Observed => "observed",
+            Self::MrtSubtype => "mrt_subtype",
+        }
+    }
+}
+
 /// Declares a closed vocabulary: the enum, its `as_str` table and `ALL`.
 macro_rules! vocabulary {
     (

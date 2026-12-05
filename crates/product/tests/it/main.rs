@@ -13,6 +13,7 @@ mod bgp_manager;
 mod bgp_mrt;
 mod bgp_mrt_bgp4mp_replay;
 mod bgp_mrt_scaling_contracts;
+mod bgp_mrt_session_context;
 mod bgp_mrt_stream;
 mod bgp_persisted_analysis;
 mod bgp_persisted_cli;

@@ -1,7 +1,7 @@
 //! `bgp chronology STORE …` and `bgp window STORE …`: export the evidence
 //! sequence of one or more PCBMRT02 stores, whole or within a window.
 use super::stream::{new_file, publish_link, validate_storage, write_json};
-use super::{parse_peer_relationship, Flags};
+use super::{parse_peer_relationship, parse_session_context, Flags};
 use crate::budget::Profile;
 use pcap_evidence_core::depth::Limits;
 use pcap_evidence_core::{Error, Result};
@@ -23,6 +23,11 @@ pub(super) fn run(v: &[String], usage: fn() -> Error) -> Result<()> {
         ..EvidenceLimits::default()
     };
     let mut relationship = None;
+    let mut session_context = Default::default();
+    // Per-record decoder field budget (`Limits::fields`). The default keeps
+    // `Limits::default()`; an explicit value may raise it up to the
+    // whole-batch import profile's 65,536, never beyond.
+    let mut record_fields = Limits::default().fields;
     let mut asn = None;
     let mut role = None;
     let mut basis = None;
@@ -41,6 +46,7 @@ pub(super) fn run(v: &[String], usage: fn() -> Error) -> Result<()> {
                 paths.push(PathBuf::from(value));
             }
             "--peer-relationship" => relationship = Some(parse_peer_relationship(&value, usage)?),
+            "--session-context" => session_context = parse_session_context(&value, usage)?,
             "--comparison-fields" => {
                 evidence.comparison_fields = match value.as_str() {
                     "legacy-v1" => ComparisonFields::Legacy,
@@ -53,6 +59,12 @@ pub(super) fn run(v: &[String], usage: fn() -> Error) -> Result<()> {
             "--max-record-bytes" => stream.record_bytes = value.parse().map_err(|_| usage())?,
             "--max-records" => stream.records = value.parse().map_err(|_| usage())?,
             "--max-work" => stream.work = value.parse().map_err(|_| usage())?,
+            "--max-record-fields" => {
+                record_fields = value.parse().map_err(|_| usage())?;
+                if !(1..=crate::budget::STATE_FIELDS).contains(&record_fields) {
+                    return Err(usage());
+                }
+            }
             "--max-output-bytes" => {
                 stream.output_bytes = value.parse().map_err(|_| usage())?;
                 evidence.output_bytes =
@@ -133,6 +145,7 @@ pub(super) fn run(v: &[String], usage: fn() -> Error) -> Result<()> {
     let mut output = BufWriter::new(new_file(&workspace.join("evidence.ndjson.partial"))?);
     let limits = Limits {
         input_bytes: stream.record_bytes,
+        fields: record_fields,
         ..Limits::default()
     };
     let manifest = crate::persisted::evidence::export_sequence(
@@ -142,6 +155,7 @@ pub(super) fn run(v: &[String], usage: fn() -> Error) -> Result<()> {
         &evidence,
         &crate::store::mrt_blob::MrtReplayOptions {
             peer_relationship: relationship,
+            session_context,
         },
         selector.as_ref(),
         &mut output,

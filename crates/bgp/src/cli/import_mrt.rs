@@ -53,7 +53,14 @@ pub(super) fn run(v: &[String], usage: fn() -> Error) -> Result<()> {
         max_store,
         mrt_limits,
         limits,
-        MrtReplayOptions { peer_relationship },
+        // The admission replay runs under the default session context: the
+        // receipt's candidate counts cannot carry a per-observation label,
+        // and the sealed bytes do not depend on it. Replaying commands take
+        // `--session-context`.
+        MrtReplayOptions {
+            peer_relationship,
+            ..MrtReplayOptions::default()
+        },
     )?;
     fs::create_dir(&workspace)?;
     let partial = workspace.join("bgp.mrt.partial");

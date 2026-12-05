@@ -102,8 +102,19 @@ Fixed since the refactor:
   inputs each. Both runs left no crash, timeout or leak artifacts. Corpora
   were not kept. `fuzz-build` in the gate only type-checks the targets.
 - No benchmark on a large real capture, and no memory or throughput figures.
-- No comparison against another analyzer on a real corpus. Fixtures are
-  synthetic.
+- Fixtures are synthetic. One bounded comparison against another analyzer on
+  a real corpus has been run: per-field route actions and prefixes against
+  mrtparse 2.2.0 over six 128-row windows of a 2 MB RIPE RIS updates slice.
+  Under the default session context no route is comparable, because the file
+  starts mid-session and every UPDATE is quarantined. Under
+  `--session-context mrt-subtype`, on the first 5,249 records, 1,523 fields
+  agree and 5 disagree, all five a treat-as-withdraw for NEXT_HOP 0.0.0.0
+  (RFC 7606) where mrtparse reports the wire announcement. The other fields
+  are outside the adapter's coverage. The export of the whole slice fails
+  explicitly at a 234-route MP_REACH UPDATE: each route replicates the
+  attribute evidence, including the MP_REACH value that lists every prefix,
+  so the field charge of such an UPDATE grows with the square of its route
+  count. No broader parity, scale or throughput claim follows.
 - The gate has only been run on Linux x86-64. Windows and macOS are untested
   since the workspace change.
 - Live capture is limited to the Linux helper in `crates/product/live/`, and

@@ -1018,6 +1018,7 @@ fn mrt_replay_relationship_is_explicit_reproducible_and_reported() {
     let store = scratch.file();
     let options = bgp_mrt_store::MrtReplayOptions {
         peer_relationship: Some(PeerRelationship::Internal),
+        ..Default::default()
     };
 
     let imported = bgp_mrt_store::create_with_options(
@@ -1047,6 +1048,7 @@ fn mrt_replay_relationship_is_explicit_reproducible_and_reported() {
         Limits::default(),
         bgp_mrt_store::MrtReplayOptions {
             peer_relationship: Some(PeerRelationship::External),
+            ..Default::default()
         },
     )
     .expect("same sealed source replays with explicit analysis context");

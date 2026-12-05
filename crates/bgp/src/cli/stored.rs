@@ -7,12 +7,12 @@
 //! `export`, `query --session`). Which flags a verb accepts depends on the
 //! path, and is listed in [`ANALYSIS`] and [`REPLAY`].
 use super::selectors::{unsigned, SelectorFlags};
-use super::{parse_peer_relationship, publish::publish, Flags};
+use super::{parse_peer_relationship, parse_session_context, publish::publish, Flags};
 use crate::budget::Profile;
 use crate::import::mrt::container::MrtLimits;
 use crate::persisted::{Query, VerifiedStore};
 use crate::store::mrt_blob::MrtReplayOptions;
-use crate::wire::PeerRelationship;
+use crate::wire::{PeerRelationship, SessionContext};
 use pcap_evidence_core::depth::Limits;
 use pcap_evidence_core::{Error, Result};
 use std::path::PathBuf;
@@ -32,14 +32,15 @@ enum Group {
     /// `--profile`, the expectation profile.
     ExpectationProfile,
     /// `--with-store --comparison-namespace --clock-policy --clock-basis
-    /// --other-peer-relationship`.
+    /// --other-peer-relationship --other-session-context`.
     Association,
 }
 
 use Group::*;
 
 /// Groups accepted on the analysis path. `--output`, `--peer-relationship`,
-/// `--max-journal-bytes` and `--max-output-bytes` are always accepted.
+/// `--session-context`, `--max-journal-bytes` and `--max-output-bytes` are
+/// always accepted.
 const ANALYSIS: &[(&str, &[Group])] = &[
     ("query", &[Selectors, Session, Evidence]),
     ("state", &[Evidence]),
@@ -75,6 +76,8 @@ pub(super) struct StoreArgs {
     pub clock_basis: Option<String>,
     pub peer_relationship: Option<PeerRelationship>,
     pub other_peer_relationship: Option<PeerRelationship>,
+    pub session_context: SessionContext,
+    pub other_session_context: Option<SessionContext>,
     pub maximum: u64,
     pub max_output: u64,
     pub usage: fn() -> Error,
@@ -94,7 +97,8 @@ impl StoreArgs {
                     || self.namespace.is_some()
                     || self.clock_policy.is_some()
                     || self.clock_basis.is_some()
-                    || self.other_peer_relationship.is_some(),
+                    || self.other_peer_relationship.is_some()
+                    || self.other_session_context.is_some(),
             ),
         ]
         .into_iter()
@@ -106,6 +110,17 @@ impl StoreArgs {
             .iter()
             .find(|(verb, _)| *verb == self.command)
             .is_some_and(|(_, accepted)| self.present().all(|group| accepted.contains(&group)))
+    }
+
+    /// `--session-context mrt-subtype` is admitted only where the output
+    /// repeats each observation's issues and capability basis, so its
+    /// `session_state_not_observed` label cannot be lost. The summary rows of
+    /// `query` and `policy` without `--evidence full`, and `expectations`,
+    /// cite witnesses without those issues and refuse the mode.
+    fn session_context_labelled(&self) -> bool {
+        self.session_context == SessionContext::Observed
+            || self.full_evidence
+            || matches!(self.command.as_str(), "associate" | "changes")
     }
 
     fn on_analysis_path(&self) -> bool {
@@ -120,7 +135,7 @@ impl StoreArgs {
 pub(super) fn run(v: &[String], usage: fn() -> Error) -> Result<()> {
     let args = parse(v, usage)?;
     if args.on_analysis_path() {
-        if !args.admitted_by(ANALYSIS) {
+        if !args.admitted_by(ANALYSIS) || !args.session_context_labelled() {
             return Err(usage());
         }
         return analyze(&args);
@@ -148,6 +163,8 @@ fn parse(v: &[String], usage: fn() -> Error) -> Result<StoreArgs> {
     let mut clock_basis = None;
     let mut peer_relationship = None;
     let mut other_peer_relationship = None;
+    let mut session_context = SessionContext::default();
+    let mut other_session_context = None;
     // AD-9: no default above 1 GiB; `--max-journal-bytes` and
     // `--max-output-bytes` raise them.
     let mut maximum = 1024u64 * 1024 * 1024;
@@ -207,6 +224,10 @@ fn parse(v: &[String], usage: fn() -> Error) -> Result<StoreArgs> {
             "--other-peer-relationship" => {
                 other_peer_relationship = Some(parse_peer_relationship(&value, usage)?)
             }
+            "--session-context" => session_context = parse_session_context(&value, usage)?,
+            "--other-session-context" => {
+                other_session_context = Some(parse_session_context(&value, usage)?)
+            }
             "--max-journal-bytes" => maximum = value.parse().map_err(|_| usage())?,
             "--max-output-bytes" => max_output = value.parse().map_err(|_| usage())?,
             other if selectors.take(&mut filters, other, &value)? => rich_query = true,
@@ -250,6 +271,8 @@ fn parse(v: &[String], usage: fn() -> Error) -> Result<StoreArgs> {
         clock_basis,
         peer_relationship,
         other_peer_relationship,
+        session_context,
+        other_session_context,
         maximum,
         max_output,
         usage,
@@ -278,6 +301,7 @@ fn analyze(args: &StoreArgs) -> Result<()> {
         limits.clone(),
         MrtReplayOptions {
             peer_relationship: args.peer_relationship,
+            session_context: args.session_context,
         },
     )?;
     let load_limits = limits.clone();
@@ -373,6 +397,8 @@ mod tests {
                     clock_basis: None,
                     peer_relationship: None,
                     other_peer_relationship: None,
+                    session_context: SessionContext::default(),
+                    other_session_context: None,
                     maximum: 128,
                     max_output: 1,
                     usage: || Error::limit("usage"),
