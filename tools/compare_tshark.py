@@ -6,8 +6,9 @@ capture the snapshot report (`pcap-evidence analyze`) and the depth events
 (`pcap-depth analyze`) are compared with tshark's field export on:
 
 - frames: count, captured and original length, exact timestamp;
-- addressing: whether each packet has IP endpoints, and their addresses, ports
-  and transport (TCP or UDP);
+- addressing: whether each packet has the endpoints of a TCP segment or UDP
+  datagram (the innermost, in a tunnel), and their addresses, ports and
+  transport;
 - Modbus/TCP and DNP3: each decoded message's function and identifiers, keyed
   by the frame that completes it (a Modbus exception response's function
   without its 0x80 bit, as tshark reports it);
@@ -19,8 +20,8 @@ ambiguity, and each difference is adjudicated against the bytes before it
 becomes a test. tshark dissects Modbus/TCP only on a stream whose server port
 is 502, while this tool takes the role from the configured port alone, so a
 connection opened from port 502 is decoded here and not there. tshark also
-decodes some UDP tunnels heuristically (Teredo) that this tool reports as plain
-UDP, so their addressing differs. Run from the repository root:
+decodes tunnels this tool does not (Teredo, read here as plain UDP, and
+IP-in-IP), so their addressing differs. Run from the repository root:
 
     python3 -m tools.compare_tshark --bin target/release --scratch DIR CAPTURE...
 """
@@ -120,35 +121,47 @@ def addressing(packet: dict) -> tuple | None:
 
 
 def their_addressing(row: dict[str, list[str]]) -> tuple | None:
-    """tshark's innermost endpoints and transport, or None without IP addresses.
+    """tshark's endpoints of the innermost TCP segment or UDP datagram, or None.
 
-    tshark lists every IP layer of a tunnel; this tool reports the innermost. The
-    layer order (`frame.protocols`, for example `eth:ethertype:ip:gre:ipv6:tcp`)
-    says which family that is, and the transport is the TCP or UDP layer after
-    that IP layer, so addresses and ports always come from one packet layer: under
-    `ip:udp:teredo:ipv6:icmpv6` there are no ports, not the outer UDP ones.
+    This tool gives a packet endpoints only for a TCP segment or UDP datagram, and
+    for a tunnel only for the innermost one. The layer order (`frame.protocols`,
+    for example `eth:ethertype:ip:gre:ipv6:tcp`) picks that IP layer and the TCP or
+    UDP layer after it, and each field is read at the occurrence of its own layer,
+    so addresses and ports always come from one packet layer. Layers after an
+    ICMP layer are the packet an ICMP error quotes, not this packet's; an inner
+    Ethernet frame after the last IP layer (VXLAN carrying ARP) has no endpoints.
     """
     layers = [layer for layer in ":".join(row["frame.protocols"]).split(":") if layer]
-    positions = [index for index, layer in enumerate(layers) if layer in ("ip", "ipv6")]
-    if positions:
-        family = layers[positions[-1]]
-        inner = layers[positions[-1] + 1 :]
-        transport = next((layer for layer in inner if layer in ("tcp", "udp")), None)
-    else:
-        family = "ip" if row["ip.src"] else "ipv6"
-        transport = "tcp" if row["tcp.srcport"] else "udp" if row["udp.srcport"] else None
-    source = row[f"{family}.src"][-1:]
-    destination = row[f"{family}.dst"][-1:]
-    if not (source and destination):
+    for icmp in ("icmp", "icmpv6"):
+        if icmp in layers:
+            layers = layers[: layers.index(icmp)]
+    network = [index for index, layer in enumerate(layers) if layer in ("eth", "ip", "ipv6")]
+    if not network or layers[network[-1]] == "eth":
         return None
-    ports = (row[f"{transport}.srcport"], row[f"{transport}.dstport"]) if transport else ([], [])
-    return (
-        source[0],
-        destination[0],
-        int(ports[0][-1]) if ports[0] else None,
-        int(ports[1][-1]) if ports[1] else None,
-        transport,
+    family_at = network[-1]
+    transport_at = next(
+        (index for index in range(family_at + 1, len(layers)) if layers[index] in ("tcp", "udp")),
+        None,
     )
+    if transport_at is None:
+        return None
+
+    def occurrence(field: str, at: int) -> str | None:
+        values = row[field]
+        nth = layers[:at].count(layers[at])
+        return values[nth] if nth < len(values) else None
+
+    family, transport = layers[family_at], layers[transport_at]
+    values = (
+        occurrence(f"{family}.src", family_at),
+        occurrence(f"{family}.dst", family_at),
+        occurrence(f"{transport}.srcport", transport_at),
+        occurrence(f"{transport}.dstport", transport_at),
+    )
+    if None in values:
+        return None
+    source, destination, source_port, destination_port = values
+    return (source, destination, int(source_port), int(destination_port), transport)
 
 
 def last_frame(packets: list[dict]) -> int:
