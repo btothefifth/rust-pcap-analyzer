@@ -128,22 +128,25 @@ counts per target are in [fuzz/README](../fuzz/README.md); source-level
 coverage was not measured.
 
 **Comparison with tshark** (`tools/compare_tshark.py`), on 12 public
-Wireshark sample captures (about 1,700 frames of BGP, BGPsec, BMP, DNP3,
-IEC 104 and Modbus/TCP): frame count, captured and original length, exact
-timestamps, addresses and ports, DNP3 function and addresses, BGP message
-types and IEC 104 APCI formats all agree. Modbus agrees except on frames of a
-connection opened from port 502, which tshark does not dissect and this tool
-decodes by its port rule. The comparison found the depth-sink window bug
-listed above.
+captures of about 1,700 frames in all: ten Wireshark wiki sample captures of
+BGP, BGPsec, BMP, DNP3 and IEC 104, and two Modbus/TCP captures from the
+`automayt/ICS-pcap` repository. None of them is in this repository. Frame
+count, captured and original length, exact timestamps, addresses and ports,
+DNP3 function and addresses, BGP message types and IEC 104 APCI formats all
+agree. Modbus agrees except on frames of a connection opened from port 502,
+which tshark does not dissect and this tool decodes by its port rule. The
+comparison found the depth-sink window bug listed above.
 
-**Comparison with mrtparse 2.2.0** (`tools/research/bgp_compare.py`), on RIPE
-RIS rrc00 files: a TABLE_DUMP_V2 RIB prefix agrees on all 1,144 comparable
-fields in five windows, with no disagreement. A BGP4MP updates file starts
-mid-session, so by default every UPDATE is quarantined and nothing is
-comparable; under `--session-context mrt-subtype`, on the first 5,249 records,
-1,523 fields agree and 5 disagree, all five a treat-as-withdraw for NEXT_HOP
-0.0.0.0 (RFC 7606) where mrtparse reports the wire announcement. Fields
-outside the adapter's coverage are not compared.
+**Comparison with mrtparse 2.2.0** (`tools/research/bgp_compare.py`), on two
+RIPE RIS rrc00 files: one 15-minute BGP4MP updates file, and the first 89 MB
+of a TABLE_DUMP_V2 full table dump (the RIB prefix below; only the first
+12 MB of the compressed dump was downloaded). The RIB prefix agrees on all
+1,144 comparable fields in five windows, with no disagreement. The updates
+file starts mid-session, so by default every UPDATE is quarantined and nothing
+is comparable; under `--session-context mrt-subtype`, on the first 5,249
+records, 1,523 fields agree and 5 disagree, all five a treat-as-withdraw for
+NEXT_HOP 0.0.0.0 (RFC 7606) where mrtparse reports the wire announcement.
+Fields outside the adapter's coverage are not compared.
 
 **Throughput and memory** (`scripts/bench.py`), on one core of a 32-core
 Linux x86-64 machine, with a synthetic capture of interleaved Modbus/TCP,
