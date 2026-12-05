@@ -53,8 +53,9 @@ impl Cursor {
 }
 
 /// The ordinal belongs to the immutable record identity: replays retain it.
-/// Existing normalized fields and unknown extensions are retained, not parsed
-/// into a second set of path, clock, prefix or provenance types.
+/// The record retains the observation's normalized document, which its reader
+/// held to the route-evidence schema; no second set of path, clock, prefix or
+/// provenance types is parsed here.
 #[derive(Clone, Debug)]
 pub struct FeedRecord {
     ordinal: u64,

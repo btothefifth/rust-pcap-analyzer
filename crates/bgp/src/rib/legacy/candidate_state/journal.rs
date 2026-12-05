@@ -2,6 +2,7 @@
 //! document read back from a journal, a store or a caller. This is the one
 //! place the candidate state parses route-evidence JSON; every field and
 //! cross-field rule of the document is checked here.
+use super::shape;
 use super::{
     ImportScope, Observation, ObservationKind, ObservationParts, PathId, Prefix, RouteObservation,
     Source,
@@ -20,76 +21,6 @@ use pcap_evidence_core::{json::Json, sha256, Error, Result};
 use std::collections::BTreeSet;
 use std::net::{Ipv4Addr, Ipv6Addr};
 
-/// Every top-level member of an accepted route-evidence document
-/// (`docs/schemas/bgp.route-evidence.v2.schema.json`; the failure-only
-/// `status`, `code`, `field` and `offset` are never accepted).
-const ROUTE_EVIDENCE_MEMBERS: [&str; 27] = [
-    "attack_established",
-    "best_path_selected",
-    "causality_established",
-    "direction",
-    "endpoint_state_established",
-    "evidence",
-    "generation",
-    "import_boundary",
-    "import_context",
-    "issues",
-    "local",
-    "message_detail",
-    "message_type",
-    "negotiation_established",
-    "normative_conformance_certified",
-    "observed_at_ns",
-    "peer",
-    "producer_context",
-    "reachability_established",
-    "record_id",
-    "rib_established",
-    "routes",
-    "schema",
-    "session",
-    "source_authority_established",
-    "source_id",
-    "source_kind",
-];
-/// Every member of a route in a route-evidence document.
-const ROUTE_MEMBERS: [&str; 9] = [
-    "action",
-    "attribute_ranges",
-    "attributes",
-    "field_end",
-    "field_start",
-    "imported_attribute_occurrences",
-    "path_id",
-    "prefix",
-    "semantic_identity",
-];
-/// Every member of a route's attributes object.
-const ATTRIBUTE_MEMBERS: [&str; 13] = [
-    "aggregator",
-    "as_path",
-    "atomic_aggregate",
-    "cluster_list",
-    "communities",
-    "large_communities",
-    "local_preference",
-    "med",
-    "mp_reach",
-    "mp_unreach",
-    "next_hop",
-    "origin",
-    "originator_id",
-];
-
-/// Refuses a member of `value` outside `names`: route evidence is closed, so
-/// no member a writer does not render is carried along as given.
-fn closed(value: &Json, names: &[&str], what: &'static str) -> Result<()> {
-    if object(value)?.iter().any(|(name, _)| !names.contains(name)) {
-        return Err(bad("bgp_state_schema", 0, what));
-    }
-    Ok(())
-}
-
 impl Observation {
     pub fn from_normalized(
         value: &Json,
@@ -106,11 +37,6 @@ impl Observation {
                 "expected normalized route evidence",
             ));
         }
-        closed(
-            value,
-            &ROUTE_EVIDENCE_MEMBERS,
-            "unknown route-evidence member",
-        )?;
         // Stored documents are untrusted: every claim a route-evidence
         // document carries must hold its renderer's value. Only documents
         // decoded from a captured message carry the captured claims.
@@ -317,7 +243,11 @@ impl Observation {
             nodes: stats.nodes,
             spans: span_count,
         };
-        let mut observation = Self::finish(parts, value, limits)?;
+        // The retained document is rebuilt from leaves checked against its
+        // typed shape, so no value outside the schema reaches an output that
+        // renders this observation.
+        let document = shape::conform(value)?;
+        let mut observation = Self::finish(parts, &document, limits)?;
         observation.import_context = import_context;
         observation.import_boundary = import_boundary;
         Ok(observation)
@@ -331,12 +261,6 @@ fn parse_route(
     import_context: Option<&ImportContext>,
     limits: &Limits,
 ) -> Result<RouteObservation> {
-    closed(raw, &ROUTE_MEMBERS, "unknown route member")?;
-    closed(
-        member(raw, "attributes")?,
-        &ATTRIBUTE_MEMBERS,
-        "unknown route attribute",
-    )?;
     let action = match text(member(raw, "action")?)? {
         "announce" => RouteAction::Announce,
         "withdraw" => RouteAction::Withdraw,
@@ -456,10 +380,7 @@ fn parse_route(
             "message_prefix_hex",
             "message_suffix_hex",
         ];
-        let legacy_carrier = fields.len() == 5
-            && optional_member(inventory, "message_prefix_hex")?.is_none()
-            && optional_member(inventory, "message_suffix_hex")?.is_none();
-        if (fields.len() != names.len() && !legacy_carrier)
+        if fields.len() != names.len()
             || fields.iter().any(|(name, _)| !names.contains(name))
             || text(member(inventory, "schema")?)? != IMPORTED_ATTRIBUTE_OCCURRENCES_SCHEMA
             || text(member(inventory, "coordinate_system")?)? != "bgp-message-relative"
@@ -483,15 +404,7 @@ fn parse_route(
             ));
         }
         let occurrences = array(member(inventory, "occurrences")?)?;
-        if legacy_carrier {
-            if optional_member(raw, "semantic_identity")?.is_some_and(|identity| {
-                matches!(optional_member(identity, "completeness"), Ok(Some(Json::String(value))) if value == "complete")
-            }) {
-                return Err(identity_attribute_mismatch("complete imported identity needs message closure"));
-            }
-        } else {
-            validate_imported_message_closure(inventory, occurrences, length, digest, limits)?;
-        }
+        validate_imported_message_closure(inventory, occurrences, length, digest, limits)?;
         validate_imported_occurrence_values(occurrences, length, limits)?;
         (occurrences, length)
     } else {

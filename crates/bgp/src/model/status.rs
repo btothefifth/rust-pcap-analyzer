@@ -13,6 +13,12 @@ impl SourceKind {
             Self::Imported => "imported",
         }
     }
+    /// The variant `as_str` spells `name`, if any.
+    pub fn from_name(name: &str) -> Option<Self> {
+        [Self::Captured, Self::Imported]
+            .into_iter()
+            .find(|v| v.as_str() == name)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -26,6 +32,12 @@ impl RouteAction {
             Self::Announce => "announce",
             Self::Withdraw => "withdraw",
         }
+    }
+    /// The variant `as_str` spells `name`, if any.
+    pub fn from_name(name: &str) -> Option<Self> {
+        [Self::Announce, Self::Withdraw]
+            .into_iter()
+            .find(|v| v.as_str() == name)
     }
 }
 
@@ -47,6 +59,12 @@ impl PeerRelationship {
             Self::Internal => "internal",
             Self::External => "external",
         }
+    }
+    /// The variant `as_str` spells `name`, if any.
+    pub fn from_name(name: &str) -> Option<Self> {
+        [Self::Unknown, Self::Internal, Self::External]
+            .into_iter()
+            .find(|v| v.as_str() == name)
     }
 }
 
@@ -95,6 +113,10 @@ macro_rules! vocabulary {
                 match self {
                     $(Self::$variant => $text,)+
                 }
+            }
+            /// The variant `as_str` spells `name`, if any.
+            pub fn from_name(name: &str) -> Option<Self> {
+                Self::ALL.iter().copied().find(|v| v.as_str() == name)
             }
         }
     };

@@ -94,7 +94,13 @@ those reconstructed attributes remains open work.
 ## Public API
 
 - `Observation::from_normalized(&Json, Option<ImportScope>, &Limits)` validates and
-  freezes an observation. `source()`, `kind()`, `routes()`, `normalized()` and
+  freezes an observation. Every member is held to its type in
+  [the route-evidence schema](../schemas/bgp.route-evidence.v2.schema.json)
+  and the documents it nests (import and producer context, semantic identity,
+  imported occurrences); vocabulary members take only the spellings a writer
+  renders, and open `decoded` data keeps its integers within 32 bits. Anything
+  else is refused (`bgp_state_schema`), and `normalized()` is the document
+  rebuilt from those checked values. `source()`, `kind()`, `routes()`, `normalized()` and
   `sha256()` are read-only accessors. The digest identifies the canonical
   source/kind/normalized wrapper, not authenticated source bytes.
 - `ImportScope { generation, direction }` supplies explicitly asserted scope for

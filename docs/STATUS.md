@@ -54,20 +54,25 @@ Left open:
   outputs (see [schemas/README](schemas/README.md)), so the variants of one id
   share one object with optional members. Open protocol data is checked only
   for the integer rule.
-- A route-evidence document a caller hands the library
-  (`Observation::from_normalized`, `RouteEvidence::from_normalized`,
-  `FeedRecord::from_normalized`) is checked by the reader, which refuses
-  members no writer renders at the document, route and attribute level. The
-  values of the attributes and other members the reader does not interpret are
-  retained as given. So a caller can still pass a value outside the schema
-  into candidate-state, association or replay output. Closing that means
-  rendering those outputs from typed values instead of echoing the input.
 
 ## Backlog
 
 Nothing found while refactoring is left unfixed.
 
 Fixed since the refactor:
+
+- A route-evidence document a caller hands the library
+  (`Observation::from_normalized`, `RouteEvidence::from_normalized`,
+  `FeedRecord::from_normalized`) is held to the typed shape of its schema
+  files, nested documents included: a member or value outside them is refused,
+  and the reader retains the document rebuilt from the checked values. So
+  route evidence reaches candidate-state, association and replay output only
+  as schema values. Other caller data those outputs carry (the evidence of a
+  caller reset, internal association inputs and source-event witnesses) is
+  outside this check.
+  The check found one writer value the route-evidence and BMP event files did
+  not describe (a malformed attribute envelope without a type code); the files
+  now allow it.
 
 - The streaming HTTP/1 detector requires an `HTTP/1.0` or `HTTP/1.1` version on
   the request or status line, so SIP (`crates/product/tests/fixtures/sip.pcap`)

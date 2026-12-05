@@ -533,12 +533,14 @@ fn imported_message_closure_rejects_omitted_attributes_and_forged_boundaries() {
         unreachable!()
     };
     fields.retain(|(name, _)| !matches!(*name, "message_prefix_hex" | "message_suffix_hex"));
+    // The inventory carries its message closure; one without it is outside
+    // the occurrence inventory's schema.
     let error =
         Observation::from_normalized(&legacy_carrier, None, &Limits::default()).unwrap_err();
     assert!(
         error
             .detail
-            .contains("complete imported identity needs message closure"),
+            .contains("imported occurrence inventory schema"),
         "{error:?}"
     );
     let mut absent_carrier = control_normalized.clone();
