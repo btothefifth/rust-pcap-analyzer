@@ -224,14 +224,15 @@ The option is caller analysis policy, like the peer relationship: the sealed
 store does not embed it, and the same option must be given again on every
 replay. It is not recorded in receipts, store references or manifests; the
 per-event and per-observation labels are what records it, and the evidence row
-digest commits to them. The import receipt's `bgp4mp_route_candidates` count
-does depend on it. Because of that, the mode is accepted only where the output
-repeats each observation's issues: `import-mrt`, `replay`, `state`, `export`,
+digest commits to them. Because of that, the mode is accepted only where the
+output repeats each observation's issues: `replay`, `state`, `export`,
 `query --session`, `changes`, `associate`, the `--evidence full` forms of
 `query` and `policy`, and `chronology`/`window`. The summary rows of `query`
 and `policy` without `--evidence full`, and `expectations`, refuse it.
 Captured and BMP stores refuse it too. `associate` takes
-`--other-session-context` for its second store.
+`--other-session-context` for its second store. `import-mrt` does not take
+it: its admission replay runs under the default, so its receipt's
+`bgp4mp_route_candidates` count always describes the default replay.
 
 ### Imported ROUTE-REFRESH evidence
 

@@ -328,15 +328,29 @@ fn mrt_subtype_context_is_a_cli_flag_on_replaying_commands() {
         "collector-a",
         "--checkpoint",
         "dump-a",
-        "--session-context",
-        "mrt-subtype",
     ]);
     assert!(imported.success(), "{}", imported.stderr_text());
+    // The import receipt counts the default replay; it cannot carry the label.
     let receipt = std::fs::read_to_string(scratch.join("imported/receipt.json")).unwrap();
     assert_eq!(
         json::document(&receipt).str_at("bgp4mp_route_candidates"),
-        "4"
+        "0"
     );
+    let import_with_mode = depth(&[
+        "bgp",
+        "import-mrt",
+        &source.display().to_string(),
+        "--workspace",
+        &path("refused-import"),
+        "--source-id",
+        "collector-a",
+        "--checkpoint",
+        "dump-a",
+        "--session-context",
+        "mrt-subtype",
+    ]);
+    assert!(!import_with_mode.success());
+    assert!(!scratch.join("refused-import").exists());
     let store = path("imported/bgp.mrt");
     for (context, decoded) in [("observed", false), ("mrt-subtype", true)] {
         let output = path(&format!("export-{context}.ndjson"));
