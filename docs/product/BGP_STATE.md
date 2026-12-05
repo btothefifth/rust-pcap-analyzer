@@ -55,13 +55,20 @@ See BGP_IMPORT.md for bounds, migration and exact boundary/replay behavior.
 
 ## Ownership and non-authority
 
-`pcap_evidence_bgp::rib::legacy::candidate_state` consumes the existing normalized
+`pcap_evidence_bgp::rib::candidate_state` consumes the existing normalized
 `pcap-evidence.bgp.route-evidence.v2` value returned by `session::decode::decode_pcap`
 or `import::context::normalize_imported`. It does not parse another BGP wire format,
 reimplement a session decoder, select a best path, reconstruct an endpoint RIB,
 or authenticate a source. There is no external service, adapter, cross-source
 join, new dependency, new CLI switch, or automatic change to existing event,
 NDJSON, TLV, history, DNP3 or generic transaction output.
+
+It is the reducer of MRT and BMP replay (`MrtReplayArchive`, `store::bmp_blob`),
+of `FeedReplay` ([BGP_REPLAY.md](BGP_REPLAY.md)) and of association selection
+(`RouteBatch::from_candidate_state`). Its rules differ from the versioned
+`AdjRibIn` ([BGP_SESSION_RIB_POLICY.md](BGP_SESSION_RIB_POLICY.md)) on purpose:
+it never picks a winner by input order, keeps control messages as metadata and
+closes a generation on NOTIFICATION. There is no conversion between the two.
 
 Its separate output schema is `pcap-evidence.bgp.candidate-state.v2`. The output
 sets `endpoint_state_established`, `rib_established`, `best_path_selected`,
@@ -145,7 +152,7 @@ This wrapper stages the existing decoder's mutation until candidate admission
 succeeds; it does not alter either decoder's public output:
 
 ```rust
-use pcap_evidence_bgp::rib::legacy::candidate_state::{ApplyOutcome, CandidateState, Observation};
+use pcap_evidence_bgp::rib::candidate_state::{ApplyOutcome, CandidateState, Observation};
 use pcap_evidence_bgp::session::{decode::decode_pcap, layout::SessionState};
 use pcap_evidence_bgp::wire::PcapMetadata;
 use pcap_evidence_core::{depth::Limits, provenance::EvidenceBytes, Result};

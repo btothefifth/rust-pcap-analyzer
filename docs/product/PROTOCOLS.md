@@ -7,7 +7,7 @@ in [API.md](../API.md#bgp-modules).
 
 ## BGP candidate route state
 
-`pcap_evidence_bgp::rib::legacy::candidate_state`, specified in
+`pcap_evidence_bgp::rib::candidate_state`, specified in
 [BGP_STATE.md](BGP_STATE.md), consumes normalized captured and imported
 observations with their inherited provenance, keeps sources, sessions,
 generations and directions apart, reports replay and withdrawal outcomes and

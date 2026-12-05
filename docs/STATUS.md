@@ -74,6 +74,12 @@ Fixed since the refactor:
   not describe (a malformed attribute envelope without a type code); the files
   now allow it.
 
+- `CandidateState` is in `crates/bgp/src/rib/candidate_state/`, no longer
+  under a `legacy` module: it is the reducer of MRT and BMP replay, feed replay
+  and association selection, and its rules differ from `AdjRibIn` on purpose
+  (a conflict instead of an input-order winner, control messages as metadata,
+  NOTIFICATION closes a generation). The read-only `AdjRibIn` projection of a
+  candidate state, which no command used, is removed.
 - The streaming HTTP/1 detector requires an `HTTP/1.0` or `HTTP/1.1` version on
   the request or status line, so SIP (`crates/product/tests/fixtures/sip.pcap`)
   is no longer selected as HTTP.

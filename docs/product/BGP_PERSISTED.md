@@ -185,7 +185,7 @@ generation, direction, peer, family, path ID, checkpoint and clock. Every native
 attribute version and its witness list remains available. TABLE_DUMP_V2 entries
 remain collector candidates with unresolved direction scope; they are never
 promoted into a captured Adj-RIB-In. Imported BGP4MP and BMP use their native
-RIB reducer outputs rather than the legacy candidate projection.
+RIB reducer outputs rather than the generic `CandidateState` alternatives.
 
 Captured and imported native announcement rejections are separate rich rows with
 `status=rejected`, `native_current=false`, and no accepted attribute versions.

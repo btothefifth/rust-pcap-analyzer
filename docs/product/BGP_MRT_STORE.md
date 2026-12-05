@@ -303,7 +303,7 @@ those bindings before query deduplication. This is candidate analysis, not proof
 of an installed route or endpoint state.
 
 `MrtReplayArchive::bgp4mp_rib` is the typed canonical `AdjRibIn` reducer, not
-the legacy read-only projection of generic candidate alternatives. Each
+the generic candidate alternatives of the `CandidateState` replay state. Each
 admitted imported UPDATE reduces atomically as one record. Announcements
 replace versions, withdrawals change only the exact direction/family/path-ID
 key, and reannouncements create new retained versions. Valid route-free EOR

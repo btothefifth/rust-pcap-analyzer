@@ -33,8 +33,10 @@ The BGP contracts in `product/` describe each surface; the code is in
 - `import`: MRT and BMP containers and imported context
   (`import::context::{normalize_with_context, normalize_imported}`,
   [BGP_IMPORT](product/BGP_IMPORT.md), [BGP_MRT](product/BGP_MRT.md)).
-- `rib`: Adj-RIB-In and the candidate state (`rib::legacy::candidate_state`,
-  [BGP_STATE](product/BGP_STATE.md)).
+- `rib`: the two route reducers: the versioned Adj-RIB-In (`rib::adj_rib_in`,
+  [BGP_SESSION_RIB_POLICY](product/BGP_SESSION_RIB_POLICY.md)) and the
+  candidate state (`rib::candidate_state`, [BGP_STATE](product/BGP_STATE.md)),
+  the reducer of MRT and BMP replay, feed replay and association selection.
 - `analysis::{replay, policy, association}` and `persisted`: replay of
   normalized feeds, explainable policy, evidence association and the persisted
   consumers ([BGP_REPLAY](product/BGP_REPLAY.md),
