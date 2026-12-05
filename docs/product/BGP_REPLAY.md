@@ -77,7 +77,7 @@ and boundary contracts are unchanged by it.
 `pcap_evidence_bgp::analysis::replay` is an opt-in, I/O-free replay seam over
 caller-adapted normalized imported BGP evidence. It reuses the import context
 (`import::context`), the candidate-state `Observation` and `CandidateState`
-(`rib::legacy::candidate_state`) and the association `Coverage`. It does not
+(`rib::candidate_state`) and the association `Coverage`. It does not
 introduce another attribute parser, clock model, source adapter, or route selector.
 The Python vectors check independent identity arithmetic; the Rust tests check
 the behavior.

@@ -10,7 +10,7 @@ use crate::model::source::{
 };
 use crate::render::route_evidence_v2 as render;
 use crate::render::semantic_identity::{semantic_route_identity_parts, SemanticIdentityEvidence};
-use crate::rib::legacy::candidate_state::{ImportedRibEntry, Observation, Source};
+use crate::rib::candidate_state::{ImportedRibEntry, Observation, Source};
 use crate::wire::{
     AsPathSegment, ImportedRouteObservation, PathAttributes, Prefix, RouteAction, SourceKind,
 };
@@ -1226,11 +1226,7 @@ impl MrtBatch {
         } else {
             route.push(("semantic_identity", identity));
         }
-        crate::rib::legacy::candidate_state::Observation::from_normalized(
-            &normalized,
-            None,
-            limits,
-        )?;
+        crate::rib::candidate_state::Observation::from_normalized(&normalized, None, limits)?;
         normalized.encode_bounded(limits.input_bytes.min(limits.output_bytes))?;
         Ok(Some(normalized))
     }

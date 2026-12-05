@@ -1,7 +1,7 @@
 //! Atomic join from captured BGP messages to the offline session observer and
 //! Adj-RIB-In candidate model. This is evidence reduction, not an active speaker.
 use crate::rib::adj_rib_in::{AdjRibIn, ApplyStatus, RibAction, RibEvent, RibEventKind, RibScope};
-use crate::rib::legacy::candidate_state::{self as bgp_state, Observation, ObservationKind};
+use crate::rib::candidate_state::{self as bgp_state, Observation, ObservationKind};
 use crate::session::decode::decode_message;
 use crate::session::layout::SessionState;
 use crate::session::observer::{

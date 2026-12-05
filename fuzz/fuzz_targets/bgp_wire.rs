@@ -4,7 +4,7 @@
 //! observation built from the typed message is the one the stored-journal
 //! reader builds from its v1 projection.
 use libfuzzer_sys::fuzz_target;
-use pcap_evidence_bgp::rib::legacy::candidate_state::Observation;
+use pcap_evidence_bgp::rib::candidate_state::Observation;
 use pcap_evidence_bgp::session::{decode::decode_message, layout::SessionState};
 use pcap_evidence_bgp::wire::PcapMetadata;
 use pcap_evidence_core::depth::Limits;

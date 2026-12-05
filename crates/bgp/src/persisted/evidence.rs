@@ -4,7 +4,7 @@
 //! No decoder state, RIB history, or resume cursor crosses a checkpoint.
 use crate::budget::Meter;
 use crate::render::persisted::evidence as render;
-use crate::rib::legacy::candidate_state::{Observation, ObservationKind};
+use crate::rib::candidate_state::{Observation, ObservationKind};
 use crate::store::mrt_blob::MrtReplayOptions;
 use crate::store::mrt_stream::{verify_stream, MrtStreamLimits, StreamReceipt};
 use crate::store::mrt_stream_visit::{visit_verified, StreamEvent};
@@ -842,7 +842,7 @@ fn asn_match(observation: &Observation, selector: AsnSelector) -> &'static str {
 }
 /// The common ASN selector rule consumes one already validated native route.
 pub(crate) fn asn_route_match(
-    route: &crate::rib::legacy::candidate_state::RouteObservation,
+    route: &crate::rib::candidate_state::RouteObservation,
     selector: AsnSelector,
 ) -> &'static str {
     let mut unknown = false;

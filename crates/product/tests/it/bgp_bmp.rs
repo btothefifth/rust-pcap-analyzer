@@ -4,7 +4,7 @@ use pcap_evidence_bgp::{
     import::mrt::container::MrtLimits,
     persisted::{Query, VerifiedStore},
     rib::adj_rib_in::RouteStatus,
-    rib::legacy::candidate_state::Observation,
+    rib::candidate_state::Observation,
     session::layout::SessionState,
     store::bmp_blob as bgp_bmp_store,
     store::mrt_blob::MrtReplayOptions,
@@ -894,8 +894,7 @@ fn policy_stream_peer_distinguisher_and_source_partitions_never_collapse() {
     )
     .unwrap();
     let mut joined =
-        pcap_evidence_bgp::rib::legacy::candidate_state::CandidateState::new(Limits::default())
-            .unwrap();
+        pcap_evidence_bgp::rib::candidate_state::CandidateState::new(Limits::default()).unwrap();
     joined
         .apply_batch(
             archive

@@ -15,9 +15,7 @@ use crate::model::source::{
 use crate::render::claims;
 use crate::render::import::{self as render, range_json};
 use crate::render::semantic_identity::{capture_semantic_identity_parts, RenderedIdentity};
-use crate::rib::legacy::candidate_state::{
-    ImportedRoute, ImportedUpdate, Source as ObservationSource,
-};
+use crate::rib::candidate_state::{ImportedRoute, ImportedUpdate, Source as ObservationSource};
 use crate::session::layout::SessionState;
 use crate::wire::{
     envelope, parse_replayed_update, producer, AttributeRange, DecodedUpdate, EnvelopeDetails,

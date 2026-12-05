@@ -3,7 +3,7 @@
 
 use pcap_evidence_bgp::{
     pipeline::captured::CapturedSessionPipeline, rib::adj_rib_in::RouteStatus,
-    rib::legacy::candidate_state::Observation,
+    rib::candidate_state::Observation,
 };
 use pcap_evidence_bgp::{session::layout::SessionState, wire::PcapMetadata};
 use pcap_evidence_core::depth::Limits;

@@ -63,15 +63,13 @@ inert; exact replay of any retained alternative is inert. An explicitly rejected
 separate rejection list and cannot erase an older candidate without a separate
 withdrawal event.
 
-`from_candidate_state` is a read-only compatibility adapter. It retains a clone
-of the exact original candidate journal, outcomes, alternatives, partitions,
-and witnesses. A present ADD-PATH identifier is carried into the Adj-RIB-In key;
-an ordinary route is explicitly `Absent`, while only genuinely unavailable legacy
-identity is `Unknown`. A legacy snapshot hash is the fallback partition marker
-when no import partition exists. The adapter cannot infer missing path IDs, true capture
-partition identity, or endpoint route state. To use the new reducer for ongoing
-events, replay the original source observations under a caller-established
-partition and generation; do not append to the projection.
+`AdjRibIn` has no conversion from `CandidateState`
+([BGP_STATE](BGP_STATE.md)). The two reducers keep different rules: the
+candidate state records a later different announcement for the same prefix and
+generation as a conflict instead of choosing by input order, keeps control
+messages as metadata, and closes a generation on NOTIFICATION. To reduce a
+source with `AdjRibIn`, replay its original observations under a
+caller-established partition and generation.
 
 ## Policy
 
@@ -119,8 +117,7 @@ and each scalar identity allowance 8. JSON recursively charges its typed nodes,
 text keys/values and slots without rendering. Every duplicated route key,
 entry, version, witness, journal event, marker, rejection, generation, taint and
 private-index value is charged. Empty top-level containers have zero content
-charge. The read-only legacy projection charges its typed entries plus the
-existing immutable snapshot's own retained charge once at construction.
+charge.
 
 `accounted_work()` is cumulative admitted conservative work. It adds three
 incoming-event charges (validation, traversal and equality setup), two charges

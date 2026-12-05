@@ -8,7 +8,7 @@ use pcap_evidence_bgp::{
     rib::adj_rib_in::{
         AdjRibIn, ApplyStatus, PathId, RibAction, RibEvent, RibEventKind, RibScope, RouteStatus,
     },
-    rib::legacy::candidate_state::Prefix,
+    rib::candidate_state::Prefix,
     session::observer::{Family, PartitionKind, SourcePartition},
     store::captured::{self as bgp_store, JournalWriter},
     wire::PcapMetadata,

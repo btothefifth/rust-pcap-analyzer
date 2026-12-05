@@ -8,7 +8,6 @@ use pcap_evidence_bgp::{
         self as bgp_rib, AdjRibIn, PathId, RibAction, RibEvent, RibEventKind, RibScope,
         RouteStatus, VersionDisposition,
     },
-    rib::legacy::candidate_state::{CandidateState, ImportScope, Observation},
     session::observer::{
         self as bgp_session, Capability, CapabilityContext, Event, EventKind, Family,
         OpenAdvertisement, PartitionKind, ProtocolResetKind, SessionKey, SessionObserver,
@@ -17,8 +16,7 @@ use pcap_evidence_bgp::{
 };
 use pcap_evidence_bgp::{
     model::source::ImportContext, model::source::ObservationClock, model::source::SourceBatch,
-    model::source::SourceRange, wire::ImportedRouteObservation, wire::PathAttributes, wire::Prefix,
-    wire::RouteAction,
+    model::source::SourceRange, wire::Prefix,
 };
 use pcap_evidence_core::depth::Limits;
 use pcap_evidence_core::json::Json;
@@ -1305,58 +1303,6 @@ fn policy_excludes_stale_and_rejected_candidates() {
         bgp_policy::evaluate(&policy_config(), &[rejected, stale, a], &Limits::default()).unwrap();
     assert_eq!(result.selected.as_deref(), Some("a"));
     assert_eq!(result.excluded.len(), 2);
-}
-
-#[test]
-fn legacy_adapter_preserves_exact_candidate_snapshot() {
-    let mut legacy = CandidateState::new(Limits::default()).unwrap();
-    for (id, med) in [("a", 10), ("b", 20)] {
-        let normalized = pcap_evidence_bgp::import::context::normalize_imported(
-            ImportedRouteObservation {
-                source_id: "legacy-source".into(),
-                record_id: id.into(),
-                observed_at_ns: None,
-                session: Some("legacy-session".into()),
-                peer: None,
-                local: None,
-                action: RouteAction::Announce,
-                prefix: Prefix::ipv4([203, 0, 113, 0], 24).unwrap(),
-                attributes: PathAttributes {
-                    med: Some(med),
-                    ..PathAttributes::default()
-                },
-            },
-            &Limits::default(),
-        )
-        .unwrap();
-        legacy
-            .apply(
-                Observation::from_normalized(
-                    &normalized,
-                    Some(ImportScope {
-                        generation: 0,
-                        direction: 0,
-                    }),
-                    &Limits::default(),
-                )
-                .unwrap(),
-            )
-            .unwrap();
-    }
-    assert_eq!(legacy.routes()[0].alternatives.len(), 2);
-    let mut adapted = AdjRibIn::from_candidate_state(&legacy, Limits::default()).unwrap();
-    assert_eq!(adapted.entries().len(), 1);
-    assert_eq!(adapted.entries().values().next().unwrap().versions.len(), 2);
-    assert_eq!(
-        adapted.entries().values().next().unwrap().status,
-        RouteStatus::Unresolved
-    );
-    assert_eq!(
-        adapted.legacy().unwrap().snapshot().encode(),
-        legacy.encode()
-    );
-    assert!(adapted.legacy_snapshot_sha256().is_some());
-    assert!(adapted.apply(announce("new", 0, 1)).is_err());
 }
 
 #[test]

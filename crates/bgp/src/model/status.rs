@@ -309,7 +309,7 @@ vocabulary! {
     ///   `Closed`, `IdentityConflict`;
     /// - Adj-RIB-In: `Applied`, `IdenticalReplay`, `Historical`,
     ///   `MissingScope`, `IdentityConflict`;
-    /// - legacy candidate state: `Applied`, `IdenticalReplay`, `MissingScope`,
+    /// - candidate state (replay reducer): `Applied`, `IdenticalReplay`, `MissingScope`,
     ///   `LateGeneration`, `ClosedGeneration`, `RecordIdentityConflict`,
     ///   `CallerGenerationReset`, `NonAdvancingReset`,
     ///   `NotificationClosesGeneration`, `MetadataOnly`.

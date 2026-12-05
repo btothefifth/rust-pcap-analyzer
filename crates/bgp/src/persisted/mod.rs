@@ -14,7 +14,7 @@ use crate::model::status::PeerRelationshipBasis;
 use crate::render::claims;
 use crate::render::persisted::{self as render, occurrence_reference};
 use crate::rib::adj_rib_in::{RouteKey, RouteStatus, VersionDisposition};
-use crate::rib::legacy::candidate_state::{Observation, Prefix};
+use crate::rib::candidate_state::{Observation, Prefix};
 use crate::session::observer::{Family, PartitionKind};
 use crate::store::{captured as bgp_store, mrt_blob as bgp_mrt_store};
 use crate::util::{canonicalize, number_at, value_at};
@@ -1498,22 +1498,22 @@ impl VerifiedStore {
                 return Err(Error::limit("bgp_persisted_source_notes"));
             }
             let kind = match o.kind() {
-                crate::rib::legacy::candidate_state::ObservationKind::Open => {
+                crate::rib::candidate_state::ObservationKind::Open => {
                     association::SourceEventKind::Open
                 }
-                crate::rib::legacy::candidate_state::ObservationKind::Notification => {
+                crate::rib::candidate_state::ObservationKind::Notification => {
                     association::SourceEventKind::Notification
                 }
-                crate::rib::legacy::candidate_state::ObservationKind::Keepalive => {
+                crate::rib::candidate_state::ObservationKind::Keepalive => {
                     association::SourceEventKind::Keepalive
                 }
-                crate::rib::legacy::candidate_state::ObservationKind::RouteRefresh => {
+                crate::rib::candidate_state::ObservationKind::RouteRefresh => {
                     association::SourceEventKind::RouteRefresh
                 }
-                crate::rib::legacy::candidate_state::ObservationKind::Reset => {
+                crate::rib::candidate_state::ObservationKind::Reset => {
                     association::SourceEventKind::Reset
                 }
-                crate::rib::legacy::candidate_state::ObservationKind::Routes => {
+                crate::rib::candidate_state::ObservationKind::Routes => {
                     if crate::store::rib_support::end_of_rib_family(o)?.is_some() {
                         association::SourceEventKind::EndOfRib
                     } else if crate::store::rib_support::route_projection_incomplete(o) {
@@ -2064,7 +2064,7 @@ fn preflight_source_notes(
 }
 
 fn route_matches_key(
-    route: &crate::rib::legacy::candidate_state::RouteObservation,
+    route: &crate::rib::candidate_state::RouteObservation,
     key: &RouteKey,
 ) -> bool {
     route.prefix() == &key.prefix

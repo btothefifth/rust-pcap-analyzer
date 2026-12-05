@@ -8,7 +8,7 @@ use crate::budget::{walk, JsonCharges, Meter};
 use crate::model::source::ImportContext;
 use crate::render::analysis::replay as render;
 use crate::render::claims::{self, Claims};
-use crate::rib::legacy::candidate_state::{CandidateState, Observation, ObservationKind};
+use crate::rib::candidate_state::{CandidateState, Observation, ObservationKind};
 use crate::util::{canonical_json as canonical, checked_add, require_sha256_hex};
 use crate::wire::SourceKind;
 use pcap_evidence_core::depth::{bad, Limits};

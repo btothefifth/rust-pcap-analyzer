@@ -8,8 +8,8 @@ use crate::model::source::{
 };
 use crate::render::route_evidence_v2 as render;
 use crate::render::set_member;
-use crate::rib::legacy::candidate_state as bgp_state;
-use crate::rib::legacy::candidate_state::ImportedBoundary;
+use crate::rib::candidate_state as bgp_state;
+use crate::rib::candidate_state::ImportedBoundary;
 use crate::util::{array, member};
 use crate::wire::{self as bgp, ImportedRouteObservation, PathAttributes, Prefix};
 use pcap_evidence_core::depth::{bad, Limits};

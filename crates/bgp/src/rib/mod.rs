@@ -1,3 +1,4 @@
-//! Adj-RIB-In candidate state and the legacy candidate-state reducer.
+//! Route reducers: the `AdjRibIn` candidate RIB and the `CandidateState`
+//! replay reducer (MRT/BMP replay, feed replay and association selection).
 pub mod adj_rib_in;
-pub mod legacy;
+pub mod candidate_state;

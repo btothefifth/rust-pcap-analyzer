@@ -154,7 +154,7 @@ select a generation or expire routes. State application is caller order only.
 ```rust
 use pcap_evidence_bgp::import::context::normalize_with_context;
 use pcap_evidence_bgp::model::source::ImportContext;
-use pcap_evidence_bgp::rib::legacy::candidate_state::{ApplyOutcome, CandidateState, Observation};
+use pcap_evidence_bgp::rib::candidate_state::{ApplyOutcome, CandidateState, Observation};
 use pcap_evidence_bgp::wire::ImportedRouteObservation;
 use pcap_evidence_core::{depth::Limits, Result};
 

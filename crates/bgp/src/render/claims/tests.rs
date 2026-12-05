@@ -348,7 +348,7 @@ fn readers_refuse_contradicted_claims_from_their_tables() {
     use crate::analysis::association::{Coverage, SelectionNote, SourceEventKind};
     use crate::analysis::replay::FeedRecord;
     use crate::model::source::ImportContext;
-    use crate::rib::legacy::candidate_state::Observation;
+    use crate::rib::candidate_state::Observation;
     use pcap_evidence_core::depth::Limits;
 
     fn set(value: &Json, key: &'static str, replacement: Json) -> Json {

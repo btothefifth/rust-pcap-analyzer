@@ -132,7 +132,7 @@ For example, connect an existing candidate snapshot without mutating it:
 
 ```rust
 use pcap_evidence_bgp::analysis::association;
-use pcap_evidence_bgp::rib::legacy::candidate_state::CandidateState;
+use pcap_evidence_bgp::rib::candidate_state::CandidateState;
 use pcap_evidence_core::{depth::Limits, Result};
 
 fn inspect_snapshot(

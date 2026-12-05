@@ -5,7 +5,7 @@ use crate::import::bmp::container::{self as bgp_bmp, BmpRecord};
 use crate::model::status::PeerRelationshipBasis;
 use crate::render::claims;
 use crate::render::store::rib::project_rib;
-use crate::rib::legacy::candidate_state::Observation;
+use crate::rib::candidate_state::Observation;
 use crate::store::bmp_blob::{
     event_matches, BmpReplayArchive, BmpStoreReceipt, REPLAY_SCHEMA, SCHEMA,
 };

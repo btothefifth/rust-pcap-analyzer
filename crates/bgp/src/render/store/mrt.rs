@@ -5,7 +5,7 @@ use crate::import::mrt::container::{Bgp4mpPayload, MrtBody, MrtRecord, Rib};
 use crate::model::status::PeerRelationshipBasis;
 use crate::render::claims;
 use crate::render::store::rib::project_rib;
-use crate::rib::legacy::candidate_state::PathId;
+use crate::rib::candidate_state::PathId;
 use crate::store::mrt_blob::output::{event_affects_session, Projection};
 use crate::store::mrt_blob::{
     Bgp4mpCandidate, CollectorCandidate, MrtReplayArchive, MrtStoreReceipt, REPLAY_SCHEMA, SCHEMA,

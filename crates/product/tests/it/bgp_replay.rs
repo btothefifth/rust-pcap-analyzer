@@ -13,7 +13,7 @@ use pcap_evidence_bgp::{
     model::source::ObservationClock,
     model::source::SourceBatch,
     model::source::SourceRange,
-    rib::legacy::candidate_state::Observation,
+    rib::candidate_state::Observation,
     wire::ImportedRouteObservation,
     wire::PathAttributes,
     wire::PcapMetadata,
@@ -1402,7 +1402,7 @@ fn unsupported_prefix_semantics_are_retained_not_promoted_into_active_routes() {
     assert!(r.candidate_state().unwrap().routes().is_empty());
     assert_eq!(
         r.candidate_state().unwrap().outcomes()[0].effects[0].kind,
-        pcap_evidence_bgp::rib::legacy::candidate_state::EffectKind::UnsupportedPrefix
+        pcap_evidence_bgp::rib::candidate_state::EffectKind::UnsupportedPrefix
     );
     assert!(r.receipt().encode().contains("opaque-address"));
 }
@@ -1421,7 +1421,7 @@ fn missing_direction_is_retained_without_inventing_a_session_boundary() {
         .unwrap();
     assert_eq!(
         r.candidate_state().unwrap().outcomes()[0].status,
-        pcap_evidence_bgp::rib::legacy::candidate_state::ApplyStatus::MissingScope
+        pcap_evidence_bgp::rib::candidate_state::ApplyStatus::MissingScope
     );
     assert!(r.candidate_state().unwrap().routes().is_empty());
     let b = page(
@@ -1646,7 +1646,7 @@ fn library_outputs_match_their_pinned_samples() {
         "replay-association.ndjson",
         &format!("{partial_association}\n{final_association}\n{unnamed_association}\n"),
     );
-    let source = pcap_evidence_bgp::rib::legacy::candidate_state::Source {
+    let source = pcap_evidence_bgp::rib::candidate_state::Source {
         kind: pcap_evidence_bgp::wire::SourceKind::Imported,
         source_id: "source-a".into(),
         record_id: "boundary".into(),
@@ -1667,8 +1667,7 @@ fn library_outputs_match_their_pinned_samples() {
     pin_library_sample("candidate-boundary.json", &reset.normalized().encode());
     // A candidate state that retains a caller boundary among its observations.
     let mut state =
-        pcap_evidence_bgp::rib::legacy::candidate_state::CandidateState::new(Limits::default())
-            .unwrap();
+        pcap_evidence_bgp::rib::candidate_state::CandidateState::new(Limits::default()).unwrap();
     state.apply(reset).unwrap();
     pin_library_sample("candidate-state-reset.json", state.encode());
 }

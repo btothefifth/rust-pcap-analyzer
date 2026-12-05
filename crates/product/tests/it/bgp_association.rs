@@ -2,7 +2,7 @@
 //! Nothing in these tests establishes an endpoint path, attack or causal relation.
 use pcap_evidence_bgp::{
     analysis::association::*,
-    rib::legacy::candidate_state::{CandidateState, Observation},
+    rib::candidate_state::{CandidateState, Observation},
 };
 use pcap_evidence_bgp::{
     model::source::ClockPolicy, model::source::GenerationBoundary, model::source::ImportContext,
@@ -1285,7 +1285,7 @@ fn caller_boundary_notes_match_their_pinned_samples() {
             RouteAction::Announce,
         ))
         .unwrap();
-    let source = pcap_evidence_bgp::rib::legacy::candidate_state::Source {
+    let source = pcap_evidence_bgp::rib::candidate_state::Source {
         kind: bgp::SourceKind::Imported,
         source_id: "source-a".into(),
         record_id: "boundary".into(),

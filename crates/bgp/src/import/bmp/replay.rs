@@ -10,7 +10,7 @@ use crate::model::source::{
 use crate::render::claims;
 use crate::render::import::{bmp_event, BmpEventDocument};
 use crate::render::route_evidence_v2 as render;
-use crate::rib::legacy::candidate_state::{
+use crate::rib::candidate_state::{
     ImportedBoundary, ImportedObservation, ImportedUpdate, Source as ObservationSource,
 };
 use crate::session::layout::SessionState;

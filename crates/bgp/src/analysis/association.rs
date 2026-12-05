@@ -6,9 +6,7 @@ use crate::budget::{walk, JsonCharges, Meter};
 use crate::model::source::{ClockPolicy, ObservationClock, SourceBatch, SourceRange};
 use crate::render::analysis::association as render;
 use crate::render::claims;
-use crate::rib::legacy::candidate_state::{
-    ApplyStatus, CandidateState, Observation, PathId, Prefix,
-};
+use crate::rib::candidate_state::{ApplyStatus, CandidateState, Observation, PathId, Prefix};
 use crate::util::{self, canonical_json as canonical, require_sha256_hex};
 use crate::wire::{RouteAction, SourceKind};
 use pcap_evidence_core::depth::{bad, Limits};

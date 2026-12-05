@@ -4,7 +4,7 @@ use crate::import::event::{Bgp4mpEvent, Bgp4mpEventKind, ParseStatus};
 use crate::import::mrt::container::{MrtRecord, MrtSource};
 use crate::model::source::{ImportContext, ImportPartition};
 use crate::rib::adj_rib_in::{AdjRibIn, RibAction, RibEvent, RibEventKind, RibScope};
-use crate::rib::legacy::candidate_state::Observation;
+use crate::rib::candidate_state::Observation;
 use crate::session::observer::SourcePartition;
 use crate::util::{number_at, value_at};
 use crate::wire::RouteAction;

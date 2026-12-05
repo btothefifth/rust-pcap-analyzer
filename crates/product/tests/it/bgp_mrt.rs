@@ -2,7 +2,7 @@ use pcap_evidence_bgp::import::mrt::container::{
     AsnWidthSource, Bgp4mpPayload, MrtBatch, MrtBody, MrtLimits, MrtSource,
 };
 use pcap_evidence_bgp::{
-    rib::legacy::candidate_state::{CandidateState, Observation},
+    rib::candidate_state::{CandidateState, Observation},
     session::layout::SessionState,
     wire::PcapMetadata,
 };

@@ -6,7 +6,7 @@ use pcap_evidence_bgp::{
 };
 use pcap_evidence_bgp::{
     import::mrt::container::{Bgp4mpPayload, MrtBatch, MrtBody, MrtLimits, MrtSource},
-    rib::legacy::candidate_state::{ApplyStatus, CandidateState, Observation},
+    rib::candidate_state::{ApplyStatus, CandidateState, Observation},
     store::mrt_blob as bgp_mrt_store,
 };
 use pcap_evidence_core::depth::Limits;

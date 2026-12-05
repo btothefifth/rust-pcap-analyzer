@@ -1,5 +1,5 @@
 //! Fixed expected boundaries for caller-asserted imports, not a reference RIB.
-use pcap_evidence_bgp::rib::legacy::candidate_state::{
+use pcap_evidence_bgp::rib::candidate_state::{
     ApplyStatus, CandidateState, EffectKind, ImportScope, Observation,
 };
 use pcap_evidence_bgp::{

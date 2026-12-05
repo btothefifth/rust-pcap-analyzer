@@ -162,7 +162,7 @@ listed now.
 
 The files describe what this tool writes. A route-evidence document a caller
 hands the library is held to the same files by its reader:
-`crates/bgp/src/rib/legacy/candidate_state/shape.rs` is the typed shape of
+`crates/bgp/src/rib/candidate_state/shape.rs` is the typed shape of
 `bgp.route-evidence.v2` and of the documents it nests, a test holds it to these
 files, and the reader refuses any member or value outside it and retains the
 document rebuilt from the checked values. Where the crate has a closed

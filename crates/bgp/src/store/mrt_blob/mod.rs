@@ -22,9 +22,7 @@ use crate::model::source::{
 };
 use crate::render::store::mrt::{record_json, unsupported_rib_evidence_json};
 use crate::rib::adj_rib_in::AdjRibIn;
-use crate::rib::legacy::candidate_state::{
-    CandidateState, ImportedBoundary, Observation, PathId, Prefix,
-};
+use crate::rib::candidate_state::{CandidateState, ImportedBoundary, Observation, PathId, Prefix};
 use crate::store::rib_support::bgp4mp_reset_generation;
 use crate::util::require_sha256_hex;
 use crate::wire::{self as bgp, RouteAction, SourceKind};
