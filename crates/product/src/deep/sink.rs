@@ -308,47 +308,39 @@ enum Closed {
         sessions: BTreeSet<u64>,
         others_open: bool,
     },
-    /// Every session: the boundary names no window the sink tracked (open
-    /// data, or more windows than the sink retains).
+    /// Every session: the boundary event carries no window id.
     All,
 }
 
-/// The sessions each open window started, from its `flow.start` events.
+/// The sessions each open window started, from its `flow.start` events. A
+/// session beyond `limits.elements` open ones is a budget failure: without its
+/// window the sink could not end its state alone.
 #[derive(Default)]
 struct Windows {
     open: BTreeMap<u64, BTreeSet<u64>>,
     sessions: usize,
-    overflow: bool,
 }
 impl Windows {
-    fn start(&mut self, e: &Event, limits: &Limits) {
+    fn start(&mut self, e: &Event, limits: &Limits) -> Result<()> {
         let (Payload::FlowStart(start), Some(session)) = (&e.data, e.session) else {
-            return;
+            return Ok(());
         };
-        if self.overflow {
-            return;
-        }
-        if self.sessions >= limits.elements {
-            self.overflow = true;
-            return;
-        }
-        if self
-            .open
-            .entry(start.window_id)
-            .or_default()
-            .insert(session)
-        {
+        let window = self.open.entry(start.window_id).or_default();
+        if !window.contains(&session) {
+            if self.sessions >= limits.elements {
+                return Err(Error::limit("depth_window_sessions"));
+            }
+            window.insert(session);
             self.sessions += 1;
         }
+        Ok(())
     }
     fn close(&mut self, e: &Event) -> Closed {
-        let window = match &e.data {
-            Payload::Boundary(boundary) if !self.overflow => boundary.window_id,
-            _ => {
-                *self = Self::default();
-                return Closed::All;
-            }
+        let Payload::Boundary(boundary) = &e.data else {
+            *self = Self::default();
+            return Closed::All;
         };
+        let window = boundary.window_id;
         let sessions = self.open.remove(&window).unwrap_or_default();
         self.sessions -= sessions.len();
         Closed::Sessions {
@@ -718,7 +710,7 @@ impl<'a> DeepSink<'a> {
             )?;
         }
         if e.kind() == EventKind::FlowStart {
-            self.windows.start(e, &self.shared.limits);
+            self.windows.start(e, &self.shared.limits)?;
         }
         let mut seen = Observed {
             event: e,
@@ -1247,11 +1239,19 @@ mod tests {
             // Retention pressure on non-BGP flow starts preserves progress and
             // explicitly leaves skipped sessions unavailable, without borrowing.
             sink.bgp.flow_endpoints.clear();
+            let starts = [
+                flow_start(10, "192.0.2.1", "192.0.2.2"),
+                flow_start(9, "198.51.100.1", "198.51.100.2"),
+            ];
+            // Both flows are already in their window, so only endpoint
+            // retention meets the one-element budget.
+            for start in &starts {
+                sink.windows.start(start, &Limits::default()).unwrap();
+            }
             sink.shared.limits.elements = 1;
-            sink.augment(&flow_start(10, "192.0.2.1", "192.0.2.2"))
-                .unwrap();
-            sink.augment(&flow_start(9, "198.51.100.1", "198.51.100.2"))
-                .unwrap();
+            for start in &starts {
+                sink.augment(start).unwrap();
+            }
             assert_eq!(sink.bgp.flow_endpoints.len(), 1);
             sink.shared.limits.elements = Limits::default().elements;
             let output = sink.augment(&original).unwrap();
@@ -1304,6 +1304,28 @@ mod tests {
             assert_eq!(peer(sink, 9), Some(Json::Null));
             sink.augment(&boundary(2)).unwrap();
             assert_eq!(peer(sink, 11), Some(Json::Null));
+        });
+    }
+
+    #[test]
+    fn more_open_window_sessions_than_the_budget_fail_instead_of_resetting() {
+        let limits = Limits {
+            elements: 2,
+            ..Limits::default()
+        };
+        with_test_sink(limits, b"ab", |sink, _| {
+            let start = |session, window_id| {
+                let mut event = flow_start(session, "198.51.100.1", "198.51.100.2");
+                if let Payload::FlowStart(start) = &mut event.data {
+                    start.window_id = window_id;
+                }
+                event
+            };
+            sink.augment(&start(9, 1)).unwrap();
+            sink.augment(&start(11, 2)).unwrap();
+            sink.augment(&start(11, 2)).unwrap();
+            let error = sink.augment(&start(13, 3)).unwrap_err();
+            assert_eq!(error.field, "depth_window_sessions");
         });
     }
 

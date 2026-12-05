@@ -41,7 +41,7 @@ pub(super) enum Shape {
     /// A string one of the crate's closed vocabularies spells.
     Vocab(fn(&str) -> bool),
     /// Open data: any value whose integers fit 32 bits; an object member
-    /// `width_established` is `false`.
+    /// `width_established` is `false`, and no object has a `schema` member.
     Data,
     Nullable(&'static Shape),
     Array(&'static Shape),
@@ -561,8 +561,9 @@ fn rebuild(value: &Json, shape: &Shape) -> Result<Json> {
     }
 }
 
-/// Open data: integers within 32 bits, members named once, and a
-/// `width_established` member only as `false`.
+/// Open data: integers within 32 bits, members named once, a
+/// `width_established` member only as `false`, and no `schema` member, so
+/// no object inside it claims a registered document id.
 fn data(value: &Json) -> Result<Json> {
     match value {
         Json::Null | Json::Bool(_) | Json::String(_) => Ok(value.clone()),
@@ -582,6 +583,9 @@ fn data(value: &Json) -> Result<Json> {
                 }
                 if *name == "width_established" && value != &Json::Bool(false) {
                     return Err(outside("open data claims an established width"));
+                }
+                if *name == "schema" {
+                    return Err(outside("open data claims a document id"));
                 }
                 rebuilt.push((*name, data(value)?));
             }
@@ -774,5 +778,7 @@ mod tests {
         assert!(data(&Json::object([("width_established", true.into())])).is_err());
         assert!(data(&Json::object([("width_established", false.into())])).is_ok());
         assert!(data(&Json::Object(vec![("a", 1u32.into()), ("a", 1u32.into())])).is_err());
+        let claimed = Json::object([("schema", "pcap-evidence.bgp.route-evidence.v2".into())]);
+        assert!(data(&Json::array([claimed])).is_err());
     }
 }

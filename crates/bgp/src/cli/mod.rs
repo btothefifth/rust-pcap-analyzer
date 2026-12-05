@@ -49,8 +49,8 @@ pub fn parse_peer_relationship(value: &str, usage: fn() -> Error) -> Result<Peer
 }
 
 /// `--session-context observed|mrt-subtype`: whether imported BGP4MP replay
-/// decodes an UPDATE of a session with no state or OPEN evidence by its MRT
-/// subtype's declared grammar. The default, `observed`, quarantines it.
+/// decodes an UPDATE of a session with no earlier state or OPEN evidence by its
+/// MRT subtype's declared grammar. The default, `observed`, quarantines it.
 pub fn parse_session_context(value: &str, usage: fn() -> Error) -> Result<SessionContext> {
     match value {
         "observed" => Ok(SessionContext::Observed),

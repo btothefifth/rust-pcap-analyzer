@@ -727,6 +727,7 @@ pub(crate) struct ExpectationEvaluation {
 }
 impl VerifiedStore {
     pub fn expectations(&self, profile: &ExpectationProfile, limits: &Limits) -> Result<String> {
+        self.require_observed_session_context()?;
         limits.validate()?;
         preflight_envelope(self, limits)?;
         preflight_store(self, limits)?;

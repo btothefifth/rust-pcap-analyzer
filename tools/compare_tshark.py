@@ -6,7 +6,8 @@ capture the snapshot report (`pcap-evidence analyze`) and the depth events
 (`pcap-depth analyze`) are compared with tshark's field export on:
 
 - frames: count, captured and original length, exact timestamp;
-- addressing: each packet's IP endpoints, ports and transport;
+- addressing: whether each packet has IP endpoints, and their addresses, ports
+  and transport (TCP or UDP);
 - Modbus/TCP and DNP3: each decoded message's function and identifiers, keyed
   by the frame that completes it (a Modbus exception response's function
   without its 0x80 bit, as tshark reports it);
@@ -30,6 +31,7 @@ import json
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 LIMITS = ["--max-source-bytes", str(64 << 20), "--max-output-bytes", str(256 << 20)]
@@ -94,22 +96,71 @@ def depth(bin_dir: Path, capture: Path, workspace: Path) -> list[dict]:
     if result.returncode not in (0, 4):
         raise RuntimeError(f"pcap-depth analyze: {result.returncode} {result.stderr[:300]}")
     events = workspace / "events.ndjson"
-    if not events.exists():
-        return []
+    if not events.is_file():
+        raise RuntimeError(f"pcap-depth analyze: exit {result.returncode} published no events")
     return [json.loads(line)["event"] for line in events.read_text().splitlines()]
+
+
+def addressing(packet: dict) -> tuple | None:
+    """This tool's endpoints and TCP/UDP transport, or None without endpoints."""
+    source, destination = packet.get("source"), packet.get("destination")
+    if not (source and destination):
+        return None
+    transport = packet.get("transport")
+    return (
+        source["address"],
+        destination["address"],
+        source.get("port"),
+        destination.get("port"),
+        transport if transport in ("tcp", "udp") else None,
+    )
+
+
+def their_addressing(row: dict[str, list[str]]) -> tuple | None:
+    """tshark's innermost endpoints and transport, or None without IP addresses.
+
+    tshark lists every IP layer of a tunnel; this tool reports the innermost.
+    """
+    source = (row["ip.src"] or row["ipv6.src"])[-1:]
+    destination = (row["ip.dst"] or row["ipv6.dst"])[-1:]
+    if not (source and destination):
+        return None
+    transport = "tcp" if row["tcp.srcport"] else "udp" if row["udp.srcport"] else None
+    ports = (
+        row["tcp.srcport"] or row["udp.srcport"],
+        row["tcp.dstport"] or row["udp.dstport"],
+    )
+    return (
+        source[0],
+        destination[0],
+        int(ports[0][-1]) if ports[0] else None,
+        int(ports[1][-1]) if ports[1] else None,
+        transport,
+    )
 
 
 def last_frame(packets: list[dict]) -> int:
     return max(int(packet["frame"]) for packet in packets)
 
 
+def epoch_ns(text: str) -> int:
+    """tshark's `frame.time_epoch` (for example `-1.250000000`) in nanoseconds."""
+    negative = text.startswith("-")
+    seconds, _, fraction = text.lstrip("-").partition(".")
+    value = int(seconds) * 10**9 + int(fraction.ljust(9, "0")[:9])
+    return -value if negative else value
+
+
 def compare(capture: Path, bin_dir: Path, scratch: Path) -> dict:
     theirs = tshark(capture)
     ours = snapshot(bin_dir, capture)
-    workspace = scratch / capture.stem
-    if workspace.exists():
-        shutil.rmtree(workspace)
-    events = depth(bin_dir, capture, workspace)
+    # A fresh directory of this run's own: nothing already in the scratch
+    # directory is reused or removed.
+    owned = Path(tempfile.mkdtemp(dir=scratch, prefix=f"{capture.stem}-"))
+    try:
+        events = depth(bin_dir, capture, owned / "depth")
+    finally:
+        shutil.rmtree(owned)
     differences: dict[str, list] = collections.defaultdict(list)
 
     packets = {int(p["id"]["frame"]): p for p in ours["packets"]}
@@ -126,37 +177,14 @@ def compare(capture: Path, bin_dir: Path, scratch: Path) -> dict:
         if row is None:
             continue
         meta = packet["metadata"]
-        seconds, _, fraction = row["frame.time_epoch"][0].partition(".")
-        their_ns = int(seconds) * 10**9 + int(fraction.ljust(9, "0")[:9])
+        their_ns = epoch_ns(row["frame.time_epoch"][0])
         mine = (meta["captured_len"], meta["original_len"], int(meta["timestamp"]["unix_ns"]))
         other = (int(row["frame.cap_len"][0]), int(row["frame.len"][0]), their_ns)
         if mine != other:
             differences["frame_metadata"].append({"frame": frame, "ours": mine, "tshark": other})
-        source, destination = packet.get("source"), packet.get("destination")
-        if source and destination:
-            # Tunnels: tshark lists every IP layer; this tool reports the innermost.
-            addresses = (
-                (row["ip.src"] or row["ipv6.src"])[-1:],
-                (row["ip.dst"] or row["ipv6.dst"])[-1:],
-            )
-            ports = (
-                row["tcp.srcport"] or row["udp.srcport"],
-                row["tcp.dstport"] or row["udp.dstport"],
-            )
-            mine = (
-                source["address"],
-                destination["address"],
-                source.get("port"),
-                destination.get("port"),
-            )
-            other = (
-                addresses[0][0] if addresses[0] else None,
-                addresses[1][0] if addresses[1] else None,
-                int(ports[0][-1]) if ports[0] else None,
-                int(ports[1][-1]) if ports[1] else None,
-            )
-            if mine != other:
-                differences["addressing"].append({"frame": frame, "ours": mine, "tshark": other})
+        mine, other = addressing(packet), their_addressing(row)
+        if mine != other:
+            differences["addressing"].append({"frame": frame, "ours": mine, "tshark": other})
 
     modbus = collections.Counter()
     dnp3 = collections.Counter()

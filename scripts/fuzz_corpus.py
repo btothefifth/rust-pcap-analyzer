@@ -20,6 +20,7 @@ from __future__ import annotations
 import argparse
 import gzip
 import io
+import os
 import subprocess
 import sys
 import tarfile
@@ -55,6 +56,8 @@ def unpack(destination: Path) -> None:
 def replay(binaries: Path, scratch: Path) -> int:
     scratch.mkdir(parents=True, exist_ok=False)
     unpack(scratch)
+    # The libFuzzer wrapper skips the target body when this is set.
+    environment = {k: v for k, v in os.environ.items() if k != "RUST_LIBFUZZER_DEBUG_PATH"}
     failed = []
     for target in TARGETS:
         corpus = scratch / target
@@ -64,6 +67,7 @@ def replay(binaries: Path, scratch: Path) -> int:
             capture_output=True,
             text=True,
             check=False,
+            env=environment,
         )
         print(f"{target}: {inputs} inputs, exit {result.returncode}", flush=True)
         if inputs == 0 or result.returncode != 0:

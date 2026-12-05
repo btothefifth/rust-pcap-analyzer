@@ -9,9 +9,9 @@ figures describe this tool on this machine, not a deployment.
 prints one JSON line per command: wall seconds, MiB/s and peak resident memory.
 
 `check` is the gate step: it generates a small capture, runs every capture analyzer and
-fails if any exits abnormally or exceeds its peak-memory ceiling. The ceilings are about
-twice what the figures in docs/STATUS.md show, so they catch a change that makes memory
-grow with the input, not noise.
+fails if any exits abnormally, exceeds its peak-memory ceiling or writes less than it
+read. The ceilings are about twice what the figures in docs/STATUS.md show for this one
+capture size, so they catch a change that makes memory grow with the input, not noise.
 
     python3 -m scripts.bench generate OUT.pcap --mib 256
     python3 -m scripts.bench run --bin target/release --scratch DIR CAPTURE [--mrt FILE]...
@@ -51,6 +51,8 @@ DNS_CLIENTS = 16
 EXCHANGES_PER_SESSION = 64
 # Bounds for every analyzer run. They are generous for a benchmark and still bounded.
 LIMIT = 1 << 34
+# The MRT stream store, which the chronology reads after it is imported.
+MRT_KEEP = ("import-mrt-stream",)
 # Peak resident KiB allowed for each capture analyzer on the `check` capture.
 CHECK_MIB = 4
 CHECK_CEILING_KIB = {
@@ -199,9 +201,11 @@ def generate(path: Path, mib: int) -> dict:
     return {"capture": str(path), "bytes": written, "packets": packets, "sessions": started}
 
 
-def measure(name: str, command: list[str], source: Path, scratch: Path) -> dict:
-    """Run one command under GNU time. Its stdout is counted and dropped; so is the
-    directory `scratch/name`, where a command that writes a workspace puts it."""
+def measure(name: str, command: list[str], source: Path, scratch: Path, keep: bool) -> dict:
+    """Run one command under GNU time. Its stdout is counted and dropped. The directory
+    `scratch/name`, where a command that writes a workspace puts it, is counted and,
+    unless `keep` (a later command reads it), removed. A command that fails has no
+    throughput figure."""
     workspace, errors = scratch / name, scratch / f"{name}.stderr"
     started = time.monotonic()
     with (
@@ -216,14 +220,19 @@ def measure(name: str, command: list[str], source: Path, scratch: Path) -> dict:
     seconds = time.monotonic() - started
     if workspace.is_dir():
         output_bytes += sum(f.stat().st_size for f in workspace.rglob("*") if f.is_file())
-        shutil.rmtree(workspace)
+        if not keep:
+            shutil.rmtree(workspace)
     peak = errors.read_text(errors="replace").rsplit("peak_rss_kib ", 1)[-1].split()[0]
     return {
         "command": name,
         "source": source.name,
         "exit": process.returncode,
         "seconds": round(seconds, 3),
-        "mib_per_second": round(source.stat().st_size / (1 << 20) / seconds, 2),
+        "mib_per_second": (
+            round(source.stat().st_size / (1 << 20) / seconds, 2)
+            if process.returncode == 0
+            else None
+        ),
         "peak_rss_kib": int(peak),
         "source_bytes": source.stat().st_size,
         "output_bytes": output_bytes,
@@ -275,14 +284,14 @@ def capture_commands(binaries: Path, capture: Path, scratch: Path) -> dict[str, 
 
 def mrt_commands(binaries: Path, mrt: Path, scratch: Path) -> dict[str, list[str]]:
     """Import an MRT file as a stream store and as a journal, and read the stream store's
-    chronology. The stream store is kept for the chronology, so it is imported elsewhere."""
+    chronology. The stream store is kept for the chronology (`MRT_KEEP`)."""
     depth = str(binaries / "pcap-depth")
     # The stream commands' ceilings (crates/bgp/src/cli/stream.rs); 16 MiB records fit
     # a real UPDATE's repeated per-route evidence.
     limits = ["--max-source-bytes", str(8 << 30), "--max-store-bytes", str(16 << 30),
               "--max-record-bytes", str(16 << 20), "--max-records", str(10_000_000),
               "--max-work", str(1 << 40)]  # fmt: skip
-    store = scratch / "store"
+    store = scratch / "import-mrt-stream"
     return {
         "import-mrt-stream": [
             depth,
@@ -327,10 +336,12 @@ def mrt_commands(binaries: Path, mrt: Path, scratch: Path) -> dict[str, list[str
     }
 
 
-def run_all(commands: dict[str, list[str]], source: Path, scratch: Path) -> list[dict]:
+def run_all(
+    commands: dict[str, list[str]], source: Path, scratch: Path, keep: tuple[str, ...] = ()
+) -> list[dict]:
     results = []
     for name, command in commands.items():
-        result = measure(name, command, source, scratch)
+        result = measure(name, command, source, scratch, name in keep)
         print(json.dumps(result), flush=True)
         results.append(result)
     return results
@@ -365,13 +376,19 @@ def main(argv: list[str]) -> int:
         results = run_all(
             capture_commands(arguments.bin, capture, arguments.scratch), capture, arguments.scratch
         )
+        # Every analyzer writes more than it reads on this traffic (docs/STATUS.md shows
+        # 45x to 91x), so output smaller than the capture means work was skipped.
         failed = [
             r["command"]
             for r in results
-            if r["exit"] != 0 or r["peak_rss_kib"] > CHECK_CEILING_KIB[r["command"]]
+            if r["exit"] != 0
+            or r["peak_rss_kib"] > CHECK_CEILING_KIB[r["command"]]
+            or r["output_bytes"] < r["source_bytes"]
         ]
         if failed:
-            print(f"bench: over the exit or memory bound: {', '.join(failed)}", file=sys.stderr)
+            print(
+                f"bench: over the exit, memory or work bound: {', '.join(failed)}", file=sys.stderr
+            )
         return 1 if failed else 0
 
     def chosen(commands: dict[str, list[str]]) -> dict[str, list[str]]:
@@ -384,7 +401,8 @@ def main(argv: list[str]) -> int:
     for index, mrt in enumerate(arguments.mrt):
         directory = arguments.scratch / f"mrt{index}"
         directory.mkdir()
-        results += run_all(chosen(mrt_commands(arguments.bin, mrt, directory)), mrt, directory)
+        commands = chosen(mrt_commands(arguments.bin, mrt, directory))
+        results += run_all(commands, mrt, directory, keep=MRT_KEEP)
     return 1 if any(r["exit"] not in (0, 4) for r in results) else 0
 
 

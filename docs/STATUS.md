@@ -83,10 +83,18 @@ Fixed since the refactor:
   closed. It used to reset every family's state at any window's boundary, so a
   flow whose window closed wiped the others' state: BGP messages lost their
   endpoints in three public captures (found by the tshark comparison below).
+  A window that opens more sessions than the element budget now fails with
+  `depth_window_sessions` instead of resetting.
 - An MRT stream replay (`bgp chronology`, `bgp window`) tracks up to 4,096
   peer sessions instead of 128; a RIPE RIS updates file failed at its 129th.
+  Its per-session continuity contexts have the same bound: a synthetic file of
+  1,100 peers used to stop with `bgp_mrt_continuity_contexts`.
   Exports admit up to 16 GiB of output (was 256 MiB), since they are written as
   they are produced.
+- The library refuses the summary outputs of an MRT store replayed under
+  `mrt-subtype` (`query` and `policy` without full evidence, and
+  `expectations`), as the CLI already did: those rows do not repeat the
+  `session_state_not_observed` issue, so they would drop the label.
 - The streaming HTTP/1 detector requires an `HTTP/1.0` or `HTTP/1.1` version on
   the request or status line, so SIP (`crates/product/tests/fixtures/sip.pcap`)
   is no longer selected as HTTP.
@@ -145,7 +153,7 @@ DNP3, IEC 104 and BGP sessions plus DNS; output was counted and discarded:
 |---|---|---|---|---|
 | `pcap-evidence analyze` | 8 MiB | 3.6 | 487 MiB | 45 |
 | `pcap-stream analyze` | 8 / 32 / 256 MiB | 1.2 / 1.2 / 1.0 | 35 / 41 / 41 MiB | 67 |
-| `pcap-product analyze` | 8 / 32 / 256 MiB | 1.1 / 1.1 / 1.3 | 35 / 40 / 41 MiB | 71 |
+| `pcap-product analyze` | 8 / 32 MiB | 1.1 / 1.1 | 35 / 40 MiB | 71 |
 | `pcap-depth analyze` | 8 / 32 MiB | 0.7 / 0.7 | 39 / 44 MiB | 91 |
 | `pcap-depth bgp import-mrt-stream` | 27 / 89 MB RIS | 81 / 113 | under 4 MiB | |
 | `pcap-depth bgp chronology` | 89 MB RIS RIB | 1.6 | under 6 MiB | |
@@ -153,10 +161,13 @@ DNP3, IEC 104 and BGP sessions plus DNS; output was counted and discarded:
 The streaming commands keep memory flat as the input grows. The time is CPU
 in the semantic decoders, which give every field its own evidence: on
 single-protocol captures DNP3 runs at 0.6 MiB/s and Modbus at 1.1 MiB/s, while
-traffic the stream engine only reassembles runs at 5 to 6 MiB/s. The 256 MiB
-`pcap-product` run stopped at the benchmark's 16 GiB output limit.
-`bench.py check` (gate step `bench`) runs every capture command on a 4 MiB
-capture and fails above about twice these memory figures.
+traffic the stream engine only reassembles runs at 5 to 6 MiB/s. A 256 MiB
+`pcap-product` run stopped at the benchmark's 16 GiB output limit, at 41 MiB
+peak RSS, so it has no throughput figure.
+`bench.py check` (gate step `bench`) runs every capture command on one 4 MiB
+capture and fails if a command exits abnormally, uses more than about twice
+its memory on that capture, or writes less than it read. One capture size
+cannot show memory growing with the input; the table above does.
 
 These figures decide against an on-disk BGP query index for now: the limits
 below bind long before query cost does.
@@ -174,10 +185,9 @@ below bind long before query cost does.
   import-mrt-stream` with `chronology` or `window` is the path that scales.
   Smaller per-route state (shared attribute values) would move this limit.
 - `bgp chronology` on the 15-minute RIS updates file under the default context
-  stops with `mrt_stream_work` at the 1 TiB work ceiling after 288 MB of
-  output, and on the RIB prefix with `bgp_evidence_rows` after 3.0 GB. The
-  first means one record is charged an extreme amount of work; it has not been
-  traced. Each route of an UPDATE repeats the attribute evidence, including an
+  stops with `limit_exceeded` on `mrt_stream_work` (the 1 TiB work ceiling)
+  after 288 MB of output, and on the RIB prefix with `bgp_evidence_rows` after
+  3.0 GB. Where the work of the first went has not been traced. Each route of an UPDATE repeats the attribute evidence, including an
   MP_REACH value that lists every prefix, so a many-prefix UPDATE costs the
   square of its route count in fields (an export with
   `--session-context mrt-subtype` fails at a 234-route UPDATE).

@@ -157,7 +157,9 @@ impl ReplayState {
                 context.direction = None;
                 let key = (context.session.clone(), context.partition());
                 let old_bytes = self.continuity_contexts.get(&key).map_or(0, |(_, n)| *n);
-                if old_bytes == 0 && self.continuity_contexts.len() >= limits.elements {
+                if old_bytes == 0
+                    && self.continuity_contexts.len() >= limits.elements.max(limits.active)
+                {
                     return Err(Error::limit("bgp_mrt_continuity_contexts"));
                 }
                 let bytes = crate::budget::json_memory(&context.json())
@@ -609,9 +611,10 @@ struct ImportedSession {
 }
 
 impl ImportedSession {
-    /// The source holds no state or OPEN evidence for this session at all, so
-    /// `SessionContext::MrtSubtype` may decode its UPDATEs with the grammar
-    /// the MRT subtype declares. Present evidence is never overridden.
+    /// No state or OPEN evidence for this session precedes this point in the
+    /// source, so `SessionContext::MrtSubtype` may decode its next UPDATE with
+    /// the grammar the MRT subtype declares. Evidence already seen is never
+    /// overridden; evidence later in the source does not revise earlier UPDATEs.
     fn state_evidence_absent(&self) -> bool {
         self.fsm.is_none()
             && !self.state_conflict

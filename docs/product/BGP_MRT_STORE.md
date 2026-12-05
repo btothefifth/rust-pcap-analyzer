@@ -191,10 +191,13 @@ structures are parsed.
 
 `--session-context mrt-subtype` (`MrtReplayOptions::session_context`,
 `SessionContext::MrtSubtype`) bridges only the absence of session evidence. An
-UPDATE is decoded by its subtype's declared grammar when the source holds, for
-that session, no STATE_CHANGE record, no OPEN, no NOTIFICATION, no reset the
-replay decided for a malformed UPDATE, and no ambiguity or malformed-frame
-clearing, in any generation. The grammar is the one the subtype declares: the
+UPDATE is decoded by its subtype's declared grammar when no session evidence
+for that session precedes it in the source: no STATE_CHANGE record, no OPEN, no
+NOTIFICATION, no reset the replay decided for a malformed UPDATE, and no
+ambiguity or malformed-frame clearing, in any generation. The test is
+chronological. Evidence later in the source does not revise an UPDATE already
+decoded; from that evidence on, the session's UPDATEs are judged as under the
+default. The grammar is the one the subtype declares: the
 AS4 subtypes select four-octet AS_PATH and the others two octets (RFC 6396,
 Sections 4.4.2 and 4.4.3); the ADD-PATH subtypes select path identifiers in
 every NLRI of the message (RFC 8050). With no OPEN to exclude a family, each

@@ -506,11 +506,20 @@ fn many_route_update_needs_an_explicit_record_field_budget() {
 
 #[test]
 fn a_collector_file_with_hundreds_of_peer_sessions_replays() {
-    // A route collector's file carries hundreds of peers; each is one session.
+    // More peer sessions than the per-record element budget (1,024).
     let scratch = scratch!("pcap-bgp4mp-session-context");
     let source = scratch.join("collector.mrt");
-    let records: Vec<u8> = (1..=200u8)
-        .flat_map(|octet| state(&peer(octet, 65_000 + u32::from(octet), 65_552), 100, 1, 2))
+    let records: Vec<u8> = (0..1_100u32)
+        .flat_map(|n| {
+            let [.., high, low] = n.to_be_bytes();
+            let peer = mrt::Bgp4mp::ipv4(
+                65_000 + n,
+                65_552,
+                [198, 51, high, low],
+                [198, 51, 100, 254],
+            );
+            state(&peer.as4(), 100, 1, 2)
+        })
         .collect();
     std::fs::write(&source, records).unwrap();
     let depth = |arguments: &[&str]| cli::run(env!("CARGO_BIN_EXE_pcap-depth"), arguments);
@@ -535,4 +544,37 @@ fn a_collector_file_with_hundreds_of_peer_sessions_replays() {
         &path("chronology"),
     ]);
     assert!(chronology.success(), "{}", chronology.stderr_text());
+}
+
+#[test]
+fn summary_rows_of_a_session_context_replay_are_refused_in_the_library() {
+    // Summary rows cite witnesses without their issues, so the label would be lost.
+    use pcap_evidence_bgp::persisted::{Query, VerifiedStore};
+    let scratch = scratch!("pcap-bgp4mp-session-context");
+    let path = scratch.join("subtype.mrt-store");
+    import(&path, &mid_session_source(), SessionContext::Observed);
+    let load = |session_context| {
+        VerifiedStore::load(
+            &path,
+            4 * 1024 * 1024,
+            MrtLimits::default(),
+            Limits::default(),
+            MrtReplayOptions {
+                session_context,
+                ..MrtReplayOptions::default()
+            },
+        )
+        .unwrap()
+    };
+    let summary = Query::default();
+    let subtype = load(SessionContext::MrtSubtype);
+    let refused = subtype.query(&summary, &Limits::default()).unwrap_err();
+    assert_eq!(refused.field, "bgp_persisted_options");
+    let full = subtype
+        .query_evidence(&summary, &Limits::default())
+        .unwrap();
+    assert!(full.contains(BASIS) && full.contains(ISSUE));
+    load(SessionContext::Observed)
+        .query(&summary, &Limits::default())
+        .unwrap();
 }

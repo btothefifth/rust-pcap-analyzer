@@ -5,8 +5,8 @@
 ///
 /// `Observed` (the default) decodes an UPDATE only in a reported Established
 /// state with unambiguous bilateral OPEN evidence. `MrtSubtype` additionally
-/// decodes an UPDATE of a session for which the source holds no state or OPEN
-/// evidence at all, using the wire grammar the MRT subtype declares (RFC 6396
+/// decodes an UPDATE of a session for which no state or OPEN evidence precedes
+/// it in the source, using the wire grammar the MRT subtype declares (RFC 6396
 /// AS4 subtypes, RFC 8050 ADD-PATH subtypes). Such output carries the
 /// `mrt_subtype_declared` capability basis and the `session_state_not_observed`
 /// issue. Evidence that is present and contradicts or does not establish

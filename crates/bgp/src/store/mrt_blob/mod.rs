@@ -56,8 +56,8 @@ pub struct MrtStoreReceipt {
 /// A configured RFC 7606 relationship applies uniformly to every BGP4MP peer
 /// session in the replay. Use `None` for mixed or unverified source
 /// relationships; the replay never infers one from addresses or ASNs.
-/// `session_context` selects whether an UPDATE of a session with no state or
-/// OPEN evidence stays quarantined (`Observed`, the default) or is decoded
+/// `session_context` selects whether an UPDATE of a session with no earlier
+/// state or OPEN evidence stays quarantined (`Observed`, the default) or is decoded
 /// with its MRT subtype's declared grammar and labelled as such
 /// (`MrtSubtype`). Supply the same options again when replaying a source store
 /// because its sealed bytes remain the original evidence and do not embed

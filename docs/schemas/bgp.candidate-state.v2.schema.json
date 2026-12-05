@@ -914,7 +914,7 @@
   "additionalProperties": false,
   "$defs": {
     "data": {
-      "$comment": "Open data carried as its producer rendered it: any JSON value whose integers fit 32 bits; wider integers are decimal strings.",
+      "$comment": "Open data carried as its producer rendered it: any JSON value whose integers fit 32 bits; wider integers are decimal strings. An object in it has no schema member, so a document id appears only where a schema places one.",
       "anyOf": [
         {
           "type": [
@@ -942,7 +942,8 @@
           "properties": {
             "width_established": {
               "const": false
-            }
+            },
+            "schema": false
           }
         }
       ]

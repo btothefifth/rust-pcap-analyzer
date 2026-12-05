@@ -466,6 +466,7 @@ enum KindEvidence {
     Imported {
         source_events: Vec<crate::import::context::ImportedSourceEvent>,
         peer_relationship: Option<bgp::PeerRelationship>,
+        session_context: bgp::SessionContext,
     },
 }
 type NativePolicyScope = (
@@ -968,6 +969,7 @@ impl VerifiedStore {
                 KindEvidence::Imported {
                     source_events: imported_source_events,
                     peer_relationship: options.peer_relationship,
+                    session_context: options.session_context,
                 }
             },
             source_route_occurrences,
@@ -1031,6 +1033,7 @@ impl VerifiedStore {
         if query.is_v2() {
             return self.query_evidence(query, limits);
         }
+        self.require_observed_session_context()?;
         limits.validate()?;
         preflight_envelope(self, limits)?;
         let empty = render::persisted_query_v3(self.reference(), Json::array([]));
@@ -1217,6 +1220,22 @@ impl VerifiedStore {
     }
     /// The caller's peer relationship of an imported store (a captured store
     /// refuses one when it is opened).
+    /// Summary rows cite witnesses without their observations' issues, so an
+    /// output built from them would drop the `session_state_not_observed`
+    /// label of a route decoded under `SessionContext::MrtSubtype`.
+    pub(crate) fn require_observed_session_context(&self) -> Result<()> {
+        match &self.kind {
+            KindEvidence::Imported {
+                session_context: bgp::SessionContext::MrtSubtype,
+                ..
+            } => Err(pcap_evidence_core::depth::bad(
+                "bgp_persisted_options",
+                0,
+                "a session-context replay is readable only as full evidence",
+            )),
+            _ => Ok(()),
+        }
+    }
     pub fn peer_relationship(&self) -> Option<bgp::PeerRelationship> {
         match &self.kind {
             KindEvidence::Imported {
@@ -1231,6 +1250,9 @@ impl VerifiedStore {
         profile: &PolicyProfile,
         limits: &Limits,
     ) -> Result<String> {
+        if !query.is_v2() {
+            self.require_observed_session_context()?;
+        }
         self.policy_impl(query, profile, limits, query.is_v2())
     }
     pub fn policy_evidence(
@@ -2675,6 +2697,7 @@ mod prospective_note_tests {
             kind: KindEvidence::Imported {
                 source_events: events,
                 peer_relationship: None,
+                session_context: bgp::SessionContext::Observed,
             },
             source_route_occurrences: Vec::new(),
         }
