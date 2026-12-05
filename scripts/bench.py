@@ -32,6 +32,7 @@ from pathlib import Path
 from scripts.fixture_builder import (
     PROTOCOL_TCP,
     PROTOCOL_UDP,
+    bgp_message,
     dnp3_frame,
     ethernet,
     ipv4,
@@ -58,10 +59,6 @@ CHECK_CEILING_KIB = {
     "pcap-product": 64_000,
     "pcap-depth": 72_000,
 }
-
-
-def bgp_message(kind: int, body: bytes) -> bytes:
-    return b"\xff" * 16 + struct.pack("!HB", 19 + len(body), kind) + body
 
 
 def bgp_update(session: int, exchange: int) -> bytes:
@@ -323,7 +320,7 @@ def mrt_commands(binaries: Path, mrt: Path, scratch: Path) -> dict[str, list[str
             "--checkpoint",
             "bench",
             "--max-mrt-bytes",
-            str(64 << 20),  # the whole-file import ceiling (MAX_SOURCE_BYTES)
+            str(64 << 20),
             "--max-journal-bytes",
             str(LIMIT),
         ],

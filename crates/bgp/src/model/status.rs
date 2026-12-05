@@ -1,73 +1,6 @@
 //! Closed vocabularies shared by the wire decoder, importers and reducers.
 //! Each enum's `as_str` is the only spelling that reaches output.
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum SourceKind {
-    Captured,
-    Imported,
-}
-impl SourceKind {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Captured => "captured",
-            Self::Imported => "imported",
-        }
-    }
-    /// The variant `as_str` spells `name`, if any.
-    pub fn from_name(name: &str) -> Option<Self> {
-        [Self::Captured, Self::Imported]
-            .into_iter()
-            .find(|v| v.as_str() == name)
-    }
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum RouteAction {
-    Announce,
-    Withdraw,
-}
-impl RouteAction {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Announce => "announce",
-            Self::Withdraw => "withdraw",
-        }
-    }
-    /// The variant `as_str` spells `name`, if any.
-    pub fn from_name(name: &str) -> Option<Self> {
-        [Self::Announce, Self::Withdraw]
-            .into_iter()
-            .find(|v| v.as_str() == name)
-    }
-}
-
-/// Explicit relationship between this parser's local speaker and its BGP peer.
-/// `Unknown` is the compatibility default and is never inferred from packet
-/// addresses, transport ports, or the order in which peers appear.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub enum PeerRelationship {
-    #[default]
-    Unknown,
-    Internal,
-    External,
-}
-
-impl PeerRelationship {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Unknown => "unknown",
-            Self::Internal => "internal",
-            Self::External => "external",
-        }
-    }
-    /// The variant `as_str` spells `name`, if any.
-    pub fn from_name(name: &str) -> Option<Self> {
-        [Self::Unknown, Self::Internal, Self::External]
-            .into_iter()
-            .find(|v| v.as_str() == name)
-    }
-}
-
 /// Which evidence imported BGP4MP replay requires before it decodes an UPDATE.
 ///
 /// `Observed` (the default) decodes an UPDATE only in a reported Established
@@ -85,13 +18,9 @@ pub enum SessionContext {
     MrtSubtype,
 }
 
-impl SessionContext {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Observed => "observed",
-            Self::MrtSubtype => "mrt_subtype",
-        }
-    }
+/// A closed vocabulary: each value has exactly one spelling.
+pub(crate) trait Vocabulary: Sized {
+    fn from_name(name: &str) -> Option<Self>;
 }
 
 /// Declares a closed vocabulary: the enum, its `as_str` table and `ALL`.
@@ -119,7 +48,39 @@ macro_rules! vocabulary {
                 Self::ALL.iter().copied().find(|v| v.as_str() == name)
             }
         }
+        impl Vocabulary for $name {
+            fn from_name(name: &str) -> Option<Self> {
+                Self::from_name(name)
+            }
+        }
     };
+}
+
+vocabulary! {
+    pub enum SourceKind {
+        Captured => "captured",
+        Imported => "imported",
+    }
+}
+
+vocabulary! {
+    pub enum RouteAction {
+        Announce => "announce",
+        Withdraw => "withdraw",
+    }
+}
+
+vocabulary! {
+    /// Explicit relationship between this parser's local speaker and its BGP peer.
+    /// `Unknown` is the compatibility default and is never inferred from packet
+    /// addresses, transport ports, or the order in which peers appear.
+    #[derive(Default)]
+    pub enum PeerRelationship {
+        #[default]
+        Unknown => "unknown",
+        Internal => "internal",
+        External => "external",
+    }
 }
 
 vocabulary! {

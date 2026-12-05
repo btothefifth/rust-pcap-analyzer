@@ -45,12 +45,7 @@ pub fn run(args: &[String], usage: fn() -> Error) -> Result<()> {
 }
 
 pub fn parse_peer_relationship(value: &str, usage: fn() -> Error) -> Result<PeerRelationship> {
-    match value {
-        "unknown" => Ok(PeerRelationship::Unknown),
-        "internal" => Ok(PeerRelationship::Internal),
-        "external" => Ok(PeerRelationship::External),
-        _ => Err(usage()),
-    }
+    PeerRelationship::from_name(value).ok_or_else(usage)
 }
 
 /// `--session-context observed|mrt-subtype`: whether imported BGP4MP replay

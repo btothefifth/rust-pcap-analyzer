@@ -17,7 +17,7 @@
 use crate::model::status::{
     As4Status, AttributeDisposition, EnvelopeDefect, Interpretation, OpaqueNlriKind,
     PeerRelationship, PeerRelationshipBasis, Repetition, RouteAction, SourceKind, UpdateAction,
-    UpdateDisposition,
+    UpdateDisposition, Vocabulary,
 };
 use crate::util::is_sha256_hex;
 use pcap_evidence_core::depth::bad;
@@ -70,41 +70,8 @@ const fn opt(name: &'static str, shape: Shape) -> Member {
     }
 }
 
-fn source_kind(name: &str) -> bool {
-    SourceKind::from_name(name).is_some()
-}
-fn route_action(name: &str) -> bool {
-    RouteAction::from_name(name).is_some()
-}
-fn interpretation(name: &str) -> bool {
-    Interpretation::from_name(name).is_some()
-}
-fn repetition(name: &str) -> bool {
-    Repetition::from_name(name).is_some()
-}
-fn attribute_disposition(name: &str) -> bool {
-    AttributeDisposition::from_name(name).is_some()
-}
-fn update_disposition(name: &str) -> bool {
-    UpdateDisposition::from_name(name).is_some()
-}
-fn update_action(name: &str) -> bool {
-    UpdateAction::from_name(name).is_some()
-}
-fn peer_relationship(name: &str) -> bool {
-    PeerRelationship::from_name(name).is_some()
-}
-fn peer_relationship_basis(name: &str) -> bool {
-    PeerRelationshipBasis::from_name(name).is_some()
-}
-fn as4_status(name: &str) -> bool {
-    As4Status::from_name(name).is_some()
-}
-fn envelope_defect(name: &str) -> bool {
-    EnvelopeDefect::from_name(name).is_some()
-}
-fn opaque_nlri_kind(name: &str) -> bool {
-    OpaqueNlriKind::from_name(name).is_some()
+fn known<T: Vocabulary>(name: &str) -> bool {
+    T::from_name(name).is_some()
 }
 
 const PREFIX: Shape = Object(&[
@@ -152,15 +119,18 @@ const ATTRIBUTE_RANGE: Shape = Object(&[
     req("value_start", Dec),
     req("value_end", Dec),
     req("decoded", Data),
-    req("interpretation", Vocab(interpretation)),
-    req("repetition", Vocab(repetition)),
+    req("interpretation", Vocab(known::<Interpretation>)),
+    req("repetition", Vocab(known::<Repetition>)),
     req("validation", VALIDATION),
-    req("disposition", Vocab(attribute_disposition)),
-    req("peer_relationship", Nullable(&Vocab(peer_relationship))),
+    req("disposition", Vocab(known::<AttributeDisposition>)),
+    req(
+        "peer_relationship",
+        Nullable(&Vocab(known::<PeerRelationship>)),
+    ),
     req("peer_relationship_unresolved", Bool),
     req(
         "peer_relationship_basis",
-        Nullable(&Vocab(peer_relationship_basis)),
+        Nullable(&Vocab(known::<PeerRelationshipBasis>)),
     ),
     opt("value_hex", Text),
 ]);
@@ -174,21 +144,24 @@ const IMPORTED_OCCURRENCE: Shape = Object(&[
     req("value_start", Dec),
     req("value_end", Dec),
     req("decoded", Data),
-    req("interpretation", Vocab(interpretation)),
-    req("repetition", Vocab(repetition)),
+    req("interpretation", Vocab(known::<Interpretation>)),
+    req("repetition", Vocab(known::<Repetition>)),
     req("validation", VALIDATION),
-    req("disposition", Vocab(attribute_disposition)),
-    req("peer_relationship", Nullable(&Vocab(peer_relationship))),
+    req("disposition", Vocab(known::<AttributeDisposition>)),
+    req(
+        "peer_relationship",
+        Nullable(&Vocab(known::<PeerRelationship>)),
+    ),
     req("peer_relationship_unresolved", Bool),
     req(
         "peer_relationship_basis",
-        Nullable(&Vocab(peer_relationship_basis)),
+        Nullable(&Vocab(known::<PeerRelationshipBasis>)),
     ),
     req("value_hex", Text),
 ]);
 
 const AS4_RECONSTRUCTION: Shape = Object(&[
-    req("status", Vocab(as4_status)),
+    req("status", Vocab(known::<As4Status>)),
     req("effective_as_path", Array(&AS_PATH_SEGMENT)),
     req("effective_aggregator", Nullable(&Text)),
     req("base_as_path_start", Nullable(&Dec)),
@@ -197,15 +170,15 @@ const AS4_RECONSTRUCTION: Shape = Object(&[
     req("as4_aggregator_start", Nullable(&Dec)),
 ]);
 const MALFORMED_ATTRIBUTE_ENVELOPE: Shape = Object(&[
-    req("reason", Vocab(envelope_defect)),
+    req("reason", Vocab(known::<EnvelopeDefect>)),
     req("type", Nullable(&U32)),
     req("start", Dec),
     req("end", Dec),
     req("sha256", Sha256),
 ]);
 const OPAQUE_NLRI: Shape = Object(&[
-    req("kind", Vocab(opaque_nlri_kind)),
-    opt("action", Vocab(route_action)),
+    req("kind", Vocab(known::<OpaqueNlriKind>)),
+    opt("action", Vocab(known::<RouteAction>)),
     req("start", Dec),
     req("end", Dec),
     req("sha256", Sha256),
@@ -254,23 +227,26 @@ const MESSAGE_DETAIL: Shape = Object(&[
         "malformed_attribute_envelope",
         Nullable(&MALFORMED_ATTRIBUTE_ENVELOPE),
     ),
-    opt("peer_relationship", Nullable(&Vocab(peer_relationship))),
+    opt(
+        "peer_relationship",
+        Nullable(&Vocab(known::<PeerRelationship>)),
+    ),
     opt(
         "peer_relationship_basis",
-        Nullable(&Vocab(peer_relationship_basis)),
+        Nullable(&Vocab(known::<PeerRelationshipBasis>)),
     ),
     opt("peer_relationship_unresolved", Bool),
     opt("end_of_rib", Nullable(&Array(&FAMILY))),
     opt("as4_reconstruction", AS4_RECONSTRUCTION),
     opt("opaque_nlri", Array(&OPAQUE_NLRI)),
     // Captured UPDATE.
-    opt("update_disposition", Vocab(update_disposition)),
-    opt("known_update_disposition", Vocab(update_action)),
+    opt("update_disposition", Vocab(known::<UpdateDisposition>)),
+    opt("known_update_disposition", Vocab(known::<UpdateAction>)),
     opt("missing_mandatory", Array(&U32)),
     opt("path_replacement_performed", Bool),
     // Imported UPDATE.
-    opt("disposition", Vocab(update_disposition)),
-    opt("known_disposition", Vocab(update_action)),
+    opt("disposition", Vocab(known::<UpdateDisposition>)),
+    opt("known_disposition", Vocab(known::<UpdateAction>)),
     opt("route_projection_incomplete", Bool),
     opt("missing_mandatory_attributes", Array(&U32)),
     opt("capability_context_basis", Text),
@@ -372,7 +348,7 @@ const IMPORTED_OCCURRENCES: Shape = Object(&[
 ]);
 
 const ROUTE: Shape = Object(&[
-    req("action", Vocab(route_action)),
+    req("action", Vocab(known::<RouteAction>)),
     req("prefix", PREFIX),
     opt("path_id", Nullable(&U32)),
     req("field_start", Dec),
@@ -493,7 +469,7 @@ const OPEN: Shape = Object(&[
 /// failure-only members (`status`, `code`, `field`, `offset`) are absent.
 const ROUTE_EVIDENCE: Shape = Object(&[
     req("schema", Const("pcap-evidence.bgp.route-evidence.v2")),
-    opt("source_kind", Vocab(source_kind)),
+    opt("source_kind", Vocab(known::<SourceKind>)),
     opt("source_id", Nullable(&Text)),
     opt("record_id", Nullable(&Text)),
     opt("observed_at_ns", Nullable(&Dec)),

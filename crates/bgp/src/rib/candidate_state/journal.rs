@@ -58,11 +58,8 @@ impl Observation {
                 ));
             }
         }
-        let kind = match text(member(value, "source_kind")?)? {
-            "captured" => SourceKind::Captured,
-            "imported" => SourceKind::Imported,
-            _ => return Err(bad("bgp_state_source", 0, "unknown source kind")),
-        };
+        let kind = SourceKind::from_name(text(member(value, "source_kind")?)?)
+            .ok_or_else(|| bad("bgp_state_source", 0, "unknown source kind"))?;
         let mut source = Source {
             kind,
             source_id: identity_text(member(value, "source_id")?)?,
@@ -261,11 +258,8 @@ fn parse_route(
     import_context: Option<&ImportContext>,
     limits: &Limits,
 ) -> Result<RouteObservation> {
-    let action = match text(member(raw, "action")?)? {
-        "announce" => RouteAction::Announce,
-        "withdraw" => RouteAction::Withdraw,
-        _ => return Err(bad("bgp_state_action", 0, "unknown route action")),
-    };
+    let action = RouteAction::from_name(text(member(raw, "action")?)?)
+        .ok_or_else(|| bad("bgp_state_action", 0, "unknown route action"))?;
     let p = member(raw, "prefix")?;
     let path_id = match optional_member(raw, "path_id")? {
         Some(value) => PathId::Present(

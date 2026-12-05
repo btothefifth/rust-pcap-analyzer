@@ -79,6 +79,11 @@ def modbus_adu(pdu: bytes, transaction: int = 42, unit: int = 1) -> bytes:
     return struct.pack("!HHHB", transaction, 0, len(pdu) + 1, unit) + pdu
 
 
+def bgp_message(kind: int, body: bytes) -> bytes:
+    """A BGP message: the all-ones marker, the length and the type, then `body`."""
+    return b"\xff" * 16 + struct.pack("!HB", 19 + len(body), kind) + body
+
+
 def ethernet(payload: bytes, ether_type: int = ETHERTYPE_IPV4) -> bytes:
     return ETHERNET_ADDRESSES + struct.pack("!H", ether_type) + payload
 

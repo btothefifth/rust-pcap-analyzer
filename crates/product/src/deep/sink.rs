@@ -466,7 +466,9 @@ impl Family for Iec104 {
         match seen.window_closed() {
             Some(Closed::All) => self.sessions.clear(),
             Some(Closed::Sessions { sessions, .. }) => {
-                self.sessions.retain(|id, _| !sessions.contains(id));
+                for id in sessions {
+                    self.sessions.remove(id);
+                }
             }
             None => {}
         }
@@ -497,6 +499,11 @@ impl Family for Iec104 {
 struct Bacnet {
     session: bacnet::depth::Session,
 }
+/// The BACnet segmentation scope of one flow direction.
+fn bacnet_scope(session: u64, direction: u8) -> String {
+    format!("{session}:{direction}")
+}
+
 impl Family for Bacnet {
     fn observe(&mut self, seen: &Observed<'_>, own: &mut Event, shared: &mut Shared) -> Result<()> {
         match seen.window_closed() {
@@ -506,7 +513,7 @@ impl Family for Bacnet {
             Some(Closed::Sessions { sessions, .. }) => {
                 for id in sessions {
                     for direction in 0..=1 {
-                        self.session.forget(&format!("{id}:{direction}"));
+                        self.session.forget(&bacnet_scope(*id, direction));
                     }
                 }
             }
@@ -528,7 +535,7 @@ impl Family for Bacnet {
         if a.sequence.is_none() || !matches!(a.kind, 0 | 3) {
             return Ok(());
         }
-        let key = format!("{}:{}", session, e.direction.unwrap_or(0));
+        let key = bacnet_scope(session, e.direction.unwrap_or(0));
         let frame = raw.packets().iter().map(|p| p.frame).max().unwrap_or(0);
         let v = match self.session.push(&key, &raw, frame) {
             Ok(s) => {
