@@ -21,7 +21,10 @@ becomes a test. tshark dissects Modbus/TCP only on a stream whose server port
 is 502, while this tool takes the role from the configured port alone, so a
 connection opened from port 502 is decoded here and not there. tshark also
 decodes tunnels this tool does not (Teredo, read here as plain UDP, and
-IP-in-IP), so their addressing differs. Run from the repository root:
+IP-in-IP), so their addressing differs. tshark also lists the ports of a UDP
+header whose length field this tool rejects, and omits an IP address that a
+malformed source-route option hides; both show as addressing differences.
+Run from the repository root:
 
     python3 -m tools.compare_tshark --bin target/release --scratch DIR CAPTURE...
 """
@@ -61,6 +64,8 @@ TSHARK_FIELDS = [
     "bgp.type",
     "iec60870_104.type",
 ]
+# Layers after which tshark dissects a quoted or sampled packet, not this one.
+QUOTING_LAYERS = ("icmp", "icmpv6", "sflow")
 IEC104_FORMAT = {"0x00000000": "I", "0x00000001": "S", "0x00000003": "U"}
 
 
@@ -128,15 +133,16 @@ def their_addressing(row: dict[str, list[str]]) -> tuple | None:
     for example `eth:ethertype:ip:gre:ipv6:tcp`) picks that IP layer and the TCP or
     UDP layer after it, and each field is read at the occurrence of its own layer,
     so addresses and ports always come from one packet layer. Layers after an
-    ICMP layer are the packet an ICMP error quotes, not this packet's; an inner
-    Ethernet frame after the last IP layer (VXLAN carrying ARP) has no endpoints.
+    ICMP or sFlow layer are a packet it quotes or samples, not this packet; an
+    inner frame after the last IP layer that is Ethernet or ARP (VXLAN or Geneve
+    carrying ARP) has no endpoints.
     """
     layers = [layer for layer in ":".join(row["frame.protocols"]).split(":") if layer]
-    for icmp in ("icmp", "icmpv6"):
-        if icmp in layers:
-            layers = layers[: layers.index(icmp)]
-    network = [index for index, layer in enumerate(layers) if layer in ("eth", "ip", "ipv6")]
-    if not network or layers[network[-1]] == "eth":
+    for quoting in QUOTING_LAYERS:
+        if quoting in layers:
+            layers = layers[: layers.index(quoting)]
+    network = [index for index, layer in enumerate(layers) if layer in ("eth", "arp", "ip", "ipv6")]
+    if not network or layers[network[-1]] in ("eth", "arp"):
         return None
     family_at = network[-1]
     transport_at = next(

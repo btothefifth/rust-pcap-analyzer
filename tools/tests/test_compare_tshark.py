@@ -87,6 +87,13 @@ class CompareTsharkTests(unittest.TestCase):
             **V4,
         )
         self.assertIsNone(their_addressing(vxlan_arp))
+        geneve_arp = row(
+            frame_protocols=["eth:ethertype:ip:udp:geneve:arp"],
+            udp_srcport=["55000"],
+            udp_dstport=["6081"],
+            **V4,
+        )
+        self.assertIsNone(their_addressing(geneve_arp))
 
     def test_an_icmp_error_does_not_take_the_quoted_flow(self):
         quoted = row(
@@ -97,6 +104,18 @@ class CompareTsharkTests(unittest.TestCase):
             udp_dstport=["53"],
         )
         self.assertIsNone(their_addressing(quoted))
+
+    def test_an_sflow_sample_does_not_replace_the_exporter(self):
+        sampled = row(
+            frame_protocols=["eth:ethertype:ip:udp:sflow:ip:tcp"],
+            ip_src=["10.0.0.1", "192.0.2.1"],
+            ip_dst=["10.0.0.2", "192.0.2.2"],
+            udp_srcport=["55000"],
+            udp_dstport=["6343"],
+            tcp_srcport=["41000"],
+            tcp_dstport=["443"],
+        )
+        self.assertEqual(their_addressing(sampled), ("10.0.0.1", "10.0.0.2", 55000, 6343, "udp"))
 
 
 if __name__ == "__main__":
