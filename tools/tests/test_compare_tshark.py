@@ -46,6 +46,16 @@ class CompareTsharkTests(unittest.TestCase):
             tcp_dstport=["40000"],
         )
         self.assertEqual(their_addressing(mixed), ("2001:db8::1", "2001:db8::2", 179, 40000, "tcp"))
+        teredo = row(
+            frame_protocols=["eth:ethertype:ip:udp:teredo:ipv6:icmpv6"],
+            ip_src=["192.0.2.1"],
+            ip_dst=["192.0.2.2"],
+            ipv6_src=["2001:db8::1"],
+            ipv6_dst=["2001:db8::2"],
+            udp_srcport=["55000"],
+            udp_dstport=["3544"],
+        )
+        self.assertEqual(their_addressing(teredo), ("2001:db8::1", "2001:db8::2", None, None, None))
 
 
 if __name__ == "__main__":

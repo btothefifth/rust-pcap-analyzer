@@ -18,7 +18,9 @@ A difference is a lead, not a verdict: tshark guesses where this tool reports
 ambiguity, and each difference is adjudicated against the bytes before it
 becomes a test. tshark dissects Modbus/TCP only on a stream whose server port
 is 502, while this tool takes the role from the configured port alone, so a
-connection opened from port 502 is decoded here and not there. Run from the repository root:
+connection opened from port 502 is decoded here and not there. tshark also
+decodes some UDP tunnels heuristically (Teredo) that this tool reports as plain
+UDP, so their addressing differs. Run from the repository root:
 
     python3 -m tools.compare_tshark --bin target/release --scratch DIR CAPTURE...
 """
@@ -122,20 +124,24 @@ def their_addressing(row: dict[str, list[str]]) -> tuple | None:
 
     tshark lists every IP layer of a tunnel; this tool reports the innermost. The
     layer order (`frame.protocols`, for example `eth:ethertype:ip:gre:ipv6:tcp`)
-    says which family that is.
+    says which family that is, and the transport is the TCP or UDP layer after
+    that IP layer, so addresses and ports always come from one packet layer: under
+    `ip:udp:teredo:ipv6:icmpv6` there are no ports, not the outer UDP ones.
     """
     layers = [layer for layer in ":".join(row["frame.protocols"]).split(":") if layer]
-    families = [layer for layer in layers if layer in ("ip", "ipv6")]
-    family = families[-1] if families else ("ip" if row["ip.src"] else "ipv6")
+    positions = [index for index, layer in enumerate(layers) if layer in ("ip", "ipv6")]
+    if positions:
+        family = layers[positions[-1]]
+        inner = layers[positions[-1] + 1 :]
+        transport = next((layer for layer in inner if layer in ("tcp", "udp")), None)
+    else:
+        family = "ip" if row["ip.src"] else "ipv6"
+        transport = "tcp" if row["tcp.srcport"] else "udp" if row["udp.srcport"] else None
     source = row[f"{family}.src"][-1:]
     destination = row[f"{family}.dst"][-1:]
     if not (source and destination):
         return None
-    transport = "tcp" if row["tcp.srcport"] else "udp" if row["udp.srcport"] else None
-    ports = (
-        row["tcp.srcport"] or row["udp.srcport"],
-        row["tcp.dstport"] or row["udp.dstport"],
-    )
+    ports = (row[f"{transport}.srcport"], row[f"{transport}.dstport"]) if transport else ([], [])
     return (
         source[0],
         destination[0],
