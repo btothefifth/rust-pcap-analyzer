@@ -1,16 +1,13 @@
 # Capability and evidence limits
 
-## Native verification status
+## Verification status
 
-The configured Windows gate passed with Rust 1.85.1 and the native linker. It covered
-formatting, compilation, debug/release tests, warnings-denied Clippy, the binary
-build, independent CLI comparison, the 93-case hardening CLI oracle and three
-semantic mutations. The test manifest contains 130 selectors; 128 ran on Windows and
-two Unix-only selectors were not collected. A configured CI workflow is not a CI
-result, so no Linux/macOS execution is claimed.
-
-No real-world capture, independent operator acceptance, fuzz campaign, performance SLO,
-or independent security audit is claimed.
+The local gate (`python3 scripts/check.py full`) runs on Linux x86-64 only;
+Windows and macOS are untested since the workspace change, and hosted CI is not
+an acceptance signal. One fuzz campaign, bounded comparisons with tshark and
+mrtparse on public captures and MRT files, and single-machine throughput and
+memory figures are recorded in [STATUS](STATUS.md#measured). No independent
+operator acceptance, performance SLO or independent security audit is claimed.
 
 ## Scope is explicit, not Wireshark/Arkime equivalence
 
@@ -90,13 +87,10 @@ an output may already exist: inspect rather than silently overwrite/retry.
 
 ## Evidence and labeling
 
-All fixtures are synthetic. Python's 10 tests validate independent fixture/oracle
-logic, while the native Windows gate provides the local Rust execution evidence. The
-native test inventory is not proof of complete coverage. Fuzz harnesses alone say
-nothing about campaign duration, coverage or undiscovered defects. On the validation
-host the fuzz workspace could not be checked offline because `libfuzzer-sys` was not
-cached, and the campaign runner correctly blocked because it requires a POSIX worker;
-no fuzz pass is claimed.
+Test fixtures are synthetic; real captures and MRT files were used only for the
+comparisons in STATUS and are not in the repository. The test inventory is not
+proof of complete coverage, and a fuzz campaign without crashes says nothing about
+defects its targets do not reach.
 
 External labels correlate observed tuples/time spans. They do not prove attacks,
 intent, attribution, success or a one-to-one attack/session relationship. Missing
@@ -105,9 +99,9 @@ emitted because no calibration study exists.
 
 ## Release work still needed
 
-Complete multi-platform checks next. Then replay at least one minimized known real-world
-mismatch, adjudicate the first divergence against independent expected evidence, and
-add that failure family without weakening existing valid-neighbor tests. Conduct
-bounded fuzzing and measured workload/security qualification before exposing this
-parser as an upload-facing service. New protocols and out-of-core processing require
-their own criteria, implementations and proofs.
+Complete multi-platform checks next. Compare against independent tools on a
+broader real corpus, adjudicating each divergence against the bytes and pinning it
+as a synthetic test without weakening existing valid-neighbor tests. Conduct
+measured workload and security qualification before exposing this parser as an
+upload-facing service. New protocols and out-of-core processing require their own
+criteria, implementations and proofs.

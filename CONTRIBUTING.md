@@ -15,7 +15,7 @@ All crates are members of one Cargo workspace. Two commands cover everything:
 
 ```sh
 python3 scripts/check.py quick   # format, Clippy, debug tests, script tests, goldens, schemas, docs
-python3 scripts/check.py full    # adds release tests, feature profiles, ABI, mutation checks
+python3 scripts/check.py full    # adds release tests, feature profiles, ABI, fuzz corpus replay, memory bounds, mutation checks
 ```
 
 Run `quick` while you work and `full` before a change lands. `full` is the
@@ -55,6 +55,9 @@ independent oracle. Review changes to `TRUTH.json` separately from parser output
 Keep real captures, credentials, generated output, and build directories out of
 commits. Third-party material requires its own redistribution permission.
 
-Optional fuzz workspaces and external comparators have separate dependencies.
-See `fuzz/README.md`. Record platform, corpus, scale, and fuzz coverage with the
-commands and source revision actually tested.
+The fuzz targets and their checked-in corpus are described in `fuzz/README.md`.
+`python3 -m tools.compare_tshark` compares decodes of captures you supply with
+tshark's, and `tools/research/bgp_compare.py` compares BGP evidence with mrtparse;
+neither keeps the inputs. `python3 -m scripts.bench run` measures throughput and
+peak memory. Record platform, corpus, scale, and fuzz coverage with the commands
+and source revision actually tested.

@@ -161,6 +161,34 @@ def fixture_steps(_: Context) -> list[Step]:
     return ok(*checks, script("reference_verify"))
 
 
+# Every fuzz target is built without coverage instrumentation, with debug assertions and
+# overflow checks, and runs once over each input of its checked-in corpus
+# (fuzz/corpus.tar.gz, see scripts/fuzz_corpus.py).
+FUZZ_FLAGS = "--cfg fuzzing -C debug-assertions -C overflow-checks"
+
+
+def fuzz_replay_steps(context: Context) -> list[Step]:
+    target = context.target / "fuzz"
+    build = cargo(
+        "build",
+        "--release",
+        "--manifest-path",
+        "fuzz/Cargo.toml",
+        "--target-dir",
+        str(target),
+        *CARGO_FLAGS,
+    )
+    replay = script(
+        "fuzz_corpus",
+        "replay",
+        "--bin",
+        str(target / "release"),
+        "--scratch",
+        str(context.out / "fuzz-corpus"),
+    )
+    return ok(build, replay)
+
+
 def live_denial_steps(context: Context) -> list[Step]:
     binary = str(context.out / "capture-denied")
     compile_command = [
@@ -252,9 +280,10 @@ GATES: tuple[Gate, ...] = (
     Gate("build-release", "full", lambda c: ok(
         cargo("build", "--workspace", "--all-targets", "--release", *CARGO_FLAGS)), timeout=2400),
     Gate("features", "full", feature_steps, timeout=2400),
-    Gate("fuzz-build", "full", lambda c: ok(
-        cargo("check", "--manifest-path", "fuzz/Cargo.toml", "--target-dir",
-              str(c.target / "fuzz"), *CARGO_FLAGS)), env=(("RUSTFLAGS", "--cfg fuzzing"),)),
+    Gate("fuzz-replay", "full", fuzz_replay_steps, env=(("RUSTFLAGS", FUZZ_FLAGS),)),
+    Gate("bench", "full", lambda c: ok(
+        script("bench", "check", "--bin", str(c.target / "release"), "--scratch",
+               str(c.out / "bench"))), needs=("build-release",)),
     Gate("cli", "full", lambda c: ok(
         script("check_cli", "--binary", c.binary("debug", "pcap-evidence")),
         script("check_hardening_cli", "--binary",

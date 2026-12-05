@@ -73,13 +73,20 @@ Fixed since the refactor:
   The check found one writer value the route-evidence and BMP event files did
   not describe (a malformed attribute envelope without a type code); the files
   now allow it.
-
 - `CandidateState` is in `crates/bgp/src/rib/candidate_state/`, no longer
   under a `legacy` module: it is the reducer of MRT and BMP replay, feed replay
   and association selection, and its rules differ from `AdjRibIn` on purpose
   (a conflict instead of an input-order winner, control messages as metadata,
   NOTIFICATION closes a generation). The read-only `AdjRibIn` projection of a
   candidate state, which no command used, is removed.
+- The depth sink ends only the sessions of the reconstruction window that
+  closed. It used to reset every family's state at any window's boundary, so a
+  flow whose window closed wiped the others' state: BGP messages lost their
+  endpoints in three public captures (found by the tshark comparison below).
+- An MRT stream replay (`bgp chronology`, `bgp window`) tracks up to 4,096
+  peer sessions instead of 128; a RIPE RIS updates file failed at its 129th.
+  Exports admit up to 16 GiB of output (was 256 MiB), since they are written as
+  they are produced.
 - The streaming HTTP/1 detector requires an `HTTP/1.0` or `HTTP/1.1` version on
   the request or status line, so SIP (`crates/product/tests/fixtures/sip.pcap`)
   is no longer selected as HTTP.
@@ -103,29 +110,80 @@ Fixed since the refactor:
   bytes when they are one contiguous range), as the snapshot report does, not
   every packet of its chunk.
 
+## Measured
+
+**Fuzzing.** All 18 libFuzzer targets ran for one hour each with
+AddressSanitizer, debug assertions and overflow checks: 1.02 billion inputs,
+no crash, timeout or leak. The minimized corpus (10,882 inputs) is checked in
+as `fuzz/corpus.tar.gz`, and the `fuzz-replay` gate step runs every input. Edge
+counts per target are in [fuzz/README](../fuzz/README.md); source-level
+coverage was not measured.
+
+**Comparison with tshark** (`tools/compare_tshark.py`), on 12 public
+Wireshark sample captures (about 1,700 frames of BGP, BGPsec, BMP, DNP3,
+IEC 104 and Modbus/TCP): frame count, captured and original length, exact
+timestamps, addresses and ports, DNP3 function and addresses, BGP message
+types and IEC 104 APCI formats all agree. Modbus agrees except on frames of a
+connection opened from port 502, which tshark does not dissect and this tool
+decodes by its port rule. The comparison found the depth-sink window bug
+listed above.
+
+**Comparison with mrtparse 2.2.0** (`tools/research/bgp_compare.py`), on RIPE
+RIS rrc00 files: a TABLE_DUMP_V2 RIB prefix agrees on all 1,144 comparable
+fields in five windows, with no disagreement. A BGP4MP updates file starts
+mid-session, so by default every UPDATE is quarantined and nothing is
+comparable; under `--session-context mrt-subtype`, on the first 5,249 records,
+1,523 fields agree and 5 disagree, all five a treat-as-withdraw for NEXT_HOP
+0.0.0.0 (RFC 7606) where mrtparse reports the wire announcement. Fields
+outside the adapter's coverage are not compared.
+
+**Throughput and memory** (`scripts/bench.py`), on one core of a 32-core
+Linux x86-64 machine, with a synthetic capture of interleaved Modbus/TCP,
+DNP3, IEC 104 and BGP sessions plus DNS; output was counted and discarded:
+
+| Command | Input | MiB/s | Peak RSS | Output per input byte |
+|---|---|---|---|---|
+| `pcap-evidence analyze` | 8 MiB | 3.6 | 487 MiB | 45 |
+| `pcap-stream analyze` | 8 / 32 / 256 MiB | 1.2 / 1.2 / 1.0 | 35 / 41 / 41 MiB | 67 |
+| `pcap-product analyze` | 8 / 32 / 256 MiB | 1.1 / 1.1 / 1.3 | 35 / 40 / 41 MiB | 71 |
+| `pcap-depth analyze` | 8 / 32 MiB | 0.7 / 0.7 | 39 / 44 MiB | 91 |
+| `pcap-depth bgp import-mrt-stream` | 27 / 89 MB RIS | 81 / 113 | under 4 MiB | |
+| `pcap-depth bgp chronology` | 89 MB RIS RIB | 1.6 | under 6 MiB | |
+
+The streaming commands keep memory flat as the input grows. The time is CPU
+in the semantic decoders, which give every field its own evidence: on
+single-protocol captures DNP3 runs at 0.6 MiB/s and Modbus at 1.1 MiB/s, while
+traffic the stream engine only reassembles runs at 5 to 6 MiB/s. The 256 MiB
+`pcap-product` run stopped at the benchmark's 16 GiB output limit.
+`bench.py check` (gate step `bench`) runs every capture command on a 4 MiB
+capture and fails above about twice these memory figures.
+
+These figures decide against an on-disk BGP query index for now: the limits
+below bind long before query cost does.
+
 ## Not done
 
-- No sustained fuzz campaign has been run. A bounded one has, with libFuzzer,
-  ASan, debug assertions and overflow checks, seeded from
-  `scripts/build_hardening_corpus.py`. It ran all 18 targets for 300 s each, then
-  the four BGP targets for another 300 s each after the BGP integer-rule
-  change; the four BGP targets ran 0.9 to 10 million
-  inputs each. Both runs left no crash, timeout or leak artifacts. Corpora
-  were not kept. `fuzz-build` in the gate only type-checks the targets.
-- No benchmark on a large real capture, and no memory or throughput figures.
-- Fixtures are synthetic. One bounded comparison against another analyzer on
-  a real corpus has been run: per-field route actions and prefixes against
-  mrtparse 2.2.0 over six 128-row windows of a 2 MB RIPE RIS updates slice.
-  Under the default session context no route is comparable, because the file
-  starts mid-session and every UPDATE is quarantined. Under
-  `--session-context mrt-subtype`, on the first 5,249 records, 1,523 fields
-  agree and 5 disagree, all five a treat-as-withdraw for NEXT_HOP 0.0.0.0
-  (RFC 7606) where mrtparse reports the wire announcement. The other fields
-  are outside the adapter's coverage. The export of the whole slice fails
-  explicitly at a 234-route MP_REACH UPDATE: each route replicates the
-  attribute evidence, including the MP_REACH value that lists every prefix,
-  so the field charge of such an UPDATE grows with the square of its route
-  count. No broader parity, scale or throughput claim follows.
+- BGP state is large. A route held by `AdjRibIn` costs about 20 KB of
+  memory (and a 26 KB logical charge), and the captured-session, MRT-archive
+  and BMP-archive paths share a fixed 8 MiB logical ceiling. So `pcap-depth
+  analyze` aborts the capture once one captured session holds a few hundred
+  routes (a synthetic session of 32 four-prefix UPDATEs passes; 33 fails with
+  `bgp_rib_budget`), and `bgp import-mrt` refuses a 15-minute RIS updates file
+  for the same reason. A captured session also ends at each 256 KiB
+  reconstruction window, and the next window has no OPEN. `bgp
+  import-mrt-stream` with `chronology` or `window` is the path that scales.
+  Smaller per-route state (shared attribute values) would move this limit.
+- `bgp chronology` on the 15-minute RIS updates file under the default context
+  stops with `mrt_stream_work` at the 1 TiB work ceiling after 288 MB of
+  output, and on the RIB prefix with `bgp_evidence_rows` after 3.0 GB. The
+  first means one record is charged an extreme amount of work; it has not been
+  traced. Each route of an UPDATE repeats the attribute evidence, including an
+  MP_REACH value that lists every prefix, so a many-prefix UPDATE costs the
+  square of its route count in fields (an export with
+  `--session-context mrt-subtype` fails at a 234-route UPDATE).
+- `pcap-evidence analyze` builds its whole report in memory and refuses one
+  over 512 MiB, which this traffic mix reaches at about 11 MiB of capture.
+  Larger captures need `pcap-stream` or `pcap-product`.
 - The gate has only been run on Linux x86-64. Windows and macOS are untested
   since the workspace change.
 - Live capture is limited to the Linux helper in `crates/product/live/`, and
