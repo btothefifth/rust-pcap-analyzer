@@ -24,6 +24,10 @@ pub(super) fn run(v: &[String], usage: fn() -> Error) -> Result<()> {
     };
     let mut relationship = None;
     let mut session_context = Default::default();
+    // Per-record decoder field budget (`Limits::fields`). The default keeps
+    // `Limits::default()`; an explicit value may raise it up to the
+    // whole-batch import profile's 65,536, never beyond.
+    let mut record_fields = Limits::default().fields;
     let mut asn = None;
     let mut role = None;
     let mut basis = None;
@@ -55,6 +59,12 @@ pub(super) fn run(v: &[String], usage: fn() -> Error) -> Result<()> {
             "--max-record-bytes" => stream.record_bytes = value.parse().map_err(|_| usage())?,
             "--max-records" => stream.records = value.parse().map_err(|_| usage())?,
             "--max-work" => stream.work = value.parse().map_err(|_| usage())?,
+            "--max-record-fields" => {
+                record_fields = value.parse().map_err(|_| usage())?;
+                if !(1..=crate::budget::STATE_FIELDS).contains(&record_fields) {
+                    return Err(usage());
+                }
+            }
             "--max-output-bytes" => {
                 stream.output_bytes = value.parse().map_err(|_| usage())?;
                 evidence.output_bytes =
@@ -135,6 +145,7 @@ pub(super) fn run(v: &[String], usage: fn() -> Error) -> Result<()> {
     let mut output = BufWriter::new(new_file(&workspace.join("evidence.ndjson.partial"))?);
     let limits = Limits {
         input_bytes: stream.record_bytes,
+        fields: record_fields,
         ..Limits::default()
     };
     let manifest = crate::persisted::evidence::export_sequence(

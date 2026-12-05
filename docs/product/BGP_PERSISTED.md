@@ -228,6 +228,13 @@ including `unknown`, has `explicit_configuration` basis. This caller setting
 does not infer a relationship from ASN equality, peer labels or source identity.
 Captured journals reject this imported replay override.
 
+`--session-context observed|mrt-subtype` selects how an MRT store's BGP4MP
+replay treats a session with no state or OPEN evidence; see
+[BGP_MRT_STORE](BGP_MRT_STORE.md#session-context-from-the-mrt-subtype-opt-in).
+`mrt-subtype` is refused by captured and BMP stores and by the summary outputs
+that do not repeat observation issues (`query` and `policy` without
+`--evidence full`, and `expectations`).
+
 ## Multi-source association
 
 ```bash

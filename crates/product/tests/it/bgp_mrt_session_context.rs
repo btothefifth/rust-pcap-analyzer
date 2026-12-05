@@ -420,3 +420,72 @@ fn mrt_subtype_context_is_a_cli_flag_on_replaying_commands() {
     assert!(!refused.success());
     assert!(!scratch.join("refused.ndjson").exists());
 }
+
+/// A 200-route UPDATE replicates its attribute evidence per route past the
+/// default per-record field budget. The export fails explicitly; an explicit
+/// `--max-record-fields` raises the budget, never past the whole-batch
+/// profile's 65,536.
+#[test]
+fn many_route_update_needs_an_explicit_record_field_budget() {
+    let scratch = scratch!("pcap-bgp4mp-session-context");
+    let mut nlri = Vec::new();
+    for third in 0..200u8 {
+        nlri.extend(prefix(24, &[10, 0, third]));
+    }
+    let wide = bgp::update(
+        &[],
+        &[
+            base_attributes(65_551),
+            attribute(FLAG_TRANSITIVE, NEXT_HOP, &[192, 0, 2, 9]),
+        ]
+        .concat(),
+        &nlri,
+    );
+    let source = scratch.join("wide.mrt");
+    std::fs::write(
+        &source,
+        message(&peer(1, 65_551, 65_552), mrt::MESSAGE_AS4, 100, &wide),
+    )
+    .unwrap();
+    let depth = |arguments: &[&str]| cli::run(env!("CARGO_BIN_EXE_pcap-depth"), arguments);
+    let path = |name: &str| scratch.join(name).display().to_string();
+    let stream = depth(&[
+        "bgp",
+        "import-mrt-stream",
+        &source.display().to_string(),
+        "--workspace",
+        &path("stream"),
+        "--source-id",
+        "collector-a",
+        "--checkpoint",
+        "dump-a",
+    ]);
+    assert!(stream.success(), "{}", stream.stderr_text());
+    let chronology = |workspace: &str, fields: Option<&str>| {
+        let store = path("stream/bgp.mrt-stream");
+        let workspace = path(workspace);
+        let mut arguments = vec![
+            "bgp",
+            "chronology",
+            store.as_str(),
+            "--workspace",
+            workspace.as_str(),
+            "--session-context",
+            "mrt-subtype",
+        ];
+        if let Some(fields) = fields {
+            arguments.extend(["--max-record-fields", fields]);
+        }
+        depth(&arguments)
+    };
+    let default = chronology("default", None);
+    assert!(!default.success());
+    assert!(default.stderr_text().contains("bgp_producer_route_fields"));
+    assert!(!scratch.join("default/manifest.json").exists());
+    assert!(!chronology("over", Some("65537")).success());
+    assert!(!scratch.join("over").exists());
+    let raised = chronology("raised", Some("65536"));
+    assert!(raised.success(), "{}", raised.stderr_text());
+    let rows = std::fs::read_to_string(scratch.join("raised/evidence.ndjson")).unwrap();
+    assert!(rows.contains(BASIS) && rows.contains(ISSUE));
+}

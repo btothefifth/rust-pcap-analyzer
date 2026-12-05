@@ -161,6 +161,8 @@ bytes remain ambiguous even when their capability summaries match. Entering
 Idle retires that generation's OPEN context; the legal OpenSent -> Active transition also retires the failed
 TCP attempt's capability evidence before a retry. Missing or conflicting
 evidence is retained as a quarantine event rather than guessed through.
+The opt-in MRT-subtype session context (below) is the one exception, and it
+bridges only wholly absent evidence.
 
 The subtype's ADD-PATH bit selects how that message's NLRI is decoded, but does
 not establish bilateral negotiation: parsed path-ID presence is checked against
@@ -176,6 +178,60 @@ value.
 The decoding boundaries follow [RFC 6396](https://www.rfc-editor.org/rfc/rfc6396)
 and [RFC 8050](https://www.rfc-editor.org/rfc/rfc8050); reported state edges are
 checked against the base FSM in [RFC 4271, Section 8](https://www.rfc-editor.org/rfc/rfc4271#section-8).
+
+### Session context from the MRT subtype (opt-in)
+
+A collector updates file usually starts in the middle of its sessions: it holds
+no STATE_CHANGE to Established and no OPEN for them. Under the default
+`--session-context observed`, every UPDATE of such a session stays
+`quarantined` with `update_without_known_established_state`, so the replay
+interprets no route from it. RFC 8050, Section 2, notes that MRT parsers are
+usually stateless and that the MRT subtype signals how capability-dependent
+structures are parsed.
+
+`--session-context mrt-subtype` (`MrtReplayOptions::session_context`,
+`SessionContext::MrtSubtype`) bridges only the absence of session evidence. An
+UPDATE is decoded by its subtype's declared grammar when the source holds, for
+that session, no STATE_CHANGE record, no OPEN, no NOTIFICATION, no reset the
+replay decided for a malformed UPDATE, and no ambiguity or malformed-frame
+clearing, in any generation. The grammar is the one the subtype declares: the
+AS4 subtypes select four-octet AS_PATH and the others two octets (RFC 6396,
+Sections 4.4.2 and 4.4.3); the ADD-PATH subtypes select path identifiers in
+every NLRI of the message (RFC 8050). With no OPEN to exclude a family, each
+MP_REACH_NLRI and MP_UNREACH_NLRI attribute is read by its own AFI/SAFI for
+the supported IPv4 and IPv6 unicast and multicast families. The extended
+message capability is not assumed: a message over 4,096 bytes is rejected as
+under the default.
+
+Each such event carries `capability_context_basis: "mrt_subtype_declared"`
+and the issue `session_state_not_observed` first in its issues; its normalized
+observation repeats both. A rejected UPDATE under the mode also carries the
+issue. Otherwise the event has its ordinary status (for example
+`decoded_update_candidate`), and its routes reach the native RIB reducer like
+other candidates.
+
+The mode does not establish that the session was Established, that either
+peer advertised or negotiated the four-octet AS or ADD-PATH capability, or
+anything about endpoint state. It relies on the collector's subtype choice.
+Present evidence is never overridden, so these still quarantine exactly as
+under the default: a reported non-Established state, a state conflict, an OPEN
+seen in any state, a NOTIFICATION or replay-decided reset earlier in the
+session, unresolved or conflicting ADD-PATH or AS-width OPEN evidence. A
+session that is reported Established without OPENs therefore keeps
+`capability_context_unresolved`.
+
+The option is caller analysis policy, like the peer relationship: the sealed
+store does not embed it, and the same option must be given again on every
+replay. It is not recorded in receipts, store references or manifests; the
+per-event and per-observation labels are what records it, and the evidence row
+digest commits to them. The import receipt's `bgp4mp_route_candidates` count
+does depend on it. Because of that, the mode is accepted only where the output
+repeats each observation's issues: `import-mrt`, `replay`, `state`, `export`,
+`query --session`, `changes`, `associate`, the `--evidence full` forms of
+`query` and `policy`, and `chronology`/`window`. The summary rows of `query`
+and `policy` without `--evidence full`, and `expectations`, refuse it.
+Captured and BMP stores refuse it too. `associate` takes
+`--other-session-context` for its second store.
 
 ### Imported ROUTE-REFRESH evidence
 

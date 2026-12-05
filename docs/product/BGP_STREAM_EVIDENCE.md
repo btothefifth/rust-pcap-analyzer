@@ -274,6 +274,12 @@ deletion; workspace retirement is a separate owner action.
 `--with-store` may repeat and its argument order is the explicit source order.
 Relationship configuration for these commands applies uniformly to the selected
 independent sources and is recorded as caller configuration.
+`--session-context observed|mrt-subtype` likewise applies to every selected
+source; see [BGP_MRT_STORE](BGP_MRT_STORE.md#session-context-from-the-mrt-subtype-opt-in).
+The manifest does not bind it. Each row decoded under `mrt-subtype` carries
+the `mrt_subtype_declared` basis and the `session_state_not_observed` issue,
+and the row digest commits to them; a source with no bridged UPDATE exports
+the same rows under either value.
 
 Time bases are `mrt-record`, `rib-originated` or `observation`; ASN roles are
 `origin` or `path-member`. `--clock-source ID` selects an exact source ID,
@@ -292,7 +298,15 @@ so the two operations have distinct identities even when their labels match.
 
 Stream limits are `--max-source-bytes`, `--max-store-bytes`,
 `--max-record-bytes`, `--max-records` and `--max-work`; exports also accept
-`--max-output-bytes`. CLI output admission defaults to 64 MiB and has a 256 MiB
+`--max-output-bytes` and `--max-record-fields`. The last is the per-record
+decoder field budget (`Limits::fields`, default 4,096). An explicit value may
+raise it up to 65,536, the whole-batch import profile's budget. Each route of
+an UPDATE replicates the message's attribute evidence, including an
+MP_REACH_NLRI value that lists every prefix, so the charge grows with the
+route count times the attribute size; an UPDATE beyond the budget fails the
+export explicitly. `--max-record-bytes` also bounds one normalized
+observation, which repeats the message's attribute occurrence inventory for
+each route. CLI output admission defaults to 64 MiB and has a 256 MiB
 ceiling. CLI admission also bounds a source to 8 GiB, a store to 16 GiB, a record
 to 16 MiB and record count to ten million. These are command ceilings, not
 measured scale qualifications or an aggregate filesystem quota. The local
