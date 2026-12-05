@@ -36,6 +36,16 @@ class CompareTsharkTests(unittest.TestCase):
     def test_tunnels_compare_the_innermost_addresses(self):
         tunnel = row(ip_src=["10.0.0.1", "192.0.2.1"], ip_dst=["10.0.0.2", "192.0.2.2"])
         self.assertEqual(their_addressing(tunnel), ("192.0.2.1", "192.0.2.2", None, None, None))
+        mixed = row(
+            frame_protocols=["eth:ethertype:ip:gre:ipv6:tcp"],
+            ip_src=["10.0.0.1"],
+            ip_dst=["10.0.0.2"],
+            ipv6_src=["2001:db8::1"],
+            ipv6_dst=["2001:db8::2"],
+            tcp_srcport=["179"],
+            tcp_dstport=["40000"],
+        )
+        self.assertEqual(their_addressing(mixed), ("2001:db8::1", "2001:db8::2", 179, 40000, "tcp"))
 
 
 if __name__ == "__main__":

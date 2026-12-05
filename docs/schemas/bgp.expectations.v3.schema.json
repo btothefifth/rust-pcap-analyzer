@@ -712,7 +712,7 @@
       "maximum": 4294967295
     },
     "data": {
-      "$comment": "Open data carried as its producer rendered it: any JSON value whose integers fit 32 bits; wider integers are decimal strings.",
+      "$comment": "Open data carried as its producer rendered it: any JSON value whose integers fit 32 bits; wider integers are decimal strings. An object in it has no schema or decoder_version member, the members by which a document names its own schema.",
       "anyOf": [
         {
           "type": [
@@ -740,7 +740,9 @@
           "properties": {
             "width_established": {
               "const": false
-            }
+            },
+            "schema": false,
+            "decoder_version": false
           }
         }
       ]

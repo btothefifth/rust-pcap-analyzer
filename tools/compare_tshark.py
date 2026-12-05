@@ -40,6 +40,7 @@ TSHARK_FIELDS = [
     "frame.cap_len",
     "frame.len",
     "frame.time_epoch",
+    "frame.protocols",
     "ip.src",
     "ip.dst",
     "ipv6.src",
@@ -119,10 +120,15 @@ def addressing(packet: dict) -> tuple | None:
 def their_addressing(row: dict[str, list[str]]) -> tuple | None:
     """tshark's innermost endpoints and transport, or None without IP addresses.
 
-    tshark lists every IP layer of a tunnel; this tool reports the innermost.
+    tshark lists every IP layer of a tunnel; this tool reports the innermost. The
+    layer order (`frame.protocols`, for example `eth:ethertype:ip:gre:ipv6:tcp`)
+    says which family that is.
     """
-    source = (row["ip.src"] or row["ipv6.src"])[-1:]
-    destination = (row["ip.dst"] or row["ipv6.dst"])[-1:]
+    layers = [layer for layer in ":".join(row["frame.protocols"]).split(":") if layer]
+    families = [layer for layer in layers if layer in ("ip", "ipv6")]
+    family = families[-1] if families else ("ip" if row["ip.src"] else "ipv6")
+    source = row[f"{family}.src"][-1:]
+    destination = row[f"{family}.dst"][-1:]
     if not (source and destination):
         return None
     transport = "tcp" if row["tcp.srcport"] else "udp" if row["udp.srcport"] else None
@@ -156,7 +162,7 @@ def compare(capture: Path, bin_dir: Path, scratch: Path) -> dict:
     ours = snapshot(bin_dir, capture)
     # A fresh directory of this run's own: nothing already in the scratch
     # directory is reused or removed.
-    owned = Path(tempfile.mkdtemp(dir=scratch, prefix=f"{capture.stem}-"))
+    owned = Path(tempfile.mkdtemp(dir=scratch, prefix="capture-"))
     try:
         events = depth(bin_dir, capture, owned / "depth")
     finally:

@@ -1220,6 +1220,14 @@ impl VerifiedStore {
     }
     /// The caller's peer relationship of an imported store (a captured store
     /// refuses one when it is opened).
+    pub fn peer_relationship(&self) -> Option<bgp::PeerRelationship> {
+        match &self.kind {
+            KindEvidence::Imported {
+                peer_relationship, ..
+            } => *peer_relationship,
+            KindEvidence::Captured { .. } => None,
+        }
+    }
     /// Summary rows cite witnesses without their observations' issues, so an
     /// output built from them would drop the `session_state_not_observed`
     /// label of a route decoded under `SessionContext::MrtSubtype`.
@@ -1234,14 +1242,6 @@ impl VerifiedStore {
                 "a session-context replay is readable only as full evidence",
             )),
             _ => Ok(()),
-        }
-    }
-    pub fn peer_relationship(&self) -> Option<bgp::PeerRelationship> {
-        match &self.kind {
-            KindEvidence::Imported {
-                peer_relationship, ..
-            } => *peer_relationship,
-            KindEvidence::Captured { .. } => None,
         }
     }
     pub fn policy(

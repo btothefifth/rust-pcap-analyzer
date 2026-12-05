@@ -4,7 +4,6 @@ These are review references, not a claim that every supported behavior has passe
 independent conformance testing. Protocol depth is specified by the implementation
 matrix and emitted unsupported/incomplete states.
 
-- Reviewed base revision: `b3282abb677431e21923ea1321d1fbbc2ff08989`.
 - PCAP / PCAPNG: https://www.tcpdump.org/manpages/pcap-savefile.5.html and https://github.com/pcapng/pcapng (the specification project); original root parser is reused.
 - TCP: https://www.rfc-editor.org/rfc/rfc9293 ; original conservative offline tracker is reused, not claimed to emulate every endpoint.
 - IPv6 / fragmentation: https://www.rfc-editor.org/rfc/rfc8200

@@ -10,8 +10,9 @@ prints one JSON line per command: wall seconds, MiB/s and peak resident memory.
 
 `check` is the gate step: it generates a small capture, runs every capture analyzer and
 fails if any exits abnormally, exceeds its peak-memory ceiling or writes less than it
-read. The ceilings are about twice what the figures in docs/STATUS.md show for this one
-capture size, so they catch a change that makes memory grow with the input, not noise.
+read. The ceilings are about twice what these commands use on that one capture size, so
+they catch a large memory regression at that size, not noise. Growth with the input
+shows only in `run` figures across sizes (docs/STATUS.md).
 
     python3 -m scripts.bench generate OUT.pcap --mib 256
     python3 -m scripts.bench run --bin target/release --scratch DIR CAPTURE [--mrt FILE]...
