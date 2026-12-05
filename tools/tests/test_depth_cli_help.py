@@ -24,7 +24,7 @@ class DepthCliHelpTests(unittest.TestCase):
         help_detail = source[start:end]
         self.assertEqual(
             hashlib.sha256(help_detail.encode("utf-8")).hexdigest(),
-            "abc178f093531ad5c6659b27d22739d2d790442227cd52fcc98344f8d02514d9",
+            "a02ab1a526a42d60e17ddc27386f412f753a7b88e9d30d50cc35ce99c981d248",
         )
         for selector in (
             "bgp query STORE",
@@ -34,6 +34,9 @@ class DepthCliHelpTests(unittest.TestCase):
             "bgp changes STORE",
             "bgp expectations STORE",
             "--comparison-fields legacy-v1|per-field-v2",
+            "--session-context observed|mrt-subtype",
+            "--other-session-context observed|mrt-subtype",
+            "--max-record-fields N",
         ):
             self.assertIn(selector, help_detail)
 
