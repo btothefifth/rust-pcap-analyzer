@@ -255,6 +255,7 @@ impl AnalyzerPlugin for Builtin {
             Kind::Iec104 => matches!(
                 code,
                 "truncated_iec104_apdu"
+                    | "iec104_application_bytes"
                     | "invalid_iec104_apci"
                     | "invalid_iec104_control"
                     | "truncated_iec104_asdu"
@@ -659,7 +660,11 @@ impl Framer {
                     }
                 }
                 Kind::Iec104 => {
-                    emit_iec104(&raw, at, self.boundary, out, &self.limits)?;
+                    if raw.len() > out.native().max_application_bytes {
+                        out.issue("iec104", "iec104_application_bytes", &raw)?;
+                    } else {
+                        emit_iec104(&raw, at, self.boundary, out, &self.limits)?;
+                    }
                 }
                 Kind::Smb => {
                     out.message(

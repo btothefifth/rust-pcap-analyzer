@@ -520,6 +520,11 @@
       "path": "iec104_session.pcap",
       "bytes": 1405,
       "sha256": "4fd83f1d211ba59cff56a73d0cabb2996d4cead2eeb229086c849e830444c337"
+    },
+    {
+      "path": "iec104_incomplete.pcap",
+      "bytes": 631,
+      "sha256": "a6a78b28e7526ec998ecbcf582e44f2f9eb8c234cd9907119aebee392476cc0f"
     }
   ],
   "rights": "original synthetic test bytes; MIT project license",

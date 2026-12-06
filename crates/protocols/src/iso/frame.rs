@@ -44,12 +44,17 @@ pub fn s7(b: &[u8]) -> Result<Frame> {
     let kind = b[5] & 0xf0;
     match kind {
         0xe0 | 0xd0 => {
-            if cp < 6 || (b[5] & 0x0f) != 0 || at != n {
+            if cp < 6 || (b[5] & 0x0f) != 0 {
                 return Err(bad("cotp", "invalid COTP connection TPDU"));
             }
             validate_cotp_params(&b[11..at])?;
             let mut d = Frame::new(n).num("tpdu_type", u64::from(kind), 5, 6);
             d.issues.push("cotp_connection_control_parameters_opaque");
+            // RFC 1006 lets CR and CC TPDUs carry initial user data after
+            // the header; it is kept opaque.
+            if at < n {
+                d.issues.push("cotp_connection_user_data_opaque");
+            }
             return Ok(d);
         }
         0x80 | 0xc0 => {
@@ -161,6 +166,14 @@ mod tests {
             0x03, 0x00, 0x00, 0x0e, 0x09, 0xd0, 0x00, 0x01, 0x00, 0x02, 0x00, 0xc0, 0x01, 0x0a,
         ];
         assert_eq!(s7(&cc).expect("COTP CC").consumed, cc.len());
+
+        // A CR whose parameters are followed by user data.
+        let mut with_data = cr.to_vec();
+        with_data.extend_from_slice(&[0xaa, 0xbb]);
+        with_data[3] += 2;
+        let framed = s7(&with_data).expect("COTP CR with user data");
+        assert_eq!(framed.consumed, with_data.len());
+        assert!(framed.issues.contains(&"cotp_connection_user_data_opaque"));
 
         // COTP DT carrying non-S7 upper payload (e.g. ISO Session + Presentation + MMS).
         let iso_dt = [

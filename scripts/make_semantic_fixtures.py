@@ -194,6 +194,27 @@ def fixtures():
         )
         iec_seq[side] += len(apdu)
     result["iec104_session.pcap"] = pcap(iec_packets)
+    # IEC 104 evidence that must not pair: a C_SC_NA_1 activation framed whole
+    # but missing its command octet, its full confirmation, and a client APDU
+    # cut off at the end of the capture.
+    cut_packets = handshake(2404)
+    cut_seq = [1001, 5001]
+    cut_frames = [
+        (0, bytes.fromhex("680407000000")),  # STARTDT act
+        (1, bytes.fromhex("68040b000000")),  # STARTDT con
+        # C_SC_NA_1 act, CA=1, IOA=500; the SCO octet is missing.
+        (0, bytes.fromhex("680d000000002d0106000100f40100")),
+        # C_SC_NA_1 actcon, CA=1, IOA=500, SCO=0x01
+        (1, bytes.fromhex("680e000002002d0107000100f4010001")),
+        # The first four octets of a 16-octet APDU.
+        (0, bytes.fromhex("680e0200")),
+    ]
+    for side, apdu in cut_frames:
+        cut_packets.append(
+            tcp(apdu, cut_seq[side], cut_seq[1 - side], 0x18, reverse=bool(side), port=2404)
+        )
+        cut_seq[side] += len(apdu)
+    result["iec104_incomplete.pcap"] = pcap(cut_packets)
     return result
 
 

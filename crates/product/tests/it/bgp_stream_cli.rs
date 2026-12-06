@@ -1105,6 +1105,34 @@ fn shared_v3_chronology_handles_300_route_mp_reach_update_and_legacy_v2_option()
         .as_object()
         .is_some());
 
+    // An ASN-filtered window reads the v3 observation back, including its
+    // compact MP_REACH value, and matches the origin.
+    let ws_window = root.join("window-v3");
+    let mut window = window_args(
+        &store,
+        &ws_window,
+        "mrt-record",
+        "all-source-clocks",
+        0,
+        i128::from(i64::MAX),
+    );
+    replace_arg(&mut window, "--asn", "65001");
+    window.extend([
+        "--session-context".into(),
+        "mrt-subtype".into(),
+        "--max-record-fields".into(),
+        "65536".into(),
+    ]);
+    let out = cli(window);
+    assert_eq!(
+        out.code,
+        Some(0),
+        "v3 window failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let (rows, _, _) = validate_export(&root, "window-v3");
+    assert_eq!(rows.len(), 1);
+
     // Verify --evidence-format legacy-v2 still emits evidence-row.v3 / route-evidence.v2.
     let small_bytes = [peer_table(10, 9, 65551), rib(20, 19, 1, 65551, false)].concat();
     let small_store = import_source(&root, "small", &small_bytes, "collector-small");

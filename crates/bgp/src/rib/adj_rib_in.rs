@@ -494,7 +494,17 @@ impl AdjRibIn {
     ) -> Result<PreparedRibEvent> {
         validate_event(&event, &self.limits)?;
         let mut new_attrs: Vec<NewInternedAttr> = Vec::new();
+        let mut new_by_digest: BTreeMap<[u8; 32], Vec<usize>> = BTreeMap::new();
         let mut attr_pool_growth = 0usize;
+        // Hashing an attribute value and comparing it with each candidate of
+        // its digest each read the whole value. It joins the event's admission
+        // below; here it is held to the per-event bound that an identical
+        // replay is also held to.
+        let mut intern_work = 0usize;
+        // The previous route's input allocations and what they interned to:
+        // routes of one update usually share one attribute value.
+        type Interned = (Arc<Json>, Arc<String>);
+        let mut previous: Option<(Interned, Interned)> = None;
         if let RibEventKind::Update(actions) = &mut event.kind {
             for action in actions.iter_mut() {
                 if let RibAction::Announce {
@@ -503,34 +513,53 @@ impl AdjRibIn {
                     ..
                 } = action
                 {
+                    if let Some(((a, id), (shared_attrs, shared_id))) = &previous {
+                        if Arc::ptr_eq(a, attributes) && Arc::ptr_eq(id, attribute_identity) {
+                            *attributes = Arc::clone(shared_attrs);
+                            *attribute_identity = Arc::clone(shared_id);
+                            continue;
+                        }
+                    }
+                    let size =
+                        charge_json(attributes).saturating_add(charge_text(attribute_identity));
+                    let read = |work: &mut usize| -> Result<()> {
+                        *work = work.saturating_add(size);
+                        if *work > self.limits.work {
+                            return Err(Error::limit("bgp_rib_budget"));
+                        }
+                        Ok(())
+                    };
+                    read(&mut intern_work)?;
+                    let input = (Arc::clone(attributes), Arc::clone(attribute_identity));
                     let digest = hash_attributes(attribute_identity, attributes);
-                    let existing = self
-                        .attr_pool
-                        .get(&digest)
-                        .and_then(|bucket| {
-                            bucket.iter().find(|(a, id, _)| {
-                                **id == **attribute_identity && **a == **attributes
-                            })
-                        })
-                        .map(|(a, id, _)| (Arc::clone(a), Arc::clone(id)))
-                        .or_else(|| {
-                            new_attrs
-                                .iter()
-                                .find(|(d, a, id, _)| {
-                                    *d == digest
-                                        && **id == **attribute_identity
-                                        && **a == **attributes
-                                })
-                                .map(|(_, a, id, _)| (Arc::clone(a), Arc::clone(id)))
-                        });
+                    let mut existing = None;
+                    for (a, id, _) in self.attr_pool.get(&digest).into_iter().flatten() {
+                        read(&mut intern_work)?;
+                        if **id == **attribute_identity && **a == **attributes {
+                            existing = Some((Arc::clone(a), Arc::clone(id)));
+                            break;
+                        }
+                    }
+                    if existing.is_none() {
+                        for &index in new_by_digest.get(&digest).into_iter().flatten() {
+                            read(&mut intern_work)?;
+                            let (_, a, id, _) = &new_attrs[index];
+                            if **id == **attribute_identity && **a == **attributes {
+                                existing = Some((Arc::clone(a), Arc::clone(id)));
+                                break;
+                            }
+                        }
+                    }
                     if let Some((shared_attrs, shared_id)) = existing {
                         *attributes = shared_attrs;
                         *attribute_identity = shared_id;
                     } else {
-                        let charge = NODE
-                            .saturating_add(charge_json(attributes))
-                            .saturating_add(charge_text(attribute_identity));
+                        let charge = NODE.saturating_add(size);
                         attr_pool_growth = attr_pool_growth.saturating_add(charge);
+                        new_by_digest
+                            .entry(digest)
+                            .or_default()
+                            .push(new_attrs.len());
                         new_attrs.push((
                             digest,
                             Arc::clone(attributes),
@@ -538,6 +567,10 @@ impl AdjRibIn {
                             charge,
                         ));
                     }
+                    previous = Some((
+                        input,
+                        (Arc::clone(attributes), Arc::clone(attribute_identity)),
+                    ));
                 }
             }
         }
@@ -555,7 +588,8 @@ impl AdjRibIn {
         let label = (session.clone(), event.record_id.clone());
         let mut admission = event_size
             .saturating_add(attr_pool_growth)
-            .saturating_mul(3);
+            .saturating_mul(3)
+            .saturating_add(intern_work);
         let mut conflict = false;
         let mut diagnostics = self.diagnostics;
         if let Some(records) = self.record_index.get(&label) {
@@ -2555,6 +2589,69 @@ mod prepared_transaction_tests {
         ));
         rib.commit(plan);
         assert!(rib.prepare(drift).unwrap().continuity_effect().is_none());
+    }
+
+    #[test]
+    fn interning_charges_each_hash_and_comparison_of_an_unshared_value() {
+        const ROUTES: u32 = 64;
+        let attrs = Json::object([
+            ("origin", 0u32.into()),
+            ("next_hop", "192.0.2.1".into()),
+            ("communities", Json::array((0..32u32).map(Json::from))),
+        ]);
+        let identity = "sha256:interned".to_string();
+        let size = charge_json(&attrs).saturating_add(charge_text(&identity));
+        let event = |shared: bool| {
+            let one = (Arc::new(attrs.clone()), Arc::new(identity.clone()));
+            let mut event = update("upd");
+            event.kind = RibEventKind::Update(
+                (0..ROUTES)
+                    .map(|n| RibAction::Announce {
+                        prefix: Prefix::<String> {
+                            afi: 1,
+                            safi: 1,
+                            length: 24,
+                            address: format!("10.0.{n}.0"),
+                        },
+                        path_id: Some(PathId::Absent),
+                        attributes: if shared {
+                            Arc::clone(&one.0)
+                        } else {
+                            Arc::new(attrs.clone())
+                        },
+                        attribute_identity: if shared {
+                            Arc::clone(&one.1)
+                        } else {
+                            Arc::new(identity.clone())
+                        },
+                    })
+                    .collect(),
+            );
+            event
+        };
+        let limits = Limits {
+            active: 1024,
+            elements: 8192,
+            ..Limits::default()
+        };
+        let work = |shared: bool, limits: Limits| {
+            let mut rib = AdjRibIn::for_embedded_projection(limits).unwrap();
+            rib.apply(event(shared)).map(|_| rib.accounted_work())
+        };
+        let shared = work(true, limits.clone()).unwrap();
+        let unshared = work(false, limits.clone()).unwrap();
+        // Each unshared route after the first is hashed and compared once.
+        let floor = usize::try_from(ROUTES - 1).unwrap() * 2 * size;
+        assert!(
+            unshared - shared >= floor,
+            "unshared {unshared} shared {shared} floor {floor}"
+        );
+        let tight = Limits {
+            work: unshared - 1,
+            ..limits
+        };
+        assert!(work(true, tight.clone()).is_ok());
+        assert_eq!(work(false, tight).unwrap_err().field, "bgp_rib_budget");
     }
 
     #[test]

@@ -424,3 +424,104 @@ pub fn visit_verified_path<F: FnMut(StreamEvent<'_>) -> Result<()>>(
         visitor,
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rib::candidate_state::Observation;
+
+    /// One BGP4MP MESSAGE_AS4 record carrying an UPDATE that announces three
+    /// IPv4 prefixes with one set of path attributes.
+    fn three_prefix_update() -> Vec<u8> {
+        let mut attributes = vec![0x40, 1, 1, 0, 0x40, 2, 6, 2, 1];
+        attributes.extend_from_slice(&65001u32.to_be_bytes());
+        attributes.extend_from_slice(&[0x40, 3, 4, 192, 0, 2, 9]);
+        let mut update = 0u16.to_be_bytes().to_vec();
+        update.extend_from_slice(&u16::try_from(attributes.len()).unwrap().to_be_bytes());
+        update.extend_from_slice(&attributes);
+        for third in 0..3u8 {
+            update.extend_from_slice(&[24, 198, 51, third]);
+        }
+        let mut message = vec![0xff; 16];
+        message.extend_from_slice(&u16::try_from(19 + update.len()).unwrap().to_be_bytes());
+        message.push(2);
+        message.extend_from_slice(&update);
+        let mut body = Vec::new();
+        body.extend_from_slice(&65001u32.to_be_bytes());
+        body.extend_from_slice(&65000u32.to_be_bytes());
+        body.extend_from_slice(&[0, 1, 0, 1, 198, 51, 100, 1, 198, 51, 100, 2]);
+        body.extend_from_slice(&message);
+        let mut record = 1_700_000_000u32.to_be_bytes().to_vec();
+        record.extend_from_slice(&16u16.to_be_bytes());
+        record.extend_from_slice(&4u16.to_be_bytes());
+        record.extend_from_slice(&u32::try_from(body.len()).unwrap().to_be_bytes());
+        record.extend_from_slice(&body);
+        record
+    }
+
+    #[test]
+    fn routes_read_back_from_shared_attributes_share_them() {
+        let source = three_prefix_update();
+        let limits = MrtStreamLimits::default();
+        let mut stored = Vec::new();
+        store::write_stream(
+            &mut source.as_slice(),
+            &mut stored,
+            u64::try_from(source.len()).unwrap(),
+            crate::import::mrt::container::MrtSource {
+                source_id: "collector-a".into(),
+                checkpoint_id: "dump-1".into(),
+            },
+            &limits,
+        )
+        .unwrap();
+        let deep = crate::budget::Profile::default().state().unwrap();
+        let options = MrtReplayOptions {
+            session_context: crate::model::status::SessionContext::MrtSubtype,
+            evidence_layout: crate::store::mrt_blob::EvidenceLayout::SharedV3,
+            ..MrtReplayOptions::default()
+        };
+        let mut observations = Vec::new();
+        visit_verified(
+            &mut std::io::Cursor::new(stored),
+            &limits,
+            &deep,
+            &options,
+            |event| {
+                if let Some(observation) = event.observation {
+                    observations.push(observation.clone());
+                }
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(observations.len(), 1);
+        let observation = Observation::from_normalized(&observations[0], None, &deep).unwrap();
+        let routes = observation.routes();
+        assert_eq!(routes.len(), 3);
+        for route in &routes[1..] {
+            assert!(std::ptr::eq(routes[0].attributes(), route.attributes()));
+            assert!(std::ptr::eq(
+                routes[0].attribute_identity(),
+                route.attribute_identity()
+            ));
+        }
+        // The candidate-state and replay-feed documents carry route-evidence.v2.
+        let mut state = crate::rib::candidate_state::CandidateState::new(deep.clone()).unwrap();
+        assert_eq!(
+            state.apply(observation).unwrap_err().field,
+            "bgp_state_route_evidence"
+        );
+        assert_eq!(
+            crate::analysis::replay::FeedRecord::from_normalized(
+                0,
+                &observations[0],
+                crate::analysis::association::Coverage::DeclaredComplete,
+                &deep,
+            )
+            .unwrap_err()
+            .field,
+            "bgp_replay_route_evidence"
+        );
+    }
+}

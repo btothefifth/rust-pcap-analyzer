@@ -75,6 +75,13 @@ impl FeedRecord {
         let mut guard = Guard::new(limits);
         guard.measure(value, limits.input_bytes)?;
         let observation = Observation::from_normalized(value, None, limits)?;
+        if observation.shared_layout() {
+            return Err(bad(
+                "bgp_replay_route_evidence",
+                0,
+                "a replay feed carries route-evidence.v2 observations",
+            ));
+        }
         let record_id = &observation.source().record_id;
         if record_id.trim().is_empty()
             || record_id.len() > limits.input_bytes.min(1024)

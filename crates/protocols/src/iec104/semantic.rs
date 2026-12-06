@@ -75,6 +75,31 @@ pub(crate) fn asdu_shape(ty: u8) -> Option<(usize, &'static str, usize)> {
     })
 }
 
+/// Whether an I-format APDU's ASDU decodes completely: a known type, at least
+/// one object, no sequential address overflow, and exactly the bytes its
+/// objects need. The same stops as [`decode_report`], without building fields.
+pub(crate) fn asdu_complete(apdu: &[u8]) -> bool {
+    if apdu.len() < 12 {
+        return false;
+    }
+    let count = usize::from(apdu[7] & 0x7f);
+    let sequential = apdu[7] & 0x80 != 0;
+    let Some((width, _, time)) = asdu_shape(apdu[6]) else {
+        return false;
+    };
+    if count == 0 {
+        return false;
+    }
+    let object = width + time;
+    let expected = if sequential {
+        12 + 3 + count * object
+    } else {
+        12 + count * (3 + object)
+    };
+    expected == apdu.len()
+        && (!sequential || uint(apdu, 12, 3, true) + (count as u64 - 1) <= 0x00ff_ffff)
+}
+
 /// Sign-extend a 7-bit VTI value (`-64..=63`) from bits 0..=6.
 pub(crate) fn vti_signed(byte: u8) -> i64 {
     let raw = byte & 0x7f;

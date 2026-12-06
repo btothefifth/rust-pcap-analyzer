@@ -41,6 +41,9 @@ pub(crate) struct ReplayState {
     session_index: BTreeMap<String, usize>,
     session_buckets: BTreeMap<SessionBucketKey, Vec<usize>>,
     sessions_retained: usize,
+    // Logical bytes of the two session indexes: their owned keys, entries and
+    // bucket slots.
+    index_retained: usize,
     peer_relationship: Option<PeerRelationship>,
     session_context: SessionContext,
     evidence_layout: crate::store::mrt_blob::EvidenceLayout,
@@ -82,6 +85,7 @@ impl ReplayState {
             .capacity()
             .checked_mul(std::mem::size_of::<ImportedSession>())
             .and_then(|n| n.checked_add(self.sessions_retained))
+            .and_then(|n| n.checked_add(self.index_retained))
             .and_then(|n| n.checked_add(self.continuity_retained))
             .ok_or_else(|| Error::limit("bgp_mrt_sessions_retained"))?;
         if bytes > limits.retained_bytes {
@@ -111,6 +115,7 @@ impl ReplayState {
             session_index: BTreeMap::new(),
             session_buckets: BTreeMap::new(),
             sessions_retained: 0,
+            index_retained: 0,
             peer_relationship,
             session_context,
             evidence_layout,
@@ -131,6 +136,39 @@ impl ReplayState {
         event: &Bgp4mpEvent,
         opaque_gap: Option<&ImportContinuityCut>,
         limits: &Limits,
+    ) -> Result<(Vec<ImportContinuityCut>, usize)> {
+        let mut undo = ContinuityUndo {
+            count: self.continuity_context_count,
+            retained: self.continuity_retained,
+            ..ContinuityUndo::default()
+        };
+        let result = self.logged_continuity_cuts(
+            batch,
+            record_index,
+            record,
+            event,
+            opaque_gap,
+            limits,
+            &mut undo,
+        );
+        if result.is_err() {
+            undo.restore(self);
+        }
+        result
+    }
+
+    /// [`Self::continuity_cuts`], logging each change to the state in `undo`
+    /// so a failure part way through leaves the state as it was.
+    #[allow(clippy::too_many_arguments)]
+    fn logged_continuity_cuts(
+        &mut self,
+        batch: &MrtBatch,
+        record_index: usize,
+        record: &MrtRecord,
+        event: &Bgp4mpEvent,
+        opaque_gap: Option<&ImportContinuityCut>,
+        limits: &Limits,
+        undo: &mut ContinuityUndo,
     ) -> Result<(Vec<ImportContinuityCut>, usize)> {
         self.retained_bytes(limits)?;
         // Retention walks JSON nodes and reads string/capacity lengths; it does
@@ -192,10 +230,12 @@ impl ReplayState {
                     self.continuity_context_count += 1;
                 }
                 self.continuity_retained = self.continuity_retained - old_bytes + bytes;
-                self.continuity_contexts
+                let replaced = self
+                    .continuity_contexts
                     .entry(context.session.clone())
                     .or_default()
-                    .insert(partition, (context, bytes));
+                    .insert(partition.clone(), (context.clone(), bytes));
+                undo.context = Some((context.session, partition, replaced));
                 // Only an actual generation advance retires pending negative
                 // evidence. ASN/interface enrichment is not a fresh generation.
                 if self.sessions[index]
@@ -203,19 +243,23 @@ impl ReplayState {
                     .is_some_and(|old| old != next)
                 {
                     if let Some(partitions) = self.continuity_contexts.get_mut(session) {
+                        let generations =
+                            &mut undo.generations.insert((session.to_owned(), Vec::new())).1;
                         for (context, _) in partitions.values_mut() {
                             charge_cut_work(&mut work, session.len() + 1)?;
+                            generations.push(context.generation);
                             context.generation = next;
                         }
                     }
                     for direction in [None, Some(0), Some(1)] {
-                        if let Some(old) =
-                            self.pending_cuts.remove(&(session.to_owned(), direction))
-                        {
+                        let key = (session.to_owned(), direction);
+                        if let Some(old) = self.pending_cuts.remove(&key) {
                             self.continuity_retained -= old.retained_bytes(session);
+                            undo.removed_pending.push((key, old));
                         }
                     }
                 }
+                undo.session_generation = Some((index, self.sessions[index].continuity_generation));
                 self.sessions[index].continuity_generation = Some(next);
             }
         }
@@ -467,7 +511,8 @@ impl ReplayState {
             self.admit_continuity_retained(0, bytes + cut_bytes, limits, &mut work)?;
             charge_cut_work(&mut work, bytes)?;
             self.continuity_retained += bytes;
-            self.pending_cuts.insert(session, origin);
+            let replaced = self.pending_cuts.insert(session.clone(), origin);
+            undo.inserted_pending.push((session, replaced));
         }
         Ok((cuts, work.used()))
     }
@@ -584,6 +629,65 @@ impl ReplayState {
             .filter(|n| *n <= limits.retained_bytes)
             .ok_or_else(|| Error::limit("bgp_mrt_continuity_retained"))?;
         Ok(())
+    }
+}
+
+type PendingKey = (String, Option<u8>);
+type ContinuityEntry = (ImportContext, usize);
+
+/// The changes [`ReplayState::continuity_cuts`] made, in the order it made
+/// them, so a failed call can put them back.
+#[derive(Default)]
+struct ContinuityUndo {
+    count: usize,
+    retained: usize,
+    /// The partition inserted for the record's session and the value it replaced.
+    context: Option<(String, ImportPartition, Option<ContinuityEntry>)>,
+    /// The session's partition generations before an advance, in map order.
+    generations: Option<(String, Vec<u64>)>,
+    removed_pending: Vec<(PendingKey, PendingContinuityCut)>,
+    session_generation: Option<(usize, Option<u64>)>,
+    inserted_pending: Vec<(PendingKey, Option<PendingContinuityCut>)>,
+}
+
+impl ContinuityUndo {
+    fn restore(self, state: &mut ReplayState) {
+        for (key, replaced) in self.inserted_pending.into_iter().rev() {
+            match replaced {
+                Some(cut) => state.pending_cuts.insert(key, cut),
+                None => state.pending_cuts.remove(&key),
+            };
+        }
+        if let Some((index, generation)) = self.session_generation {
+            state.sessions[index].continuity_generation = generation;
+        }
+        for (key, cut) in self.removed_pending {
+            state.pending_cuts.insert(key, cut);
+        }
+        if let Some((session, generations)) = self.generations {
+            if let Some(partitions) = state.continuity_contexts.get_mut(&session) {
+                for ((context, _), generation) in partitions.values_mut().zip(generations) {
+                    context.generation = generation;
+                }
+            }
+        }
+        if let Some((session, partition, replaced)) = self.context {
+            if let Some(partitions) = state.continuity_contexts.get_mut(&session) {
+                match replaced {
+                    Some(value) => {
+                        partitions.insert(partition, value);
+                    }
+                    None => {
+                        partitions.remove(&partition);
+                        if partitions.is_empty() {
+                            state.continuity_contexts.remove(&session);
+                        }
+                    }
+                }
+            }
+        }
+        state.continuity_context_count = self.count;
+        state.continuity_retained = self.retained;
     }
 }
 
@@ -1689,6 +1793,17 @@ fn resolve_session(
         .try_reserve(1)
         .map_err(|_| Error::limit("bgp_mrt_active_sessions"))?;
     let index = state.sessions.len();
+    let mut index_charge =
+        id.len() + std::mem::size_of::<(String, usize)>() + std::mem::size_of::<usize>();
+    if !state.session_buckets.contains_key(&bucket_key) {
+        let (a, b, _, c, d) = &bucket_key;
+        index_charge += a.len()
+            + b.len()
+            + c.len()
+            + d.len()
+            + std::mem::size_of::<(SessionBucketKey, Vec<usize>)>();
+    }
+    state.index_retained = state.index_retained.saturating_add(index_charge);
     state.sessions.push(ImportedSession {
         id: id.clone(),
         identity: incoming,
@@ -2527,6 +2642,100 @@ mod continuity_budget_tests {
         );
         assert_eq!(replay.event.status, ParseStatus::Rejected);
         (batch, state, replay.event)
+    }
+
+    #[test]
+    fn session_indexes_are_charged_once_per_new_session() {
+        let (batch, mut state, _) = fixture();
+        let id_len = state.sessions[0].id.len();
+        let charged = state.index_retained;
+        assert!(
+            charged
+                >= id_len
+                    + std::mem::size_of::<(String, usize)>()
+                    + std::mem::size_of::<(SessionBucketKey, Vec<usize>)>(),
+            "the session key and the new bucket are both charged"
+        );
+        let without_index = state.retained_bytes(&Limits::default()).unwrap() - charged;
+        let limits = Limits {
+            retained_bytes: without_index + charged - 1,
+            ..Limits::default()
+        };
+        assert!(state.retained_bytes(&limits).is_err());
+        let range = batch.bgp4mp_message_source_range(0).unwrap().unwrap();
+        replay_message_record(
+            &batch,
+            0,
+            &batch.records[0],
+            range,
+            &Limits::default(),
+            &mut state,
+        )
+        .unwrap();
+        assert_eq!(state.sessions.len(), 1);
+        assert_eq!(
+            state.index_retained, charged,
+            "a known session adds nothing"
+        );
+    }
+
+    fn continuity_state(state: &ReplayState) -> String {
+        format!(
+            "{} {} {:?} {:?} {:?}",
+            state.continuity_context_count,
+            state.continuity_retained,
+            state.continuity_contexts,
+            state
+                .pending_cuts
+                .iter()
+                .map(|(key, cut)| (key.clone(), cut.generation, cut.record_id.clone()))
+                .collect::<Vec<_>>(),
+            state
+                .sessions
+                .iter()
+                .map(|session| session.continuity_generation)
+                .collect::<Vec<_>>()
+        )
+    }
+
+    #[test]
+    fn a_refused_continuity_update_leaves_the_state_unchanged() {
+        let run = |state: &mut ReplayState, batch: &MrtBatch, event: &Bgp4mpEvent, limits| {
+            state
+                .continuity_cuts(batch, 0, &batch.records[0], event, None, &limits)
+                .map(|(cuts, work)| (cuts.len(), work))
+        };
+        let (batch, mut state, event) = fixture();
+        let before = continuity_state(&state);
+        let retained = state.retained_bytes(&Limits::default()).unwrap();
+        let (cuts, work) = run(&mut state, &batch, &event, Limits::default()).unwrap();
+        let after = continuity_state(&state);
+        let peak = state.retained_bytes(&Limits::default()).unwrap();
+        assert_ne!(before, after, "the call discovers a context");
+        let refusals = (0..work)
+            .map(|cap| Limits {
+                work: cap,
+                ..Limits::default()
+            })
+            .chain((retained..peak).map(|cap| Limits {
+                retained_bytes: cap,
+                ..Limits::default()
+            }));
+        let mut refused = 0;
+        for limits in refusals {
+            let (batch, mut state, event) = fixture();
+            if run(&mut state, &batch, &event, limits).is_ok() {
+                continue;
+            }
+            refused += 1;
+            assert_eq!(continuity_state(&state), before);
+            assert_eq!(
+                run(&mut state, &batch, &event, Limits::default()).unwrap(),
+                (cuts, work)
+            );
+            assert_eq!(continuity_state(&state), after);
+        }
+        assert!(refused > 0);
     }
 
     #[test]

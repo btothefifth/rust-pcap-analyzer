@@ -69,7 +69,6 @@
         "idle_timeout_ns",
         "dnp3_ports",
         "modbus_ports",
-        "iec104_ports",
         "limits"
       ],
       "properties": {

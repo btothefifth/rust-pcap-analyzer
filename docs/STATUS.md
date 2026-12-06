@@ -120,14 +120,19 @@ Fixed since the refactor:
 - `AdjRibIn` keeps one copy of each distinct path-attribute value and route
   scope, and each route refers to it. A RIB embedded in an import or a
   captured session follows its caller's retention limit (16 MiB by default)
-  instead of a fixed 8 MiB output limit. This does not move the captured-session
-  limit; see Not done.
+  instead of a fixed 8 MiB output limit. Hashing and comparing a route's
+  attributes count against the work limit, and routes that share one value
+  share its lookup. This does not move the captured-session limit; see Not
+  done.
 - `bgp chronology` and `bgp window` write `bgp.route-evidence.v3` and
   `bgp.evidence-row.v5` by default, which record an UPDATE's attributes once
   instead of once per route (`--evidence-format legacy-v2` writes the earlier
-  layout), and take `--max-rows`. An MRT stream replay finds a session by an
-  index and no longer charges work in proportion to the retained session bytes
-  for each row. On the RIPE RIS files below, every export that used to stop
+  layout), and take `--max-rows`. The candidate-state and replay-feed
+  documents still carry only `route-evidence.v2` and refuse a v3 observation.
+  An MRT stream replay finds a session by an index, counts that index in its
+  retained bytes, and no longer charges work in proportion to the retained
+  session bytes for each row. A continuity update refused by a limit leaves the
+  replay state as it was. On the RIPE RIS files below, every export that used to stop
   now completes: the updates file under the default context (335 MB of output
   in 3.8 s, where it stopped on `mrt_stream_work`), the same file under
   `--session-context mrt-subtype` (2.0 GB in 19 s, where it stopped at a
@@ -140,15 +145,21 @@ Fixed since the refactor:
   decode. Outputs are byte-identical (the goldens did not change).
 - The S7 framer reads the RFC 1006 COTP connection and disconnect TPDUs and
   non-S7 data TPDUs, so an S7 or MMS connection is recognised from its
-  handshake. The MMS depth decoder unwraps ISO 8327 session Connect and Accept
-  user data, so an MMS Initiate decodes, and the CIP depth decoder decodes the
-  request inside an Unconnected Send. The tshark comparison found all three.
+  handshake, including CR and CC TPDUs that carry user data (kept opaque).
+  The MMS depth decoder unwraps ISO 8327 session Connect and Accept user data,
+  so an MMS Initiate decodes, and the CIP depth decoder decodes the request
+  inside an Unconnected Send addressed to the Connection Manager; service 0x52
+  on any other object (a Logix Read Tag Fragmented) stays undecoded. The
+  tshark comparison found the first three.
 - IEC 60870-5-104 is a core protocol like DNP3 and Modbus/TCP: the snapshot
-  and stream engines decode its APCI and ASDUs (58 type identifiers), pair
+  and stream engines decode its APCI and ASDUs (59 type identifiers), pair
   U-format and command activation messages, take `--iec104-port` (2404 by
-  default) and are compared by the parity test. The ASDU decoder now reads the
-  single-command state from bit 0 only. The synthetic
-  `fixtures/semantics/iec104_session.pcap` covers it.
+  default) and are compared by the parity test. A command pairs only when its
+  ASDU decodes completely, a first boundary counts as verified only at stream
+  offset 0, and the stream engine applies `--application-bytes` per APDU. The
+  ASDU decoder reads the single-command state from bit 0 only. The synthetic
+  `fixtures/semantics/iec104_session.pcap` and `iec104_incomplete.pcap` cover
+  it.
 
 ## Measured
 

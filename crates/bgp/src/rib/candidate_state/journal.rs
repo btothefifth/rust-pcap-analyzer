@@ -21,6 +21,7 @@ use pcap_evidence_core::depth::{bad, Limits};
 use pcap_evidence_core::{json::Json, sha256, Error, Result};
 use std::collections::BTreeSet;
 use std::net::{Ipv4Addr, Ipv6Addr};
+use std::sync::Arc;
 
 impl Observation {
     pub fn from_normalized(
@@ -260,6 +261,7 @@ impl Observation {
             }
         }
         let mut routes = Vec::new();
+        let mut shared = SharedRouteValues::default();
         for raw in raw_routes {
             routes.push(parse_route(
                 raw,
@@ -268,6 +270,7 @@ impl Observation {
                 import_context.as_ref(),
                 shared_attrs,
                 validated_envelope_inventory,
+                &mut shared,
                 limits,
             )?);
         }
@@ -334,6 +337,7 @@ fn validate_imported_inventory<'a>(
     Ok((occurrences, length))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn parse_route(
     raw: &Json,
     kind: SourceKind,
@@ -341,6 +345,7 @@ fn parse_route(
     import_context: Option<&ImportContext>,
     shared_attrs: Option<&[Json]>,
     validated_envelope_inventory: Option<(&[Json], usize)>,
+    shared: &mut SharedRouteValues,
     limits: &Limits,
 ) -> Result<RouteObservation> {
     let action = RouteAction::from_name(text(member(raw, "action")?)?)
@@ -418,14 +423,15 @@ fn parse_route(
         ));
     }
     let is_v3 = shared_attrs.is_some();
-    let attributes = if let Some(table) = shared_attrs {
+    let (attributes, attributes_ref) = if let Some(table) = shared_attrs {
         let index = usize::try_from(number(member(raw, "attributes_ref")?)?)
             .map_err(|_| bad("bgp_state_schema", 0, "invalid attributes_ref"))?;
-        table
+        let attributes = table
             .get(index)
-            .ok_or_else(|| bad("bgp_state_schema", 0, "attributes_ref out of range"))?
+            .ok_or_else(|| bad("bgp_state_schema", 0, "attributes_ref out of range"))?;
+        (attributes, Some(index))
     } else {
-        member(raw, "attributes")?
+        (member(raw, "attributes")?, None)
     };
     object(attributes)?;
     let (ranges, extent) = if is_v3 {
@@ -485,7 +491,6 @@ fn parse_route(
             identity, &route_key, attributes, ranges, kind, is_v3, limits,
         )?,
     };
-    let mut types = BTreeSet::new();
     let identity_incomplete = match &semantic_identity {
         // Older v1 route envelopes do not carry the additive identity sidecar.
         // Their historical replay/cursor commitments and candidate semantics
@@ -498,6 +503,62 @@ fn parse_route(
         },
     };
     let mut ambiguous_attributes = action == RouteAction::Announce && identity_incomplete;
+    // A v3 observation's routes share one occurrence inventory and refer to
+    // shared attribute values: check and canonicalize each once, and let the
+    // routes share the results, so retained memory and work do not grow with
+    // the route count times the attribute size.
+    let cached = if is_v3 {
+        shared.occurrences.clone()
+    } else {
+        None
+    };
+    let (attribute_identity, ranges_ambiguous) = match cached {
+        Some(cached) => cached,
+        None => {
+            let computed = occurrence_identity(ranges, extent)?;
+            if is_v3 {
+                shared.occurrences = Some(computed.clone());
+            }
+            computed
+        }
+    };
+    ambiguous_attributes |= ranges_ambiguous;
+    let attributes = match attributes_ref {
+        Some(index) => Arc::clone(
+            shared
+                .attributes
+                .entry(index)
+                .or_insert_with(|| Arc::new(canonical(attributes))),
+        ),
+        None => Arc::new(canonical(attributes)),
+    };
+    Ok(RouteObservation {
+        prefix,
+        path_id,
+        action,
+        attributes,
+        attribute_identity,
+        semantic_identity,
+        field_start,
+        field_end,
+        ambiguous_attributes,
+    })
+}
+
+/// Shared values of one v3 observation's routes: its checked occurrence
+/// identity and each canonical shared attribute value, by `attributes_ref`.
+#[derive(Default)]
+pub(super) struct SharedRouteValues {
+    occurrences: Option<(Arc<Json>, bool)>,
+    attributes: std::collections::BTreeMap<usize, Arc<Json>>,
+}
+
+/// The canonical identity of every attribute occurrence, after checking each
+/// range against the evidence extent, and whether any occurrence leaves the
+/// attributes ambiguous.
+fn occurrence_identity(ranges: &[Json], extent: usize) -> Result<(Arc<Json>, bool)> {
+    let mut types = BTreeSet::new();
+    let mut ambiguous_attributes = false;
     let mut identities = Vec::new();
     for range in ranges {
         let code = byte(member(range, "type")?)?;
@@ -558,17 +619,7 @@ fn parse_route(
                 .collect(),
         )));
     }
-    Ok(RouteObservation {
-        prefix,
-        path_id,
-        action,
-        attributes: canonical(attributes),
-        attribute_identity: Json::Array(identities),
-        semantic_identity,
-        field_start,
-        field_end,
-        ambiguous_attributes,
-    })
+    Ok((Arc::new(Json::Array(identities)), ambiguous_attributes))
 }
 
 fn validate_semantic_identity(
@@ -1209,16 +1260,31 @@ fn validate_imported_occurrence_values(
                 None
             }
             14 | 15 => {
-                let known = if code == 14 {
-                    optional_member(decoded, "next_hop")?.is_some()
-                } else {
-                    matches!(decoded, Json::Array(_))
-                };
+                // The shared-attribute layout (route-evidence.v3) records an MP
+                // value as its next hop and prefix count
+                // (`compact_mp_decoded`); the v2 layout records every prefix.
+                let compact = matches!(decoded, Json::Object(_))
+                    && optional_member(decoded, "prefix_count")?.is_some();
+                let known = compact
+                    || if code == 14 {
+                        optional_member(decoded, "next_hop")?.is_some()
+                    } else {
+                        matches!(decoded, Json::Array(_))
+                    };
                 if known {
                     let mut matched = false;
                     for add_path in [false, true] {
                         match crate::wire::source_mp_value(&value, code, add_path, limits) {
-                            Ok(source) => matched |= canonical(&source) == canonical(decoded),
+                            Ok(source) => {
+                                let projected = if compact {
+                                    crate::render::route_evidence_v2::compact_mp_decoded(
+                                        code, &source,
+                                    )
+                                } else {
+                                    source
+                                };
+                                matched |= canonical(&projected) == canonical(decoded)
+                            }
                             Err(error)
                                 if error.code == pcap_evidence_core::ErrorCode::LimitExceeded =>
                             {
@@ -1783,4 +1849,83 @@ pub(super) fn optional_member<'a>(v: &'a Json, name: &str) -> Result<Option<&'a 
         .iter()
         .find(|(key, _)| *key == name)
         .map(|(_, value)| value))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// One imported MP occurrence at offset 23 of a message, as the importer
+    /// records it, with `decoded` replaced by the given projection.
+    fn mp_range(code: u8, value: &[u8], decoded: Json) -> Json {
+        let end = 23 + 4 + value.len();
+        Json::object([
+            ("type", Json::int(code)),
+            ("flags", Json::int(0x90u8)),
+            ("start", Json::int(23usize)),
+            ("value_start", Json::int(27usize)),
+            ("value_end", Json::int(end)),
+            ("end", Json::int(end)),
+            (
+                "value_hex",
+                Json::string(pcap_evidence_core::hex::encode(value)),
+            ),
+            ("sha256", Json::string(sha256::hex(&sha256::digest(value)))),
+            (
+                "validation",
+                Json::object([("length_valid", Json::Bool(true))]),
+            ),
+            ("decoded", decoded),
+        ])
+    }
+
+    fn check(code: u8, value: &[u8], decoded: Json) -> Result<()> {
+        let range = mp_range(code, value, decoded);
+        validate_imported_occurrence_values(&[range], 23 + 4 + value.len(), &Limits::default())
+    }
+
+    #[test]
+    fn compact_mp_values_are_checked_against_the_raw_attribute() {
+        let limits = Limits::default();
+        // MP_REACH: IPv6 unicast, one next hop, two /48 prefixes.
+        let mut reach = vec![0, 2, 1, 16];
+        reach.extend_from_slice(&[0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]);
+        reach.push(0);
+        for i in 0..2u8 {
+            reach.extend_from_slice(&[48, 0x20, 0x01, 0x0d, 0xb8, 0, i]);
+        }
+        let full = crate::wire::source_mp_value(&reach, 14, false, &limits).unwrap();
+        let compact = crate::render::route_evidence_v2::compact_mp_decoded(14, &full);
+        check(14, &reach, full.clone()).unwrap();
+        check(14, &reach, compact.clone()).unwrap();
+        let Json::Object(mut fields) = compact else {
+            panic!("compact MP_REACH is an object")
+        };
+        for (key, value) in &mut fields {
+            if *key == "prefix_count" {
+                *value = Json::int(3usize);
+            }
+        }
+        assert!(check(14, &reach, Json::Object(fields)).is_err());
+
+        // MP_UNREACH: the same two prefixes withdrawn.
+        let mut unreach = vec![0, 2, 1];
+        for i in 0..2u8 {
+            unreach.extend_from_slice(&[48, 0x20, 0x01, 0x0d, 0xb8, 0, i]);
+        }
+        let full = crate::wire::source_mp_value(&unreach, 15, false, &limits).unwrap();
+        check(15, &unreach, full.clone()).unwrap();
+        check(
+            15,
+            &unreach,
+            crate::render::route_evidence_v2::compact_mp_decoded(15, &full),
+        )
+        .unwrap();
+        assert!(check(
+            15,
+            &unreach,
+            Json::object([("prefix_count", Json::int(1usize))])
+        )
+        .is_err());
+    }
 }

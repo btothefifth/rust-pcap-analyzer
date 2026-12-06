@@ -213,6 +213,32 @@ class SchemaFiles(unittest.TestCase):
         value["length"] = 50
         self.assertTrue(packet_schema.errors(value))
 
+    def test_v2_documents_written_before_iec104_still_validate(self):
+        """IEC 104 joined analysis.v2 and event.v2 after documents were written
+        under those ids, so its port list is optional; older members stay required."""
+        analysis = schema("analysis.v2.schema.json")
+        report = json.loads(golden_stdout("snapshot/analyze/tests__fixtures__modbus_tcp-pcap.json"))
+        del report["config"]["iec104_ports"]
+        self.assertEqual(analysis.errors(report), [])
+        del report["config"]["modbus_ports"]
+        self.assertTrue(analysis.errors(report))
+
+        event = schema("event.v2.schema.json")
+        line_schema = event.root["$defs"]["line"]
+        start = next(
+            line
+            for line in map(
+                json.loads,
+                golden_stdout("stream/analyze/tests__fixtures__modbus_tcp-pcap.json").splitlines(),
+            )
+            if line["event"]["kind"] == "capture.start"
+        )
+        config = start["event"]["data"]["config"]
+        del config["iec104_ports"]
+        self.assertEqual(list(event.iter_errors(start, line_schema, "$")), [])
+        del config["modbus_ports"]
+        self.assertTrue(list(event.iter_errors(start, line_schema, "$")))
+
 
 class GateOutputs(unittest.TestCase):
     def test_a_malformed_ndjson_line_is_reported_not_skipped(self):

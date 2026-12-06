@@ -11,6 +11,7 @@ from tools.compare_tshark import (
     parse_fields,
     their_addressing,
     their_opcua_chunks,
+    their_s7,
     walk_cip_services,
 )
 
@@ -173,6 +174,15 @@ class CompareTsharkTests(unittest.TestCase):
                 {(24, 0x0A): 1, (24, 0x0E): 1, (24, 0x52): 1, (24, 0x55): 1, (25, 0xD4): 1}
             ),
         )
+
+    def test_s7_functions_are_not_joined_to_headers_by_position(self):
+        # A plain ACK (ROSCTR 2, no parameter) followed by a Job with function 0x04.
+        frame = row(
+            s7comm_header_rosctr=["2", "1"],
+            s7comm_header_pduref=["5", "6"],
+            s7comm_param_func=["0x04"],
+        )
+        self.assertEqual(their_s7(frame), ([(2, 5), (1, 6)], [4]))
 
     def test_their_opcua_chunks_collapses_duplicate_abort_fields(self):
         abort_row = row(

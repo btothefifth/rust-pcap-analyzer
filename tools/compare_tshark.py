@@ -247,6 +247,20 @@ def walk_cip_services(obj: object, frame: int, out: collections.Counter) -> None
         walk_cip_services(obj["message"], frame, out)
 
 
+def their_s7(row: dict[str, list[str]]) -> tuple[list[tuple[int, int]], list[int]]:
+    """tshark's S7 (ROSCTR, PDU reference) headers and parameter functions of one frame.
+
+    Each field is one flat list for the whole frame, and a PDU without a function
+    (a plain ACK) adds no entry, so the lists cannot be joined by position: they
+    are compared as separate multisets.
+    """
+    headers = [
+        (int(ros, 0), int(ref, 0))
+        for ros, ref in zip(row["s7comm.header.rosctr"], row["s7comm.header.pduref"], strict=False)
+    ]
+    return headers, [int(fn, 0) for fn in row["s7comm.param.func"]]
+
+
 def their_opcua_chunks(row: dict[str, list[str]]) -> list[tuple[str, str, int | None]]:
     """Extract (message_type, chunk_type, channel_id) tuples from a tshark frame row.
 
@@ -367,6 +381,7 @@ def compare(capture: Path, bin_dir: Path, scratch: Path, decode_as: tuple[str, .
     iec104_asdu = collections.Counter()
     iec104_ioa = collections.Counter()
     s7 = collections.Counter()
+    s7_function = collections.Counter()
     enip = collections.Counter()
     cip = collections.Counter()
     opcua = collections.Counter()
@@ -429,14 +444,9 @@ def compare(capture: Path, bin_dir: Path, scratch: Path, decode_as: tuple[str, .
                     if fld["name"] == "s7" and isinstance(fld["value"], dict):
                         fm = depth_field_map(fld["value"])
                         if "rosctr" in fm:
-                            s7[
-                                (
-                                    frame,
-                                    int(fm["rosctr"]),
-                                    int(fm["pdu_reference"]),
-                                    int(fm["function"]) if "function" in fm else None,
-                                )
-                            ] += 1
+                            s7[(frame, int(fm["rosctr"]), int(fm["pdu_reference"]))] += 1
+                        if "function" in fm:
+                            s7_function[(frame, int(fm["function"]))] += 1
                     elif fld["name"] == "iso_upper" and isinstance(fld["value"], dict):
                         for uf in fld["value"].get("fields", []):
                             if uf["name"] == "mms_candidate" and isinstance(uf["value"], dict):
@@ -474,7 +484,8 @@ def compare(capture: Path, bin_dir: Path, scratch: Path, decode_as: tuple[str, .
     their_iec104 = collections.Counter()
     their_iec104_asdu = collections.Counter()
     their_iec104_ioa = collections.Counter()
-    their_s7 = collections.Counter()
+    their_s7_headers = collections.Counter()
+    their_s7_function = collections.Counter()
     their_enip = collections.Counter()
     their_cip = collections.Counter()
     their_opcua = collections.Counter()
@@ -494,12 +505,11 @@ def compare(capture: Path, bin_dir: Path, scratch: Path, decode_as: tuple[str, .
             their_iec104_asdu[(frame, int(tid), int(cot), int(ca))] += 1
         for ioa in row["iec60870_asdu.ioa"]:
             their_iec104_ioa[(frame, int(ioa))] += 1
-        funcs = row["s7comm.param.func"]
-        for i, (ros, ref) in enumerate(
-            zip(row["s7comm.header.rosctr"], row["s7comm.header.pduref"], strict=False)
-        ):
-            fn = int(funcs[i], 0) if i < len(funcs) else None
-            their_s7[(frame, int(ros, 0), int(ref, 0), fn)] += 1
+        headers, functions = their_s7(row)
+        for header in headers:
+            their_s7_headers[(frame, *header)] += 1
+        for function in functions:
+            their_s7_function[(frame, function)] += 1
         for cmd, sess, status in zip(
             row["enip.command"], row["enip.session"], row["enip.status"], strict=False
         ):
@@ -527,7 +537,8 @@ def compare(capture: Path, bin_dir: Path, scratch: Path, decode_as: tuple[str, .
         ("iec104_asdu", iec104_asdu, their_iec104_asdu),
         ("iec104_snapshot_asdu", snapshot_iec104_asdu, their_iec104_asdu),
         ("iec104_ioa", iec104_ioa, their_iec104_ioa),
-        ("s7", s7, their_s7),
+        ("s7", s7, their_s7_headers),
+        ("s7_function", s7_function, their_s7_function),
         ("enip", enip, their_enip),
         ("cip", cip, their_cip),
         ("opcua", opcua, their_opcua),
@@ -551,7 +562,8 @@ def compare(capture: Path, bin_dir: Path, scratch: Path, decode_as: tuple[str, .
             "iec104": sum(their_iec104.values()),
             "iec104_asdu": sum(their_iec104_asdu.values()),
             "iec104_ioa": sum(their_iec104_ioa.values()),
-            "s7": sum(their_s7.values()),
+            "s7": sum(their_s7_headers.values()),
+            "s7_function": sum(their_s7_function.values()),
             "enip": sum(their_enip.values()),
             "cip": sum(their_cip.values()),
             "opcua": sum(their_opcua.values()),

@@ -993,9 +993,12 @@ fn iec104_data<'a>(
             "issues",
             P::array(i.issues.iter().map(move |issue| {
                 P::object([
-                    ("stream_offset", issue.stream_offset.to_string().into()),
                     ("code", issue.code.into()),
-                    ("raw", evidence(&issue.raw, include_payload)),
+                    ("stream_offset", issue.stream_offset.to_string().into()),
+                    (
+                        "packets",
+                        P::array(issue.raw.packets().into_iter().map(|p| packet_id(&p))),
+                    ),
                 ])
             })),
         ),

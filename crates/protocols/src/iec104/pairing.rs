@@ -175,7 +175,16 @@ impl Pairing for Iec104Pairing {
             });
         };
         let capture = message.raw().capture_scope();
-        let admitted = if let Some(capture) = capture {
+        let admitted = if !message.complete() {
+            // An ASDU that does not decode completely could carry a different
+            // command than its header suggests.
+            match message.asdu() {
+                Some(asdu) if super::semantic::asdu_shape(asdu.type_id).is_none() => {
+                    Err(Single::UnpairableShapeOrRole)
+                }
+                _ => Err(Single::Incomplete),
+            }
+        } else if let Some(capture) = capture {
             if context.direction > 1 {
                 Err(Single::UnpairableShapeOrRole)
             } else {

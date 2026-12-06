@@ -2909,3 +2909,41 @@ fn a_dnp3_decoder_budget_failure_aborts_instead_of_judging_the_request() {
         .any(|e| e.kind() == EventKind::Transaction));
     assert_eq!(out.events.last().unwrap().kind(), EventKind::CaptureAborted);
 }
+
+#[test]
+fn native_application_bytes_apply_to_iec104_stream_messages() {
+    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/semantics/iec104_session.pcap");
+    // Every APDU is at least six bytes, so five refuses them all.
+    for (bytes, refused) in [("4096", false), ("5", true)] {
+        let output = cli::run(
+            env!("CARGO_BIN_EXE_pcap-stream"),
+            [
+                "analyze",
+                fixture.to_str().unwrap(),
+                "--source-bytes",
+                "65536",
+                "--application-bytes",
+                bytes,
+            ],
+        );
+        output.expect_success();
+        let events = json::lines(&output.stdout);
+        assert_eq!(
+            events.last().unwrap().str_at("event.kind"),
+            "capture.complete"
+        );
+        let messages = events
+            .iter()
+            .filter(|event| event.str_at("event.kind") == "protocol.message")
+            .filter(|event| event.any_member("protocol", "iec104"))
+            .count();
+        assert_eq!(messages == 0, refused, "application bytes {bytes}");
+        assert_eq!(
+            events
+                .iter()
+                .any(|event| event.any_member("reason", "iec104_application_bytes")),
+            refused
+        );
+    }
+}

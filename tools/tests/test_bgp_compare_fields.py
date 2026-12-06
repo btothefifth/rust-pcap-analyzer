@@ -218,6 +218,8 @@ class PerFieldComparisonTests(unittest.TestCase):
         self.assertEqual(
             bgp.from_native(raw, legacy_manifest)["producer"]["version"], "evidence-row.v3"
         )
+        row["schema"] = "pcap-evidence.bgp.evidence-row.v5"
+        self.assertEqual(convert(row, manifest)["producer"]["version"], "evidence-row.v5")
 
     def test_native_prefix_shape_rejects_host_bits_and_ipv6_zone_alias(self):
         for prefix in (

@@ -248,6 +248,7 @@ pub struct AsduHeader {
 pub struct Iec104Message {
     stream_offset: i64,
     boundary_verified: bool,
+    complete: bool,
     control: Control,
     asdu: Option<AsduHeader>,
     class: MessageClass,
@@ -260,6 +261,12 @@ impl Iec104Message {
     }
     pub fn boundary_verified(&self) -> bool {
         self.boundary_verified
+    }
+    /// Whether the APDU decodes completely: always for U and S formats, and
+    /// for the I format when its ASDU has a known type and exactly the bytes
+    /// its objects need.
+    pub fn complete(&self) -> bool {
+        self.complete
     }
     pub fn control(&self) -> Control {
         self.control
@@ -370,9 +377,14 @@ pub fn decode_apdu(
             _ => MessageClass::Other,
         },
     };
+    let complete = match ctrl {
+        Control::I { .. } => semantic::asdu_complete(b),
+        Control::S { .. } | Control::U { .. } => true,
+    };
     Ok(Iec104Message {
         stream_offset,
         boundary_verified,
+        complete,
         control: ctrl,
         asdu,
         class,
@@ -413,7 +425,9 @@ pub fn decode(stream: &StreamResult, limits: &Limits) -> Result<Iec104Result> {
             .checked_add(chunk.bytes.len())
             .filter(|n| *n <= limits.max_application_bytes)
             .ok_or_else(|| Error::limit("application_bytes"))?;
-        let boundary = stream.anchored_by_syn && chunk_idx == 0;
+        // Only bytes that start at the SYN-anchored stream origin have a
+        // verified first boundary; a leading gap leaves it unknown.
+        let boundary = stream.anchored_by_syn && chunk_idx == 0 && chunk.offset == 0;
         let data = chunk.bytes.data();
         let mut at = 0usize;
         while at < data.len() {
@@ -660,5 +674,124 @@ mod tests {
         assert_eq!(res.issues.len(), 1);
         assert_eq!(res.issues[0].code, "truncated_iec104_apdu");
         assert_eq!(res.unfinished.len(), 1);
+    }
+
+    #[test]
+    fn asdu_completeness_matches_the_semantic_report() {
+        let mut checked = 0;
+        for type_id in [1u8, 2, 30, 45, 58, 63, 100, 102, 103, 113, 0, 22, 200] {
+            for count in 0u8..=3 {
+                for sequential in [false, true] {
+                    for first_ioa in [[5u8, 0, 0], [0xff, 0xff, 0xff]] {
+                        for len in 12usize..=48 {
+                            let mut apdu = vec![0u8; len];
+                            apdu[0] = START;
+                            apdu[1] = (len - 2) as u8;
+                            apdu[6] = type_id;
+                            apdu[7] = count | if sequential { 0x80 } else { 0 };
+                            apdu[8] = 6;
+                            if len >= 15 {
+                                apdu[12..15].copy_from_slice(&first_ioa);
+                            }
+                            let raw = ev(&apdu, 1);
+                            let report =
+                                semantic::decode_report(&raw, crate::report::Limits::default())
+                                    .unwrap();
+                            let decoded = report.status() == crate::report::Status::DecodedSubset
+                                && report.consumed() == len;
+                            assert_eq!(
+                                semantic::asdu_complete(&apdu),
+                                decoded,
+                                "type {type_id} count {count} sq {sequential} ioa {first_ioa:?} len {len}"
+                            );
+                            checked += usize::from(decoded);
+                        }
+                    }
+                }
+            }
+        }
+        assert!(checked > 50, "the sweep reaches complete ASDUs: {checked}");
+    }
+
+    #[test]
+    fn an_incomplete_command_does_not_pair_with_its_confirmation() {
+        // C_SC_NA_1 activation whose single-command octet is missing.
+        let act = decode_apdu(
+            ev(
+                &[
+                    0x68, 0x0d, 0x00, 0x00, 0x00, 0x00, 45, 1, 6, 0, 1, 0, 5, 0, 0,
+                ],
+                1,
+            ),
+            0,
+            true,
+        )
+        .unwrap();
+        let actcon = decode_apdu(
+            ev(
+                &[
+                    0x68, 0x0e, 0x00, 0x00, 0x02, 0x00, 45, 1, 7, 0, 1, 0, 5, 0, 0, 1,
+                ],
+                2,
+            ),
+            0,
+            true,
+        )
+        .unwrap();
+        assert!(!act.complete());
+        assert!(actcon.complete());
+        let dir = |d: usize| Context {
+            flow: 0,
+            direction: d,
+            ambiguous: false,
+            transport_loss: false,
+            boundary_verified: true,
+        };
+        let inputs = vec![
+            Input {
+                context: dir(0),
+                message: &act,
+                reference: 0usize,
+            },
+            Input {
+                context: dir(1),
+                message: &actcon,
+                reference: 1usize,
+            },
+        ];
+        let limits = Limits::default();
+        let mut budget = Budget::new(&limits);
+        let txs = transaction::correlate(&Iec104Pairing, &inputs, &[], |r| *r, &mut budget)
+            .expect("correlate");
+        assert!(txs.iter().all(|t| t.verdict != Verdict::Pair));
+        assert!(txs
+            .iter()
+            .any(|t| t.requests == [0]
+                && t.verdict == Verdict::Single(transaction::Single::Incomplete)));
+    }
+
+    #[test]
+    fn a_leading_gap_leaves_the_first_boundary_unverified() {
+        let startdt_act = [0x68, 0x04, 0x07, 0x00, 0x00, 0x00];
+        for (offset, verified) in [(0i64, true), (6, false)] {
+            let stream = StreamResult {
+                base_sequence: Some(1),
+                anchored_by_syn: true,
+                chunks: vec![StreamChunk {
+                    offset,
+                    bytes: ev(&startdt_act, 1),
+                }],
+                gaps: vec![],
+                conflicts: vec![],
+                duplicate_observed_bytes: 0,
+            };
+            let res = decode(&stream, &Limits::default()).expect("decode");
+            assert_eq!(res.messages.len(), 1);
+            assert_eq!(
+                res.messages[0].boundary_verified(),
+                verified,
+                "offset {offset}"
+            );
+        }
     }
 }

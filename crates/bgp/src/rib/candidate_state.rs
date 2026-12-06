@@ -80,8 +80,9 @@ pub struct RouteObservation {
     prefix: Prefix<String>,
     path_id: PathId,
     action: RouteAction,
-    attributes: Json,
-    attribute_identity: Json,
+    // Shared with the observation's other routes that carry the same values.
+    attributes: std::sync::Arc<Json>,
+    attribute_identity: std::sync::Arc<Json>,
     semantic_identity: Json,
     field_start: usize,
     field_end: usize,
@@ -388,6 +389,13 @@ impl Observation {
     pub fn normalized(&self) -> &Json {
         &self.normalized
     }
+    /// Whether the observation is a shared-attribute `route-evidence.v3`
+    /// document, which only the stream store's readers take: the
+    /// candidate-state and replay-feed documents carry route-evidence.v2.
+    pub(crate) fn shared_layout(&self) -> bool {
+        crate::util::text_at(&self.normalized, "schema")
+            == Some(crate::render::route_evidence_v2::SCHEMA_V3)
+    }
     pub fn sha256(&self) -> [u8; 32] {
         sha256::digest(self.encoded.as_bytes())
     }
@@ -580,6 +588,13 @@ impl CandidateState {
         for observation in observations {
             if batch.len() >= self.limits.elements {
                 return Err(Error::limit("bgp_state_batch"));
+            }
+            if observation.shared_layout() {
+                return Err(bad(
+                    "bgp_state_route_evidence",
+                    batch.len(),
+                    "candidate state takes route-evidence.v2 observations",
+                ));
             }
             staged_work = add(staged_work, observation.batch_work()?, "bgp_state_work")?;
             if staged_work > self.limits.work {
@@ -1119,8 +1134,8 @@ fn reduce(observations: &[Observation], limits: &Limits, work: &mut Meter) -> Re
                             // Charge comparisons before walking potentially nested attributes.
                             work.charge(o.encoded.len())?;
                             if a.action == r.action
-                                && a.attributes == r.attributes
-                                && a.attribute_identity == r.attribute_identity
+                                && a.attributes == *r.attributes
+                                && a.attribute_identity == *r.attribute_identity
                             {
                                 found = Some(ai);
                                 break;
@@ -1135,8 +1150,8 @@ fn reduce(observations: &[Observation], limits: &Limits, work: &mut Meter) -> Re
                         } else {
                             entry.alternatives.push(Alternative {
                                 action: r.action,
-                                attributes: r.attributes.clone(),
-                                attribute_identity: r.attribute_identity.clone(),
+                                attributes: (*r.attributes).clone(),
+                                attribute_identity: (*r.attribute_identity).clone(),
                                 ambiguous_attributes: r.ambiguous_attributes,
                                 witnesses: vec![witness],
                             });
@@ -1310,8 +1325,8 @@ fn route_from_record(
         prefix,
         path_id: record.path_id.map_or(PathId::Absent, PathId::Present),
         action: record.action,
-        attributes: render::route_attributes(&record.attributes),
-        attribute_identity: Json::Array(identities),
+        attributes: std::sync::Arc::new(render::route_attributes(&record.attributes)),
+        attribute_identity: std::sync::Arc::new(Json::Array(identities)),
         semantic_identity: canonical(&identity.json),
         field_start: record.start,
         field_end: record.end,

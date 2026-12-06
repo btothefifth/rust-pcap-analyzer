@@ -106,6 +106,26 @@ pub fn path(b: &[u8], base: usize, l: &Limits) -> Result<Json> {
     }
     Ok(Json::Array(out))
 }
+/// Whether a request path addresses the Connection Manager (class 0x06,
+/// instance 1) with 8-, 16- or 32-bit logical segments. Service 0x52 is
+/// Unconnected Send only there; on other objects it is object-specific (on a
+/// Logix tag, Read Tag Fragmented).
+fn connection_manager(path: &[u8]) -> bool {
+    let mut at = 0;
+    let mut logical = |segment: u8| -> Option<u32> {
+        let format = path.get(at)?.checked_sub(segment).filter(|f| *f < 3)?;
+        let (start, width) = match format {
+            0 => (at + 1, 1),
+            1 => (at + 2, 2),
+            _ => (at + 2, 4),
+        };
+        let bytes = path.get(start..start + width)?;
+        at = start + width;
+        Some(bytes.iter().rev().fold(0, |n, b| (n << 8) | u32::from(*b)))
+    };
+    logical(0x20) == Some(6) && logical(0x24) == Some(1)
+}
+
 pub fn message(b: &[u8], base: usize, l: &Limits) -> Result<Json> {
     need(b, 2, "cip_message")?;
     let response = b[0] & 128 != 0;
@@ -173,7 +193,7 @@ pub fn message(b: &[u8], base: usize, l: &Limits) -> Result<Json> {
             items.push(message(child, base + at + p, &next)?);
         }
         fields.push(("services", Json::Array(items)));
-    } else if !response && service == 0x52 {
+    } else if !response && service == 0x52 && connection_manager(&b[2..at]) {
         let body = &b[at..];
         need(body, 6, "unconnected_send")?;
         let msg_len = usize::from(le16(body, 2)?);
@@ -539,6 +559,23 @@ mod tests {
         assert!(encoded.contains("\"unconnected_send\""));
         assert!(encoded.contains("\"embedded_message\":{\"service\":14,\"response\":false"));
         assert!(encoded.contains("\"route_path\":[{\"kind\":\"port\""));
+
+        // The same service on a symbolic Logix tag is Read Tag Fragmented:
+        // element count 1 at byte offset 980, not an embedded message.
+        let fragmented = [
+            0x52, 0x03, 0x91, 0x04, b'T', b'a', b'g', b'1', 0x01, 0x00, 0xd4, 0x03, 0x00, 0x00,
+        ];
+        let json = message(&fragmented, 0, &Limits::default()).expect("read tag fragmented");
+        let encoded = json.encode();
+        assert!(!encoded.contains("unconnected_send"), "{encoded}");
+        assert!(encoded.contains("\"service\":82"), "{encoded}");
+        // 16-bit logical segments name the Connection Manager too.
+        let mut wide = vec![0x52, 0x04, 0x21, 0x00, 0x06, 0x00, 0x25, 0x00, 0x01, 0x00];
+        wide.extend_from_slice(&msg[6..]);
+        assert!(message(&wide, 0, &Limits::default())
+            .unwrap()
+            .encode()
+            .contains("\"unconnected_send\""));
 
         // Depth limit=1 must reject recursion cleanly.
         let tight = Limits {

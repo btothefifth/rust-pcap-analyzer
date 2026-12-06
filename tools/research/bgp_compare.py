@@ -1305,6 +1305,7 @@ def _from_native_stream(
     witness_count = source_rows = retained_bytes = 0
     replay_hash, replay_bytes, replay_count = hashlib.sha256(), 0, 0
     replay_terminal = False
+    row_schemas = set()
     stream.seek(0)
     for part, row in _native_lines(stream):
         if type(row) is dict and row.get("schema") in (
@@ -1331,6 +1332,9 @@ def _from_native_stream(
         )
         if row["schema"] not in allowed_schemas or row["provisional"] is not True:
             raise InvalidResearch("invalid native evidence row schema")
+        row_schemas.add(row["schema"])
+        if len(row_schemas) > 1:
+            raise InvalidResearch("native evidence rows mix row schemas")
         ordinal = _uint(row["sequence_ordinal"], "native source ordinal")
         entry = by_ordinal.get(ordinal)
         if entry is None:
@@ -1536,7 +1540,10 @@ def _from_native_stream(
         },
         "producer": {
             "id": "pcap-evidence-native",
-            "version": "evidence-row.v4" if per_field else "evidence-row.v3",
+            # The rows' own schema; an export without rows names the mode's.
+            "version": next(
+                iter(row_schemas), NATIVE_ROW_V2 if per_field else NATIVE_ROW_LEGACY
+            ).removeprefix("pcap-evidence.bgp."),
             "adapter_version": "4" if per_field else "3",
             "origin": "native_evidence",
             "command": [],

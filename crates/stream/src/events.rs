@@ -191,8 +191,22 @@ impl Event {
         }
     }
     /// Direct zero-DOM encoding into a reusable `String` buffer, byte-identical
-    /// to `self.json(run_id, sequence)?.encode_bounded(limit)`.
+    /// to `self.json(run_id, sequence)?.encode_bounded(limit)`. On an error
+    /// the buffer is left empty, never holding part of an event.
     pub fn encode_into(
+        &self,
+        run_id: &str,
+        sequence: u64,
+        out: &mut String,
+        limit: usize,
+    ) -> Result<()> {
+        let result = self.write_into(run_id, sequence, out, limit);
+        if result.is_err() {
+            out.clear();
+        }
+        result
+    }
+    fn write_into(
         &self,
         run_id: &str,
         sequence: u64,
@@ -702,6 +716,7 @@ mod tests {
                 .encode_into("run-1", i as u64 + 1, &mut actual, expected.len() - 1)
                 .unwrap_err();
             assert_eq!(err.code, ErrorCode::LimitExceeded);
+            assert!(actual.is_empty(), "a refused event leaves no partial text");
         }
 
         // Extension collision must fail identically in both paths.
