@@ -173,6 +173,38 @@ pub fn message(b: &[u8], base: usize, l: &Limits) -> Result<Json> {
             items.push(message(child, base + at + p, &next)?);
         }
         fields.push(("services", Json::Array(items)));
+    } else if !response && service == 0x52 {
+        let body = &b[at..];
+        need(body, 6, "unconnected_send")?;
+        let msg_len = usize::from(le16(body, 2)?);
+        let pad = msg_len % 2;
+        let route_hdr = 4usize
+            .checked_add(msg_len)
+            .and_then(|v| v.checked_add(pad))
+            .ok_or_else(|| Error::limit("unconnected_send"))?;
+        need(body, route_hdr + 2, "unconnected_send_route")?;
+        let route_len = usize::from(body[route_hdr]) * 2;
+        need(body, route_hdr + 2 + route_len, "unconnected_send_route")?;
+        if l.depth <= 1 {
+            return Err(Error::limit("cip_service_depth"));
+        }
+        let mut next = l.clone();
+        next.depth -= 1;
+        let embedded = message(&body[4..4 + msg_len], base + at + 4, &next)?;
+        let route_path = path(
+            &body[route_hdr + 2..route_hdr + 2 + route_len],
+            base + at + route_hdr + 2,
+            &next,
+        )?;
+        fields.push((
+            "unconnected_send",
+            Json::object([
+                ("priority_time_tick", body[0].into()),
+                ("timeout_ticks", body[1].into()),
+                ("embedded_message", embedded),
+                ("route_path", route_path),
+            ]),
+        ));
     } else if !response && matches!(service, 0x54 | 0x5b) {
         let body = &b[at..];
         let large = service == 0x5b;
@@ -473,5 +505,49 @@ impl IoSession {
             self.sequences.insert(key, seq);
         }
         Ok(r)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unconnected_send_decodes_embedded_cip_request_and_route_path() {
+        // Unconnected Send (0x52) to Connection Manager (class 6, instance 1)
+        // carrying embedded Get_Attribute_Single (0x0e) of odd length (7 bytes -> 1 pad byte)
+        // plus 1-word port/link route path [0x01, 0x00].
+        let embedded = [0x0e, 0x02, 0x20, 0x01, 0x24, 0x01, 0x00]; // 7 bytes (odd)
+        let mut msg = vec![
+            0x52,
+            0x02,
+            0x20,
+            0x06,
+            0x24,
+            0x01, // service 0x52, path 2 words (class 6, inst 1)
+            0x06,
+            0x9c, // priority/tick, timeout_ticks
+            embedded.len() as u8,
+            0x00, // message_request_size = 7
+        ];
+        msg.extend_from_slice(&embedded);
+        msg.push(0x00); // odd-length pad byte
+        msg.extend_from_slice(&[0x01, 0x00, 0x01, 0x00]); // route_path_size=1 word, reserved=0, port 1 link 0
+
+        let json = message(&msg, 0, &Limits::default()).expect("decode unconnected_send");
+        let encoded = json.encode();
+        assert!(encoded.contains("\"unconnected_send\""));
+        assert!(encoded.contains("\"embedded_message\":{\"service\":14,\"response\":false"));
+        assert!(encoded.contains("\"route_path\":[{\"kind\":\"port\""));
+
+        // Depth limit=1 must reject recursion cleanly.
+        let tight = Limits {
+            depth: 1,
+            ..Default::default()
+        };
+        assert_eq!(
+            message(&msg, 0, &tight).unwrap_err().field,
+            "cip_service_depth"
+        );
     }
 }

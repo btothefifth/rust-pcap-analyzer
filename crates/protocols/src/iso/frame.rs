@@ -32,45 +32,158 @@ pub fn s7(b: &[u8]) -> Result<Frame> {
         Framing::Invalid(TpktDefect::Short) => return Err(bad("s7_length", "short TPKT")),
         Framing::NeedMore { minimum_total: n } | Framing::Unit { length: n } => n,
     };
-    // The smallest TPKT that holds a two-octet COTP DT and an S7 header.
-    if n < 17 {
+    if n < 7 {
         return Err(bad("s7_length", "short TPKT"));
     }
     need(b, n, "tpkt_length")?;
     let cp = usize::from(b[4]);
-    if cp < 2 {
-        return Err(bad("cotp", "short COTP"));
-    }
     let at = 5 + cp;
-    need(&b[..n], at + 10, "s7_header")?;
-    if b[5] != 0xf0 || b[6] != 0x80 {
-        return Err(Error::new(
-            ErrorCode::UnsupportedTransport,
-            5,
-            "cotp",
-            "only complete COTP data TPDU supported",
-        ));
+    if cp < 2 || at > n {
+        return Err(bad("cotp", "invalid COTP length indicator"));
     }
-    // The envelope accepts the job, ack, ack-data and user-data ROSCTRs only.
-    let h = match s7_header(&b[at..n]) {
-        Err(S7Defect::ProtocolId) => return Err(bad("s7", "unknown S7 header")),
-        Ok(h) if ![1, 2, 3, 7].contains(&h.rosctr) => return Err(bad("s7", "unknown S7 header")),
-        Err(S7Defect::Short { need }) => return Err(short("s7_ack", at + need)),
-        Ok(h) => h,
-    };
-    if at + h.total() != n {
-        return Err(bad("s7_lengths", "parameter/data lengths disagree"));
+    let kind = b[5] & 0xf0;
+    match kind {
+        0xe0 | 0xd0 => {
+            if cp < 6 || (b[5] & 0x0f) != 0 || at != n {
+                return Err(bad("cotp", "invalid COTP connection TPDU"));
+            }
+            validate_cotp_params(&b[11..at])?;
+            let mut d = Frame::new(n).num("tpdu_type", u64::from(kind), 5, 6);
+            d.issues.push("cotp_connection_control_parameters_opaque");
+            return Ok(d);
+        }
+        0x80 | 0xc0 => {
+            let fixed = if kind == 0x80 { 11 } else { 10 };
+            if at < fixed || (b[5] & 0x0f) != 0 {
+                return Err(bad("cotp", "invalid COTP disconnect TPDU"));
+            }
+            validate_cotp_params(&b[fixed..at])?;
+            let mut d = Frame::new(n).num("tpdu_type", u64::from(kind), 5, 6);
+            d.issues.push("cotp_connection_control_parameters_opaque");
+            return Ok(d);
+        }
+        0xf0 | 0x10 => {
+            if cp != 2 || b[5] != kind {
+                return Err(bad("cotp", "class-zero DT requires two-byte header"));
+            }
+        }
+        _ => {
+            return Err(Error::new(
+                ErrorCode::UnsupportedTransport,
+                5,
+                "cotp",
+                "TPDU outside RFC 1006 class-zero subset",
+            ));
+        }
     }
-    let mut d = Frame::new(n)
-        .num("rosctr", h.rosctr, at + 1, at + 2)
-        .num("pdu_reference", h.reference, at + 4, at + 6)
-        .num(
-            "parameter_length",
-            h.parameter_length as u64,
-            at + 6,
-            at + 8,
-        )
-        .num("data_length", h.data_length as u64, at + 8, at + 10);
-    d.issues.push("s7_function_parameters_opaque");
+    let eot = b[6] & 0x80 != 0;
+    if kind == 0xf0 && eot && b.get(at) == Some(&0x32) {
+        if n < 17 {
+            return Err(bad("s7_length", "short TPKT"));
+        }
+        need(&b[..n], at + 10, "s7_header")?;
+        // The envelope accepts the job, ack, ack-data and user-data ROSCTRs only.
+        let h = match s7_header(&b[at..n]) {
+            Err(S7Defect::ProtocolId) => return Err(bad("s7", "unknown S7 header")),
+            Ok(h) if ![1, 2, 3, 7].contains(&h.rosctr) => {
+                return Err(bad("s7", "unknown S7 header"))
+            }
+            Err(S7Defect::Short { need }) => return Err(short("s7_ack", at + need)),
+            Ok(h) => h,
+        };
+        if at + h.total() != n {
+            return Err(bad("s7_lengths", "parameter/data lengths disagree"));
+        }
+        let mut d = Frame::new(n)
+            .num("rosctr", h.rosctr, at + 1, at + 2)
+            .num("pdu_reference", h.reference, at + 4, at + 6)
+            .num(
+                "parameter_length",
+                h.parameter_length as u64,
+                at + 6,
+                at + 8,
+            )
+            .num("data_length", h.data_length as u64, at + 8, at + 10);
+        d.issues.push("s7_function_parameters_opaque");
+        return Ok(d);
+    }
+    let mut d = Frame::new(n).num("tpdu_type", u64::from(kind), 5, 6).num(
+        "end_of_tsdu",
+        u64::from(eot),
+        6,
+        7,
+    );
+    if !eot {
+        d.issues.push("cotp_tsdu_continues");
+    } else {
+        d.issues.push("cotp_upper_payload_opaque");
+    }
     Ok(d)
+}
+
+fn validate_cotp_params(params: &[u8]) -> Result<()> {
+    let mut at = 0;
+    let mut count = 0usize;
+    while at < params.len() {
+        count += 1;
+        if count > 64 || at + 2 > params.len() {
+            return Err(bad("cotp", "invalid COTP parameter list"));
+        }
+        let len = usize::from(params[at + 1]);
+        if at + 2 + len > params.len() {
+            return Err(bad("cotp", "truncated COTP parameter"));
+        }
+        at += 2 + len;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn s7_framer_accepts_cotp_handshake_disconnect_and_non_s7_dt() {
+        // COTP Connection Request (CR 0xe0) with TPDU-size + TSAP params.
+        let cr = [
+            0x03, 0x00, 0x00, 0x16, 0x11, 0xe0, 0x00, 0x00, 0x00, 0x01, 0x00, 0xc0, 0x01, 0x0a,
+            0xc1, 0x02, 0x01, 0x00, 0xc2, 0x02, 0x01, 0x02,
+        ];
+        let framed = s7(&cr).expect("COTP CR");
+        assert_eq!(framed.consumed, cr.len());
+        assert!(framed
+            .fields
+            .iter()
+            .any(|f| f.name == "tpdu_type" && f.value == "224".into()));
+
+        // COTP Connection Confirm (CC 0xd0).
+        let cc = [
+            0x03, 0x00, 0x00, 0x0e, 0x09, 0xd0, 0x00, 0x01, 0x00, 0x02, 0x00, 0xc0, 0x01, 0x0a,
+        ];
+        assert_eq!(s7(&cc).expect("COTP CC").consumed, cc.len());
+
+        // COTP DT carrying non-S7 upper payload (e.g. ISO Session + Presentation + MMS).
+        let iso_dt = [
+            0x03, 0x00, 0x00, 0x0b, 0x02, 0xf0, 0x80, 0x01, 0x00, 0x01, 0x00,
+        ];
+        let framed = s7(&iso_dt).expect("COTP DT non-S7");
+        assert_eq!(framed.consumed, iso_dt.len());
+        assert!(framed
+            .fields
+            .iter()
+            .any(|f| f.name == "end_of_tsdu" && f.value == "1".into()));
+
+        // Malformed COTP CR with truncated parameter must be rejected.
+        let bad_cr = [
+            0x03, 0x00, 0x00, 0x0d, 0x08, 0xe0, 0x00, 0x00, 0x00, 0x01, 0x00, 0xc0, 0x05,
+        ];
+        assert!(s7(&bad_cr).is_err());
+
+        // Malformed S7 header inside COTP DT (0x32 with bad ROSCTR) must still be rejected.
+        let bad_s7 = [
+            0x03, 0x00, 0x00, 0x11, 0x02, 0xf0, 0x80, 0x32, 0x09, 0x00, 0x00, 0x00, 0x01, 0x00,
+            0x00, 0x00, 0x00,
+        ];
+        assert!(s7(&bad_s7).is_err());
+    }
 }

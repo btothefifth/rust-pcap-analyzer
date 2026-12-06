@@ -1,8 +1,17 @@
 """The tshark comparator's own conversions, without tshark or captures."""
 
+import collections
 import unittest
 
-from tools.compare_tshark import TSHARK_FIELDS, addressing, epoch_ns, their_addressing
+from tools.compare_tshark import (
+    TSHARK_FIELDS,
+    addressing,
+    depth_field_map,
+    epoch_ns,
+    their_addressing,
+    their_opcua_chunks,
+    walk_cip_services,
+)
 
 
 def row(**fields: list[str]) -> dict[str, list[str]]:
@@ -116,6 +125,59 @@ class CompareTsharkTests(unittest.TestCase):
             tcp_dstport=["443"],
         )
         self.assertEqual(their_addressing(sampled), ("10.0.0.1", "10.0.0.2", 55000, 6343, "udp"))
+
+    def test_walk_cip_services_handles_connected_msp_and_unconnected_send(self):
+        out: collections.Counter = collections.Counter()
+        walk_cip_services(
+            {
+                "connected_sequence": 1,
+                "message": {
+                    "service": 0x0A,
+                    "response": False,
+                    "services": [
+                        {"service": 0x0E, "response": False},
+                        {
+                            "service": 0x52,
+                            "response": False,
+                            "unconnected_send": {
+                                "embedded_message": {"service": 0x55, "response": False}
+                            },
+                        },
+                    ],
+                },
+            },
+            24,
+            out,
+        )
+        walk_cip_services({"service": 0x54, "response": True}, 25, out)
+        self.assertEqual(
+            out,
+            collections.Counter(
+                {(24, 0x0A): 1, (24, 0x0E): 1, (24, 0x52): 1, (24, 0x55): 1, (25, 0xD4): 1}
+            ),
+        )
+
+    def test_their_opcua_chunks_collapses_duplicate_abort_fields(self):
+        abort_row = row(
+            opcua_transport_type=["MSG", "MSG", " "],
+            opcua_transport_chunk=["A", "A"],
+            opcua_transport_scid=["3510954351", "3510954351"],
+        )
+        self.assertEqual(their_opcua_chunks(abort_row), [("MSG", "A", 3510954351)])
+        mixed_row = row(
+            opcua_transport_type=["HEL", "OPN"],
+            opcua_transport_chunk=["F", "F"],
+            opcua_transport_scid=["0"],
+        )
+        self.assertEqual(their_opcua_chunks(mixed_row), [("HEL", "F", None), ("OPN", "F", 0)])
+
+    def test_depth_field_map_ignores_errors(self):
+        self.assertEqual(depth_field_map(None), {})
+        self.assertEqual(depth_field_map({"status": "rejected"}), {})
+        self.assertEqual(
+            depth_field_map({"fields": [{"name": "rosctr", "value": "1"}]}),
+            {"rosctr": "1"},
+        )
 
 
 if __name__ == "__main__":

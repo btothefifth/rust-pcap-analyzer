@@ -12,8 +12,16 @@ capture the snapshot report (`pcap-evidence analyze`) and the depth events
 - Modbus/TCP and DNP3: each decoded message's function and identifiers, keyed
   by the frame that completes it (a Modbus exception response's function
   without its 0x80 bit, as tshark reports it);
-- BGP and IEC 104: the message types (APCI formats) decoded in each frame;
-- BGP endpoints: a message in a flow whose start was observed has endpoints.
+- BGP and IEC 104: the message types (APCI formats) decoded in each frame,
+  plus IEC 104 ASDU `(type_id, cause, common_address)` and IOA addresses;
+- BGP endpoints: a message in a flow whose start was observed has endpoints;
+- S7: `(rosctr, pdu_reference, function)` from RFC 1006 TPKT/COTP/S7;
+- EtherNet/IP + CIP: ENIP `(command, session_handle, status)` and CIP service
+  codes (including connected data, Multiple Service Packet, and Unconnected Send);
+- OPC UA: `(message_type, chunk_type, channel_id)` (pass `--tshark-decode-as`
+  when a capture uses a non-4840 port);
+- MMS: confirmed PDU `invoke_id` (both bare BER and RFC 1006 ISO Session/Pres);
+- GOOSE: `(app_id, st_num, sq_num, gocb_ref, conf_rev)`.
 
 A difference is a lead, not a verdict: tshark guesses where this tool reports
 ambiguity, and each difference is adjudicated against the bytes before it
@@ -63,18 +71,45 @@ TSHARK_FIELDS = [
     "dnp3.dst",
     "bgp.type",
     "iec60870_104.type",
+    "iec60870_asdu.typeid",
+    "iec60870_asdu.causetx",
+    "iec60870_asdu.addr",
+    "iec60870_asdu.ioa",
+    "s7comm.header.rosctr",
+    "s7comm.header.pduref",
+    "s7comm.param.func",
+    "enip.command",
+    "enip.session",
+    "enip.status",
+    "cip.service",
+    "opcua.transport.type",
+    "opcua.transport.chunk",
+    "opcua.transport.scid",
+    "mms.invokeID",
+    "goose.appid",
+    "goose.stNum",
+    "goose.sqNum",
+    "goose.gocbRef",
+    "goose.confRev",
 ]
 # Layers after which tshark dissects a quoted or sampled packet, not this one.
 QUOTING_LAYERS = ("icmp", "icmpv6", "sflow")
 IEC104_FORMAT = {"0x00000000": "I", "0x00000001": "S", "0x00000003": "U"}
 
 
-def tshark(capture: Path) -> dict[int, dict[str, list[str]]]:
-    command = ["tshark", "-r", str(capture), "-T", "fields", "-E", "separator=\t"]
-    command += ["-E", "aggregator=,", "-E", "occurrence=a"]
+def tshark(
+    capture: Path, decode_as: tuple[str, ...] = ()
+) -> dict[int, dict[str, list[str]]]:
+    command = ["tshark", "-r", "-"]
+    for spec in decode_as:
+        command += ["-d", spec]
+    command += ["-T", "fields", "-E", "separator=\t", "-E", "aggregator=,", "-E", "occurrence=a"]
     for field in TSHARK_FIELDS:
         command += ["-e", field]
-    text = subprocess.run(command, capture_output=True, text=True, check=True).stdout
+    with capture.open("rb") as handle:
+        text = subprocess.run(
+            command, stdin=handle, capture_output=True, text=True, check=True
+        ).stdout
     frames = {}
     for line in text.splitlines():
         values = line.split("\t")
@@ -182,8 +217,56 @@ def epoch_ns(text: str) -> int:
     return -value if negative else value
 
 
-def compare(capture: Path, bin_dir: Path, scratch: Path) -> dict:
-    theirs = tshark(capture)
+def depth_field_map(report: dict | None) -> dict:
+    if not isinstance(report, dict) or "fields" not in report:
+        return {}
+    return {field["name"]: field["value"] for field in report["fields"]}
+
+
+def walk_cip_services(obj: object, frame: int, out: collections.Counter) -> None:
+    """Collect every CIP service code (with 0x80 response bit) in a depth CPF item."""
+    if not isinstance(obj, dict):
+        return
+    if "service" in obj and "response" in obj:
+        service = int(obj["service"]) | (0x80 if obj["response"] else 0)
+        out[(frame, service)] += 1
+        for child in obj.get("services", []):
+            walk_cip_services(child, frame, out)
+        unconnected = obj.get("unconnected_send")
+        if isinstance(unconnected, dict):
+            walk_cip_services(unconnected.get("embedded_message"), frame, out)
+    if "message" in obj:
+        walk_cip_services(obj["message"], frame, out)
+
+
+def their_opcua_chunks(row: dict[str, list[str]]) -> list[tuple[str, str, int | None]]:
+    """Extract (message_type, chunk_type, channel_id) tuples from a tshark frame row.
+
+    Wireshark emits `opcua.transport.type`/`chunk`/`scid` twice for a single Abort
+    (`A`) chunk when it dissects both the transport header and the abort summary;
+    collapse adjacent identical Abort entries back to one chunk.
+    """
+    types = [t.strip() for t in row["opcua.transport.type"] if t.strip()]
+    chunks = [c.strip() for c in row["opcua.transport.chunk"] if c.strip()]
+    scids = [int(s, 0) for s in row["opcua.transport.scid"] if s.strip()]
+    sc_index = 0
+    out: list[tuple[str, str, int | None]] = []
+    for mtype, chunk in zip(types, chunks, strict=False):
+        scid = None
+        if mtype in ("OPN", "MSG", "CLO") and sc_index < len(scids):
+            scid = scids[sc_index]
+            sc_index += 1
+        item = (mtype, chunk, scid)
+        if chunk == "A" and out and out[-1] == item:
+            continue
+        out.append(item)
+    return out
+
+
+def compare(
+    capture: Path, bin_dir: Path, scratch: Path, decode_as: tuple[str, ...] = ()
+) -> dict:
+    theirs = tshark(capture, decode_as=decode_as)
     ours = snapshot(bin_dir, capture)
     # A fresh directory of this run's own: nothing already in the scratch
     # directory is reused or removed.
@@ -259,15 +342,43 @@ def compare(capture: Path, bin_dir: Path, scratch: Path) -> dict:
 
     bgp = collections.Counter()
     iec104 = collections.Counter()
+    iec104_asdu = collections.Counter()
+    iec104_ioa = collections.Counter()
+    s7 = collections.Counter()
+    enip = collections.Counter()
+    cip = collections.Counter()
+    opcua = collections.Counter()
+    mms = collections.Counter()
+    goose = collections.Counter()
     starts = set()
     for event in events:
         if event["kind"] == "flow.start":
             starts.add(event["session"])
+        if event["kind"] == "network.observed":
+            data = event["data"]
+            if data.get("protocol") == "goose":
+                frame = last_frame(event["evidence"]["packets"])
+                fm = depth_field_map(data.get("depth_observation"))
+                if "app_id" in fm and "gocb_ref" in fm:
+                    gocb_ref = bytes.fromhex(fm["gocb_ref"]).decode("utf-8", errors="replace")
+                    goose[
+                        (
+                            frame,
+                            int(fm["app_id"]),
+                            int(fm["st_num"]),
+                            int(fm["sq_num"]),
+                            gocb_ref,
+                            int(fm["conf_rev"]),
+                        )
+                    ] += 1
+            continue
         if event["kind"] != "protocol.message":
             continue
         data = event["data"]
         frame = last_frame(event["evidence"]["packets"])
-        if data.get("protocol") == "bgp":
+        proto = event.get("protocol") or data.get("protocol")
+        obs = data.get("depth_observation")
+        if proto == "bgp":
             bgp[(frame, int(data["fields"]["message_type"]))] += 1
             meta = data.get("depth_bgp_capture_metadata", {})
             if event["session"] in starts and not meta.get("endpoints_available"):
@@ -278,16 +389,127 @@ def compare(capture: Path, bin_dir: Path, scratch: Path) -> dict:
                         "reason": meta.get("endpoint_unavailable_reason"),
                     }
                 )
-        elif data.get("protocol") == "iec104":
-            iec104[(frame, data["fields"]["format"])] += 1
+        elif proto == "iec104":
+            fmt = data["fields"]["format"] if "fields" in data else data.get("format")
+            if fmt is not None:
+                iec104[(frame, fmt)] += 1
+            fm = depth_field_map(obs)
+            if "type_id" in fm:
+                iec104_asdu[
+                    (frame, int(fm["type_id"]), int(fm["cause"]), int(fm["common_address"]))
+                ] += 1
+                for fld in obs.get("fields", []):
+                    if fld["name"].startswith("object[") and fld["name"].endswith(".address"):
+                        iec104_ioa[(frame, int(fld["value"]))] += 1
+        elif proto == "s7":
+            if isinstance(obs, dict):
+                for fld in obs.get("fields", []):
+                    if fld["name"] == "s7" and isinstance(fld["value"], dict):
+                        fm = depth_field_map(fld["value"])
+                        if "rosctr" in fm:
+                            s7[
+                                (
+                                    frame,
+                                    int(fm["rosctr"]),
+                                    int(fm["pdu_reference"]),
+                                    int(fm["function"]) if "function" in fm else None,
+                                )
+                            ] += 1
+                    elif fld["name"] == "iso_upper" and isinstance(fld["value"], dict):
+                        for uf in fld["value"].get("fields", []):
+                            if uf["name"] == "mms_candidate" and isinstance(uf["value"], dict):
+                                fm = depth_field_map(uf["value"])
+                                if "invoke_id" in fm:
+                                    mms[(frame, int(fm["invoke_id"]))] += 1
+        elif proto == "mms":
+            fm = depth_field_map(obs)
+            if "invoke_id" in fm:
+                mms[(frame, int(fm["invoke_id"]))] += 1
+        elif proto == "enip_cip":
+            fields = data.get("fields", {})
+            if "command" in fields:
+                enip[
+                    (
+                        frame,
+                        int(fields["command"]),
+                        int(fields["session_handle"]),
+                        int(fields["status"]),
+                    )
+                ] += 1
+            if isinstance(obs, dict):
+                for fld in obs.get("fields", []):
+                    if fld["name"].startswith("cpf[") and isinstance(fld["value"], dict):
+                        walk_cip_services(fld["value"].get("data"), frame, cip)
+        elif proto == "opcua_tcp":
+            fm = depth_field_map(obs)
+            if "message_type" in fm and "chunk_type" in fm:
+                mtype = bytes.fromhex(fm["message_type"]).decode("ascii", errors="replace")
+                chunk = chr(int(fm["chunk_type"]))
+                scid = int(fm["channel_id"]) if "channel_id" in fm else None
+                opcua[(frame, mtype, chunk, scid)] += 1
+
     their_bgp = collections.Counter()
     their_iec104 = collections.Counter()
+    their_iec104_asdu = collections.Counter()
+    their_iec104_ioa = collections.Counter()
+    their_s7 = collections.Counter()
+    their_enip = collections.Counter()
+    their_cip = collections.Counter()
+    their_opcua = collections.Counter()
+    their_mms = collections.Counter()
+    their_goose = collections.Counter()
     for frame, row in theirs.items():
         for kind in row["bgp.type"]:
             their_bgp[(frame, int(kind))] += 1
         for kind in row["iec60870_104.type"]:
             their_iec104[(frame, IEC104_FORMAT.get(kind, kind))] += 1
-    for name, mine, other in (("bgp", bgp, their_bgp), ("iec104", iec104, their_iec104)):
+        for tid, cot, ca in zip(
+            row["iec60870_asdu.typeid"],
+            row["iec60870_asdu.causetx"],
+            row["iec60870_asdu.addr"],
+            strict=False,
+        ):
+            their_iec104_asdu[(frame, int(tid), int(cot), int(ca))] += 1
+        for ioa in row["iec60870_asdu.ioa"]:
+            their_iec104_ioa[(frame, int(ioa))] += 1
+        funcs = row["s7comm.param.func"]
+        for i, (ros, ref) in enumerate(
+            zip(row["s7comm.header.rosctr"], row["s7comm.header.pduref"], strict=False)
+        ):
+            fn = int(funcs[i], 0) if i < len(funcs) else None
+            their_s7[(frame, int(ros, 0), int(ref, 0), fn)] += 1
+        for cmd, sess, status in zip(
+            row["enip.command"], row["enip.session"], row["enip.status"], strict=False
+        ):
+            their_enip[(frame, int(cmd, 0), int(sess, 0), int(status, 0))] += 1
+        for svc in row["cip.service"]:
+            their_cip[(frame, int(svc, 0))] += 1
+        for item in their_opcua_chunks(row):
+            their_opcua[(frame, *item)] += 1
+        for inv in row["mms.invokeID"]:
+            their_mms[(frame, int(inv))] += 1
+        for appid, st, sq, ref, rev in zip(
+            row["goose.appid"],
+            row["goose.stNum"],
+            row["goose.sqNum"],
+            row["goose.gocbRef"],
+            row["goose.confRev"],
+            strict=False,
+        ):
+            their_goose[(frame, int(appid, 0), int(st), int(sq), ref, int(rev))] += 1
+
+    for name, mine, other in (
+        ("bgp", bgp, their_bgp),
+        ("iec104", iec104, their_iec104),
+        ("iec104_asdu", iec104_asdu, their_iec104_asdu),
+        ("iec104_ioa", iec104_ioa, their_iec104_ioa),
+        ("s7", s7, their_s7),
+        ("enip", enip, their_enip),
+        ("cip", cip, their_cip),
+        ("opcua", opcua, their_opcua),
+        ("mms", mms, their_mms),
+        ("goose", goose, their_goose),
+    ):
         if mine != other:
             differences[name].append(
                 {
@@ -303,6 +525,14 @@ def compare(capture: Path, bin_dir: Path, scratch: Path) -> dict:
             "dnp3": sum(their_dnp3.values()),
             "bgp": sum(their_bgp.values()),
             "iec104": sum(their_iec104.values()),
+            "iec104_asdu": sum(their_iec104_asdu.values()),
+            "iec104_ioa": sum(their_iec104_ioa.values()),
+            "s7": sum(their_s7.values()),
+            "enip": sum(their_enip.values()),
+            "cip": sum(their_cip.values()),
+            "opcua": sum(their_opcua.values()),
+            "mms": sum(their_mms.values()),
+            "goose": sum(their_goose.values()),
         },
         "differences": dict(differences),
     }
@@ -312,13 +542,23 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--bin", type=Path, required=True)
     parser.add_argument("--scratch", type=Path, required=True)
+    parser.add_argument(
+        "--tshark-decode-as",
+        action="append",
+        default=[],
+        help="Repeatable tshark -d selector, e.g. tcp.port==48020,opcua",
+    )
     parser.add_argument("captures", type=Path, nargs="+")
     args = parser.parse_args()
     if shutil.which("tshark") is None:
         print("compare_tshark: tshark is not installed", file=sys.stderr)
         return 2
     args.scratch.mkdir(parents=True, exist_ok=True)
-    reports = [compare(capture, args.bin, args.scratch) for capture in args.captures]
+    decode_as = tuple(args.tshark_decode_as)
+    reports = [
+        compare(capture, args.bin, args.scratch, decode_as=decode_as)
+        for capture in args.captures
+    ]
     print(json.dumps(reports, indent=1))
     return 1 if any(report["differences"] for report in reports) else 0
 

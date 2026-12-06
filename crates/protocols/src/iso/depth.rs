@@ -188,6 +188,7 @@ pub fn session_presentation(bytes: &EvidenceBytes, l: &Limits) -> Result<Report>
     let b = bytes.data();
     let mut r = Report::new("iso_session_presentation", bytes, l)?;
     let mut at = 0;
+    let mut end = b.len();
     // Common session DT: Give-Tokens SPDU followed by Data-Transfer SPDU.
     if b.starts_with(&[1, 0, 1, 0]) {
         r.add(
@@ -197,27 +198,34 @@ pub fn session_presentation(bytes: &EvidenceBytes, l: &Limits) -> Result<Report>
             "iso_session_dt_subset",
         )?;
         at = 4;
+    } else if matches!(b.first(), Some(0x0d | 0x0e)) {
+        // ISO 8327 Session Connect (0x0d) / Accept (0x0e): locate PGI 0xc1 (User Data).
+        if let Some((user_start, user_end)) = session_connect_user_data(b, l.elements)? {
+            r.u("session_spdu_type", u64::from(b[0]), 0..1)?;
+            at = user_start;
+            end = user_end;
+        }
     }
-    if at == b.len() {
-        r.note(Status::Incomplete, "empty_presentation_payload", at, at)?;
+    if at == end {
+        r.note(Status::Incomplete, "empty_presentation_payload", at, end)?;
         return Ok(r);
     }
-    let tree = match ber::parse(&b[at..], l) {
+    let tree = match ber::parse(&b[at..end], l) {
         Ok(v) => v,
         Err(_) => {
             r.note(
                 Status::Unsupported,
                 "session_spdu_or_presentation_encoding_outside_subset",
                 at,
-                b.len(),
+                end,
             )?;
             return Ok(r);
         }
     };
     r.add(
         "presentation_ber",
-        Json::array(tree.iter().map(|x| x.json(&b[at..]))),
-        at..b.len(),
+        Json::array(tree.iter().map(|x| x.json(&b[at..end]))),
+        at..end,
         "ber_structure_not_association_truth",
     )?;
     // Locate explicit presentation PDV single-ASN1-type [0]. Context negotiation
@@ -263,7 +271,7 @@ pub fn session_presentation(bytes: &EvidenceBytes, l: &Limits) -> Result<Report>
         }
         Ok(())
     }
-    let payload = bytes.slice(at..bytes.len())?;
+    let payload = bytes.slice(at..end)?;
     visit(&tree, &payload, at, &mut r, l, 0)?;
     r.note(
         Status::Unsupported,
@@ -272,6 +280,51 @@ pub fn session_presentation(bytes: &EvidenceBytes, l: &Limits) -> Result<Report>
         b.len(),
     )?;
     Ok(r)
+}
+
+fn read_spdu_len(b: &[u8], at: usize) -> Option<(usize, usize)> {
+    let first = *b.get(at)?;
+    if first == 0xff {
+        let hi = *b.get(at + 1)?;
+        let lo = *b.get(at + 2)?;
+        Some((usize::from(u16::from_be_bytes([hi, lo])), at + 3))
+    } else {
+        Some((usize::from(first), at + 1))
+    }
+}
+
+fn session_connect_user_data(b: &[u8], max_elements: usize) -> Result<Option<(usize, usize)>> {
+    let Some((spdu_len, mut at)) = read_spdu_len(b, 1) else {
+        return Ok(None);
+    };
+    let Some(spdu_end) = at.checked_add(spdu_len) else {
+        return Ok(None);
+    };
+    if spdu_end != b.len() {
+        return Ok(None);
+    }
+    let mut count = 0usize;
+    while at < spdu_end {
+        count += 1;
+        if count > max_elements {
+            return Err(Error::limit("iso_session_parameters"));
+        }
+        let code = b[at];
+        let Some((plen, val_start)) = read_spdu_len(b, at + 1) else {
+            return Ok(None);
+        };
+        let Some(val_end) = val_start.checked_add(plen) else {
+            return Ok(None);
+        };
+        if val_end > spdu_end {
+            return Ok(None);
+        }
+        if code == 0xc1 {
+            return Ok(Some((val_start, val_end)));
+        }
+        at = val_end;
+    }
+    Ok(None)
 }
 pub fn mms(bytes: &EvidenceBytes, l: &Limits) -> Result<Report> {
     let b = bytes.data();
@@ -498,4 +551,45 @@ pub fn s7(bytes: &EvidenceBytes, l: &Limits) -> Result<Report> {
         r.note(Status::Unsupported, "s7_uninterpreted_data_tail", at, end)?;
     }
     Ok(r)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pcap_evidence_core::provenance::PacketId;
+
+    fn ev(data: &[u8]) -> EvidenceBytes {
+        EvidenceBytes::from_packet(
+            data,
+            PacketId {
+                capture: [0; 32],
+                frame: 1,
+                record_offset: 0,
+            },
+            0,
+        )
+    }
+
+    #[test]
+    fn session_connect_unwraps_pgi_c1_presentation_and_mms_initiate_candidate() {
+        // Minimal MMS initiate-RequestPDU (tag [8] = 0xa8) wrapped in single-ASN1-type [0] (0xa0)
+        // inside a Presentation SEQUENCE (0x31), inside ISO 8327 Session Connect (0x0d) PGI 0xc1.
+        let mms_init = [0xa8, 0x03, 0x80, 0x01, 0x01];
+        let mut single_asn1 = vec![0xa0, mms_init.len() as u8];
+        single_asn1.extend_from_slice(&mms_init);
+        let mut pres = vec![0x31, single_asn1.len() as u8];
+        pres.extend_from_slice(&single_asn1);
+
+        let mut spdu_body = vec![0x14, 0x02, 0x00, 0x02, 0xc1, pres.len() as u8];
+        spdu_body.extend_from_slice(&pres);
+        let mut spdu = vec![0x0d, spdu_body.len() as u8];
+        spdu.extend_from_slice(&spdu_body);
+
+        let report = session_presentation(&ev(&spdu), &Limits::default()).expect("decode");
+        assert!(report
+            .fields
+            .iter()
+            .any(|f| f.name == "session_spdu_type" && f.value == Json::string("13")));
+        assert!(report.fields.iter().any(|f| f.name == "mms_candidate"));
+    }
 }
