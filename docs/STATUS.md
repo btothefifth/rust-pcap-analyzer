@@ -14,8 +14,8 @@ Checked by `python3 scripts/check.py full` on the current tree (see
   timestamps, a sidecar packet index, and a deterministic PCAP writer.
 - **Snapshot analysis** (`pcap-evidence`). Link, VLAN, IPv4/IPv6, tunnel and
   fragment decoding, bounded TCP reassembly with explicit gaps and conflicts,
-  DNP3 and Modbus/TCP semantics with request/response correlation, and a JSON
-  report whose values point back to source byte spans.
+  DNP3, Modbus/TCP and IEC 60870-5-104 semantics with request/response
+  correlation, and a JSON report whose values point back to source byte spans.
 - **Streaming analysis** (`pcap-stream`). The same decoding over a reader with
   bounded memory, emitting an NDJSON event log with coverage statements.
 - **History** (`pcap-history`, `pcap-evidence-history-app`). An on-disk TCP
@@ -117,6 +117,41 @@ Fixed since the refactor:
 - A stream DNP3 issue cites the packets the decoder named for it (and their
   bytes when they are one contiguous range), as the snapshot report does, not
   every packet of its chunk.
+- **BGP route state & MRT export scaling.** `AdjRibIn` interns shared path
+  attributes and route scopes (`Arc`), removing the fixed 8 MiB
+  `output_bytes` clamp in `for_embedded_projection` and cutting per-route
+  logical accounting from ~26 KB to ~5.7 KB (1,000 routes across 250
+  four-prefix UPDATEs fit under 5.7 MiB). `bgp4mp_replay` indexes sessions in
+  $O(\log S)$ and tracks retained bytes incrementally, and `mrt_stream_visit`
+  no longer charges quadratic `session_bytes * 8` work per row. `bgp chronology`
+  and `bgp window` accept `--max-rows N` (up to 100,000,000) and default to the
+  shared-attribute `route-evidence.v3` / `evidence-row.v5` layout (with
+  `--evidence-format legacy-v2` preserved), eliminating $O(N^2)$ attribute
+  repetition on multi-prefix UPDATEs (a 300-route IPv6 `MP_REACH` UPDATE
+  exports in 0.08 s).
+- **Decoder & streaming serialization throughput.** Direct bounded `JsonBuf`
+  serialization for stream events (`Event::encode_into`), 8-round unrolled
+  safe-Rust SHA-256 with single-block/single-byte fast paths, 256 KiB output
+  buffering, cached single-span witness formatting, and DNP3 single-fragment
+  semantic reuse cut wall time across every capture analyzer while keeping
+  every byte of output identical (1.45×–1.67× faster on the 8 MiB mixed
+  capture before IEC 104 core semantics were added).
+- **RFC 1006 / ISO Session / CIP fixes from tshark cross-checking.**
+  `iso::frame::s7` now frames COTP class-0 connection/disconnect controls
+  (`CR`/`CC`/`DR`/`DC`) and non-S7 `DT`/`ED` TPDUs so real RFC 1006 S7 and MMS
+  TCP streams are detected from their opening handshake;
+  `iso::depth::session_presentation` unwraps ISO 8327 Session Connect/Accept
+  (`0x0d`/`0x0e`) PGI `0xc1` User Data so ACSE/MMS Initiate PDUs decode;
+  `cip::depth::message` decodes `0x52` (`Unconnected Send`) embedded CIP
+  requests and route paths.
+- **IEC 60870-5-104 promoted to core protocol.** Added `ProtocolId::Iec104`,
+  `Iec104Probe`, typed stream/snapshot decoder (`iec104::decode`), shared
+  58-type ASDU semantic-subset decoder (fixing `single_command` SCS bit-0
+  masking and reserved bit-1 reporting, and adding structured VTI, bitstring,
+  protection, and parameter fields), `Iec104Pairing` (U-frame and command
+  activation/deactivation correlation), `--iec104-port` (default 2404),
+  snapshot/stream parity facets (`Iec104Messages`, `Iec104Pair`), schema
+  definitions, and synthetic `fixtures/semantics/iec104_session.pcap`.
 
 ## Measured
 
@@ -127,15 +162,24 @@ as `fuzz/corpus.tar.gz`, and the `fuzz-replay` gate step runs every input. Edge
 counts per target are in [fuzz/README](../fuzz/README.md); source-level
 coverage was not measured.
 
-**Comparison with tshark** (`tools/compare_tshark.py`), on 12 public
-captures of about 1,700 frames in all: ten Wireshark wiki sample captures of
-BGP, BGPsec, BMP, DNP3 and IEC 104, and two Modbus/TCP captures from the
-`automayt/ICS-pcap` repository. None of them is in this repository. Frame
-count, captured and original length, exact timestamps, addresses and ports,
-DNP3 function and addresses, BGP message types and IEC 104 APCI formats all
-agree. Modbus agrees except on frames of a connection opened from port 502,
-which tshark does not dissect and this tool decodes by its port rule. The
-comparison found the depth-sink window bug listed above.
+**Comparison with tshark** (`tools/compare_tshark.py`), expanded to compare
+frames, addressing, Modbus/TCP, DNP3, BGP, IEC 104 (APCI format + snapshot and
+depth ASDUs/IOAs), S7 (`rosctr`, `pdu_reference`, `function`), EtherNet/IP +
+CIP (`command`, `session_handle`, `status`, and nested CIP services), OPC UA
+(`message_type`, `chunk_type`, `channel_id`), MMS (`invoke_id`), and GOOSE
+(`app_id`, `st_num`, `sq_num`, `gocb_ref`, `conf_rev`). Checked on public
+captures kept outside this repository: Wireshark wiki `SampleCaptures`
+(`iec104.pcap`, `IEC104_SQ.pcapng`, `s7comm_varservice_libnodavedemo.pcap`,
+`s7comm_reading_plc_status.pcap`, `mms.pcap`), `wireshark/wireshark`
+`test/captures/opcua-abort-message.pcapng` (with `--tshark-decode-as
+tcp.port==48020,opcua`), `automayt/ICS-pcap` (`talabor1_1.pcap` for ENIP/CIP),
+and `ITI/ICS-Security-Tools` (`GOOSE.pcap`), plus the checked-in synthetic
+`fixtures/semantics/iec104_session.pcap` — zero differences across all compared
+fields (119 IEC 104 APCI / 95 ASDUs / 239 IOAs, 160 S7 PDUs, 46 confirmed MMS
+invoke IDs / 163 total MMS PDUs, 146 ENIP envelopes / 416 CIP services, 16 OPC
+UA chunks, 8 GOOSE frames). Earlier checks on 12 BGP/BGPsec/BMP/DNP3/Modbus/IEC
+104 captures agreed identically (aside from tshark not dissecting Modbus
+connections opened from port 502).
 
 **Comparison with mrtparse 2.2.0** (`tools/research/bgp_compare.py`), on two
 RIPE RIS rrc00 files: one 15-minute BGP4MP updates file, and the first 89 MB
@@ -148,16 +192,18 @@ records, 1,523 fields agree and 5 disagree, all five a treat-as-withdraw for
 NEXT_HOP 0.0.0.0 (RFC 7606) where mrtparse reports the wire announcement.
 Fields outside the adapter's coverage are not compared.
 
-**Throughput and memory** (`scripts/bench.py`), on one core of a 32-core
-Linux x86-64 machine, with a synthetic capture of interleaved Modbus/TCP,
-DNP3, IEC 104 and BGP sessions plus DNS; output was counted and discarded:
+**Throughput and memory** (`scripts/bench.py`), on one core of a Linux x86-64
+machine, with the 8 MiB synthetic capture of interleaved Modbus/TCP, DNP3,
+IEC 104 and BGP sessions plus DNS; output was counted and discarded (note that
+`pcap-evidence` and `pcap-stream` now also emit full IEC 104 semantic subsets,
+increasing output volume by ~20% over the pre-IEC-104 baseline):
 
-| Command | Input | MiB/s | Peak RSS | Output per input byte |
+| Command | Input | MiB/s (post-IEC-104) | Peak RSS | Output per input byte |
 |---|---|---|---|---|
-| `pcap-evidence analyze` | 8 MiB | 3.6 | 487 MiB | 45 |
-| `pcap-stream analyze` | 8 / 32 / 256 MiB | 1.2 / 1.2 / 1.0 | 35 / 41 / 41 MiB | 67 |
-| `pcap-product analyze` | 8 / 32 MiB | 1.1 / 1.1 | 35 / 40 MiB | 71 |
-| `pcap-depth analyze` | 8 / 32 MiB | 0.7 / 0.7 | 39 / 44 MiB | 91 |
+| `pcap-evidence analyze` | 8 MiB | 4.28 (5.37 pre-IEC-104) | 575 MiB | 55 |
+| `pcap-stream analyze` | 8 MiB | 1.42 (2.02 pre-IEC-104) | 38 MiB | 79 |
+| `pcap-product analyze` | 8 MiB | 1.29 (1.62 pre-IEC-104) | 37 MiB | 81 |
+| `pcap-depth analyze` | 8 MiB | 0.79 (0.99 pre-IEC-104) | 40 MiB | 100 |
 | `pcap-depth bgp import-mrt-stream` | 27 / 89 MB RIS | 81 / 113 | under 4 MiB | |
 | `pcap-depth bgp chronology` | 89 MB RIS RIB | 1.6 | under 6 MiB | |
 
@@ -177,26 +223,15 @@ below bind long before query cost does.
 
 ## Not done
 
-- BGP state is large. A route held by `AdjRibIn` costs about 20 KB of
-  memory (and a 26 KB logical charge), and the captured-session, MRT-archive
-  and BMP-archive paths share a fixed 8 MiB logical ceiling. So `pcap-depth
-  analyze` aborts the capture once one captured session holds a few hundred
-  routes (a synthetic session of 32 four-prefix UPDATEs passes; 33 fails with
-  `bgp_rib_budget`), and `bgp import-mrt` refuses a 15-minute RIS updates file
-  for the same reason. A captured session also ends at each 256 KiB
-  reconstruction window, and the next window has no OPEN. `bgp
-  import-mrt-stream` with `chronology` or `window` is the path that scales.
-  Smaller per-route state (shared attribute values) would move this limit.
-- `bgp chronology` on the 15-minute RIS updates file under the default context
-  stops with `limit_exceeded` on `mrt_stream_work` (the 1 TiB work ceiling)
-  after 288 MB of output, and on the RIB prefix with `bgp_evidence_rows` after
-  3.0 GB. Where the work of the first went has not been traced. Each route of an UPDATE repeats the attribute evidence, including an
-  MP_REACH value that lists every prefix, so a many-prefix UPDATE costs the
-  square of its route count in fields (an export with
-  `--session-context mrt-subtype` fails at a 234-route UPDATE).
+- Captured BGP sessions still end at each 256 KiB reconstruction window (and
+  the next window has no OPEN), and `bgp import-mrt` / `import-bmp` retain
+  full RIB history in memory; for multi-million-route Internet tables, `bgp
+  import-mrt-stream` with `chronology` or `window` (default `shared-v3`,
+  configurable `--max-rows`) is the streaming path that scales.
 - `pcap-evidence analyze` builds its whole report in memory and refuses one
-  over 512 MiB, which this traffic mix reaches at about 11 MiB of capture.
-  Larger captures need `pcap-stream` or `pcap-product`.
+  over 512 MiB, which this traffic mix reaches at about 9 MiB of capture (now
+  including IEC 104 semantics). Larger captures need `pcap-stream` or
+  `pcap-product`.
 - The gate has only been run on Linux x86-64. Windows and macOS are untested
   since the workspace change.
 - Live capture is limited to the Linux helper in `crates/product/live/`, and
