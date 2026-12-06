@@ -1,5 +1,5 @@
 //! SHA-256 for content identity, not a signature or proof of provenance.
-//! Known-answer vectors and cross-language fixture checks live in tests/.
+//! Known-answer vectors are in the tests below; golden outputs pin the hashes the tools print.
 const K: [u32; 64] = [
     0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
     0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
@@ -180,4 +180,63 @@ fn digest_short(data: &[u8]) -> [u8; 32] {
 /// Lowercase hexadecimal text; the encoder itself lives in [`crate::hex`].
 pub fn hex(data: &[u8]) -> String {
     crate::hex::encode(data)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{digest, hex, Sha256};
+
+    fn pattern(n: usize) -> Vec<u8> {
+        (0..n).map(|i| ((i * 7 + 3) % 256) as u8).collect()
+    }
+
+    #[test]
+    fn known_answers_cover_the_single_byte_short_and_block_paths() {
+        // FIPS 180-2 vectors, and the pattern lengths around the one-block
+        // padding boundary computed with Python's hashlib.
+        let cases: [(&[u8], &str); 4] = [
+            (b"", "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"),
+            (b"abc", "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"),
+            (
+                b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq",
+                "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1",
+            ),
+            (b"\xff", "a8100ae6aa1940d0b663bb31cd466142ebbdbd5187131b92d93818987832eb89"),
+        ];
+        for (data, expected) in cases {
+            assert_eq!(hex(&digest(data)), expected);
+        }
+        for (n, expected) in [
+            (55, "e7313d333c272e639f790978283f9eb392e843d0f29b7016828bb1daa4aac70b"),
+            (56, "4324d65f3c103567f5589c710bc08f8523f929a9272e3af36fc968e52abc6c27"),
+            (64, "39e3d7b6b5d075d37d053ad89b24b41bef4f3c29760c84447cab3f3be1882241"),
+            (119, "9ce7368e4daf32341631b492e80359dc9f594b48453cd0dd5bf0b19279cc177e"),
+        ] {
+            assert_eq!(hex(&digest(&pattern(n))), expected, "length {n}");
+        }
+        assert_eq!(
+            hex(&digest(&vec![b'a'; 1_000_000])),
+            "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0"
+        );
+    }
+
+    #[test]
+    fn one_shot_digest_matches_streaming_updates_at_every_split() {
+        for n in 0..=200 {
+            let data = pattern(n);
+            let expected = digest(&data);
+            for chunk in [1, 3, 55, 63, 64, 65] {
+                let mut h = Sha256::new();
+                for part in data.chunks(chunk) {
+                    h.update(part);
+                }
+                assert_eq!(h.finalize(), expected, "length {n}, chunk {chunk}");
+            }
+        }
+        for byte in 0..=255u8 {
+            let mut h = Sha256::new();
+            h.update(&[byte]);
+            assert_eq!(digest(&[byte]), h.finalize(), "byte {byte}");
+        }
+    }
 }

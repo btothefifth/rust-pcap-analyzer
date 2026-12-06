@@ -55,6 +55,7 @@ TSHARK_FIELDS = [
     "frame.len",
     "frame.time_epoch",
     "frame.protocols",
+    "frame.cb_pen",
     "ip.src",
     "ip.dst",
     "ipv6.src",
@@ -108,6 +109,14 @@ def tshark(capture: Path, decode_as: tuple[str, ...] = ()) -> dict[int, dict[str
         text = subprocess.run(
             command, stdin=handle, capture_output=True, text=True, check=True
         ).stdout
+    return parse_fields(text)
+
+
+def parse_fields(text: str) -> dict[int, dict[str, list[str]]]:
+    """Rows of `tshark -T fields` output over `TSHARK_FIELDS`, by packet number.
+
+    tshark lists a pcapng Custom Block as a frame (it sets `frame.cb_pen`), while
+    this tool numbers packet records only: skip those rows and number the rest."""
     frames = {}
     for line in text.splitlines():
         values = line.split("\t")
@@ -115,7 +124,8 @@ def tshark(capture: Path, decode_as: tuple[str, ...] = ()) -> dict[int, dict[str
             field: [item for item in value.split(",") if item]
             for field, value in zip(TSHARK_FIELDS, values, strict=True)
         }
-        frames[int(row["frame.number"][0])] = row
+        if not row["frame.cb_pen"]:
+            frames[len(frames) + 1] = row
     return frames
 
 
@@ -287,8 +297,15 @@ def compare(capture: Path, bin_dir: Path, scratch: Path, decode_as: tuple[str, .
         if row is None:
             continue
         meta = packet["metadata"]
-        their_ns = epoch_ns(row["frame.time_epoch"][0])
-        mine = (meta["captured_len"], meta["original_len"], int(meta["timestamp"]["unix_ns"]))
+        # A packet record without a timestamp has none on either side.
+        their_time = row["frame.time_epoch"]
+        their_ns = epoch_ns(their_time[0]) if their_time else None
+        unix_ns = meta["timestamp"]["unix_ns"]
+        mine = (
+            meta["captured_len"],
+            meta["original_len"],
+            None if unix_ns is None else int(unix_ns),
+        )
         other = (int(row["frame.cap_len"][0]), int(row["frame.len"][0]), their_ns)
         if mine != other:
             differences["frame_metadata"].append({"frame": frame, "ours": mine, "tshark": other})

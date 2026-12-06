@@ -8,6 +8,7 @@ from tools.compare_tshark import (
     addressing,
     depth_field_map,
     epoch_ns,
+    parse_fields,
     their_addressing,
     their_opcua_chunks,
     walk_cip_services,
@@ -26,6 +27,22 @@ class CompareTsharkTests(unittest.TestCase):
         self.assertEqual(epoch_ns("1700000000.000000001"), 1_700_000_000_000_000_001)
         self.assertEqual(epoch_ns("-1.250000000"), -1_250_000_000)
         self.assertEqual(epoch_ns("-0.5"), -500_000_000)
+
+    def test_pcapng_custom_blocks_are_not_numbered_as_packets(self):
+        def line(**fields: str) -> str:
+            return "\t".join(fields.get(f.replace(".", "_"), "") for f in TSHARK_FIELDS)
+
+        text = "\n".join(
+            [
+                line(frame_number="1", frame_len="48", frame_cb_pen="32622"),
+                line(frame_number="2", frame_len="56", frame_time_epoch="1.5"),
+                line(frame_number="3", frame_len="60"),
+            ]
+        )
+        frames = parse_fields(text)
+        self.assertEqual(sorted(frames), [1, 2])
+        self.assertEqual(frames[1]["frame.len"], ["56"])
+        self.assertEqual(frames[2]["frame.time_epoch"], [])
 
     def test_endpoint_presence_and_transport_are_compared(self):
         packet = {
