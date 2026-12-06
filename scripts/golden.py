@@ -673,6 +673,54 @@ def collect() -> dict[str, dict]:
                 scrub,
                 chronology,
             )
+            chronology_legacy = bgp / "chronology-legacy-v2-workspace"
+            cases["bgp/chronology/stream-legacy-v2"] = run(
+                "pcap-depth",
+                [
+                    "bgp",
+                    "chronology",
+                    str(stream_store),
+                    "--workspace",
+                    str(chronology_legacy),
+                    "--peer-relationship",
+                    "unknown",
+                    "--evidence-format",
+                    "legacy-v2",
+                    "--max-source-bytes",
+                    "1048576",
+                    "--max-store-bytes",
+                    "4194304",
+                    "--max-output-bytes",
+                    "2097152",
+                ],
+                scrub,
+                chronology_legacy,
+            )
+            chronology_fields_legacy = bgp / "chronology-fields-legacy-v2-workspace"
+            cases["bgp/chronology-fields/stream-legacy-v2"] = run(
+                "pcap-depth",
+                [
+                    "bgp",
+                    "chronology",
+                    str(stream_store),
+                    "--workspace",
+                    str(chronology_fields_legacy),
+                    "--peer-relationship",
+                    "unknown",
+                    "--comparison-fields",
+                    "per-field-v2",
+                    "--evidence-format",
+                    "legacy-v2",
+                    "--max-source-bytes",
+                    "1048576",
+                    "--max-store-bytes",
+                    "4194304",
+                    "--max-output-bytes",
+                    "2097152",
+                ],
+                scrub,
+                chronology_fields_legacy,
+            )
             rib_workspace = bgp / "rib-stream-workspace"
             cases["bgp/import-mrt-stream-rib"] = run(
                 "pcap-depth",

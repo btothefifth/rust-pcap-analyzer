@@ -207,7 +207,7 @@ pub(crate) fn capture_semantic_identity_parts(
     let mut opaque = Vec::new();
     let supported = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 14, 15, 17, 18, 32];
 
-    for range in &record.attribute_ranges {
+    for range in record.attribute_ranges.iter() {
         let is_supported = supported.contains(&range.code);
         let is_later_occurrence = !seen.insert(range.code);
         let discarded_by_duplicate_rule = is_later_occurrence

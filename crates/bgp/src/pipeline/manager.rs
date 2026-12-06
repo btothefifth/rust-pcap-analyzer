@@ -288,9 +288,9 @@ fn snapshot(session: u64, pipeline: &CapturedSessionPipeline) -> SessionSnapshot
                     Json::object([
                         (
                             "attribute_identity",
-                            version.attribute_identity.clone().into(),
+                            (*version.attribute_identity).clone().into(),
                         ),
-                        ("attributes", version.attributes.clone()),
+                        ("attributes", (*version.attributes).clone()),
                         (
                             "witnesses",
                             Json::array(version.witnesses.iter().cloned().map(Json::from)),

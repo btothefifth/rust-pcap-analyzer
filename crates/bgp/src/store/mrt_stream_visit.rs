@@ -97,7 +97,7 @@ impl VisitorBudget {
             .ok_or_else(|| Error::limit("mrt_stream_retained"))?;
         self.high = self.high.max(retained);
         self.work.charge(
-            (session_bytes as u64)
+            (cut_bytes as u64)
                 .checked_mul(8)
                 .ok_or_else(|| Error::limit("mrt_stream_work"))?,
         )?;
@@ -166,9 +166,10 @@ pub fn visit_verified<R: Read + Seek, F: FnMut(StreamEvent<'_>) -> Result<()>>(
             .checked_mul(2)
             .ok_or_else(|| Error::limit("mrt_stream_work"))?,
     )?;
-    let mut state = crate::import::mrt::bgp4mp_replay::ReplayState::with_options(
+    let mut state = crate::import::mrt::bgp4mp_replay::ReplayState::with_layout(
         options.peer_relationship,
         options.session_context,
+        options.evidence_layout,
     );
     let mut pit: Option<MrtRecord> = None;
     reader.seek(SeekFrom::Start(0)).map_err(Error::io)?;
@@ -226,7 +227,12 @@ pub fn visit_verified<R: Read + Seek, F: FnMut(StreamEvent<'_>) -> Result<()>>(
         match &record.body {
             MrtBody::Rib(rib) if !rib.entries.is_empty() => {
                 for entry in 0..rib.entries.len() {
-                    let observation = batch.normalize_rib_entry(record_index, entry, &effective)?;
+                    let observation = batch.normalize_rib_entry_with_layout(
+                        record_index,
+                        entry,
+                        options.evidence_layout,
+                        &effective,
+                    )?;
                     let event = record_event(
                         record,
                         if observation.is_some() {

@@ -945,6 +945,7 @@ fn extended_match(
         .or_else(|| {
             raw_route
                 .and_then(|v| value_at(v, "imported_attribute_occurrences"))
+                .or_else(|| value_at(normalized, "imported_attribute_occurrences"))
                 .and_then(|v| value_at(v, "occurrences"))
                 .and_then(|v| {
                     if let Json::Array(xs) = v {

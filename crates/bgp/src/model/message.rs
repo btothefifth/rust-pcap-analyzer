@@ -10,6 +10,7 @@ use crate::model::status::{
 use pcap_evidence_core::depth::Limits;
 use pcap_evidence_core::json::Json;
 use pcap_evidence_core::provenance::Evidence;
+use std::sync::Arc;
 
 /// One route action decoded from an UPDATE (or supplied by an importer),
 /// with the attribute occurrences that apply to it.
@@ -20,8 +21,8 @@ pub struct RouteRecord {
     pub(crate) start: usize,
     pub(crate) end: usize,
     pub(crate) path_id: Option<u32>,
-    pub(crate) attributes: PathAttributes,
-    pub(crate) attribute_ranges: Vec<AttributeRange>,
+    pub(crate) attributes: Arc<PathAttributes>,
+    pub(crate) attribute_ranges: Arc<[AttributeRange]>,
 }
 impl RouteRecord {
     pub fn action(&self) -> RouteAction {

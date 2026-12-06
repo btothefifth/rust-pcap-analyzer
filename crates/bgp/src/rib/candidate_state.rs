@@ -205,7 +205,10 @@ impl Observation {
         if records.len() > limits.elements {
             return Err(Error::limit("bgp_state_routes"));
         }
-        raw_extended_total(records.iter().flat_map(|r| &r.attribute_ranges), limits)?;
+        raw_extended_total(
+            records.iter().flat_map(|r| r.attribute_ranges.iter()),
+            limits,
+        )?;
         let routes = records
             .iter()
             .map(|record| route_from_record(record, extent, limits))
@@ -1266,8 +1269,8 @@ fn route_from_record(
             "route range outside source evidence",
         ));
     }
-    let ranges = &record.attribute_ranges;
-    raw_extended_total(ranges, limits)?;
+    let ranges = record.attribute_ranges.as_ref();
+    raw_extended_total(ranges.iter(), limits)?;
     for hex in ranges.iter().filter_map(|r| r.value_hex.as_deref()) {
         if hex.len() / 2 > limits.input_bytes.min(limits.retained_bytes) || hex.len() > limits.work
         {

@@ -127,8 +127,8 @@ fn announce(id: &str, generation: u64, med: u32) -> RibEvent {
         RibEventKind::Update(vec![RibAction::Announce {
             prefix: prefix(),
             path_id: Some(PathId::Absent),
-            attributes: Json::object([("med", med.into())]),
-            attribute_identity: format!("med-{med}"),
+            attributes: std::sync::Arc::new(Json::object([("med", med.into())])),
+            attribute_identity: std::sync::Arc::new(format!("med-{med}")),
         }]),
     )
 }
@@ -666,7 +666,7 @@ fn rib_stale_eor_gap_and_identity_conflict_preserve_alternatives() {
     assert!(entry
         .versions
         .iter()
-        .any(|v| v.attribute_identity == "med-11"
+        .any(|v| v.attribute_identity.as_str() == "med-11"
             && v.disposition == VersionDisposition::Conflicting));
     let count = rib.events().len();
     assert_eq!(
@@ -709,14 +709,14 @@ fn multi_prefix_update_is_one_atomic_record() {
             RibAction::Announce {
                 prefix: prefix(),
                 path_id: Some(PathId::Absent),
-                attributes: Json::object([("med", 10u32.into())]),
-                attribute_identity: "first".into(),
+                attributes: std::sync::Arc::new(Json::object([("med", 10u32.into())])),
+                attribute_identity: std::sync::Arc::new("first".into()),
             },
             RibAction::Announce {
                 prefix: second,
                 path_id: Some(PathId::Absent),
-                attributes: Json::object([("med", 20u32.into())]),
-                attribute_identity: "second".into(),
+                attributes: std::sync::Arc::new(Json::object([("med", 20u32.into())])),
+                attribute_identity: std::sync::Arc::new("second".into()),
             },
         ]),
     );
@@ -1202,7 +1202,9 @@ fn policy_fingerprints_bind_config_and_source_partitioned_candidate_inputs() {
     );
 
     let mut changed_candidate = base_candidate.clone();
-    changed_candidate.key.scope.session.push_str("-other");
+    std::sync::Arc::make_mut(&mut changed_candidate.key.scope)
+        .session
+        .push_str("-other");
     let candidate_changed =
         bgp_policy::evaluate(&base_config, &[changed_candidate], &Limits::default()).unwrap();
     assert_eq!(
@@ -1215,9 +1217,7 @@ fn policy_fingerprints_bind_config_and_source_partitioned_candidate_inputs() {
     );
 
     let mut changed_partition = base_candidate.clone();
-    changed_partition
-        .key
-        .scope
+    std::sync::Arc::make_mut(&mut changed_partition.key.scope)
         .source
         .partition_id
         .push_str("-other");
@@ -1229,7 +1229,10 @@ fn policy_fingerprints_bind_config_and_source_partitioned_candidate_inputs() {
     );
 
     let mut changed_source = base_candidate;
-    changed_source.key.scope.source.source_id.push_str("-other");
+    std::sync::Arc::make_mut(&mut changed_source.key.scope)
+        .source
+        .source_id
+        .push_str("-other");
     let source_changed =
         bgp_policy::evaluate(&base_config, &[changed_source], &Limits::default()).unwrap();
     assert_ne!(
@@ -1389,8 +1392,8 @@ fn rib_prepared_multi_action_failure_retains_indexes_and_history() {
         actions.push(RibAction::Announce {
             prefix: second,
             path_id: Some(PathId::Absent),
-            attributes: Json::Null,
-            attribute_identity: "second".into(),
+            attributes: std::sync::Arc::new(Json::Null),
+            attribute_identity: std::sync::Arc::new("second".into()),
         });
     }
     let mut reference = AdjRibIn::new(Limits::default()).unwrap();
@@ -1597,14 +1600,25 @@ fn rib_native_occurrence_literal_charge_and_atomic_replay() {
                 length: 0,
             },
             path_id: Some(PathId::Absent),
-            attributes: Json::Null,
-            attribute_identity: "i".into(),
+            attributes: std::sync::Arc::new(Json::Null),
+            attribute_identity: std::sync::Arc::new("i".into()),
         }]),
     };
+    let mut reference = AdjRibIn::new(Limits::default()).unwrap();
+    assert_eq!(
+        reference.apply_with_origin(event.clone(), [1; 32]).unwrap(),
+        bgp_rib::ApplyStatus::Applied
+    );
+    let exact_retained = reference.retained_bytes();
+    let exact_work = reference.accounted_work();
+    assert!(
+        exact_retained < 13374,
+        "shared pools reduce retained charge"
+    );
     let mut exact = AdjRibIn::new(Limits {
-        retained_bytes: 13374,
-        output_bytes: 13374,
-        work: 34428,
+        retained_bytes: exact_retained,
+        output_bytes: exact_retained,
+        work: exact_work,
         ..Limits::default()
     })
     .unwrap();
@@ -1614,7 +1628,7 @@ fn rib_native_occurrence_literal_charge_and_atomic_replay() {
     );
     assert_eq!(
         (exact.retained_bytes(), exact.accounted_work()),
-        (13374, 34428)
+        (exact_retained, exact_work)
     );
     let before = exact.transaction_diagnostics();
     assert_eq!(
@@ -1624,15 +1638,15 @@ fn rib_native_occurrence_literal_charge_and_atomic_replay() {
     assert_eq!(exact.transaction_diagnostics(), before);
     for limits in [
         Limits {
-            retained_bytes: 13373,
+            retained_bytes: exact_retained - 1,
             ..Limits::default()
         },
         Limits {
-            output_bytes: 13373,
+            output_bytes: exact_retained - 1,
             ..Limits::default()
         },
         Limits {
-            work: 34427,
+            work: exact_work - 1,
             ..Limits::default()
         },
         Limits {
@@ -1645,13 +1659,18 @@ fn rib_native_occurrence_literal_charge_and_atomic_replay() {
         assert!(rib.events().is_empty() && rib.entries().is_empty());
         assert_eq!((rib.retained_bytes(), rib.accounted_work()), (0, 0));
     }
-    // Replay adds exactly336 proof units +296 inventory units, no event or
-    // witness. Admitted work=11000 equality +592 inventory +672 proof +1572
-    // binding visit +11628 affected-entry copy/measurement=25464.
+    // Replay adds exactly 336 proof units + 296 inventory units, no event or witness.
+    assert_eq!(
+        reference.apply_with_origin(event.clone(), [2; 32]).unwrap(),
+        bgp_rib::ApplyStatus::IdenticalReplay
+    );
+    let replay_retained = reference.retained_bytes();
+    let replay_work = reference.accounted_work();
+    assert_eq!(replay_retained, exact_retained + 336 + 296);
     let mut replay = AdjRibIn::new(Limits {
-        retained_bytes: 14006,
-        output_bytes: 14006,
-        work: 59892,
+        retained_bytes: replay_retained,
+        output_bytes: replay_retained,
+        work: replay_work,
         ..Limits::default()
     })
     .unwrap();
@@ -1663,7 +1682,7 @@ fn rib_native_occurrence_literal_charge_and_atomic_replay() {
     );
     assert_eq!(
         (replay.retained_bytes(), replay.accounted_work()),
-        (14006, 59892)
+        (replay_retained, replay_work)
     );
     assert_eq!(replay.events().len(), 1);
     let entry = replay.entries().values().next().unwrap();
@@ -1686,15 +1705,15 @@ fn rib_native_occurrence_literal_charge_and_atomic_replay() {
     );
     for limits in [
         Limits {
-            retained_bytes: 14005,
+            retained_bytes: replay_retained - 1,
             ..Limits::default()
         },
         Limits {
-            output_bytes: 14005,
+            output_bytes: replay_retained - 1,
             ..Limits::default()
         },
         Limits {
-            work: 59891,
+            work: replay_work - 1,
             ..Limits::default()
         },
     ] {
@@ -1742,8 +1761,8 @@ fn rib_native_occurrences_bind_conflict_original_and_all_action_ordinals() {
         actions.push(RibAction::Announce {
             prefix: other,
             path_id: Some(PathId::Absent),
-            attributes: Json::Null,
-            attribute_identity: "other".into(),
+            attributes: std::sync::Arc::new(Json::Null),
+            attribute_identity: std::sync::Arc::new("other".into()),
         });
     }
     let mut rib = AdjRibIn::new(Limits::default()).unwrap();

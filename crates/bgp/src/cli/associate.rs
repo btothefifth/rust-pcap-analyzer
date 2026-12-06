@@ -36,6 +36,7 @@ pub(super) fn encode(loaded: &Loaded, args: &StoreArgs) -> Result<String> {
         MrtReplayOptions {
             peer_relationship: args.other_peer_relationship,
             session_context: args.other_session_context.unwrap_or_default(),
+            ..MrtReplayOptions::default()
         },
     )?;
     let namespace = args.namespace.as_deref().ok_or_else(usage)?;

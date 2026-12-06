@@ -203,7 +203,20 @@ pub(crate) fn malformed_record_event(
 /// One `occurrences[]` row of an imported UPDATE: the attribute range with
 /// the value bytes reconstructed from the imported message.
 pub(crate) fn imported_attribute_occurrence(range: &AttributeRange, value_hex: String) -> Json {
-    let mut occurrence = attribute_range(range);
+    imported_attribute_occurrence_with(attribute_range(range), value_hex)
+}
+
+pub(crate) fn imported_attribute_occurrence_compact(
+    range: &AttributeRange,
+    value_hex: String,
+) -> Json {
+    imported_attribute_occurrence_with(
+        crate::render::route_evidence_v2::attribute_range_compact(range),
+        value_hex,
+    )
+}
+
+fn imported_attribute_occurrence_with(mut occurrence: Json, value_hex: String) -> Json {
     let Json::Object(fields) = &mut occurrence else {
         unreachable!()
     };

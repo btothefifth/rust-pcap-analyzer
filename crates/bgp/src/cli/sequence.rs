@@ -20,6 +20,7 @@ pub(super) fn run(v: &[String], usage: fn() -> Error) -> Result<()> {
     let mut stream = Profile::default().stream;
     let mut evidence = EvidenceLimits {
         output_bytes: 64 * 1024 * 1024,
+        evidence_layout: crate::store::mrt_blob::EvidenceLayout::SharedV3,
         ..EvidenceLimits::default()
     };
     let mut relationship = None;
@@ -54,10 +55,23 @@ pub(super) fn run(v: &[String], usage: fn() -> Error) -> Result<()> {
                     _ => return Err(usage()),
                 }
             }
+            "--evidence-format" => {
+                evidence.evidence_layout = match value.as_str() {
+                    "legacy-v2" => crate::store::mrt_blob::EvidenceLayout::LegacyV2,
+                    "shared-v3" => crate::store::mrt_blob::EvidenceLayout::SharedV3,
+                    _ => return Err(usage()),
+                }
+            }
             "--max-source-bytes" => stream.source_bytes = value.parse().map_err(|_| usage())?,
             "--max-store-bytes" => stream.store_bytes = value.parse().map_err(|_| usage())?,
             "--max-record-bytes" => stream.record_bytes = value.parse().map_err(|_| usage())?,
             "--max-records" => stream.records = value.parse().map_err(|_| usage())?,
+            "--max-rows" => {
+                evidence.rows = value.parse().map_err(|_| usage())?;
+                if !(1..=100_000_000).contains(&evidence.rows) {
+                    return Err(usage());
+                }
+            }
             "--max-work" => stream.work = value.parse().map_err(|_| usage())?,
             "--max-record-fields" => {
                 record_fields = value.parse().map_err(|_| usage())?;
@@ -157,6 +171,7 @@ pub(super) fn run(v: &[String], usage: fn() -> Error) -> Result<()> {
         &crate::store::mrt_blob::MrtReplayOptions {
             peer_relationship: relationship,
             session_context,
+            evidence_layout: evidence.evidence_layout,
         },
         selector.as_ref(),
         &mut output,

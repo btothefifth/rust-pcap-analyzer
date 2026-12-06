@@ -1,0 +1,265 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:pcap-evidence.bgp.evidence-row.v5",
+  "title": "BGP evidence row, v5 (shared-attribute route-evidence.v3)",
+  "$comment": "The id is named in crates/bgp/src/persisted/evidence.rs. Objects are closed; variant-only members such as field_availability are optional. Nested objects with their own `schema` id are checked against their own schema files. Integer rule: <=32 bits is JSON number (`u32`), >=64 bits is decimal string (`dec`).",
+  "type": "object",
+  "required": [
+    "schema",
+    "provisional",
+    "sequence_ordinal",
+    "source_id",
+    "checkpoint_id",
+    "source_sha256",
+    "full_source_bytes",
+    "store_seal",
+    "record_ordinal",
+    "record_offset",
+    "record_bytes",
+    "record_type",
+    "subtype",
+    "record_sha256",
+    "entry_index",
+    "mrt_record_time",
+    "rib_originated_time_ns",
+    "observation_time_ns",
+    "event",
+    "observation",
+    "window_disposition",
+    "asn_disposition",
+    "selected",
+    "certain_occurrence_time_claimed"
+  ],
+  "properties": {
+    "schema": {
+      "const": "pcap-evidence.bgp.evidence-row.v5"
+    },
+    "provisional": {
+      "type": "boolean"
+    },
+    "sequence_ordinal": {
+      "$ref": "#/$defs/dec"
+    },
+    "source_id": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "checkpoint_id": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "source_sha256": {
+      "$ref": "#/$defs/sha256"
+    },
+    "full_source_bytes": {
+      "$ref": "#/$defs/dec"
+    },
+    "store_seal": {
+      "type": "string"
+    },
+    "record_ordinal": {
+      "$ref": "#/$defs/dec"
+    },
+    "record_offset": {
+      "$ref": "#/$defs/dec"
+    },
+    "record_bytes": {
+      "$ref": "#/$defs/dec"
+    },
+    "record_type": {
+      "$ref": "#/$defs/u32"
+    },
+    "subtype": {
+      "$ref": "#/$defs/u32"
+    },
+    "record_sha256": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "string"
+        },
+        {
+          "$ref": "#/$defs/sha256"
+        }
+      ]
+    },
+    "entry_index": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "$ref": "#/$defs/dec"
+        }
+      ]
+    },
+    "mrt_record_time": {
+      "type": "object",
+      "required": [
+        "seconds",
+        "microseconds",
+        "validity",
+        "precision",
+        "time_ns"
+      ],
+      "properties": {
+        "seconds": {
+          "$ref": "#/$defs/u32"
+        },
+        "microseconds": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/u32"
+            }
+          ]
+        },
+        "validity": {
+          "type": "string"
+        },
+        "precision": {
+          "type": "string"
+        },
+        "time_ns": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/dec"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "rib_originated_time_ns": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "observation_time_ns": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "event": {
+      "type": "object",
+      "required": [
+        "schema"
+      ],
+      "properties": {
+        "schema": {
+          "enum": [
+            "pcap-evidence.bgp.mrt-session-event.v2",
+            "pcap-evidence.bgp.mrt-stream-event.v2"
+          ]
+        }
+      }
+    },
+    "observation": {
+      "anyOf": [
+        {
+          "type": "object",
+          "required": [
+            "schema"
+          ],
+          "properties": {
+            "schema": {
+              "const": "pcap-evidence.bgp.route-evidence.v3"
+            }
+          }
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "window_disposition": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "asn_disposition": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "selected": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "boolean"
+        }
+      ]
+    },
+    "certain_occurrence_time_claimed": {
+      "const": false
+    },
+    "field_availability": {
+      "type": "object",
+      "required": [
+        "schema"
+      ],
+      "properties": {
+        "schema": {
+          "const": "pcap-evidence.bgp.route-field-availability.v1"
+        }
+      }
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "dec": {
+      "type": "string",
+      "pattern": "^-?[0-9]+$"
+    },
+    "sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "u32": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 4294967295
+    }
+  }
+}

@@ -247,10 +247,10 @@ pub(crate) fn rib_json(rib: &AdjRibIn, session: Option<&str>) -> Json {
                                 "versions",
                                 Json::array(entry.versions.iter().map(|version| {
                                     Json::object([
-                                        ("attributes", version.attributes.clone()),
+                                        ("attributes", (*version.attributes).clone()),
                                         (
                                             "attribute_identity",
-                                            version.attribute_identity.clone().into(),
+                                            (*version.attribute_identity).clone().into(),
                                         ),
                                         ("disposition", version_status(version.disposition).into()),
                                         (

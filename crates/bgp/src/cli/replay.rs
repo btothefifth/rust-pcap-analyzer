@@ -47,6 +47,7 @@ pub(super) fn run(args: &StoreArgs) -> Result<()> {
         MrtReplayOptions {
             peer_relationship: args.peer_relationship,
             session_context: args.session_context,
+            ..MrtReplayOptions::default()
         },
     )?;
     let source = replayed.source();

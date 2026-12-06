@@ -18,6 +18,7 @@ pub const SEQUENCE_SCHEMA: &str = "pcap-evidence.bgp.source-sequence.v1";
 pub const ROW_SCHEMA: &str = "pcap-evidence.bgp.evidence-row.v3";
 pub const MANIFEST_SCHEMA: &str = "pcap-evidence.bgp.evidence-manifest.v1";
 pub const ROW_SCHEMA_V2: &str = "pcap-evidence.bgp.evidence-row.v4";
+pub const ROW_SCHEMA_V5: &str = "pcap-evidence.bgp.evidence-row.v5";
 pub const MANIFEST_SCHEMA_V2: &str = "pcap-evidence.bgp.evidence-manifest.v2";
 pub const FIELD_AVAILABILITY_SCHEMA: &str = "pcap-evidence.bgp.route-field-availability.v1";
 
@@ -34,6 +35,7 @@ const SEQUENCE_DOMAIN: &str = "pcap-evidence/bgp-source-sequence/v1";
 #[derive(Clone, Debug)]
 pub struct EvidenceLimits {
     pub comparison_fields: ComparisonFields,
+    pub evidence_layout: crate::store::mrt_blob::EvidenceLayout,
     pub checkpoints: usize,
     pub source_bytes: u64,
     pub store_bytes: u64,
@@ -48,6 +50,7 @@ impl Default for EvidenceLimits {
     fn default() -> Self {
         Self {
             comparison_fields: ComparisonFields::Legacy,
+            evidence_layout: crate::store::mrt_blob::EvidenceLayout::LegacyV2,
             checkpoints: 128,
             source_bytes: 1024 * 1024 * 1024,
             store_bytes: 1024 * 1024 * 1024,
@@ -500,7 +503,9 @@ fn export_inner<W: Write>(
         budget.charge(reserved_work, limits)?;
         let mut last_record = None;
         let mut last_time = None;
-        let receipt = visit_verified(&mut file, &local, deep, options, |event| {
+        let mut replay_options = *options;
+        replay_options.evidence_layout = limits.evidence_layout;
+        let receipt = visit_verified(&mut file, &local, deep, &replay_options, |event| {
             if !entry.matches(event.receipt) {
                 return Err(bad(
                     "bgp_evidence_source_reference",
@@ -620,7 +625,14 @@ fn export_inner<W: Write>(
                 asn_disposition,
                 selected,
             };
-            let row = row_json(entry, &event, &class, limits.comparison_fields, deep)?;
+            let row = row_json(
+                entry,
+                &event,
+                &class,
+                limits.comparison_fields,
+                limits.evidence_layout,
+                deep,
+            )?;
             // Declaration and original evidence coexist before encoding.
             let row_size = row.encoded_len_bounded(limits.row_bytes)?;
             if limits.comparison_fields == ComparisonFields::PerFieldV2
@@ -697,6 +709,7 @@ fn row_json(
     event: &StreamEvent<'_>,
     class: &RowClass,
     mode: ComparisonFields,
+    layout: crate::store::mrt_blob::EvidenceLayout,
     limits: &Limits,
 ) -> Result<Json> {
     let field_availability = if mode == ComparisonFields::PerFieldV2 {
@@ -709,6 +722,7 @@ fn row_json(
         event,
         class,
         mode,
+        layout,
         field_availability,
     ))
 }

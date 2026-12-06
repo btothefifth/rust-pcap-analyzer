@@ -106,7 +106,10 @@ claims!(
     /// Every route-evidence document: captured messages, imported updates and
     /// imported generation boundaries.
     ROUTE_EVIDENCE,
-    ["pcap-evidence.bgp.route-evidence.v2"],
+    [
+        "pcap-evidence.bgp.route-evidence.v2",
+        "pcap-evidence.bgp.route-evidence.v3",
+    ],
     "document",
     ["endpoint_state_established", "causality_established"]
 );
@@ -149,7 +152,10 @@ claims!(
 claims!(
     /// The alternatives of an AS_PATH whose ASN width is unknown (`wire::producer`).
     AS_PATH_INTERPRETATIONS,
-    ["pcap-evidence.bgp.route-evidence.v2"],
+    [
+        "pcap-evidence.bgp.route-evidence.v2",
+        "pcap-evidence.bgp.route-evidence.v3",
+    ],
     "AS_PATH interpretations",
     ["width_established"]
 );
@@ -488,6 +494,7 @@ claims!(
     [
         "pcap-evidence.bgp.evidence-row.v3",
         "pcap-evidence.bgp.evidence-row.v4",
+        "pcap-evidence.bgp.evidence-row.v5",
     ],
     "document",
     ["certain_occurrence_time_claimed"]

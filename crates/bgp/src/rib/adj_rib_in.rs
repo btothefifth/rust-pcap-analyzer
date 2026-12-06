@@ -39,7 +39,7 @@ impl RibScope {
 /// (`path_id::key_cmp`: absent, present, unresolved) and prefix.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RouteKey {
-    pub scope: RibScope,
+    pub scope: Arc<RibScope>,
     pub family: Family,
     pub path_id: Option<PathId>,
     pub prefix: Prefix<String>,
@@ -64,8 +64,8 @@ pub enum RibAction {
     Announce {
         prefix: Prefix<String>,
         path_id: Option<PathId>,
-        attributes: Json,
-        attribute_identity: String,
+        attributes: Arc<Json>,
+        attribute_identity: Arc<String>,
     },
     Withdraw {
         prefix: Prefix<String>,
@@ -195,8 +195,8 @@ struct VersionBinding {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RouteVersion {
-    pub attributes: Json,
-    pub attribute_identity: String,
+    pub attributes: Arc<Json>,
+    pub attribute_identity: Arc<String>,
     pub witnesses: Vec<String>,
     pub occurrences: Vec<NativeVersionOccurrence>,
     pub disposition: VersionDisposition,
@@ -223,6 +223,9 @@ pub struct RejectedRecord {
     pub reason: String,
 }
 
+type InternedAttrEntry = (Arc<Json>, Arc<String>, usize);
+type NewInternedAttr = ([u8; 32], Arc<Json>, Arc<String>, usize);
+
 pub struct AdjRibIn {
     owner: Arc<()>,
     diagnostics: RibTransactionDiagnostics,
@@ -240,6 +243,8 @@ pub struct AdjRibIn {
     entry_charges: BTreeMap<RouteKey, usize>,
     version_bindings: BTreeMap<usize, Vec<VersionBinding>>,
     origin_index: BTreeSet<(usize, [u8; 32])>,
+    attr_pool: BTreeMap<[u8; 32], Vec<InternedAttrEntry>>,
+    scope_pool: BTreeMap<RibScope, (Arc<RibScope>, usize)>,
     origin_elements: usize,
     retained: usize,
     work: usize,
@@ -321,6 +326,8 @@ pub(crate) struct PreparedRibEvent {
     gap_growth: Option<Vec<(RibScope, String)>>,
     eor_growth: Option<Vec<FamilyMarker>>,
     rejection_growth: Option<Vec<RejectedRecord>>,
+    new_attrs: Vec<NewInternedAttr>,
+    new_scope: Option<(Arc<RibScope>, usize)>,
 }
 impl PreparedRibEvent {
     pub(crate) fn prospective_retained_bytes(&self) -> usize {
@@ -380,12 +387,12 @@ impl PreparedRibEvent {
 }
 impl AdjRibIn {
     /// Internal owner boundary for an embedding whose encoder measures actual
-    /// public output bytes. Retained logical units keep the native default
-    /// ceiling and any stricter caller retention limit; other caps are unchanged.
+    /// public output bytes. Retained logical units follow the caller's validated
+    /// retention ceiling rather than an unrelated standalone output cap.
     pub(crate) fn for_embedded_projection(mut limits: Limits) -> Result<Self> {
         // Validate the caller's original configuration before replacing a field.
         limits.validate()?;
-        limits.output_bytes = limits.retained_bytes.min(Limits::default().output_bytes);
+        limits.output_bytes = limits.retained_bytes;
         Self::new(limits)
     }
     pub fn new(limits: Limits) -> Result<Self> {
@@ -407,6 +414,8 @@ impl AdjRibIn {
             entry_charges: BTreeMap::new(),
             version_bindings: BTreeMap::new(),
             origin_index: BTreeSet::new(),
+            attr_pool: BTreeMap::new(),
+            scope_pool: BTreeMap::new(),
             origin_elements: 0,
             retained: 0,
             work: 0,
@@ -478,12 +487,75 @@ impl AdjRibIn {
     ) -> Result<PreparedRibEvent> {
         self.prepare_inner(event, Some(observation_sha256))
     }
-    fn prepare_inner(&self, event: RibEvent, origin: Option<[u8; 32]>) -> Result<PreparedRibEvent> {
+    fn prepare_inner(
+        &self,
+        mut event: RibEvent,
+        origin: Option<[u8; 32]>,
+    ) -> Result<PreparedRibEvent> {
         validate_event(&event, &self.limits)?;
+        let mut new_attrs: Vec<NewInternedAttr> = Vec::new();
+        let mut attr_pool_growth = 0usize;
+        if let RibEventKind::Update(actions) = &mut event.kind {
+            for action in actions.iter_mut() {
+                if let RibAction::Announce {
+                    attributes,
+                    attribute_identity,
+                    ..
+                } = action
+                {
+                    let digest = hash_attributes(attribute_identity, attributes);
+                    let existing = self
+                        .attr_pool
+                        .get(&digest)
+                        .and_then(|bucket| {
+                            bucket.iter().find(|(a, id, _)| {
+                                **id == **attribute_identity && **a == **attributes
+                            })
+                        })
+                        .map(|(a, id, _)| (Arc::clone(a), Arc::clone(id)))
+                        .or_else(|| {
+                            new_attrs
+                                .iter()
+                                .find(|(d, a, id, _)| {
+                                    *d == digest
+                                        && **id == **attribute_identity
+                                        && **a == **attributes
+                                })
+                                .map(|(_, a, id, _)| (Arc::clone(a), Arc::clone(id)))
+                        });
+                    if let Some((shared_attrs, shared_id)) = existing {
+                        *attributes = shared_attrs;
+                        *attribute_identity = shared_id;
+                    } else {
+                        let charge = NODE
+                            .saturating_add(charge_json(attributes))
+                            .saturating_add(charge_text(attribute_identity));
+                        attr_pool_growth = attr_pool_growth.saturating_add(charge);
+                        new_attrs.push((
+                            digest,
+                            Arc::clone(attributes),
+                            Arc::clone(attribute_identity),
+                            charge,
+                        ));
+                    }
+                }
+            }
+        }
+        let (shared_scope, scope_charge) =
+            if let Some((existing, _)) = self.scope_pool.get(&event.scope) {
+                (Arc::clone(existing), 0usize)
+            } else {
+                (
+                    Arc::new(event.scope.clone()),
+                    NODE.saturating_add(charge_scope(&event.scope)),
+                )
+            };
         let event_size = charge_event(&event);
         let session = event.scope.session_key();
         let label = (session.clone(), event.record_id.clone());
-        let mut admission = event_size.saturating_mul(3);
+        let mut admission = event_size
+            .saturating_add(attr_pool_growth)
+            .saturating_mul(3);
         let mut conflict = false;
         let mut diagnostics = self.diagnostics;
         if let Some(records) = self.record_index.get(&label) {
@@ -518,8 +590,18 @@ impl AdjRibIn {
         // Charge the incoming mutation and every prospective index copy before
         // copying entries. Wide controls may inspect entries, never event history.
         let index_size = self.event_index_growth(&event);
+        let prospective_scope = if matches!(event.kind, RibEventKind::Update(_)) {
+            scope_charge
+        } else {
+            0
+        };
         admission = admission
-            .saturating_add(mutation_bound(&event, origin.is_some()).saturating_mul(2))
+            .saturating_add(
+                mutation_bound(&event, origin.is_some())
+                    .saturating_add(attr_pool_growth)
+                    .saturating_add(prospective_scope)
+                    .saturating_mul(2),
+            )
             .saturating_add(index_size.saturating_mul(2));
         self.check_work(admission)?;
         if !tainted {
@@ -586,7 +668,7 @@ impl AdjRibIn {
                             }
                             _ => continue,
                         };
-                        let key = route_key(&event.scope, prefix, *path_id);
+                        let key = route_key_shared(&shared_scope, prefix, *path_id);
                         if !selected.contains(&key) {
                             admission = admission.saturating_add(
                                 self.entry_charges
@@ -612,7 +694,8 @@ impl AdjRibIn {
             .retained
             .saturating_sub(removed)
             .saturating_add(event_size)
-            .saturating_add(index_size);
+            .saturating_add(index_size)
+            .saturating_add(attr_pool_growth);
         // Exact newly retained binding metadata is knowable before entry copies.
         let binding_growth = if !tainted
             && (conflict && event.scope.direction.is_some()
@@ -683,12 +766,22 @@ impl AdjRibIn {
             .sum();
         let status = stage.apply_inner(
             &event,
+            &shared_scope,
             conflict,
             gap,
             peer_mismatch,
             self.events.len(),
             origin,
         )?;
+        let (new_scope, scope_pool_growth) =
+            if scope_charge > 0 && (!stage.entries.is_empty() || !stage.rejections.is_empty()) {
+                (
+                    Some((Arc::clone(&shared_scope), scope_charge)),
+                    scope_charge,
+                )
+            } else {
+                (None, 0)
+            };
         let mut charges = BTreeMap::new();
         let mut added = 0usize;
         for (key, entry) in &stage.entries {
@@ -720,7 +813,10 @@ impl AdjRibIn {
             .saturating_add(charge_bindings(&stage.version_bindings))
             .saturating_add(stage.origin_index.len().saturating_mul(ORIGIN_INDEX_CHARGE));
         let origin_elements = self.origin_elements.saturating_add(stage.origin_elements);
-        let retained = minimum.saturating_add(added).saturating_add(metadata);
+        let retained = minimum
+            .saturating_add(added)
+            .saturating_add(metadata)
+            .saturating_add(scope_pool_growth);
         self.check_sizes(retained)?;
         let actions = self.actions.saturating_add(event_actions(&event));
         let versions = self.versions.saturating_sub(old_versions).saturating_add(
@@ -776,6 +872,8 @@ impl AdjRibIn {
             gap_growth,
             eor_growth,
             rejection_growth,
+            new_attrs,
+            new_scope,
         })
     }
     pub(crate) fn commit(&mut self, mut plan: PreparedRibEvent) -> ApplyStatus {
@@ -835,6 +933,17 @@ impl AdjRibIn {
             &mut plan.stage.rejections,
             plan.rejection_growth,
         );
+        for (digest, attrs, id, charge) in plan.new_attrs {
+            self.attr_pool
+                .entry(digest)
+                .or_default()
+                .push((attrs, id, charge));
+        }
+        if let Some((scope, charge)) = plan.new_scope {
+            self.scope_pool
+                .entry((*scope).clone())
+                .or_insert((scope, charge));
+        }
         self.retained = plan.retained;
         self.work = plan.work;
         self.diagnostics = plan.diagnostics;
@@ -1002,6 +1111,8 @@ impl AdjRibIn {
             gap_growth: None,
             eor_growth: None,
             rejection_growth: None,
+            new_attrs: Vec::new(),
+            new_scope: None,
         })
     }
 
@@ -1059,9 +1170,11 @@ impl AdjRibIn {
         }
         charge
     }
+    #[allow(clippy::too_many_arguments)]
     fn apply_inner(
         &mut self,
         event: &RibEvent,
+        shared_scope: &Arc<RibScope>,
         conflict: bool,
         gap: bool,
         peer_mismatch: bool,
@@ -1085,7 +1198,7 @@ impl AdjRibIn {
                     } = action
                     {
                         if event.scope.direction.is_some() {
-                            let key = route_key(&event.scope, prefix, *path_id);
+                            let key = route_key_shared(shared_scope, prefix, *path_id);
                             let entry =
                                 self.entries
                                     .entry(key.clone())
@@ -1096,8 +1209,8 @@ impl AdjRibIn {
                                         last_witness: event.record_id.clone(),
                                     });
                             entry.versions.push(RouteVersion {
-                                attributes: attributes.clone(),
-                                attribute_identity: attribute_identity.clone(),
+                                attributes: Arc::clone(attributes),
+                                attribute_identity: Arc::clone(attribute_identity),
                                 witnesses: vec![event.record_id.clone()],
                                 occurrences: occurrence(event_index, origin, route_index),
                                 disposition: VersionDisposition::Conflicting,
@@ -1224,7 +1337,7 @@ impl AdjRibIn {
             RibEventKind::Update(actions) => {
                 for (route_index, action) in actions.iter().enumerate() {
                     self.apply_action(
-                        &event.scope,
+                        shared_scope,
                         &event.record_id,
                         action,
                         gap,
@@ -1251,7 +1364,7 @@ impl AdjRibIn {
     }
     fn apply_action(
         &mut self,
-        scope: &RibScope,
+        scope: &Arc<RibScope>,
         record_id: &str,
         action: &RibAction,
         gap: bool,
@@ -1269,7 +1382,7 @@ impl AdjRibIn {
                 attributes,
                 attribute_identity,
             } => {
-                let key = route_key(scope, prefix, *path_id);
+                let key = route_key_shared(scope, prefix, *path_id);
                 let entry = self
                     .entries
                     .entry(key.clone())
@@ -1281,8 +1394,10 @@ impl AdjRibIn {
                     });
                 if entry.status == RouteStatus::Active
                     && entry.versions.last().is_some_and(|version| {
-                        version.attributes == *attributes
-                            && version.attribute_identity == *attribute_identity
+                        (Arc::ptr_eq(&version.attributes, attributes)
+                            || *version.attributes == **attributes)
+                            && (Arc::ptr_eq(&version.attribute_identity, attribute_identity)
+                                || *version.attribute_identity == **attribute_identity)
                     })
                 {
                     entry
@@ -1304,8 +1419,8 @@ impl AdjRibIn {
                         }
                     }
                     entry.versions.push(RouteVersion {
-                        attributes: attributes.clone(),
-                        attribute_identity: attribute_identity.clone(),
+                        attributes: Arc::clone(attributes),
+                        attribute_identity: Arc::clone(attribute_identity),
                         witnesses: vec![record_id.to_owned()],
                         occurrences: occurrence(event_index, origin, route_index),
                         disposition: VersionDisposition::Current,
@@ -1331,7 +1446,7 @@ impl AdjRibIn {
                 entry.last_witness = record_id.to_owned();
             }
             RibAction::Withdraw { prefix, path_id } => {
-                let key = route_key(scope, prefix, *path_id);
+                let key = route_key_shared(scope, prefix, *path_id);
                 let entry = self
                     .entries
                     .entry(key.clone())
@@ -1358,7 +1473,7 @@ impl AdjRibIn {
                 path_id,
                 reason,
             } => self.rejections.push(RejectedRecord {
-                key: route_key(scope, prefix, *path_id),
+                key: route_key_shared(scope, prefix, *path_id),
                 record_id: record_id.to_owned(),
                 reason: reason.clone(),
             }),
@@ -1393,7 +1508,7 @@ impl AdjRibIn {
 }
 
 fn same_family_scope(key: &RouteKey, scope: &RibScope, family: Family) -> bool {
-    key.scope == *scope && key.family == family
+    *key.scope == *scope && key.family == family
 }
 fn same_base_scope(left: &RibScope, right: &RibScope) -> bool {
     same_session_identity(left, &right.source, &right.session)
@@ -1406,9 +1521,13 @@ fn is_route_scoped(kind: &RibEventKind) -> bool {
         RibEventKind::Update(_) | RibEventKind::EndOfRib(_) | RibEventKind::Stale { .. }
     )
 }
-fn route_key(scope: &RibScope, prefix: &Prefix<String>, path_id: Option<PathId>) -> RouteKey {
+fn route_key_shared(
+    scope: &Arc<RibScope>,
+    prefix: &Prefix<String>,
+    path_id: Option<PathId>,
+) -> RouteKey {
     RouteKey {
-        scope: scope.clone(),
+        scope: Arc::clone(scope),
         family: Family {
             afi: prefix.afi,
             safi: prefix.safi,
@@ -1416,6 +1535,44 @@ fn route_key(scope: &RibScope, prefix: &Prefix<String>, path_id: Option<PathId>)
         path_id,
         prefix: prefix.clone(),
     }
+}
+fn hash_json_into(hasher: &mut sha256::Sha256, value: &Json) {
+    match value {
+        Json::Null => hasher.update(&[0]),
+        Json::Bool(b) => hasher.update(&[1, u8::from(*b)]),
+        Json::Number(n) => {
+            hasher.update(&[2]);
+            hasher.update(&n.to_be_bytes());
+        }
+        Json::String(s) => {
+            hasher.update(&[3]);
+            hasher.update(&(s.len() as u64).to_be_bytes());
+            hasher.update(s.as_bytes());
+        }
+        Json::Array(items) => {
+            hasher.update(&[4]);
+            hasher.update(&(items.len() as u64).to_be_bytes());
+            for item in items {
+                hash_json_into(hasher, item);
+            }
+        }
+        Json::Object(items) => {
+            hasher.update(&[5]);
+            hasher.update(&(items.len() as u64).to_be_bytes());
+            for (k, v) in items {
+                hasher.update(&(k.len() as u64).to_be_bytes());
+                hasher.update(k.as_bytes());
+                hash_json_into(hasher, v);
+            }
+        }
+    }
+}
+fn hash_attributes(identity: &str, value: &Json) -> [u8; 32] {
+    let mut hasher = sha256::Sha256::new();
+    hasher.update(&(identity.len() as u64).to_be_bytes());
+    hasher.update(identity.as_bytes());
+    hash_json_into(&mut hasher, value);
+    hasher.finalize()
 }
 fn validate_text(value: &str, limits: &Limits) -> Result<()> {
     if value.trim().is_empty()
@@ -1635,6 +1792,8 @@ impl Clone for AdjRibIn {
             entry_charges: self.entry_charges.clone(),
             version_bindings: self.version_bindings.clone(),
             origin_index: self.origin_index.clone(),
+            attr_pool: self.attr_pool.clone(),
+            scope_pool: self.scope_pool.clone(),
             origin_elements: self.origin_elements,
             retained: self.retained,
             work: self.work,
@@ -1668,8 +1827,8 @@ fn charge_prefix(prefix: &Prefix<String>) -> usize {
     NODE.saturating_add(8)
         .saturating_add(charge_text(&prefix.address))
 }
-fn charge_action_key(scope: &RibScope, prefix: &Prefix<String>) -> usize {
-    NODE.saturating_add(charge_scope(scope))
+fn charge_action_key(_scope: &RibScope, prefix: &Prefix<String>) -> usize {
+    NODE.saturating_add(8)
         .saturating_add(16)
         .saturating_add(charge_prefix(prefix))
 }
@@ -1712,16 +1871,10 @@ fn charge_json(value: &Json) -> usize {
 }
 fn charge_action(action: &RibAction) -> usize {
     match action {
-        RibAction::Announce {
-            prefix,
-            attributes,
-            attribute_identity,
-            ..
-        } => NODE
+        RibAction::Announce { prefix, .. } => NODE
             .saturating_add(charge_prefix(prefix))
             .saturating_add(8)
-            .saturating_add(charge_json(attributes))
-            .saturating_add(charge_text(attribute_identity)),
+            .saturating_add(16),
         RibAction::Withdraw { prefix, .. } => {
             NODE.saturating_add(charge_prefix(prefix)).saturating_add(8)
         }
@@ -1779,8 +1932,7 @@ fn charge_version(version: &RouteVersion) -> usize {
         .witnesses
         .iter()
         .fold(
-            NODE.saturating_add(charge_json(&version.attributes))
-                .saturating_add(charge_text(&version.attribute_identity))
+            NODE.saturating_add(16)
                 .saturating_add(CONTAINER)
                 .saturating_add(8),
             |n, witness| n.saturating_add(SLOT).saturating_add(charge_text(witness)),
@@ -1826,20 +1978,13 @@ fn mutation_bound(event: &RibEvent, origin: bool) -> usize {
                     }
                 }
                 charge = charge.saturating_add(match action {
-                    RibAction::Announce {
-                        prefix,
-                        attributes,
-                        attribute_identity,
-                        ..
-                    } => NODE
+                    RibAction::Announce { prefix, .. } => NODE
                         .saturating_mul(4)
                         .saturating_add(charge_action_key(&event.scope, prefix).saturating_mul(3))
                         .saturating_add(CONTAINER.saturating_mul(2))
                         .saturating_add(SLOT.saturating_mul(2))
-                        .saturating_add(24)
-                        .saturating_add(charge_text(&event.record_id).saturating_mul(2))
-                        .saturating_add(charge_json(attributes))
-                        .saturating_add(charge_text(attribute_identity)),
+                        .saturating_add(40)
+                        .saturating_add(charge_text(&event.record_id).saturating_mul(2)),
                     RibAction::Withdraw { prefix, .. } => NODE
                         .saturating_mul(3)
                         .saturating_add(charge_action_key(&event.scope, prefix).saturating_mul(3))
@@ -2043,8 +2188,8 @@ mod prepared_transaction_tests {
                 address: "0.0.0.0".into(),
             },
             path_id: Some(PathId::Absent),
-            attributes: Json::Null,
-            attribute_identity: "i".into(),
+            attributes: Arc::new(Json::Null),
+            attribute_identity: Arc::new("i".into()),
         }]);
         let mut rib = AdjRibIn::new(Limits::default()).unwrap();
         rib.apply_with_origin(event.clone(), [1; 32]).unwrap();
@@ -2152,17 +2297,17 @@ mod prepared_transaction_tests {
         .is_err());
         let defaults = Limits::default();
         let embedded = AdjRibIn::for_embedded_projection(defaults.clone()).unwrap();
-        assert_eq!(embedded.limits.output_bytes, defaults.output_bytes);
+        assert_eq!(embedded.limits.output_bytes, defaults.retained_bytes);
         assert_eq!(embedded.limits.retained_bytes, defaults.retained_bytes);
         assert_eq!(embedded.limits.work, defaults.work);
         assert_eq!(embedded.limits.elements, defaults.elements);
         let high = AdjRibIn::for_embedded_projection(Limits {
-            output_bytes: usize::MAX,
-            retained_bytes: usize::MAX,
+            output_bytes: 1,
+            retained_bytes: 64 * 1024 * 1024,
             ..defaults.clone()
         })
         .unwrap();
-        assert_eq!(high.limits.output_bytes, defaults.output_bytes);
+        assert_eq!(high.limits.output_bytes, 64 * 1024 * 1024);
         let lower = AdjRibIn::for_embedded_projection(Limits {
             output_bytes: 1,
             retained_bytes: 4096,
@@ -2183,8 +2328,8 @@ mod prepared_transaction_tests {
                 address: "0.0.0.0".into(),
             },
             path_id: Some(PathId::Absent),
-            attributes: Json::Null,
-            attribute_identity: "i".into(),
+            attributes: Arc::new(Json::Null),
+            attribute_identity: Arc::new("i".into()),
         }]);
         event
     }
@@ -2293,7 +2438,7 @@ mod prepared_transaction_tests {
                 attribute_identity, ..
             } = &mut actions[0]
             {
-                *attribute_identity = "different".into();
+                *attribute_identity = Arc::new("different".into());
             }
         }
         let plan = rib.prepare(conflict).unwrap();
@@ -2410,5 +2555,77 @@ mod prepared_transaction_tests {
         ));
         rib.commit(plan);
         assert!(rib.prepare(drift).unwrap().continuity_effect().is_none());
+    }
+
+    #[test]
+    fn shared_attributes_and_scopes_shrink_multi_prefix_rib_state() {
+        let limits = Limits {
+            active: 2048,
+            elements: 8192,
+            retained_bytes: 8 * 1024 * 1024,
+            work: 64 * 1024 * 1024,
+            ..Limits::default()
+        };
+        let mut rib = AdjRibIn::for_embedded_projection(limits).unwrap();
+        let attrs = Json::object([
+            ("origin", 0u32.into()),
+            (
+                "as_path",
+                Json::array([Json::object([
+                    ("kind", 2u32.into()),
+                    ("values", Json::array([64512u32.into(), 65000u32.into()])),
+                ])]),
+            ),
+            ("next_hop", "192.0.2.1".into()),
+            ("med", Json::Null),
+            ("local_preference", Json::Null),
+            ("aggregator", Json::Null),
+            ("communities", Json::array([65000u32.into()])),
+            ("originator_id", Json::Null),
+            ("cluster_list", Json::array([])),
+            ("mp_reach", Json::array([])),
+            ("mp_unreach", Json::array([])),
+        ]);
+        // 250 four-prefix UPDATEs = 1,000 routes sharing one attribute set & scope.
+        // Previously 33 four-prefix UPDATEs (132 routes) failed at 8 MiB.
+        for batch in 0..250u32 {
+            let mut event = gap(&format!("upd-{batch}"));
+            event.scope.direction = Some(0);
+            event.scope.peer = Some("192.0.2.1".into());
+            let mut actions = Vec::new();
+            for offset in 0..4u32 {
+                let n = batch * 4 + offset;
+                actions.push(RibAction::Announce {
+                    prefix: Prefix::<String> {
+                        afi: 1,
+                        safi: 1,
+                        length: 24,
+                        address: format!("10.{}.{}.0", (n >> 8) & 0xff, n & 0xff),
+                    },
+                    path_id: Some(PathId::Absent),
+                    // Pass fresh Arcs on every action to verify pool interning deduplicates them.
+                    attributes: Arc::new(attrs.clone()),
+                    attribute_identity: Arc::new("sha256:shared-attr".into()),
+                });
+            }
+            event.kind = RibEventKind::Update(actions);
+            assert_eq!(rib.apply(event).unwrap(), ApplyStatus::Applied);
+        }
+        assert_eq!(rib.entries().len(), 1000);
+        // Under 6 KB logical charge per route (previously ~26 KB per route),
+        // so 1,000 routes fit comfortably under 8 MiB (previously 132 failed).
+        assert!(
+            rib.retained_bytes() < 6_000_000,
+            "retained_bytes={} should stay well below 8 MiB",
+            rib.retained_bytes()
+        );
+        let mut iter = rib.entries().values();
+        let first = iter.next().unwrap();
+        let last = iter.last().unwrap();
+        assert!(Arc::ptr_eq(
+            &first.versions[0].attributes,
+            &last.versions[0].attributes
+        ));
+        assert!(Arc::ptr_eq(&first.key.scope, &last.key.scope));
     }
 }

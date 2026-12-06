@@ -232,13 +232,13 @@ fn collector_rows(
             .ok_or_else(|| bad("bgp_persisted_import", 0, "context missing"))?;
         let p = crate::session::observer::SourcePartition::from_import_context(context, limits)?;
         let key = RouteKey {
-            scope: crate::rib::adj_rib_in::RibScope {
+            scope: std::sync::Arc::new(crate::rib::adj_rib_in::RibScope {
                 source: p,
                 session: c.session.clone(),
                 generation: o.source().generation.unwrap_or(0),
                 direction: None,
                 peer: c.peer.clone(),
-            },
+            }),
             family: Family {
                 afi: c.prefix.afi,
                 safi: c.prefix.safi,

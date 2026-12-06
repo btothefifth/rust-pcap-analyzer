@@ -11,6 +11,7 @@ use crate::budget::tree_budget;
 use crate::model::source::{GenerationBoundary, ImportContext};
 use crate::render::claims;
 use crate::render::import::IMPORTED_ATTRIBUTE_OCCURRENCES_SCHEMA;
+use crate::render::route_evidence_v2::SCHEMA_V3 as ROUTE_SCHEMA_V3;
 use crate::util::{
     array, byte, canonical_json as canonical, checked_add as add, member, number, object,
     optional_direction, optional_text, require_sha256_hex, text, wide,
@@ -30,13 +31,18 @@ impl Observation {
         limits.validate()?;
         let stats = tree_budget(value, limits)?;
         value.encode_bounded(limits.input_bytes)?;
-        if text(member(value, "schema")?)? != ROUTE_SCHEMA {
-            return Err(bad(
-                "bgp_state_schema",
-                0,
-                "expected normalized route evidence",
-            ));
-        }
+        let schema_id = text(member(value, "schema")?)?;
+        let is_v3 = match schema_id {
+            ROUTE_SCHEMA => false,
+            ROUTE_SCHEMA_V3 => true,
+            _ => {
+                return Err(bad(
+                    "bgp_state_schema",
+                    0,
+                    "expected normalized route evidence",
+                ));
+            }
+        };
         // Stored documents are untrusted: every claim a route-evidence
         // document carries must hold its renderer's value. Only documents
         // decoded from a captured message carry the captured claims.
@@ -183,7 +189,38 @@ impl Observation {
                 "control message contains routes",
             ));
         }
-        if kind == SourceKind::Imported {
+        let shared_attrs = if is_v3 {
+            Some(array(member(value, "shared_attributes")?)?)
+        } else {
+            None
+        };
+        let validated_envelope_inventory = if is_v3 {
+            match optional_member(value, "imported_attribute_occurrences")? {
+                None | Some(Json::Null) => None,
+                Some(inventory) => {
+                    if kind != SourceKind::Imported {
+                        return Err(identity_attribute_mismatch(
+                            "imported inventory on captured route",
+                        ));
+                    }
+                    let context = import_context.as_ref().ok_or_else(|| {
+                        identity_attribute_mismatch("imported inventory needs source context")
+                    })?;
+                    if optional_member(inventory, "message_prefix_hex")?.is_some()
+                        && optional_member(inventory, "message_suffix_hex")?.is_some()
+                    {
+                        let work = imported_message_closure_work(inventory)?;
+                        if work > limits.work {
+                            return Err(Error::limit("bgp_state_semantic_identity"));
+                        }
+                    }
+                    Some(validate_imported_inventory(inventory, context, limits)?)
+                }
+            }
+        } else {
+            None
+        };
+        if !is_v3 && kind == SourceKind::Imported {
             let mut closure_work = 0usize;
             for route in raw_routes {
                 if let Some(inventory) = optional_member(route, "imported_attribute_occurrences")? {
@@ -199,7 +236,7 @@ impl Observation {
                 }
             }
         }
-        if kind == SourceKind::Captured {
+        if !is_v3 && kind == SourceKind::Captured {
             // Aggregate repeated route inventories before any raw-value allocation.
             let mut bytes = 0usize;
             let mut work = 0usize;
@@ -229,6 +266,8 @@ impl Observation {
                 kind,
                 extent,
                 import_context.as_ref(),
+                shared_attrs,
+                validated_envelope_inventory,
                 limits,
             )?);
         }
@@ -251,11 +290,57 @@ impl Observation {
     }
 }
 
+fn validate_imported_inventory<'a>(
+    inventory: &'a Json,
+    context: &ImportContext,
+    limits: &Limits,
+) -> Result<(&'a [Json], usize)> {
+    let fields = object(inventory)?;
+    let names = [
+        "schema",
+        "coordinate_system",
+        "message_length",
+        "message_sha256",
+        "occurrences",
+        "message_prefix_hex",
+        "message_suffix_hex",
+    ];
+    if fields.len() != names.len()
+        || fields.iter().any(|(name, _)| !names.contains(name))
+        || text(member(inventory, "schema")?)? != IMPORTED_ATTRIBUTE_OCCURRENCES_SCHEMA
+        || text(member(inventory, "coordinate_system")?)? != "bgp-message-relative"
+    {
+        return Err(identity_attribute_mismatch(
+            "imported occurrence inventory schema",
+        ));
+    }
+    let length = position(member(inventory, "message_length")?)?;
+    let digest = text(member(inventory, "message_sha256")?)?;
+    validate_hash(digest)?;
+    if length < 19
+        || length > limits.input_bytes
+        || !context.provenance.iter().any(|range| {
+            range.end.checked_sub(range.start) == Some(length as u64)
+                && range.sha256.as_deref() == Some(digest)
+        })
+    {
+        return Err(identity_attribute_mismatch(
+            "imported message source extent or digest",
+        ));
+    }
+    let occurrences = array(member(inventory, "occurrences")?)?;
+    validate_imported_message_closure(inventory, occurrences, length, digest, limits)?;
+    validate_imported_occurrence_values(occurrences, length, limits)?;
+    Ok((occurrences, length))
+}
+
 fn parse_route(
     raw: &Json,
     kind: SourceKind,
     extent: usize,
     import_context: Option<&ImportContext>,
+    shared_attrs: Option<&[Json]>,
+    validated_envelope_inventory: Option<(&[Json], usize)>,
     limits: &Limits,
 ) -> Result<RouteObservation> {
     let action = RouteAction::from_name(text(member(raw, "action")?)?)
@@ -332,83 +417,73 @@ fn parse_route(
             "route range outside source evidence",
         ));
     }
-    let attributes = member(raw, "attributes")?;
+    let is_v3 = shared_attrs.is_some();
+    let attributes = if let Some(table) = shared_attrs {
+        let index = usize::try_from(number(member(raw, "attributes_ref")?)?)
+            .map_err(|_| bad("bgp_state_schema", 0, "invalid attributes_ref"))?;
+        table
+            .get(index)
+            .ok_or_else(|| bad("bgp_state_schema", 0, "attributes_ref out of range"))?
+    } else {
+        member(raw, "attributes")?
+    };
     object(attributes)?;
-    let ranges = array(member(raw, "attribute_ranges")?)?;
-    if kind == SourceKind::Imported && !ranges.is_empty() {
-        return Err(bad(
-            "bgp_state_import",
-            0,
-            "imported attributes cannot assert wire ranges",
-        ));
-    }
-    if kind == SourceKind::Captured {
-        validate_captured_raw_extended_values(ranges, limits)?;
-    }
-    let imported_inventory = optional_member(raw, "imported_attribute_occurrences")?;
-    if kind == SourceKind::Imported
-        && import_context.is_some_and(|context| context.direction.is_some())
-        && imported_inventory.is_none()
-        && optional_member(raw, "semantic_identity")?.is_some_and(|identity| {
-            matches!(optional_member(identity, "completeness"), Ok(Some(Json::String(value))) if value == "complete")
-        })
-    {
-        return Err(identity_attribute_mismatch("complete imported wire identity needs occurrence inventory"));
-    }
-    let (ranges, extent) = if let Some(inventory) = imported_inventory {
-        if kind != SourceKind::Imported {
-            return Err(identity_attribute_mismatch(
-                "imported inventory on captured route",
-            ));
-        }
-        let context = import_context.ok_or_else(|| {
-            identity_attribute_mismatch("imported inventory needs source context")
-        })?;
-        let fields = object(inventory)?;
-        let names = [
-            "schema",
-            "coordinate_system",
-            "message_length",
-            "message_sha256",
-            "occurrences",
-            "message_prefix_hex",
-            "message_suffix_hex",
-        ];
-        if fields.len() != names.len()
-            || fields.iter().any(|(name, _)| !names.contains(name))
-            || text(member(inventory, "schema")?)? != IMPORTED_ATTRIBUTE_OCCURRENCES_SCHEMA
-            || text(member(inventory, "coordinate_system")?)? != "bgp-message-relative"
-        {
-            return Err(identity_attribute_mismatch(
-                "imported occurrence inventory schema",
-            ));
-        }
-        let length = position(member(inventory, "message_length")?)?;
-        let digest = text(member(inventory, "message_sha256")?)?;
-        validate_hash(digest)?;
-        if length < 19
-            || length > limits.input_bytes
-            || !context.provenance.iter().any(|range| {
-                range.end.checked_sub(range.start) == Some(length as u64)
-                    && range.sha256.as_deref() == Some(digest)
+    let (ranges, extent) = if is_v3 {
+        if kind == SourceKind::Imported
+            && import_context.is_some_and(|context| context.direction.is_some())
+            && validated_envelope_inventory.is_none()
+            && optional_member(raw, "semantic_identity")?.is_some_and(|identity| {
+                matches!(optional_member(identity, "completeness"), Ok(Some(Json::String(value))) if value == "complete")
             })
         {
             return Err(identity_attribute_mismatch(
-                "imported message source extent or digest",
+                "complete imported wire identity needs occurrence inventory",
             ));
         }
-        let occurrences = array(member(inventory, "occurrences")?)?;
-        validate_imported_message_closure(inventory, occurrences, length, digest, limits)?;
-        validate_imported_occurrence_values(occurrences, length, limits)?;
-        (occurrences, length)
+        validated_envelope_inventory.unwrap_or((&[], extent))
     } else {
-        (ranges, extent)
+        let ranges = array(member(raw, "attribute_ranges")?)?;
+        if kind == SourceKind::Imported && !ranges.is_empty() {
+            return Err(bad(
+                "bgp_state_import",
+                0,
+                "imported attributes cannot assert wire ranges",
+            ));
+        }
+        if kind == SourceKind::Captured {
+            validate_captured_raw_extended_values(ranges, limits)?;
+        }
+        let imported_inventory = optional_member(raw, "imported_attribute_occurrences")?;
+        if kind == SourceKind::Imported
+            && import_context.is_some_and(|context| context.direction.is_some())
+            && imported_inventory.is_none()
+            && optional_member(raw, "semantic_identity")?.is_some_and(|identity| {
+                matches!(optional_member(identity, "completeness"), Ok(Some(Json::String(value))) if value == "complete")
+            })
+        {
+            return Err(identity_attribute_mismatch(
+                "complete imported wire identity needs occurrence inventory",
+            ));
+        }
+        if let Some(inventory) = imported_inventory {
+            if kind != SourceKind::Imported {
+                return Err(identity_attribute_mismatch(
+                    "imported inventory on captured route",
+                ));
+            }
+            let context = import_context.ok_or_else(|| {
+                identity_attribute_mismatch("imported inventory needs source context")
+            })?;
+            validate_imported_inventory(inventory, context, limits)?
+        } else {
+            (ranges, extent)
+        }
     };
     let semantic_identity = match optional_member(raw, "semantic_identity")? {
         None => Json::Null,
-        Some(identity) => {
-            validate_semantic_identity(identity, &route_key, attributes, ranges, kind, limits)?
-        }
+        Some(identity) => validate_semantic_identity(
+            identity, &route_key, attributes, ranges, kind, is_v3, limits,
+        )?,
     };
     let mut types = BTreeSet::new();
     let identity_incomplete = match &semantic_identity {
@@ -502,6 +577,7 @@ fn validate_semantic_identity(
     route_attributes: &Json,
     ranges: &[Json],
     source_kind: SourceKind,
+    is_v3: bool,
     limits: &Limits,
 ) -> Result<Json> {
     let completeness = text(member(identity, "completeness")?)?;
@@ -560,6 +636,7 @@ fn validate_semantic_identity(
                 route_attributes,
                 ranges,
                 source_kind,
+                is_v3,
                 limits,
             )?;
             let fields = object(payload)?;
@@ -629,6 +706,7 @@ fn validate_identity_attributes(
     route_attributes: &Json,
     ranges: &[Json],
     source_kind: SourceKind,
+    is_v3: bool,
     limits: &Limits,
 ) -> Result<()> {
     const IDENTITY_FIELDS: [&str; 10] = [
@@ -690,7 +768,7 @@ fn validate_identity_attributes(
     let identity_large_communities =
         canonical_large_communities(member(identity_attributes, "large_communities")?, limits)?;
     if source_kind == SourceKind::Captured || !ranges.is_empty() {
-        validate_captured_attribute_projection(route_attributes, ranges, limits)?;
+        validate_captured_attribute_projection(route_attributes, ranges, is_v3, limits)?;
         let empty = Json::Array(Vec::new());
         let source_value = first_effective_attribute(ranges, 32)?.unwrap_or(&empty);
         if identity_large_communities != canonical_large_communities(source_value, limits)? {
@@ -1361,6 +1439,7 @@ fn first_effective_occurrence(ranges: &[Json], code: u8) -> Result<Option<&Json>
 fn validate_captured_attribute_projection(
     route_attributes: &Json,
     ranges: &[Json],
+    is_v3: bool,
     limits: &Limits,
 ) -> Result<()> {
     let empty = Json::Array(Vec::new());
@@ -1427,17 +1506,19 @@ fn validate_captured_attribute_projection(
         return Err(identity_attribute_mismatch("NEXT_HOP source projection"));
     }
 
-    let mp_reach = first_effective_attribute(ranges, 14)?
-        .map(|decoded| member(decoded, "prefixes"))
-        .transpose()?
-        .unwrap_or(&empty);
-    let mp_unreach = first_effective_attribute(ranges, 15)?.unwrap_or(&empty);
-    if canonical(mp_reach) != canonical(member(route_attributes, "mp_reach")?)
-        || canonical(mp_unreach) != canonical(member(route_attributes, "mp_unreach")?)
-    {
-        return Err(identity_attribute_mismatch(
-            "multiprotocol prefix source projection",
-        ));
+    if !is_v3 {
+        let mp_reach = first_effective_attribute(ranges, 14)?
+            .map(|decoded| member(decoded, "prefixes"))
+            .transpose()?
+            .unwrap_or(&empty);
+        let mp_unreach = first_effective_attribute(ranges, 15)?.unwrap_or(&empty);
+        if canonical(mp_reach) != canonical(member(route_attributes, "mp_reach")?)
+            || canonical(mp_unreach) != canonical(member(route_attributes, "mp_unreach")?)
+        {
+            return Err(identity_attribute_mismatch(
+                "multiprotocol prefix source projection",
+            ));
+        }
     }
     Ok(())
 }

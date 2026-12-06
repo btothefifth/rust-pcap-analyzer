@@ -19,6 +19,7 @@ use pcap_evidence_core::json::Integer;
 use pcap_evidence_core::{json::Json, Error, Result};
 
 pub const SCHEMA: &str = "pcap-evidence.bgp.route-evidence.v2";
+pub(crate) const SCHEMA_V3: &str = "pcap-evidence.bgp.route-evidence.v3";
 
 fn optional<T: Into<Json>>(value: Option<T>) -> Json {
     value.map_or(Json::Null, Into::into)
@@ -35,6 +36,57 @@ pub(crate) fn as_path(path: &[AsPathSegment]) -> Json {
             ),
         ])
     }))
+}
+
+pub(crate) fn shared_attributes(a: &PathAttributes) -> Json {
+    Json::object([
+        ("origin", optional(a.origin)),
+        ("as_path", as_path(&a.as_path)),
+        ("next_hop", optional(a.next_hop.clone())),
+        ("med", optional(a.med)),
+        ("local_preference", optional(a.local_preference)),
+        ("aggregator", optional(a.aggregator.clone())),
+        (
+            "communities",
+            Json::array(a.communities.iter().map(|n| (*n).into())),
+        ),
+        ("originator_id", optional(a.originator_id.clone())),
+        (
+            "cluster_list",
+            Json::array(a.cluster_list.iter().cloned().map(Json::String)),
+        ),
+    ])
+}
+
+pub(crate) fn compact_mp_decoded(code: u8, decoded: &Json) -> Json {
+    match code {
+        14 => {
+            if let Json::Object(fields) = decoded {
+                let next_hop = fields
+                    .iter()
+                    .find_map(|(k, v)| (*k == "next_hop").then(|| v.clone()))
+                    .unwrap_or(Json::Null);
+                let count = fields.iter().find_map(|(k, v)| match v {
+                    Json::Array(items) if *k == "prefixes" => Some(items.len()),
+                    _ => None,
+                });
+                if let Some(count) = count {
+                    return Json::object([
+                        ("next_hop", next_hop),
+                        ("prefix_count", Json::int(count)),
+                    ]);
+                }
+            }
+            decoded.clone()
+        }
+        15 => {
+            if let Json::Array(items) = decoded {
+                return Json::object([("prefix_count", Json::int(items.len()))]);
+            }
+            decoded.clone()
+        }
+        _ => decoded.clone(),
+    }
 }
 
 pub(crate) fn attributes(a: &PathAttributes) -> Json {
@@ -78,6 +130,14 @@ fn validation(v: &AttributeValidation) -> Json {
 }
 
 pub(crate) fn attribute_range(a: &AttributeRange) -> Json {
+    attribute_range_with(a, a.value.clone())
+}
+
+pub(crate) fn attribute_range_compact(a: &AttributeRange) -> Json {
+    attribute_range_with(a, compact_mp_decoded(a.code, &a.value))
+}
+
+fn attribute_range_with(a: &AttributeRange, decoded: Json) -> Json {
     let mut fields = vec![
         ("type", a.code.into()),
         ("flags", a.flags.into()),
@@ -86,7 +146,7 @@ pub(crate) fn attribute_range(a: &AttributeRange) -> Json {
         ("sha256", a.sha256.clone().into()),
         ("value_start", a.value_start.json()),
         ("value_end", a.end.json()),
-        ("decoded", a.value.clone()),
+        ("decoded", decoded),
         ("interpretation", a.interpretation.as_str().into()),
         ("repetition", a.repetition.as_str().into()),
         ("validation", validation(&a.validation)),
@@ -242,10 +302,37 @@ pub(crate) fn imported_update_fields(
     route_projection_incomplete: bool,
     capability_context_basis: &str,
 ) -> Vec<(&'static str, Json)> {
+    imported_update_fields_with(
+        u,
+        route_projection_incomplete,
+        capability_context_basis,
+        attribute_range,
+    )
+}
+
+pub(crate) fn imported_update_fields_v3(
+    u: &DecodedUpdate,
+    route_projection_incomplete: bool,
+    capability_context_basis: &str,
+) -> Vec<(&'static str, Json)> {
+    imported_update_fields_with(
+        u,
+        route_projection_incomplete,
+        capability_context_basis,
+        attribute_range_compact,
+    )
+}
+
+fn imported_update_fields_with(
+    u: &DecodedUpdate,
+    route_projection_incomplete: bool,
+    capability_context_basis: &str,
+    render_range: fn(&AttributeRange) -> Json,
+) -> Vec<(&'static str, Json)> {
     vec![
         (
             "attribute_ranges",
-            Json::array(u.attribute_ranges.iter().map(attribute_range)),
+            Json::array(u.attribute_ranges.iter().map(render_range)),
         ),
         ("disposition", u.disposition.as_str().into()),
         ("known_disposition", u.known_disposition.as_str().into()),
@@ -334,6 +421,190 @@ pub(crate) fn rib_entry_attributes(
         ),
     ));
     Json::Object(fields)
+}
+
+pub(crate) fn rib_entry_attributes_v3(
+    a: &PathAttributes,
+    atomic_aggregate: bool,
+    large_communities: &[[u32; 3]],
+) -> Json {
+    let Json::Object(mut fields) = shared_attributes(a) else {
+        unreachable!("route attributes render as an object")
+    };
+    fields.push(("atomic_aggregate", atomic_aggregate.into()));
+    fields.push((
+        "large_communities",
+        Json::array(
+            large_communities
+                .iter()
+                .map(|tuple| Json::array(tuple.iter().copied().map(Json::from))),
+        ),
+    ));
+    Json::Object(fields)
+}
+
+/// The `route-evidence.v3` envelope of one TABLE_DUMP_V2 RIB entry.
+pub(crate) fn rib_entry_v3(
+    source: MessageSource,
+    context: &ImportContext,
+    prefix: &Prefix,
+    attributes: Json,
+    semantic_identity: Json,
+    limits: &Limits,
+) -> Result<Json> {
+    let issues = vec!["imported_observation_not_wire_verified"];
+    if limits.elements == 0 {
+        return Err(Error::limit("bgp_route_output"));
+    }
+    let route = Json::object([
+        ("action", RouteAction::Announce.as_str().into()),
+        ("prefix", prefix.json()),
+        ("field_start", 0u64.json()),
+        ("field_end", 0u64.json()),
+        ("attributes_ref", 0u32.into()),
+        ("semantic_identity", semantic_identity),
+    ]);
+    Ok(envelope_json_v3(
+        source,
+        context.generation.to_string().into(),
+        0,
+        vec![route],
+        vec![attributes],
+        Json::Null,
+        issues,
+        EnvelopeDetails {
+            message_detail: None,
+            evidence: None,
+            import_context: Some(context.json()),
+        },
+    ))
+}
+
+/// The `route-evidence.v3` envelope of an imported UPDATE: shared attributes
+/// and `imported_attribute_occurrences` appear once on the envelope rather than
+/// repeating on every route.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn imported_update_v3(
+    source: MessageSource,
+    generation: u64,
+    records: &[RouteRecord],
+    identities: &[RenderedIdentity],
+    inventory: Json,
+    atomic_aggregate: bool,
+    issues: Vec<&'static str>,
+    details: EnvelopeDetails,
+    limits: &Limits,
+) -> Result<Json> {
+    if records.len() > limits.elements || issues.len() > limits.elements {
+        return Err(Error::limit("bgp_route_output"));
+    }
+    if records.len() != identities.len() {
+        return Err(bad(
+            "bgp_mrt_import",
+            0,
+            "identity fanout does not match routes",
+        ));
+    }
+    let mut shared_ptrs: Vec<*const PathAttributes> = Vec::new();
+    let mut shared_attrs: Vec<Json> = Vec::new();
+    let mut routes = Vec::with_capacity(records.len());
+    for (record, identity) in records.iter().zip(identities) {
+        let ptr = std::sync::Arc::as_ptr(&record.attributes);
+        let attr_idx = if let Some(pos) = shared_ptrs.iter().position(|&p| p == ptr) {
+            pos
+        } else {
+            let Json::Object(mut fields) = shared_attributes(&record.attributes) else {
+                unreachable!()
+            };
+            fields.push(("atomic_aggregate", atomic_aggregate.into()));
+            let idx = shared_attrs.len();
+            shared_ptrs.push(ptr);
+            shared_attrs.push(Json::Object(fields));
+            idx
+        };
+        let mut route_fields = vec![
+            ("action", record.action.as_str().into()),
+            ("prefix", record.prefix.json()),
+            ("field_start", record.start.json()),
+            ("field_end", record.end.json()),
+            ("attributes_ref", (attr_idx as u32).into()),
+            ("semantic_identity", identity.json.clone()),
+        ];
+        if let Some(path_id) = record.path_id {
+            route_fields.push(("path_id", path_id.into()));
+        }
+        routes.push(Json::Object(route_fields));
+    }
+    let envelope = envelope_json_v3(
+        source,
+        generation.json(),
+        0,
+        routes,
+        shared_attrs,
+        inventory,
+        issues,
+        details,
+    );
+    let cap = limits
+        .input_bytes
+        .min(limits.output_bytes)
+        .min(limits.retained_bytes);
+    envelope.encoded_len_bounded(cap)?;
+    Ok(envelope)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn envelope_json_v3(
+    source: MessageSource,
+    generation: Json,
+    message_type: u8,
+    routes: Vec<Json>,
+    shared_attributes: Vec<Json>,
+    imported_attribute_occurrences: Json,
+    mut issues: Vec<&'static str>,
+    details: EnvelopeDetails,
+) -> Json {
+    let non_authoritative = [
+        "route_candidates_are_not_endpoint_state",
+        "cross_source_correlation_requires_explicit_join",
+    ];
+    issues.extend(non_authoritative);
+    claims::object!([
+        ("schema", SCHEMA_V3.into()),
+        ("source_kind", source.kind.as_str().into()),
+        ("source_id", source.source_id.into()),
+        ("record_id", source.record_id.into()),
+        (
+            "observed_at_ns",
+            source
+                .observed_at_ns
+                .map_or(Json::Null, |n| n.to_string().into()),
+        ),
+        ("session", source.session.map_or(Json::Null, Json::String)),
+        ("direction", source.direction.map_or(Json::Null, Json::from)),
+        ("peer", source.peer.map_or(Json::Null, Json::String)),
+        ("local", source.local.map_or(Json::Null, Json::String)),
+        ("generation", generation),
+        (
+            "import_context",
+            details.import_context.unwrap_or(Json::Null),
+        ),
+        ("import_boundary", Json::Null),
+        ("message_type", message_type.into()),
+        ("shared_attributes", Json::Array(shared_attributes)),
+        (
+            "imported_attribute_occurrences",
+            imported_attribute_occurrences,
+        ),
+        ("routes", Json::Array(routes)),
+        (
+            "message_detail",
+            details.message_detail.unwrap_or(Json::Null),
+        ),
+        ("issues", Json::array(issues.into_iter().map(Json::from))),
+        ("evidence", details.evidence.unwrap_or(Json::Null)),
+        ..claims::ROUTE_EVIDENCE,
+    ])
 }
 
 /// The `route-evidence.v2` envelope of one TABLE_DUMP_V2 RIB entry imported

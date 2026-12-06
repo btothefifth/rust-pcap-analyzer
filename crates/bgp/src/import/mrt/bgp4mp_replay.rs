@@ -3,7 +3,7 @@
 //! MRT records remain the source of truth. This adapter reuses the same BGP
 //! OPEN and UPDATE parsers as packet-derived evidence and never manufactures
 //! packet IDs or captured-evidence carriers.
-use crate::budget::{walk, JsonCharges, Meter};
+use crate::budget::Meter;
 use crate::import::event::{
     affected_scopes_json, AffectedScope, Bgp4mpEvent, Bgp4mpEventKind, ParseStatus,
 };
@@ -25,7 +25,7 @@ use crate::wire::{
 use pcap_evidence_core::depth::{bad, be16, Limits};
 use pcap_evidence_core::json::Integer;
 use pcap_evidence_core::{json::Json, sha256, Error, ErrorCode, Result};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Capability basis of an UPDATE decoded under `SessionContext::MrtSubtype`
 /// with no session evidence: the MRT subtype alone declared its grammar.
@@ -38,51 +38,52 @@ const SUBTYPE_DECLARED_FAMILIES: [(u16, u8); 4] = [(1, 1), (1, 2), (2, 1), (2, 2
 #[derive(Default)]
 pub(crate) struct ReplayState {
     sessions: Vec<ImportedSession>,
+    session_index: BTreeMap<String, usize>,
+    session_buckets: BTreeMap<SessionBucketKey, Vec<usize>>,
+    sessions_retained: usize,
     peer_relationship: Option<PeerRelationship>,
     session_context: SessionContext,
-    // Exact source scopes observed by the decoder, independent of route admission.
-    continuity_contexts: BTreeMap<(String, ImportPartition), (ImportContext, usize)>,
+    evidence_layout: crate::store::mrt_blob::EvidenceLayout,
+    // Exact source scopes observed by the decoder, keyed by session id then partition.
+    continuity_contexts: BTreeMap<String, BTreeMap<ImportPartition, (ImportContext, usize)>>,
+    continuity_context_count: usize,
     pending_cuts: BTreeMap<(String, Option<u8>), PendingContinuityCut>,
     continuity_retained: usize,
 }
 
+type SessionBucketKey = (String, String, u16, String, String);
+
 impl ReplayState {
+    fn sync_session_retained(&mut self, index: usize) {
+        let old = self.sessions[index].retained_bytes;
+        let new = self.sessions[index].measure_retained();
+        self.sessions[index].retained_bytes = new;
+        self.sessions_retained = self
+            .sessions_retained
+            .saturating_sub(old)
+            .saturating_add(new);
+    }
+
+    fn sync_all_sessions_retained(&mut self) {
+        let mut total = 0usize;
+        for session in &mut self.sessions {
+            let bytes = session.measure_retained();
+            session.retained_bytes = bytes;
+            total = total.saturating_add(bytes);
+        }
+        self.sessions_retained = total;
+    }
+
     /// Logical aggregate session retention. Per-session parser caps remain in
     /// force; streaming consumers also enforce one aggregate retained ceiling.
     pub(crate) fn retained_bytes(&self, limits: &Limits) -> Result<usize> {
-        let mut bytes = self
+        let bytes = self
             .sessions
             .capacity()
             .checked_mul(std::mem::size_of::<ImportedSession>())
+            .and_then(|n| n.checked_add(self.sessions_retained))
+            .and_then(|n| n.checked_add(self.continuity_retained))
             .ok_or_else(|| Error::limit("bgp_mrt_sessions_retained"))?;
-        bytes = bytes
-            .checked_add(self.continuity_retained)
-            .ok_or_else(|| Error::limit("bgp_mrt_sessions_retained"))?;
-        for session in &self.sessions {
-            let identity = &session.identity;
-            let add = session.id.capacity()
-                + identity.source_id.capacity()
-                + identity.checkpoint_id.capacity()
-                + identity.peer_address.capacity()
-                + identity.local_address.capacity();
-            bytes = bytes
-                .checked_add(add)
-                .ok_or_else(|| Error::limit("bgp_mrt_sessions_retained"))?;
-            for opens in session.decoder.opens.values() {
-                bytes = bytes
-                    .checked_add(opens.capacity() * std::mem::size_of::<OpenState>())
-                    .ok_or_else(|| Error::limit("bgp_mrt_sessions_retained"))?;
-                for open in opens {
-                    let add = crate::budget::json_memory(&open.witness.value)
-                        + open.capabilities.mp.len() * 48
-                        + open.capabilities.add_path.len() * 64
-                        + open.capability_issues.capacity() * std::mem::size_of::<&str>();
-                    bytes = bytes
-                        .checked_add(add)
-                        .ok_or_else(|| Error::limit("bgp_mrt_sessions_retained"))?;
-                }
-            }
-        }
         if bytes > limits.retained_bytes {
             return Err(Error::limit("bgp_mrt_sessions_retained"));
         }
@@ -93,11 +94,28 @@ impl ReplayState {
         peer_relationship: Option<PeerRelationship>,
         session_context: SessionContext,
     ) -> Self {
-        Self {
-            sessions: Vec::new(),
+        Self::with_layout(
             peer_relationship,
             session_context,
+            crate::store::mrt_blob::EvidenceLayout::LegacyV2,
+        )
+    }
+
+    pub(crate) fn with_layout(
+        peer_relationship: Option<PeerRelationship>,
+        session_context: SessionContext,
+        evidence_layout: crate::store::mrt_blob::EvidenceLayout,
+    ) -> Self {
+        Self {
+            sessions: Vec::new(),
+            session_index: BTreeMap::new(),
+            session_buckets: BTreeMap::new(),
+            sessions_retained: 0,
+            peer_relationship,
+            session_context,
+            evidence_layout,
             continuity_contexts: BTreeMap::new(),
+            continuity_context_count: 0,
             pending_cuts: BTreeMap::new(),
             continuity_retained: 0,
         }
@@ -139,10 +157,7 @@ impl ReplayState {
                 }
                 _ => None,
             };
-            if let (Some(outer), Some(index)) = (
-                outer,
-                self.sessions.iter().position(|known| known.id == session),
-            ) {
+            if let (Some(outer), Some(&index)) = (outer, self.session_index.get(session)) {
                 let next = self.sessions[index].decoder.generation();
                 let mut context = import_context(
                     RecordContext::new(batch, record_index, record, outer).event(
@@ -155,33 +170,41 @@ impl ReplayState {
                 )?;
                 context.generation = next;
                 context.direction = None;
-                let key = (context.session.clone(), context.partition());
-                let old_bytes = self.continuity_contexts.get(&key).map_or(0, |(_, n)| *n);
+                let partition = context.partition();
+                let old_bytes = self
+                    .continuity_contexts
+                    .get(&context.session)
+                    .and_then(|partitions| partitions.get(&partition))
+                    .map_or(0, |(_, n)| *n);
                 if old_bytes == 0
-                    && self.continuity_contexts.len() >= limits.elements.max(limits.active)
+                    && self.continuity_context_count >= limits.elements.max(limits.active)
                 {
                     return Err(Error::limit("bgp_mrt_continuity_contexts"));
                 }
                 let bytes = crate::budget::json_memory(&context.json())
-                    .checked_add(crate::budget::json_memory(&context.partition().json()))
+                    .checked_add(crate::budget::json_memory(&partition.json()))
                     .and_then(|n| n.checked_add(context.session.len()))
                     .ok_or_else(|| Error::limit("bgp_mrt_continuity_retained"))?;
                 self.admit_continuity_retained(old_bytes, bytes, limits, &mut work)?;
                 charge_cut_work(&mut work, bytes)?;
                 if old_bytes == 0 {
-                    discovered = Some(key.clone());
+                    discovered = Some((context.session.clone(), partition.clone()));
+                    self.continuity_context_count += 1;
                 }
                 self.continuity_retained = self.continuity_retained - old_bytes + bytes;
-                self.continuity_contexts.insert(key, (context, bytes));
+                self.continuity_contexts
+                    .entry(context.session.clone())
+                    .or_default()
+                    .insert(partition, (context, bytes));
                 // Only an actual generation advance retires pending negative
                 // evidence. ASN/interface enrichment is not a fresh generation.
                 if self.sessions[index]
                     .continuity_generation
                     .is_some_and(|old| old != next)
                 {
-                    for ((known, _), (context, _)) in &mut self.continuity_contexts {
-                        charge_cut_work(&mut work, known.len() + 1)?;
-                        if known == session {
+                    if let Some(partitions) = self.continuity_contexts.get_mut(session) {
+                        for (context, _) in partitions.values_mut() {
+                            charge_cut_work(&mut work, session.len() + 1)?;
                             context.generation = next;
                         }
                     }
@@ -250,122 +273,146 @@ impl ReplayState {
         let mut cut_bytes = 0usize;
         let mut pending = Vec::new();
         let mut pending_bytes = 0usize;
-        for (key @ (known, _), (context, bytes)) in &self.continuity_contexts {
-            charge_cut_work(&mut work, known.len() + 1)?;
-            let selected = rejected
-                && if let Some(scopes) = affected {
-                    charge_cut_work(&mut work, scopes.len())?;
-                    scopes.iter().any(|scope| {
-                        scope.session == *known && scope.generation == context.generation
-                    })
-                } else {
-                    session == Some(known.as_str()) && generation == Some(context.generation)
-                };
-            let inherit_scope = discovered.as_ref() == Some(key) && !self.pending_cuts.is_empty();
-            if inherit_scope {
-                // Only three directions can be admitted. Account the temporary
-                // lookup key and each probe/copy before cloning session bytes.
-                let key_bytes = known
-                    .len()
-                    .checked_add(std::mem::size_of::<(String, Option<u8>)>())
-                    .ok_or_else(|| Error::limit("bgp_mrt_gap_retained"))?;
-                self.admit_continuity_retained(
-                    0,
-                    cut_bytes
-                        .checked_add(pending_bytes)
-                        .and_then(|n| n.checked_add(key_bytes))
-                        .ok_or_else(|| Error::limit("bgp_mrt_gap_retained"))?,
-                    limits,
-                    &mut work,
-                )?;
-                let probe_bytes = known
-                    .len()
-                    .checked_add(1)
-                    .and_then(|n| n.checked_mul(3))
-                    .ok_or_else(|| Error::limit("bgp_mrt_gap_work"))?;
-                charge_cut_work(&mut work, probe_bytes)?;
-            }
-            let inherited = [None, Some(0), Some(1)]
-                .into_iter()
-                .filter_map(|direction| {
-                    if !inherit_scope {
-                        return None;
-                    }
-                    self.pending_cuts
-                        .get(&(known.clone(), direction))
-                        .filter(|cut| cut.generation == context.generation)
-                });
-            // The observation owns the original partition's initial Gap.
-            // Every other already known metadata partition must receive the
-            // same cut now, including partitions seen only by route-free rows.
-            let opaque_selected = opaque_gap.is_some_and(|gap| {
-                context.session == gap.context.session
-                    && context.generation == gap.context.generation
-                    && context.partition() != gap.context.partition()
-            });
-            for origin in selected
-                .then_some(&original)
-                .into_iter()
-                .chain(inherited)
-                .chain(
-                    opaque_selected
-                        .then_some(opaque_original.as_ref())
-                        .flatten(),
-                )
-            {
-                let new_bytes = bytes
-                    .checked_add(origin.record_id.len())
-                    .and_then(|n| n.checked_add(origin.reason.len()))
-                    .ok_or_else(|| Error::limit("bgp_mrt_gap_retained"))?;
-                cut_bytes = cut_bytes
-                    .checked_add(new_bytes)
-                    .filter(|n| *n <= limits.retained_bytes)
-                    .ok_or_else(|| Error::limit("bgp_mrt_gap_retained"))?;
-                self.admit_continuity_retained(
-                    0,
-                    cut_bytes
-                        .checked_add(pending_bytes)
-                        .ok_or_else(|| Error::limit("bgp_mrt_gap_retained"))?,
-                    limits,
-                    &mut work,
-                )?;
-                if cuts.len() >= limits.elements {
-                    return Err(Error::limit("bgp_mrt_gap_scope"));
+        let mut target_sessions: BTreeSet<&str> = BTreeSet::new();
+        if rejected {
+            if let Some(scopes) = affected {
+                for scope in scopes {
+                    target_sessions.insert(scope.session.as_str());
                 }
-                charge_cut_work(&mut work, new_bytes)?;
-                let mut cut = context.clone();
-                cut.direction = origin.direction;
-                cut.provenance = vec![origin.provenance.clone()];
-                cuts.try_reserve(1)
-                    .map_err(|_| Error::limit("bgp_mrt_gap_scope"))?;
-                cuts.push(ImportContinuityCut {
-                    context: cut,
-                    record_id: origin.record_id.clone(),
-                    reason: origin.reason.clone(),
-                });
+            } else if let Some(known) = session {
+                target_sessions.insert(known);
             }
-            let pending_key = (known.clone(), None);
-            if selected
-                && !self.pending_cuts.contains_key(&pending_key)
-                && !pending.iter().any(|(key, _)| key == &pending_key)
-            {
-                let mut origin = original.clone();
-                origin.generation = context.generation;
-                pending_bytes = pending_bytes
-                    .checked_add(origin.retained_bytes(known))
-                    .ok_or_else(|| Error::limit("bgp_mrt_gap_retained"))?;
-                self.admit_continuity_retained(
-                    0,
-                    pending_bytes
-                        .checked_add(cut_bytes)
-                        .ok_or_else(|| Error::limit("bgp_mrt_gap_retained"))?,
-                    limits,
-                    &mut work,
-                )?;
-                pending
-                    .try_reserve(1)
-                    .map_err(|_| Error::limit("bgp_mrt_gap_scope"))?;
-                pending.push((pending_key, origin));
+        }
+        if let Some((known, _)) = &discovered {
+            target_sessions.insert(known.as_str());
+        }
+        if let Some(gap) = opaque_gap {
+            target_sessions.insert(gap.context.session.as_str());
+        }
+        for known in target_sessions {
+            let Some(partitions) = self.continuity_contexts.get(known) else {
+                continue;
+            };
+            for (partition, (context, bytes)) in partitions {
+                charge_cut_work(&mut work, known.len() + 1)?;
+                let selected = rejected
+                    && if let Some(scopes) = affected {
+                        charge_cut_work(&mut work, scopes.len())?;
+                        scopes.iter().any(|scope| {
+                            scope.session == known && scope.generation == context.generation
+                        })
+                    } else {
+                        session == Some(known) && generation == Some(context.generation)
+                    };
+                let inherit_scope = discovered
+                    .as_ref()
+                    .is_some_and(|(s, p)| s == known && p == partition)
+                    && !self.pending_cuts.is_empty();
+                if inherit_scope {
+                    // Only three directions can be admitted. Account the temporary
+                    // lookup key and each probe/copy before cloning session bytes.
+                    let key_bytes = known
+                        .len()
+                        .checked_add(std::mem::size_of::<(String, Option<u8>)>())
+                        .ok_or_else(|| Error::limit("bgp_mrt_gap_retained"))?;
+                    self.admit_continuity_retained(
+                        0,
+                        cut_bytes
+                            .checked_add(pending_bytes)
+                            .and_then(|n| n.checked_add(key_bytes))
+                            .ok_or_else(|| Error::limit("bgp_mrt_gap_retained"))?,
+                        limits,
+                        &mut work,
+                    )?;
+                    let probe_bytes = known
+                        .len()
+                        .checked_add(1)
+                        .and_then(|n| n.checked_mul(3))
+                        .ok_or_else(|| Error::limit("bgp_mrt_gap_work"))?;
+                    charge_cut_work(&mut work, probe_bytes)?;
+                }
+                let inherited = [None, Some(0), Some(1)]
+                    .into_iter()
+                    .filter_map(|direction| {
+                        if !inherit_scope {
+                            return None;
+                        }
+                        self.pending_cuts
+                            .get(&(known.to_owned(), direction))
+                            .filter(|cut| cut.generation == context.generation)
+                    });
+                // The observation owns the original partition's initial Gap.
+                // Every other already known metadata partition must receive the
+                // same cut now, including partitions seen only by route-free rows.
+                let opaque_selected = opaque_gap.is_some_and(|gap| {
+                    context.session == gap.context.session
+                        && context.generation == gap.context.generation
+                        && context.partition() != gap.context.partition()
+                });
+                for origin in selected
+                    .then_some(&original)
+                    .into_iter()
+                    .chain(inherited)
+                    .chain(
+                        opaque_selected
+                            .then_some(opaque_original.as_ref())
+                            .flatten(),
+                    )
+                {
+                    let new_bytes = bytes
+                        .checked_add(origin.record_id.len())
+                        .and_then(|n| n.checked_add(origin.reason.len()))
+                        .ok_or_else(|| Error::limit("bgp_mrt_gap_retained"))?;
+                    cut_bytes = cut_bytes
+                        .checked_add(new_bytes)
+                        .filter(|n| *n <= limits.retained_bytes)
+                        .ok_or_else(|| Error::limit("bgp_mrt_gap_retained"))?;
+                    self.admit_continuity_retained(
+                        0,
+                        cut_bytes
+                            .checked_add(pending_bytes)
+                            .ok_or_else(|| Error::limit("bgp_mrt_gap_retained"))?,
+                        limits,
+                        &mut work,
+                    )?;
+                    if cuts.len() >= limits.elements {
+                        return Err(Error::limit("bgp_mrt_gap_scope"));
+                    }
+                    charge_cut_work(&mut work, new_bytes)?;
+                    let mut cut = context.clone();
+                    cut.direction = origin.direction;
+                    cut.provenance = vec![origin.provenance.clone()];
+                    cuts.try_reserve(1)
+                        .map_err(|_| Error::limit("bgp_mrt_gap_scope"))?;
+                    cuts.push(ImportContinuityCut {
+                        context: cut,
+                        record_id: origin.record_id.clone(),
+                        reason: origin.reason.clone(),
+                    });
+                }
+                let pending_key = (known.to_owned(), None);
+                if selected
+                    && !self.pending_cuts.contains_key(&pending_key)
+                    && !pending.iter().any(|(key, _)| key == &pending_key)
+                {
+                    let mut origin = original.clone();
+                    origin.generation = context.generation;
+                    pending_bytes = pending_bytes
+                        .checked_add(origin.retained_bytes(known))
+                        .ok_or_else(|| Error::limit("bgp_mrt_gap_retained"))?;
+                    self.admit_continuity_retained(
+                        0,
+                        pending_bytes
+                            .checked_add(cut_bytes)
+                            .ok_or_else(|| Error::limit("bgp_mrt_gap_retained"))?,
+                        limits,
+                        &mut work,
+                    )?;
+                    pending
+                        .try_reserve(1)
+                        .map_err(|_| Error::limit("bgp_mrt_gap_scope"))?;
+                    pending.push((pending_key, origin));
+                }
             }
         }
         // The checked normalized observation remains the initial Gap owner.
@@ -515,39 +562,8 @@ impl ReplayState {
     }
 
     fn retention_scan_work(&self) -> Result<usize> {
-        fn nodes(value: &Json) -> Result<usize> {
-            struct Nodes(usize);
-            impl JsonCharges for Nodes {
-                type Error = Error;
-                fn node(&mut self, _: &Json, _: usize) -> Result<()> {
-                    self.0 = self
-                        .0
-                        .checked_add(1)
-                        .ok_or_else(|| Error::limit("bgp_mrt_gap_work"))?;
-                    Ok(())
-                }
-            }
-            let mut count = Nodes(0);
-            walk(value, 1, &mut count)?;
-            Ok(count.0)
-        }
-        let mut work = self
-            .sessions
-            .len()
-            .checked_mul(16)
-            .ok_or_else(|| Error::limit("bgp_mrt_gap_work"))?;
-        for session in &self.sessions {
-            work = work
-                .checked_add(session.decoder.opens.len())
-                .ok_or_else(|| Error::limit("bgp_mrt_gap_work"))?;
-            for open in session.decoder.opens.values().flatten() {
-                work = work
-                    .checked_add(nodes(&open.witness.value)?)
-                    .and_then(|n| n.checked_add(8))
-                    .ok_or_else(|| Error::limit("bgp_mrt_gap_work"))?;
-            }
-        }
-        Ok(work)
+        // Retention is tracked incrementally in O(1); charge a constant check cost.
+        Ok(16)
     }
 
     fn admit_continuity_retained(
@@ -608,9 +624,37 @@ struct ImportedSession {
     /// generations: once state evidence exists, its absence is never bridged.
     state_evidence_seen: bool,
     continuity_generation: Option<u64>,
+    retained_bytes: usize,
 }
 
 impl ImportedSession {
+    fn measure_retained(&self) -> usize {
+        let identity = &self.identity;
+        let mut bytes = self.id.capacity()
+            + identity.source_id.capacity()
+            + identity.checkpoint_id.capacity()
+            + identity.peer_address.capacity()
+            + identity.local_address.capacity();
+        for opens in self.decoder.opens.values() {
+            bytes = bytes.saturating_add(
+                opens
+                    .capacity()
+                    .saturating_mul(std::mem::size_of::<OpenState>()),
+            );
+            for open in opens {
+                let add = crate::budget::json_memory(&open.witness.value)
+                    .saturating_add(open.capabilities.mp.len().saturating_mul(48))
+                    .saturating_add(open.capabilities.add_path.len().saturating_mul(64))
+                    .saturating_add(
+                        open.capability_issues
+                            .capacity()
+                            .saturating_mul(std::mem::size_of::<&str>()),
+                    );
+                bytes = bytes.saturating_add(add);
+            }
+        }
+        bytes
+    }
     /// No state or OPEN evidence for this session precedes this point in the
     /// source, so `SessionContext::MrtSubtype` may decode its next UPDATE with
     /// the grammar the MRT subtype declares. Evidence already seen is never
@@ -724,6 +768,16 @@ impl SessionIdentity {
         }
     }
 
+    fn bucket_key(&self) -> SessionBucketKey {
+        (
+            self.source_id.clone(),
+            self.checkpoint_id.clone(),
+            self.address_afi,
+            self.peer_address.clone(),
+            self.local_address.clone(),
+        )
+    }
+
     fn same_partition_and_addresses(&self, other: &Self) -> bool {
         self.source_id == other.source_id
             && self.checkpoint_id == other.checkpoint_id
@@ -832,62 +886,66 @@ pub(crate) fn replay_state_record(
         }
     };
     let key = state.sessions[session_index].id.clone();
-    let session = &mut state.sessions[session_index];
-    session.state_evidence_seen = true;
-    let mut issues = Vec::new();
-    let mut parse_status = ParseStatus::ReportedTransition;
+    let result = (|| -> Result<Bgp4mpEvent> {
+        let session = &mut state.sessions[session_index];
+        session.state_evidence_seen = true;
+        let mut issues = Vec::new();
+        let mut parse_status = ParseStatus::ReportedTransition;
 
-    if !(1..=6).contains(&old) || !(1..=6).contains(&new) {
-        issues.push("invalid_fsm_state_value");
-        parse_status = ParseStatus::Rejected;
-        session.decoder.reset()?;
-        session.fsm = None;
-        session.state_conflict = true;
-    } else if !valid_fsm_transition(old, new) {
-        issues.push("illegal_reported_fsm_transition");
-        parse_status = ParseStatus::Quarantined;
-        session.decoder.reset()?;
-        session.fsm = None;
-        session.state_conflict = true;
-    } else if session.fsm.is_some_and(|prior| prior != old) {
-        issues.push("reported_old_state_conflicts_with_prior_new_state");
-        parse_status = ParseStatus::Quarantined;
-        session.decoder.reset()?;
-        session.fsm = None;
-        session.state_conflict = true;
-    } else {
-        // Idle begins a fresh session generation. OpenSent -> Active reports
-        // a failed TCP attempt (RFC 4271, Section 8.2.2); OPEN evidence from
-        // that attempt must not negotiate capabilities for the retry.
-        if new == 1 || (old == 4 && new == 3) {
+        if !(1..=6).contains(&old) || !(1..=6).contains(&new) {
+            issues.push("invalid_fsm_state_value");
+            parse_status = ParseStatus::Rejected;
             session.decoder.reset()?;
-        }
-        session.fsm = Some(new);
-        session.state_conflict = false;
-        if new == 6 {
-            let (_, basis) = crate::session::layout::layout_evidence(&session.decoder, true);
-            if basis != "both_four_octet_advertisements"
-                && basis != "two_octet_bilateral_advertisements"
-            {
-                issues.push("established_state_without_unambiguous_bilateral_open");
+            session.fsm = None;
+            session.state_conflict = true;
+        } else if !valid_fsm_transition(old, new) {
+            issues.push("illegal_reported_fsm_transition");
+            parse_status = ParseStatus::Quarantined;
+            session.decoder.reset()?;
+            session.fsm = None;
+            session.state_conflict = true;
+        } else if session.fsm.is_some_and(|prior| prior != old) {
+            issues.push("reported_old_state_conflicts_with_prior_new_state");
+            parse_status = ParseStatus::Quarantined;
+            session.decoder.reset()?;
+            session.fsm = None;
+            session.state_conflict = true;
+        } else {
+            // Idle begins a fresh session generation. OpenSent -> Active reports
+            // a failed TCP attempt (RFC 4271, Section 8.2.2); OPEN evidence from
+            // that attempt must not negotiate capabilities for the retry.
+            if new == 1 || (old == 4 && new == 3) {
+                session.decoder.reset()?;
+            }
+            session.fsm = Some(new);
+            session.state_conflict = false;
+            if new == 6 {
+                let (_, basis) = crate::session::layout::layout_evidence(&session.decoder, true);
+                if basis != "both_four_octet_advertisements"
+                    && basis != "two_octet_bilateral_advertisements"
+                {
+                    issues.push("established_state_without_unambiguous_bilateral_open");
+                }
             }
         }
-    }
 
-    let generation = session.decoder.generation();
-    Ok(event_json(
-        source.event(&key, None, generation),
-        Bgp4mpEventKind::StateChange,
-        parse_status,
-        issues,
-        Some(Json::object([
-            ("old_state", old.into()),
-            ("new_state", new.into()),
-            ("session_state_known", session.fsm.is_some().into()),
-            ("source_range", range_json(&source_range)),
-        ])),
-        None,
-    ))
+        let generation = session.decoder.generation();
+        Ok(event_json(
+            source.event(&key, None, generation),
+            Bgp4mpEventKind::StateChange,
+            parse_status,
+            issues,
+            Some(Json::object([
+                ("old_state", old.into()),
+                ("new_state", new.into()),
+                ("session_state_known", session.fsm.is_some().into()),
+                ("source_range", range_json(&source_range)),
+            ])),
+            None,
+        ))
+    })();
+    state.sync_session_retained(session_index);
+    result
 }
 
 /// Replay one BGP4MP message from its checked absolute source range. The caller
@@ -931,56 +989,244 @@ pub(crate) fn replay_message_record(
     };
     let key = state.sessions[session_index].id.clone();
     let session_context = state.session_context;
-    let session = &mut state.sessions[session_index];
-    let (negotiated, capability_basis) = crate::session::layout::layout_evidence(
-        &session.decoder,
-        session.fsm == Some(6) && !session.state_conflict,
-    );
-    let extended_message = negotiated.extended_message_senders.contains(&direction);
+    let shared_output = state.evidence_layout == crate::store::mrt_blob::EvidenceLayout::SharedV3;
+    let result = (|| -> Result<ReplayRecord> {
+        let session = &mut state.sessions[session_index];
+        let (negotiated, capability_basis) = crate::session::layout::layout_evidence(
+            &session.decoder,
+            session.fsm == Some(6) && !session.state_conflict,
+        );
+        let extended_message = negotiated.extended_message_senders.contains(&direction);
 
-    let message_type = match producer::validate_message_frame(bytes, extended_message) {
-        Ok(message_type) => message_type,
-        Err(error) if error.code == ErrorCode::LimitExceeded => return Err(error),
-        Err(error) => {
-            session.clear_grammar();
-            return Ok(ReplayRecord {
-                event: rejected_message_event(
-                    source.event(&key, Some(direction), session.decoder.generation()),
-                    &message_range,
-                    ParseStatus::Rejected,
-                    "bgp4mp_message_frame_rejected",
-                    &error,
-                ),
-                observation: None,
-                continuity_gap: None,
-            });
+        let message_type = match producer::validate_message_frame(bytes, extended_message) {
+            Ok(message_type) => message_type,
+            Err(error) if error.code == ErrorCode::LimitExceeded => return Err(error),
+            Err(error) => {
+                session.clear_grammar();
+                return Ok(ReplayRecord {
+                    event: rejected_message_event(
+                        source.event(&key, Some(direction), session.decoder.generation()),
+                        &message_range,
+                        ParseStatus::Rejected,
+                        "bgp4mp_message_frame_rejected",
+                        &error,
+                    ),
+                    observation: None,
+                    continuity_gap: None,
+                });
+            }
+        };
+        let generation = session.decoder.generation();
+        let mut issues = Vec::new();
+        // Bridging is decided before this record counts as evidence: an OPEN or
+        // NOTIFICATION is itself session-state evidence for every later record.
+        let subtype_declared =
+            session_context == SessionContext::MrtSubtype && session.state_evidence_absent();
+        if matches!(message_type, 1 | 3) {
+            session.state_evidence_seen = true;
         }
-    };
-    let generation = session.decoder.generation();
-    let mut issues = Vec::new();
-    // Bridging is decided before this record counts as evidence: an OPEN or
-    // NOTIFICATION is itself session-state evidence for every later record.
-    let subtype_declared =
-        session_context == SessionContext::MrtSubtype && session.state_evidence_absent();
-    if matches!(message_type, 1 | 3) {
-        session.state_evidence_seen = true;
-    }
 
-    match message_type {
-        1 => {
-            let source_metadata = source_json(batch, record_index, record, outer, &key, direction);
-            let evidence = message_evidence(record, outer, &message_range);
-            let mut open =
-                match producer::parse_open_imported(bytes, source_metadata, evidence, limits) {
-                    Ok(open) => open,
+        match message_type {
+            1 => {
+                let source_metadata =
+                    source_json(batch, record_index, record, outer, &key, direction);
+                let evidence = message_evidence(record, outer, &message_range);
+                let mut open =
+                    match producer::parse_open_imported(bytes, source_metadata, evidence, limits) {
+                        Ok(open) => open,
+                        Err(error) if error.code == ErrorCode::LimitExceeded => return Err(error),
+                        Err(error) => {
+                            return Ok(ReplayRecord {
+                                event: rejected_message_event(
+                                    source.event(&key, Some(direction), generation),
+                                    &message_range,
+                                    ParseStatus::Rejected,
+                                    "bgp4mp_open_rejected",
+                                    &error,
+                                ),
+                                observation: None,
+                                continuity_gap: None,
+                            });
+                        }
+                    };
+                let expected_asn = if outer.locally_generated {
+                    outer.local_asn
+                } else {
+                    outer.peer_asn
+                };
+                // The 2-octet MRT subtypes carry the legacy ASN field. In an
+                // AS_TRANS session, the OPEN's four-octet capability is not
+                // comparable to that container field; 4-octet MRT subtypes are.
+                let advertised_asn = if outer.asn_width == 4 {
+                    open.four_octet_asn
+                        .unwrap_or(u32::from(open.autonomous_system))
+                } else {
+                    u32::from(open.autonomous_system)
+                };
+                if advertised_asn != expected_asn {
+                    open.ambiguous = true;
+                    open.capabilities.valid = false;
+                    open.capability_issues
+                        .push("open_asn_disagrees_with_mrt_peer_metadata");
+                    issues.push("open_asn_disagrees_with_mrt_peer_metadata");
+                }
+                let opening_state_known =
+                    !session.state_conflict && matches!(session.fsm, Some(2..=4));
+                if opening_state_known {
+                    let open_count: usize = session.decoder.opens.values().map(Vec::len).sum();
+                    if open_count >= limits.elements {
+                        return Err(Error::limit("bgp_mrt_open_records"));
+                    }
+                    session
+                        .decoder
+                        .opens
+                        .entry(direction)
+                        .or_default()
+                        .push(open.clone());
+                } else {
+                    issues.push("open_outside_opening_fsm_state_not_used_for_layout");
+                }
+                let (_, basis) = crate::session::layout::layout_evidence(&session.decoder, true);
+                let event = event_json(
+                    source.event(&key, Some(direction), generation),
+                    Bgp4mpEventKind::Message,
+                    if opening_state_known {
+                        ParseStatus::DecodedOpen
+                    } else {
+                        ParseStatus::QuarantinedOpenFsmState
+                    },
+                    issues,
+                    Some(claims::object!([
+                        ("open_witness", open.witness.value),
+                        ("capability_context_basis", basis.into()),
+                        ..claims::MRT_OPEN_DETAIL,
+                    ])),
+                    Some(message_range),
+                );
+                Ok(ReplayRecord {
+                    event,
+                    observation: None,
+                    continuity_gap: None,
+                })
+            }
+            2 => {
+                // RFC 8050 Section 2: MRT subtypes signal how capability-dependent
+                // structures are parsed. Only the absence of any session evidence
+                // is bridged, and the output says so on every event/observation.
+                let capability_basis = if subtype_declared {
+                    issues.push(SESSION_STATE_NOT_OBSERVED);
+                    MRT_SUBTYPE_DECLARED
+                } else {
+                    capability_basis
+                };
+                if !subtype_declared && (session.fsm != Some(6) || session.state_conflict) {
+                    issues.push("update_without_known_established_state");
+                    return Ok(ReplayRecord {
+                        event: event_json(
+                            source.event(&key, Some(direction), generation),
+                            Bgp4mpEventKind::Message,
+                            ParseStatus::Quarantined,
+                            issues,
+                            Some(Json::object([
+                                ("capability_context_basis", capability_basis.into()),
+                                ("container_add_path", outer.add_path.into()),
+                            ])),
+                            Some(message_range),
+                        ),
+                        observation: None,
+                        continuity_gap: None,
+                    });
+                }
+                if !subtype_declared
+                    && !matches!(
+                        capability_basis,
+                        "both_four_octet_advertisements" | "two_octet_bilateral_advertisements"
+                    )
+                {
+                    issues.push("capability_context_unresolved");
+                    return Ok(ReplayRecord {
+                        event: event_json(
+                            source.event(&key, Some(direction), generation),
+                            Bgp4mpEventKind::Message,
+                            ParseStatus::Quarantined,
+                            issues,
+                            Some(Json::object([
+                                ("capability_context_basis", capability_basis.into()),
+                                ("container_add_path", outer.add_path.into()),
+                            ])),
+                            Some(message_range),
+                        ),
+                        observation: None,
+                        continuity_gap: None,
+                    });
+                }
+                if negotiated
+                    .unresolved_add_path
+                    .iter()
+                    .any(|(sender, _, _)| *sender == direction)
+                {
+                    issues.push("add_path_capability_context_unresolved");
+                    return Ok(ReplayRecord {
+                        event: event_json(
+                            source.event(&key, Some(direction), generation),
+                            Bgp4mpEventKind::Message,
+                            ParseStatus::Quarantined,
+                            issues,
+                            Some(Json::object([
+                                ("capability_context_basis", capability_basis.into()),
+                                ("container_add_path", outer.add_path.into()),
+                            ])),
+                            Some(message_range),
+                        ),
+                        observation: None,
+                        continuity_gap: None,
+                    });
+                }
+
+                let mut wire_layout = negotiated.clone();
+                if subtype_declared {
+                    // Without OPEN evidence no family is excluded: each MP_REACH/
+                    // MP_UNREACH attribute names its own AFI/SAFI, as a stateless
+                    // MRT parser reads it.
+                    wire_layout.mp = SUBTYPE_DECLARED_FAMILIES.into_iter().collect();
+                }
+                let asn_width_conflict =
+                    !subtype_declared && usize::from(outer.asn_width) != negotiated.asn_width;
+                // RFC 6396's AS4 subtype defines the embedded AS_PATH width;
+                // RFC 8050's ADD-PATH subtype defines this record's NLRI layout.
+                // OPEN capabilities remain the independent negotiation evidence.
+                wire_layout.asn_width = usize::from(outer.asn_width);
+                for (afi, safi) in [(1u16, 1u8), (1, 2), (2, 1), (2, 2)]
+                    .into_iter()
+                    .chain(negotiated.mp.iter().copied())
+                {
+                    wire_layout.add_path.remove(&(direction, afi, safi));
+                    if outer.add_path {
+                        wire_layout.add_path.insert((direction, afi, safi));
+                    }
+                }
+                wire_layout.shared_output = shared_output;
+                let mut budget = producer::Budget::new(limits);
+                let mut parsed = match parse_replayed_update(
+                    bytes,
+                    &wire_layout,
+                    Some(direction),
+                    limits,
+                    &mut budget,
+                ) {
+                    Ok(parsed) => parsed,
                     Err(error) if error.code == ErrorCode::LimitExceeded => return Err(error),
                     Err(error) => {
+                        let mut rejected_issues = vec!["bgp4mp_update_rejected"];
+                        if subtype_declared {
+                            rejected_issues.push(SESSION_STATE_NOT_OBSERVED);
+                        }
                         return Ok(ReplayRecord {
-                            event: rejected_message_event(
+                            event: rejected_message_event_with(
                                 source.event(&key, Some(direction), generation),
                                 &message_range,
                                 ParseStatus::Rejected,
-                                "bgp4mp_open_rejected",
+                                rejected_issues,
                                 &error,
                             ),
                             observation: None,
@@ -988,298 +1234,124 @@ pub(crate) fn replay_message_record(
                         });
                     }
                 };
-            let expected_asn = if outer.locally_generated {
-                outer.local_asn
-            } else {
-                outer.peer_asn
-            };
-            // The 2-octet MRT subtypes carry the legacy ASN field. In an
-            // AS_TRANS session, the OPEN's four-octet capability is not
-            // comparable to that container field; 4-octet MRT subtypes are.
-            let advertised_asn = if outer.asn_width == 4 {
-                open.four_octet_asn
-                    .unwrap_or(u32::from(open.autonomous_system))
-            } else {
-                u32::from(open.autonomous_system)
-            };
-            if advertised_asn != expected_asn {
-                open.ambiguous = true;
-                open.capabilities.valid = false;
-                open.capability_issues
-                    .push("open_asn_disagrees_with_mrt_peer_metadata");
-                issues.push("open_asn_disagrees_with_mrt_peer_metadata");
-            }
-            let opening_state_known = !session.state_conflict && matches!(session.fsm, Some(2..=4));
-            if opening_state_known {
-                let open_count: usize = session.decoder.opens.values().map(Vec::len).sum();
-                if open_count >= limits.elements {
-                    return Err(Error::limit("bgp_mrt_open_records"));
-                }
-                session
-                    .decoder
-                    .opens
-                    .entry(direction)
-                    .or_default()
-                    .push(open.clone());
-            } else {
-                issues.push("open_outside_opening_fsm_state_not_used_for_layout");
-            }
-            let (_, basis) = crate::session::layout::layout_evidence(&session.decoder, true);
-            let event = event_json(
-                source.event(&key, Some(direction), generation),
-                Bgp4mpEventKind::Message,
-                if opening_state_known {
-                    ParseStatus::DecodedOpen
-                } else {
-                    ParseStatus::QuarantinedOpenFsmState
-                },
-                issues,
-                Some(claims::object!([
-                    ("open_witness", open.witness.value),
-                    ("capability_context_basis", basis.into()),
-                    ..claims::MRT_OPEN_DETAIL,
-                ])),
-                Some(message_range),
-            );
-            Ok(ReplayRecord {
-                event,
-                observation: None,
-                continuity_gap: None,
-            })
-        }
-        2 => {
-            // RFC 8050 Section 2: MRT subtypes signal how capability-dependent
-            // structures are parsed. Only the absence of any session evidence
-            // is bridged, and the output says so on every event/observation.
-            let capability_basis = if subtype_declared {
-                issues.push(SESSION_STATE_NOT_OBSERVED);
-                MRT_SUBTYPE_DECLARED
-            } else {
-                capability_basis
-            };
-            if !subtype_declared && (session.fsm != Some(6) || session.state_conflict) {
-                issues.push("update_without_known_established_state");
-                return Ok(ReplayRecord {
-                    event: event_json(
-                        source.event(&key, Some(direction), generation),
-                        Bgp4mpEventKind::Message,
-                        ParseStatus::Quarantined,
-                        issues,
-                        Some(Json::object([
-                            ("capability_context_basis", capability_basis.into()),
-                            ("container_add_path", outer.add_path.into()),
-                        ])),
-                        Some(message_range),
-                    ),
-                    observation: None,
-                    continuity_gap: None,
-                });
-            }
-            if !subtype_declared
-                && !matches!(
-                    capability_basis,
-                    "both_four_octet_advertisements" | "two_octet_bilateral_advertisements"
-                )
-            {
-                issues.push("capability_context_unresolved");
-                return Ok(ReplayRecord {
-                    event: event_json(
-                        source.event(&key, Some(direction), generation),
-                        Bgp4mpEventKind::Message,
-                        ParseStatus::Quarantined,
-                        issues,
-                        Some(Json::object([
-                            ("capability_context_basis", capability_basis.into()),
-                            ("container_add_path", outer.add_path.into()),
-                        ])),
-                        Some(message_range),
-                    ),
-                    observation: None,
-                    continuity_gap: None,
-                });
-            }
-            if negotiated
-                .unresolved_add_path
-                .iter()
-                .any(|(sender, _, _)| *sender == direction)
-            {
-                issues.push("add_path_capability_context_unresolved");
-                return Ok(ReplayRecord {
-                    event: event_json(
-                        source.event(&key, Some(direction), generation),
-                        Bgp4mpEventKind::Message,
-                        ParseStatus::Quarantined,
-                        issues,
-                        Some(Json::object([
-                            ("capability_context_basis", capability_basis.into()),
-                            ("container_add_path", outer.add_path.into()),
-                        ])),
-                        Some(message_range),
-                    ),
-                    observation: None,
-                    continuity_gap: None,
-                });
-            }
 
-            let mut wire_layout = negotiated.clone();
-            if subtype_declared {
-                // Without OPEN evidence no family is excluded: each MP_REACH/
-                // MP_UNREACH attribute names its own AFI/SAFI, as a stateless
-                // MRT parser reads it.
-                wire_layout.mp = SUBTYPE_DECLARED_FAMILIES.into_iter().collect();
-            }
-            let asn_width_conflict =
-                !subtype_declared && usize::from(outer.asn_width) != negotiated.asn_width;
-            // RFC 6396's AS4 subtype defines the embedded AS_PATH width;
-            // RFC 8050's ADD-PATH subtype defines this record's NLRI layout.
-            // OPEN capabilities remain the independent negotiation evidence.
-            wire_layout.asn_width = usize::from(outer.asn_width);
-            for (afi, safi) in [(1u16, 1u8), (1, 2), (2, 1), (2, 2)]
-                .into_iter()
-                .chain(negotiated.mp.iter().copied())
-            {
-                wire_layout.add_path.remove(&(direction, afi, safi));
-                if outer.add_path {
-                    wire_layout.add_path.insert((direction, afi, safi));
+                if session.decoder.opens.values().flatten().any(|open| {
+                    open.capability_issues.iter().any(|issue| {
+                        matches!(
+                            *issue,
+                            "unsupported_capability_retained_by_hash"
+                                | "unsupported_open_parameter_retained_by_hash"
+                        )
+                    })
+                }) {
+                    parsed
+                        .issues
+                        .push("unsupported_session_capabilities_not_interpreted");
                 }
-            }
-            let mut budget = producer::Budget::new(limits);
-            let mut parsed = match parse_replayed_update(
-                bytes,
-                &wire_layout,
-                Some(direction),
-                limits,
-                &mut budget,
-            ) {
-                Ok(parsed) => parsed,
-                Err(error) if error.code == ErrorCode::LimitExceeded => return Err(error),
-                Err(error) => {
-                    let mut rejected_issues = vec!["bgp4mp_update_rejected"];
-                    if subtype_declared {
-                        rejected_issues.push(SESSION_STATE_NOT_OBSERVED);
-                    }
+
+                let add_path_conflict = !subtype_declared
+                    && parsed.records.iter().any(|route| {
+                        let family = (direction, route.prefix.afi, route.prefix.safi);
+                        negotiated.unresolved_add_path.contains(&family)
+                            || negotiated.add_path.contains(&family) != route.path_id.is_some()
+                    });
+                if asn_width_conflict || add_path_conflict {
+                    issues.push(if asn_width_conflict {
+                        "container_asn_width_conflicts_with_bilateral_open"
+                    } else {
+                        "container_add_path_layout_conflicts_with_bilateral_open"
+                    });
                     return Ok(ReplayRecord {
-                        event: rejected_message_event_with(
+                        event: event_json(
                             source.event(&key, Some(direction), generation),
-                            &message_range,
-                            ParseStatus::Rejected,
-                            rejected_issues,
-                            &error,
+                            Bgp4mpEventKind::Message,
+                            ParseStatus::Quarantined,
+                            issues,
+                            Some(update_detail(
+                                &parsed,
+                                outer,
+                                capability_basis,
+                                &message_range,
+                                shared_output,
+                            )),
+                            Some(message_range),
                         ),
                         observation: None,
                         continuity_gap: None,
                     });
                 }
-            };
+                if parsed.known_disposition == UpdateAction::SessionReset {
+                    issues.push("malformed_update_requires_session_reset");
+                    session.decoder.reset()?;
+                    session.fsm = None;
+                    session.state_evidence_seen = true;
+                    return Ok(ReplayRecord {
+                        event: event_json(
+                            source.event(&key, Some(direction), generation),
+                            Bgp4mpEventKind::Message,
+                            ParseStatus::QuarantinedSessionReset,
+                            issues,
+                            Some(update_detail(
+                                &parsed,
+                                outer,
+                                capability_basis,
+                                &message_range,
+                                shared_output,
+                            )),
+                            Some(message_range),
+                        ),
+                        observation: None,
+                        continuity_gap: None,
+                    });
+                }
 
-            if session.decoder.opens.values().flatten().any(|open| {
-                open.capability_issues.iter().any(|issue| {
-                    matches!(
-                        *issue,
-                        "unsupported_capability_retained_by_hash"
-                            | "unsupported_open_parameter_retained_by_hash"
-                    )
-                })
-            }) {
-                parsed
-                    .issues
-                    .push("unsupported_session_capabilities_not_interpreted");
-            }
+                if parsed.peer_relationship_unresolved {
+                    issues.push("peer_relationship_context_unresolved_update_not_admitted");
+                }
 
-            let add_path_conflict = !subtype_declared
-                && parsed.records.iter().any(|route| {
-                    let family = (direction, route.prefix.afi, route.prefix.safi);
-                    negotiated.unresolved_add_path.contains(&family)
-                        || negotiated.add_path.contains(&family) != route.path_id.is_some()
-                });
-            if asn_width_conflict || add_path_conflict {
-                issues.push(if asn_width_conflict {
-                    "container_asn_width_conflicts_with_bilateral_open"
-                } else {
-                    "container_add_path_layout_conflicts_with_bilateral_open"
-                });
-                return Ok(ReplayRecord {
-                    event: event_json(
-                        source.event(&key, Some(direction), generation),
-                        Bgp4mpEventKind::Message,
-                        ParseStatus::Quarantined,
-                        issues,
-                        Some(update_detail(
-                            &parsed,
-                            outer,
-                            capability_basis,
-                            &message_range,
-                        )),
-                        Some(message_range),
-                    ),
-                    observation: None,
-                    continuity_gap: None,
-                });
-            }
-            if parsed.known_disposition == UpdateAction::SessionReset {
-                issues.push("malformed_update_requires_session_reset");
-                session.decoder.reset()?;
-                session.fsm = None;
-                session.state_evidence_seen = true;
-                return Ok(ReplayRecord {
-                    event: event_json(
-                        source.event(&key, Some(direction), generation),
-                        Bgp4mpEventKind::Message,
-                        ParseStatus::QuarantinedSessionReset,
-                        issues,
-                        Some(update_detail(
-                            &parsed,
-                            outer,
-                            capability_basis,
-                            &message_range,
-                        )),
-                        Some(message_range),
-                    ),
-                    observation: None,
-                    continuity_gap: None,
-                });
-            }
-
-            if parsed.peer_relationship_unresolved {
-                issues.push("peer_relationship_context_unresolved_update_not_admitted");
-            }
-
-            issues.extend(parsed.issues.iter().copied());
-            if observation_time_ns(record).is_none() {
-                issues.push("invalid_mrt_record_timestamp");
-            }
-            let context = import_context(
-                source.event(&key, Some(direction), generation),
-                message_range.clone(),
-                limits,
-            )?;
-            let details = update_detail(&parsed, outer, capability_basis, &message_range);
-            let event_issues = issues.clone();
-            // Imported observations bind the complete BGP message through
-            // ImportContext. Packet-relative route spans belong only to the
-            // captured evidence carrier and must not be asserted here.
-            let mut imported_records = std::mem::take(&mut parsed.records);
-            let (occurrence_inventory, attribute_section) = imported_attribute_inventory(
-                &parsed.attribute_ranges,
-                bytes,
-                &message_range,
-                imported_records.len(),
-                limits,
-            )?;
-            let identities = imported_route_identities(&mut imported_records, limits)?;
-            let observation_source = ObservationSource {
-                kind: SourceKind::Imported,
-                source_id: batch.source.source_id.clone(),
-                record_id: record_id(record_index, record, &message_range),
-                session: Some(key.clone()),
-                generation: Some(generation),
-                direction: Some(direction),
-                observed_at_ns: observation_time_ns(record),
-                peer: Some(peer_identity(outer)),
-                local: Some(local_identity(outer)),
-            };
-            let mut normalized = envelope(
-                Source {
+                issues.extend(parsed.issues.iter().copied());
+                if observation_time_ns(record).is_none() {
+                    issues.push("invalid_mrt_record_timestamp");
+                }
+                let context = import_context(
+                    source.event(&key, Some(direction), generation),
+                    message_range.clone(),
+                    limits,
+                )?;
+                let details = update_detail(
+                    &parsed,
+                    outer,
+                    capability_basis,
+                    &message_range,
+                    shared_output,
+                );
+                let event_issues = issues.clone();
+                // Imported observations bind the complete BGP message through
+                // ImportContext. Packet-relative route spans belong only to the
+                // captured evidence carrier and must not be asserted here.
+                let mut imported_records = std::mem::take(&mut parsed.records);
+                let (occurrence_inventory, attribute_section) = imported_attribute_inventory_with(
+                    &parsed.attribute_ranges,
+                    bytes,
+                    &message_range,
+                    imported_records.len(),
+                    shared_output,
+                    limits,
+                )?;
+                let identities = imported_route_identities(&mut imported_records, limits)?;
+                let observation_source = ObservationSource {
+                    kind: SourceKind::Imported,
+                    source_id: batch.source.source_id.clone(),
+                    record_id: record_id(record_index, record, &message_range),
+                    session: Some(key.clone()),
+                    generation: Some(generation),
+                    direction: Some(direction),
+                    observed_at_ns: observation_time_ns(record),
+                    peer: Some(peer_identity(outer)),
+                    local: Some(local_identity(outer)),
+                };
+                let atomic_aggregate = crate::wire::accepted_attribute(&parsed.attribute_ranges, 6);
+                let msg_source = Source {
                     kind: SourceKind::Imported,
                     source_id: observation_source.source_id.clone(),
                     record_id: observation_source.record_id.clone(),
@@ -1288,237 +1360,257 @@ pub(crate) fn replay_message_record(
                     direction: observation_source.direction,
                     peer: observation_source.peer.clone(),
                     local: observation_source.local.clone(),
-                },
-                generation,
-                0,
-                &imported_records,
-                issues,
-                EnvelopeDetails {
+                };
+                let envelope_details = EnvelopeDetails {
                     message_detail: Some(details),
                     evidence: None,
                     import_context: Some(context.json()),
-                },
-                limits,
-            )?;
-            let atomic_aggregate = crate::wire::accepted_attribute(&parsed.attribute_ranges, 6);
-            crate::render::route_evidence_v2::finish_imported_update(
-                &mut normalized,
-                &identities,
-                occurrence_inventory,
-                atomic_aggregate,
-                limits,
-            )?;
-            // `envelope` renders one route per record.
-            let route_count = imported_records.len();
-            let projection_incomplete = route_projection_incomplete(&parsed);
-            let observation = ImportedUpdate {
-                rendered: normalized,
-                source: observation_source,
-                context: context.clone(),
-                routes: imported_routes(imported_records, identities)?,
-                occurrences: std::mem::take(&mut parsed.attribute_ranges),
-                message: imported_message(bytes)?,
-                attributes: attribute_section,
-                atomic_aggregate,
-                limits: limits.clone(),
-            };
-            Ok(ReplayRecord {
-                event: event_json(
+                };
+                let normalized = if shared_output {
+                    crate::render::route_evidence_v2::imported_update_v3(
+                        msg_source,
+                        generation,
+                        &imported_records,
+                        &identities,
+                        occurrence_inventory,
+                        atomic_aggregate,
+                        issues,
+                        envelope_details,
+                        limits,
+                    )?
+                } else {
+                    let mut normalized = envelope(
+                        msg_source,
+                        generation,
+                        0,
+                        &imported_records,
+                        issues,
+                        envelope_details,
+                        limits,
+                    )?;
+                    crate::render::route_evidence_v2::finish_imported_update(
+                        &mut normalized,
+                        &identities,
+                        occurrence_inventory,
+                        atomic_aggregate,
+                        limits,
+                    )?;
+                    normalized
+                };
+                // `envelope` renders one route per record.
+                let route_count = imported_records.len();
+                let projection_incomplete = route_projection_incomplete(&parsed);
+                let observation = ImportedUpdate {
+                    rendered: normalized,
+                    source: observation_source,
+                    context: context.clone(),
+                    routes: imported_routes(imported_records, identities)?,
+                    occurrences: std::mem::take(&mut parsed.attribute_ranges),
+                    message: imported_message(bytes)?,
+                    attributes: attribute_section,
+                    atomic_aggregate,
+                    limits: limits.clone(),
+                };
+                Ok(ReplayRecord {
+                    event: event_json(
+                        source.event(&key, Some(direction), generation),
+                        Bgp4mpEventKind::Message,
+                        if projection_incomplete {
+                            ParseStatus::OpaqueUpdateContinuityGap
+                        } else {
+                            ParseStatus::DecodedUpdateCandidate
+                        },
+                        event_issues,
+                        Some(Json::object([
+                            ("capability_context_basis", capability_basis.into()),
+                            (
+                                "observation_record_id",
+                                record_id(record_index, record, &message_range).into(),
+                            ),
+                            ("route_count", route_count.json()),
+                        ])),
+                        Some(message_range.clone()),
+                    ),
+                    observation: Some(observation),
+                    continuity_gap: projection_incomplete.then(|| ImportContinuityCut {
+                        context,
+                        record_id: record_id(record_index, record, &message_range),
+                        reason: "decoded_update_opaque_route_evidence".to_owned(),
+                    }),
+                })
+            }
+            3 => {
+                if bytes.len() < 21 {
+                    let error = bad(
+                        "bgp_notification",
+                        19,
+                        "NOTIFICATION is shorter than its header",
+                    );
+                    return Ok(ReplayRecord {
+                        event: rejected_message_event(
+                            source.event(&key, Some(direction), generation),
+                            &message_range,
+                            ParseStatus::Rejected,
+                            "bgp4mp_notification_rejected",
+                            &error,
+                        ),
+                        observation: None,
+                        continuity_gap: None,
+                    });
+                }
+                session.decoder.reset()?;
+                session.fsm = None;
+                let next_generation = session.decoder.generation();
+                let mut event = event_json(
                     source.event(&key, Some(direction), generation),
                     Bgp4mpEventKind::Message,
-                    if projection_incomplete {
-                        ParseStatus::OpaqueUpdateContinuityGap
-                    } else {
-                        ParseStatus::DecodedUpdateCandidate
-                    },
-                    event_issues,
+                    ParseStatus::DecodedNotificationReset,
+                    Vec::new(),
                     Some(Json::object([
-                        ("capability_context_basis", capability_basis.into()),
+                        ("error_code", bytes[19].into()),
+                        ("error_subcode", bytes[20].into()),
                         (
-                            "observation_record_id",
-                            record_id(record_index, record, &message_range).into(),
+                            "data_sha256",
+                            sha256::hex(&sha256::digest(&bytes[21..])).into(),
                         ),
-                        ("route_count", route_count.json()),
+                        ("next_generation", next_generation.json()),
                     ])),
-                    Some(message_range.clone()),
-                ),
-                observation: Some(observation),
-                continuity_gap: projection_incomplete.then(|| ImportContinuityCut {
-                    context,
-                    record_id: record_id(record_index, record, &message_range),
-                    reason: "decoded_update_opaque_route_evidence".to_owned(),
-                }),
-            })
-        }
-        3 => {
-            if bytes.len() < 21 {
-                let error = bad(
-                    "bgp_notification",
-                    19,
-                    "NOTIFICATION is shorter than its header",
+                    Some(message_range),
                 );
-                return Ok(ReplayRecord {
-                    event: rejected_message_event(
+                event.next_generation = Some(next_generation);
+                Ok(ReplayRecord {
+                    event,
+                    observation: None,
+                    continuity_gap: None,
+                })
+            }
+            4 => {
+                if bytes.len() != 19 {
+                    let error = bad("bgp_keepalive", 16, "KEEPALIVE must be 19 bytes");
+                    return Ok(ReplayRecord {
+                        event: rejected_message_event(
+                            source.event(&key, Some(direction), generation),
+                            &message_range,
+                            ParseStatus::Rejected,
+                            "bgp4mp_keepalive_rejected",
+                            &error,
+                        ),
+                        observation: None,
+                        continuity_gap: None,
+                    });
+                }
+                // RFC 4271 sends the local KEEPALIVE before entering OpenConfirm,
+                // including DelayOpen paths. This does not authorize incoming controls
+                // in an opening state or infer negotiation from one OPEN.
+                let (_, opening_basis) =
+                    crate::session::layout::layout_evidence(&session.decoder, true);
+                let opening_sender = outer.locally_generated
+                    && matches!(session.fsm, Some(2..=4))
+                    && matches!(
+                        opening_basis,
+                        "both_four_octet_advertisements" | "two_octet_bilateral_advertisements"
+                    );
+                let accepted_state = !session.state_conflict
+                    && (matches!(session.fsm, Some(5 | 6)) || opening_sender);
+                Ok(ReplayRecord {
+                    event: event_json(
                         source.event(&key, Some(direction), generation),
-                        &message_range,
-                        ParseStatus::Rejected,
-                        "bgp4mp_notification_rejected",
-                        &error,
+                        Bgp4mpEventKind::Message,
+                        if accepted_state {
+                            ParseStatus::DecodedKeepalive
+                        } else {
+                            ParseStatus::QuarantinedKeepaliveFsmState
+                        },
+                        if accepted_state {
+                            Vec::new()
+                        } else {
+                            vec!["keepalive_outside_open_confirm_or_established"]
+                        },
+                        None,
+                        Some(message_range),
                     ),
                     observation: None,
                     continuity_gap: None,
-                });
+                })
             }
-            session.decoder.reset()?;
-            session.fsm = None;
-            let next_generation = session.decoder.generation();
-            let mut event = event_json(
-                source.event(&key, Some(direction), generation),
-                Bgp4mpEventKind::Message,
-                ParseStatus::DecodedNotificationReset,
-                Vec::new(),
-                Some(Json::object([
-                    ("error_code", bytes[19].into()),
-                    ("error_subcode", bytes[20].into()),
-                    (
-                        "data_sha256",
-                        sha256::hex(&sha256::digest(&bytes[21..])).into(),
-                    ),
-                    ("next_generation", next_generation.json()),
-                ])),
-                Some(message_range),
-            );
-            event.next_generation = Some(next_generation);
-            Ok(ReplayRecord {
-                event,
-                observation: None,
-                continuity_gap: None,
-            })
-        }
-        4 => {
-            if bytes.len() != 19 {
-                let error = bad("bgp_keepalive", 16, "KEEPALIVE must be 19 bytes");
-                return Ok(ReplayRecord {
-                    event: rejected_message_event(
+            5 => {
+                if bytes.len() != 23 {
+                    let error = bad("bgp_route_refresh", 16, "invalid ROUTE-REFRESH length");
+                    return Ok(ReplayRecord {
+                        event: rejected_message_event(
+                            source.event(&key, Some(direction), generation),
+                            &message_range,
+                            ParseStatus::Rejected,
+                            "bgp4mp_route_refresh_rejected",
+                            &error,
+                        ),
+                        observation: None,
+                        continuity_gap: None,
+                    });
+                }
+                let accepted_state = !session.state_conflict && session.fsm == Some(6);
+                // RFC 7313 section 4 describes the sender's procedure: the
+                // opposite-side receiver advertised support to that sender.
+                // This is observed wire layout evidence, not proof that either
+                // endpoint negotiated or processed the refresh. The separate
+                // receiver error-handling condition in section 5 is not inferred.
+                let (receiver_capability70, refresh_basis) =
+                    refresh_sender_layout(&session.decoder, direction);
+                let subtype = bytes[21];
+                let parse_status = if subtype > 2 {
+                    issues.push("unknown_route_refresh_subtype_ignored");
+                    ParseStatus::IgnoredUnknownRouteRefreshSubtype
+                } else if !accepted_state {
+                    ParseStatus::QuarantinedRouteRefreshFsmState
+                } else if matches!(subtype, 1 | 2) && !receiver_capability70 {
+                    issues.push("enhanced_route_refresh_unresolved_context");
+                    ParseStatus::QuarantinedRouteRefreshCapabilityContext
+                } else {
+                    ParseStatus::DecodedRouteRefresh
+                };
+                if !accepted_state {
+                    issues.push("route_refresh_outside_established");
+                }
+                Ok(ReplayRecord {
+                    event: event_json(
                         source.event(&key, Some(direction), generation),
-                        &message_range,
-                        ParseStatus::Rejected,
-                        "bgp4mp_keepalive_rejected",
-                        &error,
+                        Bgp4mpEventKind::Message,
+                        parse_status,
+                        issues,
+                        Some(claims::object!([
+                            ("afi", be16(bytes, 19)?.into()),
+                            ("subtype", subtype.into()),
+                            ("safi", bytes[22].into()),
+                            ("receiver_open_direction", (1 - direction).into()),
+                            (
+                                "receiver_capability70_advertised",
+                                receiver_capability70.into(),
+                            ),
+                            ("sender_layout_basis", refresh_basis.into()),
+                            ..claims::MRT_ROUTE_REFRESH_DETAIL,
+                        ])),
+                        Some(message_range),
                     ),
                     observation: None,
                     continuity_gap: None,
-                });
+                })
             }
-            // RFC 4271 sends the local KEEPALIVE before entering OpenConfirm,
-            // including DelayOpen paths. This does not authorize incoming controls
-            // in an opening state or infer negotiation from one OPEN.
-            let (_, opening_basis) =
-                crate::session::layout::layout_evidence(&session.decoder, true);
-            let opening_sender = outer.locally_generated
-                && matches!(session.fsm, Some(2..=4))
-                && matches!(
-                    opening_basis,
-                    "both_four_octet_advertisements" | "two_octet_bilateral_advertisements"
-                );
-            let accepted_state =
-                !session.state_conflict && (matches!(session.fsm, Some(5 | 6)) || opening_sender);
-            Ok(ReplayRecord {
+            _ => Ok(ReplayRecord {
                 event: event_json(
                     source.event(&key, Some(direction), generation),
                     Bgp4mpEventKind::Message,
-                    if accepted_state {
-                        ParseStatus::DecodedKeepalive
-                    } else {
-                        ParseStatus::QuarantinedKeepaliveFsmState
-                    },
-                    if accepted_state {
-                        Vec::new()
-                    } else {
-                        vec!["keepalive_outside_open_confirm_or_established"]
-                    },
-                    None,
+                    ParseStatus::Rejected,
+                    vec!["unsupported_bgp_message_type"],
+                    Some(Json::object([("message_type", message_type.into())])),
                     Some(message_range),
                 ),
                 observation: None,
                 continuity_gap: None,
-            })
+            }),
         }
-        5 => {
-            if bytes.len() != 23 {
-                let error = bad("bgp_route_refresh", 16, "invalid ROUTE-REFRESH length");
-                return Ok(ReplayRecord {
-                    event: rejected_message_event(
-                        source.event(&key, Some(direction), generation),
-                        &message_range,
-                        ParseStatus::Rejected,
-                        "bgp4mp_route_refresh_rejected",
-                        &error,
-                    ),
-                    observation: None,
-                    continuity_gap: None,
-                });
-            }
-            let accepted_state = !session.state_conflict && session.fsm == Some(6);
-            // RFC 7313 section 4 describes the sender's procedure: the
-            // opposite-side receiver advertised support to that sender.
-            // This is observed wire layout evidence, not proof that either
-            // endpoint negotiated or processed the refresh. The separate
-            // receiver error-handling condition in section 5 is not inferred.
-            let (receiver_capability70, refresh_basis) =
-                refresh_sender_layout(&session.decoder, direction);
-            let subtype = bytes[21];
-            let parse_status = if subtype > 2 {
-                issues.push("unknown_route_refresh_subtype_ignored");
-                ParseStatus::IgnoredUnknownRouteRefreshSubtype
-            } else if !accepted_state {
-                ParseStatus::QuarantinedRouteRefreshFsmState
-            } else if matches!(subtype, 1 | 2) && !receiver_capability70 {
-                issues.push("enhanced_route_refresh_unresolved_context");
-                ParseStatus::QuarantinedRouteRefreshCapabilityContext
-            } else {
-                ParseStatus::DecodedRouteRefresh
-            };
-            if !accepted_state {
-                issues.push("route_refresh_outside_established");
-            }
-            Ok(ReplayRecord {
-                event: event_json(
-                    source.event(&key, Some(direction), generation),
-                    Bgp4mpEventKind::Message,
-                    parse_status,
-                    issues,
-                    Some(claims::object!([
-                        ("afi", be16(bytes, 19)?.into()),
-                        ("subtype", subtype.into()),
-                        ("safi", bytes[22].into()),
-                        ("receiver_open_direction", (1 - direction).into()),
-                        (
-                            "receiver_capability70_advertised",
-                            receiver_capability70.into(),
-                        ),
-                        ("sender_layout_basis", refresh_basis.into()),
-                        ..claims::MRT_ROUTE_REFRESH_DETAIL,
-                    ])),
-                    Some(message_range),
-                ),
-                observation: None,
-                continuity_gap: None,
-            })
-        }
-        _ => Ok(ReplayRecord {
-            event: event_json(
-                source.event(&key, Some(direction), generation),
-                Bgp4mpEventKind::Message,
-                ParseStatus::Rejected,
-                vec!["unsupported_bgp_message_type"],
-                Some(Json::object([("message_type", message_type.into())])),
-                Some(message_range),
-            ),
-            observation: None,
-            continuity_gap: None,
-        }),
-    }
+    })();
+    state.sync_session_retained(session_index);
+    result
 }
 
 /// Qualify only the RFC 7313 sender layout from same-generation wire OPENs.
@@ -1549,12 +1641,17 @@ fn resolve_session(
     state: &mut ReplayState,
 ) -> Result<SessionResolution> {
     let incoming = SessionIdentity::from_record(batch, outer);
+    let bucket_key = incoming.bucket_key();
     let mut selected = None;
     let mut ambiguous = false;
-    for (index, session) in state.sessions.iter().enumerate() {
-        if session.identity.compatible(&incoming) && selected.replace(index).is_some() {
-            ambiguous = true;
-            break;
+    if let Some(candidates) = state.session_buckets.get(&bucket_key) {
+        for &index in candidates {
+            if state.sessions[index].identity.compatible(&incoming)
+                && selected.replace(index).is_some()
+            {
+                ambiguous = true;
+                break;
+            }
         }
     }
     if ambiguous {
@@ -1563,25 +1660,25 @@ fn resolve_session(
             |session| session.identity.compatible(&incoming),
             limits,
         )?;
-        for session in &mut state.sessions {
-            if session.identity.compatible(&incoming) {
-                session.clear_grammar();
+        if let Some(candidates) = state.session_buckets.get(&bucket_key).cloned() {
+            for index in candidates {
+                if state.sessions[index].identity.compatible(&incoming) {
+                    state.sessions[index].clear_grammar();
+                    state.sync_session_retained(index);
+                }
             }
         }
         return Ok(SessionResolution::Ambiguous(affected));
     }
     if let Some(index) = selected {
         state.sessions[index].identity.enrich(&incoming);
+        state.sync_session_retained(index);
         return Ok(SessionResolution::Selected(index));
     }
     if state.sessions.len() >= limits.active {
         return Err(Error::limit("bgp_mrt_active_sessions"));
     }
-    let slot = state
-        .sessions
-        .iter()
-        .filter(|session| session.identity.same_partition_and_addresses(&incoming))
-        .count();
+    let slot = state.session_buckets.get(&bucket_key).map_or(0, Vec::len);
     let id = session_key(batch, outer, slot);
     let mut decoder = SessionState::default();
     if let Some(relationship) = state.peer_relationship {
@@ -1591,13 +1688,21 @@ fn resolve_session(
         .sessions
         .try_reserve(1)
         .map_err(|_| Error::limit("bgp_mrt_active_sessions"))?;
+    let index = state.sessions.len();
     state.sessions.push(ImportedSession {
-        id,
+        id: id.clone(),
         identity: incoming,
         decoder,
         ..ImportedSession::default()
     });
-    Ok(SessionResolution::Selected(state.sessions.len() - 1))
+    state.session_index.insert(id, index);
+    state
+        .session_buckets
+        .entry(bucket_key)
+        .or_default()
+        .push(index);
+    state.sync_session_retained(index);
+    Ok(SessionResolution::Selected(index))
 }
 
 /// An opaque malformed record has a full-record witness, not an embedded
@@ -1626,8 +1731,11 @@ pub(crate) fn replay_malformed_record(
         };
         let session = &mut state.sessions[index];
         session.clear_grammar();
+        let id = session.id.clone();
+        let generation = session.decoder.generation();
+        state.sync_session_retained(index);
         return Ok(event_json(
-            source.event(&session.id, None, session.decoder.generation()),
+            source.event(&id, None, generation),
             Bgp4mpEventKind::MalformedRecord,
             ParseStatus::Rejected,
             vec!["malformed_bgp4mp_record"],
@@ -1642,6 +1750,7 @@ pub(crate) fn replay_malformed_record(
     for session in &mut state.sessions {
         session.clear_grammar();
     }
+    state.sync_all_sessions_retained();
     let record_range = record_source_range(record)?;
     let rendered =
         render::malformed_record_event(batch, record_index, record, &record_range, &affected);
@@ -1769,7 +1878,7 @@ pub(crate) fn imported_route_identities(
         identities.push(capture_semantic_identity_parts(route, limits)?);
         route.start = 0;
         route.end = 0;
-        route.attribute_ranges.clear();
+        route.attribute_ranges = std::sync::Arc::from([]);
     }
     Ok(identities)
 }
@@ -1814,6 +1923,17 @@ pub(crate) fn imported_attribute_inventory(
     message: &[u8],
     message_range: &SourceRange,
     route_count: usize,
+    limits: &Limits,
+) -> Result<(Json, std::ops::Range<usize>)> {
+    imported_attribute_inventory_with(ranges, message, message_range, route_count, false, limits)
+}
+
+pub(crate) fn imported_attribute_inventory_with(
+    ranges: &[AttributeRange],
+    message: &[u8],
+    message_range: &SourceRange,
+    route_count: usize,
+    shared_output: bool,
     limits: &Limits,
 ) -> Result<(Json, std::ops::Range<usize>)> {
     let withdrawn_length = message.get(19..21).ok_or_else(|| {
@@ -1870,9 +1990,10 @@ pub(crate) fn imported_attribute_inventory(
             .checked_add(value.len())
             .ok_or_else(|| Error::limit("bgp_mrt_imported_occurrences"))?;
     }
+    let fanout = if shared_output { 1 } else { route_count.max(1) };
     let hex_bytes = raw_bytes
         .checked_mul(2)
-        .and_then(|size| size.checked_mul(route_count.max(1)))
+        .and_then(|size| size.checked_mul(fanout))
         .filter(|size| {
             *size
                 <= limits
@@ -1901,7 +2022,11 @@ pub(crate) fn imported_attribute_inventory(
             )
         })?;
         let value_hex = imported_hex(value)?;
-        occurrences.push(render::imported_attribute_occurrence(range, value_hex));
+        occurrences.push(if shared_output {
+            render::imported_attribute_occurrence_compact(range, value_hex)
+        } else {
+            render::imported_attribute_occurrence(range, value_hex)
+        });
     }
     let message_sha256 = message_range
         .sha256
@@ -1917,8 +2042,9 @@ pub(crate) fn imported_attribute_inventory(
         suffix_hex,
     );
     let length = inventory.encoded_len_bounded(limits.input_bytes)?;
+    let check_fanout = if shared_output { 1 } else { route_count };
     if length
-        .checked_mul(route_count)
+        .checked_mul(check_fanout)
         .filter(|size| {
             *size
                 <= limits
@@ -2139,12 +2265,21 @@ fn update_detail(
     outer: &Bgp4mp,
     capability_basis: &str,
     message_range: &SourceRange,
+    shared_output: bool,
 ) -> Json {
-    let mut fields = crate::render::route_evidence_v2::imported_update_fields(
-        parsed,
-        route_projection_incomplete(parsed),
-        capability_basis,
-    );
+    let mut fields = if shared_output {
+        crate::render::route_evidence_v2::imported_update_fields_v3(
+            parsed,
+            route_projection_incomplete(parsed),
+            capability_basis,
+        )
+    } else {
+        crate::render::route_evidence_v2::imported_update_fields(
+            parsed,
+            route_projection_incomplete(parsed),
+            capability_basis,
+        )
+    };
     fields.extend([
         (
             "container_layout",
@@ -2408,7 +2543,15 @@ mod continuity_budget_tests {
             )
             .unwrap();
         assert_eq!(cuts.len(), 1);
-        let cut_bytes = state.continuity_contexts.values().next().unwrap().1
+        let cut_bytes = state
+            .continuity_contexts
+            .values()
+            .next()
+            .unwrap()
+            .values()
+            .next()
+            .unwrap()
+            .1
             + cuts[0].record_id.len()
             + cuts[0].reason.len();
         let peak = state.retained_bytes(&Limits::default()).unwrap() + cut_bytes;

@@ -168,13 +168,15 @@ impl EvidenceManifest {
     }
 }
 
-/// One provisional `pcap-evidence.bgp.evidence-row` document: v4 with the
-/// per-field comparison mode, which adds `field_availability`, else v3.
+/// One provisional `pcap-evidence.bgp.evidence-row` document: v5 with the
+/// shared-attribute `route-evidence.v3` layout, v4 with per-field comparison
+/// mode on v2, else v3.
 pub(crate) fn evidence_row(
     entry: &SequenceEntry,
     event: &StreamEvent<'_>,
     class: &RowClass,
     mode: ComparisonFields,
+    layout: crate::store::mrt_blob::EvidenceLayout,
     field_availability: Option<Json>,
 ) -> Json {
     let RowClass {
@@ -184,16 +186,15 @@ pub(crate) fn evidence_row(
         asn_disposition,
         selected,
     } = *class;
+    let schema = if layout == crate::store::mrt_blob::EvidenceLayout::SharedV3 {
+        crate::persisted::evidence::ROW_SCHEMA_V5
+    } else if mode == ComparisonFields::Legacy {
+        ROW_SCHEMA
+    } else {
+        ROW_SCHEMA_V2
+    };
     let mut row = claims::object!([
-        (
-            "schema",
-            if mode == ComparisonFields::Legacy {
-                ROW_SCHEMA
-            } else {
-                ROW_SCHEMA_V2
-            }
-            .into(),
-        ),
+        ("schema", schema.into()),
         ("provisional", true.into()),
         ("sequence_ordinal", entry.ordinal.to_string().into()),
         ("source_id", entry.source_id.clone().into()),

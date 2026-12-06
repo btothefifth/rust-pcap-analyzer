@@ -90,6 +90,9 @@ pub(crate) struct LayoutContext {
     pub enhanced_refresh: bool,
     /// Directions whose opposite-side receiver advertised capability 70.
     pub enhanced_refresh_senders: BTreeSet<u8>,
+    /// True when the consumer renders shared-attribute `route-evidence.v3`,
+    /// where attributes and attribute ranges are emitted once per UPDATE.
+    pub shared_output: bool,
 }
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct OpenState {
@@ -133,8 +136,8 @@ pub(crate) fn normalize_imported_raw(
         start: 0,
         end: 0,
         path_id: None,
-        attributes: input.attributes,
-        attribute_ranges: Vec::new(),
+        attributes: std::sync::Arc::new(input.attributes),
+        attribute_ranges: std::sync::Arc::from([]),
     };
     envelope(
         Source {
@@ -624,7 +627,11 @@ pub(crate) fn parse_update(
         .and_then(|n| n.checked_add(announced.len()))
         .and_then(|n| n.checked_add(mp_announced.len()))
         .ok_or_else(|| Error::limit("bgp_producer_routes"))?;
-    budget.routes(route_count, &attributes, &ranges)?;
+    budget.routes(route_count, &attributes, &ranges, context.shared_output)?;
+    let empty_attrs = std::sync::Arc::new(PathAttributes::default());
+    let empty_ranges: std::sync::Arc<[AttributeRange]> = std::sync::Arc::from([]);
+    let shared_attrs = std::sync::Arc::new(attributes);
+    let shared_ranges: std::sync::Arc<[AttributeRange]> = std::sync::Arc::from(ranges.as_slice());
     let mut records = Vec::new();
     for item in withdrawn {
         records.push(RouteRecord {
@@ -633,8 +640,8 @@ pub(crate) fn parse_update(
             start: item.start,
             end: item.end,
             path_id: item.path_id,
-            attributes: PathAttributes::default(),
-            attribute_ranges: Vec::new(),
+            attributes: std::sync::Arc::clone(&empty_attrs),
+            attribute_ranges: std::sync::Arc::clone(&empty_ranges),
         });
         if item.noncanonical {
             issues.push("noncanonical_prefix_bits_masked");
@@ -647,8 +654,8 @@ pub(crate) fn parse_update(
             start: item.start,
             end: item.end,
             path_id: item.path_id,
-            attributes: attributes.clone(),
-            attribute_ranges: ranges.clone(),
+            attributes: std::sync::Arc::clone(&shared_attrs),
+            attribute_ranges: std::sync::Arc::clone(&shared_ranges),
         });
         if item.noncanonical {
             issues.push("noncanonical_prefix_bits_masked");
@@ -661,8 +668,8 @@ pub(crate) fn parse_update(
             start: item.start,
             end: item.end,
             path_id: item.path_id,
-            attributes: attributes.clone(),
-            attribute_ranges: ranges.clone(),
+            attributes: std::sync::Arc::clone(&shared_attrs),
+            attribute_ranges: std::sync::Arc::clone(&shared_ranges),
         });
         if item.noncanonical {
             issues.push("noncanonical_prefix_bits_masked");
@@ -1845,12 +1852,12 @@ mod tests {
             start: 19,
             end: 23,
             path_id: Some(7),
-            attributes,
-            attribute_ranges: vec![
+            attributes: std::sync::Arc::new(attributes),
+            attribute_ranges: std::sync::Arc::from(vec![
                 complete_range(1, 0x40),
                 complete_range(2, 0x40),
                 complete_range(3, 0x40),
-            ],
+            ]),
         };
         let first = render::route_json(&record, SourceKind::Captured, &Limits::default()).unwrap();
         record.path_id = Some(99);

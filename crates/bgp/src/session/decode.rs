@@ -190,13 +190,14 @@ pub fn decode_message(
                         range.interpretation = Interpretation::UnresolvedCapabilityContext;
                     }
                 }
+                let updated_ranges: std::sync::Arc<[crate::model::attrs::AttributeRange]> =
+                    std::sync::Arc::from(parsed.attribute_ranges.as_slice());
                 for record in &mut parsed.records {
-                    record.attributes.as_path.clear();
-                    record.attributes.aggregator = None;
-                    for range in &mut record.attribute_ranges {
-                        if matches!(range.code, 2 | 7) {
-                            range.interpretation = Interpretation::UnresolvedCapabilityContext;
-                        }
+                    let attrs = std::sync::Arc::make_mut(&mut record.attributes);
+                    attrs.as_path.clear();
+                    attrs.aggregator = None;
+                    if !record.attribute_ranges.is_empty() {
+                        record.attribute_ranges = std::sync::Arc::clone(&updated_ranges);
                     }
                 }
             }

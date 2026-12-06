@@ -683,7 +683,7 @@ impl VerifiedStore {
                         if !route_matches_key(route, &entry.key)
                             || route.action() != bgp::RouteAction::Announce
                             || route.ambiguous_attributes()
-                            || route.attributes() != &version.attributes
+                            || route.attributes() != version.attributes.as_ref()
                         {
                             continue;
                         }
@@ -694,7 +694,7 @@ impl VerifiedStore {
                             "sha256:{}",
                             sha256::hex(&sha256::digest(encoded.as_bytes()))
                         );
-                        if attribute_identity != version.attribute_identity {
+                        if attribute_identity != *version.attribute_identity {
                             continue;
                         }
                         // Native producer stamps bind the exact observation and action ordinal
@@ -757,7 +757,7 @@ impl VerifiedStore {
                 }
                 selector_versions.push(SelectorVersion {
                     native_version_index: Some(version_index),
-                    attribute_identity: version.attribute_identity.clone(),
+                    attribute_identity: (*version.attribute_identity).clone(),
                     disposition: version.disposition,
                     occurrences,
                 });
@@ -790,8 +790,8 @@ impl VerifiedStore {
             }));
             let alternatives = Json::array(entry.versions.iter().map(|v| {
                 Json::object([
-                    ("attribute_identity", v.attribute_identity.clone().into()),
-                    ("attributes", v.attributes.clone()),
+                    ("attribute_identity", (*v.attribute_identity).clone().into()),
+                    ("attributes", (*v.attributes).clone()),
                     (
                         "witnesses",
                         Json::array(v.witnesses.iter().cloned().map(Json::from)),
@@ -809,7 +809,7 @@ impl VerifiedStore {
                 .collect();
             let mut key = entry.key.clone();
             if let Some(e) = capture_evidence {
-                key.scope.source.partition_id = format!(
+                std::sync::Arc::make_mut(&mut key.scope).source.partition_id = format!(
                     "{}:captured-lifecycle:{}",
                     key.scope.source.partition_id, e.lifecycle
                 );
@@ -829,7 +829,7 @@ impl VerifiedStore {
                 version_occurrences,
                 selector_versions,
                 attributes: if versions.len() == 1 {
-                    Some(versions[0].attributes.clone())
+                    Some((*versions[0].attributes).clone())
                 } else {
                     None
                 },
@@ -873,7 +873,7 @@ impl VerifiedStore {
             let context = observation.import_context();
             let mut key = rejection.key.clone();
             if let Some(evidence) = capture_evidence {
-                key.scope.source.partition_id = format!(
+                std::sync::Arc::make_mut(&mut key.scope).source.partition_id = format!(
                     "{}:captured-lifecycle:{}",
                     key.scope.source.partition_id, evidence.lifecycle
                 );
@@ -934,7 +934,7 @@ impl VerifiedStore {
                 let clock = observation_clock(o, &namespace);
                 let occurrence_ref = occurrence_reference(o, ri, &key, capture, &namespace, &clock);
                 if let Some(e) = capture {
-                    key.scope.source.partition_id = format!(
+                    std::sync::Arc::make_mut(&mut key.scope).source.partition_id = format!(
                         "{}:captured-lifecycle:{}",
                         key.scope.source.partition_id, e.lifecycle
                     );
@@ -2114,7 +2114,7 @@ fn observation_route_key(
         }
     };
     Ok(RouteKey {
-        scope: crate::rib::adj_rib_in::RibScope {
+        scope: std::sync::Arc::new(crate::rib::adj_rib_in::RibScope {
             source,
             session: o
                 .source()
@@ -2127,7 +2127,7 @@ fn observation_route_key(
                 .ok_or_else(|| bad("bgp_persisted_source_route", 0, "generation missing"))?,
             direction: o.source().direction,
             peer: o.source().peer.clone(),
-        },
+        }),
         family: Family {
             afi: route.prefix().afi,
             safi: route.prefix().safi,

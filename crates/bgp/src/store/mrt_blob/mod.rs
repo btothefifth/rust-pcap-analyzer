@@ -62,10 +62,24 @@ pub struct MrtStoreReceipt {
 /// (`MrtSubtype`). Supply the same options again when replaying a source store
 /// because its sealed bytes remain the original evidence and do not embed
 /// analysis policy.
+/// Output layout for normalized BGP route evidence.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum EvidenceLayout {
+    /// `pcap-evidence.bgp.route-evidence.v2`: repeats attributes and occurrence
+    /// evidence on every route.
+    #[default]
+    LegacyV2,
+    /// `pcap-evidence.bgp.route-evidence.v3`: stores shared attributes and
+    /// imported occurrence inventory once per UPDATE and refers to them from
+    /// each route, avoiding O(N^2) blowup on multi-prefix UPDATEs.
+    SharedV3,
+}
+
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct MrtReplayOptions {
     pub peer_relationship: Option<bgp::PeerRelationship>,
     pub session_context: bgp::SessionContext,
+    pub evidence_layout: EvidenceLayout,
 }
 
 #[derive(Clone, Debug)]

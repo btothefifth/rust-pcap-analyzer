@@ -974,8 +974,8 @@ fn rib_event(
                     RouteAction::Announce => RibAction::Announce {
                         prefix: route.prefix().clone(),
                         path_id,
-                        attributes: route.attributes().clone(),
-                        attribute_identity: {
+                        attributes: std::sync::Arc::new(route.attributes().clone()),
+                        attribute_identity: std::sync::Arc::new({
                             let encoded = route
                                 .attribute_identity()
                                 .encode_bounded(limits.input_bytes)?;
@@ -983,7 +983,7 @@ fn rib_event(
                                 "sha256:{}",
                                 sha256::hex(&sha256::digest(encoded.as_bytes()))
                             )
-                        },
+                        }),
                     },
                 };
                 actions.push(action);

@@ -104,6 +104,12 @@
     "pcap-evidence.bgp.route-evidence.v2",
     "pcap-evidence.bgp.route-field-availability.v1"
   ],
+  "pcap-evidence.bgp.evidence-row.v5": [
+    "pcap-evidence.bgp.mrt-session-event.v2",
+    "pcap-evidence.bgp.mrt-stream-event.v2",
+    "pcap-evidence.bgp.route-evidence.v3",
+    "pcap-evidence.bgp.route-field-availability.v1"
+  ],
   "pcap-evidence.bgp.expectations.v3": [
     "pcap-evidence.bgp.bmp-event.v2",
     "pcap-evidence.bgp.bmp-source-store.v2",
@@ -214,6 +220,12 @@
     "pcap-evidence.bgp.route-evidence.v2"
   ],
   "pcap-evidence.bgp.route-evidence.v2": [
+    "pcap-evidence.bgp.import-context.v1",
+    "pcap-evidence.bgp.imported-attribute-occurrences.v2",
+    "pcap-evidence.bgp.producer-context.v2",
+    "pcap-evidence.bgp.semantic-route-identity.v2"
+  ],
+  "pcap-evidence.bgp.route-evidence.v3": [
     "pcap-evidence.bgp.import-context.v1",
     "pcap-evidence.bgp.imported-attribute-occurrences.v2",
     "pcap-evidence.bgp.producer-context.v2",

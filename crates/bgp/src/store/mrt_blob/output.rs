@@ -329,8 +329,11 @@ mod tests {
                     address: "203.0.113.0".into(),
                 },
                 path_id: Some(PathId::Absent),
-                attributes: Json::object([("source_payload", "a".repeat(128 * 1024).into())]),
-                attribute_identity: "large-attributes".into(),
+                attributes: std::sync::Arc::new(Json::object([(
+                    "source_payload",
+                    "a".repeat(128 * 1024).into(),
+                )])),
+                attribute_identity: std::sync::Arc::new("large-attributes".into()),
             }]),
         })
         .unwrap();

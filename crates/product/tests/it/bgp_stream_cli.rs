@@ -278,7 +278,7 @@ fn validate_export(root: &Path, name: &str) -> (Vec<Value>, Value, Value) {
     assert_eq!(manifest.at("sequence"), &sequence);
     assert!(sequence.bool_at("independent_checkpoints"), "{sequence}");
     for row in &rows {
-        assert_eq!(row.str_at("schema"), "pcap-evidence.bgp.evidence-row.v3");
+        assert_eq!(row.str_at("schema"), "pcap-evidence.bgp.evidence-row.v5");
         assert!(row.bool_at("provisional"), "{row}");
     }
     for leaf in ["evidence.ndjson", "sequence.json", "manifest.json"] {
@@ -1021,4 +1021,104 @@ fn ordinary_export_output_cap_retains_partial_and_does_not_publish_complete_mani
         assert!(!workspace.join("manifest.json").exists());
         assert_eq!(fs::read(&store).unwrap(), sealed);
     }
+}
+
+#[test]
+fn shared_v3_chronology_handles_300_route_mp_reach_update_and_legacy_v2_option() {
+    let root = scratch!("bgp-stream-cli-v3");
+    // Build one BGP UPDATE carrying 300 IPv6 prefixes in MP_REACH_NLRI (code 14).
+    // Previously a 234-route UPDATE failed with bgp_producer_route_fields /
+    // bgp_mrt_imported_occurrence_fanout due to O(N^2) per-route repetition.
+    let mut mp_val = Vec::new();
+    mp_val.extend_from_slice(&2u16.to_be_bytes()); // AFI = IPv6
+    mp_val.push(1); // SAFI = unicast
+    mp_val.push(16); // next hop length
+    mp_val.extend_from_slice(&[0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]);
+    mp_val.push(0); // reserved
+    for i in 0..300u16 {
+        mp_val.push(48); // /48 = 6 bytes
+        mp_val.extend_from_slice(&[0x20, 0x01, 0x0d, 0xb8, (i >> 8) as u8, (i & 0xff) as u8]);
+    }
+    let mut attrs = Vec::new();
+    // ORIGIN = IGP (0)
+    attrs.extend_from_slice(&[0x40, 1, 1, 0]);
+    // AS_PATH = AS_SEQUENCE [65001] (4-octet)
+    attrs.extend_from_slice(&[0x40, 2, 6, 2, 1, 0, 0, 0xfd, 0xe9]);
+    // MP_REACH_NLRI (extended length flag 0x90)
+    attrs.push(0x90);
+    attrs.push(14);
+    attrs.extend_from_slice(&(mp_val.len() as u16).to_be_bytes());
+    attrs.extend_from_slice(&mp_val);
+
+    let mut update_body = Vec::new();
+    update_body.extend_from_slice(&0u16.to_be_bytes()); // withdrawn length = 0
+    update_body.extend_from_slice(&(attrs.len() as u16).to_be_bytes());
+    update_body.extend_from_slice(&attrs);
+    let bgp_len = (19 + update_body.len()) as u16;
+    let mut bgp_msg = vec![0xff; 16];
+    bgp_msg.extend_from_slice(&bgp_len.to_be_bytes());
+    bgp_msg.push(2); // UPDATE
+    bgp_msg.extend_from_slice(&update_body);
+
+    // Wrap in MRT BGP4MP (type 16) MESSAGE_AS4 (subtype 4).
+    let mut mrt_body = Vec::new();
+    mrt_body.extend_from_slice(&65001u32.to_be_bytes()); // peer ASN
+    mrt_body.extend_from_slice(&65000u32.to_be_bytes()); // local ASN
+    mrt_body.extend_from_slice(&1u16.to_be_bytes()); // interface
+    mrt_body.extend_from_slice(&1u16.to_be_bytes()); // address family IPv4
+    mrt_body.extend_from_slice(&[198, 51, 100, 1]); // peer IP
+    mrt_body.extend_from_slice(&[198, 51, 100, 2]); // local IP
+    mrt_body.extend_from_slice(&bgp_msg);
+    let mut mrt = Vec::new();
+    mrt.extend_from_slice(&1_700_000_000u32.to_be_bytes());
+    mrt.extend_from_slice(&16u16.to_be_bytes());
+    mrt.extend_from_slice(&4u16.to_be_bytes());
+    mrt.extend_from_slice(&(mrt_body.len() as u32).to_be_bytes());
+    mrt.extend_from_slice(&mrt_body);
+
+    let store = import_source(&root, "mp300", &mrt, "collector-mp300");
+    let ws_v3 = root.join("chronology-v3");
+    let mut args = export_args("chronology", &[&store], &ws_v3);
+    args.extend([
+        "--session-context".into(),
+        "mrt-subtype".into(),
+        "--max-rows".into(),
+        "10000".into(),
+        "--max-record-fields".into(),
+        "65536".into(),
+    ]);
+    let out = cli(args);
+    assert_eq!(
+        out.code,
+        Some(0),
+        "300-route MP_REACH chronology failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let (rows, _, _) = validate_export(&root, "chronology-v3");
+    assert_eq!(rows.len(), 1);
+    let obs = rows[0].at("observation");
+    assert_eq!(obs.str_at("schema"), "pcap-evidence.bgp.route-evidence.v3");
+    assert_eq!(obs.at("shared_attributes").as_array().unwrap().len(), 1);
+    assert_eq!(obs.at("routes").as_array().unwrap().len(), 300);
+    assert!(obs
+        .at("imported_attribute_occurrences")
+        .as_object()
+        .is_some());
+
+    // Verify --evidence-format legacy-v2 still emits evidence-row.v3 / route-evidence.v2.
+    let small_bytes = [peer_table(10, 9, 65551), rib(20, 19, 1, 65551, false)].concat();
+    let small_store = import_source(&root, "small", &small_bytes, "collector-small");
+    let ws_v2 = root.join("chronology-legacy-v2");
+    let mut v2_args = export_args("chronology", &[&small_store], &ws_v2);
+    v2_args.extend(["--evidence-format".into(), "legacy-v2".into()]);
+    let out_v2 = cli(v2_args);
+    assert_eq!(
+        out_v2.code,
+        Some(0),
+        "legacy-v2 failed: {}",
+        String::from_utf8_lossy(&out_v2.stderr)
+    );
+    let text = fs::read_to_string(ws_v2.join("evidence.ndjson")).unwrap();
+    let first_line = text.lines().next().unwrap();
+    assert!(first_line.contains("\"pcap-evidence.bgp.evidence-row.v3\""));
 }

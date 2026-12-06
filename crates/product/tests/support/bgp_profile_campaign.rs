@@ -177,8 +177,8 @@ fn announce(source: &str, generation: u64, id: &str, path: u32, value: u64) -> R
         kind: RibEventKind::Update(vec![RibAction::Announce {
             prefix: prefix(value),
             path_id: Some(PathId::Present(path)),
-            attributes: Json::object([("origin", 0u32.into())]),
-            attribute_identity: "origin-0".into(),
+            attributes: std::sync::Arc::new(Json::object([("origin", 0u32.into())])),
+            attribute_identity: std::sync::Arc::new("origin-0".into()),
         }]),
     }
 }
@@ -256,7 +256,7 @@ pub(super) fn policy_property(
     retained: usize,
 ) -> bgp_policy::PolicyResult {
     let key = pcap_evidence_bgp::rib::adj_rib_in::RouteKey {
-        scope: scope("a", 0),
+        scope: std::sync::Arc::new(scope("a", 0)),
         family: Family { afi: 1, safi: 1 },
         path_id: Some(PathId::Absent),
         prefix: prefix(value),

@@ -348,6 +348,30 @@ const IMPORTED_OCCURRENCES: Shape = Object(&[
     req("occurrences", Array(&IMPORTED_OCCURRENCE)),
 ]);
 
+const SHARED_ATTRIBUTES: Shape = Object(&[
+    req("origin", Nullable(&U32)),
+    req("as_path", Array(&AS_PATH_SEGMENT)),
+    req("next_hop", Nullable(&Text)),
+    req("med", Nullable(&U32)),
+    req("local_preference", Nullable(&U32)),
+    req("aggregator", Nullable(&Text)),
+    req("communities", Array(&U32)),
+    req("originator_id", Nullable(&Text)),
+    req("cluster_list", Array(&Text)),
+    opt("atomic_aggregate", Bool),
+    opt("large_communities", Array(&Array(&U32))),
+]);
+
+const ROUTE_V3: Shape = Object(&[
+    req("action", Vocab(known::<RouteAction>)),
+    req("prefix", PREFIX),
+    opt("path_id", Nullable(&U32)),
+    req("field_start", Dec),
+    req("field_end", Dec),
+    req("attributes_ref", U32),
+    opt("semantic_identity", SEMANTIC_IDENTITY),
+]);
+
 const ROUTE: Shape = Object(&[
     req("action", Vocab(known::<RouteAction>)),
     req("prefix", PREFIX),
@@ -504,6 +528,47 @@ const ROUTE_EVIDENCE: Shape = Object(&[
     opt("source_authority_established", False),
 ]);
 
+const ROUTE_EVIDENCE_V3: Shape = Object(&[
+    req("schema", Const("pcap-evidence.bgp.route-evidence.v3")),
+    opt("source_kind", Vocab(known::<SourceKind>)),
+    opt("source_id", Nullable(&Text)),
+    opt("record_id", Nullable(&Text)),
+    opt("observed_at_ns", Nullable(&Dec)),
+    opt("session", Nullable(&Text)),
+    opt("direction", Nullable(&U32)),
+    opt("peer", Nullable(&Text)),
+    opt("local", Nullable(&Text)),
+    opt("generation", Nullable(&Dec)),
+    opt("import_context", Nullable(&IMPORT_CONTEXT)),
+    opt(
+        "import_boundary",
+        Nullable(&Object(&[
+            req("previous_generation", Dec),
+            req("reason", Text),
+        ])),
+    ),
+    opt("producer_context", PRODUCER_CONTEXT),
+    opt("message_type", U32),
+    req("shared_attributes", Array(&SHARED_ATTRIBUTES)),
+    req(
+        "imported_attribute_occurrences",
+        Nullable(&IMPORTED_OCCURRENCES),
+    ),
+    opt("routes", Array(&ROUTE_V3)),
+    opt("message_detail", Nullable(&MESSAGE_DETAIL)),
+    opt("issues", Array(&Text)),
+    opt("evidence", Nullable(&EVIDENCE)),
+    req("causality_established", False),
+    req("endpoint_state_established", False),
+    opt("attack_established", False),
+    opt("best_path_selected", False),
+    opt("negotiation_established", False),
+    opt("normative_conformance_certified", False),
+    opt("reachability_established", False),
+    opt("rib_established", False),
+    opt("source_authority_established", False),
+]);
+
 fn outside(detail: &'static str) -> Error {
     bad("bgp_state_schema", 0, detail)
 }
@@ -512,7 +577,19 @@ fn outside(detail: &'static str) -> Error {
 /// its own member order. Refuses any member or value outside the document's
 /// typed shape; an accepted document rebuilds to itself.
 pub(super) fn conform(value: &Json) -> Result<Json> {
-    let rebuilt = rebuild(value, &ROUTE_EVIDENCE)?;
+    let schema = match value {
+        Json::Object(fields) => fields.iter().find_map(|(k, v)| match v {
+            Json::String(s) if *k == "schema" => Some(s.as_str()),
+            _ => None,
+        }),
+        _ => None,
+    };
+    let shape = if schema == Some("pcap-evidence.bgp.route-evidence.v3") {
+        &ROUTE_EVIDENCE_V3
+    } else {
+        &ROUTE_EVIDENCE
+    };
+    let rebuilt = rebuild(value, shape)?;
     if &rebuilt != value {
         return Err(outside("route evidence does not rebuild to itself"));
     }

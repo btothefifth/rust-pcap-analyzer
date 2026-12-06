@@ -848,6 +848,44 @@ impl MrtBatch {
     ///
     /// The envelope of the crate-private `MrtBatch::rib_entry` once its
     /// observation is built.
+    pub(crate) fn normalize_rib_entry_with_layout(
+        &self,
+        record_index: usize,
+        entry_index: usize,
+        layout: crate::store::mrt_blob::EvidenceLayout,
+        limits: &pcap_evidence_core::depth::Limits,
+    ) -> Result<Option<Json>> {
+        let Some(entry) = self.rib_entry(record_index, entry_index, limits)? else {
+            return Ok(None);
+        };
+        if layout == crate::store::mrt_blob::EvidenceLayout::SharedV3 {
+            let rendered = render::rib_entry_v3(
+                MessageSource {
+                    kind: entry.source.kind,
+                    source_id: entry.source.source_id,
+                    record_id: entry.source.record_id,
+                    observed_at_ns: entry.source.observed_at_ns,
+                    session: entry.source.session,
+                    direction: entry.source.direction,
+                    peer: entry.source.peer,
+                    local: entry.source.local,
+                },
+                &entry.context,
+                &entry.prefix,
+                render::rib_entry_attributes_v3(
+                    &entry.attributes,
+                    entry.atomic_aggregate,
+                    &entry.large_communities,
+                ),
+                entry.identity.json,
+                limits,
+            )?;
+            charge(&rendered, limits)?;
+            return Ok(Some(rendered));
+        }
+        Ok(Some(entry.rendered))
+    }
+
     pub fn normalize_rib_entry(
         &self,
         record_index: usize,

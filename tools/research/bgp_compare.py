@@ -31,6 +31,7 @@ SCHEMA_V2 = "pcap-evidence.bgp.interpretation.v2"
 NORMALIZATION_V2 = "bgp-source-fields-v2"
 DIFFERENTIAL_SCHEMA_V2 = "pcap-evidence.bgp.differential.v2"
 NATIVE_ROW_V2 = "pcap-evidence.bgp.evidence-row.v4"
+NATIVE_ROW_V5 = "pcap-evidence.bgp.evidence-row.v5"
 NATIVE_ROW_LEGACY = "pcap-evidence.bgp.evidence-row.v3"
 NATIVE_MANIFEST_V2 = "pcap-evidence.bgp.evidence-manifest.v2"
 AVAILABILITY_SCHEMA = "pcap-evidence.bgp.route-field-availability.v1"
@@ -1008,21 +1009,44 @@ def _native_observation(row, *, per_field=False):
                 ),
                 "semantic_identity": _field(identities, semantic_status),
             }
-            attributes_complete = complete and all("attributes" in route for route in routes)
+            shared_attrs = observation.get("shared_attributes")
+
+            def route_attrs(route: dict) -> dict | None:
+                if "attributes" in route:
+                    return route["attributes"]
+                if isinstance(shared_attrs, list) and isinstance(route.get("attributes_ref"), int):
+                    idx = route["attributes_ref"]
+                    if 0 <= idx < len(shared_attrs):
+                        return shared_attrs[idx]
+                return None
+
+            resolved_attrs = [route_attrs(route) for route in routes]
+            attributes_complete = complete and all(a is not None for a in resolved_attrs)
             fields["attributes"] = {
                 "route_attributes": _field(
-                    [
-                        {"attributes": route["attributes"]} if "attributes" in route else {}
-                        for route in routes
-                    ],
+                    [{"attributes": a} if a is not None else {} for a in resolved_attrs],
                     "observed" if attributes_complete else "incomplete",
                 )
             }
             raw_keys = ("attribute_ranges", "imported_attribute_occurrences")
+            detail_ranges = (observation.get("message_detail") or {}).get("attribute_ranges")
+            env_occ = observation.get("imported_attribute_occurrences")
+
+            def raw_value(route: dict, key: str):
+                if key in route:
+                    return route[key]
+                if key == "imported_attribute_occurrences" and env_occ is not None:
+                    return env_occ
+                if key == "attribute_ranges" and detail_ranges is not None:
+                    return detail_ranges
+                return None
+
             fields["raw_evidence"] = {
                 key: _field(
-                    [route.get(key) for route in routes],
-                    "observed" if all(key in route for route in routes) else "unknown",
+                    [raw_value(route, key) for route in routes],
+                    "observed"
+                    if all(raw_value(route, key) is not None for route in routes)
+                    else "unknown",
                 )
                 for key in raw_keys
             }
@@ -1292,10 +1316,10 @@ def _from_native_stream(
             ("entry_index",),
             "native evidence row",
         )
-        if (
-            row["schema"] != (NATIVE_ROW_V2 if per_field else NATIVE_ROW_LEGACY)
-            or row["provisional"] is not True
-        ):
+        allowed_schemas = (
+            (NATIVE_ROW_V2, NATIVE_ROW_V5) if per_field else (NATIVE_ROW_LEGACY, NATIVE_ROW_V5)
+        )
+        if row["schema"] not in allowed_schemas or row["provisional"] is not True:
             raise InvalidResearch("invalid native evidence row schema")
         ordinal = _uint(row["sequence_ordinal"], "native source ordinal")
         entry = by_ordinal.get(ordinal)

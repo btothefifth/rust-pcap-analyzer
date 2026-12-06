@@ -84,9 +84,14 @@ impl<'a> Budget<'a> {
         count: usize,
         attrs: &PathAttributes,
         ranges: &[AttributeRange],
+        shared_output: bool,
     ) -> Result<()> {
         cap(count, self.limits.elements, "bgp_producer_routes")?;
-        let fields = render::attributes(attrs);
+        let fields = if shared_output {
+            render::shared_attributes(attrs)
+        } else {
+            render::attributes(attrs)
+        };
         let (encoded, stats) = self.encode(&fields, self.limits.input_bytes)?;
         let mut nodes = add(stats.nodes, 12)?;
         let mut bytes = add(encoded.len(), 256)?;
@@ -109,7 +114,14 @@ impl<'a> Budget<'a> {
             "bgp_producer_attribute_values",
         )?;
         for range in ranges {
-            let (v, s) = self.encode(&range.value, self.limits.input_bytes)?;
+            let compact;
+            let value = if shared_output && matches!(range.code, 14 | 15) {
+                compact = render::compact_mp_decoded(range.code, &range.value);
+                &compact
+            } else {
+                &range.value
+            };
+            let (v, s) = self.encode(value, self.limits.input_bytes)?;
             nodes = add(nodes, add(s.nodes, 12)?)?;
             bytes = add(bytes, add(v.len(), 512)?)?;
             if let Some(raw) = &range.value_hex {
@@ -117,18 +129,32 @@ impl<'a> Budget<'a> {
                 bytes = add(bytes, add(raw.len(), 2)?)?;
             }
         }
-        // Bound per-route attribute replication BEFORE cloning typed records.
-        cap(
-            mul(nodes, add(count, 1)?)?,
-            self.limits.fields,
-            "bgp_producer_route_fields",
-        )?;
-        cap(
-            mul(bytes, add(count, 1)?)?,
-            self.limits.retained_bytes,
-            "bgp_producer_route_retained",
-        )?;
-        self.charge(mul(mul(bytes, add(count, 1)?)?, 4)?)
+        if shared_output {
+            // Shared-attribute v3 emits attributes and ranges once per UPDATE
+            // and one compact entry per route (O(A + N) instead of O(A * N)).
+            let total_nodes = add(nodes, mul(count, 24)?)?;
+            let total_bytes = add(bytes, mul(count, 512)?)?;
+            cap(total_nodes, self.limits.fields, "bgp_producer_route_fields")?;
+            cap(
+                total_bytes,
+                self.limits.retained_bytes,
+                "bgp_producer_route_retained",
+            )?;
+            self.charge(mul(total_bytes, 4)?)
+        } else {
+            // Bound per-route attribute replication BEFORE cloning typed records.
+            cap(
+                mul(nodes, add(count, 1)?)?,
+                self.limits.fields,
+                "bgp_producer_route_fields",
+            )?;
+            cap(
+                mul(bytes, add(count, 1)?)?,
+                self.limits.retained_bytes,
+                "bgp_producer_route_retained",
+            )?;
+            self.charge(mul(mul(bytes, add(count, 1)?)?, 4)?)
+        }
     }
 }
 
