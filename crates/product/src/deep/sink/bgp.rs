@@ -24,7 +24,8 @@ pub(super) fn event_record_id(
     run_id: &str,
     limits: &super::Limits,
 ) -> Result<String> {
-    let encoded = event.json(run_id, 0)?.encode_bounded(limits.output_bytes)?;
+    let mut encoded = String::new();
+    event.encode_into(run_id, 0, &mut encoded, limits.output_bytes)?;
     Ok(format!(
         "event-sha256:{}",
         sha256::hex(&sha256::digest(encoded.as_bytes()))

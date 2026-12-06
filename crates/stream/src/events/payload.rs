@@ -12,14 +12,14 @@
 use super::{message::Message, EventKind};
 use crate::config::StreamConfig;
 use pcap_evidence_core::{
-    json::Json,
+    json::{Json, JsonBuf},
     provenance::Evidence,
     sha256,
     tcp::OverlapPolicy,
     time::Timestamp,
     tunnel::TunnelPath,
     wire::{Endpoint, Scope},
-    Error,
+    Error, Result,
 };
 use pcap_evidence_protocols::ProbeStrength;
 use std::net::IpAddr;
@@ -100,6 +100,95 @@ impl Payload {
             Self::Diagnostic(p) => p.json(),
             Self::Boundary(p) => p.json(),
             Self::Open(_, data) => data.clone(),
+        }
+    }
+
+    /// Write `data` (with any `extensions` appended) directly into `out`,
+    /// avoiding deep-cloning nested `Json` subtrees for the hot event kinds.
+    pub(crate) fn write_data(
+        &self,
+        extensions: &[(&'static str, Json)],
+        out: &mut JsonBuf<'_>,
+    ) -> Result<()> {
+        if !extensions.is_empty() {
+            let open = self.open_members().ok_or_else(|| {
+                Error::new(
+                    pcap_evidence_core::ErrorCode::Invariant,
+                    0,
+                    "event_extension",
+                    "an extension collides with the event's data or the data is not an object",
+                )
+            })?;
+            if extensions.iter().any(|(name, _)| open.contains(name)) {
+                return Err(Error::new(
+                    pcap_evidence_core::ErrorCode::Invariant,
+                    0,
+                    "event_extension",
+                    "an extension collides with the event's data or the data is not an object",
+                ));
+            }
+        }
+        match self {
+            Self::Message(m) => {
+                if let Self::Message(Message::Plugin(data)) = self {
+                    if !matches!(data, Json::Object(_)) {
+                        return out.value(data);
+                    }
+                }
+                out.raw("{")?;
+                let had_fields = m.write_object_fields(out)?.unwrap_or(false);
+                write_extensions(extensions, had_fields, out)?;
+                out.raw("}")
+            }
+            Self::Packet(p) => {
+                out.raw("{")?;
+                p.write_fields(out)?;
+                write_extensions(extensions, true, out)?;
+                out.raw("}")
+            }
+            Self::Network(Network::Link(Json::Object(fields)))
+            | Self::Open(_, Json::Object(fields)) => {
+                out.raw("{")?;
+                for (i, (k, v)) in fields.iter().enumerate() {
+                    out.key(k, i == 0)?;
+                    out.value(v)?;
+                }
+                write_extensions(extensions, !fields.is_empty(), out)?;
+                out.raw("}")
+            }
+            Self::Network(Network::Link(data)) | Self::Open(_, data) => out.value(data),
+            _ => {
+                let data = self.json();
+                if extensions.is_empty() {
+                    return out.value(&data);
+                }
+                let Json::Object(fields) = &data else {
+                    return Err(Error::new(
+                        pcap_evidence_core::ErrorCode::Invariant,
+                        0,
+                        "event_extension",
+                        "an extension collides with the event's data or the data is not an object",
+                    ));
+                };
+                if extensions
+                    .iter()
+                    .any(|(name, _)| fields.iter().any(|(f, _)| f == name))
+                {
+                    return Err(Error::new(
+                        pcap_evidence_core::ErrorCode::Invariant,
+                        0,
+                        "event_extension",
+                        "an extension collides with the event's data or the data is not an object",
+                    ));
+                }
+                out.raw("{")?;
+                for (i, (k, v)) in fields.iter().enumerate() {
+                    out.key(k, i == 0)?;
+                    out.value(v)?;
+                }
+                write_extensions(extensions, !fields.is_empty(), out)?;
+                out.raw("}")
+            }
         }
     }
 
@@ -319,6 +408,49 @@ impl PacketObserved {
             ("snaplen_truncated", self.snaplen_truncated.into()),
         ])
     }
+    pub(crate) fn write_fields(&self, out: &mut JsonBuf<'_>) -> Result<()> {
+        out.raw("\"frame\":")?;
+        out.quoted_u64(self.frame)?;
+        out.raw(",\"record_offset\":")?;
+        out.quoted_u64(self.record_offset)?;
+        out.raw(",\"data_offset\":")?;
+        out.quoted_u64(self.data_offset)?;
+        out.raw(",\"captured_length\":")?;
+        out.u64(u64::from(self.captured_length))?;
+        out.raw(",\"original_length\":")?;
+        out.u64(u64::from(self.original_length))?;
+        out.raw(",\"link_type\":")?;
+        out.u64(u64::from(self.link_type))?;
+        out.raw(",\"section\":")?;
+        out.u64(u64::from(self.section))?;
+        out.raw(",\"interface\":")?;
+        out.u64(u64::from(self.interface))?;
+        out.raw(",\"timestamp\":")?;
+        out.value(&pcap_evidence_core::time::json(self.raw_timestamp))?;
+        out.raw(",\"packet_sha256\":")?;
+        out.digest(&self.packet_sha256)?;
+        out.raw(",\"warnings\":[")?;
+        for (i, w) in self.warnings.iter().enumerate() {
+            if i != 0 {
+                out.raw(",")?;
+            }
+            out.string(w)?;
+        }
+        out.raw("],\"snaplen_truncated\":")?;
+        out.boolean(self.snaplen_truncated)
+    }
+}
+
+fn write_extensions(
+    extensions: &[(&'static str, Json)],
+    had_fields: bool,
+    out: &mut JsonBuf<'_>,
+) -> Result<()> {
+    for (i, (k, v)) in extensions.iter().enumerate() {
+        out.key(k, !had_fields && i == 0)?;
+        out.value(v)?;
+    }
+    Ok(())
 }
 
 /// `network.observed`, in each shape the stream and its sinks emit.

@@ -1,7 +1,11 @@
 //! `protocol.message` data: one type per shape a built-in plugin emits, and
 //! the open-ended data of any other plugin.
 use crate::plugin::Role;
-use pcap_evidence_core::{json::Json, provenance::Evidence};
+use pcap_evidence_core::{
+    json::{Json, JsonBuf},
+    provenance::Evidence,
+    Result,
+};
 
 /// The data of a `protocol.message` event.
 #[derive(Clone, Debug)]
@@ -26,6 +30,45 @@ impl Message {
             Self::Modbus(m) => m.json(),
             Self::TlsRecord(m) => m.json(),
             Self::Plugin(data) => data.clone(),
+        }
+    }
+    /// Write the object's fields (without surrounding `{}`) directly into `out`,
+    /// returning `true` if at least one member was written (or `Ok(None)` if
+    /// `Plugin(data)` is not an object). Avoids deep-cloning nested `Json` reports.
+    pub(crate) fn write_object_fields(&self, out: &mut JsonBuf<'_>) -> Result<Option<bool>> {
+        match self {
+            Self::Dnp3Link(m) => {
+                m.write_fields(out)?;
+                Ok(Some(true))
+            }
+            Self::Dnp3Application(m) => {
+                m.write_fields(out)?;
+                Ok(Some(true))
+            }
+            Self::Dnp3Fragment(m) => {
+                m.write_unmatched_fields(out)?;
+                Ok(Some(true))
+            }
+            Self::Dnp3ConfirmationFragment(m) => {
+                m.write_fields(out)?;
+                Ok(Some(true))
+            }
+            Self::Modbus(m) => {
+                m.write_fields(out)?;
+                Ok(Some(true))
+            }
+            Self::TlsRecord(m) => {
+                m.write_fields(out)?;
+                Ok(Some(true))
+            }
+            Self::Plugin(Json::Object(fields)) => {
+                for (i, (k, v)) in fields.iter().enumerate() {
+                    out.key(k, i == 0)?;
+                    out.value(v)?;
+                }
+                Ok(Some(!fields.is_empty()))
+            }
+            Self::Plugin(_) => Ok(None),
         }
     }
 }
@@ -68,6 +111,27 @@ impl Dnp3Link {
             ("link_workflow", self.link_workflow.clone()),
         ])
     }
+    pub(crate) fn write_fields(&self, out: &mut JsonBuf<'_>) -> Result<()> {
+        out.raw("\"layer\":\"link\",\"control\":")?;
+        out.u64(u64::from(self.control))?;
+        out.raw(",\"function_name\":")?;
+        out.string(self.function_name)?;
+        out.raw(",\"source\":")?;
+        out.u64(u64::from(self.source))?;
+        out.raw(",\"destination\":")?;
+        out.u64(u64::from(self.destination))?;
+        out.raw(",\"broadcast\":")?;
+        out.boolean(self.broadcast)?;
+        out.raw(",\"destination_address_kind\":")?;
+        out.string(self.destination_address_kind)?;
+        out.raw(",\"broadcast_confirm_policy\":")?;
+        match self.broadcast_confirm_policy {
+            Some(v) => out.string(v)?,
+            None => out.null()?,
+        }
+        out.raw(",\"link_workflow\":")?;
+        out.value(&self.link_workflow)
+    }
 }
 
 /// The object and workflow projections of one DNP3 application fragment.
@@ -100,6 +164,25 @@ impl Dnp3FragmentSemantics {
             ("application_workflow", self.application_workflow.clone()),
         ])
     }
+    pub(crate) fn write_json(&self, out: &mut JsonBuf<'_>) -> Result<()> {
+        out.raw("{\"fragment_index\":")?;
+        out.quoted_usize(self.fragment_index)?;
+        out.raw(",\"object_fields\":")?;
+        out.value(&self.object_fields)?;
+        out.raw(",\"application_workflow\":")?;
+        out.value(&self.application_workflow)?;
+        out.raw("}")
+    }
+    pub(crate) fn write_unmatched_fields(&self, out: &mut JsonBuf<'_>) -> Result<()> {
+        out.raw("\"layer\":\"application_fragment\",\"fragment_index\":")?;
+        out.quoted_usize(self.fragment_index)?;
+        out.raw(
+            ",\"reason\":\"unmatched_or_conflicting_application_fragment\",\"object_fields\":",
+        )?;
+        out.value(&self.object_fields)?;
+        out.raw(",\"application_workflow\":")?;
+        out.value(&self.application_workflow)
+    }
 }
 
 /// The source evidence of one fragment of a DNP3 application message.
@@ -128,6 +211,25 @@ impl Dnp3FragmentEvidence {
             ("objects", self.objects.json()),
             ("raw", self.raw.json()),
         ])
+    }
+    pub(crate) fn write_json(&self, out: &mut JsonBuf<'_>) -> Result<()> {
+        out.raw("{\"fragment_index\":")?;
+        out.quoted_usize(self.fragment_index)?;
+        out.raw(",\"control\":")?;
+        out.u64(u64::from(self.control))?;
+        out.raw(",\"function\":")?;
+        out.u64(u64::from(self.function))?;
+        out.raw(",\"sequence\":")?;
+        out.u64(u64::from(self.sequence))?;
+        out.raw(",\"first\":")?;
+        out.boolean(self.first)?;
+        out.raw(",\"final\":")?;
+        out.boolean(self.final_fragment)?;
+        out.raw(",\"objects\":")?;
+        self.objects.write_json(out)?;
+        out.raw(",\"raw\":")?;
+        self.raw.write_json(out)?;
+        out.raw("}")
     }
 }
 
@@ -193,6 +295,44 @@ impl Dnp3Application {
             ("transport_scope", self.transport_scope.into()),
         ])
     }
+    pub(crate) fn write_fields(&self, out: &mut JsonBuf<'_>) -> Result<()> {
+        out.raw("\"layer\":\"application_message\",\"source\":")?;
+        out.u64(u64::from(self.source))?;
+        out.raw(",\"destination\":")?;
+        out.u64(u64::from(self.destination))?;
+        out.raw(",\"function\":")?;
+        out.u64(u64::from(self.function))?;
+        out.raw(",\"function_name\":")?;
+        out.string(self.function_name)?;
+        out.raw(",\"sequence\":")?;
+        out.u64(u64::from(self.sequence))?;
+        out.raw(",\"class\":")?;
+        out.string(self.class)?;
+        out.raw(",\"complete\":")?;
+        out.boolean(self.complete)?;
+        out.raw(",\"pairing_eligibility\":")?;
+        out.string(self.pairing_eligibility)?;
+        out.raw(",\"object_semantics\":\"bounded_source_bound_non_secure_subset\",\"object_semantic_subset\":")?;
+        out.value(&self.object_semantic_subset)?;
+        out.raw(",\"object_semantic_subsets\":[")?;
+        for (i, item) in self.object_semantic_subsets.iter().enumerate() {
+            if i != 0 {
+                out.raw(",")?;
+            }
+            item.write_json(out)?;
+        }
+        out.raw("],\"application_object_evidence\":")?;
+        self.application_object_evidence.write_json(out)?;
+        out.raw(",\"application_fragment_evidence\":[")?;
+        for (i, item) in self.application_fragment_evidence.iter().enumerate() {
+            if i != 0 {
+                out.raw(",")?;
+            }
+            item.write_json(out)?;
+        }
+        out.raw("],\"transport_scope\":")?;
+        out.string(self.transport_scope)
+    }
 }
 
 /// A confirmation-relevant DNP3 fragment, verified for the confirmation
@@ -220,6 +360,23 @@ impl Dnp3ConfirmationFragment {
             ("link_direction", self.link_direction.into()),
             ("scope", "one_stream_session_generation".into()),
         ])
+    }
+    pub(crate) fn write_fields(&self, out: &mut JsonBuf<'_>) -> Result<()> {
+        out.raw("\"projection\":\"dnp3_confirmation_fragment\",\"function_name\":")?;
+        out.string(self.function_name)?;
+        out.raw(",\"function\":")?;
+        out.u64(u64::from(self.function))?;
+        out.raw(",\"sequence\":")?;
+        out.u64(u64::from(self.sequence))?;
+        out.raw(",\"unsolicited_namespace\":")?;
+        out.boolean(self.unsolicited_namespace)?;
+        out.raw(",\"source\":")?;
+        out.u64(u64::from(self.source))?;
+        out.raw(",\"destination\":")?;
+        out.u64(u64::from(self.destination))?;
+        out.raw(",\"link_direction\":")?;
+        out.boolean(self.link_direction)?;
+        out.raw(",\"scope\":\"one_stream_session_generation\"")
     }
 }
 
@@ -257,6 +414,28 @@ impl Modbus {
             ("semantic_subset", self.semantic_subset.clone()),
         ])
     }
+    pub(crate) fn write_fields(&self, out: &mut JsonBuf<'_>) -> Result<()> {
+        out.raw("\"transaction_id\":")?;
+        out.u64(u64::from(self.transaction_id))?;
+        out.raw(",\"unit\":")?;
+        out.u64(u64::from(self.unit))?;
+        out.raw(",\"function\":")?;
+        out.u64(u64::from(self.function))?;
+        out.raw(",\"role\":")?;
+        out.string(self.role.as_str())?;
+        out.raw(",\"role_from_configuration\":")?;
+        out.boolean(self.role_from_configuration)?;
+        out.raw(",\"request_shape_valid\":")?;
+        out.boolean(self.request_shape_valid)?;
+        out.raw(",\"response_shape_valid\":")?;
+        out.boolean(self.response_shape_valid)?;
+        out.raw(",\"semantics_supported\":")?;
+        out.boolean(self.semantics_supported)?;
+        out.raw(",\"boundary_verified\":")?;
+        out.boolean(self.boundary_verified)?;
+        out.raw(",\"semantic_subset\":")?;
+        out.value(&self.semantic_subset)
+    }
 }
 
 /// One TLS record header; the record is not decrypted.
@@ -274,5 +453,14 @@ impl TlsRecord {
             ("record_length", self.record_length.into()),
             ("decrypted", false.into()),
         ])
+    }
+    pub(crate) fn write_fields(&self, out: &mut JsonBuf<'_>) -> Result<()> {
+        out.raw("\"record_type\":")?;
+        out.u64(u64::from(self.record_type))?;
+        out.raw(",\"legacy_record_version\":")?;
+        out.u64(u64::from(self.legacy_record_version))?;
+        out.raw(",\"record_length\":")?;
+        out.u64(u64::from(self.record_length))?;
+        out.raw(",\"decrypted\":false")
     }
 }

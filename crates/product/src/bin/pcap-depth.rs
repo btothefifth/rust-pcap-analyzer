@@ -143,7 +143,7 @@ fn analyze(v: &[String]) -> Result<()> {
             "events.ndjson.partial"
         }))?;
     let mut writer = ByteBudget {
-        inner: BufWriter::new(out),
+        inner: BufWriter::with_capacity(256 * 1024, out),
         remaining: max_output,
     };
     let config = StreamConfig {

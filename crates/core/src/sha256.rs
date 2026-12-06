@@ -47,12 +47,12 @@ impl Sha256 {
                 self.used = 0;
             }
         }
-        while data.len() >= 64 {
-            let mut block = [0u8; 64];
-            block.copy_from_slice(&data[..64]);
-            self.compress(&block);
-            data = &data[64..];
+        let mut chunks = data.chunks_exact(64);
+        for chunk in chunks.by_ref() {
+            let block: &[u8; 64] = chunk.try_into().expect("64-byte chunk");
+            self.compress(block);
         }
+        data = chunks.remainder();
         if !data.is_empty() {
             self.buffer[..data.len()].copy_from_slice(data);
             self.used = data.len();
@@ -60,42 +60,67 @@ impl Sha256 {
     }
     fn compress(&mut self, block: &[u8; 64]) {
         let mut w = [0u32; 64];
-        for (i, word) in w.iter_mut().enumerate().take(16) {
+        let mut i = 0;
+        while i < 16 {
             let p = i * 4;
-            *word = u32::from_be_bytes([block[p], block[p + 1], block[p + 2], block[p + 3]]);
+            w[i] = u32::from_be_bytes([block[p], block[p + 1], block[p + 2], block[p + 3]]);
+            i += 1;
         }
-        for i in 16..64 {
-            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
-            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+        while i < 64 {
+            let x = w[i - 15];
+            let y = w[i - 2];
+            let s0 = x.rotate_right(7) ^ x.rotate_right(18) ^ (x >> 3);
+            let s1 = y.rotate_right(17) ^ y.rotate_right(19) ^ (y >> 10);
             w[i] = w[i - 16]
                 .wrapping_add(s0)
                 .wrapping_add(w[i - 7])
                 .wrapping_add(s1);
+            i += 1;
         }
         let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h] = self.state;
-        for i in 0..64 {
-            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
-            let ch = (e & f) ^ (!e & g);
-            let t1 = h
-                .wrapping_add(s1)
-                .wrapping_add(ch)
-                .wrapping_add(K[i])
-                .wrapping_add(w[i]);
-            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
-            let maj = (a & b) ^ (a & c) ^ (b & c);
-            let t2 = s0.wrapping_add(maj);
-            h = g;
-            g = f;
-            f = e;
-            e = d.wrapping_add(t1);
-            d = c;
-            c = b;
-            b = a;
-            a = t1.wrapping_add(t2);
+        macro_rules! round {
+            ($a:ident, $b:ident, $c:ident, $d:ident, $e:ident, $f:ident, $g:ident, $h:ident, $idx:expr) => {{
+                let s1 = $e.rotate_right(6) ^ $e.rotate_right(11) ^ $e.rotate_right(25);
+                let ch = ($e & $f) ^ (!$e & $g);
+                let t1 = $h
+                    .wrapping_add(s1)
+                    .wrapping_add(ch)
+                    .wrapping_add(K[$idx])
+                    .wrapping_add(w[$idx]);
+                let s0 = $a.rotate_right(2) ^ $a.rotate_right(13) ^ $a.rotate_right(22);
+                let maj = ($a & $b) ^ ($a & $c) ^ ($b & $c);
+                $d = $d.wrapping_add(t1);
+                $h = t1.wrapping_add(s0.wrapping_add(maj));
+            }};
         }
-        for (old, value) in self.state.iter_mut().zip([a, b, c, d, e, f, g, h]) {
-            *old = old.wrapping_add(value);
+        macro_rules! round8 {
+            ($base:expr) => {{
+                round!(a, b, c, d, e, f, g, h, $base);
+                round!(h, a, b, c, d, e, f, g, $base + 1);
+                round!(g, h, a, b, c, d, e, f, $base + 2);
+                round!(f, g, h, a, b, c, d, e, $base + 3);
+                round!(e, f, g, h, a, b, c, d, $base + 4);
+                round!(d, e, f, g, h, a, b, c, $base + 5);
+                round!(c, d, e, f, g, h, a, b, $base + 6);
+                round!(b, c, d, e, f, g, h, a, $base + 7);
+            }};
         }
+        round8!(0);
+        round8!(8);
+        round8!(16);
+        round8!(24);
+        round8!(32);
+        round8!(40);
+        round8!(48);
+        round8!(56);
+        self.state[0] = self.state[0].wrapping_add(a);
+        self.state[1] = self.state[1].wrapping_add(b);
+        self.state[2] = self.state[2].wrapping_add(c);
+        self.state[3] = self.state[3].wrapping_add(d);
+        self.state[4] = self.state[4].wrapping_add(e);
+        self.state[5] = self.state[5].wrapping_add(f);
+        self.state[6] = self.state[6].wrapping_add(g);
+        self.state[7] = self.state[7].wrapping_add(h);
     }
     pub fn finalize(mut self) -> [u8; 32] {
         let bits = self.bytes.wrapping_mul(8);
@@ -120,9 +145,37 @@ impl Sha256 {
     }
 }
 pub fn digest(data: &[u8]) -> [u8; 32] {
+    if data.len() == 1 {
+        static SINGLE_BYTE: std::sync::OnceLock<[[u8; 32]; 256]> = std::sync::OnceLock::new();
+        let table = SINGLE_BYTE.get_or_init(|| {
+            let mut out = [[0u8; 32]; 256];
+            for (i, slot) in out.iter_mut().enumerate() {
+                *slot = digest_short(&[i as u8]);
+            }
+            out
+        });
+        return table[usize::from(data[0])];
+    }
+    if data.len() <= 55 {
+        return digest_short(data);
+    }
     let mut h = Sha256::new();
     h.update(data);
     h.finalize()
+}
+fn digest_short(data: &[u8]) -> [u8; 32] {
+    let mut block = [0u8; 64];
+    block[..data.len()].copy_from_slice(data);
+    block[data.len()] = 0x80;
+    let bits = (data.len() as u64).wrapping_mul(8);
+    block[56..64].copy_from_slice(&bits.to_be_bytes());
+    let mut h = Sha256::new();
+    h.compress(&block);
+    let mut out = [0u8; 32];
+    for (i, word) in h.state.iter().enumerate() {
+        out[i * 4..i * 4 + 4].copy_from_slice(&word.to_be_bytes());
+    }
+    out
 }
 /// Lowercase hexadecimal text; the encoder itself lives in [`crate::hex`].
 pub fn hex(data: &[u8]) -> String {

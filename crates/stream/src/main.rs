@@ -198,7 +198,7 @@ fn publish_output(
     // Only own cleanup after create_new succeeds: a collision is not ours to delete.
     let temp = Temporary(temp_path);
     let mut sink = NdjsonSink::new(
-        BufWriter::new(file),
+        BufWriter::with_capacity(256 * 1024, file),
         a.run_id.clone(),
         a.config.max_event_bytes,
     )?;
@@ -241,7 +241,7 @@ fn run(a: Args) -> Result<i32> {
     } else {
         let stdout = io::stdout();
         let mut sink = NdjsonSink::new(
-            BufWriter::new(stdout.lock()),
+            BufWriter::with_capacity(256 * 1024, stdout.lock()),
             a.run_id.clone(),
             a.config.max_event_bytes,
         )?;

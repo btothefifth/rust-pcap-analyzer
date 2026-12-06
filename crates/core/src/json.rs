@@ -42,6 +42,18 @@ impl Json {
             .filter(|size| *size <= limit)
             .ok_or_else(|| crate::Error::limit("report_bytes"))
     }
+    /// Check the exact size and render into a reusable buffer (cleared first),
+    /// reserving fallibly only when existing capacity is insufficient.
+    pub fn encode_into_bounded(&self, out: &mut String, limit: usize) -> crate::Result<()> {
+        let size = self.encoded_len_bounded(limit)?;
+        out.clear();
+        if out.capacity() < size {
+            out.try_reserve(size)
+                .map_err(|_| crate::Error::limit("report_allocation"))?;
+        }
+        self.render(out);
+        Ok(())
+    }
     /// Check the exact size and reserve fallibly before rendering. A logical
     /// output cap does not imply a cap on the allocator's actual reservation.
     pub fn encode_bounded(&self, limit: usize) -> crate::Result<String> {
@@ -107,9 +119,7 @@ impl Json {
         match self {
             Self::Null => out.push_str("null"),
             Self::Bool(v) => out.push_str(if *v { "true" } else { "false" }),
-            Self::Number(v) => {
-                let _ = write!(out, "{v}");
-            }
+            Self::Number(v) => push_u64(*v, out),
             Self::String(v) => escape(v, out),
             Self::Array(items) => {
                 out.push('[');
@@ -136,22 +146,50 @@ impl Json {
         }
     }
 }
+fn push_u64(mut v: u64, out: &mut String) {
+    if v < 10 {
+        out.push((b'0' + v as u8) as char);
+        return;
+    }
+    let mut buf = [0u8; 20];
+    let mut i = buf.len();
+    while v != 0 {
+        i -= 1;
+        buf[i] = b'0' + (v % 10) as u8;
+        v /= 10;
+    }
+    // SAFETY/no-unsafe: all bytes in `buf[i..]` are ASCII digits '0'..='9'.
+    if let Ok(s) = std::str::from_utf8(&buf[i..]) {
+        out.push_str(s);
+    }
+}
 fn escape(value: &str, out: &mut String) {
     out.push('"');
-    for c in value.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            '\x08' => out.push_str("\\b"),
-            '\x0c' => out.push_str("\\f"),
-            c if (c as u32) < 32 => {
-                let _ = write!(out, "\\u{:04x}", c as u32);
-            }
-            c => out.push(c),
+    let bytes = value.as_bytes();
+    let mut start = 0;
+    for (i, &b) in bytes.iter().enumerate() {
+        if b >= 0x20 && b != b'"' && b != b'\\' {
+            continue;
         }
+        if start < i {
+            out.push_str(&value[start..i]);
+        }
+        match b {
+            b'"' => out.push_str("\\\""),
+            b'\\' => out.push_str("\\\\"),
+            b'\n' => out.push_str("\\n"),
+            b'\r' => out.push_str("\\r"),
+            b'\t' => out.push_str("\\t"),
+            0x08 => out.push_str("\\b"),
+            0x0c => out.push_str("\\f"),
+            _ => {
+                let _ = write!(out, "\\u{:04x}", u32::from(b));
+            }
+        }
+        start = i + 1;
+    }
+    if start < bytes.len() {
+        out.push_str(&value[start..]);
     }
     out.push('"');
 }
@@ -222,12 +260,150 @@ impl From<String> for Json {
 }
 
 fn quoted_len(value: &str) -> Option<usize> {
-    value.chars().try_fold(2usize, |size, c| {
-        let n = match c {
-            '"' | '\\' | '\n' | '\r' | '\t' | '\x08' | '\x0c' => 2,
-            c if (c as u32) < 32 => 6,
-            c => c.len_utf8(),
-        };
-        size.checked_add(n)
-    })
+    let bytes = value.as_bytes();
+    let mut extra = 2usize;
+    for &b in bytes {
+        if b < 0x20 || b == b'"' || b == b'\\' {
+            extra = extra.checked_add(match b {
+                b'"' | b'\\' | b'\n' | b'\r' | b'\t' | 0x08 | 0x0c => 1,
+                _ => 5,
+            })?;
+        }
+    }
+    bytes.len().checked_add(extra)
+}
+
+/// Bounded in-memory JSON serializer writing directly into a reusable `String`
+/// buffer, avoiding intermediate `Json` DOM trees and clones.
+pub struct JsonBuf<'a> {
+    out: &'a mut String,
+    limit: usize,
+}
+impl<'a> JsonBuf<'a> {
+    pub fn new(out: &'a mut String, limit: usize) -> Self {
+        out.clear();
+        Self { out, limit }
+    }
+    fn reserve(&mut self, extra: usize) -> crate::Result<()> {
+        let end = self
+            .out
+            .len()
+            .checked_add(extra)
+            .filter(|n| *n <= self.limit)
+            .ok_or_else(|| crate::Error::limit("report_bytes"))?;
+        if self.out.capacity() < end {
+            self.out
+                .try_reserve(extra)
+                .map_err(|_| crate::Error::limit("report_allocation"))?;
+        }
+        Ok(())
+    }
+    pub fn raw(&mut self, text: &str) -> crate::Result<()> {
+        self.reserve(text.len())?;
+        self.out.push_str(text);
+        Ok(())
+    }
+    pub fn null(&mut self) -> crate::Result<()> {
+        self.raw("null")
+    }
+    pub fn boolean(&mut self, v: bool) -> crate::Result<()> {
+        self.raw(if v { "true" } else { "false" })
+    }
+    pub fn u64(&mut self, v: u64) -> crate::Result<()> {
+        let len = if v == 0 { 1 } else { v.ilog10() as usize + 1 };
+        self.reserve(len)?;
+        push_u64(v, self.out);
+        Ok(())
+    }
+    pub fn quoted_u64(&mut self, v: u64) -> crate::Result<()> {
+        let len = if v == 0 { 3 } else { v.ilog10() as usize + 3 };
+        self.reserve(len)?;
+        self.out.push('"');
+        push_u64(v, self.out);
+        self.out.push('"');
+        Ok(())
+    }
+    pub fn quoted_usize(&mut self, v: usize) -> crate::Result<()> {
+        self.quoted_u64(v as u64)
+    }
+    pub fn quoted_i64(&mut self, v: i64) -> crate::Result<()> {
+        let mag = v.unsigned_abs();
+        let neg = usize::from(v < 0);
+        let len = (if mag == 0 {
+            1
+        } else {
+            mag.ilog10() as usize + 1
+        }) + neg
+            + 2;
+        self.reserve(len)?;
+        self.out.push('"');
+        if v < 0 {
+            self.out.push('-');
+        }
+        push_u64(mag, self.out);
+        self.out.push('"');
+        Ok(())
+    }
+    pub fn quoted_i128(&mut self, v: i128) -> crate::Result<()> {
+        let mut buf = [0u8; 42];
+        let mut i = buf.len();
+        let neg = v < 0;
+        let mut mag = v.unsigned_abs();
+        if mag == 0 {
+            i -= 1;
+            buf[i] = b'0';
+        } else {
+            while mag != 0 {
+                i -= 1;
+                buf[i] = b'0' + (mag % 10) as u8;
+                mag /= 10;
+            }
+        }
+        if neg {
+            i -= 1;
+            buf[i] = b'-';
+        }
+        let s = std::str::from_utf8(&buf[i..]).expect("ASCII decimal");
+        self.reserve(s.len() + 2)?;
+        self.out.push('"');
+        self.out.push_str(s);
+        self.out.push('"');
+        Ok(())
+    }
+    pub fn string(&mut self, value: &str) -> crate::Result<()> {
+        let size = quoted_len(value).ok_or_else(|| crate::Error::limit("report_bytes"))?;
+        self.reserve(size)?;
+        escape(value, self.out);
+        Ok(())
+    }
+    pub fn digest(&mut self, bytes: &[u8; 32]) -> crate::Result<()> {
+        self.reserve(66)?;
+        let hex = crate::hex::encode_digest(bytes);
+        self.out.push('"');
+        if let Ok(s) = std::str::from_utf8(&hex) {
+            self.out.push_str(s);
+        }
+        self.out.push('"');
+        Ok(())
+    }
+    pub fn key(&mut self, key: &str, first: bool) -> crate::Result<()> {
+        let comma = usize::from(!first);
+        let size = quoted_len(key)
+            .and_then(|n| n.checked_add(comma + 1))
+            .ok_or_else(|| crate::Error::limit("report_bytes"))?;
+        self.reserve(size)?;
+        if !first {
+            self.out.push(',');
+        }
+        escape(key, self.out);
+        self.out.push(':');
+        Ok(())
+    }
+    pub fn value(&mut self, value: &Json) -> crate::Result<()> {
+        let remaining = self.limit.saturating_sub(self.out.len());
+        let size = value.encoded_len_bounded(remaining)?;
+        self.reserve(size)?;
+        value.render(self.out);
+        Ok(())
+    }
 }

@@ -298,6 +298,8 @@ impl<'a> Report<'a> {
                 "invalid record range",
             ));
         }
+        let source_spans = self.source.spans();
+        let single_span = source_spans.len() == 1;
         let mut spans = 0usize;
         for f in &record.fields {
             if f.range.start >= f.range.end || f.range.end > input || f.bit.is_some_and(|n| n > 7) {
@@ -308,17 +310,17 @@ impl<'a> Report<'a> {
                     "invalid field witness",
                 ));
             }
-            let first = self
-                .source
-                .spans()
-                .partition_point(|s| s.end <= f.range.start);
+            let count = if single_span {
+                1
+            } else {
+                let first = source_spans.partition_point(|s| s.end <= f.range.start);
+                source_spans[first..]
+                    .iter()
+                    .take_while(|s| s.start < f.range.end)
+                    .count()
+            };
             spans = spans
-                .checked_add(
-                    self.source.spans()[first..]
-                        .iter()
-                        .take_while(|s| s.start < f.range.end)
-                        .count(),
-                )
+                .checked_add(count)
                 .ok_or_else(|| Error::limit("semantic_spans"))?;
         }
         let fields = self
@@ -381,6 +383,13 @@ impl<'a> Report<'a> {
 
     pub fn json(&self) -> Result<Json> {
         let tail_limited = self.tail_spans() > self.limits.max_source_spans - self.spans;
+        let single_span_cache = (self.source.spans().len() == 1).then(|| {
+            let s = &self.source.spans()[0];
+            (
+                s.packet.frame.to_string(),
+                s.packet.record_offset.to_string(),
+            )
+        });
         let head = [
             ("schema", SCHEMA.into()),
             ("protocol", self.protocol.into()),
@@ -420,7 +429,15 @@ impl<'a> Report<'a> {
                                     ("range", range_json(&f.range)),
                                     ("basis", f.basis.into()),
                                     ("bit", f.bit.map_or(Json::Null, Json::from)),
-                                    ("evidence", witness(self.source, &f.range, true)),
+                                    (
+                                        "evidence",
+                                        witness_cached(
+                                            self.source,
+                                            &f.range,
+                                            true,
+                                            single_span_cache.as_ref(),
+                                        ),
+                                    ),
                                 ])
                             })),
                         ),
@@ -457,8 +474,8 @@ impl<'a> Report<'a> {
                 .chain(crate::claims::members(crate::claims::REPORT))
                 .chain(tail),
         );
-        // Exact-size guard; the temporary serialization is bounded and discarded.
-        value.encode_bounded(self.limits.max_json_bytes)?;
+        // Exact-size guard without allocating or rendering a discarded String.
+        value.encoded_len_bounded(self.limits.max_json_bytes)?;
         Ok(value)
     }
 }
@@ -472,8 +489,65 @@ fn range_json(r: &Range<usize>) -> Json {
 /// ([`pcap_evidence_core::provenance::Evidence`]), its spans relative to the
 /// range. `with_spans` false (the report's span budget is spent) lists no
 /// spans and no packets; the length and digest remain.
+fn witness_cached(
+    source: &EvidenceBytes,
+    range: &Range<usize>,
+    with_spans: bool,
+    single_span: Option<&(String, String)>,
+) -> Json {
+    if with_spans {
+        if let Some((frame_s, offset_s)) = single_span {
+            let s = &source.spans()[0];
+            let a = range.start.max(s.start);
+            let b = range.end.min(s.end);
+            let digest = sha256::digest(&source.data()[range.clone()]);
+            return Json::object([
+                ("byte_length", Json::int(range.len())),
+                ("reconstructed_sha256", sha256::hex(&digest).into()),
+                (
+                    "packets",
+                    Json::Array(vec![Json::object([
+                        ("frame", Json::String(frame_s.clone())),
+                        ("record_offset", Json::String(offset_s.clone())),
+                    ])]),
+                ),
+                (
+                    "spans",
+                    Json::Array(vec![Json::object([
+                        ("frame", Json::String(frame_s.clone())),
+                        ("record_offset", Json::String(offset_s.clone())),
+                        ("packet_start", Json::int(s.packet_start + (a - s.start))),
+                        ("start", Json::int(a - range.start)),
+                        ("end", Json::int(b - range.start)),
+                    ])]),
+                ),
+            ]);
+        }
+    }
+    witness(source, range, with_spans)
+}
+
 fn witness(source: &EvidenceBytes, range: &Range<usize>, with_spans: bool) -> Json {
-    use pcap_evidence_core::provenance::{Evidence, SourceSpan};
+    use pcap_evidence_core::provenance::{packet_ref, span, Evidence, SourceSpan};
+    let digest = sha256::digest(&source.data()[range.clone()]);
+    if with_spans && source.spans().len() == 1 {
+        let s = &source.spans()[0];
+        let a = range.start.max(s.start);
+        let b = range.end.min(s.end);
+        let p = packet_ref(&s.packet);
+        let sp = span(
+            &s.packet,
+            s.packet_start + (a - s.start),
+            a - range.start,
+            b - range.start,
+        );
+        return Json::object([
+            ("byte_length", Json::int(range.len())),
+            ("reconstructed_sha256", sha256::hex(&digest).into()),
+            ("packets", Json::Array(vec![p])),
+            ("spans", Json::Array(vec![sp])),
+        ]);
+    }
     let first = source.spans().partition_point(|s| s.end <= range.start);
     let spans: Vec<SourceSpan> = if with_spans {
         source.spans()[first..]
@@ -499,7 +573,7 @@ fn witness(source: &EvidenceBytes, range: &Range<usize>, with_spans: bool) -> Js
     Evidence {
         spans,
         packets,
-        reconstructed_sha256: Some(sha256::digest(&source.data()[range.clone()])),
+        reconstructed_sha256: Some(digest),
         byte_length: range.len(),
     }
     .json()

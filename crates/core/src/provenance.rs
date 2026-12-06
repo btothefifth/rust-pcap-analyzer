@@ -273,6 +273,45 @@ impl Evidence {
             ("spans", Json::array(self.spans.iter().map(span_json))),
         ])
     }
+    /// Direct zero-DOM serialization, byte-identical to [`Evidence::json`].
+    pub fn write_json(&self, out: &mut crate::json::JsonBuf<'_>) -> Result<()> {
+        out.raw("{\"byte_length\":")?;
+        out.quoted_usize(self.byte_length)?;
+        out.raw(",\"reconstructed_sha256\":")?;
+        match &self.reconstructed_sha256 {
+            Some(h) => out.digest(h)?,
+            None => out.null()?,
+        }
+        out.raw(",\"packets\":[")?;
+        for (i, p) in self.packets.iter().enumerate() {
+            if i != 0 {
+                out.raw(",")?;
+            }
+            out.raw("{\"frame\":")?;
+            out.quoted_u64(p.frame)?;
+            out.raw(",\"record_offset\":")?;
+            out.quoted_u64(p.record_offset)?;
+            out.raw("}")?;
+        }
+        out.raw("],\"spans\":[")?;
+        for (i, s) in self.spans.iter().enumerate() {
+            if i != 0 {
+                out.raw(",")?;
+            }
+            out.raw("{\"frame\":")?;
+            out.quoted_u64(s.packet.frame)?;
+            out.raw(",\"record_offset\":")?;
+            out.quoted_u64(s.packet.record_offset)?;
+            out.raw(",\"packet_start\":")?;
+            out.quoted_usize(s.packet_start)?;
+            out.raw(",\"start\":")?;
+            out.quoted_usize(s.start)?;
+            out.raw(",\"end\":")?;
+            out.quoted_usize(s.end)?;
+            out.raw("}")?;
+        }
+        out.raw("]}")
+    }
 }
 /// The one packet reference of the v2 outputs: `{"frame", "record_offset"}`,
 /// both decimal strings. The document names the capture it is bound to.

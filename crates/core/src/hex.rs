@@ -9,17 +9,36 @@ const DIGITS: &[u8; 16] = b"0123456789abcdef";
 
 /// Lowercase hexadecimal encoding of `bytes`.
 pub fn encode(bytes: &[u8]) -> String {
-    let mut out = String::with_capacity(bytes.len() * 2);
-    encode_into(bytes, &mut out);
+    let mut buf = Vec::with_capacity(bytes.len() * 2);
+    for &byte in bytes {
+        buf.push(DIGITS[(byte >> 4) as usize]);
+        buf.push(DIGITS[(byte & 15) as usize]);
+    }
+    String::from_utf8(buf).expect("ASCII hex digits")
+}
+
+/// Lowercase hexadecimal encoding of a 32-byte digest into a stack array.
+pub fn encode_digest(bytes: &[u8; 32]) -> [u8; 64] {
+    let mut out = [0u8; 64];
+    for (i, &byte) in bytes.iter().enumerate() {
+        out[i * 2] = DIGITS[(byte >> 4) as usize];
+        out[i * 2 + 1] = DIGITS[(byte & 15) as usize];
+    }
     out
 }
 
 /// Append the encoding of `bytes` to `out`. A caller with an allocation budget
 /// reserves `2 * bytes.len()` first; this function then does not reallocate.
 pub fn encode_into(bytes: &[u8], out: &mut String) {
-    for byte in bytes {
-        out.push(DIGITS[(byte >> 4) as usize] as char);
-        out.push(DIGITS[(byte & 15) as usize] as char);
+    let mut chunk = [0u8; 64];
+    for part in bytes.chunks(32) {
+        for (i, &byte) in part.iter().enumerate() {
+            chunk[i * 2] = DIGITS[(byte >> 4) as usize];
+            chunk[i * 2 + 1] = DIGITS[(byte & 15) as usize];
+        }
+        if let Ok(s) = std::str::from_utf8(&chunk[..part.len() * 2]) {
+            out.push_str(s);
+        }
     }
 }
 

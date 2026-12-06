@@ -599,6 +599,53 @@ pub(super) fn decode(
         } else {
             "eligible_identifier_candidate_only"
         };
+        let single_complete = message.complete() && message.fragments().len() == 1;
+        let object_semantic_subset = objects::assembled_message_json(
+            message.objects(),
+            message.function(),
+            message.complete(),
+            semantic.clone(),
+        );
+        let application_object_evidence = Evidence::bytes(message.objects());
+        let object_semantic_subsets = if single_complete {
+            let index = message.fragments()[0];
+            let fragment = &d.fragments()[index];
+            vec![Dnp3FragmentSemantics {
+                fragment_index: index,
+                object_fields: object_semantic_subset.clone(),
+                application_workflow: semantics::as_json(workflow::application(
+                    fragment.raw(),
+                    semantic.clone(),
+                )),
+            }]
+        } else {
+            message
+                .fragments()
+                .iter()
+                .map(|index| fragment_semantics(&d.fragments()[*index], *index, &semantic))
+                .collect()
+        };
+        let application_fragment_evidence = message
+            .fragments()
+            .iter()
+            .map(|index| {
+                let fragment = &d.fragments()[*index];
+                Dnp3FragmentEvidence {
+                    fragment_index: *index,
+                    control: fragment.control(),
+                    function: fragment.function(),
+                    sequence: fragment.sequence(),
+                    first: fragment.first(),
+                    final_fragment: fragment.final_fragment(),
+                    objects: if single_complete {
+                        application_object_evidence.clone()
+                    } else {
+                        Evidence::bytes(fragment.objects())
+                    },
+                    raw: Evidence::bytes(fragment.raw()),
+                }
+            })
+            .collect();
         let id = out.message(
             "dnp3",
             &selected,
@@ -612,35 +659,10 @@ pub(super) fn decode(
                 class: message.class().as_str(),
                 complete: message.complete(),
                 pairing_eligibility: pairing,
-                object_semantic_subset: objects::assembled_message_json(
-                    message.objects(),
-                    message.function(),
-                    message.complete(),
-                    semantic.clone(),
-                ),
-                object_semantic_subsets: message
-                    .fragments()
-                    .iter()
-                    .map(|index| fragment_semantics(&d.fragments()[*index], *index, &semantic))
-                    .collect(),
-                application_object_evidence: Evidence::bytes(message.objects()),
-                application_fragment_evidence: message
-                    .fragments()
-                    .iter()
-                    .map(|index| {
-                        let fragment = &d.fragments()[*index];
-                        Dnp3FragmentEvidence {
-                            fragment_index: *index,
-                            control: fragment.control(),
-                            function: fragment.function(),
-                            sequence: fragment.sequence(),
-                            first: fragment.first(),
-                            final_fragment: fragment.final_fragment(),
-                            objects: Evidence::bytes(fragment.objects()),
-                            raw: Evidence::bytes(fragment.raw()),
-                        }
-                    })
-                    .collect(),
+                object_semantic_subset,
+                object_semantic_subsets,
+                application_object_evidence,
+                application_fragment_evidence,
                 transport_scope: if out.context.transport == ProbeTransport::Udp {
                     "one_datagram"
                 } else {

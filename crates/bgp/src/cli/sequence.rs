@@ -156,7 +156,10 @@ pub(super) fn run(v: &[String], usage: fn() -> Error) -> Result<()> {
     };
     let workspace = workspace.ok_or_else(usage)?;
     fs::create_dir(&workspace)?;
-    let mut output = BufWriter::new(new_file(&workspace.join("evidence.ndjson.partial"))?);
+    let mut output = BufWriter::with_capacity(
+        256 * 1024,
+        new_file(&workspace.join("evidence.ndjson.partial"))?,
+    );
     let limits = Limits {
         input_bytes: stream.record_bytes,
         fields: record_fields,

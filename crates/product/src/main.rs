@@ -191,7 +191,7 @@ fn publish(a: &Args, path: &Path) -> Result<()> {
     let (temp, file) = chosen.ok_or_else(|| usage("unable to allocate output temporary file"))?;
     let result = (|| -> Result<()> {
         let mut writer = ByteBudget {
-            inner: BufWriter::new(file),
+            inner: BufWriter::with_capacity(256 * 1024, file),
             remaining: a.max_output,
         };
         analyze(a, &mut writer)?;
@@ -242,7 +242,7 @@ fn main() {
             publish(&a, path)
         } else {
             let mut writer = ByteBudget {
-                inner: BufWriter::new(io::stdout().lock()),
+                inner: BufWriter::with_capacity(256 * 1024, io::stdout().lock()),
                 remaining: a.max_output,
             };
             let result = analyze(&a, &mut writer);
