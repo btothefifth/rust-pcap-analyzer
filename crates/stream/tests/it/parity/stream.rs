@@ -522,6 +522,7 @@ pub(super) fn reduce(input: &[u8], config: &StreamConfig) -> Facts {
                 let facet = match event.protocol.as_deref() {
                     Some("modbus") => Facet::ModbusPair,
                     Some("dnp3") => Facet::Dnp3Pair,
+                    Some("iec104") => Facet::Iec104Pair,
                     _ => continue,
                 };
                 let side = |key: &str| -> Vec<MessageRef> {
@@ -679,6 +680,35 @@ fn message(facts: &mut Facts, sessions: &Sessions, event: &Recorded) {
             // restate bytes the link and confirmation facets already cover.
             _ => {}
         },
+        Some("iec104") => {
+            let opt_u8 = |k: &str| match find(data, k) {
+                Some(Json::Number(n)) => Some(u8::try_from(*n).expect("u8")),
+                Some(Json::Null) | None => None,
+                other => panic!("stream view: {k} = {other:?}"),
+            };
+            let opt_u16 = |k: &str| match find(data, k) {
+                Some(Json::Number(n)) => Some(u16::try_from(*n).expect("u16")),
+                Some(Json::Null) | None => None,
+                other => panic!("stream view: {k} = {other:?}"),
+            };
+            let message = Iec104Message {
+                offset: range(event).0,
+                sha256: evidence_sha(event),
+                format: text(data, "format").to_owned(),
+                type_id: opt_u8("type_id"),
+                cause: opt_u8("cause"),
+                common_address: opt_u16("common_address"),
+                class: text(data, "class").to_owned(),
+                boundary_verified: flag(data, "boundary_verified"),
+            };
+            push!(
+                facts,
+                Facet::Iec104Messages,
+                subject,
+                Iec104Messages,
+                message
+            );
+        }
         // Protocols only this engine decodes: reported by the Selection facet.
         _ => {}
     }

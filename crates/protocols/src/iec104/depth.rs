@@ -18,57 +18,7 @@ pub fn control(b: &[u8]) -> Result<Control> {
     })
 }
 fn shape(ty: u8) -> Option<(usize, &'static str, usize)> {
-    Some(match ty {
-        1 => (1, "single_point", 0),
-        2 => (1, "single_point", 3),
-        3 => (1, "double_point", 0),
-        4 => (1, "double_point", 3),
-        5 => (2, "step_position", 0),
-        6 => (2, "step_position", 3),
-        7 => (5, "bitstring32", 0),
-        8 => (5, "bitstring32", 3),
-        9 => (3, "normalized", 0),
-        10 => (3, "normalized", 3),
-        11 => (3, "scaled", 0),
-        12 => (3, "scaled", 3),
-        13 => (5, "float32", 0),
-        14 => (5, "float32", 3),
-        15 => (5, "integrated_total", 0),
-        16 => (5, "integrated_total", 3),
-        21 => (2, "normalized_no_quality", 0),
-        30 => (1, "single_point", 7),
-        31 => (1, "double_point", 7),
-        32 => (2, "step_position", 7),
-        33 => (5, "bitstring32", 7),
-        34 => (3, "normalized", 7),
-        35 => (3, "scaled", 7),
-        36 => (5, "float32", 7),
-        37 => (5, "integrated_total", 7),
-        45 => (1, "single_command", 0),
-        46 => (1, "double_command", 0),
-        47 => (1, "regulating_command", 0),
-        48 => (3, "set_normalized", 0),
-        49 => (3, "set_scaled", 0),
-        50 => (5, "set_float32", 0),
-        51 => (4, "bitstring_command", 0),
-        58 => (1, "single_command", 7),
-        59 => (1, "double_command", 7),
-        60 => (1, "regulating_command", 7),
-        61 => (3, "set_normalized", 7),
-        62 => (3, "set_scaled", 7),
-        63 => (5, "set_float32", 7),
-        64 => (4, "bitstring_command", 7),
-        70 => (1, "end_initialization", 0),
-        100 => (1, "interrogation", 0),
-        101 => (1, "counter_interrogation", 0),
-        102 => (0, "read_command", 0),
-        103 => (0, "clock_sync", 7),
-        104 => (2, "test_command", 0),
-        105 => (1, "reset_process_command", 0),
-        106 => (2, "delay_acquisition", 0),
-        107 => (2, "test_command", 7),
-        _ => return None,
-    })
+    super::semantic::asdu_shape(ty)
 }
 pub fn decode(bytes: &EvidenceBytes, l: &Limits) -> Result<Report> {
     let b = bytes.data();
@@ -155,7 +105,19 @@ pub fn decode(bytes: &EvidenceBytes, l: &Limits) -> Result<Report> {
                 ("value", (raw[0] & 3).into()),
                 ("quality_raw", (raw[0] & 0xf0).into()),
             ]),
-            "normalized" | "normalized_no_quality" | "set_normalized" => {
+            "step_position" => v.extend([
+                (
+                    "step_value",
+                    super::semantic::vti_signed(raw[0]).to_string().into(),
+                ),
+                ("transient", (raw[0] & 0x80 != 0).into()),
+                ("quality_raw", raw[1].into()),
+            ]),
+            "bitstring32" => v.extend([
+                ("bitstring32", le32(raw, 0)?.to_string().into()),
+                ("quality_raw", raw[4].into()),
+            ]),
+            "normalized" | "normalized_no_quality" | "set_normalized" | "param_normalized" => {
                 let value = signed(&raw[..2], true)?;
                 v.extend([
                     ("numerator", value.to_string().into()),
@@ -165,11 +127,11 @@ pub fn decode(bytes: &EvidenceBytes, l: &Limits) -> Result<Report> {
                     v.push(("quality_or_qualifier", raw[2].into()));
                 }
             }
-            "scaled" | "set_scaled" => v.extend([
+            "scaled" | "set_scaled" | "param_scaled" => v.extend([
                 ("raw_signed", signed(&raw[..2], true)?.to_string().into()),
                 ("quality_or_qualifier", raw[2].into()),
             ]),
-            "float32" | "set_float32" => v.extend([
+            "float32" | "set_float32" | "param_float32" => v.extend([
                 ("float32_bits_le", hex(&raw[..4])),
                 ("quality_or_qualifier", raw[4].into()),
             ]),
@@ -177,11 +139,47 @@ pub fn decode(bytes: &EvidenceBytes, l: &Limits) -> Result<Report> {
                 ("counter", signed(&raw[..4], true)?.to_string().into()),
                 ("qualifier", raw[4].into()),
             ]),
-            "single_command" | "double_command" | "regulating_command" => v.extend([
+            "protection_event" => v.extend([
+                ("event_state", (raw[0] & 3).into()),
+                ("quality_raw", (raw[0] & 0xf8).into()),
+                ("elapsed_ms", le16(raw, 1)?.into()),
+            ]),
+            "packed_protection_start" | "packed_protection_output" => v.extend([
+                ("flags", raw[0].into()),
+                ("qdp", raw[1].into()),
+                ("duration_ms", le16(raw, 2)?.into()),
+            ]),
+            "packed_single_point" => v.extend([
+                ("status_bits", le16(raw, 0)?.into()),
+                ("change_bits", le16(raw, 2)?.into()),
+                ("quality_raw", raw[4].into()),
+            ]),
+            "single_command" => v.extend([
+                ("value", (raw[0] & 1).into()),
+                ("select", (raw[0] & 128 != 0).into()),
+                ("qualifier", ((raw[0] >> 2) & 31).into()),
+            ]),
+            "double_command" | "regulating_command" => v.extend([
                 ("value", (raw[0] & 3).into()),
                 ("select", (raw[0] & 128 != 0).into()),
                 ("qualifier", ((raw[0] >> 2) & 31).into()),
             ]),
+            "bitstring_command" => {
+                v.push(("bitstring32", le32(raw, 0)?.to_string().into()));
+            }
+            "end_initialization" => v.extend([
+                ("cause_of_initialization", (raw[0] & 0x7f).into()),
+                ("local_parameter_change", (raw[0] & 0x80 != 0).into()),
+            ]),
+            "interrogation" => v.push(("qoi", raw[0].into())),
+            "counter_interrogation" => v.extend([
+                ("request_group", (raw[0] & 0x3f).into()),
+                ("freeze", ((raw[0] >> 6) & 3).into()),
+            ]),
+            "test_command" => v.push(("fbp", le16(raw, 0)?.into())),
+            "reset_process_command" => v.push(("qrp", raw[0].into())),
+            "delay_acquisition" => v.push(("delay_ms", le16(raw, 0)?.into())),
+            "param_activation" => v.push(("qpa", raw[0].into())),
             _ => v.push(("raw", hex(raw))),
         }
         r.add(

@@ -26,7 +26,6 @@ const LOCATIONS: &[(&str, &str, &[Alternative])] = &[
     ("pcap-evidence.bgp.route-evidence.v2", ".message_detail", &[&[&OPEN_DETAIL]]),
     ("pcap-evidence.bgp.route-evidence.v2", ".message_detail.attribute_ranges[].decoded", &[&[&AS_PATH_INTERPRETATIONS]]),
     ("pcap-evidence.bgp.route-evidence.v3", "", &[&[&ROUTE_EVIDENCE]]),
-    ("pcap-evidence.bgp.route-evidence.v3", ".message_detail.attribute_ranges[].decoded", &[&[&AS_PATH_INTERPRETATIONS]]),
     ("pcap-evidence.bgp.producer-context.v2", "", &[&[&PRODUCER_CONTEXT]]),
     ("pcap-evidence.bgp.producer-context.v2", ".open_sides[].observations[]", &[&[&OPEN_WITNESS]]),
     ("pcap-evidence.bgp.producer-context.v2", ".open_sides[].observations[].open", &[&[&OPEN_DETAIL]]),

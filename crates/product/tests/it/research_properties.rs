@@ -45,7 +45,6 @@ fn all_protocol_mutations_are_deterministic() {
         ),
         (Protocol::Enip, include_bytes!("../fixtures/enip_cip.bin")),
         (Protocol::Mms, include_bytes!("../fixtures/mms.bin")),
-        (Protocol::Iec104, include_bytes!("../fixtures/iec104.bin")),
         (Protocol::S7, include_bytes!("../fixtures/s7.bin")),
         (Protocol::HartIp, include_bytes!("../fixtures/hart_ip.bin")),
         (

@@ -27,6 +27,7 @@ registries disagree, and rewrites it with `UPDATE_PROTOCOL_MATRIX=1`.
 | --- | --- | --- | --- | --- | --- |
 | `dnp3` | snapshot, stream | tcp, udp | `dnp3.objects` | yes | always |
 | `modbus` | snapshot, stream | tcp | `modbus.registers`, `modbus.modelled` | yes | always |
+| `iec104` | snapshot, stream | tcp | `iec104` | yes | always |
 | `dns` | stream | tcp, udp | no | no | always |
 | `http1` | stream | tcp | no | no | always |
 | `tls` | stream | tcp | no | no | always |
@@ -51,7 +52,6 @@ registries disagree, and rewrites it with `UPDATE_PROTOCOL_MATRIX=1`.
 | `goose` | product | link | `goose` | no | `industrial` |
 | `sampled_values` | product | link | `sampled_values` | no | `industrial` |
 | `mms` | product | tcp | `mms` | no | `industrial` |
-| `iec104` | product | tcp | `iec104` | yes | `industrial-full` |
 | `s7` | product | tcp | `s7` | yes | `industrial-full` |
 | `hart_ip` | product | tcp | no | no | `industrial-full` |
 | `fins_udp` | product | udp | no | no | `industrial-full` |

@@ -13,6 +13,7 @@ use pcap_evidence_core::tcp::{FlowResult, OverlapPolicy};
 use pcap_evidence_core::wire::{ChecksumPolicy, Endpoint};
 use pcap_evidence_core::{Error, ErrorCode, Limits, Result};
 use pcap_evidence_protocols::dnp3::Dnp3Result;
+use pcap_evidence_protocols::iec104::Iec104Result;
 use pcap_evidence_protocols::modbus::ModbusResult;
 use pcap_evidence_protocols::ProtocolId;
 
@@ -27,6 +28,7 @@ pub struct Config {
     pub idle_timeout_ns: i128,
     pub dnp3_ports: Vec<u16>,
     pub modbus_ports: Vec<u16>,
+    pub iec104_ports: Vec<u16>,
     /// Tunnel decoding (`--tunnel-depth`). The default decodes tunnels as the
     /// stream engine does; `None` (`--tunnel-depth 0`) decodes the capture link
     /// straight to IP and reports a tunnel protocol as an unsupported transport.
@@ -61,6 +63,7 @@ impl Default for Config {
             idle_timeout_ns: 120_000_000_000,
             dnp3_ports: vec![20000],
             modbus_ports: vec![502],
+            iec104_ports: vec![2404],
             tunnels: Some(Tunnels::default()),
         }
     }
@@ -72,6 +75,7 @@ impl Config {
         match protocol {
             ProtocolId::Dnp3 => &self.dnp3_ports,
             ProtocolId::Modbus => &self.modbus_ports,
+            ProtocolId::Iec104 => &self.iec104_ports,
             _ => &[],
         }
     }
@@ -88,7 +92,11 @@ impl Config {
         if self
             .dnp3_ports
             .iter()
-            .any(|port| self.modbus_ports.contains(port))
+            .any(|port| self.modbus_ports.contains(port) || self.iec104_ports.contains(port))
+            || self
+                .modbus_ports
+                .iter()
+                .any(|port| self.iec104_ports.contains(port))
         {
             return Err(Error::new(
                 ErrorCode::Usage,
@@ -97,7 +105,7 @@ impl Config {
                 "a port cannot select two dissectors",
             ));
         }
-        if self.dnp3_ports.len() + self.modbus_ports.len() > 128 {
+        if self.dnp3_ports.len() + self.modbus_ports.len() + self.iec104_ports.len() > 128 {
             return Err(Error::limit("protocol_ports"));
         }
         // The stream engine's bounds.
@@ -191,6 +199,7 @@ pub struct PacketObservation {
 pub enum ApplicationData {
     Dnp3(Dnp3Result),
     Modbus(ModbusResult),
+    Iec104(Iec104Result),
     Failed(Error),
     /// A decoder of `protocol` failed (a limit or an invariant) on bytes of a
     /// known capture. Every transaction of its flow then has a competing
@@ -209,6 +218,7 @@ impl ApplicationData {
             Self::Failed(_) | Self::DecodeFailed { .. } => true,
             Self::Dnp3(d) => !d.issues().is_empty() || d.messages().iter().any(|m| !m.complete()),
             Self::Modbus(m) => !m.issues.is_empty(),
+            Self::Iec104(i) => !i.issues.is_empty(),
         }
     }
     /// The source packets of each decoded message, in message order.
@@ -216,6 +226,7 @@ impl ApplicationData {
         match self {
             Self::Dnp3(d) => d.messages().iter().map(|m| m.packets().to_vec()).collect(),
             Self::Modbus(m) => m.messages.iter().map(|m| m.raw().packets()).collect(),
+            Self::Iec104(i) => i.messages.iter().map(|m| m.raw().packets()).collect(),
             Self::Failed(_) | Self::DecodeFailed { .. } => Vec::new(),
         }
     }

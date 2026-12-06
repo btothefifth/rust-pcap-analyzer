@@ -515,6 +515,11 @@
       "path": "dnp3_split_conflict.pcap",
       "bytes": 568,
       "sha256": "35e2c8a67aeb11af064c2d3ad659d5ff8a81f9a4400d04900dcf6c930e16544b"
+    },
+    {
+      "path": "iec104_session.pcap",
+      "bytes": 1405,
+      "sha256": "4fd83f1d211ba59cff56a73d0cabb2996d4cead2eeb229086c849e830444c337"
     }
   ],
   "rights": "original synthetic test bytes; MIT project license",

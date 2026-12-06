@@ -6,7 +6,7 @@ use super::{
 };
 use crate::{
     config::StreamConfig,
-    events::{EventSink, EvidenceStatus, Message, Modbus, TlsRecord, TransactionDetail},
+    events::{EventSink, EvidenceStatus, Iec104, Message, Modbus, TlsRecord, TransactionDetail},
     malformed, protocols, Error, Result,
 };
 use pcap_evidence_core::{
@@ -16,9 +16,11 @@ use pcap_evidence_core::{
     Limits,
 };
 use pcap_evidence_protocols::{
+    iec104::{self, pairing::Iec104Pairing, ApduFramer, Control as Iec104Control, Iec104Message},
     modbus::{self, mbap, pairing::ModbusPairing, ModbusMessage},
     transaction::{self, Budget, Competitor, Input, Verdict},
-    Framing, ProbeInput, ProbeResult, ProbeStrength, ProbeTransport, ProtocolId,
+    Framer as WireFramer, Framing, ProbeInput, ProbeResult, ProbeStrength, ProbeTransport,
+    ProtocolId,
 };
 use std::collections::BTreeMap;
 
@@ -26,6 +28,7 @@ use std::collections::BTreeMap;
 pub(super) enum Kind {
     Dnp3,
     Modbus,
+    Iec104,
     Dns,
     Http,
     Tls,
@@ -40,6 +43,7 @@ impl Builtin {
         match self.0 {
             Kind::Dnp3 => ProtocolId::Dnp3.as_str(),
             Kind::Modbus => ProtocolId::Modbus.as_str(),
+            Kind::Iec104 => ProtocolId::Iec104.as_str(),
             Kind::Dns => "dns",
             Kind::Http => "http1",
             Kind::Tls => "tls",
@@ -122,6 +126,7 @@ impl ProtocolDetector for Builtin {
         match self.0 {
             Kind::Dnp3 => ProtocolId::Dnp3.detect(i),
             Kind::Modbus => ProtocolId::Modbus.detect(i),
+            Kind::Iec104 => ProtocolId::Iec104.detect(i),
             Kind::Dns => {
                 let (body, n) = if tcp {
                     if b.len() < 2 {
@@ -213,19 +218,23 @@ impl ProtocolDetector for Builtin {
 impl AnalyzerPlugin for Builtin {
     fn stream(&self, limits: AnalyzerLimits) -> Option<Box<dyn StreamAnalyzer>> {
         match self.0 {
-            Kind::Dnp3 | Kind::Modbus | Kind::Dns | Kind::Http | Kind::Tls | Kind::Smb => {
-                Some(Box::new(Framer {
-                    kind: self.0,
-                    buffer: EvidenceBytes::default(),
-                    offset: 0,
-                    boundary: false,
-                    next: None,
-                    limits,
-                    work: 0,
-                    http_done: false,
-                    handshake: EvidenceBytes::default(),
-                }))
-            }
+            Kind::Dnp3
+            | Kind::Modbus
+            | Kind::Iec104
+            | Kind::Dns
+            | Kind::Http
+            | Kind::Tls
+            | Kind::Smb => Some(Box::new(Framer {
+                kind: self.0,
+                buffer: EvidenceBytes::default(),
+                offset: 0,
+                boundary: false,
+                next: None,
+                limits,
+                work: 0,
+                http_done: false,
+                handshake: EvidenceBytes::default(),
+            })),
             _ => None,
         }
     }
@@ -243,6 +252,15 @@ impl AnalyzerPlugin for Builtin {
     fn issue_key(&self, code: &str, bytes: &EvidenceBytes, out: &Output<'_>) -> Option<String> {
         match self.0 {
             Kind::Modbus => modbus_issue_key(code, bytes, out),
+            Kind::Iec104 => matches!(
+                code,
+                "truncated_iec104_apdu"
+                    | "invalid_iec104_apci"
+                    | "invalid_iec104_control"
+                    | "truncated_iec104_asdu"
+                    | super::ANALYZER_REJECTED
+            )
+            .then(String::new),
             // A failed DNP3 analyzer leaves the flow's other messages unknown;
             // its window-close correlation makes that flow's context ambiguous.
             Kind::Dnp3 => (code == super::ANALYZER_REJECTED).then(String::new),
@@ -274,6 +292,7 @@ impl AnalyzerPlugin for Builtin {
         match self.0 {
             Kind::Dnp3 => dnp_workflow::close_window(retained, sink, config, spent),
             Kind::Modbus => modbus_close_window(retained, sink, config, spent),
+            Kind::Iec104 => iec104_close_window(retained, sink, config, spent),
             _ => Ok(()),
         }
     }
@@ -576,6 +595,16 @@ impl Framer {
                     Framing::Invalid(_) => return Err(malformed("modbus", "invalid MBAP framing")),
                     Framing::NeedMore { minimum_total: n } | Framing::Unit { length: n } => (0, n),
                 },
+                Kind::Iec104 => match ApduFramer.frame(b) {
+                    Framing::NeedMore { .. } => break,
+                    Framing::Invalid(_) => {
+                        let tail = self.buffer.slice(p..self.buffer.len())?;
+                        out.issue("iec104", "invalid_iec104_apci", &tail)?;
+                        p = self.buffer.len();
+                        break;
+                    }
+                    Framing::Unit { length: n } => (0, n),
+                },
                 Kind::Tls => {
                     if b.len() < 5 {
                         break;
@@ -628,6 +657,9 @@ impl Framer {
                     } else {
                         emit_modbus(&raw, at, self.boundary, out, &self.limits)?;
                     }
+                }
+                Kind::Iec104 => {
+                    emit_iec104(&raw, at, self.boundary, out, &self.limits)?;
                 }
                 Kind::Smb => {
                     out.message(
@@ -766,6 +798,14 @@ impl StreamAnalyzer for Framer {
                 vec![("cut_at", "gap_or_window_end".into())],
             )?;
             self.buffer = EvidenceBytes::default();
+        } else if matches!(self.kind, Kind::Iec104) && !self.buffer.is_empty() {
+            out.issue_with(
+                "iec104",
+                "truncated_iec104_apdu",
+                &self.buffer,
+                vec![("cut_at", "gap_or_window_end".into())],
+            )?;
+            self.buffer = EvidenceBytes::default();
         } else if !self.buffer.is_empty() {
             out.issue(
                 Builtin(self.kind).name(),
@@ -897,6 +937,155 @@ fn emit_modbus(
         message,
     };
     out.retain(vec![id], Box::new(unit));
+    Ok(())
+}
+
+struct Iec104Unit {
+    context: Context,
+    message: Iec104Message,
+}
+
+fn emit_iec104(
+    raw: &EvidenceBytes,
+    at: i64,
+    boundary: bool,
+    out: &mut Output<'_>,
+    l: &AnalyzerLimits,
+) -> Result<()> {
+    let mut native = out.native().clone();
+    native.max_application_bytes = native.max_application_bytes.min(l.max_buffer_bytes);
+    native.max_protocol_messages = native.max_protocol_messages.min(l.max_messages);
+    let message = match iec104::decode_apdu(raw.clone(), at, boundary) {
+        Ok(m) => m,
+        Err(err) => {
+            out.issue("iec104", err.field, raw)?;
+            return Ok(());
+        }
+    };
+    let (send_sequence, receive_sequence, u_function, u_function_name) = match message.control() {
+        Iec104Control::I { send, receive } => (Some(send), Some(receive), None, None),
+        Iec104Control::S { receive } => (None, Some(receive), None, None),
+        Iec104Control::U { function } => (
+            None,
+            None,
+            Some(function),
+            Some(iec104::u_function_name(function)),
+        ),
+    };
+    let asdu = message.asdu();
+    let semantic_subset = message.semantic_subset(
+        pcap_evidence_protocols::report::Limits::from_capture(&native),
+    );
+    let id = out.emit_message(
+        "iec104",
+        raw,
+        Some((at, at + raw.len() as i64)),
+        Message::Iec104(Iec104 {
+            format: message.format(),
+            send_sequence,
+            receive_sequence,
+            u_function,
+            u_function_name,
+            type_id: asdu.map(|a| a.type_id),
+            type_name: asdu.map(|a| iec104::type_name(a.type_id)),
+            cause: asdu.map(|a| a.cause),
+            cause_name: asdu.map(|a| iec104::cause_name(a.cause)),
+            negative_confirm: asdu.map(|a| a.negative_confirm),
+            test: asdu.map(|a| a.test),
+            originator: asdu.map(|a| a.originator),
+            common_address: asdu.map(|a| a.common_address),
+            object_count: asdu.map(|a| a.object_count),
+            sequential: asdu.map(|a| a.sequential),
+            class: message.class().as_str(),
+            boundary_verified: boundary,
+            semantic_subset,
+        }),
+        None,
+        EvidenceStatus::Observed,
+    )?;
+    let unit = Iec104Unit {
+        context: out.context.clone(),
+        message,
+    };
+    out.retain(vec![id], Box::new(unit));
+    Ok(())
+}
+
+fn iec104_close_window(
+    retained: &[&Retained],
+    sink: &mut dyn EventSink,
+    config: &StreamConfig,
+    spent: &mut Spent,
+) -> Result<()> {
+    type FlowKey = (u64, u64, Option<usize>);
+    let flow_key = |c: &Context| (c.session, c.window, c.generation);
+    let mut flows: BTreeMap<FlowKey, usize> = BTreeMap::new();
+    let mut units = Vec::new();
+    let mut issues = Vec::new();
+    for item in retained {
+        let event = *item
+            .events()
+            .first()
+            .ok_or_else(|| retained_state("retained IEC 104 state without its event"))?;
+        if let Some(unit) = item.state::<Iec104Unit>() {
+            flows.insert(flow_key(&unit.context), 0);
+            units.push((unit, event));
+        } else if let Some(issue) = item.state::<IssueEvidence>() {
+            flows.insert(flow_key(&issue.context), 0);
+            issues.push((issue, event));
+        } else {
+            return Err(retained_state("IEC 104 state of another type"));
+        }
+    }
+    let mut sessions = Vec::with_capacity(flows.len());
+    for (index, (key, flow)) in flows.iter_mut().enumerate() {
+        *flow = index;
+        sessions.push(key.0);
+    }
+    let inputs: Vec<Input<'_, Iec104Pairing, u64>> = units
+        .iter()
+        .map(|(unit, event)| Input {
+            context: transaction::Context {
+                flow: flows[&flow_key(&unit.context)],
+                direction: usize::from(unit.context.direction),
+                ambiguous: unit.context.ambiguous,
+                transport_loss: unit.context.transport_loss,
+                boundary_verified: unit.context.boundary_verified,
+            },
+            message: &unit.message,
+            reference: *event,
+        })
+        .collect();
+    let competitors: Vec<_> = issues
+        .iter()
+        .filter_map(|(issue, event)| {
+            Some(Competitor {
+                flow: flows[&flow_key(&issue.context)],
+                capture: issue.capture?,
+                prefix: issue.key.clone(),
+                witness: Some(*event),
+            })
+        })
+        .collect();
+    let mut budget = Budget::competitors_as_work(&config.base.limits).with_spent(*spent);
+    let transactions = transaction::correlate(
+        &Iec104Pairing,
+        &inputs,
+        &competitors,
+        |event| *event,
+        &mut budget,
+    )?;
+    *spent = budget.spent();
+    for t in &transactions {
+        let event = transaction_event(
+            sessions[t.flow],
+            "iec104",
+            t.key.to_string(),
+            t,
+            TransactionDetail::None,
+        );
+        sink.emit(&event)?;
+    }
     Ok(())
 }
 

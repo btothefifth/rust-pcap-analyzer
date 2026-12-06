@@ -1,10 +1,18 @@
 //! IEC 60870-5-104. One APCI grammar serves the stream framer
-//! ([`ApduFramer`], used by the continuation parser), the envelope framer
-//! ([`frame`]), the depth decoder ([`depth`]) and its session.
+//! ([`ApduFramer`], used by the continuation parser), the core stream/snapshot
+//! decoder ([`decode`], [`probe`], [`semantic`], [`pairing`]), the envelope
+//! framer ([`frame`]), and the stateful depth decoder ([`depth`]).
 pub mod depth;
 pub mod frame;
+pub mod pairing;
+pub mod probe;
+pub mod semantic;
 
 use crate::{Framer, Framing};
+use pcap_evidence_core::json::Json;
+use pcap_evidence_core::provenance::EvidenceBytes;
+use pcap_evidence_core::tcp::StreamResult;
+use pcap_evidence_core::{Error, ErrorCode, Limits, Result};
 
 /// The start octet of every APDU.
 pub const START: u8 = 0x68;
@@ -19,6 +27,113 @@ pub enum Control {
     I { send: u16, receive: u16 },
     S { receive: u16 },
     U { function: u8 },
+}
+
+/// Standard name for a U-format control byte.
+pub fn u_function_name(function: u8) -> &'static str {
+    match function {
+        0x07 => "startdt_act",
+        0x0b => "startdt_con",
+        0x13 => "stopdt_act",
+        0x23 => "stopdt_con",
+        0x43 => "testfr_act",
+        0x83 => "testfr_con",
+        _ => "unknown",
+    }
+}
+
+/// Standard IEC 60870-5-101/104 cause-of-transmission name (low 6 bits).
+pub fn cause_name(cause: u8) -> &'static str {
+    match cause & 0x3f {
+        1 => "periodic",
+        2 => "background",
+        3 => "spontaneous",
+        4 => "initialized",
+        5 => "request",
+        6 => "activation",
+        7 => "activation_confirm",
+        8 => "deactivation",
+        9 => "deactivation_confirm",
+        10 => "activation_termination",
+        11 => "return_remote",
+        12 => "return_local",
+        13 => "file_transfer",
+        20 => "interrogated_by_station",
+        21..=36 => "interrogated_by_group",
+        37 => "requested_by_general_counter",
+        38..=41 => "requested_by_group_counter",
+        44 => "unknown_type_id",
+        45 => "unknown_cause",
+        46 => "unknown_common_address",
+        47 => "unknown_ioa",
+        _ => "other",
+    }
+}
+
+/// Standard IEC 60870-5-104 ASDU type mnemonic.
+pub fn type_name(type_id: u8) -> &'static str {
+    match type_id {
+        1 => "M_SP_NA_1",
+        2 => "M_SP_TA_1",
+        3 => "M_DP_NA_1",
+        4 => "M_DP_TA_1",
+        5 => "M_ST_NA_1",
+        6 => "M_ST_TA_1",
+        7 => "M_BO_NA_1",
+        8 => "M_BO_TA_1",
+        9 => "M_ME_NA_1",
+        10 => "M_ME_TA_1",
+        11 => "M_ME_NB_1",
+        12 => "M_ME_TB_1",
+        13 => "M_ME_NC_1",
+        14 => "M_ME_TC_1",
+        15 => "M_IT_NA_1",
+        16 => "M_IT_TA_1",
+        17 => "M_EP_TA_1",
+        18 => "M_EP_TB_1",
+        19 => "M_EP_TC_1",
+        20 => "M_PS_NA_1",
+        21 => "M_ME_ND_1",
+        30 => "M_SP_TB_1",
+        31 => "M_DP_TB_1",
+        32 => "M_ST_TB_1",
+        33 => "M_BO_TB_1",
+        34 => "M_ME_TD_1",
+        35 => "M_ME_TE_1",
+        36 => "M_ME_TF_1",
+        37 => "M_IT_TB_1",
+        38 => "M_EP_TD_1",
+        39 => "M_EP_TE_1",
+        40 => "M_EP_TF_1",
+        45 => "C_SC_NA_1",
+        46 => "C_DC_NA_1",
+        47 => "C_RC_NA_1",
+        48 => "C_SE_NA_1",
+        49 => "C_SE_NB_1",
+        50 => "C_SE_NC_1",
+        51 => "C_BO_NA_1",
+        58 => "C_SC_TA_1",
+        59 => "C_DC_TA_1",
+        60 => "C_RC_TA_1",
+        61 => "C_SE_TA_1",
+        62 => "C_SE_TB_1",
+        63 => "C_SE_TC_1",
+        64 => "C_BO_TA_1",
+        70 => "M_EI_NA_1",
+        100 => "C_IC_NA_1",
+        101 => "C_CI_NA_1",
+        102 => "C_RD_NA_1",
+        103 => "C_CS_NA_1",
+        104 => "C_TS_NA_1",
+        105 => "C_RP_NA_1",
+        106 => "C_CD_NA_1",
+        107 => "C_TS_TA_1",
+        110 => "P_ME_NA_1",
+        111 => "P_ME_NB_1",
+        112 => "P_ME_NC_1",
+        113 => "P_AC_NA_1",
+        _ => "unknown",
+    }
 }
 
 /// The first two octets cannot start an APDU: a start octet other than 0x68,
@@ -63,9 +178,9 @@ pub enum ControlDefect {
 
 /// The control field of one complete APDU: `apdu` is exactly a unit
 /// [`ApduFramer`] accepted, so at least [`APCI_LEN`] octets. Crate-private
-/// because it indexes under that precondition; [`frame::iec104`] and
-/// [`depth::control`] frame first.
-pub(crate) fn control(apdu: &[u8]) -> Result<Control, ControlDefect> {
+/// because it indexes under that precondition; [`frame::iec104`],
+/// [`depth::control`], [`probe::Iec104Probe`], and [`decode_apdu`] frame first.
+pub(crate) fn control(apdu: &[u8]) -> std::result::Result<Control, ControlDefect> {
     let b = apdu;
     debug_assert!(b.len() >= APCI_LEN);
     let le16 = |at: usize| u16::from_le_bytes([b[at], b[at + 1]]);
@@ -89,5 +204,461 @@ pub(crate) fn control(apdu: &[u8]) -> Result<Control, ControlDefect> {
             return Err(ControlDefect::UFormat);
         }
         Ok(Control::U { function: b[2] })
+    }
+}
+
+/// Coarse message role derived strictly from wire control/COT fields.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MessageClass {
+    Activation,
+    Confirmation,
+    Monitoring,
+    Supervisory,
+    Other,
+}
+
+impl MessageClass {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Activation => "activation",
+            Self::Confirmation => "confirmation",
+            Self::Monitoring => "monitoring",
+            Self::Supervisory => "supervisory",
+            Self::Other => "other",
+        }
+    }
+}
+
+/// Parsed 6-octet IEC 104 ASDU header (present on I-format APDUs with >= 12 bytes).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct AsduHeader {
+    pub type_id: u8,
+    pub object_count: u8,
+    pub sequential: bool,
+    pub cause: u8,
+    pub negative_confirm: bool,
+    pub test: bool,
+    pub originator: u8,
+    pub common_address: u16,
+    pub first_ioa: Option<u32>,
+}
+
+/// One validated IEC 104 APDU bound to its exact source bytes.
+#[derive(Clone, Debug)]
+pub struct Iec104Message {
+    stream_offset: i64,
+    boundary_verified: bool,
+    control: Control,
+    asdu: Option<AsduHeader>,
+    class: MessageClass,
+    raw: EvidenceBytes,
+}
+
+impl Iec104Message {
+    pub fn stream_offset(&self) -> i64 {
+        self.stream_offset
+    }
+    pub fn boundary_verified(&self) -> bool {
+        self.boundary_verified
+    }
+    pub fn control(&self) -> Control {
+        self.control
+    }
+    pub fn format(&self) -> &'static str {
+        match self.control {
+            Control::I { .. } => "I",
+            Control::S { .. } => "S",
+            Control::U { .. } => "U",
+        }
+    }
+    pub fn asdu(&self) -> Option<AsduHeader> {
+        self.asdu
+    }
+    pub fn class(&self) -> MessageClass {
+        self.class
+    }
+    pub fn raw(&self) -> &EvidenceBytes {
+        &self.raw
+    }
+    pub fn semantic_subset(&self, limits: crate::report::Limits) -> Json {
+        semantic::as_json(&self.raw, limits)
+    }
+}
+
+/// A malformed or truncated IEC 104 byte range retained without guessing.
+#[derive(Clone, Debug)]
+pub struct Iec104Issue {
+    pub stream_offset: i64,
+    pub code: &'static str,
+    pub raw: EvidenceBytes,
+}
+
+/// One direction's decoded IEC 104 messages and retained issues.
+#[derive(Clone, Debug, Default)]
+pub struct Iec104Result {
+    pub messages: Vec<Iec104Message>,
+    pub issues: Vec<Iec104Issue>,
+    /// Unfinished or malformed ranges that could have completed a pair on this flow:
+    /// `(capture_scope, issue_index)`.
+    pub unfinished: Vec<([u8; 32], usize)>,
+}
+
+/// Decode one complete APDU from `raw`, rejecting invalid APCI/control bytes.
+pub fn decode_apdu(
+    raw: EvidenceBytes,
+    stream_offset: i64,
+    boundary_verified: bool,
+) -> Result<Iec104Message> {
+    let b = raw.data();
+    if !matches!(ApduFramer.frame(b), Framing::Unit { length } if length == b.len()) {
+        return Err(Error::new(
+            ErrorCode::ProtocolFraming,
+            0,
+            "invalid_iec104_apci",
+            "APDU does not match start/length framing",
+        ));
+    }
+    let ctrl = control(b).map_err(|defect| {
+        let field = match defect {
+            ControlDefect::OddReceive => "invalid_iec104_control",
+            ControlDefect::SFormat => "invalid_iec104_control",
+            ControlDefect::UFormat => "invalid_iec104_control",
+        };
+        Error::new(ErrorCode::ProtocolFraming, 2, field, "invalid APCI control")
+    })?;
+    let asdu = match ctrl {
+        Control::I { .. } => {
+            if b.len() < APCI_LEN + 6 {
+                return Err(Error::new(
+                    ErrorCode::Truncated,
+                    APCI_LEN as u64,
+                    "truncated_iec104_asdu",
+                    "I-format APDU shorter than 6-octet ASDU header",
+                ));
+            }
+            let first_ioa = if b.len() >= APCI_LEN + 9 {
+                Some(u32::from_le_bytes([b[12], b[13], b[14], 0]))
+            } else {
+                None
+            };
+            Some(AsduHeader {
+                type_id: b[6],
+                object_count: b[7] & 0x7f,
+                sequential: b[7] & 0x80 != 0,
+                cause: b[8] & 0x3f,
+                negative_confirm: b[8] & 0x40 != 0,
+                test: b[8] & 0x80 != 0,
+                originator: b[9],
+                common_address: u16::from_le_bytes([b[10], b[11]]),
+                first_ioa,
+            })
+        }
+        Control::S { .. } | Control::U { .. } => None,
+    };
+    let class = match ctrl {
+        Control::S { .. } => MessageClass::Supervisory,
+        Control::U { function } => match function {
+            0x07 | 0x13 | 0x43 => MessageClass::Activation,
+            0x0b | 0x23 | 0x83 => MessageClass::Confirmation,
+            _ => MessageClass::Other,
+        },
+        Control::I { .. } => match asdu.map(|a| a.cause) {
+            Some(6 | 8) => MessageClass::Activation,
+            Some(7 | 9 | 44..=47) => MessageClass::Confirmation,
+            Some(1..=4 | 11 | 12 | 20..=41) => MessageClass::Monitoring,
+            Some(10) => MessageClass::Supervisory,
+            _ => MessageClass::Other,
+        },
+    };
+    Ok(Iec104Message {
+        stream_offset,
+        boundary_verified,
+        control: ctrl,
+        asdu,
+        class,
+        raw,
+    })
+}
+
+/// Decode all contiguous chunks of one reconstructed TCP direction as IEC 104.
+pub fn decode(stream: &StreamResult, limits: &Limits) -> Result<Iec104Result> {
+    limits.validate()?;
+    let mut out = Iec104Result::default();
+    let mut inspected = 0usize;
+    let mut emitted = 0usize;
+    let record_issue = |out: &mut Iec104Result,
+                        emitted: &mut usize,
+                        offset: i64,
+                        code: &'static str,
+                        raw: EvidenceBytes|
+     -> Result<()> {
+        *emitted = emitted
+            .checked_add(1)
+            .filter(|n| *n <= limits.max_protocol_messages)
+            .ok_or_else(|| Error::limit("protocol_messages"))?;
+        let idx = out.issues.len();
+        if let Some(capture) = raw.capture_scope() {
+            out.unfinished.push((capture, idx));
+        }
+        out.issues.push(Iec104Issue {
+            stream_offset: offset,
+            code,
+            raw,
+        });
+        Ok(())
+    };
+
+    for (chunk_idx, chunk) in stream.chunks.iter().enumerate() {
+        inspected = inspected
+            .checked_add(chunk.bytes.len())
+            .filter(|n| *n <= limits.max_application_bytes)
+            .ok_or_else(|| Error::limit("application_bytes"))?;
+        let boundary = stream.anchored_by_syn && chunk_idx == 0;
+        let data = chunk.bytes.data();
+        let mut at = 0usize;
+        while at < data.len() {
+            let offset = chunk
+                .offset
+                .checked_add(at as i64)
+                .ok_or_else(|| Error::limit("stream_offset"))?;
+            match ApduFramer.frame(&data[at..]) {
+                Framing::NeedMore { .. } => {
+                    let tail = chunk.bytes.slice(at..data.len())?;
+                    record_issue(
+                        &mut out,
+                        &mut emitted,
+                        offset,
+                        "truncated_iec104_apdu",
+                        tail,
+                    )?;
+                    break;
+                }
+                Framing::Invalid(LostBoundary) => {
+                    let tail = chunk.bytes.slice(at..data.len())?;
+                    record_issue(&mut out, &mut emitted, offset, "invalid_iec104_apci", tail)?;
+                    break;
+                }
+                Framing::Unit { length } => {
+                    let raw = chunk.bytes.slice(at..at + length)?;
+                    match decode_apdu(raw.clone(), offset, boundary) {
+                        Ok(msg) => {
+                            emitted = emitted
+                                .checked_add(1)
+                                .filter(|n| *n <= limits.max_protocol_messages)
+                                .ok_or_else(|| Error::limit("protocol_messages"))?;
+                            out.messages.push(msg);
+                            at += length;
+                        }
+                        Err(err) => {
+                            record_issue(&mut out, &mut emitted, offset, err.field, raw)?;
+                            at += length;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::iec104::pairing::Iec104Pairing;
+    use crate::iec104::probe::Iec104Probe;
+    use crate::transaction::{self, Budget, Context, Input, Verdict};
+    use crate::{Probe, ProbeInput, ProbeResult, ProbeTransport};
+    use pcap_evidence_core::provenance::PacketId;
+    use pcap_evidence_core::tcp::StreamChunk;
+
+    fn ev(data: &[u8], frame: u64) -> EvidenceBytes {
+        EvidenceBytes::from_packet(
+            data,
+            PacketId {
+                capture: [1u8; 32],
+                frame,
+                record_offset: frame * 64,
+            },
+            0,
+        )
+    }
+
+    #[test]
+    fn probe_matches_valid_u_s_i_frames_and_rejects_malformed() {
+        let startdt_act = [0x68, 0x04, 0x07, 0x00, 0x00, 0x00];
+        let input = ProbeInput {
+            transport: ProbeTransport::Tcp,
+            source_port: 50000,
+            destination_port: 2404,
+            prefix: &startdt_act,
+        };
+        assert!(matches!(
+            Iec104Probe.probe(&input),
+            ProbeResult::Match {
+                protocol: "iec104",
+                examined_bytes: 6,
+                ..
+            }
+        ));
+        // Truncated I-frame asks for more bytes.
+        let short = ProbeInput {
+            transport: ProbeTransport::Tcp,
+            source_port: 50000,
+            destination_port: 2404,
+            prefix: &[0x68, 0x0e, 0x00, 0x00],
+        };
+        assert!(matches!(
+            Iec104Probe.probe(&short),
+            ProbeResult::NeedMore { minimum_total: 16 }
+        ));
+        // UDP never matches.
+        let udp = ProbeInput {
+            transport: ProbeTransport::Udp,
+            source_port: 50000,
+            destination_port: 2404,
+            prefix: &startdt_act,
+        };
+        assert_eq!(Iec104Probe.probe(&udp), ProbeResult::NoMatch);
+    }
+
+    #[test]
+    fn single_command_masks_bit_zero_and_flags_reserved_bit_one() {
+        // C_SC_NA_1 (type 45), 1 object, COT=6 (activation), CA=1, IOA=100, SCO=0x03 (SCS=1, reserved bit 1 set)
+        let apdu = [
+            0x68, 0x0e, 0x00, 0x00, 0x00, 0x00, 45, 0x01, 6, 0, 1, 0, 100, 0, 0, 0x03,
+        ];
+        let raw = ev(&apdu, 1);
+        let report =
+            semantic::decode_report(&raw, crate::report::Limits::default()).expect("report");
+        assert!(report
+            .issues()
+            .iter()
+            .any(|i| i.code == "single_command_reserved_bit_set"));
+        let depth_report = depth::decode(&raw, &crate::depth::model::Limits::default()).unwrap();
+        let val = depth_report
+            .fields
+            .iter()
+            .find(|f| f.name == "object[0].value")
+            .unwrap()
+            .value
+            .encode();
+        assert!(val.contains("\"value\":1"), "got {val}");
+    }
+
+    #[test]
+    fn step_position_decodes_negative_vti_and_transient() {
+        // M_ST_NA_1 (type 5), VTI = 0xbf (-1 with transient bit 7 = 1 => 0x80 | 0x7f = 0xff)
+        let apdu = [
+            0x68, 0x0f, 0x00, 0x00, 0x00, 0x00, 5, 0x01, 3, 0, 1, 0, 10, 0, 0, 0xff, 0x00,
+        ];
+        let raw = ev(&apdu, 1);
+        let report =
+            semantic::decode_report(&raw, crate::report::Limits::default()).expect("report");
+        let encoded = report.json().unwrap().encode();
+        assert!(encoded.contains("\"name\":\"step_value\",\"type\":\"signed\",\"value\":\"-1\""));
+        assert!(encoded.contains("\"name\":\"transient\",\"type\":\"boolean\",\"value\":true"));
+    }
+
+    #[test]
+    fn pairing_matches_u_frame_and_command_act_actcon_and_leaves_monitoring_unsolicited() {
+        let startdt_act =
+            decode_apdu(ev(&[0x68, 0x04, 0x07, 0x00, 0x00, 0x00], 1), 0, true).unwrap();
+        let startdt_con =
+            decode_apdu(ev(&[0x68, 0x04, 0x0b, 0x00, 0x00, 0x00], 2), 0, true).unwrap();
+        let act = decode_apdu(
+            ev(
+                &[
+                    0x68, 0x0e, 0x00, 0x00, 0x00, 0x00, 45, 1, 6, 0, 1, 0, 5, 0, 0, 1,
+                ],
+                3,
+            ),
+            6,
+            true,
+        )
+        .unwrap();
+        let actcon = decode_apdu(
+            ev(
+                &[
+                    0x68, 0x0e, 0x00, 0x00, 0x02, 0x00, 45, 1, 7, 0, 1, 0, 5, 0, 0, 1,
+                ],
+                4,
+            ),
+            6,
+            true,
+        )
+        .unwrap();
+        let spont = decode_apdu(
+            ev(
+                &[
+                    0x68, 0x0e, 0x02, 0x00, 0x02, 0x00, 1, 1, 3, 0, 1, 0, 5, 0, 0, 1,
+                ],
+                5,
+            ),
+            22,
+            true,
+        )
+        .unwrap();
+
+        let dir = |d: usize| Context {
+            flow: 0,
+            direction: d,
+            ambiguous: false,
+            transport_loss: false,
+            boundary_verified: true,
+        };
+        let inputs = vec![
+            Input {
+                context: dir(0),
+                message: &startdt_act,
+                reference: 0usize,
+            },
+            Input {
+                context: dir(1),
+                message: &startdt_con,
+                reference: 1usize,
+            },
+            Input {
+                context: dir(0),
+                message: &act,
+                reference: 2usize,
+            },
+            Input {
+                context: dir(1),
+                message: &actcon,
+                reference: 3usize,
+            },
+            Input {
+                context: dir(1),
+                message: &spont,
+                reference: 4usize,
+            },
+        ];
+        let limits = Limits::default();
+        let mut budget = Budget::new(&limits);
+        let txs = transaction::correlate(&Iec104Pairing, &inputs, &[], |r| *r, &mut budget)
+            .expect("correlate");
+        let pairs: Vec<_> = txs.iter().filter(|t| t.verdict == Verdict::Pair).collect();
+        assert_eq!(pairs.len(), 2);
+        assert!(txs
+            .iter()
+            .any(|t| t.verdict == Verdict::Single(transaction::Single::Unsolicited)));
+
+        // Stream decoder retains truncated tail as issue & unfinished competitor.
+        let stream = StreamResult {
+            base_sequence: Some(1),
+            anchored_by_syn: true,
+            chunks: vec![StreamChunk {
+                offset: 0,
+                bytes: ev(&[0x68, 0x04, 0x07, 0x00, 0x00, 0x00, 0x68, 0x0e, 0x00], 1),
+            }],
+            gaps: vec![],
+            conflicts: vec![],
+            duplicate_observed_bytes: 0,
+        };
+        let res = decode(&stream, &limits).expect("decode");
+        assert_eq!(res.messages.len(), 1);
+        assert_eq!(res.issues.len(), 1);
+        assert_eq!(res.issues[0].code, "truncated_iec104_apdu");
+        assert_eq!(res.unfinished.len(), 1);
     }
 }

@@ -16,6 +16,7 @@ pub enum Message {
     Dnp3Fragment(Dnp3FragmentSemantics),
     Dnp3ConfirmationFragment(Dnp3ConfirmationFragment),
     Modbus(Modbus),
+    Iec104(Iec104),
     TlsRecord(TlsRecord),
     /// Data a plugin supplies through `Output::message`, rendered as given.
     Plugin(Json),
@@ -28,6 +29,7 @@ impl Message {
             Self::Dnp3Fragment(m) => m.unmatched_json(),
             Self::Dnp3ConfirmationFragment(m) => m.json(),
             Self::Modbus(m) => m.json(),
+            Self::Iec104(m) => m.json(),
             Self::TlsRecord(m) => m.json(),
             Self::Plugin(data) => data.clone(),
         }
@@ -54,6 +56,10 @@ impl Message {
                 Ok(Some(true))
             }
             Self::Modbus(m) => {
+                m.write_fields(out)?;
+                Ok(Some(true))
+            }
+            Self::Iec104(m) => {
                 m.write_fields(out)?;
                 Ok(Some(true))
             }
@@ -431,6 +437,151 @@ impl Modbus {
         out.boolean(self.response_shape_valid)?;
         out.raw(",\"semantics_supported\":")?;
         out.boolean(self.semantics_supported)?;
+        out.raw(",\"boundary_verified\":")?;
+        out.boolean(self.boundary_verified)?;
+        out.raw(",\"semantic_subset\":")?;
+        out.value(&self.semantic_subset)
+    }
+}
+
+/// One IEC 60870-5-104 APDU.
+#[derive(Clone, Debug)]
+pub struct Iec104 {
+    pub format: &'static str,
+    pub send_sequence: Option<u16>,
+    pub receive_sequence: Option<u16>,
+    pub u_function: Option<u8>,
+    pub u_function_name: Option<&'static str>,
+    pub type_id: Option<u8>,
+    pub type_name: Option<&'static str>,
+    pub cause: Option<u8>,
+    pub cause_name: Option<&'static str>,
+    pub negative_confirm: Option<bool>,
+    pub test: Option<bool>,
+    pub originator: Option<u8>,
+    pub common_address: Option<u16>,
+    pub object_count: Option<u8>,
+    pub sequential: Option<bool>,
+    pub class: &'static str,
+    pub boundary_verified: bool,
+    pub semantic_subset: Json,
+}
+impl Iec104 {
+    pub fn json(&self) -> Json {
+        Json::object([
+            ("format", self.format.into()),
+            (
+                "send_sequence",
+                self.send_sequence.map_or(Json::Null, Json::from),
+            ),
+            (
+                "receive_sequence",
+                self.receive_sequence.map_or(Json::Null, Json::from),
+            ),
+            ("u_function", self.u_function.map_or(Json::Null, Json::from)),
+            (
+                "u_function_name",
+                self.u_function_name.map_or(Json::Null, Json::from),
+            ),
+            ("type_id", self.type_id.map_or(Json::Null, Json::from)),
+            ("type_name", self.type_name.map_or(Json::Null, Json::from)),
+            ("cause", self.cause.map_or(Json::Null, Json::from)),
+            ("cause_name", self.cause_name.map_or(Json::Null, Json::from)),
+            (
+                "negative_confirm",
+                self.negative_confirm.map_or(Json::Null, Json::from),
+            ),
+            ("test", self.test.map_or(Json::Null, Json::from)),
+            ("originator", self.originator.map_or(Json::Null, Json::from)),
+            (
+                "common_address",
+                self.common_address.map_or(Json::Null, Json::from),
+            ),
+            (
+                "object_count",
+                self.object_count.map_or(Json::Null, Json::from),
+            ),
+            ("sequential", self.sequential.map_or(Json::Null, Json::from)),
+            ("class", self.class.into()),
+            ("boundary_verified", self.boundary_verified.into()),
+            ("semantic_subset", self.semantic_subset.clone()),
+        ])
+    }
+    pub(crate) fn write_fields(&self, out: &mut JsonBuf<'_>) -> Result<()> {
+        out.raw("\"format\":")?;
+        out.string(self.format)?;
+        out.raw(",\"send_sequence\":")?;
+        match self.send_sequence {
+            Some(v) => out.u64(u64::from(v))?,
+            None => out.raw("null")?,
+        }
+        out.raw(",\"receive_sequence\":")?;
+        match self.receive_sequence {
+            Some(v) => out.u64(u64::from(v))?,
+            None => out.raw("null")?,
+        }
+        out.raw(",\"u_function\":")?;
+        match self.u_function {
+            Some(v) => out.u64(u64::from(v))?,
+            None => out.raw("null")?,
+        }
+        out.raw(",\"u_function_name\":")?;
+        match self.u_function_name {
+            Some(v) => out.string(v)?,
+            None => out.raw("null")?,
+        }
+        out.raw(",\"type_id\":")?;
+        match self.type_id {
+            Some(v) => out.u64(u64::from(v))?,
+            None => out.raw("null")?,
+        }
+        out.raw(",\"type_name\":")?;
+        match self.type_name {
+            Some(v) => out.string(v)?,
+            None => out.raw("null")?,
+        }
+        out.raw(",\"cause\":")?;
+        match self.cause {
+            Some(v) => out.u64(u64::from(v))?,
+            None => out.raw("null")?,
+        }
+        out.raw(",\"cause_name\":")?;
+        match self.cause_name {
+            Some(v) => out.string(v)?,
+            None => out.raw("null")?,
+        }
+        out.raw(",\"negative_confirm\":")?;
+        match self.negative_confirm {
+            Some(v) => out.boolean(v)?,
+            None => out.raw("null")?,
+        }
+        out.raw(",\"test\":")?;
+        match self.test {
+            Some(v) => out.boolean(v)?,
+            None => out.raw("null")?,
+        }
+        out.raw(",\"originator\":")?;
+        match self.originator {
+            Some(v) => out.u64(u64::from(v))?,
+            None => out.raw("null")?,
+        }
+        out.raw(",\"common_address\":")?;
+        match self.common_address {
+            Some(v) => out.u64(u64::from(v))?,
+            None => out.raw("null")?,
+        }
+        out.raw(",\"object_count\":")?;
+        match self.object_count {
+            Some(v) => out.u64(u64::from(v))?,
+            None => out.raw("null")?,
+        }
+        out.raw(",\"sequential\":")?;
+        match self.sequential {
+            Some(v) => out.boolean(v)?,
+            None => out.raw("null")?,
+        }
+        out.raw(",\"class\":")?;
+        out.string(self.class)?;
         out.raw(",\"boundary_verified\":")?;
         out.boolean(self.boundary_verified)?;
         out.raw(",\"semantic_subset\":")?;

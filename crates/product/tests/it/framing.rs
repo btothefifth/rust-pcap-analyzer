@@ -258,13 +258,11 @@ fn mms_framing_known_answer() {
     }
 }
 
-#[cfg(feature = "industrial-full")]
 #[test]
 fn iec104_framing_known_answer() {
     let bytes = include_bytes!("../fixtures/iec104.bin");
-    let d = Protocol::Iec104
-        .decode(bytes)
-        .expect("independent framing fixture");
+    let d =
+        pcap_evidence_protocols::iec104::frame::iec104(bytes).expect("independent framing fixture");
     assert_eq!(d.consumed, bytes.len());
     assert!(d
         .fields
@@ -272,7 +270,7 @@ fn iec104_framing_known_answer() {
         .all(|f| f.start <= f.end && f.end <= d.consumed));
     assert_eq!(d.support, "metadata-only");
     for end in 0..2 {
-        assert!(Protocol::Iec104.decode(&bytes[..end]).is_err());
+        assert!(pcap_evidence_protocols::iec104::frame::iec104(&bytes[..end]).is_err());
     }
 }
 

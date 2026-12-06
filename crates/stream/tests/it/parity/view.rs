@@ -53,10 +53,14 @@ pub(super) enum Facet {
     ModbusPair,
     /// Per TCP direction or UDP datagram: DNP3 link frames.
     Dnp3Link,
-    /// Per TCP direction or UDP datagram: DNP3 application messages.
+    /// Per TCP direction: DNP3 application messages.
     Dnp3Messages,
     /// Per identifier group: the DNP3 request/response verdict.
     Dnp3Pair,
+    /// Per TCP direction: IEC 104 APDUs.
+    Iec104Messages,
+    /// Per identifier group: the IEC 104 request/confirmation verdict.
+    Iec104Pair,
     /// Per confirmation identifier group: confirms, targets and excluded targets.
     Dnp3Confirmation,
     /// Per confirmation identifier group: the verdict.
@@ -67,7 +71,7 @@ pub(super) enum Facet {
     ProtocolIssues,
 }
 impl Facet {
-    pub(super) const ALL: [Facet; 25] = [
+    pub(super) const ALL: [Facet; 27] = [
         Facet::Outcome,
         Facet::Source,
         Facet::Counts,
@@ -92,6 +96,8 @@ impl Facet {
         Facet::Dnp3Confirmation,
         Facet::Dnp3ConfirmationVerdict,
         Facet::Dnp3UnverifiedFragments,
+        Facet::Iec104Messages,
+        Facet::Iec104Pair,
         Facet::ProtocolIssues,
     ];
 }
@@ -303,6 +309,18 @@ pub(super) struct Dnp3Message {
     pub objects_sha256: Sha,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Iec104Message {
+    pub offset: i64,
+    pub sha256: Sha,
+    pub format: String,
+    pub type_id: Option<u8>,
+    pub cause: Option<u8>,
+    pub common_address: Option<u16>,
+    pub class: String,
+    pub boundary_verified: bool,
+}
+
 /// A status and reason in the one verdict vocabulary both engines render
 /// (`Verdict::status`/`Verdict::reason` in `pcap_evidence_protocols`).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -355,6 +373,7 @@ pub(super) enum Value {
     Roles(Vec<Role>),
     Dnp3Link(Vec<Dnp3Link>),
     Dnp3Messages(Vec<Dnp3Message>),
+    Iec104Messages(Vec<Iec104Message>),
     Verdict(Verdict),
     Confirmation(Confirmation),
 }

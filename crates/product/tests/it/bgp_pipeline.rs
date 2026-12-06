@@ -1412,9 +1412,9 @@ fn repeated_same_prefix_origin_history_hits_default_work_budget_atomically() {
     establish(&mut pipe);
     let mut failed_frame = None;
     let wire = announcement();
-    // The adversely executed predecessor fixture hit this unchanged default
-    // work cap within 64 same-prefix updates. Preserve that refusal as evidence.
-    for frame in 3..67 {
+    // Interned attributes and scopes let more identical updates fit before
+    // reaching the unchanged default work cap; verify refusal remains atomic.
+    for frame in 3..512 {
         let before_wire = pipe.wire_state().clone();
         let before_events = pipe.observer().events().to_vec();
         let before_view = pipe.observer().view().cloned();

@@ -101,6 +101,7 @@ use pcap_evidence_core::tcp::FlowResult;
 use pcap_evidence_core::wire::Endpoint;
 use pcap_evidence_core::{Error, ErrorCode, Limits, Result};
 use pcap_evidence_protocols::dnp3::pairing::{Dnp3Pairing, MessageAt};
+use pcap_evidence_protocols::iec104::pairing::Iec104Pairing;
 use pcap_evidence_protocols::modbus::pairing::ModbusPairing;
 pub use pcap_evidence_protocols::transaction::Verdict;
 use pcap_evidence_protocols::transaction::{self, Budget, Competitor, Context, Input};
@@ -193,6 +194,9 @@ fn bound_flow<'f>(
         ApplicationData::Modbus(result) => result.messages.iter().fold(0usize, |n, message| {
             n.saturating_add(message.raw().spans().len())
         }),
+        ApplicationData::Iec104(result) => result.messages.iter().fold(0usize, |n, message| {
+            n.saturating_add(message.raw().spans().len())
+        }),
         ApplicationData::Failed(_) | ApplicationData::DecodeFailed { .. } => 0,
     };
     charge(carried_count.saturating_add(cited_count))?;
@@ -214,6 +218,11 @@ fn bound_flow<'f>(
             )
             .collect(),
         ApplicationData::Modbus(result) => result
+            .messages
+            .iter()
+            .flat_map(|message| message.raw().packets())
+            .collect(),
+        ApplicationData::Iec104(result) => result
             .messages
             .iter()
             .flat_map(|message| message.raw().packets())
@@ -255,8 +264,10 @@ pub(crate) fn transactions_with_flows(
 ) -> Result<Vec<Transaction>> {
     let mut dnp3 = Vec::new();
     let mut modbus = Vec::new();
+    let mut iec104 = Vec::new();
     let mut competitors = Vec::new();
     let mut dnp3_competitors = Vec::new();
+    let mut iec104_competitors = Vec::new();
     // One budget for binding and correlation. Each application's own flow,
     // bound once.
     let mut budget = Budget::new(limits);
@@ -343,6 +354,26 @@ pub(crate) fn transactions_with_flows(
                     });
                 }
             }
+            ApplicationData::Iec104(result) => {
+                for (capture, index) in &result.unfinished {
+                    iec104_competitors.push(Competitor {
+                        flow: application.flow,
+                        capture: *capture,
+                        prefix: String::new(),
+                        witness: Some((ai, "issue", *index)),
+                    });
+                }
+                for (mi, message) in result.messages.iter().enumerate() {
+                    iec104.push(Input {
+                        context: context(ProtocolId::Iec104, loss),
+                        message,
+                        reference: MessageRef {
+                            application: ai,
+                            message: mi,
+                        },
+                    });
+                }
+            }
             // The failed direction's messages are unknown: no verdict of the
             // flow is supported (a blanket competitor of its capture).
             ApplicationData::DecodeFailed {
@@ -357,6 +388,7 @@ pub(crate) fn transactions_with_flows(
                 match protocol {
                     ProtocolId::Dnp3 => dnp3_competitors.push(blanket),
                     ProtocolId::Modbus => competitors.push(blanket),
+                    ProtocolId::Iec104 => iec104_competitors.push(blanket),
                     _ => {}
                 }
             }
@@ -368,6 +400,13 @@ pub(crate) fn transactions_with_flows(
         transaction::correlate(&Dnp3Pairing, &dnp3, &dnp3_competitors, witness, &mut budget)?;
     let modbus =
         transaction::correlate(&ModbusPairing, &modbus, &competitors, witness, &mut budget)?;
+    let iec104 = transaction::correlate(
+        &Iec104Pairing,
+        &iec104,
+        &iec104_competitors,
+        witness,
+        &mut budget,
+    )?;
     let mut singles = Vec::new();
     let mut groups = Vec::new();
     for transaction in dnp3 {
@@ -412,6 +451,24 @@ pub(crate) fn transactions_with_flows(
             verdict: transaction.verdict,
             competing: transaction.competing,
             modbus_pair,
+        };
+        if single {
+            singles.push(output);
+        } else {
+            groups.push(output);
+        }
+    }
+    for transaction in iec104 {
+        let single = matches!(transaction.verdict, Verdict::Single(_));
+        let output = Transaction {
+            protocol: "iec104",
+            flow: transaction.flow,
+            requests: transaction.requests,
+            responses: transaction.responses,
+            unclassified: transaction.unclassified,
+            verdict: transaction.verdict,
+            competing: transaction.competing,
+            modbus_pair: None,
         };
         if single {
             singles.push(output);

@@ -172,6 +172,7 @@ impl ProtocolId {
         match self {
             Self::Dnp3 => &crate::dnp3::probe::Dnp3Probe,
             Self::Modbus => &crate::modbus::probe::ModbusProbe,
+            Self::Iec104 => &crate::iec104::probe::Iec104Probe,
         }
     }
 }

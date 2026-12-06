@@ -4,9 +4,7 @@ use pcap_evidence_core::{json::Json, Error, ErrorCode, Result};
 use pcap_evidence_protocols::framing as common;
 pub use pcap_evidence_protocols::framing::{Field, Frame, MAX_FRAME};
 use pcap_evidence_protocols::it::{self, TextProtocol};
-use pcap_evidence_protocols::{
-    bacnet, cip, fieldbus, iec104, iec61850, industrial, iso, opcua, stp,
-};
+use pcap_evidence_protocols::{bacnet, cip, fieldbus, iec61850, industrial, iso, opcua, stp};
 
 /// The claims of a product framing object (`product-framing/2`): a frame is
 /// what the wire carried, not the endpoint's behavior or the payload's meaning.
@@ -34,7 +32,6 @@ pub enum Protocol {
     Goose,
     SampledValues,
     Mms,
-    Iec104,
     S7,
     HartIp,
     FinsUdp,
@@ -123,7 +120,6 @@ impl Protocol {
         Self::Goose,
         Self::SampledValues,
         Self::Mms,
-        Self::Iec104,
         Self::S7,
         Self::HartIp,
         Self::FinsUdp,
@@ -156,7 +152,6 @@ impl Protocol {
             Self::Goose => "goose",
             Self::SampledValues => "sampled_values",
             Self::Mms => "mms",
-            Self::Iec104 => "iec104",
             Self::S7 => "s7",
             Self::HartIp => "hart_ip",
             Self::FinsUdp => "fins_udp",
@@ -248,7 +243,6 @@ impl Protocol {
             Self::Goose => iec61850::frame::iec61850(true, bytes),
             Self::SampledValues => iec61850::frame::iec61850(false, bytes),
             Self::Mms => iso::frame::mms(bytes),
-            Self::Iec104 => iec104::frame::iec104(bytes),
             Self::S7 => iso::frame::s7(bytes),
             Self::HartIp => industrial::hart(bytes),
             Self::FinsUdp => industrial::fins_udp(bytes),

@@ -734,6 +734,7 @@
         "idle_timeout_ns",
         "dnp3_ports",
         "modbus_ports",
+        "iec104_ports",
         "container_limits"
       ],
       "properties": {
@@ -814,6 +815,12 @@
           }
         },
         "modbus_ports": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/u16"
+          }
+        },
+        "iec104_ports": {
           "type": "array",
           "items": {
             "$ref": "#/$defs/u16"

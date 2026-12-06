@@ -13,7 +13,7 @@ use std::{
     io::{self, BufReader, BufWriter, Write},
     path::{Path, PathBuf},
 };
-const HELP:&str="pcap-product 0.2.0\nUSAGE: pcap-product analyze CAPTURE [--profile it-light|it-full|ics-core|ics-full]\n [--format ndjson|tlv] [-o NEW_FILE] [--max-packets N] [--max-output-bytes N]\n [--max-source-bytes N] [--run-id ID] [--window-bytes N] [--include-payload] [--evidence]\n [--strict-checksums] [--overlap reject|first|last] [--allow-port-hints]\n [--dnp3-port N[,N...]] [--modbus-port N[,N...]]\n pcap-product registry\n pcap-product --version\nOffline local files only. Full-history reconstruction is NOT claimed.\n";
+const HELP:&str="pcap-product 0.2.0\nUSAGE: pcap-product analyze CAPTURE [--profile it-light|it-full|ics-core|ics-full]\n [--format ndjson|tlv] [-o NEW_FILE] [--max-packets N] [--max-output-bytes N]\n [--max-source-bytes N] [--run-id ID] [--window-bytes N] [--include-payload] [--evidence]\n [--strict-checksums] [--overlap reject|first|last] [--allow-port-hints]\n [--dnp3-port N[,N...]] [--modbus-port N[,N...]] [--iec104-port N[,N...]]\n pcap-product registry\n pcap-product --version\nOffline local files only. Full-history reconstruction is NOT claimed.\n";
 struct Args {
     input: PathBuf,
     output: Option<PathBuf>,
@@ -65,7 +65,7 @@ fn args(v: &[String]) -> Result<Args> {
             v[i].as_str()
         };
         let first = seen.insert(flag.to_owned());
-        if !first && !matches!(flag, "--dnp3-port" | "--modbus-port") {
+        if !first && !matches!(flag, "--dnp3-port" | "--modbus-port" | "--iec104-port") {
             return Err(usage("duplicate option"));
         }
         if matches!(
@@ -102,6 +102,7 @@ fn args(v: &[String]) -> Result<Args> {
             }
             "--dnp3-port" => ports(value, &mut a.c.base.dnp3_ports, first)?,
             "--modbus-port" => ports(value, &mut a.c.base.modbus_ports, first)?,
+            "--iec104-port" => ports(value, &mut a.c.base.iec104_ports, first)?,
             "--overlap" => {
                 a.c.base.overlap_policy = match value.as_str() {
                     "reject" => OverlapPolicy::RejectConflict,

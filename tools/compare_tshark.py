@@ -302,6 +302,8 @@ def compare(
 
     modbus = collections.Counter()
     dnp3 = collections.Counter()
+    snapshot_iec104 = collections.Counter()
+    snapshot_iec104_asdu = collections.Counter()
     for application in ours["applications"]:
         for message in application["data"].get("messages", []):
             if application["protocol"] == "modbus":
@@ -320,6 +322,13 @@ def compare(
                     message["destination"],
                 )
                 dnp3[key] += 1
+            elif application["protocol"] == "iec104":
+                fr = last_frame(message["raw"]["packets"])
+                snapshot_iec104[(fr, message["format"])] += 1
+                if message.get("type_id") is not None:
+                    snapshot_iec104_asdu[
+                        (fr, message["type_id"], message["cause"], message["common_address"])
+                    ] += 1
     their_modbus = collections.Counter()
     their_dnp3 = collections.Counter()
     for frame, row in theirs.items():
@@ -501,7 +510,9 @@ def compare(
     for name, mine, other in (
         ("bgp", bgp, their_bgp),
         ("iec104", iec104, their_iec104),
+        ("iec104_snapshot", snapshot_iec104, their_iec104),
         ("iec104_asdu", iec104_asdu, their_iec104_asdu),
+        ("iec104_snapshot_asdu", snapshot_iec104_asdu, their_iec104_asdu),
         ("iec104_ioa", iec104_ioa, their_iec104_ioa),
         ("s7", s7, their_s7),
         ("enip", enip, their_enip),

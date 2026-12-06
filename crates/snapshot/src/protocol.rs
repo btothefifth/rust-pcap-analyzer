@@ -13,11 +13,13 @@ use crate::engine::{ApplicationData, Config};
 use pcap_evidence_core::tcp::{FlowResult, StreamResult};
 use pcap_evidence_core::{Error, ErrorCode, Result};
 use pcap_evidence_protocols::registry::{Detector, Entry, Refusal, Registry, Violation};
-use pcap_evidence_protocols::{dnp3, modbus, ProtocolId};
+use pcap_evidence_protocols::{dnp3, iec104, modbus, ProtocolId};
 
 // The probe model lives in `pcap-evidence-protocols`; `ProtocolProbe` is its
 // `Probe` trait under the name this crate has always exported.
-pub use pcap_evidence_protocols::{dnp3::probe::Dnp3Probe, modbus::probe::ModbusProbe};
+pub use pcap_evidence_protocols::{
+    dnp3::probe::Dnp3Probe, iec104::probe::Iec104Probe, modbus::probe::ModbusProbe,
+};
 pub use pcap_evidence_protocols::{
     Probe as ProtocolProbe, ProbeInput, ProbeObservation, ProbeResult, ProbeStrength,
     ProbeTransport,
@@ -95,6 +97,31 @@ impl Application for Modbus {
             Ok(result) => ApplicationData::Modbus(result),
             Err(error) => ApplicationData::DecodeFailed {
                 protocol: ProtocolId::Modbus,
+                capture: input.capture,
+                error,
+            },
+        }
+    }
+}
+
+struct Iec104;
+impl Detector for Iec104 {
+    fn protocol(&self) -> &'static str {
+        ProtocolId::Iec104.as_str()
+    }
+    fn detect(&self, input: &ProbeInput<'_>) -> ProbeResult {
+        Detector::detect(&ProtocolId::Iec104, input)
+    }
+}
+impl Application for Iec104 {
+    fn id(&self) -> ProtocolId {
+        ProtocolId::Iec104
+    }
+    fn decode(&self, input: &Direction<'_>) -> ApplicationData {
+        match iec104::decode(input.stream, &input.config.limits) {
+            Ok(result) => ApplicationData::Iec104(result),
+            Err(error) => ApplicationData::DecodeFailed {
+                protocol: ProtocolId::Iec104,
                 capture: input.capture,
                 error,
             },
@@ -187,16 +214,18 @@ impl ProbeRegistry {
         let mut registry = Self::new(16, 4096)?;
         registry.register(Box::new(Dnp3Probe))?;
         registry.register(Box::new(ModbusProbe))?;
+        registry.register(Box::new(Iec104Probe))?;
         Ok(registry)
     }
 }
 impl ProbeRegistry<dyn Application> {
-    /// The snapshot engine's dispatch table: DNP3, then Modbus, probing at most
-    /// 4096 bytes of each chunk.
+    /// The snapshot engine's dispatch table: DNP3, Modbus, then IEC 104,
+    /// probing at most 4096 bytes of each chunk.
     pub fn applications() -> Result<Self> {
         let mut registry = Self::with_limits(16, 4096)?;
         registry.register(Box::new(Dnp3))?;
         registry.register(Box::new(Modbus))?;
+        registry.register(Box::new(Iec104))?;
         Ok(registry)
     }
 }

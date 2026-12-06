@@ -132,7 +132,10 @@ fn bare_probes_register_under_their_probe_name() {
     for id in ProtocolId::ALL {
         registry.register(Box::new(ProbeOf(id.probe()))).unwrap();
     }
-    assert_eq!(registry.names(), ["dnp3_link_crc", "modbus_tcp_mbap"]);
+    assert_eq!(
+        registry.names(),
+        ["dnp3_link_crc", "modbus_tcp_mbap", "iec104_apci"]
+    );
 }
 
 #[test]

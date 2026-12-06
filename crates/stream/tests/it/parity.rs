@@ -58,7 +58,7 @@ const CAPTURE_ROOTS: [&str; 4] = [
 /// producing one of them would otherwise turn its comparison into a vacuous pass. The
 /// remaining facets (`WindowCuts`, `CaptureDiagnostics`, `Dnp3UnverifiedFragments`, and
 /// `UdpDatagram` on the snapshot side) have no checked-in capture that exercises them.
-const POPULATED_BY_BOTH: [Facet; 21] = [
+const POPULATED_BY_BOTH: [Facet; 23] = [
     Facet::Outcome,
     Facet::Source,
     Facet::Counts,
@@ -79,6 +79,8 @@ const POPULATED_BY_BOTH: [Facet; 21] = [
     Facet::Dnp3Pair,
     Facet::Dnp3Confirmation,
     Facet::Dnp3ConfirmationVerdict,
+    Facet::Iec104Messages,
+    Facet::Iec104Pair,
     Facet::ProtocolIssues,
 ];
 

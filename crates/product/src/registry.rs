@@ -48,7 +48,6 @@ pub fn signature(p: Protocol, b: &[u8]) -> bool {
                     .contains(&u16::from_le_bytes([b[0], b[1]]))
         }
         Protocol::Mms => (0xa0..=0xad).contains(&b[0]),
-        Protocol::Iec104 => b[0] == 0x68,
         Protocol::S7 => b.starts_with(&[3, 0]),
         Protocol::HartIp => b.len() >= 2 && b[0] == 1 && b[1] <= 2,
         Protocol::FinsTcp => b.starts_with(b"FINS"),

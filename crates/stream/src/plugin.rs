@@ -506,6 +506,7 @@ impl Registry {
         for k in [
             Kind::Dnp3,
             Kind::Modbus,
+            Kind::Iec104,
             Kind::Dns,
             Kind::Http,
             Kind::Tls,

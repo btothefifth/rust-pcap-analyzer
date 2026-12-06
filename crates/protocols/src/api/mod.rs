@@ -12,15 +12,17 @@ pub mod traits;
 pub enum ProtocolId {
     Dnp3,
     Modbus,
+    Iec104,
 }
 
 impl ProtocolId {
-    pub const ALL: [Self; 2] = [Self::Dnp3, Self::Modbus];
+    pub const ALL: [Self; 3] = [Self::Dnp3, Self::Modbus, Self::Iec104];
 
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Dnp3 => "dnp3",
             Self::Modbus => "modbus",
+            Self::Iec104 => "iec104",
         }
     }
 
@@ -46,12 +48,13 @@ mod tests {
         match id {
             ProtocolId::Dnp3 => 0,
             ProtocolId::Modbus => 1,
+            ProtocolId::Iec104 => 2,
         }
     }
 
     #[test]
     fn all_lists_every_variant_once() {
-        assert_eq!(ProtocolId::ALL.len(), 2);
+        assert_eq!(ProtocolId::ALL.len(), 3);
         for (index, id) in ProtocolId::ALL.into_iter().enumerate() {
             assert_eq!(position(id), index);
         }

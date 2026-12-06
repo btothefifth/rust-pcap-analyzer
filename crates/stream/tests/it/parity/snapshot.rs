@@ -457,6 +457,36 @@ fn applications(facts: &mut Facts, analysis: &Analysis, flows: &[FlowId]) {
                     issue(facts, &scope, "modbus", found.code);
                 }
             }
+            ApplicationData::Iec104(result) => {
+                if !result.messages.is_empty() {
+                    let messages = result
+                        .messages
+                        .iter()
+                        .map(|message| {
+                            let asdu = message.asdu();
+                            Iec104Message {
+                                offset: message.stream_offset(),
+                                sha256: sha256::digest(message.raw().data()),
+                                format: message.format().to_owned(),
+                                type_id: asdu.map(|a| a.type_id),
+                                cause: asdu.map(|a| a.cause),
+                                common_address: asdu.map(|a| a.common_address),
+                                class: message.class().as_str().to_owned(),
+                                boundary_verified: message.boundary_verified(),
+                            }
+                        })
+                        .collect();
+                    put(
+                        facts,
+                        Facet::Iec104Messages,
+                        Subject::Scope(scope.clone()),
+                        Value::Iec104Messages(messages),
+                    );
+                }
+                for found in &result.issues {
+                    issue(facts, &scope, "iec104", found.code);
+                }
+            }
             ApplicationData::Failed(error) | ApplicationData::DecodeFailed { error, .. } => {
                 issue(facts, &scope, application.protocol, &error_kind(error));
             }
@@ -505,6 +535,13 @@ fn resolve(analysis: &Analysis, reference: &EngineRef) -> (String, MessageRef) {
                 },
             )
         }
+        ApplicationData::Iec104(result) => {
+            let message = &result.messages[reference.message];
+            (
+                pcap_evidence_protocols::iec104::pairing::key_string(message),
+                message_ref(application.direction, message.raw()),
+            )
+        }
         other => panic!("snapshot view: transaction refers to {other:?}"),
     }
 }
@@ -528,6 +565,7 @@ fn transactions(facts: &mut Facts, analysis: &Analysis, flows: &[FlowId]) {
         let facet = match transaction.protocol {
             "modbus" => Facet::ModbusPair,
             "dnp3" => Facet::Dnp3Pair,
+            "iec104" => Facet::Iec104Pair,
             other => panic!("snapshot view: transaction protocol {other}"),
         };
         put(

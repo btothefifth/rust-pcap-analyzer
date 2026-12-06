@@ -361,6 +361,10 @@ fn snapshot_fields(
                     P::array(config.modbus_ports.iter().map(move |p| J::from(*p))),
                 ),
                 (
+                    "iec104_ports",
+                    P::array(config.iec104_ports.iter().map(move |p| J::from(*p))),
+                ),
+                (
                     "limits",
                     P::object([
                         ("input_bytes", J::int(limits.max_input_bytes).into()),
@@ -560,6 +564,7 @@ fn snapshot_fields(
                                     })),
                                 ),
                             ]),
+                            ApplicationData::Iec104(i) => iec104_data(i, include_payload, limits),
                         };
                         P::object([
                             ("id", J::int(index).into()),
@@ -970,6 +975,94 @@ fn dnp3_data<'a>(
                             pcap_evidence_protocols::report::Limits::from_capture(limits),
                         )
                         .into(),
+                    ),
+                ])
+            })),
+        ),
+    ])
+}
+
+fn iec104_data<'a>(
+    i: &'a pcap_evidence_protocols::iec104::Iec104Result,
+    include_payload: bool,
+    limits: &'a pcap_evidence_core::Limits,
+) -> P<'a> {
+    use pcap_evidence_protocols::iec104::{self, Control};
+    P::object([
+        (
+            "issues",
+            P::array(i.issues.iter().map(move |issue| {
+                P::object([
+                    ("stream_offset", issue.stream_offset.to_string().into()),
+                    ("code", issue.code.into()),
+                    ("raw", evidence(&issue.raw, include_payload)),
+                ])
+            })),
+        ),
+        (
+            "messages",
+            P::array(i.messages.iter().map(move |message| {
+                let (send_seq, recv_seq, u_fn, u_fn_name) = match message.control() {
+                    Control::I { send, receive } => (Some(send), Some(receive), None, None),
+                    Control::S { receive } => (None, Some(receive), None, None),
+                    Control::U { function } => (
+                        None,
+                        None,
+                        Some(function),
+                        Some(iec104::u_function_name(function)),
+                    ),
+                };
+                let asdu = message.asdu();
+                P::object([
+                    ("stream_offset", message.stream_offset().to_string().into()),
+                    ("format", message.format().into()),
+                    ("send_sequence", send_seq.map_or(J::Null, J::from).into()),
+                    ("receive_sequence", recv_seq.map_or(J::Null, J::from).into()),
+                    ("u_function", u_fn.map_or(J::Null, J::from).into()),
+                    ("u_function_name", u_fn_name.map_or(J::Null, J::from).into()),
+                    ("type_id", asdu.map_or(J::Null, |a| a.type_id.into()).into()),
+                    (
+                        "type_name",
+                        asdu.map_or(J::Null, |a| iec104::type_name(a.type_id).into())
+                            .into(),
+                    ),
+                    ("cause", asdu.map_or(J::Null, |a| a.cause.into()).into()),
+                    (
+                        "cause_name",
+                        asdu.map_or(J::Null, |a| iec104::cause_name(a.cause).into())
+                            .into(),
+                    ),
+                    (
+                        "negative_confirm",
+                        asdu.map_or(J::Null, |a| a.negative_confirm.into()).into(),
+                    ),
+                    ("test", asdu.map_or(J::Null, |a| a.test.into()).into()),
+                    (
+                        "originator",
+                        asdu.map_or(J::Null, |a| a.originator.into()).into(),
+                    ),
+                    (
+                        "common_address",
+                        asdu.map_or(J::Null, |a| a.common_address.into()).into(),
+                    ),
+                    (
+                        "object_count",
+                        asdu.map_or(J::Null, |a| a.object_count.into()).into(),
+                    ),
+                    (
+                        "sequential",
+                        asdu.map_or(J::Null, |a| a.sequential.into()).into(),
+                    ),
+                    ("class", message.class().as_str().into()),
+                    ("boundary_verified", message.boundary_verified().into()),
+                    ("raw", evidence(message.raw(), include_payload)),
+                    (
+                        "semantic_subset",
+                        message
+                            .semantic_subset(pcap_evidence_protocols::report::Limits::from_capture(
+                                limits,
+                            ))
+                            .into(),
                     ),
                 ])
             })),

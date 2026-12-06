@@ -33,6 +33,7 @@ pcap-stream analyze CAPTURE|- [--output NEW.ndjson] [--run-id ID] [OPTIONS]
   --fragment-bytes N        Retained fragment payload budget across namespaces.
   --dnp3-port N[,N...]      First occurrence replaces defaults; repeats append.
   --modbus-port N[,N...]    Same semantics in both CLIs and the library.
+  --iec104-port N[,N...]    Same semantics in both CLIs and the library.
   --allow-port-hints        Fall back to configured industrial ports if no probe matches.
   --overlap reject|first|last
   --strict-checksums
@@ -87,7 +88,7 @@ fn parse(args: &[String]) -> Result<Args> {
             args[i].as_str()
         };
         let first = seen.insert(flag.to_owned());
-        if !first && !["--dnp3-port", "--modbus-port"].contains(&flag) {
+        if !first && !["--dnp3-port", "--modbus-port", "--iec104-port"].contains(&flag) {
             return Err(usage("duplicate option"));
         }
         let switch = [
@@ -138,6 +139,7 @@ fn parse(args: &[String]) -> Result<Args> {
             "--correlation-checks" => c.base.limits.max_correlation_checks = number(value)?,
             "--dnp3-port" => extend_ports(&mut c.base.dnp3_ports, value, first)?,
             "--modbus-port" => extend_ports(&mut c.base.modbus_ports, value, first)?,
+            "--iec104-port" => extend_ports(&mut c.base.iec104_ports, value, first)?,
             "--evidence" => c.base.parse_mode = ParseMode::Evidence,
             "--strict-checksums" => c.base.checksum_policy = ChecksumPolicy::RequireValid,
             "--include-payload" => c.include_payload = true,

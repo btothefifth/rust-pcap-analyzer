@@ -34,6 +34,7 @@ OPTIONS
   --require-clean        analyze: exit 4 if any diagnosed degradation; still emit report.
   --dnp3-port N          analyze: repeat or CSV; first replaces default 20000.
   --modbus-port N        analyze: repeat or CSV; first replaces default 502.
+  --iec104-port N        analyze: repeat or CSV; first replaces default 2404.
   --tunnel-depth N       analyze: decode up to N (1-16, default 4) tunnels; 0 decodes none.
   --index PATH           verify-index/packet: fully verify source + sidecar semantics.
   --frame N              packet: 1-based packet ordinal, NOT PCAPNG block ordinal.
@@ -86,7 +87,7 @@ fn parse_args(args: Vec<String>) -> Result<Args> {
             other => other,
         };
         let first_occurrence = seen.insert(flag.to_owned());
-        if !first_occurrence && !["--dnp3-port", "--modbus-port"].contains(&flag) {
+        if !first_occurrence && !["--dnp3-port", "--modbus-port", "--iec104-port"].contains(&flag) {
             return Err(usage("duplicate option"));
         }
         let needs_value = [
@@ -98,6 +99,7 @@ fn parse_args(args: Vec<String>) -> Result<Args> {
             "--overlap",
             "--dnp3-port",
             "--modbus-port",
+            "--iec104-port",
             "--tunnel-depth",
         ]
         .contains(&flag);
@@ -116,6 +118,7 @@ fn parse_args(args: Vec<String>) -> Result<Args> {
             "--require-clean",
             "--dnp3-port",
             "--modbus-port",
+            "--iec104-port",
             "--tunnel-depth",
         ]
         .contains(&flag)
@@ -171,6 +174,13 @@ fn parse_args(args: Vec<String>) -> Result<Args> {
             "--modbus-port" => {
                 pcap_evidence::cli_ports::extend_ports(
                     &mut out.config.modbus_ports,
+                    value,
+                    first_occurrence,
+                )?;
+            }
+            "--iec104-port" => {
+                pcap_evidence::cli_ports::extend_ports(
+                    &mut out.config.iec104_ports,
                     value,
                     first_occurrence,
                 )?;

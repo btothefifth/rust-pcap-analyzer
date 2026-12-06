@@ -155,6 +155,45 @@ def fixtures():
             bad[8] ^= 1
             packets.append(tcp(bytes(bad), 5001, 1001 + len(req), 0x18, reverse=True, port=20000))
         result["dnp3_split_" + mode + ".pcap"] = pcap(packets)
+    # Multi-frame IEC 104 session on port 2404: STARTDT act/con, C_IC_NA_1
+    # interrogation act/actcon/response/actterm, C_SC_NA_1 command act/actcon,
+    # M_ST_NA_1 step position, M_BO_NA_1 bitstring, M_ME_TF_1 float32+CP56,
+    # S-frame ack, and TESTFR act/con.
+    iec_packets = handshake(2404)
+    iec_seq = [1001, 5001]
+    iec_frames = [
+        (0, bytes.fromhex("680407000000")),  # STARTDT act
+        (1, bytes.fromhex("68040b000000")),  # STARTDT con
+        # C_IC_NA_1 (type 100), COT=6 (act), CA=1, IOA=0, QOI=20
+        (0, bytes.fromhex("680e0000000064010600010000000014")),
+        # C_IC_NA_1, COT=7 (actcon)
+        (1, bytes.fromhex("680e0000020064010700010000000014")),
+        # M_SP_NA_1 (type 1), SQ=1 count=2, COT=20, CA=1, IOA=100, vals=[0x01, 0x00]
+        (1, bytes.fromhex("680f020002000182140001006400000100")),
+        # C_IC_NA_1, COT=10 (actterm)
+        (1, bytes.fromhex("680e0400020064010a00010000000014")),
+        # C_SC_NA_1 (type 45), COT=6 (act), CA=1, IOA=500, SCO=0x01
+        (0, bytes.fromhex("680e020006002d0106000100f4010001")),
+        # C_SC_NA_1, COT=7 (actcon)
+        (1, bytes.fromhex("680e060004002d0107000100f4010001")),
+        # M_ST_NA_1 (type 5), COT=3 (spont), CA=1, IOA=200, VTI=0xff (-1, transient), QDS=0
+        (1, bytes.fromhex("680f08000400050103000100c80000ff00")),
+        # M_BO_NA_1 (type 7), COT=3, CA=1, IOA=201, BSI=0x01020304, QDS=0
+        (1, bytes.fromhex("68120a000400070103000100c900000403020100")),
+        # M_ME_TF_1 (type 36), COT=3, CA=1, IOA=202, float=1.0 (0000803f), QDS=0, CP56Time2a
+        (1, bytes.fromhex("68190c000400240103000100ca00000000803f00e8030a0c05061a")),
+        # S-frame ack
+        (0, bytes.fromhex("680401000e00")),
+        # TESTFR act / con
+        (0, bytes.fromhex("680443000000")),
+        (1, bytes.fromhex("680483000000")),
+    ]
+    for side, apdu in iec_frames:
+        iec_packets.append(
+            tcp(apdu, iec_seq[side], iec_seq[1 - side], 0x18, reverse=bool(side), port=2404)
+        )
+        iec_seq[side] += len(apdu)
+    result["iec104_session.pcap"] = pcap(iec_packets)
     return result
 
 

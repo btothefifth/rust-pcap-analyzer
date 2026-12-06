@@ -69,6 +69,7 @@
         "idle_timeout_ns",
         "dnp3_ports",
         "modbus_ports",
+        "iec104_ports",
         "limits"
       ],
       "properties": {
@@ -101,6 +102,12 @@
           }
         },
         "modbus_ports": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/u16"
+          }
+        },
+        "iec104_ports": {
           "type": "array",
           "items": {
             "$ref": "#/$defs/u16"
@@ -253,6 +260,9 @@
               },
               {
                 "$ref": "#/$defs/modbus_data"
+              },
+              {
+                "$ref": "#/$defs/iec104_data"
               },
               {
                 "$ref": "#/$defs/failed"
@@ -1718,6 +1728,201 @@
                         }
                       }
                     ]
+                  }
+                ]
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "iec104_data": {
+      "type": "object",
+      "required": [
+        "issues",
+        "messages"
+      ],
+      "properties": {
+        "issues": {
+          "$ref": "#/$defs/issues"
+        },
+        "messages": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "stream_offset",
+              "format",
+              "send_sequence",
+              "receive_sequence",
+              "u_function",
+              "u_function_name",
+              "type_id",
+              "type_name",
+              "cause",
+              "cause_name",
+              "negative_confirm",
+              "test",
+              "originator",
+              "common_address",
+              "object_count",
+              "sequential",
+              "class",
+              "boundary_verified",
+              "raw",
+              "semantic_subset"
+            ],
+            "properties": {
+              "stream_offset": {
+                "$ref": "#/$defs/dec"
+              },
+              "format": {
+                "enum": [
+                  "I",
+                  "S",
+                  "U"
+                ]
+              },
+              "send_sequence": {
+                "anyOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/$defs/u16"
+                  }
+                ]
+              },
+              "receive_sequence": {
+                "anyOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/$defs/u16"
+                  }
+                ]
+              },
+              "u_function": {
+                "anyOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/$defs/u8"
+                  }
+                ]
+              },
+              "u_function_name": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "type_id": {
+                "anyOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/$defs/u8"
+                  }
+                ]
+              },
+              "type_name": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "cause": {
+                "anyOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/$defs/u8"
+                  }
+                ]
+              },
+              "cause_name": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "negative_confirm": {
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "test": {
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "originator": {
+                "anyOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/$defs/u8"
+                  }
+                ]
+              },
+              "common_address": {
+                "anyOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/$defs/u16"
+                  }
+                ]
+              },
+              "object_count": {
+                "anyOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/$defs/u8"
+                  }
+                ]
+              },
+              "sequential": {
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "class": {
+                "type": "string"
+              },
+              "boundary_verified": {
+                "type": "boolean"
+              },
+              "raw": {
+                "$ref": "#/$defs/evidence"
+              },
+              "semantic_subset": {
+                "allOf": [
+                  {
+                    "$ref": "#/$defs/nested"
+                  },
+                  {
+                    "properties": {
+                      "schema": {
+                        "enum": [
+                          "pcap-evidence.semantic-subset.v2"
+                        ]
+                      }
+                    }
                   }
                 ]
               }

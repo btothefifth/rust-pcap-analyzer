@@ -170,6 +170,10 @@ impl StreamConfig {
                 Json::array(self.base.modbus_ports.iter().copied().map(Json::from)),
             ),
             (
+                "iec104_ports",
+                Json::array(self.base.iec104_ports.iter().copied().map(Json::from)),
+            ),
+            (
                 "container_limits",
                 Json::object([
                     (
