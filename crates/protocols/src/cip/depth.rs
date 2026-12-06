@@ -106,8 +106,8 @@ pub fn path(b: &[u8], base: usize, l: &Limits) -> Result<Json> {
     }
     Ok(Json::Array(out))
 }
-/// Whether a request path addresses the Connection Manager (class 0x06,
-/// instance 1) with 8-, 16- or 32-bit logical segments. Service 0x52 is
+/// Whether a request path is exactly the Connection Manager (class 0x06,
+/// instance 1) in 8-, 16- or 32-bit logical segments. Service 0x52 is
 /// Unconnected Send only there; on other objects it is object-specific (on a
 /// Logix tag, Read Tag Fragmented).
 fn connection_manager(path: &[u8]) -> bool {
@@ -123,7 +123,7 @@ fn connection_manager(path: &[u8]) -> bool {
         at = start + width;
         Some(bytes.iter().rev().fold(0, |n, b| (n << 8) | u32::from(*b)))
     };
-    logical(0x20) == Some(6) && logical(0x24) == Some(1)
+    logical(0x20) == Some(6) && logical(0x24) == Some(1) && at == path.len()
 }
 
 pub fn message(b: &[u8], base: usize, l: &Limits) -> Result<Json> {
@@ -569,6 +569,14 @@ mod tests {
         let encoded = json.encode();
         assert!(!encoded.contains("unconnected_send"), "{encoded}");
         assert!(encoded.contains("\"service\":82"), "{encoded}");
+        // A Connection Manager path that goes on to an attribute is not
+        // Unconnected Send.
+        let mut attribute = vec![0x52, 0x03, 0x20, 0x06, 0x24, 0x01, 0x30, 0x01];
+        attribute.extend_from_slice(&msg[6..]);
+        assert!(!message(&attribute, 0, &Limits::default())
+            .unwrap()
+            .encode()
+            .contains("\"unconnected_send\""));
         // 16-bit logical segments name the Connection Manager too.
         let mut wide = vec![0x52, 0x04, 0x21, 0x00, 0x06, 0x00, 0x25, 0x00, 0x01, 0x00];
         wide.extend_from_slice(&msg[6..]);

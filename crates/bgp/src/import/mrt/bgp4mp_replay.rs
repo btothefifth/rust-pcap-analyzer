@@ -151,8 +151,10 @@ impl ReplayState {
             limits,
             &mut undo,
         );
-        if result.is_err() {
-            undo.restore(self);
+        match &result {
+            // The record, and the replaced values it kept alive, go now.
+            Ok(_) => self.continuity_retained -= undo.held,
+            Err(_) => undo.restore(self),
         }
         result
     }
@@ -223,13 +225,16 @@ impl ReplayState {
                     .checked_add(crate::budget::json_memory(&partition.json()))
                     .and_then(|n| n.checked_add(context.session.len()))
                     .ok_or_else(|| Error::limit("bgp_mrt_continuity_retained"))?;
-                self.admit_continuity_retained(old_bytes, bytes, limits, &mut work)?;
+                // A replaced context stays alive in `undo` until the call
+                // ends, so it stays charged until then.
+                self.admit_continuity_retained(0, bytes, limits, &mut work)?;
                 charge_cut_work(&mut work, bytes)?;
                 if old_bytes == 0 {
                     discovered = Some((context.session.clone(), partition.clone()));
                     self.continuity_context_count += 1;
                 }
-                self.continuity_retained = self.continuity_retained - old_bytes + bytes;
+                self.continuity_retained += bytes;
+                undo.held += old_bytes;
                 let replaced = self
                     .continuity_contexts
                     .entry(context.session.clone())
@@ -242,9 +247,24 @@ impl ReplayState {
                     .continuity_generation
                     .is_some_and(|old| old != next)
                 {
+                    let count = self
+                        .continuity_contexts
+                        .get(session)
+                        .map_or(0, BTreeMap::len);
+                    let held = count
+                        .checked_mul(std::mem::size_of::<u64>())
+                        .and_then(|n| n.checked_add(session.len()))
+                        .ok_or_else(|| Error::limit("bgp_mrt_continuity_retained"))?;
+                    self.admit_continuity_retained(0, held, limits, &mut work)?;
+                    self.continuity_retained += held;
+                    undo.held += held;
                     if let Some(partitions) = self.continuity_contexts.get_mut(session) {
+                        let mut previous = Vec::new();
+                        previous
+                            .try_reserve_exact(count)
+                            .map_err(|_| Error::limit("bgp_mrt_continuity_retained"))?;
                         let generations =
-                            &mut undo.generations.insert((session.to_owned(), Vec::new())).1;
+                            &mut undo.generations.insert((session.to_owned(), previous)).1;
                         for (context, _) in partitions.values_mut() {
                             charge_cut_work(&mut work, session.len() + 1)?;
                             generations.push(context.generation);
@@ -254,7 +274,8 @@ impl ReplayState {
                     for direction in [None, Some(0), Some(1)] {
                         let key = (session.to_owned(), direction);
                         if let Some(old) = self.pending_cuts.remove(&key) {
-                            self.continuity_retained -= old.retained_bytes(session);
+                            // Charged until the call ends: `undo` keeps it.
+                            undo.held += old.retained_bytes(session);
                             undo.removed_pending.push((key, old));
                         }
                     }
@@ -641,6 +662,9 @@ type ContinuityEntry = (ImportContext, usize);
 struct ContinuityUndo {
     count: usize,
     retained: usize,
+    /// Bytes this record keeps alive (replaced contexts and cuts, prior
+    /// generations), charged in `continuity_retained` until the call ends.
+    held: usize,
     /// The partition inserted for the record's session and the value it replaced.
     context: Option<(String, ImportPartition, Option<ContinuityEntry>)>,
     /// The session's partition generations before an advance, in map order.
@@ -1793,8 +1817,7 @@ fn resolve_session(
         .try_reserve(1)
         .map_err(|_| Error::limit("bgp_mrt_active_sessions"))?;
     let index = state.sessions.len();
-    let mut index_charge =
-        id.len() + std::mem::size_of::<(String, usize)>() + std::mem::size_of::<usize>();
+    let mut index_charge = id.len() + std::mem::size_of::<(String, usize)>();
     if !state.session_buckets.contains_key(&bucket_key) {
         let (a, b, _, c, d) = &bucket_key;
         index_charge += a.len()
@@ -1803,7 +1826,6 @@ fn resolve_session(
             + d.len()
             + std::mem::size_of::<(SessionBucketKey, Vec<usize>)>();
     }
-    state.index_retained = state.index_retained.saturating_add(index_charge);
     state.sessions.push(ImportedSession {
         id: id.clone(),
         identity: incoming,
@@ -1811,11 +1833,13 @@ fn resolve_session(
         ..ImportedSession::default()
     });
     state.session_index.insert(id, index);
-    state
-        .session_buckets
-        .entry(bucket_key)
-        .or_default()
-        .push(index);
+    // A bucket is charged by its allocated slots, which grow one at a time.
+    let bucket = state.session_buckets.entry(bucket_key).or_default();
+    let slots = bucket.capacity();
+    bucket.reserve_exact(1);
+    bucket.push(index);
+    index_charge += (bucket.capacity() - slots) * std::mem::size_of::<usize>();
+    state.index_retained = state.index_retained.saturating_add(index_charge);
     state.sync_session_retained(index);
     Ok(SessionResolution::Selected(index))
 }
@@ -2677,6 +2701,21 @@ mod continuity_budget_tests {
             state.index_retained, charged,
             "a known session adds nothing"
         );
+        let slots: usize = state.session_buckets.values().map(Vec::capacity).sum();
+        let keys: usize = state
+            .session_buckets
+            .keys()
+            .map(|(a, b, _, c, d)| a.len() + b.len() + c.len() + d.len())
+            .sum();
+        assert_eq!(
+            charged,
+            id_len
+                + std::mem::size_of::<(String, usize)>()
+                + keys
+                + std::mem::size_of::<(SessionBucketKey, Vec<usize>)>()
+                + slots * std::mem::size_of::<usize>(),
+            "every allocated bucket slot is charged"
+        );
     }
 
     fn continuity_state(state: &ReplayState) -> String {
@@ -2736,6 +2775,54 @@ mod continuity_budget_tests {
             assert_eq!(continuity_state(&state), after);
         }
         assert!(refused > 0);
+    }
+
+    #[test]
+    fn a_replaced_context_stays_charged_until_the_call_ends() {
+        fn cuts(
+            state: &mut ReplayState,
+            batch: &MrtBatch,
+            event: &Bgp4mpEvent,
+            limits: &Limits,
+        ) -> Result<(Vec<ImportContinuityCut>, usize)> {
+            state.continuity_cuts(batch, 0, &batch.records[0], event, None, limits)
+        }
+        let (batch, mut state, event) = fixture();
+        let (first, _) = cuts(&mut state, &batch, &event, &Limits::default()).unwrap();
+        let settled = state.retained_bytes(&Limits::default()).unwrap();
+        let context = state
+            .continuity_contexts
+            .values()
+            .next()
+            .unwrap()
+            .values()
+            .next()
+            .unwrap()
+            .1;
+        let cut = context + first[0].record_id.len() + first[0].reason.len();
+        // The same record again replaces its context with an equal one: both
+        // are alive while the call runs.
+        let peak = settled + context + cut;
+        for cap in [peak - 1, peak] {
+            let mut state = {
+                let (batch, mut state, event) = fixture();
+                cuts(&mut state, &batch, &event, &Limits::default()).unwrap();
+                state
+            };
+            let before = continuity_state(&state);
+            let result = cuts(
+                &mut state,
+                &batch,
+                &event,
+                &Limits {
+                    retained_bytes: cap,
+                    ..Limits::default()
+                },
+            );
+            assert_eq!(result.is_ok(), cap == peak, "cap={cap} peak={peak}");
+            assert_eq!(continuity_state(&state), before);
+            assert_eq!(state.retained_bytes(&Limits::default()).unwrap(), settled);
+        }
     }
 
     #[test]

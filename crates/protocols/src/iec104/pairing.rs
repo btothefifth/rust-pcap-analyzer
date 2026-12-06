@@ -197,12 +197,16 @@ impl Pairing for Iec104Pairing {
         } else {
             Err(Single::CaptureScopeInvalid)
         };
+        // An incomplete command still names its key: it competes with that
+        // key's group, so a confirmation is not paired past it or reported
+        // as having no request.
+        let counterpart = capture.is_none() || !message.complete();
         Ok(Admission {
             key,
             side: Some(side),
             admitted,
             capture,
-            counterpart: capture.is_none(),
+            counterpart,
         })
     }
 

@@ -1259,45 +1259,51 @@ fn validate_imported_occurrence_values(
                 }
                 None
             }
+            14 | 15
+                if text(member(range, "interpretation")?)?
+                    == "opaque_family_capability_or_add_path_layout" =>
+            {
+                // A value the producer could not read under its family,
+                // capability or ADD-PATH context is recorded as its family
+                // and digest.
+                if value.len() < 3 {
+                    return Err(identity_attribute_mismatch("multiprotocol raw family"));
+                }
+                Some(Json::object([
+                    ("afi", u16::from_be_bytes([value[0], value[1]]).into()),
+                    ("safi", value[2].into()),
+                    ("sha256", text(member(range, "sha256")?)?.into()),
+                ]))
+            }
             14 | 15 => {
-                // The shared-attribute layout (route-evidence.v3) records an MP
-                // value as its next hop and prefix count
-                // (`compact_mp_decoded`); the v2 layout records every prefix.
-                let compact = matches!(decoded, Json::Object(_))
-                    && optional_member(decoded, "prefix_count")?.is_some();
-                let known = compact
-                    || if code == 14 {
-                        optional_member(decoded, "next_hop")?.is_some()
-                    } else {
-                        matches!(decoded, Json::Array(_))
-                    };
-                if known {
-                    let mut matched = false;
-                    for add_path in [false, true] {
-                        match crate::wire::source_mp_value(&value, code, add_path, limits) {
-                            Ok(source) => {
-                                let projected = if compact {
-                                    crate::render::route_evidence_v2::compact_mp_decoded(
+                // A decoded value records every prefix (route-evidence.v2) or
+                // the next hop and prefix count (v3, `compact_mp_decoded`).
+                // Either must be the raw value read with or without ADD-PATH;
+                // a limit reached by one reading does not refuse the other.
+                let mut matched = false;
+                let mut limited = None;
+                for add_path in [false, true] {
+                    match crate::wire::source_mp_value(&value, code, add_path, limits) {
+                        Ok(source) => {
+                            matched |= canonical(&source) == canonical(decoded)
+                                || canonical(
+                                    &crate::render::route_evidence_v2::compact_mp_decoded(
                                         code, &source,
-                                    )
-                                } else {
-                                    source
-                                };
-                                matched |= canonical(&projected) == canonical(decoded)
-                            }
-                            Err(error)
-                                if error.code == pcap_evidence_core::ErrorCode::LimitExceeded =>
-                            {
-                                return Err(error)
-                            }
-                            Err(_) => {}
+                                    ),
+                                ) == canonical(decoded);
                         }
+                        Err(error)
+                            if error.code == pcap_evidence_core::ErrorCode::LimitExceeded =>
+                        {
+                            limited = Some(error);
+                        }
+                        Err(_) => {}
                     }
-                    if !matched {
-                        return Err(identity_attribute_mismatch(
-                            "multiprotocol raw value projection",
-                        ));
-                    }
+                }
+                if !matched {
+                    return Err(limited.unwrap_or_else(|| {
+                        identity_attribute_mismatch("multiprotocol raw value projection")
+                    }));
                 }
                 None
             }
@@ -1857,7 +1863,7 @@ mod tests {
 
     /// One imported MP occurrence at offset 23 of a message, as the importer
     /// records it, with `decoded` replaced by the given projection.
-    fn mp_range(code: u8, value: &[u8], decoded: Json) -> Json {
+    fn mp_range(code: u8, value: &[u8], decoded: Json, interpretation: &str) -> Json {
         let end = 23 + 4 + value.len();
         Json::object([
             ("type", Json::int(code)),
@@ -1876,12 +1882,23 @@ mod tests {
                 Json::object([("length_valid", Json::Bool(true))]),
             ),
             ("decoded", decoded),
+            ("interpretation", Json::string(interpretation)),
         ])
     }
 
+    fn check_with(
+        interpretation: &str,
+        code: u8,
+        value: &[u8],
+        decoded: Json,
+        limits: &Limits,
+    ) -> Result<()> {
+        let range = mp_range(code, value, decoded, interpretation);
+        validate_imported_occurrence_values(&[range], 23 + 4 + value.len(), limits)
+    }
+
     fn check(code: u8, value: &[u8], decoded: Json) -> Result<()> {
-        let range = mp_range(code, value, decoded);
-        validate_imported_occurrence_values(&[range], 23 + 4 + value.len(), &Limits::default())
+        check_with("decoded_subset", code, value, decoded, &Limits::default())
     }
 
     #[test]
@@ -1927,5 +1944,50 @@ mod tests {
             Json::object([("prefix_count", Json::int(1usize))])
         )
         .is_err());
+
+        // A value of neither form is not skipped.
+        assert!(check(15, &unreach, Json::object(Vec::<(&str, Json)>::new())).is_err());
+        assert!(check(14, &reach, Json::object(Vec::<(&str, Json)>::new())).is_err());
+
+        // An opaque value is its family and digest, and nothing else.
+        let opaque = "opaque_family_capability_or_add_path_layout";
+        let digest = sha256::hex(&sha256::digest(&unreach));
+        let family = |safi: u8| {
+            Json::object([
+                ("afi", Json::from(2u16)),
+                ("safi", Json::from(safi)),
+                ("sha256", Json::string(digest.clone())),
+            ])
+        };
+        check_with(opaque, 15, &unreach, family(1), &limits).unwrap();
+        assert!(check_with(opaque, 15, &unreach, family(2), &limits).is_err());
+        assert!(check_with(opaque, 15, &unreach, full, &limits).is_err());
+    }
+
+    #[test]
+    fn a_limit_in_one_add_path_reading_does_not_refuse_the_other() {
+        // MP_UNREACH with ADD-PATH: two IPv6 /48 prefixes, path ids 1 and 2.
+        // Read without ADD-PATH, each path id is a run of /0 prefixes.
+        let mut unreach = vec![0, 2, 1];
+        for id in 1..=2u8 {
+            unreach.extend_from_slice(&[0, 0, 0, id, 48, 0x20, 0x01, 0x0d, 0xb8, 0, id]);
+        }
+        let elements = (1..=16)
+            .find(|&elements| {
+                let limits = Limits {
+                    elements,
+                    ..Limits::default()
+                };
+                crate::wire::source_mp_value(&unreach, 15, false, &limits)
+                    .is_err_and(|e| e.code == pcap_evidence_core::ErrorCode::LimitExceeded)
+                    && crate::wire::source_mp_value(&unreach, 15, true, &limits).is_ok()
+            })
+            .expect("a limit only the plain reading reaches");
+        let limits = Limits {
+            elements,
+            ..Limits::default()
+        };
+        let decoded = crate::wire::source_mp_value(&unreach, 15, true, &limits).unwrap();
+        check_with("decoded_subset", 15, &unreach, decoded, &limits).unwrap();
     }
 }

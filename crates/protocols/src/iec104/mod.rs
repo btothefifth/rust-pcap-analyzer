@@ -760,14 +760,44 @@ mod tests {
             },
         ];
         let limits = Limits::default();
-        let mut budget = Budget::new(&limits);
-        let txs = transaction::correlate(&Iec104Pairing, &inputs, &[], |r| *r, &mut budget)
-            .expect("correlate");
+        let correlate = |inputs: &[Input<'_, Iec104Pairing, usize>]| {
+            let mut budget = Budget::new(&limits);
+            transaction::correlate(&Iec104Pairing, inputs, &[], |r| *r, &mut budget)
+                .expect("correlate")
+        };
+        let txs = correlate(&inputs);
         assert!(txs.iter().all(|t| t.verdict != Verdict::Pair));
         assert!(txs
             .iter()
             .any(|t| t.requests == [0]
                 && t.verdict == Verdict::Single(transaction::Single::Incomplete)));
+        // The confirmation is not reported as having no request.
+        assert!(txs
+            .iter()
+            .filter(|t| t.responses == [1])
+            .all(|t| t.verdict != Verdict::Orphan));
+
+        // Nor does a complete activation with the same key pair past it.
+        let complete = decode_apdu(
+            ev(
+                &[
+                    0x68, 0x0e, 0x00, 0x00, 0x00, 0x00, 45, 1, 6, 0, 1, 0, 5, 0, 0, 1,
+                ],
+                3,
+            ),
+            0,
+            true,
+        )
+        .unwrap();
+        let with_complete = [(0, &act, 0usize), (1, &actcon, 1), (0, &complete, 2)].map(
+            |(direction, message, reference)| Input {
+                context: dir(direction),
+                message,
+                reference,
+            },
+        );
+        let txs = correlate(&with_complete);
+        assert!(txs.iter().all(|t| t.verdict != Verdict::Pair), "{txs:?}");
     }
 
     #[test]
