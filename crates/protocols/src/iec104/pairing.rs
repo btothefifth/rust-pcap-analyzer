@@ -72,7 +72,7 @@ pub struct PairSummary {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Iec104Pairing;
 
-/// The canonical correlation key string for `message` (matching [`Key::fmt`]).
+/// The canonical correlation key string for `message` (matching [`Key`]'s `Display` format).
 pub fn key_string(message: &Iec104Message) -> String {
     match classify(message) {
         Some((key, _, _)) => key.to_string(),

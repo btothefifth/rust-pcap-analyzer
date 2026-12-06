@@ -97,9 +97,7 @@ QUOTING_LAYERS = ("icmp", "icmpv6", "sflow")
 IEC104_FORMAT = {"0x00000000": "I", "0x00000001": "S", "0x00000003": "U"}
 
 
-def tshark(
-    capture: Path, decode_as: tuple[str, ...] = ()
-) -> dict[int, dict[str, list[str]]]:
+def tshark(capture: Path, decode_as: tuple[str, ...] = ()) -> dict[int, dict[str, list[str]]]:
     command = ["tshark", "-r", "-"]
     for spec in decode_as:
         command += ["-d", spec]
@@ -263,9 +261,7 @@ def their_opcua_chunks(row: dict[str, list[str]]) -> list[tuple[str, str, int | 
     return out
 
 
-def compare(
-    capture: Path, bin_dir: Path, scratch: Path, decode_as: tuple[str, ...] = ()
-) -> dict:
+def compare(capture: Path, bin_dir: Path, scratch: Path, decode_as: tuple[str, ...] = ()) -> dict:
     theirs = tshark(capture, decode_as=decode_as)
     ours = snapshot(bin_dir, capture)
     # A fresh directory of this run's own: nothing already in the scratch
@@ -567,8 +563,7 @@ def main() -> int:
     args.scratch.mkdir(parents=True, exist_ok=True)
     decode_as = tuple(args.tshark_decode_as)
     reports = [
-        compare(capture, args.bin, args.scratch, decode_as=decode_as)
-        for capture in args.captures
+        compare(capture, args.bin, args.scratch, decode_as=decode_as) for capture in args.captures
     ]
     print(json.dumps(reports, indent=1))
     return 1 if any(report["differences"] for report in reports) else 0

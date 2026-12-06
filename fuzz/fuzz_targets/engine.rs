@@ -73,6 +73,14 @@ fuzz_target!(|data: &[u8]| {
                         check(message.raw());
                     }
                 }
+                ApplicationData::Iec104(i) => {
+                    for message in &i.messages {
+                        check(message.raw());
+                    }
+                    for issue in &i.issues {
+                        check(&issue.raw);
+                    }
+                }
                 ApplicationData::Failed(_) | ApplicationData::DecodeFailed { .. } => {}
             }
         }

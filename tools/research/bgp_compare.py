@@ -944,6 +944,16 @@ def _native_observation(row, *, per_field=False):
     # route evidence; neither arbitrary imports nor wire UPDATEs imply RIB
     # decoding. Semantic completeness remains a separate projection below.
     routes = observation.get("routes") if type(observation) is dict else None
+    shared_attrs = observation.get("shared_attributes") if type(observation) is dict else None
+
+    def _route_attrs(route: dict) -> dict | None:
+        if "attributes" in route:
+            return route["attributes"] if type(route["attributes"]) is dict else None
+        ref = route.get("attributes_ref")
+        if type(ref) is int and type(shared_attrs) is list and 0 <= ref < len(shared_attrs):
+            return shared_attrs[ref] if type(shared_attrs[ref]) is dict else None
+        return None
+
     if (
         status is None
         and event.get("kind") == "rib_entry"
@@ -956,7 +966,7 @@ def _native_observation(row, *, per_field=False):
             type(route) is dict
             and route.get("action") == "announce"
             and type(route.get("prefix")) is dict
-            and type(route.get("attributes")) is dict
+            and _route_attrs(route) is not None
             for route in routes
         )
     ):
