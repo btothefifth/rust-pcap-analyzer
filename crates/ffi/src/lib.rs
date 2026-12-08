@@ -8,7 +8,7 @@ use pcap_evidence::{
 use std::{
     collections::BTreeMap,
     panic::{catch_unwind, AssertUnwindSafe},
-    sync::{Mutex, OnceLock},
+    sync::{Mutex, OnceLock, PoisonError},
 };
 const OK: i32 = 0;
 const INVALID: i32 = 1;
@@ -34,12 +34,13 @@ static STATE: OnceLock<Mutex<State>> = OnceLock::new();
 fn guarded(f: impl FnOnce() -> i32) -> i32 {
     catch_unwind(AssertUnwindSafe(f)).unwrap_or(PANIC)
 }
+/// Runs `f` on the handle table. A panic in an earlier call leaves the table
+/// consistent (a handle is marked analysed before its analysis runs and gets
+/// output only on success), so a poisoned lock is recovered rather than
+/// disabling every handle for the rest of the process.
 fn access(f: impl FnOnce(&mut State) -> i32) -> i32 {
     let lock = STATE.get_or_init(|| Mutex::new(State::default()));
-    match lock.lock() {
-        Ok(mut state) => f(&mut state),
-        Err(_) => PANIC,
-    }
+    f(&mut lock.lock().unwrap_or_else(PoisonError::into_inner))
 }
 #[no_mangle]
 pub extern "C" fn pcap_abi_version() -> u32 {
@@ -229,6 +230,19 @@ mod tests {
         let mut id = 0;
         assert_eq!(unsafe { pcap_create(2, 4096, &mut id) }, OK);
         assert_eq!(unsafe { pcap_feed(id, [0u8; 3].as_ptr(), 3) }, LIMIT);
+        assert_eq!(pcap_destroy(id), OK);
+    }
+    #[test]
+    fn a_panic_while_the_handle_table_is_held_disables_no_handle() {
+        let table = STATE.get_or_init(|| Mutex::new(State::default()));
+        let _ = std::thread::spawn(move || {
+            let _held = table.lock();
+            panic!("poison the handle table");
+        })
+        .join();
+        assert!(table.is_poisoned());
+        let mut id = 0;
+        assert_eq!(unsafe { pcap_create(1024, 4096, &mut id) }, OK);
         assert_eq!(pcap_destroy(id), OK);
     }
 }
