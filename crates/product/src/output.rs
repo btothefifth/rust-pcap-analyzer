@@ -6,8 +6,64 @@ use pcap_evidence_core::{
 };
 use pcap_evidence_stream::{
     events::{Diagnostic, DiagnosticDetail, Network, Payload},
-    CapturedPacket, Event, EventKind, EventSink, EvidenceStatus,
+    CapturedPacket, Event, EventKind, EventSink, EvidenceStatus, NdjsonSink,
 };
+use std::io::Write;
+
+/// The encoding of an event stream, `--format ndjson|tlv`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EventFormat {
+    Ndjson,
+    Tlv,
+}
+
+impl EventFormat {
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "ndjson" => Some(Self::Ndjson),
+            "tlv" => Some(Self::Tlv),
+            _ => None,
+        }
+    }
+
+    /// The events file in a workspace.
+    pub fn file_name(self) -> &'static str {
+        match self {
+            Self::Ndjson => "events.ndjson",
+            Self::Tlv => "events.tlv",
+        }
+    }
+
+    /// Encode the events `body` emits to `writer` and finish the stream.
+    pub fn write<W: Write>(
+        self,
+        writer: W,
+        run: String,
+        max_event_bytes: usize,
+        body: impl FnOnce(&mut dyn EventSink) -> Result<()>,
+    ) -> Result<W> {
+        match self {
+            Self::Ndjson => {
+                let mut sink = NdjsonSink::new(writer, run, max_event_bytes)?;
+                body(&mut sink)?;
+                sink.finish()
+            }
+            #[cfg(feature = "binary")]
+            Self::Tlv => {
+                let mut sink = crate::tlv::TlvSink::new(writer, run, max_event_bytes)?;
+                body(&mut sink)?;
+                sink.finish()
+            }
+            #[cfg(not(feature = "binary"))]
+            Self::Tlv => Err(Error::new(
+                ErrorCode::Usage,
+                0,
+                "feature",
+                "binary feature disabled",
+            )),
+        }
+    }
+}
 /// Adds the product's supplementary observations to the stream's events. The
 /// link decoders run on the bytes each packet event carries (`emit_packet`);
 /// this sink never reads the source.

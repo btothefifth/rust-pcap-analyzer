@@ -45,8 +45,32 @@ JSON stdout may be piped; source files are never rewritten. Index verification s
 once; repeated packet access through the library's VerifiedIndex is then indexed.
 "#
 );
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Command {
+    Inspect,
+    Analyze,
+    Index,
+    VerifyIndex,
+    Packet,
+}
+impl Command {
+    fn from_name(name: &str) -> Option<Self> {
+        Some(match name {
+            "inspect" => Self::Inspect,
+            "analyze" => Self::Analyze,
+            "index" => Self::Index,
+            "verify-index" => Self::VerifyIndex,
+            "packet" => Self::Packet,
+            _ => return None,
+        })
+    }
+    /// Whether the command reads an index sidecar (`--index`, `--frame`).
+    fn reads_index(self) -> bool {
+        matches!(self, Self::VerifyIndex | Self::Packet)
+    }
+}
 struct Args {
-    command: String,
+    command: Command,
     input: PathBuf,
     output: Option<PathBuf>,
     index: Option<PathBuf>,
@@ -60,10 +84,7 @@ fn parse_args(args: Vec<String>) -> Result<Args> {
     if args.len() < 2 {
         return Err(usage("expected command and capture path; use --help"));
     }
-    let command = args[0].clone();
-    if !["inspect", "analyze", "index", "verify-index", "packet"].contains(&command.as_str()) {
-        return Err(usage("unknown command"));
-    }
+    let command = Command::from_name(&args[0]).ok_or_else(|| usage("unknown command"))?;
     let mut out = Args {
         command,
         input: args[1].clone().into(),
@@ -118,16 +139,14 @@ fn parse_args(args: Vec<String>) -> Result<Args> {
             "--tunnel-depth",
         ]
         .contains(&flag)
-            && out.command != "analyze"
+            && out.command != Command::Analyze
         {
             return Err(usage("analysis option used with a different command"));
         }
-        if ["--index", "--frame"].contains(&flag)
-            && !["verify-index", "packet"].contains(&out.command.as_str())
-        {
+        if ["--index", "--frame"].contains(&flag) && !out.command.reads_index() {
             return Err(usage("index lookup option used with a different command"));
         }
-        if flag == "--evidence" && !["inspect", "analyze"].contains(&out.command.as_str()) {
+        if flag == "--evidence" && !matches!(out.command, Command::Inspect | Command::Analyze) {
             return Err(usage("sidecars require strict parsing"));
         }
         i += 1;
@@ -164,18 +183,18 @@ fn parse_args(args: Vec<String>) -> Result<Args> {
             _ => return Err(usage("unknown option")),
         }
     }
-    if out.command == "index" && out.output.is_none() {
+    if out.command == Command::Index && out.output.is_none() {
         return Err(usage(
             "index requires -o; binary output is not sent to stdout",
         ));
     }
-    if ["verify-index", "packet"].contains(&out.command.as_str()) && out.index.is_none() {
+    if out.command.reads_index() && out.index.is_none() {
         return Err(usage("--index is required"));
     }
-    if out.command == "packet" && out.frame.is_none() {
+    if out.command == Command::Packet && out.frame.is_none() {
         return Err(usage("--frame is required"));
     }
-    if out.command == "verify-index" && out.frame.is_some() {
+    if out.command == Command::VerifyIndex && out.frame.is_some() {
         return Err(usage("verify-index does not accept --frame"));
     }
     out.config.validate()?;
@@ -198,8 +217,8 @@ fn write_report(line: &str, path: Option<&Path>) -> Result<()> {
 }
 fn run(args: Args) -> Result<Exit> {
     let input = read_bounded(&args.input, args.config.limits.max_input_bytes)?;
-    match args.command.as_str() {
-        "inspect" => emit(
+    match args.command {
+        Command::Inspect => emit(
             report::inspect(
                 &input,
                 args.config.limits,
@@ -208,7 +227,7 @@ fn run(args: Args) -> Result<Exit> {
             )?,
             args.output.as_deref(),
         )?,
-        "analyze" => {
+        Command::Analyze => {
             let mut analysis = engine::analyze(&input, args.config)?;
             if let Some(path) = args.labels {
                 let raw = read_bounded(&path, 16 * 1024 * 1024)?;
@@ -224,7 +243,7 @@ fn run(args: Args) -> Result<Exit> {
                 return Ok(Exit::Rejected);
             }
         }
-        "index" => {
+        Command::Index => {
             let index = Index::build(&input, args.config.limits)?;
             write_new(
                 args.output
@@ -233,7 +252,7 @@ fn run(args: Args) -> Result<Exit> {
                 &index.encode()?,
             )?;
         }
-        "verify-index" | "packet" => {
+        Command::VerifyIndex | Command::Packet => {
             let max_index = args
                 .config
                 .limits
@@ -248,7 +267,7 @@ fn run(args: Args) -> Result<Exit> {
                 max_index,
             )?;
             let index = VerifiedIndex::load(&input, &bytes, args.config.limits)?;
-            let value = if args.command == "packet" {
+            let value = if args.command == Command::Packet {
                 let frame = args.frame.ok_or_else(|| usage("missing frame"))?;
                 let data = index.packet(frame)?;
                 Json::object([
@@ -275,7 +294,6 @@ fn run(args: Args) -> Result<Exit> {
             };
             emit(value, args.output.as_deref())?;
         }
-        _ => return Err(usage("unknown command")),
     }
     Ok(Exit::Success)
 }

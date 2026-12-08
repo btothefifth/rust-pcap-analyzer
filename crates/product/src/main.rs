@@ -5,8 +5,12 @@ use pcap_evidence_core::{
     json::Json,
     publish::{write_new_with, ByteBudget},
 };
-use pcap_evidence_product::{output::ProductSink, protocols::Protocol, registry, Result};
-use pcap_evidence_stream::{analyze_reader, NdjsonSink, StreamConfig};
+use pcap_evidence_product::{
+    output::{EventFormat, ProductSink},
+    protocols::Protocol,
+    registry, Result,
+};
+use pcap_evidence_stream::{analyze_reader, StreamConfig};
 use std::{
     fs::File,
     io::{self, BufReader, BufWriter, Write},
@@ -18,7 +22,7 @@ struct Args {
     input: PathBuf,
     output: Option<PathBuf>,
     profile: String,
-    format: String,
+    format: EventFormat,
     run: String,
     max_packets: u64,
     max_output: u64,
@@ -32,7 +36,7 @@ fn args(v: &[String]) -> Result<Args> {
         input: PathBuf::from(&v[1]),
         output: None,
         profile: "ics-full".into(),
-        format: "ndjson".into(),
+        format: EventFormat::Ndjson,
         run: "analysis".into(),
         max_packets: u64::MAX,
         // AD-9: no default above 1 GiB; `--max-output-bytes` raises it.
@@ -73,7 +77,9 @@ fn args(v: &[String]) -> Result<Args> {
             "--allow-port-hints" => a.c.allow_port_hints = true,
             "--output" => a.output = Some(value.into()),
             "--profile" => a.profile = value.into(),
-            "--format" => a.format = value.into(),
+            "--format" => {
+                a.format = EventFormat::from_name(value).ok_or_else(|| usage("invalid format"))?
+            }
             "--run-id" => a.run = value.into(),
             "--max-packets" => {
                 a.max_packets = value.parse().map_err(|_| usage("invalid packet budget"))?
@@ -90,8 +96,8 @@ fn args(v: &[String]) -> Result<Args> {
             _ => return Err(usage("unknown option")),
         }
     }
-    if !["ndjson", "tlv"].contains(&a.format.as_str()) || a.max_packets == 0 || a.max_output == 0 {
-        return Err(usage("invalid format/budget"));
+    if a.max_packets == 0 || a.max_output == 0 {
+        return Err(usage("invalid budget"));
     }
     a.c.validate()?;
     Ok(a)
@@ -102,41 +108,18 @@ fn analyze(a: &Args, w: &mut dyn Write) -> Result<()> {
         return Err(usage("capture must be a regular file"));
     }
     let r = registry::registry(&a.c, &a.profile)?;
-    if a.format == "ndjson" {
-        let mut sink = NdjsonSink::new(w, a.run.clone(), a.c.max_event_bytes)?;
-        {
+    a.format
+        .write(w, a.run.clone(), a.c.max_event_bytes, |sink| {
             let mut product = ProductSink {
-                inner: &mut sink,
+                inner: sink,
                 packets: 0,
                 maximum: a.max_packets,
                 profile: a.profile.clone(),
                 emitted: 0,
             };
             analyze_reader(BufReader::new(input), a.c.clone(), &r, &mut product)?;
-        }
-        sink.finish()?;
-    } else {
-        #[cfg(feature = "binary")]
-        {
-            let mut sink =
-                pcap_evidence_product::tlv::TlvSink::new(w, a.run.clone(), a.c.max_event_bytes)?;
-            {
-                let mut product = ProductSink {
-                    inner: &mut sink,
-                    packets: 0,
-                    maximum: a.max_packets,
-                    profile: a.profile.clone(),
-                    emitted: 0,
-                };
-                analyze_reader(BufReader::new(input), a.c.clone(), &r, &mut product)?;
-            }
-            sink.finish()?;
-        }
-        #[cfg(not(feature = "binary"))]
-        {
-            return Err(usage("binary feature disabled"));
-        }
-    }
+            Ok(())
+        })?;
     Ok(())
 }
 fn publish(a: &Args, path: &Path) -> Result<()> {

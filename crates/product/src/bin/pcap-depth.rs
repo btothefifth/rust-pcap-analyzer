@@ -9,10 +9,10 @@ use pcap_evidence_core::{
 };
 use pcap_evidence_product::{
     deep::{self, sink::DeepSink, Context, Limits},
-    output::ProductSink,
+    output::{EventFormat, ProductSink},
     registry,
 };
-use pcap_evidence_stream::{analyze_reader, NdjsonSink, StreamConfig};
+use pcap_evidence_stream::{analyze_reader, StreamConfig};
 use std::{
     fs::{self, File},
     io::{BufReader, BufWriter, Read, Write},
@@ -86,7 +86,7 @@ fn analyze(v: &[String]) -> Result<()> {
     let workspace = Path::new(&v[3]);
     let input = Path::new(&v[1]);
     let mut context = Context::default();
-    let mut format = "ndjson";
+    let mut format = EventFormat::Ndjson;
     let mut max_index = 1024u64 * 1024 * 1024;
     // AD-9: no default above 1 GiB; the `--max-*-bytes` flags raise them.
     let mut max_output = 1024u64 * 1024 * 1024;
@@ -102,7 +102,10 @@ fn analyze(v: &[String]) -> Result<()> {
         match flag {
             "--format" => {
                 i += 1;
-                format = v.get(i).ok_or_else(usage)?.as_str();
+                format = v
+                    .get(i)
+                    .and_then(|name| EventFormat::from_name(name))
+                    .ok_or_else(usage)?;
             }
             "--ua-security-none" => context.ua_security_none = true,
             "--max-index-bytes" => {
@@ -125,11 +128,7 @@ fn analyze(v: &[String]) -> Result<()> {
         }
         i += 1;
     }
-    if !["ndjson", "tlv"].contains(&format)
-        || max_index < 64
-        || max_output == 0
-        || max_bgp_journal < 128
-    {
+    if max_index < 64 || max_output == 0 || max_bgp_journal < 128 {
         return Err(usage());
     }
     let f = File::open(input)?;
@@ -139,11 +138,7 @@ fn analyze(v: &[String]) -> Result<()> {
     fs::create_dir(workspace)?;
     // The receipt, staged last, is the workspace's commit marker.
     let mut staged = Staged::new(workspace)?;
-    let out = staged.create(if format == "tlv" {
-        "events.tlv"
-    } else {
-        "events.ndjson"
-    })?;
+    let out = staged.create(format.file_name())?;
     let journal = staged.reserve("bgp.journal")?;
     let mut writer = ByteBudget {
         inner: BufWriter::with_capacity(256 * 1024, out),
@@ -157,11 +152,13 @@ fn analyze(v: &[String]) -> Result<()> {
     let registry = registry::registry(&config, "ics-full")?;
     let mut bgp_receipt = None;
     let result = (|| -> Result<()> {
-        if format == "ndjson" {
-            let mut output = NdjsonSink::new(&mut writer, "depth", config.max_event_bytes)?;
-            {
+        format.write(
+            &mut writer,
+            "depth".into(),
+            config.max_event_bytes,
+            |output| {
                 let mut sink = DeepSink::new(
-                    &mut output,
+                    output,
                     File::open(input)?,
                     &workspace.join("packets.map"),
                     max_index,
@@ -180,50 +177,9 @@ fn analyze(v: &[String]) -> Result<()> {
                 let summary =
                     analyze_reader(BufReader::new(f), config.clone(), &registry, &mut product)?;
                 bgp_receipt = sink.finish(&summary.source_sha256)?;
-            }
-            output.finish()?;
-        } else {
-            #[cfg(feature = "binary")]
-            {
-                let mut output = pcap_evidence_product::tlv::TlvSink::new(
-                    &mut writer,
-                    "depth".to_string(),
-                    config.max_event_bytes,
-                )?;
-                {
-                    let mut sink = DeepSink::new(
-                        &mut output,
-                        File::open(input)?,
-                        &workspace.join("packets.map"),
-                        max_index,
-                        max_source,
-                        Limits::default(),
-                        context.clone(),
-                    )?;
-                    sink.enable_bgp_journal(&journal, max_bgp_journal)?;
-                    let mut product = ProductSink {
-                        inner: &mut sink,
-                        packets: 0,
-                        maximum: u64::MAX,
-                        profile: "ics-full".into(),
-                        emitted: 0,
-                    };
-                    let summary =
-                        analyze_reader(BufReader::new(f), config.clone(), &registry, &mut product)?;
-                    bgp_receipt = sink.finish(&summary.source_sha256)?;
-                }
-                output.finish()?;
-            }
-            #[cfg(not(feature = "binary"))]
-            {
-                return Err(Error::new(
-                    ErrorCode::Usage,
-                    0,
-                    "feature",
-                    "binary feature disabled",
-                ));
-            }
-        }
+                Ok(())
+            },
+        )?;
         writer.flush()?;
         Ok(())
     })();
