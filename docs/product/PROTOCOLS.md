@@ -97,7 +97,7 @@ and normative all-variation conformance are not claimed.
 | goose | EtherType 0x88b8 | Application header and constrained definite-BER fields | Not full IEC 61850 data models or endpoint behavior |
 | sampled_values | EtherType 0x88ba | Application header and bounded BER ASDU envelope | Not every ASDU value/time/quality semantics |
 | mms | TCP, direct BER subset | MMS BER PDU envelope/invoke metadata | Not full ISO session/presentation/ACSE/COTP or MMS services |
-| iec104 | TCP (core: snapshot, stream, depth, history) | Full I/S/U APCI, 58 ASDU types with quality/CP24/CP56 semantic subset, U-frame and command activation/deactivation correlation, stateful APCI depth session | Wire observations only; no controlled-station execution proof or TLS |
+| iec104 | TCP (core: snapshot, stream, depth, history) | Full I/S/U APCI, 59 ASDU types with quality/CP24/CP56 semantic subset, U-frame and command activation/deactivation correlation (a repeated U-frame exchange in one flow is `identifier_reuse`: U-frames carry no identifier), stateful APCI depth session | Wire observations only; no controlled-station execution proof or TLS |
 | s7 | TCP | TPKT/COTP (CR/CC/DR/DC/DT/ED) and S7 header, parameter/data length bounds | No complete fragmented COTP or S7 device semantics |
 | hart_ip | TCP | v1 header/type/sequence/length metadata | No complete HART commands, extensions or device state |
 | fins_udp | UDP | FINS routing and command header | No full command bodies/device memory model |

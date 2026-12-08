@@ -65,7 +65,7 @@ impl Pairing for RecordPairing {
     ) -> Result<Admission<Self::Key, String>> {
         budget.charge(1, "correlation_checks")?;
         let admitted = if !record.complete {
-            Err(Single::Incomplete)
+            Err(Single::MessageIncomplete)
         } else if record.hint.role == Role::Unknown {
             Err(Single::UnpairableShapeOrRole)
         } else {

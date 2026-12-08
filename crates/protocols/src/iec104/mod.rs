@@ -767,10 +767,8 @@ mod tests {
         };
         let txs = correlate(&inputs);
         assert!(txs.iter().all(|t| t.verdict != Verdict::Pair));
-        assert!(txs
-            .iter()
-            .any(|t| t.requests == [0]
-                && t.verdict == Verdict::Single(transaction::Single::Incomplete)));
+        assert!(txs.iter().any(|t| t.requests == [0]
+            && t.verdict == Verdict::Single(transaction::Single::MessageIncomplete)));
         // The confirmation is not reported as having no request.
         assert!(txs
             .iter()
@@ -823,5 +821,118 @@ mod tests {
                 "offset {offset}"
             );
         }
+    }
+
+    /// Decodes each APDU (with its capture direction) and correlates them in
+    /// one flow, returning each transaction's key text, reason, requests and
+    /// responses.
+    fn correlated(apdus: &[(&[u8], usize)]) -> Vec<(String, &'static str, Vec<usize>, Vec<usize>)> {
+        let messages: Vec<_> = apdus
+            .iter()
+            .enumerate()
+            .map(|(index, (bytes, _))| decode_apdu(ev(bytes, index as u64 + 1), 0, true).unwrap())
+            .collect();
+        let inputs: Vec<_> = messages
+            .iter()
+            .zip(apdus)
+            .enumerate()
+            .map(|(reference, (message, (_, direction)))| Input {
+                context: Context {
+                    flow: 0,
+                    direction: *direction,
+                    ambiguous: false,
+                    transport_loss: false,
+                    boundary_verified: true,
+                },
+                message,
+                reference,
+            })
+            .collect();
+        let limits = Limits::default();
+        let mut budget = Budget::new(&limits);
+        transaction::correlate(&Iec104Pairing, &inputs, &[], |r| *r, &mut budget)
+            .expect("correlate")
+            .into_iter()
+            .map(|t| {
+                (
+                    t.key.to_string(),
+                    t.verdict.reason(),
+                    t.requests,
+                    t.responses,
+                )
+            })
+            .collect()
+    }
+
+    /// M_SP_NA_1 (single point) with cause of transmission `cause`.
+    fn single_point(cause: u8) -> Vec<u8> {
+        vec![
+            0x68, 0x0e, 0x02, 0x00, 0x02, 0x00, 1, 1, cause, 0, 1, 0, 7, 0, 0, 1,
+        ]
+    }
+    const S_FRAME: [u8; 6] = [0x68, 0x04, 0x01, 0x00, 0x02, 0x00];
+    /// C_SC_NA_1 activation termination (cause 10).
+    const ACTIVATION_TERMINATION: [u8; 16] = [
+        0x68, 0x0e, 0x02, 0x00, 0x02, 0x00, 45, 1, 10, 0, 1, 0, 5, 0, 0, 1,
+    ];
+
+    #[test]
+    fn messages_outside_pairing_carry_no_identifier_key() {
+        let spontaneous = single_point(3);
+        let txs = correlated(&[
+            (&S_FRAME, 0),
+            (&spontaneous, 1),
+            (&ACTIVATION_TERMINATION, 1),
+        ]);
+        assert_eq!(txs.len(), 3);
+        for (key, ..) in &txs {
+            assert_eq!(key, "none");
+        }
+        let message = decode_apdu(ev(&S_FRAME, 1), 0, true).unwrap();
+        assert_eq!(pairing::key_string(&message), "none");
+    }
+
+    #[test]
+    fn messages_outside_pairing_have_iec104_reasons() {
+        let spontaneous = single_point(3);
+        let interrogated = single_point(20);
+        let incomplete = [
+            0x68, 0x0d, 0x00, 0x00, 0x00, 0x00, 45, 1, 6, 0, 1, 0, 5, 0, 0,
+        ];
+        let txs = correlated(&[
+            (&S_FRAME, 0),
+            (&spontaneous, 1),
+            (&interrogated, 1),
+            (&ACTIVATION_TERMINATION, 1),
+            (&incomplete, 0),
+        ]);
+        let reason = |reference: usize| {
+            txs.iter()
+                .find(|(_, _, requests, responses)| {
+                    requests.contains(&reference) || responses.contains(&reference)
+                })
+                .map(|(_, reason, ..)| *reason)
+                .unwrap()
+        };
+        assert_eq!(reason(0), "sequence_acknowledgement_not_correlated");
+        assert_eq!(reason(1), "no_request_required");
+        assert_eq!(reason(2), "interrogation_reply_not_correlated");
+        assert_eq!(reason(3), "activation_termination_not_correlated");
+        assert_eq!(reason(4), "message_incomplete");
+    }
+
+    #[test]
+    fn repeated_test_frame_exchanges_are_identifier_reuse() {
+        // U-format frames carry no identifier, so two TESTFR exchanges in one
+        // flow cannot be told apart on the wire.
+        let act = [0x68, 0x04, 0x43, 0x00, 0x00, 0x00];
+        let con = [0x68, 0x04, 0x83, 0x00, 0x00, 0x00];
+        let txs = correlated(&[(&act, 0), (&con, 1), (&act, 0), (&con, 1)]);
+        assert_eq!(txs.len(), 1);
+        assert_eq!(txs[0].0, "u:2");
+        assert_eq!(txs[0].1, "identifier_reuse");
+        // One exchange pairs.
+        let txs = correlated(&[(&act, 0), (&con, 1)]);
+        assert_eq!(txs[0].1, "matching_identifiers_not_causality");
     }
 }

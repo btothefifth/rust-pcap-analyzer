@@ -256,14 +256,16 @@ status and reason.
 | unanswered | `incomplete` | `response_not_observed` |
 | orphan | `incomplete` | `request_not_observed` |
 | missing side in transport loss | `incomplete` | `{response,request}_may_lie_in_transport_loss` |
-| application fragments missing | `incomplete` | `application_fragments_missing` |
+| application fragments missing (DNP3) | `incomplete` | `application_fragments_missing` |
+| message incomplete | `incomplete` | `message_incomplete` |
 | no response expected | `observed` | `captured_function_explicitly_suppresses_response` |
 | unsolicited | `observed` | `no_request_required` |
-| confirmation | `observed` | `fragment_confirmation_observed_pairing_not_implemented` |
+| confirmation (DNP3) | `observed` | `fragment_confirmation_observed_pairing_not_implemented` |
+| uncorrelated by the protocol's rules (IEC 104) | `observed` | `sequence_acknowledgement_not_correlated`, `activation_termination_not_correlated`, `interrogation_reply_not_correlated` |
 | unverified | `unsupported` | the failed check's field label |
 | unsupported function or role | `unsupported` | `function_or_role_not_supported` |
 | unpairable shape or role | `unsupported` | `invalid_or_unsupported_pdu_shape_or_endpoint_role` |
-| capture scope invalid | `unsupported` | `modbus_transaction_capture_scope_invalid` |
+| capture scope invalid | `unsupported` | `transaction_capture_scope_invalid` |
 | transport discontinuity | `incomplete` | `transport_discontinuity` |
 | ambiguous context | `ambiguous` | `ambiguous_stream_context` |
 

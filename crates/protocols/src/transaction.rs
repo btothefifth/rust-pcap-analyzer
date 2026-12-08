@@ -28,6 +28,9 @@ pub enum Side {
 pub enum Single {
     /// The message is not complete (application fragments are missing).
     Incomplete,
+    /// The message does not decode completely, so its identifiers may not
+    /// describe it.
+    MessageIncomplete,
     /// The message's direction or identifiers could not be verified; the field
     /// names the check that failed.
     Unverified(&'static str),
@@ -37,6 +40,9 @@ pub enum Single {
     Unsolicited,
     /// A confirmation; confirmations are correlated separately.
     Confirmation,
+    /// A message the protocol's pairing rules leave out of correlation; the
+    /// reason is the protocol's name for its role.
+    Uncorrelated(&'static str),
     /// A function or message class outside the request/response model.
     UnsupportedFunctionOrRole,
     /// The flow lost or rejected transport bytes, and this protocol does not
@@ -61,6 +67,7 @@ impl Single {
         matches!(
             self,
             Self::Incomplete
+                | Self::MessageIncomplete
                 | Self::Unverified(_)
                 | Self::TransportDiscontinuity
                 | Self::CaptureScopeInvalid
@@ -138,6 +145,8 @@ impl Verdict {
             }
             Self::Single(single) => match single {
                 Single::Incomplete => (Incomplete, "application_fragments_missing"),
+                Single::MessageIncomplete => (Incomplete, "message_incomplete"),
+                Single::Uncorrelated(reason) => (Observed, reason),
                 Single::Unverified(field) => (Unsupported, field),
                 Single::NoResponseExpected => {
                     (Observed, "captured_function_explicitly_suppresses_response")
@@ -151,9 +160,7 @@ impl Verdict {
                     (Unsupported, "function_or_role_not_supported")
                 }
                 Single::TransportDiscontinuity => (Incomplete, "transport_discontinuity"),
-                Single::CaptureScopeInvalid => {
-                    (Unsupported, "modbus_transaction_capture_scope_invalid")
-                }
+                Single::CaptureScopeInvalid => (Unsupported, "transaction_capture_scope_invalid"),
                 Single::UnpairableShapeOrRole => (
                     Unsupported,
                     "invalid_or_unsupported_pdu_shape_or_endpoint_role",

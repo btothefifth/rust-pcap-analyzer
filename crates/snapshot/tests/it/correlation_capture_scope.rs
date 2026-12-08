@@ -100,7 +100,7 @@ fn mixed_modbus_capture_scope_is_unclassified() {
             .all(|row| row.verdict != pcap_evidence::correlate::Verdict::Pair));
         assert!(rows
             .iter()
-            .any(|row| row.verdict.reason() == "modbus_transaction_capture_scope_invalid"));
+            .any(|row| row.verdict.reason() == "transaction_capture_scope_invalid"));
     }
 }
 

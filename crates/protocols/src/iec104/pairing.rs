@@ -8,7 +8,9 @@
 //!   identically.
 //!
 //! Monitoring reports (`COT=1..4, 11..12, 20..41`), `COT=10` (`activation_termination`),
-//! and S-format acknowledgements are never forced into synthetic pairs.
+//! and S-format acknowledgements are never forced into synthetic pairs; they
+//! carry the key `none`. U-format frames carry no identifier, so a flow with
+//! more than one exchange of the same function is `identifier_reuse`.
 //! Transport loss blocks pairing because TCP APCI framing carries no link CRC.
 use super::{Control, Iec104Message};
 use crate::transaction::{Admission, Admitted, Budget, Context, Evidence, Pairing, Side, Single};
@@ -22,6 +24,8 @@ pub enum CommandKind {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub enum Key {
+    /// A message outside pairing: it has no correlation identifier.
+    None,
     /// U-format pair: 0 = STARTDT, 1 = STOPDT, 2 = TESTFR.
     UFrame { pair: u8 },
     /// I-format command activation/deactivation pair.
@@ -37,6 +41,7 @@ pub enum Key {
 impl std::fmt::Display for Key {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match *self {
+            Self::None => f.write_str("none"),
             Self::UFrame { pair } => write!(f, "u:{pair}"),
             Self::AsduCommand {
                 common_address,
@@ -76,7 +81,7 @@ pub struct Iec104Pairing;
 pub fn key_string(message: &Iec104Message) -> String {
     match classify(message) {
         Some((key, _, _)) => key.to_string(),
-        None => Key::UFrame { pair: u8::MAX }.to_string(),
+        None => Key::None.to_string(),
     }
 }
 
@@ -156,13 +161,21 @@ impl Pairing for Iec104Pairing {
             "transaction_capture_scope_work",
         )?;
         let Some((key, side, summary)) = classify(message) else {
-            let reason = match message.class() {
-                super::MessageClass::Monitoring => Single::Unsolicited,
-                super::MessageClass::Supervisory => Single::Confirmation,
+            let reason = match (message.class(), message.asdu().map(|asdu| asdu.cause)) {
+                (super::MessageClass::Monitoring, Some(20..=41)) => {
+                    Single::Uncorrelated("interrogation_reply_not_correlated")
+                }
+                (super::MessageClass::Monitoring, _) => Single::Unsolicited,
+                (super::MessageClass::Supervisory, Some(10)) => {
+                    Single::Uncorrelated("activation_termination_not_correlated")
+                }
+                (super::MessageClass::Supervisory, _) => {
+                    Single::Uncorrelated("sequence_acknowledgement_not_correlated")
+                }
                 _ => Single::UnsupportedFunctionOrRole,
             };
             return Ok(Admission {
-                key: Key::UFrame { pair: u8::MAX },
+                key: Key::None,
                 side: match message.class() {
                     super::MessageClass::Monitoring | super::MessageClass::Supervisory => {
                         Some(Side::Response)
@@ -182,7 +195,7 @@ impl Pairing for Iec104Pairing {
                 Some(asdu) if super::semantic::asdu_shape(asdu.type_id).is_none() => {
                     Err(Single::UnpairableShapeOrRole)
                 }
-                _ => Err(Single::Incomplete),
+                _ => Err(Single::MessageIncomplete),
             }
         } else if let Some(capture) = capture {
             if context.direction > 1 {
