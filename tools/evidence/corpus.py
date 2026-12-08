@@ -2,7 +2,7 @@
 
 The bundled manifest is navigation to upstream fixtures, not a claim that each
 upstream fixture is a real production recording or freely relicensable. No third
-party packet bytes are redistributed by this handoff.
+party packet bytes are redistributed by this repository.
 """
 
 from __future__ import annotations

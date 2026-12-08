@@ -3,8 +3,7 @@
 ## Verification status
 
 The local gate (`python3 scripts/check.py full`) runs on Linux x86-64 only;
-Windows and macOS are untested since the workspace change, and hosted CI is not
-an acceptance signal. One fuzz campaign, bounded comparisons with tshark and
+Windows and macOS are untested since the workspace change. One fuzz campaign, bounded comparisons with tshark and
 mrtparse on public captures and MRT files, and single-machine throughput and
 memory figures are recorded in [STATUS](STATUS.md#measured). No independent
 operator acceptance, performance SLO or independent security audit is claimed.

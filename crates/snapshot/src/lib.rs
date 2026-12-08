@@ -12,7 +12,7 @@ pub mod index;
 pub mod protocol;
 pub mod report;
 
-// Streaming handoff: content dispatch and shared CLI parsing.
+// Shared with the stream engine: content detection and the common CLI options.
 pub mod cli_options;
 pub mod detection;
 

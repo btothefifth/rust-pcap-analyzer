@@ -1,4 +1,6 @@
-//! Native regression tests. Included in the handoff but NOT executed on its authoring host.
+//! Stream-engine contracts: source hashing and packet conservation, truncation,
+//! budgets and eviction, sink errors, payload export, spans, tunnels, NDJSON
+//! encoding, configuration checks, the registry and the built-in decoders.
 use pcap_evidence::protocol::{ProbeInput, ProbeResult, ProbeStrength};
 use pcap_evidence_core::{
     json::Json,

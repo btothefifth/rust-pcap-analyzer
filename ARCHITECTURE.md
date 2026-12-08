@@ -93,9 +93,8 @@ gate table (`--list` prints it: formatting, dependency graph, clippy, tests,
 fixtures, Python lint and tests, web tests, goldens, doctests and rustdoc,
 release builds, feature sets, fuzz corpus replay, benchmark memory bounds,
 CLI, semantic cases, output parity, the linked ABI, live-capture denial,
-mutation, and the research tier). Receipts go to the ignored `out/check/` directory. Hosted CI
-mirrors the entrypoint and is not the acceptance signal; acceptance is a local
-`full` pass.
+mutation, and the research tier). Receipts go to the ignored `out/check/`
+directory. Acceptance is a local `full` pass; there is no hosted CI.
 
 ## Where to read next
 
