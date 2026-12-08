@@ -113,7 +113,7 @@ and normative all-variation conformance are not claimed.
 
 ## Specification references and test scope
 
-See `product/research/catalog.json` for per-family primary specification URLs,
+See `crates/product/research/catalog.json` for per-family primary specification URLs,
 clause references where recorded, independently built fixtures, exact source hashes,
 assertions and the normative-review status. A pending standard edition review must
 not be converted to reviewed merely because a URL or an upstream implementation

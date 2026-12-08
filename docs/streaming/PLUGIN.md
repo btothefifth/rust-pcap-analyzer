@@ -1,6 +1,6 @@
 # Add a protocol without editing the reconstruction driver
 
-The complete native example is `streaming/examples/custom_plugin.rs`. It implements
+The complete native example is `crates/stream/examples/custom_plugin.rs`. It implements
 `ProtocolDetector`, an `AnalyzerPlugin` factory and a `DatagramAnalyzer` for an
 illustrative `ECHOX01`-prefixed UDP payload. It does not require a known port, export
 payload secrets, perform network I/O or modify `runner.rs`.

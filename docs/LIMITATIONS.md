@@ -18,10 +18,14 @@ not make malformed structure acceptable. Salvage is an explicit bounded section-
 search helper, not automatic repair, arbitrary packet resynchronization, or proof of
 the skipped region. Compressed captures are not transparently decompressed.
 
-Packet support is Ethernet/VLAN, SLL/SLL2, raw IP and loopback with IPv4/IPv6 and
-TCP/UDP. There is no radiotap/Wi-Fi, ARP semantic decoder, general tunnels, SCTP,
-ICMP sessionization, TLS decryption, HTTP/DNS framework or complete protocol catalog.
-Unsupported packets remain observations with a reason; this does not decode them.
+Packet support is Ethernet with up to eight VLAN tags, SLL/SLL2, raw IP and
+loopback, and unencrypted 802.11 data frames with or without radiotap, carrying
+IPv4/IPv6 with TCP/UDP. ARP headers are read. MPLS, GRE, VXLAN and Geneve tunnels
+are decoded up to four levels by default (`--tunnel-depth`). Encrypted, fragmented
+or aggregated 802.11 frames, non-data frames, SCTP, ICMP sessionization, TLS
+decryption and a general HTTP/DNS framework are not supported, and the protocol
+catalog is not complete. Unsupported packets remain observations with a reason;
+this does not decode them.
 
 DNP3 support is passive framing/reconstruction: link CRCs, transport and application
 fragments, headers, unsolicited handling and transaction candidates. A bounded subset

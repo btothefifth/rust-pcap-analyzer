@@ -2,7 +2,7 @@
 
 ## C ABI v1 — separate unsafe boundary
 
-The `product/ffi/` workspace produces `pcap_evidence_ffi` as a static/dynamic library.
+The `crates/ffi` crate (`pcap-evidence-ffi`) builds `pcap_evidence_ffi` as a static and dynamic library.
 It depends on the existing safe root analyzer, not on external parsers. The checked-in
 header defines explicit statuses, opaque numeric handles and these operations:
 create, feed, analyze, output_size, copy_output, destroy, abi_version.
@@ -24,40 +24,28 @@ panic catching prevents ordinary unwinding across this boundary, not allocator
 abort, invalid-pointer UB, process termination or every OS failure. This interface
 is not a sandbox for untrusted native callers.
 
-POSIX build/link/run:
+Build, link and run the harness on Linux:
 
 ```sh
-cargo build --manifest-path product/ffi/Cargo.toml --release --locked --offline
-cc -std=c11 -Wall -Wextra -Werror product/ffi/harness.c \
-  -Lproduct/ffi/target/release -lpcap_evidence_ffi \
-  -Wl,-rpath,"$(pwd)/product/ffi/target/release" -o /new/ffi-client
+cargo build -p pcap-evidence-ffi --release --locked --offline
+cc -std=c11 -Wall -Wextra -Werror crates/ffi/harness.c \
+  -Ltarget/release -lpcap_evidence_ffi \
+  -Wl,-rpath,"$(pwd)/target/release" -o /new/ffi-client
 /new/ffi-client
 ```
 
-The harness exercises 100 create/feed/analyze/copy/destroy cycles and short buffers.
-The current Windows host completed the native Rust build plus MSVC link/runtime
-cycle gate with the checked-in linked consumer harness. POSIX/Linux and other
-target ABIs still need their own native link/run gates; a Windows pass is not an
-inference that those environments match.
-
-Windows/MSVC link/run:
-
-```bat
-call "%ProgramFiles(x86)%\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat"
-cargo build --manifest-path product/ffi/Cargo.toml --locked --offline
-python scripts/check_linked_abi.py --compiler cl.exe --library product\ffi\target\debug\pcap_evidence_ffi.lib --output C:\Temp\pcap-linked-abi
-```
-
-The Windows harness link adds `ws2_32`, `userenv` and `ntdll` for Rust standard
-library symbols required by this artifact. The latest local receipt records link
-and execution PASS.
+`crates/ffi/harness.c` runs 100 create/feed/analyze/copy/destroy cycles and
+short buffers. The `linked-abi` gate (`python3 scripts/check.py linked-abi`)
+links `crates/ffi/tests/linked_contract.c` against the release library through
+`scripts/check_linked_abi.py`, which also accepts `--compiler cl.exe` for an
+MSVC link. Other targets need their own link and run.
 
 ## Linux AF_PACKET acquisition — opt-in standalone C adapter
 
 This implementation is deliberately isolated from the safe parser crate:
 
 ```sh
-cc -std=c11 -O2 -Wall -Wextra -Werror product/live/capture_linux.c -o /new/pcap-capture
+cc -std=c11 -O2 -Wall -Wextra -Werror crates/product/live/capture_linux.c -o /new/pcap-capture
 /new/pcap-capture --allow-live-capture --interface eth0 --output /new/capture.pcap --max-packets 10000 --max-bytes 104857600
 ```
 
@@ -81,7 +69,6 @@ stable parent. Disk-limit/I/O failures discard this temporary capture rather tha
 publish a complete-looking run. This standalone adapter does not yet stream typed
 Rust events directly from a NIC or provide all requested live-profile features.
 
-The deterministic denial gate compiles with `-DPCAP_TEST_DENY_SOCKET`, supplies
-`--allow-live-capture --interface test0 --output /new/must-not-exist.pcap`, and must
-exit 3 without creating output. That gate was executed. No actual NIC capture,
-privileged operation or Rust/C live integration was performed on the authoring host.
+The `live-denial` gate compiles with `-DPCAP_TEST_DENY_SOCKET`, runs
+`--allow-live-capture --interface test0 --output …/must-not-exist.pcap`, and
+requires exit 3 with no output file. No gate performs a real NIC capture.

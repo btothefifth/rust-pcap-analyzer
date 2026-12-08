@@ -53,7 +53,7 @@ cargo build --manifest-path product/Cargo.toml --locked --offline --example rese
 python -m tools.research case bgp.framing-kat --binary product/target/debug/examples/research_probe
 ```
 
-Use actual case IDs from `product/research/catalog.json`; case lookup rejects guessed
+Use actual case IDs from `crates/product/research/catalog.json`; case lookup rejects guessed
 IDs. The ledger has 68 subjects and 136 records, with independent synthetic bytes,
 source/rights notes, specification references, assertions, properties, fuzz targets
 and adapter coverage. An audit PASS means maintained references/hashes/selectors,

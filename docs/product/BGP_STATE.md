@@ -273,7 +273,7 @@ identity, because it keeps no complete occurrence inventory.
 
 ## Tests
 
-`crates/product/tests/it/`: `bgp_state.rs` (with `fixtures/bgp_state.hex`, whose
+`crates/product/tests/it/`: `bgp_state.rs` (with `crates/product/tests/fixtures/bgp_state.hex`, whose
 arithmetic `tools/tests/test_bgp_state_vectors.py` checks independently),
 `bgp_session_rib_policy.rs`, `bgp_pipeline.rs`, `bgp_semantic_parity.rs` and
 `bgp_profile_properties.rs`.

@@ -215,7 +215,7 @@ against the budgets before it is made.
 
 ## Tests
 
-`crates/product/tests/it/`: `bgp_producer.rs` (with `fixtures/bgp_producer.hex`),
+`crates/product/tests/it/`: `bgp_producer.rs` (with `crates/product/tests/fixtures/bgp_producer.hex`),
 `bgp_wire_grammar/`, `bgp_attribute_context.rs`, `bgp_pipeline.rs`,
 `bgp_manager.rs` and `pcap_depth_cli.rs`. Independent Python vectors that never
 run the Rust decoder: `tools/tests/test_bgp_producer_vectors.py` and

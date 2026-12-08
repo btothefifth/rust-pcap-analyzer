@@ -144,7 +144,7 @@ Live/platform, scale, fuzz, real-corpus and normative gates remain open.
 The root semantic object decoder is shared by direct semantic decoding and the
 workflow projection. The tests below exercise that shared decoder directly;
 the framing/reassembly layer is not a second semantic implementation. Current
-focused regression coverage in `tests/semantic_subset.rs` proves these byte
+focused regression coverage in `crates/snapshot/tests/it/semantic_subset.rs` proves these byte
 shapes and alignment properties:
 
 | Object | Required shape |

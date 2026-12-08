@@ -8,10 +8,10 @@ projects checked NDJSON events into SQLite. `desktop/web/` uses dependency-free
 browser modules, bounded pagination and row virtualization. No npm installation
 or build-time network request is needed to run this implementation.
 
-Start it from the integrated repository (or package `code/` for reference inspection):
+Start it from the repository root after `cargo build --release -p pcap-evidence-product`:
 
 ```sh
-python -m tools.desktop.server --capture-root /captures --workspace /separate/workspace --engine /repo/product/target/release/pcap-product
+python -m tools.desktop.server --capture-root /captures --workspace /separate/workspace --engine target/release/pcap-product
 ```
 
 Omit `--engine` to make only explicitly labeled Python container inspection
@@ -74,17 +74,13 @@ as sensitive data. Do not place the token in a public issue or enable remote acc
 
 ## Testing boundary
 
-`tools/tests/test_desktop_http.py` uses real loopback HTTP, real worker processes,
-SQLite, source-byte inspection and bundle exports. `model.test.mjs` tests exact
-integer/time handling and virtual-range mathematics. `gui_render_smoke.py` renders
-recorded real backend responses offline in Chromium, using an in-memory transport;
-it is explicitly not a live browser-to-server test. `gui_smoke.py` is supplied for
-that separate real-browser gate. The authoring host's managed browser policy blocked
-loopback navigation, so that gate remains BLOCKED rather than bypassing policy.
-`desktop/web/app.test.mjs` exercises the actual controller with small DOM and
-transport doubles for two-job request races and two-page receipt navigation. It
-establishes controller behavior only; it adds no browser, layout or live HTTP
-qualification claim.
+`tools/tests/test_desktop_http.py` uses real loopback HTTP, real worker
+processes, SQLite, source-byte inspection and bundle exports.
+`desktop/web/model.test.mjs` tests exact integer and time handling and
+virtual-range arithmetic. `desktop/web/app.test.mjs` drives the controller with
+small DOM and transport doubles for two-job request races and two-page receipt
+navigation. No test runs a real browser, so layout and browser-to-server
+behaviour are not covered.
 
 No Tauri wrapper, signed installer, native file association, full platform keyboard/
 accessibility certification, or shipped Windows/Linux desktop package is claimed.

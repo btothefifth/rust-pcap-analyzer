@@ -6,19 +6,16 @@ PCAPNG Enhanced Packet Blocks and Simple Packet Blocks. It does not normalize ra
 clocks or decode protocols. Other PCAPNG blocks are not claimed equivalent; a
 count mismatch on an unsupported old packet-block variant must be adjudicated.
 
-The API was checked against upstream reader/trait documentation. The binary has
-not been compiled on the authoring host. Its dependency lock must be generated and
-reviewed on the integration worker; do not claim locked reproducibility beforehand.
+It is outside the Cargo workspace and needs the `pcap-parser` crate, which the
+workspace does not vendor; its `Cargo.lock` pins the versions. Build it only
+when that dependency is available:
 
 ```sh
-# Explicit dependency acquisition/lock approval step, outside root runtime builds:
-cargo generate-lockfile --manifest-path tools/pcap-parser-oracle/Cargo.toml
 cargo build --manifest-path tools/pcap-parser-oracle/Cargo.toml --locked --release
 python tools/evidence_tool.py differential capture.pcap receipts/differential-01 \
-  --binary streaming/target/release/pcap-stream \
+  --binary target/release/pcap-stream \
   --pcap-parser tools/pcap-parser-oracle/target/release/pcap-parser-independent-oracle \
   --require pcap-stream,tshark,pcap-parser
 ```
 
 Upstream API reference: https://github.com/rusticata/pcap-parser/blob/master/src/traits.rs
-Runtime dependency/license review remains required for this optional tool.

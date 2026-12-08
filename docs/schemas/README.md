@@ -44,8 +44,9 @@ around the event (`event`, `previous_sha256`, `event_sha256`).
 | `bgp.collector-candidate.v2.schema.json` | `pcap-evidence.bgp.collector-candidate.v2` | BGP collector candidate (MRT RIB entries) |
 | `bgp.evidence-manifest.v1.schema.json` | `pcap-evidence.bgp.evidence-manifest.v1` | BGP evidence manifest |
 | `bgp.evidence-manifest.v2.schema.json` | `pcap-evidence.bgp.evidence-manifest.v2` | BGP evidence manifest (`--comparison-fields per-field-v2`) |
-| `bgp.evidence-row.v3.schema.json` | `pcap-evidence.bgp.evidence-row.v3` | BGP evidence row (`--comparison-fields legacy-v1`) |
-| `bgp.evidence-row.v4.schema.json` | `pcap-evidence.bgp.evidence-row.v4` | BGP evidence row (`--comparison-fields per-field-v2`) |
+| `bgp.evidence-row.v3.schema.json` | `pcap-evidence.bgp.evidence-row.v3` | BGP evidence row (`--evidence-format legacy-v2`, `--comparison-fields legacy-v1`) |
+| `bgp.evidence-row.v4.schema.json` | `pcap-evidence.bgp.evidence-row.v4` | BGP evidence row (`--evidence-format legacy-v2`, `--comparison-fields per-field-v2`) |
+| `bgp.evidence-row.v5.schema.json` | `pcap-evidence.bgp.evidence-row.v5` | BGP evidence row (`--evidence-format shared-v3`, the default) |
 | `bgp.expectations.v3.schema.json` | `pcap-evidence.bgp.expectations.v3` | BGP expectations |
 | `bgp.export-header.v1.schema.json` | `pcap-evidence.bgp.export-header.v1` | BGP export header |
 | `bgp.export-header.v4.schema.json` | `pcap-evidence.bgp.export-header.v4` | BGP export header |
@@ -72,6 +73,7 @@ around the event (`event`, `previous_sha256`, `event_sha256`).
 | `bgp.policy-result.v2.schema.json` | `pcap-evidence.bgp.policy-result.v2` | BGP policy result |
 | `bgp.producer-context.v2.schema.json` | `pcap-evidence.bgp.producer-context.v2` | BGP producer context |
 | `bgp.route-evidence.v2.schema.json` | `pcap-evidence.bgp.route-evidence.v2` | BGP route evidence |
+| `bgp.route-evidence.v3.schema.json` | `pcap-evidence.bgp.route-evidence.v3` | BGP route evidence with attributes shared across an UPDATE's routes |
 | `bgp.route-field-availability.v1.schema.json` | `pcap-evidence.bgp.route-field-availability.v1` | BGP route field availability |
 | `bgp.semantic-route-identity.v2.schema.json` | `pcap-evidence.bgp.semantic-route-identity.v2` | BGP semantic route identity |
 | `bgp.session-query.v2.schema.json` | `pcap-evidence.bgp.session-query.v2` | BGP session query (`bgp query --session` on a capture store) |

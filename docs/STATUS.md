@@ -30,19 +30,9 @@ Checked by `python3 scripts/check.py full` on the current tree (see
 
 ## Open work
 
-The architecture refactor is complete as planned: one Cargo workspace under
-`crates/` with a dependency-free kernel (`core`), one protocol crate
-(`protocols`), BGP in its own crate, shared test support (`testkit`), v2 output
-schemas validated by the `schemas` gate, and a parity test that pins every
-remaining difference between the snapshot and streaming engines
-(`crates/stream/tests/it/parity/`). Its plan, with a progress table that lists
-each deviation, is archived at
-[`archive/2026/implementation/ARCHITECTURE_PLAN.md`](archive/2026/implementation/ARCHITECTURE_PLAN.md).
-The deviations its P6 row recorded for BGP types and writers are since done:
-one `PathId`, `Prefix` and `ApplyStatus`, and every BGP output document is built
-under `crates/bgp/src/render/`.
-
-Left open:
+The architecture refactor is complete; its plan is archived at
+[`archive/2026/implementation/ARCHITECTURE_PLAN.md`](archive/2026/implementation/ARCHITECTURE_PLAN.md),
+and the fixes made since are in the [CHANGELOG](../CHANGELOG.md).
 
 - Every output id has a schema file. A golden case produces each id except
   `bgp.association.v5` (the flow report, which `bgp associate` writes only when
@@ -54,112 +44,6 @@ Left open:
   outputs (see [schemas/README](schemas/README.md)), so the variants of one id
   share one object with optional members. Open protocol data is checked only
   for the integer rule.
-
-## Backlog
-
-Nothing found while refactoring is left unfixed.
-
-Fixed since the refactor:
-
-- A route-evidence document a caller hands the library
-  (`Observation::from_normalized`, `RouteEvidence::from_normalized`,
-  `FeedRecord::from_normalized`) is held to the typed shape of its schema
-  files, nested documents included: a member or value outside them is refused,
-  and the reader retains the document rebuilt from the checked values. So
-  route evidence reaches candidate-state, association and replay output only
-  as schema values. Other caller data those outputs carry (the evidence of a
-  caller reset, internal association inputs and source-event witnesses) is
-  outside this check.
-  The check found one writer value the route-evidence and BMP event files did
-  not describe (a malformed attribute envelope without a type code); the files
-  now allow it.
-- `CandidateState` is in `crates/bgp/src/rib/candidate_state/`, no longer
-  under a `legacy` module: it is the reducer of MRT and BMP replay, feed replay
-  and association selection, and its rules differ from `AdjRibIn` on purpose
-  (a conflict instead of an input-order winner, control messages as metadata,
-  NOTIFICATION closes a generation). The read-only `AdjRibIn` projection of a
-  candidate state, which no command used, is removed.
-- The depth sink ends only the sessions of the reconstruction window that
-  closed. It used to reset every family's state at any window's boundary, so a
-  flow whose window closed wiped the others' state: BGP messages lost their
-  endpoints in three public captures (found by the tshark comparison below).
-  A window that opens more sessions than the element budget now fails with
-  `depth_window_sessions` instead of resetting.
-- An MRT stream replay (`bgp chronology`, `bgp window`) tracks up to 4,096
-  peer sessions instead of 128; a RIPE RIS updates file failed at its 129th.
-  Its per-session continuity contexts have the same bound: a synthetic file of
-  1,100 peers used to stop with `bgp_mrt_continuity_contexts`.
-  Exports admit up to 16 GiB of output (was 256 MiB), since they are written as
-  they are produced.
-- The library refuses the summary outputs of an MRT store replayed under
-  `mrt-subtype` (`query` and `policy` without full evidence, and
-  `expectations`), as the CLI already did: those rows do not repeat the
-  `session_state_not_observed` issue, so they would drop the label.
-- The streaming HTTP/1 detector requires an `HTTP/1.0` or `HTTP/1.1` version on
-  the request or status line, so SIP (`crates/product/tests/fixtures/sip.pcap`)
-  is no longer selected as HTTP.
-- The snapshot engine decodes tunnels by default (`Config::tunnels`, depth 4;
-  `--tunnel-depth 0` turns it off), so GRE is no longer an unsupported
-  transport in its default walk. The stream engine already decoded up to four
-  tunnels by default (`max_tunnel_depth`).
-- Modbus messages have private fields; DNP3 Group 70 file objects have one
-  parser (`protocols::dnp3::file_object`) for the semantic, depth and
-  file-transfer readers.
-- A stream DNP3 analyzer that fails mid-window blocks its flow's transactions
-  (`competing_observation`) and makes its confirmations ambiguous, as in the
-  snapshot engine.
-- A DNP3 transport fragment dropped before its final segment competes with a
-  transaction of its key that it could complete, in both engines.
-- Binding an application to its reconstructed flow is correlation work: the
-  snapshot correlator charges one unit per carried and cited span against
-  `max_correlation_checks` before it builds the packet sets
-  (`snapshot::correlate::bound_flow`).
-- A stream DNP3 issue cites the packets the decoder named for it (and their
-  bytes when they are one contiguous range), as the snapshot report does, not
-  every packet of its chunk.
-- `AdjRibIn` keeps one copy of each distinct path-attribute value and route
-  scope, and each route refers to it. A RIB embedded in an import or a
-  captured session follows its caller's retention limit (16 MiB by default)
-  instead of a fixed 8 MiB output limit. Hashing and comparing a route's
-  attributes count against the work limit, and routes that share one value
-  share its lookup. This does not move the captured-session limit; see Not
-  done.
-- `bgp chronology` and `bgp window` write `bgp.route-evidence.v3` and
-  `bgp.evidence-row.v5` by default, which record an UPDATE's attributes once
-  instead of once per route (`--evidence-format legacy-v2` writes the earlier
-  layout), and take `--max-rows`. The candidate-state and replay-feed
-  documents still carry only `route-evidence.v2` and refuse a v3 observation.
-  An MRT stream replay finds a session by an index, counts that index in its
-  retained bytes, and no longer charges work in proportion to the retained
-  session bytes for each row. A continuity update refused by a limit leaves the
-  replay state as it was. On the RIPE RIS files below, every export that used to stop
-  now completes: the updates file under the default context (335 MB of output
-  in 3.8 s, where it stopped on `mrt_stream_work`), the same file under
-  `--session-context mrt-subtype` (2.0 GB in 19 s, where it stopped at a
-  234-route UPDATE) and the RIB prefix with `--max-rows 100000000` (3.7 GB in
-  46 s, where it stopped on `bgp_evidence_rows`), each in under 10 MiB of
-  memory.
-- The stream engine encodes events directly into a reused buffer instead of
-  building a JSON tree, SHA-256 has an unrolled round function and a one-block
-  path, outputs are buffered, and a single-fragment DNP3 message reuses its
-  decode. Outputs are byte-identical (the goldens did not change).
-- The S7 framer reads the RFC 1006 COTP connection and disconnect TPDUs and
-  non-S7 data TPDUs, so an S7 or MMS connection is recognised from its
-  handshake, including CR and CC TPDUs that carry user data (kept opaque).
-  The MMS depth decoder unwraps ISO 8327 session Connect and Accept user data,
-  so an MMS Initiate decodes, and the CIP depth decoder decodes the request
-  inside an Unconnected Send addressed to the Connection Manager; service 0x52
-  on any other object (a Logix Read Tag Fragmented) stays undecoded. The
-  tshark comparison found the first three.
-- IEC 60870-5-104 is a core protocol like DNP3 and Modbus/TCP: the snapshot
-  and stream engines decode its APCI and ASDUs (59 type identifiers), pair
-  U-format and command activation messages, take `--iec104-port` (2404 by
-  default) and are compared by the parity test. A command pairs only when its
-  ASDU decodes completely, a first boundary counts as verified only at stream
-  offset 0, and the stream engine applies `--application-bytes` per APDU. The
-  ASDU decoder reads the single-command state from bit 0 only. The synthetic
-  `fixtures/semantics/iec104_session.pcap` and `iec104_incomplete.pcap` cover
-  it.
 
 ## Measured
 
@@ -190,7 +74,7 @@ tshark does not dissect and this tool decodes by its port rule. tshark needs
 `--tshark-decode-as` to dissect OPC UA on the ports these captures use. The
 comparator skips the pcapng Custom Blocks that tshark lists as frames. The
 comparison found the depth-sink window bug and the COTP, ISO session and CIP
-gaps listed above.
+gaps fixed in the [CHANGELOG](../CHANGELOG.md).
 
 **Comparison with mrtparse 2.2.0** (`tools/research/bgp_compare.py`), on two
 RIPE RIS rrc00 files: one 15-minute BGP4MP updates file, and the first 89 MB

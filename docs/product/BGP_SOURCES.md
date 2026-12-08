@@ -439,10 +439,17 @@ remain for inspection. Nothing in a workspace is deleted by the command.
 `--max-record-bytes` (16 MiB, also bounding one normalized observation),
 `--max-records` (ten million) and `--max-work`; exports also take
 `--max-output-bytes` (default 64 MiB, ceiling 16 GiB; output is streamed, so
-this bounds disk, not memory) and `--max-record-fields` (default 4,096, up to
-65,536). Each route of an UPDATE repeats the message's attribute evidence, so
-the field charge grows with route count times attribute size; an UPDATE over
-the budget fails the export. A replay tracks up to 4,096 peer sessions.
+this bounds disk, not memory), `--max-rows` (default 1,000,000, up to
+100,000,000) and `--max-record-fields` (default 4,096, up to 65,536). A replay
+tracks up to 4,096 peer sessions.
+
+**Evidence format.** `--evidence-format shared-v3` (the default) writes
+`evidence-row.v5` rows whose `route-evidence.v3` observations record an
+UPDATE's attributes once and refer to them from each route. `legacy-v2` repeats
+them on every route (`route-evidence.v2`), so the field charge grows with route
+count times attribute size, and writes `evidence-row.v3`, or `evidence-row.v4`
+under per-field comparison. Candidate-state and feed-replay inputs accept only
+`route-evidence.v2`.
 
 ### Sequence, chronology and windows
 
@@ -523,13 +530,12 @@ normalization profiles and exact source ranges. Missing coverage is
 differential records `consensus_used=false`; it never enters state admission.
 
 **Per-field comparison.** `--comparison-fields per-field-v2` on chronology or
-window writes `evidence-row.v4` and `evidence-manifest.v2` with a
-`route-field-availability.v1` declaration per row; the default `legacy-v1`
-writes `evidence-row.v3` and `evidence-manifest.v1`. The converter must be
-given the same mode, and emits `interpretation.v2` under normalization
-`bgp-source-fields-v2` and `differential.v2`, which compares `route_actions`
-and `route_prefixes` by their own coverage even when the legacy NLRI group is
-partial. Mixed v1 and v2 inputs are refused. Agreement on action and prefix is
+window adds a `route-field-availability.v1` declaration to each row and writes
+`evidence-manifest.v2`; the default `legacy-v1` writes `evidence-manifest.v1`.
+The converter must be given the same mode, and emits `interpretation.v2` under
+normalization `bgp-source-fields-v2` and `differential.v2`, which compares
+`route_actions` and `route_prefixes` by their own coverage even when the
+legacy NLRI group is partial. Mixed v1 and v2 inputs are refused. Agreement on action and prefix is
 not full route equality.
 
 **Bundles.** `python3 -B -m tools.research bundle original.mrt native.json

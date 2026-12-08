@@ -340,7 +340,7 @@ registered ports (4789, 6081). A UDP datagram
 whose tunnel candidate was rejected is still delivered as UDP by both; the snapshot keeps
 the rejection as a packet warning `tunnel_candidate_rejected:<reason>`.
 
-The complete example `streaming/examples/custom_plugin.rs` registers an independent
+The complete example `crates/stream/examples/custom_plugin.rs` registers an independent
 UDP marker protocol without editing `runner.rs`. It is included in `--all-targets`
 build/test gates. It demonstrates registration and provenance, not a production
 network protocol. The current driver flushes bounded TCP windows into plugins;

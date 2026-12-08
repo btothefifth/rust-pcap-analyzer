@@ -8,7 +8,7 @@ has the dependency graph and the pipeline):
 | Crate | Package | Holds |
 | --- | --- | --- |
 | `crates/core` | `pcap-evidence-core` | errors, limits, JSON, provenance (`EvidenceBytes`, `Evidence`), capture containers, link/IP/tunnel layers, fragments, TCP tracking and reassembly, publication |
-| `crates/protocols` | `pcap-evidence-protocols` | DNP3 and Modbus/TCP semantics, the transaction correlator, the DNP3 confirmation correlator, the depth decoders and the product framers |
+| `crates/protocols` | `pcap-evidence-protocols` | DNP3, Modbus/TCP and IEC 60870-5-104 semantics, the transaction correlator, the DNP3 confirmation correlator, the depth decoders and the product framers |
 | `crates/snapshot` | `pcap-evidence` | `engine::analyze` over a whole capture, the JSON report, the packet index |
 | `crates/stream` | `pcap-evidence-stream` | the bounded streaming runner, plugins and the hash-chained event log |
 | `crates/history` | `pcap-evidence-history` | the on-disk TCP journal, range queries and history-app continuation |
@@ -189,7 +189,8 @@ and source spans. Reports are derived values, not authenticated declarations.
 capture includes every wire packet or that an attack was benign.
 
 Configuration fields include limits, capture parse mode, overlap policy, checksum
-policy, idle timeout in integer nanoseconds and explicit DNP3/Modbus port lists.
+policy, idle timeout in integer nanoseconds and explicit DNP3, Modbus and IEC 104
+port lists.
 Protocol service-role configuration is not inferred from which side sent the SYN.
 
 Network `Scope` keeps the capture `section` and `interface` separately from
@@ -234,7 +235,7 @@ retained as evidence but adds `dnp3_reserved_link_control_bit` or
 transport or application reconstruction.
 
 `protocol::ProbeRegistry` is an explicit extension point for bounded, read-only
-prefix probes. Built-in DNP3 and Modbus probes report a structural observation and
+prefix probes. Built-in DNP3, Modbus and IEC 104 probes report a structural observation and
 their examined extent; they do not select the engine protocol, assign probability,
 authenticate a peer, or authorize transaction correlation. A caller must provide a
 contiguous prefix and inspect all returned observations when multiple probes match.
@@ -296,8 +297,10 @@ filesystem result without clobbering an existing output.
 
 Use `--help` for the exact schema. Paths and arguments must be UTF-8 in the CLI;
 library callers can use normal Rust path/read APIs. Flags with values accept one
-occurrence. `--dnp3-port` and `--modbus-port` replace their respective default port;
-use the library config for lists. `--tunnel-depth N` (0-16, default 4) sets
+occurrence, except `--dnp3-port`, `--modbus-port` and `--iec104-port`, which take
+comma lists and may repeat: the first occurrence replaces the protocol's default
+ports, later ones add distinct values, and a list holds at most 128 ports
+(`cli_options::extend_ports`). `--tunnel-depth N` (0-16, default 4) sets
 `Config::tunnels`: the snapshot decodes link extensions and up to N tunnels as the stream
 engine does, reports tunnelled TCP flows with a `tunnel_path` in their scope and packets,
 and echoes `tunnels` in its configuration; a UDP datagram whose tunnel candidate was
@@ -405,7 +408,7 @@ unsigned. Directions (0 or 1) are numbers. In Rust,
 (a decimal string). BGP outputs follow the same rule: wire fields render at wire
 width (an AFI, a capability length, a NOTIFICATION code), while byte offsets,
 ordinals and counters are decimal strings. The BGP evidence rows
-(`bgp.evidence-row.v3` and `.v4`) render the MRT `seconds` and `microseconds`
+(`bgp.evidence-row.v3`, `.v4` and `.v5`) render the MRT `seconds` and `microseconds`
 (u32) as numbers.
 
 One packet reference `{"frame", "record_offset"}` (packet ordinal and record

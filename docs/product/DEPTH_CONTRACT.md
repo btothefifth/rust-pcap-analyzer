@@ -44,7 +44,7 @@ The implementation never chooses bytes from a conflict because they are
 convenient. A missing or contradictory transport range is a boundary. A page
 boundary in a verified history range is not a transport boundary.
 
-The default limits are 1 MiB per unit, 4,096 fields, 1,024 elements, depth 16,
+The default limits are 1 MiB per unit, 4,096 fields, 1,024 elements, depth 32,
 4,096 evidence spans, 128 active states, 16 MiB retained evidence, 8 MiB work,
 and 8 MiB encoded output. Callers may lower them, but a zero or excessive value
 is rejected. Limits are logical safety budgets, not a claim about process RSS.
@@ -192,34 +192,15 @@ No key material or plaintext is placed in the receipt. The tool does not perform
 key discovery, OPN asymmetric decryption, certificate validation, or secret
 retention.
 
-## Validation status for this integration
-
-The following evidence was executed on the pinned Windows Rust toolchain before
-publication:
-
-- product compile, format, warnings-denied Clippy, and all-target tests;
-- ten direct depth-contract tests, DNP3 and BGP pcap-depth CLI regressions,
-  focused DNP3 and BGP unit cases, and the existing product test suites;
-- history and history-app compile/check/Clippy/tests;
-- a real pcap-depth analyze smoke run against the shipped OPC UA PCAP,
-  producing events.ndjson, packets.map, and receipt.json;
-- a real history build, generation query, and history-app run against the
-  shipped history fixture;
-- three Python tests for explicit authorization, signed-body verification, and
-  tamper rejection in the optional transform.
-
-The following remain open and are not implied by these passes:
+## Open
 
 - full protocol conformance or complete application state for any listed family;
-- Linux live capture and actual NIC evidence;
-- sustained fuzz campaigns and large-capture/RSS/throughput qualification;
+- live capture beyond the denial path of the Linux helper;
+- sustained fuzzing and large-capture RSS and throughput qualification;
 - representative external-capture replay;
 - normative edition review, secure-channel decryption qualification, and
-  certificate/endpoint identity validation;
-- a complete TCP endpoint emulator or bug-free replay claim.
+  certificate and endpoint identity validation;
+- a complete TCP endpoint emulator.
 
-The next smallest valuable steps are independent protocol-specific valid/
-malformed/ambiguous fixture families, full-history stress cases for tuple reuse,
-wraps, late conflicts and timestamp reversals, and a measured source-bound
-performance matrix. Each must update this contract and its receipt rather than
-upgrading a support label implicitly.
+A support label changes only with the contract and its tests; nothing upgrades
+one implicitly.
