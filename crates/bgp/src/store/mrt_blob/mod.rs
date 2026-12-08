@@ -865,7 +865,7 @@ pub(crate) fn append_bgp4mp_generation_boundaries(
             context.clone(),
             boundary,
             record_id,
-            record_time_ns(record),
+            record.time.observed_at_ns(record.record_type),
             limits,
         )?;
         admit(&imported)?;
@@ -897,12 +897,6 @@ fn admit_boundary(
         .map_err(|_| Error::limit("bgp_mrt_observations"))?;
     observations.push(observation);
     Ok(())
-}
-
-fn record_time_ns(record: &crate::import::mrt::container::MrtRecord) -> Option<i64> {
-    let seconds = i64::from(record.time.seconds).checked_mul(1_000_000_000)?;
-    let microseconds = i64::from(record.time.microseconds.unwrap_or(0)).checked_mul(1_000)?;
-    seconds.checked_add(microseconds)
 }
 
 const STORE: sealed::Format = sealed::Format {

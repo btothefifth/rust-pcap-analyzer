@@ -90,6 +90,22 @@ pub struct MrtTime {
     /// Present only for BGP4MP_ET; the exact wire value is preserved.
     pub microseconds: Option<u32>,
 }
+impl MrtTime {
+    /// The observation time of a record of `record_type`, in nanoseconds. An
+    /// extended-timestamp record (type 17) has an explicit microsecond field:
+    /// one that is absent or not below 1,000,000 gives no time, while the raw
+    /// value stays in the record's evidence.
+    pub fn observed_at_ns(self, record_type: u16) -> Option<i64> {
+        let microseconds = if record_type == 17 {
+            self.microseconds.filter(|us| *us < 1_000_000)?
+        } else {
+            0
+        };
+        i64::from(self.seconds)
+            .checked_mul(1_000_000_000)?
+            .checked_add(i64::from(microseconds) * 1_000)
+    }
+}
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct MrtRecord {
     pub offset: u64,
@@ -1459,6 +1475,32 @@ fn semantic_attributes(
             .collect(),
         partial,
     }))
+}
+
+#[cfg(test)]
+mod observation_time_tests {
+    use super::MrtTime;
+
+    /// The one conversion every MRT path uses: the replay's observations, the
+    /// store's generation boundaries and persisted evidence.
+    #[test]
+    fn ordinary_and_extended_raw_time_have_distinct_numeric_admission() {
+        let time = |microseconds| MrtTime {
+            seconds: 30,
+            microseconds,
+        };
+        assert_eq!(time(None).observed_at_ns(16), Some(30_000_000_000));
+        assert_eq!(time(Some(999_999)).observed_at_ns(16), Some(30_000_000_000));
+        for (raw, expected) in [
+            (None, None),
+            (Some(0), Some(30_000_000_000)),
+            (Some(999_999), Some(30_999_999_000)),
+            (Some(1_000_000), None),
+            (Some(u32::MAX), None),
+        ] {
+            assert_eq!(time(raw).observed_at_ns(17), expected, "{raw:?}");
+        }
+    }
 }
 
 #[cfg(test)]

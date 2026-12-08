@@ -971,16 +971,7 @@ pub(crate) fn mrt_time_validity(event: &StreamEvent<'_>) -> &'static str {
     }
 }
 pub(crate) fn mrt_ns(event: &StreamEvent<'_>) -> Option<i128> {
-    let seconds = i128::from(event.time.seconds) * 1_000_000_000;
-    if event.record_type != 17 {
-        Some(seconds)
-    } else {
-        event
-            .time
-            .microseconds
-            .filter(|value| *value < 1_000_000)
-            .map(|value| seconds + i128::from(value) * 1000)
-    }
+    event.time.observed_at_ns(event.record_type).map(i128::from)
 }
 fn integer(value: &Json) -> Option<i128> {
     match value {

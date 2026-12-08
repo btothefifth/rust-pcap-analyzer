@@ -1438,7 +1438,7 @@ pub(crate) fn replay_message_record(
                 }
 
                 issues.extend(parsed.issues.iter().copied());
-                if observation_time_ns(record).is_none() {
+                if record.time.observed_at_ns(record.record_type).is_none() {
                     issues.push("invalid_mrt_record_timestamp");
                 }
                 let context = import_context(
@@ -1474,7 +1474,7 @@ pub(crate) fn replay_message_record(
                     session: Some(key.clone()),
                     generation: Some(generation),
                     direction: Some(direction),
-                    observed_at_ns: observation_time_ns(record),
+                    observed_at_ns: record.time.observed_at_ns(record.record_type),
                     peer: Some(peer_identity(outer)),
                     local: Some(local_identity(outer)),
                 };
@@ -1963,19 +1963,6 @@ pub(crate) fn record_id(
         record_index,
         message_range.sha256.as_deref().unwrap_or(&record.sha256),
     )
-}
-
-fn observation_time_ns(record: &MrtRecord) -> Option<i64> {
-    let micros = if record.record_type == 17 {
-        // RFC 6396 ET is an explicit microsecond field, not an optional zero.
-        // Preserve malformed raw values in record/event evidence, but expose
-        // no usable numeric observation time when the field is absent/invalid.
-        record.time.microseconds.filter(|us| *us < 1_000_000)?
-    } else {
-        0
-    };
-    let seconds = i64::from(record.time.seconds).checked_mul(1_000_000_000)?;
-    seconds.checked_add(i64::from(micros).checked_mul(1_000)?)
 }
 
 /// Exact imported value bytes and message-relative coordinates, with no packet
@@ -2580,49 +2567,6 @@ mod transition_tests {
             (6, 6),
         ] {
             assert!(!valid_fsm_transition(old, new), "{old} -> {new}");
-        }
-    }
-}
-
-#[cfg(test)]
-mod observation_time_tests {
-    use super::*;
-    use crate::import::mrt::container::MrtTime;
-
-    #[test]
-    fn ordinary_and_extended_raw_time_have_distinct_numeric_admission() {
-        let mut record = MrtRecord {
-            offset: 0,
-            length: 0,
-            record_type: 16,
-            subtype: 99,
-            time: MrtTime {
-                seconds: 30,
-                microseconds: None,
-            },
-            sha256: String::new(),
-            body: MrtBody::Opaque {
-                reason: "test",
-                bytes: Vec::new(),
-            },
-        };
-        assert_eq!(observation_time_ns(&record), Some(30_000_000_000));
-        record.time.microseconds = Some(999_999);
-        assert_eq!(observation_time_ns(&record), Some(30_000_000_000));
-        record.record_type = 17;
-        for (raw, expected) in [
-            (None, None),
-            (Some(0), Some(30_000_000_000)),
-            (Some(999_999), Some(30_999_999_000)),
-            (Some(1_000_000), None),
-            (Some(u32::MAX), None),
-        ] {
-            record.time.microseconds = raw;
-            assert_eq!(observation_time_ns(&record), expected);
-            assert_eq!(
-                record.time.microseconds, raw,
-                "classification must preserve raw evidence"
-            );
         }
     }
 }
