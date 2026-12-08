@@ -2,8 +2,8 @@
 //! fragment-local object bytes never masquerade as a complete application body.
 //! Transactions and confirmation candidates come from the one transaction
 //! correlator ([`Dnp3Pairing`]) and the one DNP3 confirmation correlator
-//! ([`Confirmations`]), which the snapshot engine also calls; here they run over
-//! the TCP decodes of a closing analysis window.
+//! ([`confirm::confirmation_candidates`]), which the snapshot engine also
+//! calls; here they run over the TCP decodes of a closing analysis window.
 use super::{
     builtin::{native_limits, one_stream},
     correlate::transaction_event,
@@ -24,7 +24,7 @@ use pcap_evidence_core::{
 };
 use pcap_evidence_protocols::dnp3::{
     self,
-    confirm::{self, ConfirmationInput, Confirmations, Dnp3ConfirmationCandidate},
+    confirm::{self, ConfirmationInput, Dnp3ConfirmationCandidate},
     objects,
     pairing::{Dnp3Pairing, MessageAt},
     workflow::{self, FragmentWitness},
@@ -32,7 +32,7 @@ use pcap_evidence_protocols::dnp3::{
 use pcap_evidence_protocols::transaction::{self, Budget, Competitor, Input};
 use pcap_evidence_protocols::{
     report::{self as semantics},
-    Correlator, ProbeTransport,
+    ProbeTransport,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -166,11 +166,7 @@ pub(super) fn close_window(
         ..config.base.limits.clone()
     };
     let mut events = transactions(&decoded, &flows, &failed, &sessions, &limits, spent)?;
-    let candidates = Confirmations {
-        limits: &limits,
-        spent: 0,
-    }
-    .correlate(&inputs)?;
+    let candidates = confirm::confirmation_candidates(&inputs, &limits, 0)?;
     for candidate in &candidates {
         if !candidate.confirms.is_empty() {
             events.push(confirmation_event(candidate, &decoded)?);

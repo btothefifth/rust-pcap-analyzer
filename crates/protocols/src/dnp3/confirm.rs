@@ -6,25 +6,8 @@
 //! context ([`ConfirmationInput::ambiguous`], [`ConfirmationInput::boundary_verified`]);
 //! the rules are the same for both.
 use super::workflow::{fragment_witness, FragmentWitness};
-use crate::{Correlator, Error, ErrorCode, Limits, Result};
+use crate::{Error, ErrorCode, Limits, Result};
 use std::collections::BTreeMap;
-
-/// [`confirmation_candidates`] under the given limits.
-#[derive(Clone, Copy, Debug)]
-pub struct Confirmations<'l> {
-    pub limits: &'l Limits,
-    /// Correlation work the caller already spent on these inputs (binding each
-    /// application to its flow); it counts against `max_correlation_checks`.
-    pub spent: usize,
-}
-
-impl Correlator for Confirmations<'_> {
-    type Input<'a> = ConfirmationInput<'a>;
-    type Output = Vec<Dnp3ConfirmationCandidate>;
-    fn correlate(&self, inputs: &[ConfirmationInput<'_>]) -> Result<Self::Output> {
-        confirmation_candidates_after(inputs, self.limits, self.spent)
-    }
-}
 
 /// One application observation offered to confirmation correlation. `dnp3` is
 /// `None` for an application that is not a decoded DNP3 stream; it still counts
@@ -223,15 +206,10 @@ fn charge(work: &mut usize, amount: usize, limits: &Limits) -> Result<()> {
 /// bucket. Unknown capture scope explicitly blocks this numeric flow.
 /// Work/retention/output growth is bounded by existing correlation/message limits;
 /// exhaustion returns Err, never a silently truncated or partially successful list.
+/// `spent` is correlation work the caller already spent on these inputs
+/// (binding each application to its flow); it counts against
+/// `max_correlation_checks`.
 pub fn confirmation_candidates(
-    applications: &[ConfirmationInput<'_>],
-    limits: &Limits,
-) -> Result<Vec<Dnp3ConfirmationCandidate>> {
-    confirmation_candidates_after(applications, limits, 0)
-}
-
-/// [`confirmation_candidates`] after `spent` units of correlation work.
-fn confirmation_candidates_after(
     applications: &[ConfirmationInput<'_>],
     limits: &Limits,
     spent: usize,

@@ -1,5 +1,5 @@
-//! The protocol model: names, a checked cursor, probe results and the traits a
-//! protocol module implements.
+//! The protocol model: names, a checked cursor, probe results and the framer
+//! trait.
 pub mod probe;
 pub mod reader;
 pub mod report;

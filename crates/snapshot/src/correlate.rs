@@ -89,10 +89,7 @@ pub fn dnp3_confirmation_candidates(
             })
         })
         .collect::<Result<Vec<_>>>()?;
-    pcap_evidence_protocols::Correlator::correlate(
-        &dnp3_confirmations::Confirmations { limits, spent },
-        &inputs,
-    )
+    dnp3_confirmations::confirmation_candidates(&inputs, limits, spent)
 }
 
 use crate::engine::{Analysis, ApplicationAnalysis, ApplicationData};

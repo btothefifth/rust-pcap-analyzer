@@ -1,11 +1,11 @@
 //! Protocol dissectors over source-bound evidence bytes.
 //!
 //! Each protocol is one module exposing the parts of the model in [`api`]: an
-//! advisory [`Probe`], a [`Framer`] from stream bytes to units, a [`Decoder`]
-//! from a unit to a typed message, an optional [`Session`], an optional
-//! [`Correlator`] and a [`Projection`] to output JSON. [`ProtocolId`] names the
-//! protocols, and every driver keeps its protocol entries in one [`registry::Registry`]. Drivers (snapshot, stream, history) and sinks are adapters over this
-//! crate and contain no protocol field offsets.
+//! advisory [`Probe`], a [`Framer`] from stream bytes to units, and decoders
+//! from a unit to typed messages and their output JSON. [`ProtocolId`] names
+//! the protocols, and every driver keeps its protocol entries in one
+//! [`registry::Registry`]. Drivers (snapshot, stream, history) and sinks are
+//! adapters over this crate and contain no protocol field offsets.
 //!
 //! Decoded results that carry a validated claim are opaque: their fields are
 //! private and only the decoder that validated them constructs them, so no
@@ -41,6 +41,6 @@ pub use api::probe::{
     Probe, ProbeInput, ProbeObservation, ProbeResult, ProbeStrength, ProbeTransport,
 };
 pub use api::reader::{Reader, Short};
-pub use api::traits::{Correlator, Decoder, Framer, Framing, Projection, Session};
+pub use api::traits::{Framer, Framing};
 pub use api::ProtocolId;
 pub use pcap_evidence_core::status::EvidenceStatus;
