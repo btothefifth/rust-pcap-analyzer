@@ -103,11 +103,6 @@ pub struct ArgCursor {
 }
 
 impl ArgCursor {
-    /// The process arguments after the program name.
-    pub fn from_env() -> Self {
-        Self::new(std::env::args_os().skip(1))
-    }
-
     pub fn new<I>(items: I) -> Self
     where
         I: IntoIterator,

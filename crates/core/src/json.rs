@@ -42,18 +42,6 @@ impl Json {
             .filter(|size| *size <= limit)
             .ok_or_else(|| crate::Error::limit("report_bytes"))
     }
-    /// Check the exact size and render into a reusable buffer (cleared first),
-    /// reserving fallibly only when existing capacity is insufficient.
-    pub fn encode_into_bounded(&self, out: &mut String, limit: usize) -> crate::Result<()> {
-        let size = self.encoded_len_bounded(limit)?;
-        out.clear();
-        if out.capacity() < size {
-            out.try_reserve(size)
-                .map_err(|_| crate::Error::limit("report_allocation"))?;
-        }
-        self.render(out);
-        Ok(())
-    }
     /// Check the exact size and reserve fallibly before rendering. A logical
     /// output cap does not imply a cap on the allocator's actual reservation.
     pub fn encode_bounded(&self, limit: usize) -> crate::Result<String> {
@@ -342,32 +330,6 @@ impl<'a> JsonBuf<'a> {
             self.out.push('-');
         }
         push_u64(mag, self.out);
-        self.out.push('"');
-        Ok(())
-    }
-    pub fn quoted_i128(&mut self, v: i128) -> crate::Result<()> {
-        let mut buf = [0u8; 42];
-        let mut i = buf.len();
-        let neg = v < 0;
-        let mut mag = v.unsigned_abs();
-        if mag == 0 {
-            i -= 1;
-            buf[i] = b'0';
-        } else {
-            while mag != 0 {
-                i -= 1;
-                buf[i] = b'0' + (mag % 10) as u8;
-                mag /= 10;
-            }
-        }
-        if neg {
-            i -= 1;
-            buf[i] = b'-';
-        }
-        let s = std::str::from_utf8(&buf[i..]).expect("ASCII decimal");
-        self.reserve(s.len() + 2)?;
-        self.out.push('"');
-        self.out.push_str(s);
         self.out.push('"');
         Ok(())
     }

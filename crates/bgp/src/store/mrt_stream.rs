@@ -9,11 +9,7 @@ use pcap_evidence_core::{
     sha256::{self, Sha256},
     Error, ErrorCode, Result,
 };
-use std::{
-    fs::{File, OpenOptions},
-    io::{Read, Seek, SeekFrom, Write},
-    path::Path,
-};
+use std::io::{Read, Seek, SeekFrom, Write};
 
 pub const MAGIC: &[u8; 8] = b"PCBMRT02";
 const FRAME_META: u64 = 85;
@@ -440,33 +436,6 @@ pub(crate) fn scan<R: Read, F: FnMut(u64, u64, &[u8], bgp_mrt::MrtRecord) -> Res
 pub fn verify_stream<R: Read + Seek>(r: &mut R, l: &MrtStreamLimits) -> Result<StreamReceipt> {
     r.seek(SeekFrom::Start(0)).map_err(Error::io)?;
     scan(r, l, |_, _, _, _| Ok(()))
-}
-pub fn verify_stream_path(path: &Path, l: &MrtStreamLimits) -> Result<StreamReceipt> {
-    verify_stream(&mut File::open(path).map_err(Error::io)?, l)
-}
-pub fn write_stream_path(
-    input: &Path,
-    output: &Path,
-    source: MrtSource,
-    l: &MrtStreamLimits,
-) -> Result<StreamReceipt> {
-    let mut file = File::open(input).map_err(Error::io)?;
-    let metadata = file.metadata().map_err(Error::io)?;
-    if !metadata.is_file() {
-        return Err(invalid("mrt_stream_source_file"));
-    }
-    // Preflight before creating the output. Retain partial files on failure;
-    // pathname rollback would introduce a same-name replacement race.
-    let h = header(&source, metadata.len())?;
-    admit(metadata.len(), h.len() as u64, l)?;
-    let mut destination = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(output)
-        .map_err(Error::io)?;
-    let receipt = write_stream(&mut file, &mut destination, metadata.len(), source, l)?;
-    destination.sync_all().map_err(Error::io)?;
-    Ok(receipt)
 }
 
 /// Conservative retained representation accounting, separate from source bytes.

@@ -7,7 +7,6 @@ use crate::analysis::policy::{
     PolicyCandidate, PolicyConfig,
 };
 use crate::budget::{total, walk, JsonCharges};
-use crate::import::bmp::container as bgp_bmp;
 use crate::import::mrt::container::MrtLimits;
 use crate::model::source::{readable_label, ObservationClock};
 use crate::model::status::PeerRelationshipBasis;
@@ -2310,12 +2309,6 @@ pub(crate) fn clock_json(clock: &ObservationClock) -> Json {
             clock.reported_uncertainty_ns.map_or(Json::Null, Json::int),
         ),
     ])
-}
-
-/// BMP container limits with the same scale as `mrt`; see
-/// [`crate::budget::Profile::bmp`].
-pub fn bmp_profile(mrt: &MrtLimits) -> bgp_bmp::BmpLimits {
-    crate::budget::bmp_from_mrt(mrt)
 }
 
 fn guard_projection(size: usize, limits: &Limits) -> Result<()> {
