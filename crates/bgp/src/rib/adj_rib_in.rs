@@ -2,6 +2,7 @@
 //! Input order is an explicit replay assertion; clocks and labels never order it.
 use crate::budget::{total, tree_budget, JsonCharges};
 use crate::model::prefix::Prefix;
+use crate::model::source::readable_label;
 use crate::session::observer::{Family, PartitionKind, SessionKey, SourcePartition, StaleKind};
 use pcap_evidence_core::depth::{bad, Limits};
 use pcap_evidence_core::json::Integer;
@@ -1609,10 +1610,7 @@ fn hash_attributes(identity: &str, value: &Json) -> [u8; 32] {
     hasher.finalize()
 }
 fn validate_text(value: &str, limits: &Limits) -> Result<()> {
-    if value.trim().is_empty()
-        || value.len() > limits.input_bytes.min(1024)
-        || value.chars().any(char::is_control)
-    {
+    if value.len() > limits.input_bytes.min(1024) || !readable_label(value) {
         return Err(bad(
             "bgp_rib_identity",
             0,

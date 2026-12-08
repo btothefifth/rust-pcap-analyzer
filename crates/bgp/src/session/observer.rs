@@ -1,6 +1,6 @@
 //! Offline observations of a caller-scoped BGP exchange. This is not a speaker FSM.
 //! Absence of a message, elapsed time, and peer labels never establish a transition.
-use crate::model::source::ImportContext;
+use crate::model::source::{readable_label, ImportContext};
 pub use crate::model::status::ApplyStatus;
 use crate::util::{checked_add, require_sha256_hex};
 use pcap_evidence_core::depth::{bad, Limits};
@@ -920,10 +920,7 @@ fn view_dynamic_size(view: &SessionView) -> Result<(usize, usize)> {
 }
 
 fn check_text(value: &str, limits: &Limits) -> Result<()> {
-    if value.trim().is_empty()
-        || value.len() > limits.input_bytes.min(1024)
-        || value.chars().any(char::is_control)
-    {
+    if value.len() > limits.input_bytes.min(1024) || !readable_label(value) {
         return Err(bad(
             "bgp_session_identity",
             0,

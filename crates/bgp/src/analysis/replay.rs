@@ -5,7 +5,7 @@
 //! A cursor is an integrity reference, never authorization to omit a predecessor.
 use crate::analysis::association::{Coverage, RouteBatch, RouteContext};
 use crate::budget::{walk, JsonCharges, Meter};
-use crate::model::source::ImportContext;
+use crate::model::source::{readable_label, ImportContext};
 use crate::render::analysis::replay as render;
 use crate::render::claims::{self, Claims};
 use crate::rib::candidate_state::{CandidateState, Observation, ObservationKind};
@@ -83,10 +83,7 @@ impl FeedRecord {
             ));
         }
         let record_id = &observation.source().record_id;
-        if record_id.trim().is_empty()
-            || record_id.len() > limits.input_bytes.min(1024)
-            || record_id.chars().any(char::is_control)
-        {
+        if record_id.len() > limits.input_bytes.min(1024) || !readable_label(record_id) {
             return Err(bad(
                 "bgp_replay_record_identity",
                 0,

@@ -3,6 +3,7 @@
 //! leave an unsealed, consumer-incompatible prefix. The caller owns publication.
 use crate::budget::Meter;
 use crate::import::mrt::container::{self as bgp_mrt, MrtLimits, MrtSource};
+use crate::model::source::readable_label;
 use pcap_evidence_core::{
     sealed,
     sha256::{self, Sha256},
@@ -133,7 +134,7 @@ fn no_more<R: Read>(r: &mut R) -> Result<()> {
 }
 fn valid_source(source: &MrtSource) -> Result<()> {
     for s in [&source.source_id, &source.checkpoint_id] {
-        if s.trim().is_empty() || s.len() > 1024 || s.chars().any(char::is_control) {
+        if s.len() > 1024 || !readable_label(s) {
             return Err(invalid("mrt_stream_identity"));
         }
     }

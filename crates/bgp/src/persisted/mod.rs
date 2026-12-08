@@ -9,7 +9,7 @@ use crate::analysis::policy::{
 use crate::budget::{total, walk, JsonCharges};
 use crate::import::bmp::container as bgp_bmp;
 use crate::import::mrt::container::MrtLimits;
-use crate::model::source::ObservationClock;
+use crate::model::source::{readable_label, ObservationClock};
 use crate::model::status::PeerRelationshipBasis;
 use crate::render::claims;
 use crate::render::persisted::{self as render, occurrence_reference};
@@ -184,7 +184,7 @@ impl PolicyProfile {
 // Optional native labels preserve the imported owner's existing grammar. The
 // profile's versioned text decoder owns its escaping; queries compare raw text.
 fn native_optional_identity(value: &str) -> Result<()> {
-    if value.len() > 1024 || value.trim().is_empty() || value.chars().any(char::is_control) {
+    if value.len() > 1024 || !readable_label(value) {
         return Err(bad(
             "bgp_persisted_identity",
             0,
@@ -194,11 +194,7 @@ fn native_optional_identity(value: &str) -> Result<()> {
     Ok(())
 }
 fn identity(value: &str) -> Result<()> {
-    if value.is_empty()
-        || value.len() > 1024
-        || value.trim() != value
-        || value.chars().any(char::is_control)
-        || value.contains('|')
+    if value.len() > 1024 || value.trim() != value || value.contains('|') || !readable_label(value)
     {
         return Err(bad(
             "bgp_persisted_identity",

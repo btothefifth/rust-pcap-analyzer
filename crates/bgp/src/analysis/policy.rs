@@ -1,5 +1,6 @@
 //! Configured offline ranking of Adj-RIB-In candidates. A selection is an
 //! explanation of supplied evidence, never an installed or propagated route.
+use crate::model::source::readable_label;
 use crate::render::analysis::policy::{
     candidate_identity_json, comparison_json, config_identity_json, render_canonical,
 };
@@ -425,10 +426,7 @@ fn fingerprint_candidates<'a>(
 }
 
 fn check_text(value: &str, limits: &Limits) -> Result<()> {
-    if value.trim().is_empty()
-        || value.len() > limits.input_bytes.min(1024)
-        || value.chars().any(char::is_control)
-    {
+    if value.len() > limits.input_bytes.min(1024) || !readable_label(value) {
         return Err(bad(
             "bgp_policy_identity",
             0,

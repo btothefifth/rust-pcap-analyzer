@@ -6,6 +6,7 @@ use super::{
 };
 use crate::budget::{walk, JsonCharges, Meter};
 use crate::model::message::CapabilityOccurrence;
+use crate::model::source::readable_label;
 use crate::model::status::Repetition;
 use crate::render::claims;
 use crate::render::route_evidence_v2 as render;
@@ -227,7 +228,7 @@ pub(crate) fn identity(value: &str, limits: &Limits) -> Result<()> {
         limits.input_bytes.min(1024),
         "bgp_producer_identity_bytes",
     )?;
-    if value.trim().is_empty() || value.chars().any(char::is_control) {
+    if !readable_label(value) {
         return Err(bad(
             "bgp_producer_identity",
             0,

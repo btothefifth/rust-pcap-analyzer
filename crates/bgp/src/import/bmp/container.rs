@@ -1,6 +1,6 @@
 //! Bounded, source-bound BMP v3 file framing. No network or endpoint authority.
 use crate::budget::{Meter, MAX_SOURCE_BYTES};
-use crate::model::source::SourceRange;
+use crate::model::source::{readable_label, SourceRange};
 use pcap_evidence_core::depth::bad;
 use pcap_evidence_core::json::Integer;
 use pcap_evidence_core::{json::Json, sha256, Error, ErrorCode, Result};
@@ -214,11 +214,7 @@ impl BmpBatch {
     pub fn parse(input: &[u8], source: BmpSource, limits: &BmpLimits) -> Result<Self> {
         limits.validate()?;
         for label in [&source.source_id, &source.checkpoint_id] {
-            if label.is_empty()
-                || label.len() > 1024
-                || label.trim().is_empty()
-                || label.chars().any(char::is_control)
-            {
+            if label.len() > 1024 || !readable_label(label) {
                 return Err(bad(
                     "bmp_source",
                     0,

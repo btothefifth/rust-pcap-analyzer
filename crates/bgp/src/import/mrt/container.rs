@@ -6,7 +6,7 @@ use crate::budget::{self, MAX_SOURCE_BYTES};
 use crate::import::context::{charge, validate_input};
 use crate::model::message::MessageSource;
 use crate::model::source::{
-    ClockPolicy, ImportContext, ObservationClock, SourceBatch, SourceRange,
+    readable_label, ClockPolicy, ImportContext, ObservationClock, SourceBatch, SourceRange,
 };
 use crate::render::route_evidence_v2 as render;
 use crate::render::semantic_identity::{semantic_route_identity_parts, SemanticIdentityEvidence};
@@ -760,14 +760,9 @@ impl MrtBatch {
         limits.validate()?;
         if input.is_empty()
             || input.len() > limits.input_bytes
-            || source.source_id.is_empty()
-            || source.checkpoint_id.is_empty()
-            || source.source_id.len() > 1024
-            || source.checkpoint_id.len() > 1024
-            || source.source_id.chars().any(char::is_control)
-            || source.checkpoint_id.chars().any(char::is_control)
-            || source.source_id.trim().is_empty()
-            || source.checkpoint_id.trim().is_empty()
+            || [&source.source_id, &source.checkpoint_id]
+                .iter()
+                .any(|label| label.len() > 1024 || !readable_label(label))
         {
             return Err(Error::limit("mrt_input_or_identity"));
         }

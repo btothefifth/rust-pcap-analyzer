@@ -1633,6 +1633,79 @@ mod message_tests {
         );
     }
 
+    /// `json` with every member called `name` set to `value`.
+    fn replace_member(
+        json: &pcap_evidence_core::json::Json,
+        name: &str,
+        value: &pcap_evidence_core::json::Json,
+    ) -> pcap_evidence_core::json::Json {
+        use pcap_evidence_core::json::Json;
+        match json {
+            Json::Object(members) => Json::Object(
+                members
+                    .iter()
+                    .map(|(key, member)| {
+                        if *key == name {
+                            (*key, value.clone())
+                        } else {
+                            (*key, replace_member(member, name, value))
+                        }
+                    })
+                    .collect(),
+            ),
+            Json::Array(items) => Json::Array(
+                items
+                    .iter()
+                    .map(|item| replace_member(item, name, value))
+                    .collect(),
+            ),
+            other => other.clone(),
+        }
+    }
+
+    /// The journal reader holds every identity label to the rule association
+    /// applies to the same observation, so a stored state never fails later.
+    #[test]
+    fn journalled_identity_labels_follow_the_identity_rule() {
+        let limits = Limits::default();
+        let mut run = Run {
+            state: SessionState::default(),
+            limits: limits.clone(),
+            session: Some(9),
+            record: 0,
+            compared: 0,
+            rejected: 0,
+        };
+        run.apply(&open(0xfde9, 65001, false), Some(0));
+        run.apply(&open(0xfdea, 65002, false), Some(1));
+        let message = decode_message(
+            &evidence(&updates(4)[0], 99),
+            metadata(99, Some(9), Some(0)),
+            &mut run.state,
+            &limits,
+        )
+        .unwrap();
+        let stored = message.route_evidence_v2();
+        assert!(Observation::from_normalized(stored, None, &limits).is_ok());
+        for (member, label) in [
+            ("source_id", "\t "),
+            ("record_id", " "),
+            ("peer", ""),
+            ("peer", " "),
+            ("peer", "198.51.100.2\n"),
+            ("local", ""),
+        ] {
+            let edited = replace_member(
+                stored,
+                member,
+                &pcap_evidence_core::json::Json::string(label),
+            );
+            let error = Observation::from_normalized(&edited, None, &limits)
+                .expect_err(&format!("{member} = {label:?}"));
+            assert_eq!(error.field, "bgp_state_identity", "{member} = {label:?}");
+        }
+    }
+
     #[test]
     fn typed_observation_matches_its_journalled_projection() {
         let profiles = [

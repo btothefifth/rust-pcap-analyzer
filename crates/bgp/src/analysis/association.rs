@@ -3,7 +3,9 @@
 //! Both adapters and every association policy are explicit caller inputs. This
 //! module does no I/O, source authentication, route selection or state mutation.
 use crate::budget::{walk, JsonCharges, Meter};
-use crate::model::source::{ClockPolicy, ObservationClock, SourceBatch, SourceRange};
+use crate::model::source::{
+    readable_label, ClockPolicy, ObservationClock, SourceBatch, SourceRange,
+};
 use crate::render::analysis::association as render;
 use crate::render::claims;
 use crate::rib::candidate_state::{ApplyStatus, CandidateState, Observation, PathId, Prefix};
@@ -1852,7 +1854,7 @@ fn identity(s: &str, l: &Limits) -> Result<()> {
     if s.len() > l.input_bytes.min(1024) {
         return Err(Error::limit("bgp_association_metadata"));
     }
-    if s.trim().is_empty() || s.chars().any(char::is_control) {
+    if !readable_label(s) {
         return Err(bad(
             "bgp_association_identity",
             0,

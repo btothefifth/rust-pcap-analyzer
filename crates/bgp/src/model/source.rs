@@ -135,6 +135,12 @@ fn optional_u64(v: &Json) -> Result<Option<u64>> {
         Ok(Some(wide(v)?))
     }
 }
+/// Whether `s` can name a BGP identity (a source, checkpoint, record, session,
+/// peer or local endpoint): not blank after trimming and free of control
+/// characters. Each owner bounds the label's length.
+pub(crate) fn readable_label(s: &str) -> bool {
+    !s.trim().is_empty() && !s.chars().any(char::is_control)
+}
 pub(crate) fn identity(s: &str, l: &Limits) -> Result<()> {
     identity_limit(s, l.input_bytes.min(1024))
 }
@@ -142,7 +148,7 @@ pub(crate) fn identity_limit(s: &str, maximum: usize) -> Result<()> {
     if s.len() > maximum {
         return Err(Error::limit("bgp_import_metadata"));
     }
-    if s.trim().is_empty() || s.chars().any(char::is_control) {
+    if !readable_label(s) {
         return Err(bad(
             "bgp_import_identity",
             0,

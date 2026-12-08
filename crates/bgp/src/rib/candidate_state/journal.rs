@@ -8,13 +8,13 @@ use super::{
     Source,
 };
 use crate::budget::tree_budget;
-use crate::model::source::{GenerationBoundary, ImportContext};
+use crate::model::source::{readable_label, GenerationBoundary, ImportContext};
 use crate::render::claims;
 use crate::render::import::IMPORTED_ATTRIBUTE_OCCURRENCES_SCHEMA;
 use crate::render::route_evidence_v2::SCHEMA_V3 as ROUTE_SCHEMA_V3;
 use crate::util::{
     array, byte, canonical_json as canonical, checked_add as add, member, number, object,
-    optional_direction, optional_text, require_sha256_hex, text, wide,
+    optional_direction, require_sha256_hex, text, wide,
 };
 use crate::wire::{RouteAction, SourceKind, SCHEMA as ROUTE_SCHEMA};
 use pcap_evidence_core::depth::{bad, Limits};
@@ -79,8 +79,8 @@ impl Observation {
             },
             direction: optional_direction(member(value, "direction")?)?,
             observed_at_ns: optional_time(member(value, "observed_at_ns")?)?,
-            peer: optional_text(member(value, "peer")?)?,
-            local: optional_text(member(value, "local")?)?,
+            peer: optional_identity(member(value, "peer")?)?,
+            local: optional_identity(member(value, "local")?)?,
         };
         let message = number(member(value, "message_type")?)?;
         let mut observation_kind = match (kind, message) {
@@ -1818,9 +1818,10 @@ pub(super) fn identity_text(v: &Json) -> Result<String> {
     identity_label(s)?;
     Ok(s.into())
 }
-/// The rule [`identity_text`] applies to a source, record or session label.
+/// The rule [`identity_text`] applies to a source, record, session, peer or
+/// local label.
 pub(super) fn identity_label(s: &str) -> Result<()> {
-    if s.is_empty() || s.len() > 1024 || s.chars().any(char::is_control) {
+    if s.len() > 1024 || !readable_label(s) {
         return Err(bad(
             "bgp_state_identity",
             0,

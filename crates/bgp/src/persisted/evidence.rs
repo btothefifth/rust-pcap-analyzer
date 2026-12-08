@@ -3,6 +3,7 @@
 //! Earlier rows remain provisional on any error; the caller owns publication.
 //! No decoder state, RIB history, or resume cursor crosses a checkpoint.
 use crate::budget::Meter;
+use crate::model::source::readable_label;
 use crate::render::persisted::evidence as render;
 use crate::rib::candidate_state::{Observation, ObservationKind};
 use crate::store::mrt_blob::MrtReplayOptions;
@@ -218,12 +219,9 @@ impl SourceSequence {
         let mut predecessor = genesis();
         for (ordinal, entry) in self.entries.iter().enumerate() {
             if entry.ordinal != ordinal as u64
-                || entry.source_id.trim().is_empty()
-                || entry.checkpoint_id.trim().is_empty()
-                || entry.source_id.chars().any(char::is_control)
-                || entry.checkpoint_id.chars().any(char::is_control)
-                || entry.source_id.len() > 1024
-                || entry.checkpoint_id.len() > 1024
+                || [&entry.source_id, &entry.checkpoint_id]
+                    .iter()
+                    .any(|label| label.len() > 1024 || !readable_label(label))
                 || entry.source_bytes == 0
                 || entry.record_count == 0
                 || entry.record_count > entry.source_bytes / 12
