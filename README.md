@@ -16,10 +16,8 @@ results can be checked against the source capture.
 - **`pcap-depth`**, in `crates/product`, adds bounded offline
   protocol analysis and source-bound BGP capture, MRT, and BMP stores. It can
   replay, query, export, and analyze persisted route evidence. See the
-  [BGP completion contract](docs/product/BGP_COMPLETION.md),
-  [MRT store contract](docs/product/BGP_MRT_STORE.md),
-  [BMP contract](docs/product/BGP_BMP.md), and
-  [persisted consumer contract](docs/product/BGP_PERSISTED.md).
+  [BGP completion contract](docs/product/BGP_COMPLETION.md), which links the
+  wire, state, source and analysis contracts.
 
 The snapshot CLI offers a quick inspection of a checked-in synthetic capture:
 

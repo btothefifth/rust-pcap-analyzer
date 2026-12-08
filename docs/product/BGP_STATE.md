@@ -1,155 +1,52 @@
-# Bounded BGP candidate route state
+# BGP route state
 
-## Captured observations
+The offline reducers between normalized route evidence and the analysis
+consumers: the candidate-state reducer, the session observer, the versioned
+Adj-RIB-In, the policy evaluator, and the cross-source semantic route identity.
+Evidence comes from [BGP_WIRE.md](BGP_WIRE.md) (captured) and
+[BGP_SOURCES.md](BGP_SOURCES.md) (imported); the persisted consumers are in
+[BGP_ANALYSIS.md](BGP_ANALYSIS.md).
 
-Captured observations come from the producer specified in
-[BGP_PRODUCER.md](BGP_PRODUCER.md). The capability and path-attribute
-occurrence coordinates it adds are validated by state admission and excluded
-from state and association path identity; their evidence is retained. Imported
-normalizer bytes and the import, state and replay partition, clock, checkpoint
-and boundary contracts are unchanged by it.
+None of these is an endpoint RIB, a best-path decision a router made, or a
+speaker FSM. Source labels and hashes identify evidence; they do not
+authenticate it.
 
-## Atomic ordered replay wrapper
+## Candidate state
 
-[BGP_REPLAY.md](BGP_REPLAY.md) adds a separate feed owner around this reducer.
-`CandidateState` gains `Clone` solely as an additive staging capability; its
-private fields, normalization, generation, withdrawal, replay and quarantine
-semantics are unchanged. No existing consumer is automatically rewired.
+`rib::candidate_state::CandidateState` consumes the
+`pcap-evidence.bgp.route-evidence.v2` value from `session::decode::decode_pcap`
+or `import::context::normalize_imported` and publishes
+`pcap-evidence.bgp.candidate-state.v2`, whose endpoint, RIB, best-path,
+causality, source-authority and normative flags are false. It reduces MRT and
+BMP replay, `FeedReplay` and association batches.
 
-The wrapper checks ordered cursor/record identity and explicit feed completion,
-stages whole pages, and publishes only after complete output checks. Its guarded
-candidate view is unavailable after a changed ordered record; the full alternative
-evidence remains in replay receipts. Historical indices are not selected winners.
-Replaying an old record after reset never reapplies its effects. Native execution
-of the replay wrapper is a separate outstanding acceptance gate.
+**Admission.** `Observation::from_normalized(&Json, Option<ImportScope>, &Limits)`
+holds every member to [the route-evidence schema](../schemas/bgp.route-evidence.v2.schema.json)
+and the documents it nests, and refuses anything else (`bgp_state_schema`);
+`normalized()` is the document rebuilt from the checked values. It checks prefix
+identity, span coverage and range bounds, and a supplied semantic identity
+against the route key, the normalized attributes and its fingerprint. It does
+**not** re-read packet bytes: callers supply source-verified producer output.
+AS4_PATH (17) and AS4_AGGREGATOR (18) stay opaque to the identity sidecar, so a
+route carrying them has ambiguous attributes.
 
-## Read-only downstream association seam
+**Scope.** `ImportScope { generation, direction }` asserts scope for an imported
+observation; without it imported generation and direction stay unknown, and a
+missing session is never synthesized. Supplying one for a captured record is an
+error. `Observation::reset(Source, reason, evidence, &Limits)` is an explicit
+caller boundary, labeled as not a wire NOTIFICATION: it needs a session, the
+next generation, no direction and a reason, and resets only that source and
+session.
 
-[BGP_ASSOCIATION.md](BGP_ASSOCIATION.md) describes the separate opt-in
-`analysis::association` API. `RouteBatch::from_candidate_state` borrows a snapshot,
-preserves active and inactive journal witnesses and boundary notes, and records
-the exact snapshot hash. It neither applies nor changes a route observation.
-Inactive, quarantined and conflicting records cannot become a unique current
-candidate merely because the active-route view is empty. Native state partition,
-replay, generation, withdrawal and quarantine contracts below are unchanged.
+**Application.** `CandidateState::new(Limits)`, `apply` and `apply_batch` own one
+bounded journal; any error leaves the previous snapshot unchanged. Batches of
+one kind (all contextual or all context-free) are validated and reduced once;
+mixed batches use the sequential validator on a staged copy. `observations()`,
+`outcomes()`, `sessions()`, `routes()` and `encode()` are read-only views;
+`retained_bytes()` and `last_work()` are logical accounting, not RSS or CPU.
 
-Association is caller-policy compatibility only, not RIB, best-path,
-reachability, attack, causality or source authority. Batch/checkpoint partitions
-remain visible and never merge; the union of candidates is not an endpoint RIB.
-
-## Imported-context extension
-
-[BGP_IMPORT.md](BGP_IMPORT.md) is the controlling extension for contextual imports. Contextual namespaces add
-source schema/version, immutable batch/hash/length, checkpoint and peer/local
-identity. Explicit successor boundaries are required after the first generation.
-A changed batch/checkpoint is a distinct view, not continuation of an old RIB.
-Record identity within a partition is immutable: changed content conflicts;
-identical replay never reapplies old effects. Route/session views expose their
-typed `import_partition`, and observations expose their validated context.
-
-The legacy `ImportScope` and captured reduction rules described below remain
-unchanged; the namespace and implicit higher-generation policy there apply only
-to those legacy/captured paths. New legacy normalizer output uses null generation,
-not the historic zero placeholder (which remains accepted as unknown on input).
-See BGP_IMPORT.md for bounds, migration and exact boundary/replay behavior.
-
-## Ownership and non-authority
-
-`pcap_evidence_bgp::rib::candidate_state` consumes the existing normalized
-`pcap-evidence.bgp.route-evidence.v2` value returned by `session::decode::decode_pcap`
-or `import::context::normalize_imported`. It does not parse another BGP wire format,
-reimplement a session decoder, select a best path, reconstruct an endpoint RIB,
-or authenticate a source. There is no external service, adapter, cross-source
-join, new dependency, new CLI switch, or automatic change to existing event,
-NDJSON, TLV, history, DNP3 or generic transaction output.
-
-It is the reducer of MRT and BMP replay (`MrtReplayArchive`, `store::bmp_blob`),
-of `FeedReplay` ([BGP_REPLAY.md](BGP_REPLAY.md)) and of association selection
-(`RouteBatch::from_candidate_state`). Its rules differ from the versioned
-`AdjRibIn` ([BGP_SESSION_RIB_POLICY.md](BGP_SESSION_RIB_POLICY.md)) on purpose:
-it never picks a winner by input order, keeps control messages as metadata and
-closes a generation on NOTIFICATION. There is no conversion between the two.
-
-Its separate output schema is `pcap-evidence.bgp.candidate-state.v2`. The output
-sets `endpoint_state_established`, `rib_established`, `best_path_selected`,
-`causality_established`, `source_authority_established` and
-`normative_conformance_certified` to false. Issues state that input provenance is
-inherited and attribute tokens are opaque. Neither these fields nor hashes make
-untrusted input authoritative.
-
-The consumer checks normalized structure, exact integer shapes, prefix identity,
-source-span coverage and range bounds. A supplied complete semantic-identity
-sidecar is additionally checked against the route key and corresponding
-normalized attributes, as well as its domain-framed fingerprint. Captured Large
-Communities are checked against their first retained type-32 occurrence. The
-MRT route projection does not currently carry Large Communities separately, so
-that imported identity field cannot yet be cross-checked against a second
-normalized representation. These checks reject internal envelope disagreement;
-they **do not re-read packet bytes** or prove that a producer's decoded
-attribute, prefix, timestamp or digest describes those bytes. Callers must
-supply source-verified producer output and maintain its capture/run binding.
-`captured` remains the producer's provenance label; `imported` never becomes
-packet-derived evidence.
-
-AS4_PATH (type 17) and AS4_AGGREGATOR (type 18) are still treated as opaque by
-the semantic-identity sidecar. The BGP normalizer can expose its old/new ASN
-reconstruction, but that reconstruction does not make the sidecar complete:
-the state consumer marks the route's attributes ambiguous and does not treat it
-as a complete semantic identity. Full source-bound identity validation for
-those reconstructed attributes remains open work.
-
-## Public API
-
-- `Observation::from_normalized(&Json, Option<ImportScope>, &Limits)` validates and
-  freezes an observation. Every member is held to its type in
-  [the route-evidence schema](../schemas/bgp.route-evidence.v2.schema.json)
-  and the documents it nests (import and producer context, semantic identity,
-  imported occurrences); vocabulary members take only the spellings a writer
-  renders, and open `decoded` data keeps its integers within 32 bits. Anything
-  else is refused (`bgp_state_schema`), and `normalized()` is the document
-  rebuilt from those checked values. `source()`, `kind()`, `routes()`, `normalized()` and
-  `sha256()` are read-only accessors. The digest identifies the canonical
-  source/kind/normalized wrapper, not authenticated source bytes.
-- `ImportScope { generation, direction }` supplies explicitly asserted scope for
-  an imported observation. The original normalized envelope remains unchanged:
-  its placeholder generation zero and absent direction are not silently upgraded
-  into observed facts. Without this argument, imported generation and direction
-  stay unknown. A missing session is never synthesized. Supplying an imported
-  scope for a captured record is rejected.
-- `Source` preserves kind, source/record ID, optional session, generation,
-  direction, timestamp and peer/local labels. Labels are not parsed as evidence
-  of endpoint roles. Identifiers must be nonempty, control-free and at most 1024
-  UTF-8 bytes; unknown session/direction/time is represented by `None`.
-- `RouteObservation` exposes a typed reducer-key prefix (`Prefix<String>`), optional negotiated
-  ADD-PATH identifier, `RouteAction`, the complete
-  normalized attribute object, the exact original message-relative prefix range,
-  and a duplicate-attribute ambiguity flag. Original attribute ranges, hashes,
-  packets and timestamps remain in `normalized()` rather than being rewritten.
-- `Observation::reset(Source, reason, evidence, &Limits)` creates an explicit
-  caller boundary, separately labeled as not a wire NOTIFICATION. Require a
-  session, a next generation, no direction and a nonempty reason. It resets only
-  that source-kind/source-ID/session. Its evidence is bounded caller-supplied
-  context, not a new claim of wire verification.
-- `CandidateState::new(Limits)`, `apply(Observation)`, and
-  `apply_batch(IntoIterator<Item = Observation>)` own one bounded journal.
-  Successful application returns `ApplyOutcome` or one receipt per batch input;
-  any error leaves the entire previous snapshot unchanged. Homogeneous
-  context-free and contextual batches validate and reduce once; contextual
-  session generation and boundary transitions are still checked in caller order.
-  Batches mixing contextual and legacy observations use the sequential validator
-  on a staged copy, with aggregate work bounded before publication.
-  `observations()`, `outcomes()`, `sessions()` and `routes()` expose
-  immutable typed views; `encode()` borrows the already bounded deterministic
-  JSON snapshot. `retained_bytes()` is logical accounting, not RSS.
-- `last_work()` exposes deterministic logical work units consumed by the latest
-  successful apply call, not elapsed CPU time or allocator/RSS measurements.
-
-### Connecting captured decoding without partial decoder-state commits
-
-Use one `SessionState` for each caller-established source/session. The
-candidate consumer is independent and can contain several isolated sessions.
-This wrapper stages the existing decoder's mutation until candidate admission
-succeeds; it does not alter either decoder's public output:
+To feed captured decoding without committing decoder state early, stage the
+decoder and commit it only after admission:
 
 ```rust
 use pcap_evidence_bgp::rib::candidate_state::{ApplyOutcome, CandidateState, Observation};
@@ -173,182 +70,210 @@ fn apply_captured(
 }
 ```
 
-This example is authored integration guidance, not executed Rust evidence.
-Supply explicit source/session/direction when known. Do not feed incomplete or
-error envelopes to the consumer as successful normalized records. Do not share
-one decoder across unrelated sessions. On a gap, window boundary, reset, budget
-cut, source change or decoder recreation, stop or explicitly establish a new
-source/session/generation scope. Forward boundaries before subsequent records.
-A normalized numeric generation alone cannot detect an omitted producer reset.
+Use one `SessionState` per source and session. On a gap, window boundary, reset,
+budget cut or source change, stop or establish a new scope before later records:
+a generation number alone cannot reveal an omitted reset.
 
-For an imported value, call the same constructor with
-`Some(ImportScope { generation, direction })` only when the caller can identify
-that scope. Peer strings, timestamps and source preference never supply it. This
-API deliberately provides no adapter that invents this context.
+### Reduction rules
 
-## Reduction policy
+- The namespace is `(source kind, source ID, session)`; captured and imported,
+  and distinct source IDs, never merge. A route key adds generation, direction,
+  AFI, SAFI and the canonical prefix. IPv4/IPv6 unicast and multicast are
+  supported; other families are kept with `unsupported_prefix_semantics` and
+  cannot announce or withdraw. Host bits and invalid lengths are refused. A
+  present ADD-PATH identifier is part of the key.
+- Observations apply in **caller order**. A higher generation retires both
+  directions of the previous one; a lower one is `late_generation`. Generations
+  never wrap. A NOTIFICATION closes its generation in both directions without
+  inventing a successor; later records in it are `closed_generation`. A reset
+  must advance.
+- An announcement adds a candidate. The same attributes from another record add
+  a witness (`repeated_announcement`), not a vote; different attributes stay
+  ordered alternatives (`conflicting_attributes`). Paths compare as canonical
+  normalized objects; attribute offsets are not identity.
+- A withdrawal removes only its exact key (`withdrawal_of_absent_candidate`
+  otherwise). Both actions for one prefix in one record give
+  `ambiguous_actions_in_record`. Duplicate attribute type codes mark the path
+  ambiguous.
 
-The namespace is `(source kind, source ID, session)`. `captured` and `imported`,
-and distinct source IDs, are independent even if their prefix/path labels agree.
-A current route key additionally includes generation, direction, AFI, SAFI,
-prefix length and canonical address. IPv4/IPv6 unicast/multicast address-prefix
-keys are supported. Other AFI/SAFI forms are retained with
-`unsupported_prefix_semantics` but cannot announce or withdraw candidates.
-Nonzero host bits and invalid IP lengths are rejected, not silently masked.
-Different textual IPv6 spellings get one canonical key; original spelling stays
-in the source envelope. A present ADD-PATH identifier is part of the candidate
-and withdrawal key, so withdrawing one path cannot erase another path for the
-same prefix. An absent identifier remains explicitly absent; unresolved ADD-PATH
-layout never reaches this reducer as a guessed prefix. VPN, label or other
-unsupported NLRI semantics is not guessed.
+**Replay and conflicts.** Replay identity is source kind, source ID, session
+and record ID, plus the exact packet locator for captured records (the depth
+sink's record ID is a content hash, so equal messages in different packets are
+different records). An identical observation returns `identical_replay` and
+changes nothing. One record identity with different content keeps every
+alternative and quarantines that source and session across its whole history
+(`record_identity_conflict`); a new generation label does not clear it.
 
-Observations are applied in **caller order**, not timestamp or packet-number
-order. A higher explicit generation retires both directions of the previous
-session generation; the session view names the journal witness for that change.
-Lower generations are `late_generation` and cannot reopen or withdraw from the
-current generation. Generation numbers never wrap or saturate. A NOTIFICATION
-closes exactly the generation carried by that observation, clears its candidates
-in both directions, and does not invent a next generation. Later observations in
-that closed generation remain `closed_generation`. A higher generation can
-start fresh. An explicit reset must advance; a nonadvancing reset is retained
-without affecting candidates. Unknown scope cannot advance an existing scope.
+**Contextual imports.** Contextual namespaces add source schema, immutable
+batch, checkpoint and peer/local identity, and need explicit successor
+boundaries after the first generation; see
+[BGP_SOURCES.md](BGP_SOURCES.md#normalized-import).
 
-Within that generation and direction, an announcement adds its path as a
-candidate. Identical attributes in a **different source record** retain another
-witness, with `repeated_announcement`; they are not votes. Different attributes
-remain ordered alternatives with `conflicting_attributes`, even when one is
-numerically preferable or occurs more often. Paths are compared as exact
-normalized objects plus ordered attribute identity tokens. Object-key order is
-canonicalized; arrays, including AS segments and community order, are preserved.
-Attribute source offsets are not path identity, but their original ranges remain
-in the journal. Unknown attribute/range fields participate in identity.
-
-A distinct withdrawal removes only its exact current route key; a withdrawal
-without a candidate produces `withdrawal_of_absent_candidate`. Old observations
-are not deleted. One normalized record containing both actions for a prefix
-produces `ambiguous_actions_in_record`, not an invented within-record winner.
-Duplicate routes within a record retain all route-index witnesses. Duplicate path
-attribute type codes cannot become a single clean candidate from a normalizer's
-last-scalar-value representation: they mark its path ambiguous. A later distinct
-withdrawal or new generation can retire ordinary path alternatives.
-
-### Replay versus record-identity conflict
-
-Replay identity uses source kind, source ID, session and record ID. Captured
-records additionally use their exact ordered packet/span locator. This is
-necessary because the existing depth sink uses a content hash as record ID:
-identical wire messages observed in different packets are not replay of the same
-record. Imported records have no packet locator and rely on caller record IDs.
-There is no imported-versus-captured preference and no cross-source merge.
-
-An exactly identical normalized observation and asserted scope returns
-`identical_replay` without adding a record, incrementing a count, changing JSON,
-or reapplying an earlier withdrawal/reset. Full canonical content, not a hash
-alone, is compared. A replay receipt makes no new statement that its old route
-is still active.
-
-If one record identity carries differing data, all alternatives remain in the
-journal. The affected source/session is quarantined across this consumer's
-retained history: earlier and later outcomes become `record_identity_conflict`,
-and no active winner is shown. This is deliberately conservative; a suspect
-withdrawal or reset cannot retroactively authorize a selection. This ambiguity
-does not affect other sources/sessions. It is not silently cleared by reusing a
-new generation label. Re-establish a genuinely distinct caller scope for recovery.
-Consumers must use the latest snapshot and its
-reclassified outcomes, not cache a prior candidate as permanent truth.
-
-## Limits and failure boundaries
-
-The existing `pcap_evidence_core::depth::Limits` are reused without a new configuration file:
-
-| Limit | Consumer meaning |
+| `Limits` field | What it bounds here |
 |---|---|
-| `input_bytes` | Maximum serialized normalized envelope; reset evidence and complete reset envelope are also bounded |
-| `fields`, `depth` | Total JSON nodes per observation, width and nesting checks before recursive canonicalization/encoding |
-| `elements` | Maximum retained observations and aggregate route records, including withdrawn, stale and unresolved records; current candidates and their witnesses cannot exceed the aggregate |
-| `spans` | Aggregate retained captured span and packet references, including records no longer active, plus explicit top-level span/packet lists in reset context |
-| `active` | Retained source/session generation markers, including closed or quarantined sessions; no silent eviction |
-| `retained_bytes` | Canonical source/kind/normalized journal bytes plus exact serialized snapshot bytes |
-| `work` | Per-call logical scan, copy, comparison and reduction budget; `apply_batch` accounts for the complete batch rather than resetting per record |
-| `output_bytes` | Exact encoded snapshot limit, tested before commit |
+| `input_bytes` | one serialized envelope, reset evidence |
+| `fields`, `depth` | JSON nodes, width and nesting per observation |
+| `elements` | retained observations and route records, inactive ones included |
+| `spans` | retained captured span and packet references |
+| `active` | retained source/session generation markers; never evicted |
+| `retained_bytes` | journal bytes plus the serialized snapshot |
+| `work` | per call; a batch is charged as a whole |
+| `output_bytes` | the exact encoded snapshot, checked before commit |
 
-Single-record and homogeneous-batch work are computed against a bounded journal.
-Indexed identity admission and derived-state reduction each visit the combined
-journal once for context-free and contextual batches; mixed batches retain the
-ordered staged validator. Logical byte/work budgets are
-not allocator-level RSS or CPU-time guarantees. Input trees, staging clones,
-typed views and serialized data can coexist. Temporary memory is also bounded by
-these finite counts and byte limits, but no measured peak-RSS claim is made.
-Repeated replay need not consume retention. It still consumes bounded validation
-and comparison work. Quotas never produce partial success or hidden eviction;
-callers must record the error and stop/cut rather than continue after discarding
-state. Malformed input remains caller-owned and is returned as a typed error; it
-is not inserted as an allegedly valid observation.
+Exceeding a limit is an error that leaves the state unchanged, never partial
+success or hidden eviction.
 
-## Accepted-baseline review and remaining risks
+## Session observer
 
-The review included `deep/bgp.rs`, `deep/sink.rs`, the BGP unit tests,
-`tests/pcap_depth_cli.rs`, the shared JSON/provenance/limits contracts and the
-current product docs. The following issues were found and repaired in the
-isolated candidate before acceptance:
+`SessionObserver` is bound to one immutable `SourcePartition` and session. Both
+directions keep their OPEN alternatives and KEEPALIVE, UPDATE, NOTIFICATION,
+ROUTE-REFRESH, EOR, graceful and LLGR stale witnesses. A bilateral capability
+context exists only when each direction has exactly one unambiguous OPEN, and it
+is a code-level intersection that cannot authorize AFI/SAFI, ADD-PATH or restart
+grammar. `SourcePartition::from_import_context` derives the partition from the
+validated batch and checkpoint; captured partitions are caller-supplied.
 
-1. Path and NOTIFICATION payload fields now use `hex(digest(payload))`, with
-   regression tests that distinguish a digest from raw hexadecimal bytes.
-2. Missing direction metadata no longer mutates direction-zero decoder state;
-   the output records the unresolved condition and uses the conservative
-   two-octet ASN parsing default for that message. Generation increments now
-   fail closed instead of saturating.
-3. MP_REACH/MP_UNREACH headers and next-hop/SNPA boundaries are checked against
-   the enclosing attribute. Invalid next-hop lengths, nonzero unsupported SNPA
-   entries and truncated neighboring bytes are rejected before route output.
-4. Duplicate path-attribute types remain range-visible and report
-   `duplicate_path_attribute_type`. Later ordinary attributes carry
-   `discard_later_occurrence`; the first occurrence remains the only semantic
-   candidate, subject to validation, and state is not ambiguous solely because of that discarded
-   duplicate. Repeated MP_REACH_NLRI/MP_UNREACH_NLRI instead carries
-   `session_reset` and suppresses route actions.
+Only an explicit advancing reset starts a generation; a plain NOTIFICATION
+closes one. The captured pipeline submits `ProtocolReset` only after the decoder
+advanced exactly one generation. A gap records lost continuity that later
+messages cannot repair. EOR clears that direction and family's stale marker. No
+timer runs. Identical replay is inert; a changed record payload permanently
+quarantines the partition and session.
 
-The following qualification and design limits remain open:
+## Adj-RIB-In
 
-5. The producer now stages state and consistently applies its declared direct
-   byte/span/work/output limits. This does not qualify allocator RSS, wall-clock
-   CPU, or every downstream consumer's independently declared limits.
-6. The sink uses content-derived record IDs and can clear BGP decoder state on
-   boundaries or budget cuts. The consumer's packet-locator replay key addresses
-   occurrence identity, but automatic sink wiring would require reliable boundary
-   forwarding and generation management. It is intentionally deferred rather
-   than changing accepted output implicitly.
-7. Existing BGP docs and the real-PCAP test describe/check normalized evidence,
-   not a typed route-state API or reducer limits and conflicts. This document,
-   status/depth pointers and the new native tests fill that consumer gap. Existing
-   tests and producer schemas remain additive; no authority claim is introduced.
+`rib::adj_rib_in::AdjRibIn` takes all route actions of one source record as one
+atomic `Update` event. Candidates are keyed by source partition, session,
+generation, direction, peer binding, AFI/SAFI, path-ID state and canonical
+prefix. Per-key versions keep duplicate witnesses, replacements, withdrawals,
+reannouncements, stale marks, EOR and superseded generations.
 
-This addition does not certify complete normalized path semantics or full BGP
-conformance. The next producer work is broader capability/session adjudication
-and explicit integration of source/window/generation boundaries. The reducer remains
-an opt-in candidate-state consumer, not an endpoint RIB or best-path engine.
-Separate future work may add an explicitly versioned consumer integration that
-forwards every source/window/generation boundary. Do not infer it from this API.
+- Unknown direction has no route key; an unknown path ID or unsupported family
+  is unresolved.
+- EOR marks unrefreshed stale candidates `StaleAtEor`; only a fresh announcement
+  reactivates one. A gap makes the generation unresolved.
+- A changed record identity quarantines every generation of its session. A
+  changed or missing peer binding makes the scope unresolved rather than opening
+  a second key.
+- Old events after a reset are inert history; a rejected record is listed
+  separately and cannot erase a candidate.
 
-## Test vectors and current evidence
+`AdjRibIn` and `CandidateState` deliberately differ: the candidate state never
+picks a winner by input order, keeps control messages as metadata and closes a
+generation on NOTIFICATION. There is no conversion between them.
 
-`crates/product/tests/fixtures/bgp_state.hex` contains five manually laid-out wire
-messages. The UPDATE announcement is 45 bytes: 19-byte header, two zero withdrawal
-length bytes, two attribute-length bytes, 18 attribute bytes, four prefix bytes.
-The attribute extents are `[23,27)`, `[27,34)`, `[34,41)` and the prefix is
-`[41,45)`. Values are ORIGIN 0, AS_SEQUENCE `[65000]`, next hop `192.0.2.1`, prefix
-`203.0.113.0/24`. Withdrawal length is 27 bytes. NOTIFICATION length is 23 bytes,
-with code/subcode 6/2 and two data bytes. KEEPALIVE is 19 bytes. The duplicate
-ORIGIN UPDATE is 49 bytes and deliberately retains both attribute witnesses.
-These are synthetic byte vectors, not captured endpoint behavior.
-`tools/tests/test_bgp_state_vectors.py` checks the fixture arithmetic
-independently; it does not execute the Rust normalizer or the consumer.
+**Bounds.** `apply` stages only the entries an event can change, then admits the
+event, versions, active entries, logical retention, output proxy and cumulative
+work before publishing. Wide controls (gap, stale/EOR, peer mismatch, conflict)
+may scan the entry map but never clone unrelated history. Retention uses typed
+logical units: owned text `32 + 6 × UTF-8 bytes`, object or map node 256, child
+sequence 64, sequence slot 32, scalar identity 8. `accounted_work()` is
+cumulative admitted work. A prepared plan is bound to its reducer and revision,
+and commit cannot fail except on allocator exhaustion. A repeatedly updated key
+still copies its growing history; that cost is charged.
 
-The native suite includes direction/source/session/AFI/SAFI isolation, absent
-withdrawals, generation/notification/reset behavior, replay after reset,
-conflicting attributes/identities, missing scope, unknown attributes, duplicate
-routes, exact split-packet spans, limits and deterministic JSON. Those tests,
-the full product debug/release matrix, workspace debug matrix, Clippy, root
-validation, and portable product validation passed locally for the reviewed
-tree. Product/streaming Linux runtime, live, scale, sustained fuzz, external
-corpus and normative gates remain open for this candidate.
+Inside the captured pipeline and the MRT and BMP archives, the reducer is built
+with `for_embedded_projection`, which validates the caller's limits and then
+sets the internal logical output limit to the caller's `retained_bytes`; the
+archive or pipeline enforces the caller's real output limit on the bytes it
+writes.
+
+**Version origins.** `apply_with_origin` takes the digest of a checked
+observation and stamps each appended or coalesced announcement with a
+`NativeVersionOccurrence` (event index, observation SHA-256, route ordinal).
+Plain `apply` leaves them empty; nothing recovers them later from labels or
+attributes. Replaying an event with a new checked digest attaches the proof to
+the original versions; the same event and digest is inert. Occurrences, bindings
+and proof inventories are charged and count toward `elements`.
+
+**Continuity effects.** `PreparedRibEvent::continuity_effect()` reports a newly
+staged transition without copying history, and `continuity_affects_scope`
+matches it:
+
+| Transition | Affected scope |
+| --- | --- |
+| gap | source partition, session and generation |
+| record-identity collision | source partition and session, every generation |
+| peer-binding mismatch | source partition, session, generation and direction |
+| reset | the predecessor generation |
+
+Replays, historical input, already-tainted no-ops and ordinary updates produce
+no effect.
+
+## Policy
+
+`analysis::policy::evaluate` needs a provenance-labeled configuration and a
+comparison context, and compares active candidates of one partition, direction,
+prefix and family; stale, rejected and unresolved ones are listed as excluded.
+The ordered trace covers local preference, local origination, AS-path length,
+origin, MED, eBGP/iBGP, IGP metric, age, router ID and neighbor address.
+
+- Missing local preference uses only a configured fallback. MED compares only in
+  the configured scope; a known absent MED is zero, unavailable MED is unknown;
+  in `SameNeighborAs` mode different neighbor ASes skip MED.
+- Age compares only when configured, with one clock ID.
+- A missing input that the comparison reaches, incomparable families, ambiguous
+  scope, a tie after the last step, or no configuration gives `unresolved`.
+- Candidate IDs order the trace but never break a tie; every pair is compared in
+  ID order, so input order cannot change the winner.
+
+## Semantic route identity
+
+`pcap-evidence.bgp.semantic-route-identity.v2` says when a captured UPDATE and
+an imported route carry equal supported route semantics. A match links evidence;
+it never merges partitions, deduplicates events, or implies contemporaneity,
+acceptance or reachability.
+
+| Field | Rule |
+| --- | --- |
+| `completeness` | `complete`, `incomplete` or `unresolved`; a successful parse alone is never `complete` |
+| `fingerprint_sha256` | only when complete: SHA-256 of the schema string, a zero octet, the 8-octet big-endian payload length and the canonical payload |
+| `canonical_payload` | null unless complete; `route_key` plus the eleven attributes `origin`, `as_path`, `next_hop`, `med`, `local_preference`, `aggregator`, `atomic_aggregate`, `communities`, `large_communities`, `originator_id`, `cluster_list` |
+| `opaque_occurrence_fingerprints` | hashes of unsupported or unresolved occurrences, outside the fingerprint |
+| `incompleteness_reasons` | sorted cause codes |
+
+The consumer accepts only v2; a v1 identity is refused
+(`bgp_state_semantic_identity`).
+
+- Excluded from identity: offsets, packet ordinals, record indexes, timestamps,
+  source IDs, checkpoints, source kind, attribute order, length encoding and the
+  ADD-PATH identifier (which stays a source-scoped state key).
+- Only announcements get a fingerprint. Unknown, unsupported, malformed,
+  Partial, duplicate-MP or unresolved-context semantics never do.
+- COMMUNITIES (RFC 1997) and LARGE_COMMUNITY (RFC 8092) are sets, as are members
+  of AS_SET and AS_CONFED_SET; every other order is kept. A later RFC 7606
+  duplicate does not change the identity.
+- LOCAL_PREF, ORIGINATOR_ID and CLUSTER_LIST need a resolved peer relationship
+  or a valid external-peer discard. Extended communities (16), AIGP (26) and
+  OTC (35) are retained but incomplete. Only IPv4/IPv6 unicast (SAFI 1) NLRI is
+  in the profile.
+- RFC 6793: on NEW/NEW the transition attributes are discarded; on OLD/NEW the
+  AS4_PATH suffix is merged after the leading AS_PATH and confederation
+  segments, a longer AS4_PATH is ignored, and an AS_TRANS (23456) AGGREGATOR
+  selects AS4_AGGREGATOR.
+
+Capture, TABLE_DUMP_V2 and BGP4MP emit the same identity for the supported
+subset. Unsupported RIB entries become `opaque_only` evidence and no candidate.
+BGP4MP carries `pcap-evidence.bgp.imported-attribute-occurrences.v2`:
+message-relative occurrences with raw `value_hex`, plus `message_prefix_hex` and
+`message_suffix_hex`, which must rebuild the exact message digest, so dropping
+an occurrence cannot promote a message to complete. The consumer re-decodes
+these projections and recomputes AS4 values; it does not infer negotiated
+grammar from byte shape. The generic `ImportedRouteObservation` adapter emits no
+identity, because it keeps no complete occurrence inventory.
+
+| Comparison | Result |
+| --- | --- |
+| same route, different offsets, sources, times or provenance | same fingerprint |
+| different legal attribute order or length encoding | same fingerprint |
+| any route key or supported value changes | different fingerprint |
+| different ADD-PATH identifier only | same fingerprint, separate state keys |
+| communities reordered or repeated | same fingerprint |
+| unknown attribute, Partial bit, unresolved context, non-announcement | no fingerprint |
+
+## Tests
+
+`crates/product/tests/it/`: `bgp_state.rs` (with `fixtures/bgp_state.hex`, whose
+arithmetic `tools/tests/test_bgp_state_vectors.py` checks independently),
+`bgp_session_rib_policy.rs`, `bgp_pipeline.rs`, `bgp_semantic_parity.rs` and
+`bgp_profile_properties.rs`.

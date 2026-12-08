@@ -22,27 +22,25 @@ The BGP contracts in `product/` describe each surface; the code is in
 `pcap_evidence_bgp`:
 
 - `wire` and `session::decode::decode_pcap`: one already-framed message under a
-  bounded `SessionState` ([BGP_PRODUCER](product/BGP_PRODUCER.md)).
+  bounded `SessionState` ([BGP_WIRE](product/BGP_WIRE.md#producer)).
 - `pipeline::captured::CapturedSessionPipeline`: one captured TCP session
   applied atomically to the decoder, the session observer and the Adj-RIB-In
   candidates, with explicit EOR, reset, gap and generation boundaries
-  ([BGP_PIPELINE](product/BGP_PIPELINE.md)).
+  ([BGP_WIRE](product/BGP_WIRE.md#captured-pipeline)).
 - `store::{captured, mrt_blob, bmp_blob, mrt_stream}`: sealed source journals
-  that replay exact bytes in a fresh process ([BGP_STORE](product/BGP_STORE.md),
-  [BGP_MRT_STORE](product/BGP_MRT_STORE.md), [BGP_BMP](product/BGP_BMP.md)).
+  that replay exact bytes in a fresh process
+  ([BGP_SOURCES](product/BGP_SOURCES.md#stores-and-fresh-replay)).
 - `import`: MRT and BMP containers and imported context
   (`import::context::{normalize_with_context, normalize_imported}`,
-  [BGP_IMPORT](product/BGP_IMPORT.md), [BGP_MRT](product/BGP_MRT.md)).
+  [BGP_SOURCES](product/BGP_SOURCES.md)).
 - `rib`: the two route reducers: the versioned Adj-RIB-In (`rib::adj_rib_in`,
-  [BGP_SESSION_RIB_POLICY](product/BGP_SESSION_RIB_POLICY.md)) and the
-  candidate state (`rib::candidate_state`, [BGP_STATE](product/BGP_STATE.md)),
+  [BGP_STATE](product/BGP_STATE.md#adj-rib-in)) and the candidate state
+  (`rib::candidate_state`, [BGP_STATE](product/BGP_STATE.md#candidate-state)),
   the reducer of MRT and BMP replay, feed replay and association selection.
 - `analysis::{replay, policy, association}` and `persisted`: replay of
   normalized feeds, explainable policy, evidence association and the persisted
-  consumers ([BGP_REPLAY](product/BGP_REPLAY.md),
-  [BGP_SESSION_RIB_POLICY](product/BGP_SESSION_RIB_POLICY.md),
-  [BGP_ASSOCIATION](product/BGP_ASSOCIATION.md),
-  [BGP_PERSISTED](product/BGP_PERSISTED.md)).
+  consumers ([BGP_SOURCES](product/BGP_SOURCES.md#ordered-feed-replay),
+  [BGP_STATE](product/BGP_STATE.md), [BGP_ANALYSIS](product/BGP_ANALYSIS.md)).
 
 No BGP output claims RIB installation, best-path selection, endpoint behavior,
 reachability, causality or complete conformance. Captured and imported
@@ -364,8 +362,7 @@ captured journal or MRT source store and create new outputs atomically. Captured
 ID; MRT query accepts the adapter session label such as `mrt:0:0`. `export` is NDJSON; the
 other commands produce one JSON document. All state remains an offline
 Adj-RIB-In candidate, not endpoint truth. See
-[product/BGP_STORE.md](product/BGP_STORE.md) and
-[product/BGP_MRT_STORE.md](product/BGP_MRT_STORE.md).
+[product/BGP_SOURCES.md](product/BGP_SOURCES.md#stores-and-fresh-replay).
 See docs/product/DEPTH_CONTRACT.md for the supported protocol subsets and their
 security, provenance and endpoint-effect boundaries.
 

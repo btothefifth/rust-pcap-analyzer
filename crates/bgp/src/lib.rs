@@ -26,11 +26,11 @@ pub mod wire;
 
 // The Rust examples in the BGP guides compile as doctests.
 #[cfg(doctest)]
-#[doc = include_str!("../../../docs/product/BGP_ASSOCIATION.md")]
-mod bgp_association_guide {}
+#[doc = include_str!("../../../docs/product/BGP_ANALYSIS.md")]
+mod bgp_analysis_guide {}
 #[cfg(doctest)]
-#[doc = include_str!("../../../docs/product/BGP_IMPORT.md")]
-mod bgp_import_guide {}
+#[doc = include_str!("../../../docs/product/BGP_SOURCES.md")]
+mod bgp_sources_guide {}
 #[cfg(doctest)]
 #[doc = include_str!("../../../docs/product/BGP_STATE.md")]
 mod bgp_state_guide {}
