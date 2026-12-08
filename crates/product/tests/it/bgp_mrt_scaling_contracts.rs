@@ -1,5 +1,6 @@
 //! Independent wire fixtures for the MRT admission/projection changes.
 //! Synthetic local contracts, not corpus, endpoint, or throughput qualification.
+use crate::refusal::refusal;
 use pcap_evidence_bgp::{
     import::context::ImportedSourceEvent, model::source::ImportContext,
     model::source::ImportedSourceEventKind,
@@ -10,7 +11,7 @@ use pcap_evidence_bgp::{
     store::mrt_blob as bgp_mrt_store,
 };
 use pcap_evidence_core::depth::Limits;
-use pcap_evidence_core::{json::Json, sha256};
+use pcap_evidence_core::{json::Json, sha256, ErrorCode};
 use pcap_evidence_testkit::bgp::{
     self, as_path_segment, attribute, mrt, prefix, AS_PATH, AS_SEQUENCE, NEXT_HOP, ORIGIN,
 };
@@ -193,32 +194,51 @@ fn batch_budget_failures_leave_committed_state_and_diagnostics_unchanged() {
     let values = observations(4, false);
     let mut state = CandidateState::new(limits()).unwrap();
     state.apply_batch(values.clone()).unwrap();
-    for narrow in [
-        Limits {
-            output_bytes: state.encode().len() - 1,
-            ..limits()
-        },
-        Limits {
-            retained_bytes: state.retained_bytes() - 1,
-            ..limits()
-        },
-        Limits {
-            elements: 3,
-            ..limits()
-        },
-        Limits {
-            spans: 3,
-            ..limits()
-        },
-        Limits {
-            work: 1,
-            ..limits()
-        },
+    // The retention cap also bounds the encoded state, which it reaches first.
+    for (narrow, field) in [
+        (
+            Limits {
+                output_bytes: state.encode().len() - 1,
+                ..limits()
+            },
+            "report_bytes",
+        ),
+        (
+            Limits {
+                retained_bytes: state.retained_bytes() - 1,
+                ..limits()
+            },
+            "report_bytes",
+        ),
+        (
+            Limits {
+                elements: 3,
+                ..limits()
+            },
+            "bgp_state_batch",
+        ),
+        (
+            Limits {
+                spans: 3,
+                ..limits()
+            },
+            "bgp_state_retention",
+        ),
+        (
+            Limits {
+                work: 1,
+                ..limits()
+            },
+            "bgp_state_work",
+        ),
     ] {
         let mut bounded = CandidateState::new(narrow).unwrap();
         let before = bounded.encode().to_owned();
         let work = bounded.last_work();
-        assert!(bounded.apply_batch(values.clone()).is_err());
+        assert_eq!(
+            refusal(bounded.apply_batch(values.clone())),
+            (ErrorCode::LimitExceeded, field)
+        );
         assert_eq!(bounded.encode(), before);
         assert_eq!(bounded.last_work(), work);
     }
@@ -292,7 +312,10 @@ fn many_table_store_replays_with_distinct_bindings_and_exact_v3_json() {
         archive.encoded_len_bounded(legacy.len()).unwrap(),
         legacy.len()
     );
-    assert!(archive.encoded_len_bounded(legacy.len() - 1).is_err());
+    assert_eq!(
+        refusal(archive.encoded_len_bounded(legacy.len() - 1)),
+        (ErrorCode::LimitExceeded, "report_bytes")
+    );
     let mut line = Vec::new();
     assert_eq!(
         archive
@@ -302,9 +325,10 @@ fn many_table_store_replays_with_distinct_bindings_and_exact_v3_json() {
     );
     assert_eq!(line, format!("{legacy}\n").as_bytes());
     let mut untouched = Vec::new();
-    assert!(archive
-        .write_bounded_line(&mut untouched, legacy.len())
-        .is_err());
+    assert_eq!(
+        refusal(archive.write_bounded_line(&mut untouched, legacy.len())),
+        (ErrorCode::LimitExceeded, "report_bytes")
+    );
     assert!(untouched.is_empty());
 }
 
@@ -346,14 +370,23 @@ fn session_query_preserves_schema_and_preflights_before_writing() {
         .write_session_query_bounded_line(&id, &mut bytes, expected.len())
         .unwrap();
     assert_eq!(bytes, expected.as_bytes());
-    for (session, limit) in [
-        (id.as_str(), expected.len() - 1),
-        ("absent", expected.len()),
+    for (session, limit, expected) in [
+        (
+            id.as_str(),
+            expected.len() - 1,
+            (ErrorCode::LimitExceeded, "report_bytes"),
+        ),
+        (
+            "absent",
+            expected.len(),
+            (ErrorCode::InvalidIndex, "bgp_session"),
+        ),
     ] {
         let mut out = Vec::new();
-        assert!(archive
-            .write_session_query_bounded_line(session, &mut out, limit)
-            .is_err());
+        assert_eq!(
+            refusal(archive.write_session_query_bounded_line(session, &mut out, limit)),
+            expected
+        );
         assert!(out.is_empty());
     }
 }
@@ -379,15 +412,17 @@ fn v1_sealed_bytes_remain_exact_and_disk_rejection_leaves_no_destination() {
     expected.extend_from_slice(&seal.finalize());
     assert_eq!(fs::read(temp.file("accepted")).unwrap(), expected);
     assert_eq!(archive.receipt.source_bytes as usize, raw.len());
-    assert!(bgp_mrt_store::create(
-        &temp.file("too-small"),
-        &raw,
-        labels,
-        expected.len() as u64 - 1,
-        MrtLimits::default(),
-        limits()
-    )
-    .is_err());
+    assert_eq!(
+        refusal(bgp_mrt_store::create(
+            &temp.file("too-small"),
+            &raw,
+            labels,
+            expected.len() as u64 - 1,
+            MrtLimits::default(),
+            limits()
+        )),
+        (ErrorCode::LimitExceeded, "bgp_mrt_store_disk")
+    );
     assert!(!temp.file("too-small").exists());
 }
 
@@ -637,13 +672,14 @@ fn output_and_combined_retention_failures_precede_destination_creation() {
     // is insufficient for this fixture. No producer charge/helper supplies
     // either independent inventory or their maximum.
     let retained = final_retained_floor.max(precopy_peak);
-    for (name, l) in [
+    for (name, l, field) in [
         (
             "output",
             Limits {
                 output_bytes: output_size - 1,
                 ..limits()
             },
+            "report_bytes",
         ),
         (
             "retention",
@@ -651,6 +687,7 @@ fn output_and_combined_retention_failures_precede_destination_creation() {
                 retained_bytes: retained - 1,
                 ..limits()
             },
+            "bgp_mrt_source_events",
         ),
         (
             "final-only",
@@ -658,6 +695,7 @@ fn output_and_combined_retention_failures_precede_destination_creation() {
                 retained_bytes: final_retained_floor,
                 ..limits()
             },
+            "bgp_mrt_source_events",
         ),
         (
             "old-piecemeal",
@@ -665,17 +703,20 @@ fn output_and_combined_retention_failures_precede_destination_creation() {
                 retained_bytes: old_piecemeal,
                 ..limits()
             },
+            "bgp_mrt_source_events",
         ),
     ] {
-        assert!(bgp_mrt_store::create(
-            &temp.file(name),
-            &raw,
-            source(),
-            4 * 1024 * 1024,
-            MrtLimits::default(),
-            l
-        )
-        .is_err());
+        assert_eq!(
+            refusal(bgp_mrt_store::create(
+                &temp.file(name),
+                &raw,
+                source(),
+                4 * 1024 * 1024,
+                MrtLimits::default(),
+                l
+            )),
+            (ErrorCode::LimitExceeded, field)
+        );
         assert!(!temp.file(name).exists());
     }
     let exact_limits = Limits {
@@ -709,27 +750,38 @@ fn output_and_combined_retention_failures_precede_destination_creation() {
             assert_eq!(actual.reference, expected.reference);
         }
     }
-    for l in [
-        Limits {
-            retained_bytes: final_retained_floor,
-            ..limits()
-        },
-        Limits {
-            retained_bytes: retained - 1,
-            ..limits()
-        },
-        Limits {
-            output_bytes: output_size - 1,
-            ..limits()
-        },
+    for (l, field) in [
+        (
+            Limits {
+                retained_bytes: final_retained_floor,
+                ..limits()
+            },
+            "bgp_mrt_source_events",
+        ),
+        (
+            Limits {
+                retained_bytes: retained - 1,
+                ..limits()
+            },
+            "bgp_mrt_source_events",
+        ),
+        (
+            Limits {
+                output_bytes: output_size - 1,
+                ..limits()
+            },
+            "report_bytes",
+        ),
     ] {
-        assert!(bgp_mrt_store::replay(
-            &temp.file("exact-retention"),
-            4 * 1024 * 1024,
-            MrtLimits::default(),
-            l
-        )
-        .is_err());
+        assert_eq!(
+            refusal(bgp_mrt_store::replay(
+                &temp.file("exact-retention"),
+                4 * 1024 * 1024,
+                MrtLimits::default(),
+                l
+            )),
+            (ErrorCode::LimitExceeded, field)
+        );
     }
 }
 
@@ -738,31 +790,41 @@ fn no_overwrite_and_source_admission_are_preserved() {
     let temp = Scratch::new();
     let raw = mrt(1, false);
     fs::write(temp.file("occupied"), b"owner-data").unwrap();
-    assert!(bgp_mrt_store::create(
-        &temp.file("occupied"),
-        &raw,
-        source(),
-        4 * 1024 * 1024,
-        MrtLimits::default(),
-        limits()
-    )
-    .is_err());
+    assert_eq!(
+        refusal(bgp_mrt_store::create(
+            &temp.file("occupied"),
+            &raw,
+            source(),
+            4 * 1024 * 1024,
+            MrtLimits::default(),
+            limits()
+        )),
+        (ErrorCode::Io, "io")
+    );
     assert_eq!(fs::read(temp.file("occupied")).unwrap(), b"owner-data");
     fs::write(temp.file("source"), &raw).unwrap();
     assert_eq!(
         bgp_mrt_store::read_source(&temp.file("source"), raw.len() as u64).unwrap(),
         raw
     );
-    assert!(bgp_mrt_store::read_source(&temp.file("source"), raw.len() as u64 - 1).is_err());
+    assert_eq!(
+        refusal(bgp_mrt_store::read_source(
+            &temp.file("source"),
+            raw.len() as u64 - 1
+        )),
+        (ErrorCode::LimitExceeded, "bgp_mrt_input")
+    );
     let sparse = fs::File::create(temp.file("oversized-store")).unwrap();
     sparse.set_len(2 * 1024 * 1024).unwrap();
-    assert!(bgp_mrt_store::replay(
-        &temp.file("oversized-store"),
-        8 * 1024 * 1024,
-        MrtLimits::default(),
-        limits()
-    )
-    .is_err());
+    assert_eq!(
+        refusal(bgp_mrt_store::replay(
+            &temp.file("oversized-store"),
+            8 * 1024 * 1024,
+            MrtLimits::default(),
+            limits()
+        )),
+        (ErrorCode::LimitExceeded, "bgp_mrt_store_disk")
+    );
 }
 
 struct FailWriter;
@@ -778,9 +840,10 @@ impl Write for FailWriter {
 fn output_io_errors_are_not_reported_as_success() {
     let temp = Scratch::new();
     let archive = build(&temp.file("store"), &mrt(1, false), limits());
-    assert!(archive
-        .write_bounded_line(&mut FailWriter, limits().output_bytes)
-        .is_err());
+    assert_eq!(
+        refusal(archive.write_bounded_line(&mut FailWriter, limits().output_bytes)),
+        (ErrorCode::Io, "io")
+    );
 }
 
 fn bgp4mp(subtype: u16, extended: bool, ipv6: bool) -> Vec<u8> {
@@ -862,22 +925,37 @@ fn inconsistent_message_metadata_and_ranges_fail_closed() {
     let batch = MrtBatch::parse(&bgp4mp(4, false, false), source(), &MrtLimits::default()).unwrap();
     let mut changed = batch.clone();
     changed.records[0].length += 1;
-    assert!(changed.bgp4mp_message_source_range(0).is_err());
+    assert_eq!(
+        refusal(changed.bgp4mp_message_source_range(0)),
+        (ErrorCode::ProtocolFraming, "mrt_message_range")
+    );
     let mut changed = batch.clone();
     changed.records[0].offset = u64::MAX;
-    assert!(changed.bgp4mp_message_source_range(0).is_err());
+    assert_eq!(
+        refusal(changed.bgp4mp_message_source_range(0)),
+        (ErrorCode::LimitExceeded, "mrt_message_range")
+    );
     let mut changed = batch.clone();
     changed.records[0].time.microseconds = Some(0);
-    assert!(changed.bgp4mp_message_source_range(0).is_err());
+    assert_eq!(
+        refusal(changed.bgp4mp_message_source_range(0)),
+        (ErrorCode::ProtocolFraming, "mrt_message_range")
+    );
     let mut changed = batch.clone();
     changed.byte_length -= 1;
-    assert!(changed.bgp4mp_message_source_range(0).is_err());
+    assert_eq!(
+        refusal(changed.bgp4mp_message_source_range(0)),
+        (ErrorCode::LimitExceeded, "mrt_message_range")
+    );
     let mut changed = batch.clone();
     let MrtBody::Bgp4mp(message) = &mut changed.records[0].body else {
         panic!("BGP4MP");
     };
     message.asn_width = 2;
-    assert!(changed.bgp4mp_message_source_range(0).is_err());
+    assert_eq!(
+        refusal(changed.bgp4mp_message_source_range(0)),
+        (ErrorCode::ProtocolFraming, "mrt_message_range")
+    );
     let mut changed = batch;
     let MrtBody::Bgp4mp(message) = &mut changed.records[0].body else {
         panic!("BGP4MP");
@@ -886,7 +964,10 @@ fn inconsistent_message_metadata_and_ranges_fail_closed() {
         panic!("message");
     };
     bytes.pop();
-    assert!(changed.bgp4mp_message_source_range(0).is_err());
+    assert_eq!(
+        refusal(changed.bgp4mp_message_source_range(0)),
+        (ErrorCode::ProtocolFraming, "mrt_message_range")
+    );
 }
 
 #[test]
@@ -1071,48 +1152,51 @@ fn compact_candidate_references_reject_wrong_digest_route_and_source_bindings() 
     let mut mutants = Vec::new();
     let mut bad = good.clone();
     bad.observation_index = usize::MAX;
-    mutants.push(bad);
+    mutants.push((bad, "bgp_mrt_observation_ref"));
     let mut bad = good.clone();
     bad.observation_index = 1;
-    mutants.push(bad);
+    mutants.push((bad, "bgp_mrt_candidate_binding"));
     let mut bad = good.clone();
     bad.route_index = usize::MAX;
-    mutants.push(bad);
+    mutants.push((bad, "bgp_mrt_route_ref"));
     let mut bad = good.clone();
     bad.record_index = 0;
-    mutants.push(bad);
+    mutants.push((bad, "bgp_mrt_record_ref"));
     let mut bad = good.clone();
     bad.entry_index = usize::MAX;
-    mutants.push(bad);
+    mutants.push((bad, "bgp_mrt_entry_ref"));
     let mut bad = good.clone();
     bad.observation_sha256[0] ^= 1;
-    mutants.push(bad);
+    mutants.push((bad, "bgp_mrt_candidate_binding"));
     let mut bad = good.clone();
     bad.source_id = "foreign".into();
-    mutants.push(bad);
+    mutants.push((bad, "bgp_mrt_candidate_binding"));
     let mut bad = good.clone();
     bad.checkpoint_id = "foreign".into();
-    mutants.push(bad);
+    mutants.push((bad, "bgp_mrt_candidate_binding"));
     let mut bad = good.clone();
     bad.record_id = "foreign".into();
-    mutants.push(bad);
+    mutants.push((bad, "bgp_mrt_candidate_binding"));
     let mut bad = good.clone();
     bad.session = "foreign".into();
-    mutants.push(bad);
+    mutants.push((bad, "bgp_mrt_candidate_binding"));
     let mut bad = good.clone();
     bad.peer = Some("foreign".into());
-    mutants.push(bad);
+    mutants.push((bad, "bgp_mrt_candidate_binding"));
     let mut bad = good.clone();
     bad.observed_at_ns = None;
-    mutants.push(bad);
+    mutants.push((bad, "bgp_mrt_candidate_binding"));
     let mut bad = good.clone();
     bad.prefix.address = "203.0.113.0".into();
-    mutants.push(bad);
+    mutants.push((bad, "bgp_mrt_candidate_binding"));
     let mut bad = good;
     bad.ambiguous_attributes = !bad.ambiguous_attributes;
-    mutants.push(bad);
-    for bad in mutants {
-        assert!(archive.candidate_observation(&bad).is_err());
+    mutants.push((bad, "bgp_mrt_candidate_binding"));
+    for (bad, field) in mutants {
+        assert_eq!(
+            refusal(archive.candidate_observation(&bad)),
+            (ErrorCode::ProtocolFraming, field)
+        );
     }
 }
 
@@ -1123,7 +1207,10 @@ fn duplicate_indices_cannot_hide_an_invalid_second_candidate() {
     let good = &archive.candidates[0];
     let mut bad = good.clone();
     bad.observation_sha256[0] ^= 1;
-    assert!(archive.observations_for_candidates(&[good, &bad]).is_err());
+    assert_eq!(
+        refusal(archive.observations_for_candidates(&[good, &bad])),
+        (ErrorCode::ProtocolFraming, "bgp_mrt_candidate_binding")
+    );
     let deduplicated = archive.observations_for_candidates(&[good, good]).unwrap();
     let Json::Array(items) = deduplicated else {
         panic!("array");
@@ -1140,8 +1227,14 @@ fn foreign_archive_candidates_do_not_resolve_by_coincident_numeric_index() {
         a.candidates[0].observation_index,
         b.candidates[0].observation_index
     );
-    assert!(a.candidate_observation(&b.candidates[0]).is_err());
-    assert!(b.candidate_observation(&a.candidates[0]).is_err());
+    assert_eq!(
+        refusal(a.candidate_observation(&b.candidates[0])),
+        (ErrorCode::ProtocolFraming, "bgp_mrt_candidate_binding")
+    );
+    assert_eq!(
+        refusal(b.candidate_observation(&a.candidates[0])),
+        (ErrorCode::ProtocolFraming, "bgp_mrt_candidate_binding")
+    );
 }
 
 #[test]
@@ -1154,30 +1247,37 @@ fn original_byte_verification_rejects_mutated_source_record_or_payload() {
         .is_some());
     let mut bytes = source_bytes.clone();
     bytes[0] ^= 1;
-    assert!(batch
-        .verified_bgp4mp_message_source_range(0, &bytes)
-        .is_err());
-    assert!(batch
-        .verified_bgp4mp_message_source_range(0, &source_bytes[..source_bytes.len() - 1])
-        .is_err());
+    assert_eq!(
+        refusal(batch.verified_bgp4mp_message_source_range(0, &bytes)),
+        (ErrorCode::ProtocolFraming, "mrt_message_source")
+    );
+    assert_eq!(
+        refusal(
+            batch.verified_bgp4mp_message_source_range(0, &source_bytes[..source_bytes.len() - 1])
+        ),
+        (ErrorCode::LimitExceeded, "mrt_message_source")
+    );
     let mut changed = batch.clone();
     changed.records[0].sha256 = "00".repeat(32);
-    assert!(changed
-        .verified_bgp4mp_message_source_range(0, &source_bytes)
-        .is_err());
+    assert_eq!(
+        refusal(changed.verified_bgp4mp_message_source_range(0, &source_bytes)),
+        (ErrorCode::ProtocolFraming, "mrt_message_source")
+    );
     let mut changed = batch.clone();
     changed.records[0].time.seconds += 1;
-    assert!(changed
-        .verified_bgp4mp_message_source_range(0, &source_bytes)
-        .is_err());
+    assert_eq!(
+        refusal(changed.verified_bgp4mp_message_source_range(0, &source_bytes)),
+        (ErrorCode::ProtocolFraming, "mrt_message_source")
+    );
     let mut changed = batch.clone();
     changed.records[0].body = MrtBody::Opaque {
         reason: "fixture",
         bytes: Vec::new(),
     };
-    assert!(changed
-        .verified_bgp4mp_message_source_range(0, &source_bytes)
-        .is_err());
+    assert_eq!(
+        refusal(changed.verified_bgp4mp_message_source_range(0, &source_bytes)),
+        (ErrorCode::ProtocolFraming, "mrt_message_source")
+    );
     let mut changed = batch;
     let MrtBody::Bgp4mp(message) = &mut changed.records[0].body else {
         panic!("BGP4MP");
@@ -1186,9 +1286,10 @@ fn original_byte_verification_rejects_mutated_source_record_or_payload() {
         panic!("message");
     };
     bytes[18] = 2; // Same frame size; exact payload verification must still fail.
-    assert!(changed
-        .verified_bgp4mp_message_source_range(0, &source_bytes)
-        .is_err());
+    assert_eq!(
+        refusal(changed.verified_bgp4mp_message_source_range(0, &source_bytes)),
+        (ErrorCode::ProtocolFraming, "mrt_message_source")
+    );
 }
 
 #[test]
@@ -1198,12 +1299,18 @@ fn invalid_projection_references_fail_before_writing_any_output() {
     let session = archive.candidates[0].session.clone();
     archive.candidates[1].observation_sha256[0] ^= 1;
     let mut bytes = Vec::new();
-    assert!(archive
-        .write_bounded_line(&mut bytes, limits().output_bytes)
-        .is_err());
+    assert_eq!(
+        refusal(archive.write_bounded_line(&mut bytes, limits().output_bytes)),
+        (ErrorCode::ProtocolFraming, "bgp_mrt_candidate_binding")
+    );
     assert!(bytes.is_empty());
-    assert!(archive
-        .write_session_query_bounded_line(&session, &mut bytes, limits().output_bytes)
-        .is_err());
+    assert_eq!(
+        refusal(archive.write_session_query_bounded_line(
+            &session,
+            &mut bytes,
+            limits().output_bytes
+        )),
+        (ErrorCode::ProtocolFraming, "bgp_mrt_candidate_binding")
+    );
     assert!(bytes.is_empty());
 }
