@@ -4,16 +4,14 @@ use pcap_evidence_core::{
     capture::ParseMode,
     cli::{self, usage},
     json::Json,
-    publish::ByteBudget,
+    publish::{write_new_with, ByteBudget},
     tcp::OverlapPolicy,
     wire::ChecksumPolicy,
 };
-use pcap_evidence_product::{
-    output::ProductSink, protocols::Protocol, registry, Error, ErrorCode, Result,
-};
+use pcap_evidence_product::{output::ProductSink, protocols::Protocol, registry, Result};
 use pcap_evidence_stream::{analyze_reader, NdjsonSink, StreamConfig};
 use std::{
-    fs::{self, File, OpenOptions},
+    fs::File,
     io::{self, BufReader, BufWriter, Write},
     path::{Path, PathBuf},
     process::ExitCode,
@@ -154,44 +152,8 @@ fn analyze(a: &Args, w: &mut dyn Write) -> Result<()> {
     Ok(())
 }
 fn publish(a: &Args, path: &Path) -> Result<()> {
-    if path.exists() {
-        return Err(Error::new(
-            ErrorCode::OutputExists,
-            0,
-            "output",
-            "destination exists",
-        ));
-    }
-    let parent = path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    let mut chosen = None;
-    for n in 0..1000 {
-        let temp = parent.join(format!(".pcap-product-{}-{n}.tmp", std::process::id()));
-        match OpenOptions::new().write(true).create_new(true).open(&temp) {
-            Ok(f) => {
-                chosen = Some((temp, f));
-                break;
-            }
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
-            Err(e) => return Err(e.into()),
-        }
-    }
-    let (temp, file) = chosen.ok_or_else(|| usage("unable to allocate output temporary file"))?;
-    let result = (|| -> Result<()> {
-        let mut writer = ByteBudget {
-            inner: BufWriter::with_capacity(256 * 1024, file),
-            remaining: a.max_output,
-        };
-        analyze(a, &mut writer)?;
-        writer.flush()?;
-        writer.inner.get_ref().sync_all()?;
-        fs::hard_link(&temp, path)?;
-        Ok(())
-    })();
-    let _ = fs::remove_file(&temp);
-    result
+    write_new_with(path, a.max_output, |out| analyze(a, out))?;
+    Ok(())
 }
 fn main() -> ExitCode {
     let v = match cli::text_args() {

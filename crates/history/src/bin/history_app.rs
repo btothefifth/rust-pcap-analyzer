@@ -1,10 +1,11 @@
 #![forbid(unsafe_code)]
 use pcap_evidence_core::cli::{self, usage};
+use pcap_evidence_core::publish::write_new_with;
 use pcap_evidence_history::application::{analyze, Request};
 use pcap_evidence_history::query::History;
 use pcap_evidence_history::{Error, ErrorCode, GenerationId, Result};
 use pcap_evidence_protocols::depth::Limits;
-use std::{io::Write, path::Path, process::ExitCode};
+use std::{path::Path, process::ExitCode};
 /// The default output budget: 1 GiB (AD-9). A larger budget is explicit.
 const DEFAULT_MAX_OUTPUT_BYTES: u64 = 1024 * 1024 * 1024;
 
@@ -69,33 +70,10 @@ fn run() -> Result<()> {
         protocol: args[4].clone(),
         ua_security_none,
     };
-    let out = Path::new(&args[5]);
-    let partial = out.with_extension("history-app.partial");
-    if out.exists() {
-        return Err(Error::new(
-            ErrorCode::OutputExists,
-            0,
-            "output",
-            "output exists",
-        ));
-    }
-    let file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&partial)?;
-    let mut writer = std::io::BufWriter::new(file);
     let cancel = std::sync::atomic::AtomicBool::new(false);
-    analyze(
-        &mut history,
-        &request,
-        Limits::default(),
-        &mut writer,
-        &cancel,
-    )?;
-    writer.flush()?;
-    writer.get_ref().sync_all()?;
-    std::fs::hard_link(&partial, out)?;
-    std::fs::remove_file(partial)?;
+    write_new_with(Path::new(&args[5]), u64::MAX, |mut out| {
+        analyze(&mut history, &request, Limits::default(), &mut out, &cancel)
+    })?;
     Ok(())
 }
 fn main() -> ExitCode {

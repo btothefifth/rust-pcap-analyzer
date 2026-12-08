@@ -3,6 +3,7 @@ use pcap_evidence::cli_ports::extend_ports;
 use pcap_evidence_core::{
     capture::ParseMode,
     cli::{self, usage, Exit},
+    publish::write_new_with,
     tcp::OverlapPolicy,
     wire::ChecksumPolicy,
 };
@@ -11,7 +12,7 @@ use pcap_evidence_stream::{
 };
 use std::{
     collections::BTreeSet,
-    fs::{self, File, OpenOptions},
+    fs::File,
     io::{self, BufReader, BufWriter, Read, Write},
     path::{Path, PathBuf},
     process::ExitCode,
@@ -161,76 +162,25 @@ fn parse(args: &[String]) -> Result<Args> {
     out.config.validate()?;
     Ok(out)
 }
-struct Temporary(PathBuf);
-impl Drop for Temporary {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.0);
-    }
-}
 fn publish_output(
     input: Box<dyn Read>,
     a: &Args,
     registry: &Registry,
     path: &Path,
 ) -> Result<pcap_evidence_stream::Summary> {
-    if path.exists() {
-        return Err(Error::new(
-            ErrorCode::OutputExists,
-            0,
-            "output",
-            "destination already exists",
-        ));
-    }
-    let parent = path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    let stamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_err(|_| usage("clock before epoch"))?
-        .as_nanos();
-    let temp_path = parent.join(format!(".pcap-events-{}-{stamp}.tmp", std::process::id()));
-    let mut opts = OpenOptions::new();
-    opts.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
-    }
-    let file = opts.open(&temp_path)?;
-    // Only own cleanup after create_new succeeds: a collision is not ours to delete.
-    let temp = Temporary(temp_path);
-    let mut sink = NdjsonSink::new(
-        BufWriter::with_capacity(256 * 1024, file),
-        a.run_id.clone(),
-        a.config.max_event_bytes,
-    )?;
-    let summary = analyze_reader(input, a.config.clone(), registry, &mut sink)?;
-    let writer = sink.finish()?;
-    let file = writer
-        .into_inner()
-        .map_err(|e| Error::from(e.into_error()))?;
-    file.sync_all()?;
-    drop(file);
-    // Atomic no-replace publication in a trusted, stable parent directory.
-    fs::hard_link(&temp.0, path).map_err(|e| {
-        if e.kind() == io::ErrorKind::AlreadyExists {
-            Error::new(
-                ErrorCode::OutputExists,
-                0,
-                "output",
-                "destination appeared during publication",
-            )
-        } else {
-            Error::from(e)
-        }
+    let mut summary = None;
+    write_new_with(path, u64::MAX, |out| {
+        let mut sink = NdjsonSink::new(out, a.run_id.clone(), a.config.max_event_bytes)?;
+        summary = Some(analyze_reader(
+            input,
+            a.config.clone(),
+            registry,
+            &mut sink,
+        )?);
+        sink.finish()?;
+        Ok(())
     })?;
-    fs::remove_file(&temp.0)?;
-    #[cfg(unix)]
-    {
-        File::open(parent)?.sync_all()?;
-    }
-    Ok(summary)
+    summary.ok_or_else(|| Error::new(ErrorCode::Invariant, 0, "output", "analysis did not run"))
 }
 fn run(a: Args) -> Result<Exit> {
     let registry = Registry::builtins(&a.config)?;
