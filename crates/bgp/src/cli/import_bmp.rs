@@ -5,9 +5,9 @@ use super::{parse_peer_relationship, Flags};
 use crate::budget::Profile;
 use crate::import::bmp::container::BmpSource;
 use crate::store::bmp_blob::{self, BmpReplayOptions};
+use pcap_evidence_core::publish::Staged;
 use pcap_evidence_core::{Error, Result};
-use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::fs;
 use std::path::PathBuf;
 
 pub(super) fn run(v: &[String], usage: fn() -> Error) -> Result<()> {
@@ -52,20 +52,12 @@ pub(super) fn run(v: &[String], usage: fn() -> Error) -> Result<()> {
         BmpReplayOptions { peer_relationship },
     )?;
     fs::create_dir(&workspace)?;
-    let partial = workspace.join("bgp.bmp.partial");
-    let archive = prepared.write_new(&partial)?;
+    // The receipt, staged last, is the workspace's commit marker.
+    let mut staged = Staged::new(&workspace)?;
+    let archive = prepared.write_new(&staged.reserve("bgp.bmp")?)?;
     let receipt =
         crate::render::import::bmp_import_receipt(&archive).encode_bounded(limits.output_bytes)?;
-    let receipt_partial = workspace.join("receipt.json.partial");
-    let mut receipt_file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&receipt_partial)?;
-    receipt_file.write_all(receipt.as_bytes())?;
-    receipt_file.sync_all()?;
-    fs::hard_link(&partial, workspace.join("bgp.bmp"))?;
-    fs::remove_file(partial)?;
-    fs::hard_link(&receipt_partial, workspace.join("receipt.json"))?;
-    fs::remove_file(receipt_partial)?;
+    staged.write("receipt.json", receipt.as_bytes())?;
+    staged.publish()?;
     Ok(())
 }

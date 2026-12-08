@@ -5,9 +5,9 @@ use super::{parse_peer_relationship, Flags};
 use crate::budget::{Profile, MAX_SOURCE_BYTES};
 use crate::import::mrt::container::MrtSource;
 use crate::store::mrt_blob::{self, MrtReplayOptions};
+use pcap_evidence_core::publish::Staged;
 use pcap_evidence_core::{Error, Result};
-use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::fs;
 use std::path::PathBuf;
 
 pub(super) fn run(v: &[String], usage: fn() -> Error) -> Result<()> {
@@ -63,19 +63,11 @@ pub(super) fn run(v: &[String], usage: fn() -> Error) -> Result<()> {
         },
     )?;
     fs::create_dir(&workspace)?;
-    let partial = workspace.join("bgp.mrt.partial");
-    let archive = prepared.write_new(&partial)?;
+    // The receipt, staged last, is the workspace's commit marker.
+    let mut staged = Staged::new(&workspace)?;
+    let archive = prepared.write_new(&staged.reserve("bgp.mrt")?)?;
     let receipt = crate::render::import::mrt_import_receipt(&archive, peer_relationship);
-    let receipt_partial = workspace.join("receipt.json.partial");
-    let mut receipt_file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&receipt_partial)?;
-    receipt_file.write_all(receipt.encode_bounded(1024 * 1024)?.as_bytes())?;
-    receipt_file.sync_all()?;
-    fs::hard_link(&partial, workspace.join("bgp.mrt"))?;
-    fs::remove_file(partial)?;
-    fs::hard_link(&receipt_partial, workspace.join("receipt.json"))?;
-    fs::remove_file(receipt_partial)?;
+    staged.write("receipt.json", receipt.encode_bounded(1024 * 1024)?.as_bytes())?;
+    staged.publish()?;
     Ok(())
 }
