@@ -128,6 +128,9 @@ impl ReplayState {
 
     /// Carry negative continuity across later exact header enrichment, while
     /// retaining the original source witness and the decoder's real generation.
+    ///
+    /// A refused call can leave the state part way through an update; every
+    /// caller fails its whole replay and discards the state.
     pub(crate) fn continuity_cuts(
         &mut self,
         batch: &MrtBatch,
@@ -136,41 +139,6 @@ impl ReplayState {
         event: &Bgp4mpEvent,
         opaque_gap: Option<&ImportContinuityCut>,
         limits: &Limits,
-    ) -> Result<(Vec<ImportContinuityCut>, usize)> {
-        let mut undo = ContinuityUndo {
-            count: self.continuity_context_count,
-            retained: self.continuity_retained,
-            ..ContinuityUndo::default()
-        };
-        let result = self.logged_continuity_cuts(
-            batch,
-            record_index,
-            record,
-            event,
-            opaque_gap,
-            limits,
-            &mut undo,
-        );
-        match &result {
-            // The record, and the replaced values it kept alive, go now.
-            Ok(_) => self.continuity_retained -= undo.held,
-            Err(_) => undo.restore(self),
-        }
-        result
-    }
-
-    /// [`Self::continuity_cuts`], logging each change to the state in `undo`
-    /// so a failure part way through leaves the state as it was.
-    #[allow(clippy::too_many_arguments)]
-    fn logged_continuity_cuts(
-        &mut self,
-        batch: &MrtBatch,
-        record_index: usize,
-        record: &MrtRecord,
-        event: &Bgp4mpEvent,
-        opaque_gap: Option<&ImportContinuityCut>,
-        limits: &Limits,
-        undo: &mut ContinuityUndo,
     ) -> Result<(Vec<ImportContinuityCut>, usize)> {
         self.retained_bytes(limits)?;
         // Retention walks JSON nodes and reads string/capacity lengths; it does
@@ -225,8 +193,8 @@ impl ReplayState {
                     .checked_add(crate::budget::json_memory(&partition.json()))
                     .and_then(|n| n.checked_add(context.session.len()))
                     .ok_or_else(|| Error::limit("bgp_mrt_continuity_retained"))?;
-                // A replaced context stays alive in `undo` until the call
-                // ends, so it stays charged until then.
+                // A replaced context is alive until its replacement is in
+                // place, so both are charged until then.
                 self.admit_continuity_retained(0, bytes, limits, &mut work)?;
                 charge_cut_work(&mut work, bytes)?;
                 if old_bytes == 0 {
@@ -234,53 +202,31 @@ impl ReplayState {
                     self.continuity_context_count += 1;
                 }
                 self.continuity_retained += bytes;
-                undo.held += old_bytes;
-                let replaced = self
-                    .continuity_contexts
+                self.continuity_contexts
                     .entry(context.session.clone())
                     .or_default()
-                    .insert(partition.clone(), (context.clone(), bytes));
-                undo.context = Some((context.session, partition, replaced));
+                    .insert(partition, (context, bytes));
+                self.continuity_retained -= old_bytes;
                 // Only an actual generation advance retires pending negative
                 // evidence. ASN/interface enrichment is not a fresh generation.
                 if self.sessions[index]
                     .continuity_generation
                     .is_some_and(|old| old != next)
                 {
-                    let count = self
-                        .continuity_contexts
-                        .get(session)
-                        .map_or(0, BTreeMap::len);
-                    let held = count
-                        .checked_mul(std::mem::size_of::<u64>())
-                        .and_then(|n| n.checked_add(session.len()))
-                        .ok_or_else(|| Error::limit("bgp_mrt_continuity_retained"))?;
-                    self.admit_continuity_retained(0, held, limits, &mut work)?;
-                    self.continuity_retained += held;
-                    undo.held += held;
                     if let Some(partitions) = self.continuity_contexts.get_mut(session) {
-                        let mut previous = Vec::new();
-                        previous
-                            .try_reserve_exact(count)
-                            .map_err(|_| Error::limit("bgp_mrt_continuity_retained"))?;
-                        let generations =
-                            &mut undo.generations.insert((session.to_owned(), previous)).1;
                         for (context, _) in partitions.values_mut() {
                             charge_cut_work(&mut work, session.len() + 1)?;
-                            generations.push(context.generation);
                             context.generation = next;
                         }
                     }
                     for direction in [None, Some(0), Some(1)] {
-                        let key = (session.to_owned(), direction);
-                        if let Some(old) = self.pending_cuts.remove(&key) {
-                            // Charged until the call ends: `undo` keeps it.
-                            undo.held += old.retained_bytes(session);
-                            undo.removed_pending.push((key, old));
+                        if let Some(old) =
+                            self.pending_cuts.remove(&(session.to_owned(), direction))
+                        {
+                            self.continuity_retained -= old.retained_bytes(session);
                         }
                     }
                 }
-                undo.session_generation = Some((index, self.sessions[index].continuity_generation));
                 self.sessions[index].continuity_generation = Some(next);
             }
         }
@@ -532,8 +478,9 @@ impl ReplayState {
             self.admit_continuity_retained(0, bytes + cut_bytes, limits, &mut work)?;
             charge_cut_work(&mut work, bytes)?;
             self.continuity_retained += bytes;
-            let replaced = self.pending_cuts.insert(session.clone(), origin);
-            undo.inserted_pending.push((session, replaced));
+            if let Some(old) = self.pending_cuts.insert(session.clone(), origin) {
+                self.continuity_retained -= old.retained_bytes(&session.0);
+            }
         }
         Ok((cuts, work.used()))
     }
@@ -650,68 +597,6 @@ impl ReplayState {
             .filter(|n| *n <= limits.retained_bytes)
             .ok_or_else(|| Error::limit("bgp_mrt_continuity_retained"))?;
         Ok(())
-    }
-}
-
-type PendingKey = (String, Option<u8>);
-type ContinuityEntry = (ImportContext, usize);
-
-/// The changes [`ReplayState::continuity_cuts`] made, in the order it made
-/// them, so a failed call can put them back.
-#[derive(Default)]
-struct ContinuityUndo {
-    count: usize,
-    retained: usize,
-    /// Bytes this record keeps alive (replaced contexts and cuts, prior
-    /// generations), charged in `continuity_retained` until the call ends.
-    held: usize,
-    /// The partition inserted for the record's session and the value it replaced.
-    context: Option<(String, ImportPartition, Option<ContinuityEntry>)>,
-    /// The session's partition generations before an advance, in map order.
-    generations: Option<(String, Vec<u64>)>,
-    removed_pending: Vec<(PendingKey, PendingContinuityCut)>,
-    session_generation: Option<(usize, Option<u64>)>,
-    inserted_pending: Vec<(PendingKey, Option<PendingContinuityCut>)>,
-}
-
-impl ContinuityUndo {
-    fn restore(self, state: &mut ReplayState) {
-        for (key, replaced) in self.inserted_pending.into_iter().rev() {
-            match replaced {
-                Some(cut) => state.pending_cuts.insert(key, cut),
-                None => state.pending_cuts.remove(&key),
-            };
-        }
-        if let Some((index, generation)) = self.session_generation {
-            state.sessions[index].continuity_generation = generation;
-        }
-        for (key, cut) in self.removed_pending {
-            state.pending_cuts.insert(key, cut);
-        }
-        if let Some((session, generations)) = self.generations {
-            if let Some(partitions) = state.continuity_contexts.get_mut(&session) {
-                for ((context, _), generation) in partitions.values_mut().zip(generations) {
-                    context.generation = generation;
-                }
-            }
-        }
-        if let Some((session, partition, replaced)) = self.context {
-            if let Some(partitions) = state.continuity_contexts.get_mut(&session) {
-                match replaced {
-                    Some(value) => {
-                        partitions.insert(partition, value);
-                    }
-                    None => {
-                        partitions.remove(&partition);
-                        if partitions.is_empty() {
-                            state.continuity_contexts.remove(&session);
-                        }
-                    }
-                }
-            }
-        }
-        state.continuity_context_count = self.count;
-        state.continuity_retained = self.retained;
     }
 }
 
@@ -2662,67 +2547,8 @@ mod continuity_budget_tests {
         );
     }
 
-    fn continuity_state(state: &ReplayState) -> String {
-        format!(
-            "{} {} {:?} {:?} {:?}",
-            state.continuity_context_count,
-            state.continuity_retained,
-            state.continuity_contexts,
-            state
-                .pending_cuts
-                .iter()
-                .map(|(key, cut)| (key.clone(), cut.generation, cut.record_id.clone()))
-                .collect::<Vec<_>>(),
-            state
-                .sessions
-                .iter()
-                .map(|session| session.continuity_generation)
-                .collect::<Vec<_>>()
-        )
-    }
-
     #[test]
-    fn a_refused_continuity_update_leaves_the_state_unchanged() {
-        let run = |state: &mut ReplayState, batch: &MrtBatch, event: &Bgp4mpEvent, limits| {
-            state
-                .continuity_cuts(batch, 0, &batch.records[0], event, None, &limits)
-                .map(|(cuts, work)| (cuts.len(), work))
-        };
-        let (batch, mut state, event) = fixture();
-        let before = continuity_state(&state);
-        let retained = state.retained_bytes(&Limits::default()).unwrap();
-        let (cuts, work) = run(&mut state, &batch, &event, Limits::default()).unwrap();
-        let after = continuity_state(&state);
-        let peak = state.retained_bytes(&Limits::default()).unwrap();
-        assert_ne!(before, after, "the call discovers a context");
-        let refusals = (0..work)
-            .map(|cap| Limits {
-                work: cap,
-                ..Limits::default()
-            })
-            .chain((retained..peak).map(|cap| Limits {
-                retained_bytes: cap,
-                ..Limits::default()
-            }));
-        let mut refused = 0;
-        for limits in refusals {
-            let (batch, mut state, event) = fixture();
-            if run(&mut state, &batch, &event, limits).is_ok() {
-                continue;
-            }
-            refused += 1;
-            assert_eq!(continuity_state(&state), before);
-            assert_eq!(
-                run(&mut state, &batch, &event, Limits::default()).unwrap(),
-                (cuts, work)
-            );
-            assert_eq!(continuity_state(&state), after);
-        }
-        assert!(refused > 0);
-    }
-
-    #[test]
-    fn a_replaced_context_stays_charged_until_the_call_ends() {
+    fn repeating_a_record_charges_its_cut_and_leaks_nothing() {
         fn cuts(
             state: &mut ReplayState,
             batch: &MrtBatch,
@@ -2743,17 +2569,14 @@ mod continuity_budget_tests {
             .next()
             .unwrap()
             .1;
+        // The same record again replaces its context with an equal one (both
+        // alive while the replacement is built) and returns a cut of the
+        // context plus its record and reason.
         let cut = context + first[0].record_id.len() + first[0].reason.len();
-        // The same record again replaces its context with an equal one: both
-        // are alive while the call runs.
-        let peak = settled + context + cut;
+        let peak = settled + cut.max(context);
         for cap in [peak - 1, peak] {
-            let mut state = {
-                let (batch, mut state, event) = fixture();
-                cuts(&mut state, &batch, &event, &Limits::default()).unwrap();
-                state
-            };
-            let before = continuity_state(&state);
+            let (batch, mut state, event) = fixture();
+            cuts(&mut state, &batch, &event, &Limits::default()).unwrap();
             let result = cuts(
                 &mut state,
                 &batch,
@@ -2764,8 +2587,9 @@ mod continuity_budget_tests {
                 },
             );
             assert_eq!(result.is_ok(), cap == peak, "cap={cap} peak={peak}");
-            assert_eq!(continuity_state(&state), before);
-            assert_eq!(state.retained_bytes(&Limits::default()).unwrap(), settled);
+            if result.is_ok() {
+                assert_eq!(state.retained_bytes(&Limits::default()).unwrap(), settled);
+            }
         }
     }
 
