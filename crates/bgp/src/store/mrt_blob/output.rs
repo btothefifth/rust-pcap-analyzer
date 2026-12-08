@@ -4,7 +4,7 @@ use crate::import::event::Bgp4mpEvent;
 use crate::render::claims::Claims;
 use crate::render::store::rib::project_rib;
 use pcap_evidence_core::depth::bad;
-use pcap_evidence_core::json::Json;
+use pcap_evidence_core::json::{quoted_len, Json};
 use pcap_evidence_core::{Error, ErrorCode, Result};
 use std::io::Write;
 
@@ -98,15 +98,7 @@ impl<'a> Projection<'a> {
     }
 
     pub(crate) fn text(&mut self, value: &str) -> Result<()> {
-        let size = value
-            .chars()
-            .try_fold(2usize, |size, c| {
-                size.checked_add(match c {
-                    '"' | '\\' | '\n' | '\r' | '\t' | '\x08' | '\x0c' => 2,
-                    c if (c as u32) < 32 => 6,
-                    c => c.len_utf8(),
-                })
-            })
+        let size = quoted_len(value)
             .filter(|size| *size <= self.limit.saturating_sub(self.used))
             .ok_or_else(|| Error::limit("report_bytes"))?;
         if self.writer.is_none() {
