@@ -2351,7 +2351,7 @@ fn rejected_message_event_with(
         status,
         issues,
         Some(Json::object([
-            ("code", format!("{:?}", error.code).into()),
+            ("code", error.code.as_str().into()),
             ("offset", error.offset.json()),
             (
                 "message_sha256",

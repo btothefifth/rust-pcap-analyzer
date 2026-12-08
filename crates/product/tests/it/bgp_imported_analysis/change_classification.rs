@@ -37,13 +37,14 @@ fn imported_change_classification_preserves_difference_and_exact_effect_witnesse
                     _ => "no_applied_native_effect",
                 };
                 assert_eq!(e.at("native_effect_classification"), classification, "{e}");
+                assert!(json::is_vocabulary(e.str_at("kind")), "{e}");
                 assert!(effects.iter().all(|x| {
                     x.at("source_id") == e.at("source_id")
                         && x.at("partition_id")
                             .as_str()
                             .is_some_and(|id| id.starts_with("import-context-v1:"))
                         && x.at("record_id").truthy()
-                        && ["Applied", "IdentityConflict", "MissingScope"]
+                        && ["applied", "identity_conflict", "missing_scope"]
                             .iter()
                             .any(|status| x.at("native_status") == *status)
                 }));

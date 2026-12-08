@@ -408,6 +408,16 @@ fn route_free_and_rejected_container_notes_preserve_boundaries_without_routes() 
     other.seal().unwrap();
     let archive = bgp_store::replay(&a, 1024 * 1024, limits()).unwrap();
     assert_eq!(archive.source_events.len(), 5);
+    let rejected = archive
+        .source_events
+        .iter()
+        .find(|e| e.kind == bgp_store::CapturedSourceEventKind::RejectedContainer)
+        .expect("the KEEPALIVE is a rejected container");
+    let cause = rejected
+        .cause
+        .as_deref()
+        .expect("a rejection names its cause");
+    assert!(json::is_vocabulary(cause), "{cause}");
     assert!(archive
         .source_events
         .windows(2)

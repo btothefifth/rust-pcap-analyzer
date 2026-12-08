@@ -386,7 +386,7 @@ pub(crate) fn changes_document(
                     let e = &store.imported_source_events()[ei];
                     Json::object([
                         ("ordinal", ordinal.json()),
-                        ("kind", format!("{:?}", e.kind).into()),
+                        ("kind", e.kind.as_str().into()),
                         ("source_record_index", e.source_record_index.json()),
                         ("difference", c.difference.into()),
                         ("reference", e.reference.clone()),

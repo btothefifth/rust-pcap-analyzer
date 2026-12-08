@@ -3149,6 +3149,10 @@ fn rejected_bgp4mp_body_retains_gap_before_first_route_and_native_only_reset() {
                     event_document.str_at("parse_status") == "rejected",
                     "{event_json}"
                 );
+                assert!(
+                    json::is_vocabulary(event_document.str_at("detail.code")),
+                    "{event_json}"
+                );
                 assert!(event_json.contains(&message_hash), "{event_json}");
                 assert!(event_json.contains(&rejected_hash), "{event_json}");
                 assert!(event_document.dec_at("generation") == 0, "{event_json}");

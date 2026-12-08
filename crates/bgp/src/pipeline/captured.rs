@@ -111,13 +111,9 @@ impl DecodedContinuity {
             ("reason", self.reason.clone().into()),
             (
                 "native_status",
-                self.native_status
-                    .map_or(Json::Null, |v| format!("{:?}", v).into()),
+                self.native_status.map_or(Json::Null, |v| v.as_str().into()),
             ),
-            (
-                "session_status",
-                format!("{:?}", self.session_status).into(),
-            ),
+            ("session_status", self.session_status.as_str().into()),
             ("newly_applied", self.newly_applied.into()),
         ])
     }

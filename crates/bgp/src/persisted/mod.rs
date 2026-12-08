@@ -774,10 +774,7 @@ impl VerifiedStore {
                         }
                         .into(),
                     ),
-                    (
-                        "disposition",
-                        format!("{:?}", v.disposition).to_lowercase().into(),
-                    ),
+                    ("disposition", v.disposition.as_str().into()),
                     (
                         "occurrences",
                         Json::array(v.occurrences.iter().map(|o| o.occurrence_ref.clone())),
@@ -792,10 +789,7 @@ impl VerifiedStore {
                         "witnesses",
                         Json::array(v.witnesses.iter().cloned().map(Json::from)),
                     ),
-                    (
-                        "disposition",
-                        format!("{:?}", v.disposition).to_lowercase().into(),
-                    ),
+                    ("disposition", v.disposition.as_str().into()),
                 ])
             }));
             let versions: Vec<_> = entry
@@ -1387,7 +1381,7 @@ impl VerifiedStore {
                 .zip(row.observed_at_ns)
                 .and_then(|(clock, time)| {
                     u64::try_from(time).ok().map(|observed_order| AgeEvidence {
-                        clock_id: format!("{:?}:{clock}", row.clock.policy),
+                        clock_id: format!("{}:{clock}", row.clock.policy.name()),
                         observed_order,
                     })
                 });

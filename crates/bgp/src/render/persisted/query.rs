@@ -60,10 +60,7 @@ pub(crate) fn attribute_match(
             "attribute_identity",
             version.attribute_identity.clone().into(),
         ),
-        (
-            "disposition",
-            format!("{:?}", version.disposition).to_lowercase().into(),
-        ),
+        ("disposition", version.disposition.as_str().into()),
         ("occurrence", occurrence.cloned().unwrap_or(Json::Null)),
     ])
 }

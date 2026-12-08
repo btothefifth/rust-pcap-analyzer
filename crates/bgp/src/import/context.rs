@@ -92,7 +92,7 @@ impl ImportedNativeContinuity {
             ),
             ("previous_generation", previous.json()),
             ("next_generation", next.json()),
-            ("native_status", format!("{:?}", self.native_status).into()),
+            ("native_status", self.native_status.as_str().into()),
             ("record_id", self.record_id.clone().into()),
             ("reason", self.reason.clone().into()),
         ])

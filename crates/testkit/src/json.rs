@@ -188,6 +188,22 @@ where
         .count()
 }
 
+/// Whether `text` is spelled as a closed-vocabulary value: lowercase ASCII
+/// words joined by underscores. A Rust `Debug` rendering such as `Applied` or
+/// `LimitExceeded` is not.
+///
+/// ```
+/// use pcap_evidence_testkit::json;
+/// assert!(json::is_vocabulary("identity_conflict"));
+/// assert!(!json::is_vocabulary("IdentityConflict"));
+/// ```
+pub fn is_vocabulary(text: &str) -> bool {
+    !text.is_empty()
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+}
+
 struct Parser<'a> {
     text: &'a str,
     at: usize,

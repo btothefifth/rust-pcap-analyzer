@@ -5,7 +5,7 @@
 //! explicit; it does not infer endpoint identity or physical connection truth.
 use crate::pipeline::captured::{ApplyReceipt, BoundaryReceipt, CapturedSessionPipeline};
 use crate::render::claims;
-use crate::rib::adj_rib_in::{RouteStatus, VersionDisposition};
+use crate::rib::adj_rib_in::RouteStatus;
 use crate::session::layout::SessionState;
 use crate::session::observer::{CapabilityContext, PartitionKind};
 use crate::wire::PcapMetadata;
@@ -278,13 +278,7 @@ fn snapshot(session: u64, pipeline: &CapturedSessionPipeline) -> SessionSnapshot
             (
                 "versions",
                 Json::array(entry.versions.iter().map(|version| {
-                    let disposition = match version.disposition {
-                        VersionDisposition::Current => "current",
-                        VersionDisposition::Replaced => "replaced",
-                        VersionDisposition::Withdrawn => "withdrawn",
-                        VersionDisposition::Superseded => "superseded",
-                        VersionDisposition::Conflicting => "conflicting",
-                    };
+                    let disposition = version.disposition.as_str();
                     Json::object([
                         (
                             "attribute_identity",

@@ -664,7 +664,7 @@ fn native_mrt_and_bmp_route_free_gaps_break_exact_predecessors() {
         let out = negative
             .changes(&Query::default(), &Limits::default())
             .unwrap();
-        assert!(out.contains("ContinuityGap"), "{format}: {out}");
+        assert!(out.contains(r#""kind":"continuity_gap""#), "{format}: {out}");
         assert!(
             !out.contains("unchanged_repeated_announcement"),
             "{format}: {out}"
@@ -716,7 +716,7 @@ fn filtered_native_gap_cannot_bridge_selected_events_and_sibling_remains_valid()
                 &Limits::default(),
             )
             .unwrap();
-        assert!(out.contains("ContinuityGap"));
+        assert!(out.contains(r#""kind":"continuity_gap""#), "{out}");
         assert!(!out.contains("unchanged_repeated_announcement"));
         let all = store
             .changes(&Query::default(), &Limits::default())

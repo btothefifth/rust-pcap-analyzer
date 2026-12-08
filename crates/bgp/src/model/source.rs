@@ -103,6 +103,21 @@ pub enum ImportedSourceEventKind {
     GenerationBoundary,
     Opaque,
 }
+impl ImportedSourceEventKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Open => "open",
+            Self::Keepalive => "keepalive",
+            Self::Update => "update",
+            Self::Notification => "notification",
+            Self::RouteRefresh => "route_refresh",
+            Self::SessionMetadata => "session_metadata",
+            Self::ContinuityGap => "continuity_gap",
+            Self::GenerationBoundary => "generation_boundary",
+            Self::Opaque => "opaque",
+        }
+    }
+}
 
 /// Separate checkpoint/batch namespaces never act as continuation of each other.
 /// Clock and record spans are record metadata, not partition selection inputs.

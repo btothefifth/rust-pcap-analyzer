@@ -609,7 +609,7 @@ pub fn replay(path: &Path, maximum: u64, limits: Limits) -> Result<ReplayArchive
                             source_end: consumed,
                             scopes: vec![event_scope],
                             record_id: Some(event_metadata.record_id.clone()),
-                            cause: Some(format!("{:?}", error.code)),
+                            cause: Some(error.code.as_str().into()),
                             packet_spans: Vec::new(),
                             metadata: Some(event_metadata),
                             continuity: None,

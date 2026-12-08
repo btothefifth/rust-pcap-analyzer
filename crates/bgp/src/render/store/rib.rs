@@ -1,7 +1,7 @@
 //! The `pcap-evidence.bgp.adj-rib-in-candidate.v1` document of a native
 //! Adj-RIB-In, as a tree and as a borrowed stream with the same bytes.
 use crate::render::claims;
-use crate::rib::adj_rib_in::{AdjRibIn, RibScope, VersionDisposition, SCHEMA};
+use crate::rib::adj_rib_in::{AdjRibIn, RibScope, SCHEMA};
 use crate::rib::candidate_state::Prefix;
 use crate::store::mrt_blob::output::Projection;
 use pcap_evidence_core::{json::Json, Result};
@@ -101,7 +101,7 @@ pub(crate) fn project_rib(
             out.field("attributes", true)?;
             out.value_ref(&version.attributes)?;
             text!("attribute_identity", &version.attribute_identity, false);
-            text!("disposition", version_status(version.disposition), false);
+            text!("disposition", version.disposition.as_str(), false);
             out.field("witnesses", false)?;
             out.raw("[")?;
             for (index, witness) in version.witnesses.iter().enumerate() {
@@ -169,16 +169,6 @@ fn project_prefix(prefix: &Prefix<String>, out: &mut Projection<'_>) -> Result<(
     out.field("address", false)?;
     out.text(&prefix.address)?;
     out.raw("}")
-}
-
-fn version_status(status: VersionDisposition) -> &'static str {
-    match status {
-        VersionDisposition::Current => "current",
-        VersionDisposition::Replaced => "replaced",
-        VersionDisposition::Withdrawn => "withdrawn",
-        VersionDisposition::Superseded => "superseded",
-        VersionDisposition::Conflicting => "conflicting",
-    }
 }
 
 /// The Adj-RIB-In document as a tree, optionally limited to one session.
@@ -252,7 +242,7 @@ pub(crate) fn rib_json(rib: &AdjRibIn, session: Option<&str>) -> Json {
                                             "attribute_identity",
                                             (*version.attribute_identity).clone().into(),
                                         ),
-                                        ("disposition", version_status(version.disposition).into()),
+                                        ("disposition", version.disposition.as_str().into()),
                                         (
                                             "witnesses",
                                             Json::array(

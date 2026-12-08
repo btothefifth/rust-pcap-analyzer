@@ -158,6 +158,17 @@ pub enum VersionDisposition {
     Superseded,
     Conflicting,
 }
+impl VersionDisposition {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Current => "current",
+            Self::Replaced => "replaced",
+            Self::Withdrawn => "withdrawn",
+            Self::Superseded => "superseded",
+            Self::Conflicting => "conflicting",
+        }
+    }
+}
 
 /// Exact source occurrence attached at the native version mutation point.
 /// Ordinals are zero-based; the digest names a verified normalized observation.
