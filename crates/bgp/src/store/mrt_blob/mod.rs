@@ -7,10 +7,9 @@
 //! A collector RIB has no captured packet direction, so its entries remain
 //! explicit collector candidates and `missing_scope` in Adj-RIB-In state.
 mod archive;
-mod io_support;
 pub(crate) mod output;
-pub use io_support::read_source;
 
+use super::source_file::{read_snapshot, read_source as read_source_file, Family};
 use crate::import::context::{ImportedSourceEvent, SourceEventIdentity};
 use crate::import::event::Bgp4mpEvent;
 use crate::import::mrt::container::{
@@ -34,6 +33,11 @@ use std::{
     fs::File,
     path::Path,
 };
+
+/// Read a regular MRT source file within one fixed metadata snapshot.
+pub fn read_source(path: &Path, maximum: u64) -> Result<Vec<u8>> {
+    read_source_file(path, maximum, Family::Mrt)
+}
 
 pub const SCHEMA: &str = "pcap-evidence.bgp.mrt-source-store.v1";
 pub const REPLAY_SCHEMA: &str = "pcap-evidence.bgp.mrt-replay.v6";
@@ -547,7 +551,7 @@ pub fn replay_with_options(
         return Err(store_error(Fault::Short));
     }
     let size = usize::try_from(metadata.len()).map_err(|_| Error::limit("bgp_mrt_store_disk"))?;
-    let bytes = io_support::read_snapshot(&mut file, size)?;
+    let bytes = read_snapshot(&mut file, size, Family::Mrt)?;
     let opened = STORE.open(&bytes, &bounds)?;
     let batch = MrtBatch::parse(
         opened.source,
@@ -1203,6 +1207,16 @@ impl MrtReplayArchive {
 mod tests {
     use super::*;
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn serialized_size_matches_v1_layout_and_rejects_overflow() {
+        let encoded_size =
+            |input, source, checkpoint| super::STORE.encoded_size(input, source, checkpoint);
+        assert_eq!(encoded_size(17, 3, 4).unwrap(), 90 + 17 + 3 + 4);
+        assert!(encoded_size(usize::MAX, 1, 1).is_err());
+        assert!(encoded_size(1, usize::MAX, 1).is_err());
+        assert!(encoded_size(1, 1, usize::MAX).is_err());
+    }
 
     #[test]
     fn digest_parser_rejects_signed_and_non_ascii_hex_pairs() {

@@ -8,5 +8,6 @@ pub mod mrt_stream;
 pub mod mrt_stream_visit;
 pub mod open;
 pub(crate) mod rib_support;
+pub(crate) mod source_file;
 
 pub use open::{open, ReplayLimits, Replayed, SourceReplay, StoreKind};

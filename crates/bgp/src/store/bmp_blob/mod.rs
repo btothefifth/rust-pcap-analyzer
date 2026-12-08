@@ -1,4 +1,5 @@
 //! Sealed raw BMP file evidence. Fresh replay always verifies and reparses bytes.
+use super::source_file::{read_snapshot, read_source as read_source_file, Family};
 use crate::import::bmp::container::{BmpBatch, BmpLimits, BmpSource};
 use crate::import::event::BmpEvent;
 use crate::model::source::ImportContext;
@@ -10,7 +11,6 @@ use pcap_evidence_core::depth::{bad, Limits};
 use pcap_evidence_core::sealed::{self, Fault, LabelPolicy};
 use pcap_evidence_core::{json::Json, sha256, Error, ErrorCode, Result};
 use std::fs::File;
-use std::io::Read;
 use std::path::Path;
 mod output;
 
@@ -198,7 +198,7 @@ pub fn replay_with_options(
         return Err(Error::limit("bmp_store_disk"));
     }
     let size = usize::try_from(metadata.len()).map_err(|_| Error::limit("bmp_store_disk"))?;
-    let bytes = read_snapshot(&mut file, size)?;
+    let bytes = read_snapshot(&mut file, size, Family::Bmp)?;
     let opened = STORE.open(&bytes, &bounds)?;
     let batch = BmpBatch::parse(
         opened.source,
@@ -781,42 +781,9 @@ fn store_error(fault: Fault) -> Error {
         ),
     }
 }
-fn read_snapshot(reader: &mut impl Read, size: usize) -> Result<Vec<u8>> {
-    let mut bytes = Vec::new();
-    bytes
-        .try_reserve_exact(size)
-        .map_err(|_| Error::limit("bmp_source_allocation"))?;
-    bytes.resize(size, 0);
-    reader.read_exact(&mut bytes)?;
-    let mut probe = [0; 1];
-    loop {
-        match reader.read(&mut probe) {
-            Ok(0) => return Ok(bytes),
-            Ok(_) => {
-                return Err(bad(
-                    "bmp_source_growth",
-                    size,
-                    "source grew beyond admitted size",
-                ))
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(error) => return Err(error.into()),
-        }
-    }
-}
+/// Read a regular BMP source file within one fixed metadata snapshot.
 pub fn read_source(path: &Path, maximum: u64) -> Result<Vec<u8>> {
-    if maximum == 0 || maximum > crate::budget::MAX_SOURCE_BYTES as u64 {
-        return Err(Error::limit("bmp_input"));
-    }
-    let mut file = File::open(path)?;
-    let metadata = file.metadata()?;
-    if !metadata.is_file() || metadata.len() == 0 || metadata.len() > maximum {
-        return Err(Error::limit("bmp_input"));
-    }
-    read_snapshot(
-        &mut file,
-        usize::try_from(metadata.len()).map_err(|_| Error::limit("bmp_input"))?,
-    )
+    read_source_file(path, maximum, Family::Bmp)
 }
 
 #[cfg(test)]
