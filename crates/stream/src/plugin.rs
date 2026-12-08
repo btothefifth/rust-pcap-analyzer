@@ -157,6 +157,9 @@ pub struct Deferred {
 /// ([`Output::error_issue`]).
 pub const ANALYZER_REJECTED: &str = "analyzer_rejected";
 
+/// The longest correlation key or compatibility string a message may carry.
+const MAX_HINT_BYTES: usize = 2048;
+
 pub struct Output<'a> {
     pub context: &'a Context,
     pub sink: &'a mut dyn EventSink,
@@ -309,6 +312,14 @@ impl Output<'_> {
         if bytes.len() > self.max_message_bytes || !bytes.validate() {
             return Err(Error::limit("plugin_message"));
         }
+        if hint.as_ref().is_some_and(|hint| {
+            hint.key.len() > MAX_HINT_BYTES || hint.compatibility.len() > MAX_HINT_BYTES
+        }) {
+            return Err(malformed(
+                "correlation_hint",
+                format!("exceeds the correlation key bound of {MAX_HINT_BYTES} bytes"),
+            ));
+        }
         *self.remaining -= 1;
         let status = if self.context.ambiguous {
             EvidenceStatus::Ambiguous
@@ -323,9 +334,6 @@ impl Output<'_> {
         e.stream_range = range;
         let id = self.emit(&e)?;
         if let Some(hint) = hint {
-            if hint.key.len() > 2048 || hint.compatibility.len() > 2048 {
-                return Err(Error::limit("correlation_hint"));
-            }
             self.records.push(MessageRecord {
                 event: id,
                 session: self.context.session,

@@ -1,5 +1,5 @@
 use crate::framing::*;
-use pcap_evidence_core::{Error, Result};
+use pcap_evidence_core::Result;
 
 pub fn bgp(b: &[u8]) -> Result<Frame> {
     crate::framing::admit(b)?;
@@ -123,7 +123,7 @@ pub fn netflow(b: &[u8]) -> Result<Frame> {
         }
         need(b, p + n, "netflow_flowset")?;
         if sets >= 256 {
-            return Err(Error::limit("netflow_flowsets"));
+            return Err(over_bound("netflow_flowsets", 256));
         }
         if id == 0 {
             let mut q = p + 4;
@@ -233,7 +233,7 @@ pub fn snmp(b: &[u8]) -> Result<Frame> {
     }
     let bindings = &pdu.children[3];
     if bindings.children.len() > 256 {
-        return Err(Error::limit("snmp_varbinds"));
+        return Err(over_bound("snmp_varbinds", 256));
     }
     for v in &bindings.children {
         if v.identifier != 0x30 || v.children.len() != 2 || v.children[0].identifier != 6 {
@@ -257,7 +257,7 @@ fn line(b: &[u8]) -> Result<(&[u8], usize)> {
         .position(|p| p == b"\r\n")
         .ok_or_else(|| short("text_line", b.len() + 1))?;
     if end > 8192 {
-        return Err(Error::limit("text_line"));
+        return Err(over_bound("text_line", 8192));
     }
     let s = &b[..end];
     if s.iter().any(|v| !matches!(*v, 0x20..=0x7e | b'\t')) {
@@ -444,7 +444,7 @@ pub fn tftp(b: &[u8]) -> Result<Frame> {
                 }
                 options += 1;
                 if options > 32 {
-                    return Err(Error::limit("tftp_options"));
+                    return Err(over_bound("tftp_options", 32));
                 }
             }
             d = d.num("option_count", options as u64, mode_end + 1, b.len());
@@ -538,7 +538,7 @@ pub fn sip(b: &[u8]) -> Result<Frame> {
         .ok_or_else(|| short("sip_headers", b.len() + 1))?
         + 4;
     if end > 16384 {
-        return Err(Error::limit("sip_headers"));
+        return Err(over_bound("sip_headers", 16384));
     }
     let (first, line_end) = line(b)?;
     let words: Vec<_> = first.split(|v| *v == b' ').collect();
@@ -614,7 +614,7 @@ pub fn sip(b: &[u8]) -> Result<Frame> {
             }
             let value = text
                 .parse::<usize>()
-                .map_err(|_| Error::limit("sip_body"))?;
+                .map_err(|_| bad("sip_length", "length overflows the address space"))?;
             if length.is_some_and(|old| old != value) {
                 return Err(bad("sip_length", "conflicting Content-Length values"));
             }
@@ -622,7 +622,7 @@ pub fn sip(b: &[u8]) -> Result<Frame> {
         }
         headers += 1;
         if headers > 128 {
-            return Err(Error::limit("sip_headers"));
+            return Err(over_bound("sip_headers", 128));
         }
         p += n;
     }
@@ -635,7 +635,7 @@ pub fn sip(b: &[u8]) -> Result<Frame> {
     })?;
     let total = end
         .checked_add(length)
-        .ok_or_else(|| Error::limit("sip_body"))?;
+        .ok_or_else(|| bad("sip_length", "length overflows the address space"))?;
     need(b, total, "sip_body")?;
     d.consumed = total;
     d = d

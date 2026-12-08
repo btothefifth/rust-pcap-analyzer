@@ -37,19 +37,20 @@ pub fn fins_udp(b: &[u8]) -> Result<Frame> {
     d.issues.push("fins_command_body_opaque");
     Ok(d)
 }
+fn overflow(field: &'static str) -> Error {
+    bad(field, "length overflows the address space")
+}
 pub fn fins_tcp(b: &[u8]) -> Result<Frame> {
     crate::framing::admit(b)?;
     need(b, 16, "fins_tcp")?;
     if &b[..4] != b"FINS" {
         return Err(bad("fins_tcp", "signature mismatch"));
     }
-    let len = usize::try_from(be32(b, 4)).map_err(|_| Error::limit("fins_length"))?;
+    let len = usize::try_from(be32(b, 4)).map_err(|_| overflow("fins_length"))?;
     if len < 8 {
         return Err(bad("fins_length", "length below header"));
     }
-    let n = len
-        .checked_add(8)
-        .ok_or_else(|| Error::limit("fins_length"))?;
+    let n = len.checked_add(8).ok_or_else(|| overflow("fins_length"))?;
     need(b, n, "fins_body")?;
     Ok(Frame::new(n)
         .num("command", be32(b, 8), 8, 12)
@@ -61,13 +62,11 @@ pub fn ads(b: &[u8]) -> Result<Frame> {
     if le16(b, 0) != 0 {
         return Err(bad("ams_tcp", "reserved field nonzero"));
     }
-    let len = usize::try_from(le32(b, 2)).map_err(|_| Error::limit("ams_length"))?;
+    let len = usize::try_from(le32(b, 2)).map_err(|_| overflow("ams_length"))?;
     if len < 32 {
         return Err(bad("ams_length", "length below AMS header"));
     }
-    let n = len
-        .checked_add(6)
-        .ok_or_else(|| Error::limit("ams_length"))?;
+    let n = len.checked_add(6).ok_or_else(|| overflow("ams_length"))?;
     need(b, n, "ams_body")?;
     if usize::try_from(le32(b, 26)).ok() != Some(n - 38) {
         return Err(bad("ams_data_length", "payload length disagrees"));

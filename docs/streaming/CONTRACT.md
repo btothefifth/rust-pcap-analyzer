@@ -219,7 +219,11 @@ rendered `transaction:unit:function` text.
 - An analyzer that exhausts a budget (a `LimitExceeded` error) aborts the capture. A
   budget failure is never a protocol issue, because the window's correlators would then
   judge the messages that decoded before it. Other analyzer errors remain protocol
-  issues.
+  issues, including a message whose own content exceeds a decoder's fixed bound (more
+  HTTP fields, TLS extensions or DNS records than the decoder reads, a correlation key
+  over 2048 bytes) and a declared frame that cannot end within the plugin buffer
+  (`application_frame_exceeds_plugin_bytes`, after which that stream's framing stops).
+  One message never aborts a capture.
 - Modbus on a flow with transport loss (a gap, a rejected overlap, uncertain payload or a
   reconstruction error) never pairs; each message is `modbus_transport_discontinuity`.
 - DNP3 pairs across transport loss, including uncertain payload ownership elsewhere in

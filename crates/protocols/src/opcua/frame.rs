@@ -2,7 +2,7 @@
 use super::{ChunkDefect, ChunkFramer};
 use crate::framing::*;
 use crate::{Framer, Framing};
-use pcap_evidence_core::{Error, Result};
+use pcap_evidence_core::Result;
 pub fn opc(b: &[u8]) -> Result<Frame> {
     crate::framing::admit(b)?;
     need(b, 8, "opcua_tcp")?;
@@ -14,7 +14,9 @@ pub fn opc(b: &[u8]) -> Result<Frame> {
         return Err(bad("opcua_tcp", "message/chunk type outside subset"));
     }
     let n = match ChunkFramer.frame(b) {
-        Framing::Invalid(ChunkDefect::Unaddressable) => return Err(Error::limit("opcua_length")),
+        Framing::Invalid(ChunkDefect::Unaddressable) => {
+            return Err(over_bound("opcua_length", MAX_FRAME))
+        }
         Framing::Invalid(ChunkDefect::Short) => {
             return Err(bad("opcua_length", "length below header"))
         }

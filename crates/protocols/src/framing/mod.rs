@@ -67,6 +67,17 @@ pub fn admit(b: &[u8]) -> Result<()> {
     }
     Ok(())
 }
+/// A unit whose own content exceeds one of this decoder's fixed bounds. It is
+/// a finding about that unit, like any malformed unit; only budgets consumed
+/// across a run or window are `LimitExceeded`.
+pub fn over_bound(field: &'static str, bound: usize) -> Error {
+    Error::new(
+        ErrorCode::ProtocolFraming,
+        0,
+        field,
+        format!("exceeds the decoder's bound of {bound}"),
+    )
+}
 pub fn bad(field: &'static str, detail: &'static str) -> Error {
     Error::new(ErrorCode::ProtocolFraming, 0, field, detail)
 }
@@ -81,14 +92,14 @@ pub fn short(field: &'static str, need: usize) -> Error {
 /// The error [`need`] gives when fewer than `n` octets are available.
 pub fn shortfall(f: &'static str, n: usize) -> Error {
     if n > MAX_FRAME {
-        Error::limit("protocol_frame")
+        over_bound("protocol_frame", MAX_FRAME)
     } else {
         short(f, n)
     }
 }
 pub fn need(b: &[u8], n: usize, f: &'static str) -> Result<()> {
     if n > MAX_FRAME {
-        return Err(Error::limit("protocol_frame"));
+        return Err(over_bound("protocol_frame", MAX_FRAME));
     }
     if b.len() < n {
         Err(short(f, n))

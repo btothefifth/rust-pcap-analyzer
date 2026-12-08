@@ -1,7 +1,10 @@
 //! The one BER reader keeps both former readers' observable behaviour.
 //!
-//! `old` holds the two readers it replaced, verbatim apart from names: the
-//! framing subset (`framing::ber`) and the depth reader (`ber::parse`). Every
+//! `old` holds the two readers it replaced, verbatim apart from names and one
+//! deliberate change: the framing subset's tree and length bounds report a
+//! framing finding (`framing::over_bound`), as every framer's fixed bounds do.
+//! The readers are the framing subset (`framing::ber`) and the depth reader
+//! (`ber::parse`). Every
 //! input below must give the same elements, or the same error code, offset,
 //! field and detail, from the old reader and the matching profile.
 use pcap_evidence_core::{Error, Result};
@@ -12,7 +15,7 @@ use pcap_evidence_protocols::depth::Limits;
 mod old {
     use pcap_evidence_core::{Error, ErrorCode, Result};
     use pcap_evidence_protocols::depth::model::{bad as depth_bad, uint, Limits};
-    use pcap_evidence_protocols::framing::{bad, short, MAX_FRAME};
+    use pcap_evidence_protocols::framing::{bad, over_bound, short, MAX_FRAME};
     use std::ops::Range;
 
     #[derive(Debug)]
@@ -37,7 +40,7 @@ mod old {
             nodes: &mut usize,
         ) -> Result<BerElement> {
             if depth > 16 || *nodes >= 1024 {
-                return Err(Error::limit("ber_tree"));
+                return Err(over_bound("ber_tree", 1024));
             }
             *nodes += 1;
             if start.checked_add(2).is_none_or(|n| n > limit) {
@@ -77,12 +80,14 @@ mod old {
                     value = value
                         .checked_mul(256)
                         .and_then(|x| x.checked_add(v as usize))
-                        .ok_or_else(|| Error::limit("ber_length"))?;
+                        .ok_or_else(|| over_bound("ber_length", MAX_FRAME))?;
                 }
                 p += width;
                 value
             };
-            let end = p.checked_add(n).ok_or_else(|| Error::limit("ber_length"))?;
+            let end = p
+                .checked_add(n)
+                .ok_or_else(|| over_bound("ber_length", MAX_FRAME))?;
             if end > limit {
                 return Err(short("ber_value", end));
             }

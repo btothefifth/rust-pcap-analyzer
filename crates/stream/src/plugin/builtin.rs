@@ -40,7 +40,12 @@ pub(super) enum Kind {
 pub(super) struct Builtin(pub(super) Kind);
 impl Builtin {
     fn name(&self) -> &'static str {
-        match self.0 {
+        self.0.name()
+    }
+}
+impl Kind {
+    fn name(self) -> &'static str {
+        match self {
             Kind::Dnp3 => ProtocolId::Dnp3.as_str(),
             Kind::Modbus => ProtocolId::Modbus.as_str(),
             Kind::Iec104 => ProtocolId::Iec104.as_str(),
@@ -633,7 +638,16 @@ impl Framer {
                 .checked_add(n)
                 .ok_or_else(|| Error::limit("frame_length"))?;
             if total > self.limits.max_buffer_bytes {
-                return Err(Error::limit("application_frame"));
+                // The frame cannot be held within the plugin budget, so this
+                // stream's framing ends here; the claim itself is the finding.
+                let tail = self.buffer.slice(p..self.buffer.len())?;
+                out.issue(
+                    self.kind.name(),
+                    "application_frame_exceeds_plugin_bytes",
+                    &tail,
+                )?;
+                p = self.buffer.len();
+                break;
             }
             if b.len() < total {
                 break;
@@ -700,7 +714,14 @@ impl Framer {
                                 | (usize::from(h[2]) << 8)
                                 | usize::from(h[3]);
                             if length + 4 > self.limits.max_buffer_bytes {
-                                return Err(Error::limit("tls_handshake"));
+                                out.issue(
+                                    "tls",
+                                    "handshake_exceeds_plugin_bytes",
+                                    &self.handshake,
+                                )?;
+                                self.handshake = EvidenceBytes::default();
+                                used = 0;
+                                break;
                             }
                             if h.len() < length + 4 {
                                 break;

@@ -18,6 +18,7 @@ use pcap_evidence_stream::{
     Event, EventKind, EventSink, Registry, StreamConfig,
 };
 use pcap_evidence_testkit::bgp::keepalive;
+use pcap_evidence_testkit::json;
 #[derive(Default)]
 struct Events(Vec<Event>);
 impl EventSink for Events {
@@ -273,9 +274,23 @@ fn coalesced_frame_keeps_partial_and_malformed_tail_diagnostics() {
     }
 }
 
+/// The one `analyzer_rejected` issue whose error names `field`, which must be
+/// a framing finding about the message rather than an exhausted run budget.
+fn framing_issue(events: &[Event], field: &str) -> json::Value {
+    let issues: Vec<_> = events
+        .iter()
+        .filter(|e| e.kind() == EventKind::ProtocolIssue)
+        .map(|e| json::document(e.data_json().encode()))
+        .filter(|data| data.get("error.field").and_then(json::Value::as_str) == Some(field))
+        .collect();
+    assert_eq!(issues.len(), 1, "issues on {field}: {issues:?}");
+    assert_eq!(issues[0].str_at("error.code"), "protocol_framing");
+    issues.into_iter().next().unwrap()
+}
+
 #[test]
 #[cfg(feature = "industrial")]
-fn a_framing_budget_failure_aborts_instead_of_becoming_an_issue() {
+fn a_frame_over_a_decoder_bound_is_an_issue() {
     // An EtherNet/IP SendRRData header (command 0x6f, eight data bytes)
     // whose common packet format declares `items` items.
     let enip = |items: u16| {
@@ -285,29 +300,40 @@ fn a_framing_budget_failure_aborts_instead_of_becoming_an_issue() {
         frame[30..32].copy_from_slice(&items.to_le_bytes());
         frame
     };
-    // Zero items decode; 65 exceed the decoder's item budget of 64.
-    let valid = run(&enip(0), 32, false, 65536, Protocol::Enip);
-    assert!(valid.iter().any(|e| e.kind() == EventKind::Message));
+    // Zero items decode; 65 exceed the decoder's bound of 64.
     let raw = [enip(0), enip(65)].concat();
-    let refused = try_run(&raw, raw.len(), false, 65536, Protocol::Enip).unwrap_err();
-    assert_eq!(
-        (refused.code, refused.field),
-        (pcap_evidence_core::ErrorCode::LimitExceeded, "cpf_items")
-    );
+    let events = run(&raw, raw.len(), false, 65536, Protocol::Enip);
+    assert!(events.iter().any(|e| e.kind() == EventKind::Message));
+    framing_issue(&events, "cpf_items");
 }
 
 #[test]
 #[cfg(feature = "industrial-full")]
-fn an_oversized_opcua_chunk_aborts_instead_of_becoming_an_issue() {
+fn an_opcua_chunk_longer_than_a_frame_is_an_issue() {
     // A valid acknowledge, then a message header declaring a 65,537-byte chunk.
     let mut raw = b"ACKF".to_vec();
     for word in [28u32, 0, 65536, 65536, 0, 0] {
         raw.extend_from_slice(&word.to_le_bytes());
     }
-    let valid = run(&raw, raw.len(), false, 65536, Protocol::OpcUa);
-    assert!(valid.iter().any(|e| e.kind() == EventKind::Message));
     raw.extend_from_slice(b"MSGF");
     raw.extend_from_slice(&65_537u32.to_le_bytes());
-    let refused = try_run(&raw, raw.len(), false, 65536, Protocol::OpcUa).unwrap_err();
-    assert_eq!(refused.code, pcap_evidence_core::ErrorCode::LimitExceeded);
+    let events = run(&raw, raw.len(), false, 65536, Protocol::OpcUa);
+    assert!(events.iter().any(|e| e.kind() == EventKind::Message));
+    framing_issue(&events, "protocol_frame");
+}
+
+#[test]
+fn a_text_line_that_never_ends_within_a_frame_is_an_issue() {
+    let mut raw = b"220 ready\r\n".to_vec();
+    raw.resize(raw.len() + 70_000, b'a');
+    let events = run(&raw, 1400, false, 1024 * 1024, Protocol::Ftp);
+    assert!(events.iter().any(|e| e.kind() == EventKind::Message));
+    let issue = events
+        .iter()
+        .find(|e| e.kind() == EventKind::ProtocolIssue)
+        .expect("an ftp issue");
+    assert_eq!(
+        json::document(issue.data_json().encode()).str_at("reason"),
+        "application_frame_exceeds_plugin_bytes"
+    );
 }

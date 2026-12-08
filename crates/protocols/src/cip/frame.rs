@@ -2,7 +2,7 @@
 use super::{cpf_item, CpfDefect, EncapsulationFramer};
 use crate::framing::*;
 use crate::{Framer, Framing};
-use pcap_evidence_core::{Error, Result};
+use pcap_evidence_core::Result;
 pub fn enip(b: &[u8]) -> Result<Frame> {
     crate::framing::admit(b)?;
     need(b, 24, "enip_header")?;
@@ -26,7 +26,7 @@ pub fn enip(b: &[u8]) -> Result<Frame> {
         need(&b[..n], 32, "enip_cpf")?;
         let count = usize::from(le16(b, 30));
         if count > 64 {
-            return Err(Error::limit("cpf_items"));
+            return Err(over_bound("cpf_items", 64));
         }
         let mut at = 32;
         let mut cip = 0;

@@ -4,6 +4,11 @@ use crate::{malformed, Error, Result};
 use pcap_evidence_core::{json::Json, sha256};
 use std::net::Ipv6Addr;
 
+/// A message that claims more items or bytes than this decoder's fixed bound.
+/// It is a finding about that message, not an exhausted run budget.
+fn over_bound(field: &'static str, bound: usize) -> Error {
+    malformed(field, format!("exceeds the decoder's bound of {bound}"))
+}
 fn need(b: &[u8], n: usize, field: &'static str) -> Result<()> {
     if b.len() < n {
         Err(malformed(field, "truncated structure"))
@@ -71,7 +76,8 @@ pub fn dns_name(b: &[u8], start: usize) -> Result<(String, usize)> {
     let mut consumed = None;
     let mut labels = Vec::new();
     let mut expanded = 1usize;
-    for _ in 0..128 {
+    const MAX_STEPS: usize = 128;
+    for _ in 0..MAX_STEPS {
         need(b, p + 1, "dns_name")?;
         let n = b[p];
         if n & 0xc0 == 0xc0 {
@@ -100,9 +106,7 @@ pub fn dns_name(b: &[u8], start: usize) -> Result<(String, usize)> {
         }
         let n = usize::from(n);
         need(b, p + n, "dns_label")?;
-        expanded = expanded
-            .checked_add(n + 1)
-            .ok_or_else(|| Error::limit("dns_name"))?;
+        expanded += n + 1;
         if expanded > 255 {
             return Err(malformed("dns_name", "expanded name exceeds 255 octets"));
         }
@@ -117,7 +121,7 @@ pub fn dns_name(b: &[u8], start: usize) -> Result<(String, usize)> {
         labels.push(label);
         p += n;
     }
-    Err(Error::limit("dns_name_steps"))
+    Err(over_bound("dns_name_steps", MAX_STEPS))
 }
 pub fn dns(b: &[u8]) -> Result<DnsMessage> {
     need(b, 12, "dns")?;
@@ -125,7 +129,7 @@ pub fn dns(b: &[u8]) -> Result<DnsMessage> {
     let counts = [be16(b, 4), be16(b, 6), be16(b, 8), be16(b, 10)];
     let count: usize = counts.iter().map(|n| usize::from(*n)).sum();
     if count > 512 {
-        return Err(Error::limit("dns_records"));
+        return Err(over_bound("dns_records", 512));
     }
     let mut p = 12;
     let mut questions = Vec::new();
@@ -268,7 +272,7 @@ pub fn dhcp(b: &[u8]) -> Result<Json> {
         }
         count += 1;
         if count > 256 {
-            return Err(Error::limit("dhcp_options"));
+            return Err(over_bound("dhcp_options", 256));
         }
         need(b, p + 1, "dhcp_option_length")?;
         let length = b[p];
@@ -321,7 +325,7 @@ pub fn dhcpv6(b: &[u8]) -> Result<Json> {
     let mut options = Vec::new();
     while p < b.len() {
         if options.len() >= 256 {
-            return Err(Error::limit("dhcpv6_options"));
+            return Err(over_bound("dhcpv6_options", 256));
         }
         need(b, p + 4, "dhcpv6_option")?;
         let code = be16(b, p);
@@ -392,7 +396,7 @@ pub fn http_header(b: &[u8]) -> Result<(Json, usize)> {
         .map(|p| p + 4)
         .ok_or_else(|| malformed("http", "incomplete header"))?;
     if end > 64 * 1024 {
-        return Err(Error::limit("http_header"));
+        return Err(over_bound("http_header", 64 * 1024));
     }
     let first_end = b[..end]
         .windows(2)
@@ -435,7 +439,7 @@ pub fn http_header(b: &[u8]) -> Result<(Json, usize)> {
     while p < end - 2 {
         count += 1;
         if count > 256 {
-            return Err(Error::limit("http_fields"));
+            return Err(over_bound("http_fields", 256));
         }
         let n = b[p..end]
             .windows(2)
@@ -555,7 +559,7 @@ pub fn tls_client_hello(b: &[u8]) -> Result<Json> {
         }
         while p < b.len() {
             if extension_types.len() >= 256 {
-                return Err(Error::limit("tls_extensions"));
+                return Err(over_bound("tls_extensions", 256));
             }
             need(b, p + 4, "tls_extension")?;
             let ty = be16(b, p);

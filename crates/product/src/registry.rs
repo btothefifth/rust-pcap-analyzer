@@ -207,7 +207,16 @@ impl StreamAnalyzer for Stream {
         while pos < i.bytes.len() {
             let room = self.limit.saturating_sub(self.pending.len());
             if room == 0 {
-                return Err(Error::limit("plugin_pending"));
+                // A unit that does not end within the plugin buffer cannot be
+                // framed; this stream's framing ends with that finding.
+                out.issue(
+                    self.p.name(),
+                    "application_frame_exceeds_plugin_bytes",
+                    &self.pending,
+                )?;
+                self.pending = EvidenceBytes::default();
+                self.failed = true;
+                break;
             }
             let n = room.min(i.bytes.len() - pos);
             self.pending
@@ -243,7 +252,11 @@ struct Datagram {
 impl DatagramAnalyzer for Datagram {
     fn analyze(&mut self, i: &DatagramInput<'_>, out: &mut Output<'_>) -> Result<()> {
         if i.bytes.len() > self.limit {
-            return Err(Error::limit("plugin_datagram"));
+            return out.issue(
+                self.p.name(),
+                "application_frame_exceeds_plugin_bytes",
+                i.bytes,
+            );
         }
         let d = self.p.decode(i.bytes.data())?;
         let bytes = i.bytes.slice(0..d.consumed)?;

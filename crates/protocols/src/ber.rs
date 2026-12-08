@@ -319,7 +319,7 @@ pub fn envelope(b: &[u8]) -> Result<Element> {
 }
 fn envelope_error(defect: Defect) -> Error {
     match defect {
-        Defect::Budget => Error::limit("ber_tree"),
+        Defect::Budget => framing::over_bound("ber_tree", 1024),
         Defect::ShortHeader { need } => framing::short("ber_header", need),
         Defect::HighTagUnsupported { at } => Error::new(
             ErrorCode::UnsupportedTransport,
@@ -337,7 +337,9 @@ fn envelope_error(defect: Defect) -> Error {
             framing::bad("ber_length", "invalid or excessive length width")
         }
         Defect::ShortLengthOctets { need, .. } => framing::short("ber_length", need),
-        Defect::LengthOverflow | Defect::ValueOverflow { .. } => Error::limit("ber_length"),
+        Defect::LengthOverflow | Defect::ValueOverflow { .. } => {
+            framing::over_bound("ber_length", MAX_FRAME)
+        }
         Defect::ShortValue { need, .. } => framing::short("ber_value", need),
         // Two octets are present before the tag is read, high tags and
         // indefinite lengths are refused first, and EOC is not checked.
