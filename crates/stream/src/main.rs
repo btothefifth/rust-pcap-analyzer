@@ -1,11 +1,8 @@
 #![forbid(unsafe_code)]
-use pcap_evidence::cli_ports::extend_ports;
+use pcap_evidence::cli_options;
 use pcap_evidence_core::{
-    capture::ParseMode,
     cli::{self, usage, Exit},
     publish::write_new_with,
-    tcp::OverlapPolicy,
-    wire::ChecksumPolicy,
 };
 use pcap_evidence_stream::{
     analyze_reader, Error, ErrorCode, NdjsonSink, Registry, Result, StreamConfig,
@@ -90,7 +87,7 @@ fn parse(args: &[String]) -> Result<Args> {
             args[i].as_str()
         };
         let first = seen.insert(flag.to_owned());
-        if !first && !["--dnp3-port", "--modbus-port", "--iec104-port"].contains(&flag) {
+        if !first && !cli_options::REPEATABLE.contains(&flag) {
             return Err(usage("duplicate option"));
         }
         let switch = [
@@ -109,7 +106,11 @@ fn parse(args: &[String]) -> Result<Args> {
                 .ok_or_else(|| usage("missing option value"))?
                 .as_str()
         };
+        i += 1;
         let c = &mut out.config;
+        if cli_options::apply(&mut c.base, flag, value, first)? {
+            continue;
+        }
         match flag {
             "--output" => out.output = Some(value.into()),
             "--run-id" => out.run_id = value.into(),
@@ -139,25 +140,11 @@ fn parse(args: &[String]) -> Result<Args> {
             "--native-messages" => c.base.limits.max_protocol_messages = number(value)?,
             "--application-bytes" => c.base.limits.max_application_bytes = number(value)?,
             "--correlation-checks" => c.base.limits.max_correlation_checks = number(value)?,
-            "--dnp3-port" => extend_ports(&mut c.base.dnp3_ports, value, first)?,
-            "--modbus-port" => extend_ports(&mut c.base.modbus_ports, value, first)?,
-            "--iec104-port" => extend_ports(&mut c.base.iec104_ports, value, first)?,
-            "--evidence" => c.base.parse_mode = ParseMode::Evidence,
-            "--strict-checksums" => c.base.checksum_policy = ChecksumPolicy::RequireValid,
             "--include-payload" => c.include_payload = true,
             "--allow-port-hints" => c.allow_port_hints = true,
             "--require-clean" => out.clean = true,
-            "--overlap" => {
-                c.base.overlap_policy = match value {
-                    "reject" => OverlapPolicy::RejectConflict,
-                    "first" => OverlapPolicy::FirstObserved,
-                    "last" => OverlapPolicy::LastObserved,
-                    _ => return Err(usage("invalid overlap policy")),
-                }
-            }
             _ => return Err(usage(format!("unknown option {flag}"))),
         }
-        i += 1;
     }
     out.config.validate()?;
     Ok(out)

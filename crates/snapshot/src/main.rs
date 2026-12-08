@@ -1,13 +1,10 @@
 #![forbid(unsafe_code)]
 use pcap_evidence::engine::{self, Config};
 use pcap_evidence::index::{Index, VerifiedIndex};
-use pcap_evidence::{correlate, report};
-use pcap_evidence_core::capture::ParseMode;
+use pcap_evidence::{cli_options, correlate, report};
 use pcap_evidence_core::cli::{self, usage, Exit};
 use pcap_evidence_core::json::Json;
 use pcap_evidence_core::publish::{read_bounded, write_new};
-use pcap_evidence_core::tcp::OverlapPolicy;
-use pcap_evidence_core::wire::ChecksumPolicy;
 use pcap_evidence_core::{sha256, Error, ErrorCode, Result};
 use std::collections::BTreeSet;
 use std::io::Write;
@@ -86,7 +83,7 @@ fn parse_args(args: Vec<String>) -> Result<Args> {
             other => other,
         };
         let first_occurrence = seen.insert(flag.to_owned());
-        if !first_occurrence && !["--dnp3-port", "--modbus-port", "--iec104-port"].contains(&flag) {
+        if !first_occurrence && !cli_options::REPEATABLE.contains(&flag) {
             return Err(usage("duplicate option"));
         }
         let needs_value = [
@@ -130,6 +127,13 @@ fn parse_args(args: Vec<String>) -> Result<Args> {
         {
             return Err(usage("index lookup option used with a different command"));
         }
+        if flag == "--evidence" && !["inspect", "analyze"].contains(&out.command.as_str()) {
+            return Err(usage("sidecars require strict parsing"));
+        }
+        i += 1;
+        if cli_options::apply(&mut out.config, flag, value, first_occurrence)? {
+            continue;
+        }
         match flag {
             "--output" => out.output = Some(value.into()),
             "--index" => out.index = Some(value.into()),
@@ -138,12 +142,6 @@ fn parse_args(args: Vec<String>) -> Result<Args> {
             }
             "--labels" => out.labels = Some(value.into()),
             "--include-payload" => out.include_payload = true,
-            "--evidence" => {
-                if !["inspect", "analyze"].contains(&out.command.as_str()) {
-                    return Err(usage("sidecars require strict parsing"));
-                }
-                out.config.parse_mode = ParseMode::Evidence;
-            }
             "--max-input-mib" => {
                 let mib: usize = value
                     .parse()
@@ -153,37 +151,7 @@ fn parse_args(args: Vec<String>) -> Result<Args> {
                     .filter(|n| *n > 0)
                     .ok_or_else(|| usage("input budget overflow/zero"))?;
             }
-            "--overlap" => {
-                out.config.overlap_policy = match value {
-                    "reject" => OverlapPolicy::RejectConflict,
-                    "first" => OverlapPolicy::FirstObserved,
-                    "last" => OverlapPolicy::LastObserved,
-                    _ => return Err(usage("overlap must be reject, first or last")),
-                }
-            }
-            "--strict-checksums" => out.config.checksum_policy = ChecksumPolicy::RequireValid,
             "--require-clean" => out.require_clean = true,
-            "--dnp3-port" => {
-                pcap_evidence::cli_ports::extend_ports(
-                    &mut out.config.dnp3_ports,
-                    value,
-                    first_occurrence,
-                )?;
-            }
-            "--modbus-port" => {
-                pcap_evidence::cli_ports::extend_ports(
-                    &mut out.config.modbus_ports,
-                    value,
-                    first_occurrence,
-                )?;
-            }
-            "--iec104-port" => {
-                pcap_evidence::cli_ports::extend_ports(
-                    &mut out.config.iec104_ports,
-                    value,
-                    first_occurrence,
-                )?;
-            }
             "--tunnel-depth" => {
                 let max_depth: usize = value
                     .parse()
@@ -195,7 +163,6 @@ fn parse_args(args: Vec<String>) -> Result<Args> {
             }
             _ => return Err(usage("unknown option")),
         }
-        i += 1;
     }
     if out.command == "index" && out.output.is_none() {
         return Err(usage(

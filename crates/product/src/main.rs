@@ -1,12 +1,9 @@
 #![forbid(unsafe_code)]
-use pcap_evidence::cli_ports::extend_ports;
+use pcap_evidence::cli_options;
 use pcap_evidence_core::{
-    capture::ParseMode,
     cli::{self, usage},
     json::Json,
     publish::{write_new_with, ByteBudget},
-    tcp::OverlapPolicy,
-    wire::ChecksumPolicy,
 };
 use pcap_evidence_product::{output::ProductSink, protocols::Protocol, registry, Result};
 use pcap_evidence_stream::{analyze_reader, NdjsonSink, StreamConfig};
@@ -52,29 +49,32 @@ fn args(v: &[String]) -> Result<Args> {
             v[i].as_str()
         };
         let first = seen.insert(flag.to_owned());
-        if !first && !matches!(flag, "--dnp3-port" | "--modbus-port" | "--iec104-port") {
+        if !first && !cli_options::REPEATABLE.contains(&flag) {
             return Err(usage("duplicate option"));
         }
-        if matches!(
+        let switch = matches!(
             flag,
             "--include-payload" | "--evidence" | "--strict-checksums" | "--allow-port-hints"
-        ) {
-            match flag {
-                "--include-payload" => a.c.include_payload = true,
-                "--evidence" => a.c.base.parse_mode = ParseMode::Evidence,
-                "--strict-checksums" => a.c.base.checksum_policy = ChecksumPolicy::RequireValid,
-                _ => a.c.allow_port_hints = true,
-            }
+        );
+        let value = if switch {
+            ""
+        } else {
             i += 1;
+            v.get(i)
+                .ok_or_else(|| usage("missing option value"))?
+                .as_str()
+        };
+        i += 1;
+        if cli_options::apply(&mut a.c.base, flag, value, first)? {
             continue;
         }
-        i += 1;
-        let value = v.get(i).ok_or_else(|| usage("missing option value"))?;
         match flag {
+            "--include-payload" => a.c.include_payload = true,
+            "--allow-port-hints" => a.c.allow_port_hints = true,
             "--output" => a.output = Some(value.into()),
-            "--profile" => a.profile = value.clone(),
-            "--format" => a.format = value.clone(),
-            "--run-id" => a.run = value.clone(),
+            "--profile" => a.profile = value.into(),
+            "--format" => a.format = value.into(),
+            "--run-id" => a.run = value.into(),
             "--max-packets" => {
                 a.max_packets = value.parse().map_err(|_| usage("invalid packet budget"))?
             }
@@ -87,20 +87,8 @@ fn args(v: &[String]) -> Result<Args> {
             "--window-bytes" => {
                 a.c.window_payload = value.parse().map_err(|_| usage("invalid window budget"))?
             }
-            "--dnp3-port" => extend_ports(&mut a.c.base.dnp3_ports, value, first)?,
-            "--modbus-port" => extend_ports(&mut a.c.base.modbus_ports, value, first)?,
-            "--iec104-port" => extend_ports(&mut a.c.base.iec104_ports, value, first)?,
-            "--overlap" => {
-                a.c.base.overlap_policy = match value.as_str() {
-                    "reject" => OverlapPolicy::RejectConflict,
-                    "first" => OverlapPolicy::FirstObserved,
-                    "last" => OverlapPolicy::LastObserved,
-                    _ => return Err(usage("invalid overlap policy")),
-                }
-            }
             _ => return Err(usage("unknown option")),
         }
-        i += 1;
     }
     if !["ndjson", "tlv"].contains(&a.format.as_str()) || a.max_packets == 0 || a.max_output == 0 {
         return Err(usage("invalid format/budget"));

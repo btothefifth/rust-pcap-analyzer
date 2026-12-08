@@ -13,7 +13,7 @@ pub mod protocol;
 pub mod report;
 
 // Streaming handoff: content dispatch and shared CLI parsing.
-pub mod cli_ports;
+pub mod cli_options;
 pub mod detection;
 
 // The Rust examples in the API guide compile as doctests.
