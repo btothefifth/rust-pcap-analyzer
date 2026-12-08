@@ -1,7 +1,7 @@
 //! Tiny and virtual sources; no corpus, persistent large fixture, or packet IDs.
 use pcap_evidence_bgp::{
     import::mrt::container::{MrtBatch, MrtLimits, MrtSource},
-    store::mrt_blob::MrtReplayOptions,
+    store::mrt_blob::{EvidenceLayout, MrtReplayOptions},
     store::mrt_stream::{verify_stream, write_stream, MrtStreamLimits},
     store::mrt_stream_visit::{visit_verified, StreamEvent},
 };
@@ -43,6 +43,7 @@ fn visit(
         &MrtStreamLimits::default(),
         &Limits::default(),
         &MrtReplayOptions::default(),
+        EvidenceLayout::LegacyV2,
         &mut f,
     )
 }
@@ -186,6 +187,7 @@ fn every_store_truncation_corruption_and_trailing_byte_precedes_callbacks() {
             &MrtStreamLimits::default(),
             &Limits::default(),
             &MrtReplayOptions::default(),
+            EvidenceLayout::LegacyV2,
             |_| {
                 called += 1;
                 Ok(())
@@ -217,6 +219,7 @@ fn every_store_truncation_corruption_and_trailing_byte_precedes_callbacks() {
                 &MrtStreamLimits::default(),
                 &Limits::default(),
                 &MrtReplayOptions::default(),
+                EvidenceLayout::LegacyV2,
                 |_| {
                     called += 1;
                     Ok(())
@@ -293,6 +296,7 @@ fn exact_resource_caps_accept_and_one_below_rejects() {
         &MrtStreamLimits::default(),
         &Limits::default(),
         &MrtReplayOptions::default(),
+        EvidenceLayout::LegacyV2,
         |_| Ok(()),
     )
     .unwrap();
@@ -310,6 +314,7 @@ fn exact_resource_caps_accept_and_one_below_rejects() {
             },
             &Limits::default(),
             &MrtReplayOptions::default(),
+            EvidenceLayout::LegacyV2,
             |_| Ok(()),
         );
         assert_eq!(
@@ -326,6 +331,7 @@ fn retained_representation_cap_accepts_exact_and_rejects_one_below_before_callba
         &MrtStreamLimits::default(),
         &Limits::default(),
         &MrtReplayOptions::default(),
+        EvidenceLayout::LegacyV2,
         |_| Ok(()),
     )
     .unwrap();
@@ -339,6 +345,7 @@ fn retained_representation_cap_accepts_exact_and_rejects_one_below_before_callba
                 ..Limits::default()
             },
             &MrtReplayOptions::default(),
+            EvidenceLayout::LegacyV2,
             |_| {
                 called += 1;
                 Ok(())
@@ -511,6 +518,7 @@ fn bgp4mp_open_fsm_and_update_grammar_continues_across_records() {
         },
         &Limits::default(),
         &MrtReplayOptions::default(),
+        EvidenceLayout::LegacyV2,
         |_| Ok(())
     )
     .is_err());
@@ -648,6 +656,7 @@ fn second_pass_rebuilt_store_change_rejects_final_receipt() {
         &MrtStreamLimits::default(),
         &Limits::default(),
         &MrtReplayOptions::default(),
+        EvidenceLayout::LegacyV2,
         |_| {
             called += 1;
             Ok(())
@@ -778,6 +787,7 @@ fn virtual_source_above_batch_ceiling_has_constant_record_high_water() {
             &MrtStreamLimits::default(),
             &Limits::default(),
             &MrtReplayOptions::default(),
+            EvidenceLayout::LegacyV2,
             |e| {
                 assert!(e.observation.is_none());
                 rows += 1;

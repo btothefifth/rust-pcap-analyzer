@@ -302,7 +302,6 @@ fn analyze(args: &StoreArgs) -> Result<()> {
         MrtReplayOptions {
             peer_relationship: args.peer_relationship,
             session_context: args.session_context,
-            ..MrtReplayOptions::default()
         },
     )?;
     let load_limits = limits.clone();

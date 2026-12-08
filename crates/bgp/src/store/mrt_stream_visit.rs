@@ -6,15 +6,11 @@ use crate::import::mrt::container::{Bgp4mpPayload, MrtBatch, MrtBody, MrtRecord,
 use crate::model::source::ImportContinuityCut;
 use crate::render::store::mrt_stream::record_event;
 use crate::rib::candidate_state::ImportedUpdate;
-use crate::store::mrt_blob::MrtReplayOptions;
+use crate::store::mrt_blob::{EvidenceLayout, MrtReplayOptions};
 use crate::store::mrt_stream::{self as store, MrtStreamLimits, StreamReceipt};
 use pcap_evidence_core::depth::Limits;
 use pcap_evidence_core::{json::Json, sha256, Error, ErrorCode, Result};
-use std::{
-    fs::File,
-    io::{Read, Seek, SeekFrom},
-    path::Path,
-};
+use std::io::{Read, Seek, SeekFrom};
 
 /// Borrowed evidence from one exact source record. A callback must treat every
 /// row as provisional until visit_verified returns its final matching receipt.
@@ -145,6 +141,7 @@ pub fn visit_verified<R: Read + Seek, F: FnMut(StreamEvent<'_>) -> Result<()>>(
     limits: &MrtStreamLimits,
     deep_limits: &Limits,
     options: &MrtReplayOptions,
+    layout: EvidenceLayout,
     mut visitor: F,
 ) -> Result<StreamReceipt> {
     limits.validate()?;
@@ -169,7 +166,7 @@ pub fn visit_verified<R: Read + Seek, F: FnMut(StreamEvent<'_>) -> Result<()>>(
     let mut state = crate::import::mrt::bgp4mp_replay::ReplayState::with_layout(
         options.peer_relationship,
         options.session_context,
-        options.evidence_layout,
+        layout,
     );
     let mut pit: Option<MrtRecord> = None;
     reader.seek(SeekFrom::Start(0)).map_err(Error::io)?;
@@ -230,7 +227,7 @@ pub fn visit_verified<R: Read + Seek, F: FnMut(StreamEvent<'_>) -> Result<()>>(
                     let observation = batch.normalize_rib_entry_with_layout(
                         record_index,
                         entry,
-                        options.evidence_layout,
+                        layout,
                         &effective,
                     )?;
                     let event = record_event(
@@ -409,22 +406,6 @@ pub fn visit_verified<R: Read + Seek, F: FnMut(StreamEvent<'_>) -> Result<()>>(
     receipt.output_bytes = budget.output.used();
     Ok(receipt)
 }
-pub fn visit_verified_path<F: FnMut(StreamEvent<'_>) -> Result<()>>(
-    path: &Path,
-    limits: &MrtStreamLimits,
-    deep_limits: &Limits,
-    options: &MrtReplayOptions,
-    visitor: F,
-) -> Result<StreamReceipt> {
-    visit_verified(
-        &mut File::open(path).map_err(Error::io)?,
-        limits,
-        deep_limits,
-        options,
-        visitor,
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -478,7 +459,6 @@ mod tests {
         let deep = crate::budget::Profile::default().state().unwrap();
         let options = MrtReplayOptions {
             session_context: crate::model::status::SessionContext::MrtSubtype,
-            evidence_layout: crate::store::mrt_blob::EvidenceLayout::SharedV3,
             ..MrtReplayOptions::default()
         };
         let mut observations = Vec::new();
@@ -487,6 +467,7 @@ mod tests {
             &limits,
             &deep,
             &options,
+            EvidenceLayout::SharedV3,
             |event| {
                 if let Some(observation) = event.observation {
                     observations.push(observation.clone());

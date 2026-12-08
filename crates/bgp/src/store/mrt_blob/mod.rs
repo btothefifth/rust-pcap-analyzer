@@ -79,7 +79,6 @@ pub enum EvidenceLayout {
 pub struct MrtReplayOptions {
     pub peer_relationship: Option<bgp::PeerRelationship>,
     pub session_context: bgp::SessionContext,
-    pub evidence_layout: EvidenceLayout,
 }
 
 #[derive(Clone, Debug)]

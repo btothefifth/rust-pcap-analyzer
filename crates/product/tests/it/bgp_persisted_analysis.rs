@@ -664,7 +664,10 @@ fn native_mrt_and_bmp_route_free_gaps_break_exact_predecessors() {
         let out = negative
             .changes(&Query::default(), &Limits::default())
             .unwrap();
-        assert!(out.contains(r#""kind":"continuity_gap""#), "{format}: {out}");
+        assert!(
+            out.contains(r#""kind":"continuity_gap""#),
+            "{format}: {out}"
+        );
         assert!(
             !out.contains("unchanged_repeated_announcement"),
             "{format}: {out}"

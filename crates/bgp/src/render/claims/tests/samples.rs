@@ -310,6 +310,7 @@ fn mrt(samples: &mut Samples) {
         &limits,
         &profile.state().unwrap(),
         &ReplayOptions::default(),
+        crate::store::mrt_blob::EvidenceLayout::LegacyV2,
         |event| {
             events.push(event.event.clone());
             Ok(())

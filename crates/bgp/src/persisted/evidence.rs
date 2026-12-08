@@ -501,159 +501,165 @@ fn export_inner<W: Write>(
         budget.charge(reserved_work, limits)?;
         let mut last_record = None;
         let mut last_time = None;
-        let mut replay_options = *options;
-        replay_options.evidence_layout = limits.evidence_layout;
-        let receipt = visit_verified(&mut file, &local, deep, &replay_options, |event| {
-            if !entry.matches(event.receipt) {
-                return Err(bad(
-                    "bgp_evidence_source_reference",
-                    0,
-                    "fresh source does not match sequence",
-                ));
-            }
-            if last_record != Some(event.record_ordinal) {
-                coverage.records = increment(coverage.records)?;
-                last_record = Some(event.record_ordinal);
-                let time = mrt_ns(&event);
-                if matches!((last_time, time), (Some(prior), Some(time)) if time < prior) {
-                    coverage.timestamp_regressions = increment(coverage.timestamp_regressions)?;
+        let receipt = visit_verified(
+            &mut file,
+            &local,
+            deep,
+            options,
+            limits.evidence_layout,
+            |event| {
+                if !entry.matches(event.receipt) {
+                    return Err(bad(
+                        "bgp_evidence_source_reference",
+                        0,
+                        "fresh source does not match sequence",
+                    ));
                 }
-                if time.is_none() {
-                    coverage.unknown_mrt_record_time = increment(coverage.unknown_mrt_record_time)?;
+                if last_record != Some(event.record_ordinal) {
+                    coverage.records = increment(coverage.records)?;
+                    last_record = Some(event.record_ordinal);
+                    let time = mrt_ns(&event);
+                    if matches!((last_time, time), (Some(prior), Some(time)) if time < prior) {
+                        coverage.timestamp_regressions = increment(coverage.timestamp_regressions)?;
+                    }
+                    if time.is_none() {
+                        coverage.unknown_mrt_record_time =
+                            increment(coverage.unknown_mrt_record_time)?;
+                    }
+                    // Unknown labels interrupt the adjacent-record comparison.
+                    last_time = time;
                 }
-                // Unknown labels interrupt the adjacent-record comparison.
-                last_time = time;
-            }
-            coverage.rows = add(coverage.rows, 1, limits.rows, "bgp_evidence_rows")?;
-            let observation_time = event
-                .observation
-                .and_then(|value| value_at(value, "observed_at_ns"))
-                .and_then(integer);
-            let originated = event
-                .originated_seconds
-                .map(|value| i128::from(value) * 1_000_000_000);
-            let (time_disposition, asn_disposition, selected) =
-                classify(&event, window, observation_time, originated, deep)?;
-            if event.observation.is_some() {
-                coverage.observations = increment(coverage.observations)?;
-            }
-            let routes = event
-                .observation
-                .and_then(|value| value_at(value, "routes"));
-            if !matches!(routes, Some(Json::Array(routes)) if !routes.is_empty()) {
-                coverage.route_free = increment(coverage.route_free)?;
-            }
-            let status = text_at(event.event, "parse_status")
-                .or_else(|| text_at(event.event, "status"))
-                .or_else(|| text_at(event.event, "kind"))
-                .unwrap_or("unknown");
-            let status_coverage = StatusCoverage::new(status);
-            if status_coverage.opaque {
-                coverage.opaque = increment(coverage.opaque)?;
-            }
-            if status_coverage.rejected {
-                coverage.rejected = increment(coverage.rejected)?;
-            }
-            if status_coverage.quarantined {
-                coverage.quarantined = increment(coverage.quarantined)?;
-            }
-            if status_coverage.unsupported {
-                coverage.unsupported = increment(coverage.unsupported)?;
-            }
-            if time_disposition == Some("unknown_time") {
-                coverage.unknown_time = increment(coverage.unknown_time)?;
-            }
-            if asn_disposition == Some("unknown_asn") {
-                coverage.unknown_asn = increment(coverage.unknown_asn)?;
-            }
-            if selected {
-                coverage.selected = increment(coverage.selected)?;
-            }
-            for reason in [
-                time_disposition.filter(|value| *value == "unknown_time"),
-                mrt_ns(&event)
-                    .is_none()
-                    .then_some(mrt_time_validity(&event)),
-                asn_disposition.filter(|value| *value == "unknown_asn"),
-                status_coverage.needs_witness().then_some(status),
-            ]
-            .into_iter()
-            .flatten()
-            {
-                if coverage.witnesses.len() < limits.witnesses {
-                    let witness = Json::object([
-                        ("sequence_ordinal", entry.ordinal.to_string().into()),
-                        ("source_sha256", entry.source_sha256.clone().into()),
-                        ("record_ordinal", event.record_ordinal.to_string().into()),
-                        ("record_offset", event.record_offset.to_string().into()),
-                        ("record_sha256", event.record_sha256.into()),
-                        (
-                            "entry_index",
-                            event
-                                .entry_index
-                                .map_or(Json::Null, |value| value.to_string().into()),
-                        ),
-                        ("reason", reason.into()),
-                    ]);
-                    retained = retained
-                        .checked_add(witness.encoded_len_bounded(limits.retained_bytes)?)
-                        .filter(|size| *size <= limits.retained_bytes)
-                        .ok_or_else(|| Error::limit("bgp_evidence_retained_bytes"))?;
-                    coverage.witnesses.push(witness);
-                } else {
-                    coverage.witnesses_truncated = increment(coverage.witnesses_truncated)?;
+                coverage.rows = add(coverage.rows, 1, limits.rows, "bgp_evidence_rows")?;
+                let observation_time = event
+                    .observation
+                    .and_then(|value| value_at(value, "observed_at_ns"))
+                    .and_then(integer);
+                let originated = event
+                    .originated_seconds
+                    .map(|value| i128::from(value) * 1_000_000_000);
+                let (time_disposition, asn_disposition, selected) =
+                    classify(&event, window, observation_time, originated, deep)?;
+                if event.observation.is_some() {
+                    coverage.observations = increment(coverage.observations)?;
                 }
-            }
-            // Bound before cloning the normalizer's current row, with room for
-            // the encoding and the bounded witness inventory to coexist.
-            let observation_size = event
-                .observation
-                .map_or(Ok(0), |value| value.encoded_len_bounded(limits.row_bytes))?;
-            let event_size = event.event.encoded_len_bounded(limits.row_bytes)?;
-            if retained
-                .checked_add((observation_size + event_size).saturating_mul(3))
-                .is_none_or(|size| size > limits.retained_bytes)
-            {
-                return Err(Error::limit("bgp_evidence_retained_bytes"));
-            }
-            let class = RowClass {
-                observation_time,
-                originated,
-                time_disposition,
-                asn_disposition,
-                selected,
-            };
-            let row = row_json(
-                entry,
-                &event,
-                &class,
-                limits.comparison_fields,
-                limits.evidence_layout,
-                deep,
-            )?;
-            // Declaration and original evidence coexist before encoding.
-            let row_size = row.encoded_len_bounded(limits.row_bytes)?;
-            if limits.comparison_fields == ComparisonFields::PerFieldV2
-                && retained
-                    .checked_add(row_size.saturating_mul(3))
+                let routes = event
+                    .observation
+                    .and_then(|value| value_at(value, "routes"));
+                if !matches!(routes, Some(Json::Array(routes)) if !routes.is_empty()) {
+                    coverage.route_free = increment(coverage.route_free)?;
+                }
+                let status = text_at(event.event, "parse_status")
+                    .or_else(|| text_at(event.event, "status"))
+                    .or_else(|| text_at(event.event, "kind"))
+                    .unwrap_or("unknown");
+                let status_coverage = StatusCoverage::new(status);
+                if status_coverage.opaque {
+                    coverage.opaque = increment(coverage.opaque)?;
+                }
+                if status_coverage.rejected {
+                    coverage.rejected = increment(coverage.rejected)?;
+                }
+                if status_coverage.quarantined {
+                    coverage.quarantined = increment(coverage.quarantined)?;
+                }
+                if status_coverage.unsupported {
+                    coverage.unsupported = increment(coverage.unsupported)?;
+                }
+                if time_disposition == Some("unknown_time") {
+                    coverage.unknown_time = increment(coverage.unknown_time)?;
+                }
+                if asn_disposition == Some("unknown_asn") {
+                    coverage.unknown_asn = increment(coverage.unknown_asn)?;
+                }
+                if selected {
+                    coverage.selected = increment(coverage.selected)?;
+                }
+                for reason in [
+                    time_disposition.filter(|value| *value == "unknown_time"),
+                    mrt_ns(&event)
+                        .is_none()
+                        .then_some(mrt_time_validity(&event)),
+                    asn_disposition.filter(|value| *value == "unknown_asn"),
+                    status_coverage.needs_witness().then_some(status),
+                ]
+                .into_iter()
+                .flatten()
+                {
+                    if coverage.witnesses.len() < limits.witnesses {
+                        let witness = Json::object([
+                            ("sequence_ordinal", entry.ordinal.to_string().into()),
+                            ("source_sha256", entry.source_sha256.clone().into()),
+                            ("record_ordinal", event.record_ordinal.to_string().into()),
+                            ("record_offset", event.record_offset.to_string().into()),
+                            ("record_sha256", event.record_sha256.into()),
+                            (
+                                "entry_index",
+                                event
+                                    .entry_index
+                                    .map_or(Json::Null, |value| value.to_string().into()),
+                            ),
+                            ("reason", reason.into()),
+                        ]);
+                        retained = retained
+                            .checked_add(witness.encoded_len_bounded(limits.retained_bytes)?)
+                            .filter(|size| *size <= limits.retained_bytes)
+                            .ok_or_else(|| Error::limit("bgp_evidence_retained_bytes"))?;
+                        coverage.witnesses.push(witness);
+                    } else {
+                        coverage.witnesses_truncated = increment(coverage.witnesses_truncated)?;
+                    }
+                }
+                // Bound before cloning the normalizer's current row, with room for
+                // the encoding and the bounded witness inventory to coexist.
+                let observation_size = event
+                    .observation
+                    .map_or(Ok(0), |value| value.encoded_len_bounded(limits.row_bytes))?;
+                let event_size = event.event.encoded_len_bounded(limits.row_bytes)?;
+                if retained
+                    .checked_add((observation_size + event_size).saturating_mul(3))
                     .is_none_or(|size| size > limits.retained_bytes)
-            {
-                return Err(Error::limit("bgp_evidence_retained_bytes"));
-            }
-            let remaining = limits.output_bytes.saturating_sub(budget.output.used());
-            let line = row.encode_bounded_line(limits.row_bytes.min(remaining))?;
-            budget.charge((line.len() as u64).saturating_mul(4), limits)?;
-            budget.output.charge(line.len())?;
-            writer.write_all(line.as_bytes())?;
-            hash.update(line.as_bytes());
-            rows_bytes = add(
-                rows_bytes,
-                line.len() as u64,
-                u64::MAX,
-                "bgp_evidence_output_bytes",
-            )?;
-            Ok(())
-        })?;
+                {
+                    return Err(Error::limit("bgp_evidence_retained_bytes"));
+                }
+                let class = RowClass {
+                    observation_time,
+                    originated,
+                    time_disposition,
+                    asn_disposition,
+                    selected,
+                };
+                let row = row_json(
+                    entry,
+                    &event,
+                    &class,
+                    limits.comparison_fields,
+                    limits.evidence_layout,
+                    deep,
+                )?;
+                // Declaration and original evidence coexist before encoding.
+                let row_size = row.encoded_len_bounded(limits.row_bytes)?;
+                if limits.comparison_fields == ComparisonFields::PerFieldV2
+                    && retained
+                        .checked_add(row_size.saturating_mul(3))
+                        .is_none_or(|size| size > limits.retained_bytes)
+                {
+                    return Err(Error::limit("bgp_evidence_retained_bytes"));
+                }
+                let remaining = limits.output_bytes.saturating_sub(budget.output.used());
+                let line = row.encode_bounded_line(limits.row_bytes.min(remaining))?;
+                budget.charge((line.len() as u64).saturating_mul(4), limits)?;
+                budget.output.charge(line.len())?;
+                writer.write_all(line.as_bytes())?;
+                hash.update(line.as_bytes());
+                rows_bytes = add(
+                    rows_bytes,
+                    line.len() as u64,
+                    u64::MAX,
+                    "bgp_evidence_output_bytes",
+                )?;
+                Ok(())
+            },
+        )?;
         if !entry.matches(&receipt) {
             return Err(bad(
                 "bgp_evidence_source_reference",

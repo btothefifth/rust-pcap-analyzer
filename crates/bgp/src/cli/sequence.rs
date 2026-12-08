@@ -174,7 +174,6 @@ pub(super) fn run(v: &[String], usage: fn() -> Error) -> Result<()> {
         &crate::store::mrt_blob::MrtReplayOptions {
             peer_relationship: relationship,
             session_context,
-            evidence_layout: evidence.evidence_layout,
         },
         selector.as_ref(),
         &mut output,

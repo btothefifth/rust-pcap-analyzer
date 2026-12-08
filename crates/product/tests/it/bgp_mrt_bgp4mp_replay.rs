@@ -3324,6 +3324,7 @@ fn incremental_bgp4mp_semantic_rejection_carries_exact_pre_route_cut() {
             peer_relationship: Some(PeerRelationship::Internal),
             ..Default::default()
         },
+        bgp_mrt_store::EvidenceLayout::LegacyV2,
         |event| {
             if event.event.encode().contains("bgp4mp_keepalive_rejected") {
                 assert!(event.observation.is_none());
