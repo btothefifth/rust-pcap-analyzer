@@ -306,7 +306,7 @@ and echoes `tunnels` in its configuration; a UDP datagram whose tunnel candidate
 rejected keeps the rejection as a packet warning (`tunnel_candidate_rejected:<reason>`).
 The context with no tunnel path keeps the whole fragment budget; tunnel contexts share it,
 so the walk retains less than twice `max_retained_payload` in fragments. With tunnels on,
-`max_fragment_sets` must be at least `Tunnels::max_contexts`.
+`max_fragment_sets` and `max_retained_payload` must each be at least `Tunnels::max_contexts`.
 `--tunnel-depth 0` decodes the capture link straight to IP and reports a tunnel protocol
 as an unsupported transport. No environment variable silently changes analysis.
 

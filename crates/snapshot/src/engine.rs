@@ -119,15 +119,19 @@ impl Config {
                     "tunnel depth must be 1-16 and contexts 1-256",
                 ));
             }
-            // Each tunnel context gets an equal share of the fragment sets;
-            // fewer sets than contexts would leave a share of none.
-            if self.limits.max_fragment_sets < tunnels.max_contexts {
+            // Each tunnel context gets an equal share of the fragment sets
+            // and of the retained payload; fewer than one per context would
+            // leave a share of none.
+            if self.limits.max_fragment_sets < tunnels.max_contexts
+                || self.limits.max_retained_payload < tunnels.max_contexts
+            {
                 return Err(Error::new(
                     ErrorCode::Usage,
                     0,
                     "tunnels",
-                    "with tunnel decoding (the default), max_fragment_sets must be at least \
-                     tunnels.max_contexts; lower max_contexts or set tunnels to None",
+                    "with tunnel decoding (the default), max_fragment_sets and \
+                     max_retained_payload must each be at least tunnels.max_contexts; \
+                     lower max_contexts or set tunnels to None",
                 ));
             }
         }
@@ -389,8 +393,8 @@ fn walk_config(config: &Config, capture: [u8; 32]) -> WalkConfig {
         // configured fragment payload.
         Some(tunnels) => {
             let mut limits = config.limits.clone();
+            // `Config::validate` keeps both shares at least one.
             limits.max_retained_payload /= tunnels.max_contexts;
-            // `Config::validate` keeps this share at least one.
             limits.max_fragment_sets /= tunnels.max_contexts;
             (
                 Decoder::Layered(Layered {

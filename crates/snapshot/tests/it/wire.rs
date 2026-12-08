@@ -688,3 +688,16 @@ fn fewer_fragment_sets_than_tunnel_contexts_is_refused() {
     config.limits.max_fragment_sets += 1;
     config.validate().unwrap();
 }
+
+/// Each tunnel context also gets an equal share of the retained fragment
+/// payload; a share of zero bytes would refuse every tunnelled fragment.
+#[test]
+fn less_retained_payload_than_tunnel_contexts_is_refused() {
+    let mut config = tunnel_config();
+    config.limits.max_retained_payload = config.tunnels.as_ref().unwrap().max_contexts - 1;
+    let error = config.validate().unwrap_err();
+    assert_eq!(error.code, pcap_evidence_core::ErrorCode::Usage);
+    assert_eq!(error.field, "tunnels");
+    config.limits.max_retained_payload += 1;
+    config.validate().unwrap();
+}
