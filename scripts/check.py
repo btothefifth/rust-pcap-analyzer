@@ -7,8 +7,11 @@
     python3 scripts/check.py clippy golden  # named gates only
     python3 scripts/check.py --list
 
-Every gate writes its log to out/check/<commit>[-dirty]/<gate>.log and the run writes
-summary.json beside them. out/ is ignored by git. Nothing is downloaded or installed.
+Every gate writes its log to out/check/<commit>[-dirty]/<gates>/<gate>.log and the run
+writes summary.json beside them, where <gates> names the selection (`full`, `quick`,
+`clippy+golden`). A rerun replaces only its own selection's receipts, and a run refuses
+to start while another run writes them. out/ is ignored by git. Nothing is downloaded
+or installed.
 Exit status is 0 only when every selected gate passed.
 """
 
@@ -16,6 +19,7 @@ from __future__ import annotations
 
 import argparse
 import dataclasses
+import fcntl
 import json
 import os
 import shutil
@@ -23,7 +27,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from typing import Callable
+from typing import IO, Callable
 
 ROOT = Path(__file__).resolve().parents[1]
 # Every Python module is imported from the repository root as `scripts.…` or `tools.…`.
@@ -309,6 +313,28 @@ GATES: tuple[Gate, ...] = (
 # fmt: on
 
 
+def claim_receipts(commit: Path, requested: list[str]) -> tuple[Path, IO[str]]:
+    """The receipt directory for `requested` gates under `commit`, emptied and held.
+
+    The returned lock file holds the directory until it is closed or the process ends.
+    Another run of the same selection meanwhile is refused instead of deleting receipts
+    that are still being written.
+    """
+    selection = "+".join(requested)
+    commit.mkdir(parents=True, exist_ok=True)
+    lock = (commit / (selection + ".lock")).open("w", encoding="utf-8")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        lock.close()
+        raise SystemExit(f"another check run is writing {commit / selection}") from None
+    out = commit / selection
+    if out.exists():
+        shutil.rmtree(out)
+    out.mkdir()
+    return out, lock
+
+
 def run_directory() -> Path:
     def git(*arguments: str) -> str:
         return subprocess.run(
@@ -400,10 +426,7 @@ def main() -> int:
         return 0
 
     selected = select(arguments.gates)
-    out = run_directory()
-    if out.exists():
-        shutil.rmtree(out)
-    out.mkdir(parents=True)
+    out, _held = claim_receipts(run_directory(), arguments.gates)
     target = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target"))
     context = Context(out=out, target=target if target.is_absolute() else ROOT / target)
     environment = dict(
