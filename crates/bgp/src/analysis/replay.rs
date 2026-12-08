@@ -841,14 +841,7 @@ impl<'a> Guard<'a> {
             return Err(Error::limit("bgp_replay_string"));
         }
         self.charge(value.len())?;
-        value.chars().try_fold(2usize, |size, c| {
-            let bytes = match c {
-                '"' | '\\' | '\n' | '\r' | '\t' | '\x08' | '\x0c' => 2,
-                c if (c as u32) < 32 => 6,
-                c => c.len_utf8(),
-            };
-            add(size, bytes)
-        })
+        pcap_evidence_core::json::quoted_len(value).ok_or_else(|| Error::limit("bgp_replay_string"))
     }
 }
 /// Replay charges for one tree: depth, nodes, string size, container width,

@@ -1,15 +1,15 @@
 #![forbid(unsafe_code)]
+use pcap_evidence::cli_ports::extend_ports;
 use pcap_evidence_core::{
     capture::ParseMode,
     cli::{self, usage},
     json::Json,
+    publish::ByteBudget,
     tcp::OverlapPolicy,
     wire::ChecksumPolicy,
 };
 use pcap_evidence_product::{
-    output::{ByteBudget, ProductSink},
-    protocols::Protocol,
-    registry, Error, ErrorCode, Result,
+    output::ProductSink, protocols::Protocol, registry, Error, ErrorCode, Result,
 };
 use pcap_evidence_stream::{analyze_reader, NdjsonSink, StreamConfig};
 use std::{
@@ -28,19 +28,6 @@ struct Args {
     max_packets: u64,
     max_output: u64,
     c: StreamConfig,
-}
-fn ports(value: &str, into: &mut Vec<u16>, first: bool) -> Result<()> {
-    if first {
-        into.clear();
-    }
-    for p in value.split(',') {
-        let n = p.parse::<u16>().map_err(|_| usage("invalid port"))?;
-        if !into.contains(&n) {
-            into.push(n);
-        }
-    }
-    into.sort_unstable();
-    Ok(())
 }
 fn args(v: &[String]) -> Result<Args> {
     if v.len() < 2 || v[0] != "analyze" {
@@ -102,9 +89,9 @@ fn args(v: &[String]) -> Result<Args> {
             "--window-bytes" => {
                 a.c.window_payload = value.parse().map_err(|_| usage("invalid window budget"))?
             }
-            "--dnp3-port" => ports(value, &mut a.c.base.dnp3_ports, first)?,
-            "--modbus-port" => ports(value, &mut a.c.base.modbus_ports, first)?,
-            "--iec104-port" => ports(value, &mut a.c.base.iec104_ports, first)?,
+            "--dnp3-port" => extend_ports(&mut a.c.base.dnp3_ports, value, first)?,
+            "--modbus-port" => extend_ports(&mut a.c.base.modbus_ports, value, first)?,
+            "--iec104-port" => extend_ports(&mut a.c.base.iec104_ports, value, first)?,
             "--overlap" => {
                 a.c.base.overlap_policy = match value.as_str() {
                     "reject" => OverlapPolicy::RejectConflict,

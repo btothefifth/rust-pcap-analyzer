@@ -159,21 +159,14 @@ pub(crate) fn canonicalize(value: &mut Json) {
     }
 }
 
-/// Exactly 64 lowercase hexadecimal digits: the text form of a SHA-256 digest.
-pub(crate) fn is_sha256_hex(value: &str) -> bool {
-    value.len() == 64
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-}
-
-/// [`is_sha256_hex`] as a check; each caller keeps its own error field and text.
+/// Whether `value` is 64 lowercase hexadecimal digits, the text form of a
+/// SHA-256 digest; each caller keeps its own error field and text.
 pub(crate) fn require_sha256_hex(
     value: &str,
     field: &'static str,
     detail: &'static str,
 ) -> Result<()> {
-    if is_sha256_hex(value) {
+    if pcap_evidence_core::hex::is_digest(value) {
         Ok(())
     } else {
         Err(bad(field, 0, detail))

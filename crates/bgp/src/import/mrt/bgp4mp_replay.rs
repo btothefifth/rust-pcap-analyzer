@@ -2078,10 +2078,7 @@ fn imported_hex(bytes: &[u8]) -> Result<String> {
     let mut hex = String::new();
     hex.try_reserve_exact(size)
         .map_err(|_| Error::limit("bgp_mrt_imported_occurrences"))?;
-    for byte in bytes {
-        use std::fmt::Write as _;
-        write!(&mut hex, "{byte:02x}").map_err(|_| Error::limit("bgp_mrt_imported_occurrences"))?;
-    }
+    pcap_evidence_core::hex::encode_into(bytes, &mut hex);
     Ok(hex)
 }
 

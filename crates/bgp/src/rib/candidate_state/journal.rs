@@ -906,21 +906,8 @@ fn raw_hex_value(hex: &str, limits: &Limits) -> Result<Vec<u8>> {
     if hex.len() / 2 > limits.input_bytes.min(limits.retained_bytes) || hex.len() > limits.work {
         return Err(Error::limit("bgp_state_semantic_identity"));
     }
-    let nibble = |byte| match byte {
-        b'0'..=b'9' => Ok(byte - b'0'),
-        b'a'..=b'f' => Ok(byte - b'a' + 10),
-        _ => Err(identity_attribute_mismatch(
-            "canonical raw value hexadecimal",
-        )),
-    };
-    let mut bytes = Vec::new();
-    bytes
-        .try_reserve_exact(hex.len() / 2)
-        .map_err(|_| Error::limit("bgp_state_semantic_identity"))?;
-    for pair in hex.as_bytes().chunks_exact(2) {
-        bytes.push(nibble(pair[0])? * 16 + nibble(pair[1])?);
-    }
-    Ok(bytes)
+    pcap_evidence_core::hex::decode(hex)
+        .ok_or_else(|| identity_attribute_mismatch("canonical raw value hexadecimal"))
 }
 
 fn validate_imported_message_closure(

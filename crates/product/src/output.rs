@@ -8,24 +8,6 @@ use pcap_evidence_stream::{
     events::{Diagnostic, DiagnosticDetail, Network, Payload},
     CapturedPacket, Event, EventKind, EventSink, EvidenceStatus,
 };
-use std::io::Write;
-pub struct ByteBudget<W: Write> {
-    pub inner: W,
-    pub remaining: u64,
-}
-impl<W: Write> Write for ByteBudget<W> {
-    fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
-        if b.len() as u64 > self.remaining {
-            return Err(std::io::Error::other("output byte budget exceeded"));
-        }
-        let n = self.inner.write(b)?;
-        self.remaining -= n as u64;
-        Ok(n)
-    }
-    fn flush(&mut self) -> std::io::Result<()> {
-        self.inner.flush()
-    }
-}
 /// Adds the product's supplementary observations to the stream's events. The
 /// link decoders run on the bytes each packet event carries (`emit_packet`);
 /// this sink never reads the source.

@@ -19,7 +19,6 @@ use crate::model::status::{
     PeerRelationship, PeerRelationshipBasis, Repetition, RouteAction, SourceKind, UpdateAction,
     UpdateDisposition, Vocabulary,
 };
-use crate::util::is_sha256_hex;
 use pcap_evidence_core::depth::bad;
 use pcap_evidence_core::{json::Json, Error, Result};
 use std::collections::BTreeSet;
@@ -602,7 +601,9 @@ fn rebuild(value: &Json, shape: &Shape) -> Result<Json> {
         (False, Json::Bool(false)) => Ok(Json::Bool(false)),
         (U32, Json::Number(n)) if *n <= u64::from(u32::MAX) => Ok(Json::Number(*n)),
         (Dec, Json::String(s)) if canonical_decimal(s) => Ok(Json::String(s.clone())),
-        (Sha256, Json::String(s)) if is_sha256_hex(s) => Ok(Json::String(s.clone())),
+        (Sha256, Json::String(s)) if pcap_evidence_core::hex::is_digest(s) => {
+            Ok(Json::String(s.clone()))
+        }
         (Text, Json::String(s)) => Ok(Json::String(s.clone())),
         (Const(expected), Json::String(s)) if s == expected => Ok(Json::from(*expected)),
         (Vocab(known), Json::String(s)) if known(s) => Ok(Json::String(s.clone())),

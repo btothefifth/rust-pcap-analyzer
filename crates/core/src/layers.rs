@@ -1,5 +1,6 @@
 //! Bounded link/tunnel extensions. Inner payloads are sliced from EvidenceBytes,
 //! never copied into a fabricated packet identity. Tunnel paths isolate namespaces.
+use crate::hex::encode as hex;
 use crate::{
     json::Json,
     provenance::{EvidenceBytes, PacketId},
@@ -47,9 +48,6 @@ fn u16be(b: &[u8], p: usize) -> u16 {
 }
 fn u32be(b: &[u8], p: usize) -> u32 {
     u32::from_be_bytes([b[p], b[p + 1], b[p + 2], b[p + 3]])
-}
-fn hex(b: &[u8]) -> String {
-    crate::sha256::hex(b)
 }
 
 pub fn decode(link: u32, raw: &EvidenceBytes, scope: Scope) -> Result<Decoded> {

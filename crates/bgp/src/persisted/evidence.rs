@@ -9,7 +9,7 @@ use crate::rib::candidate_state::{Observation, ObservationKind};
 use crate::store::mrt_blob::MrtReplayOptions;
 use crate::store::mrt_stream::{verify_stream, MrtStreamLimits, StreamReceipt};
 use crate::store::mrt_stream_visit::{visit_verified, StreamEvent};
-use crate::util::{add_capped as add, is_sha256_hex, text_at, value_at};
+use crate::util::{add_capped as add, text_at, value_at};
 use crate::wire::{PeerRelationship, RouteAction};
 use pcap_evidence_core::depth::{bad, Limits};
 use pcap_evidence_core::{json::Json, sha256, Error, Result};
@@ -233,7 +233,7 @@ impl SourceSequence {
                     &entry.entry_digest,
                 ]
                 .iter()
-                .all(|value| is_sha256_hex(value))
+                .all(|value| pcap_evidence_core::hex::is_digest(value))
                 || entry.predecessor_digest != predecessor
             {
                 return Err(bad(

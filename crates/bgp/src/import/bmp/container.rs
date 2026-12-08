@@ -77,7 +77,7 @@ impl BmpPeerIdentity {
         format!(
             "bmp-peer:{}:{}:{}:{}:{}",
             self.peer_type,
-            hex(&self.distinguisher),
+            pcap_evidence_core::hex::encode(&self.distinguisher),
             self.address,
             self.asn,
             Ipv4Addr::from(self.bgp_id)
@@ -112,7 +112,10 @@ impl BmpPeer {
     pub fn json(&self) -> Json {
         Json::object([
             ("peer_type", self.identity.peer_type.into()),
-            ("distinguisher", hex(&self.identity.distinguisher).into()),
+            (
+                "distinguisher",
+                pcap_evidence_core::hex::encode(&self.identity.distinguisher).into(),
+            ),
             ("address", self.identity.address.to_string().into()),
             ("asn", self.identity.asn.into()),
             (
@@ -734,15 +737,6 @@ fn truncated(offset: usize, context: &'static str) -> Error {
         context,
         "truncated BMP field",
     )
-}
-pub(crate) fn hex(bytes: &[u8]) -> String {
-    const DIGITS: &[u8; 16] = b"0123456789abcdef";
-    let mut s = String::with_capacity(bytes.len() * 2);
-    for b in bytes {
-        s.push(DIGITS[(b >> 4) as usize] as char);
-        s.push(DIGITS[(b & 15) as usize] as char);
-    }
-    s
 }
 pub(crate) fn range_json(range: &SourceRange) -> Json {
     Json::object([

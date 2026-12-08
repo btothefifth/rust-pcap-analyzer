@@ -4,11 +4,12 @@ use pcap_evidence_core::{
     cli,
     json::Json,
     provenance::{EvidenceBytes, PacketId},
+    publish::ByteBudget,
     sha256, Error, ErrorCode, Result,
 };
 use pcap_evidence_product::{
     deep::{self, sink::DeepSink, Context, Limits},
-    output::{ByteBudget, ProductSink},
+    output::ProductSink,
     registry,
 };
 use pcap_evidence_stream::{analyze_reader, NdjsonSink, StreamConfig};

@@ -2,19 +2,9 @@
 //! data types. Security-enabled payloads are opaque, not guessed as plaintext.
 use crate::depth::model::*;
 use pcap_evidence_core::{json::Json, provenance::EvidenceBytes, Error, Result};
+/// CRC-16/KERMIT, the IEEE 802.15.4 frame check sequence.
 fn crc(b: &[u8]) -> u16 {
-    let mut c = 0u16;
-    for &v in b {
-        c ^= u16::from(v);
-        for _ in 0..8 {
-            c = if c & 1 != 0 {
-                (c >> 1) ^ 0x8408
-            } else {
-                c >> 1
-            };
-        }
-    }
-    c
+    crate::framing::crc16(b, 0x8408, 0, true, 0)
 }
 pub fn decode(bytes: &EvidenceBytes, fcs_present: bool, l: &Limits) -> Result<Report> {
     let full = bytes.data();

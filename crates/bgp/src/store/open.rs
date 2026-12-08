@@ -8,6 +8,7 @@ use crate::import::mrt::container::MrtLimits;
 use crate::render::store::open as render;
 use pcap_evidence_core::depth::{bad, Limits};
 use pcap_evidence_core::json::Json;
+use pcap_evidence_core::publish::ByteBudget;
 use pcap_evidence_core::{Error, ErrorCode, Result};
 use std::fs::File;
 use std::io::{Read, Write};
@@ -206,7 +207,7 @@ pub trait SourceReplay {
 
     /// [`SourceReplay::render_replay`] within `output.total` bytes.
     fn write_replay(&self, out: &mut dyn Write, output: Output) -> Result<()> {
-        self.render_replay(&mut Budgeted::new(out, output.total), output)
+        self.render_replay(&mut budgeted(out, output.total), output)
     }
     /// [`SourceReplay::render_session_query`] within `output.total` bytes.
     fn write_session_query(
@@ -215,41 +216,20 @@ pub trait SourceReplay {
         out: &mut dyn Write,
         output: Output,
     ) -> Result<()> {
-        self.render_session_query(session, &mut Budgeted::new(out, output.total), output)
+        self.render_session_query(session, &mut budgeted(out, output.total), output)
     }
     /// [`SourceReplay::render_export`] within `output.total` bytes.
     fn write_export(&self, out: &mut dyn Write, output: Output) -> Result<()> {
-        self.render_export(&mut Budgeted::new(out, output.total), output)
+        self.render_export(&mut budgeted(out, output.total), output)
     }
 }
 
-/// Refuses any write that would take the output past `remaining` bytes, with
-/// the same error the command-line publisher gives.
-pub struct Budgeted<'a> {
-    inner: &'a mut dyn Write,
-    remaining: u64,
-}
-
-impl<'a> Budgeted<'a> {
-    pub fn new(inner: &'a mut dyn Write, maximum: u64) -> Self {
-        Self {
-            inner,
-            remaining: maximum,
-        }
-    }
-}
-
-impl Write for Budgeted<'_> {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        if bytes.len() as u64 > self.remaining {
-            return Err(std::io::Error::other("output byte budget exceeded"));
-        }
-        let written = self.inner.write(bytes)?;
-        self.remaining -= written as u64;
-        Ok(written)
-    }
-    fn flush(&mut self) -> std::io::Result<()> {
-        self.inner.flush()
+/// `out` limited to `maximum` bytes, with the error the command-line
+/// publisher gives.
+fn budgeted(out: &mut dyn Write, maximum: u64) -> ByteBudget<&mut dyn Write> {
+    ByteBudget {
+        inner: out,
+        remaining: maximum,
     }
 }
 

@@ -118,19 +118,9 @@ impl RejectedLinkRange {
     }
 }
 
+/// CRC-16/DNP: reflected polynomial 0x3d65, final complement.
 pub fn crc16_dnp(data: &[u8]) -> u16 {
-    let mut crc = 0u16;
-    for byte in data {
-        crc ^= u16::from(*byte);
-        for _ in 0..8 {
-            crc = if crc & 1 != 0 {
-                (crc >> 1) ^ 0xa6bc
-            } else {
-                crc >> 1
-            };
-        }
-    }
-    !crc
+    crate::framing::crc16(data, 0xa6bc, 0, true, 0xffff)
 }
 pub(crate) fn le16(b: &[u8]) -> u16 {
     u16::from_le_bytes([b[0], b[1]])

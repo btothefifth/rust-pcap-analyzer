@@ -259,7 +259,8 @@ impl From<String> for Json {
     }
 }
 
-fn quoted_len(value: &str) -> Option<usize> {
+/// The length of `value` encoded as a JSON string, quotes included.
+pub fn quoted_len(value: &str) -> Option<usize> {
     let bytes = value.as_bytes();
     let mut extra = 2usize;
     for &b in bytes {

@@ -1187,12 +1187,8 @@ fn decode_hex_32(value: &str) -> Result<[u8; 32]> {
         "bgp_mrt_source_sha256",
         "expected 64 lowercase hexadecimal digits",
     )?;
-    let mut output = [0u8; 32];
-    for (index, byte) in output.iter_mut().enumerate() {
-        *byte = u8::from_str_radix(&value[index * 2..index * 2 + 2], 16)
-            .map_err(|_| bad("bgp_mrt_source_sha256", index * 2, "invalid digest"))?;
-    }
-    Ok(output)
+    pcap_evidence_core::hex::decode_array(value)
+        .ok_or_else(|| bad("bgp_mrt_source_sha256", 0, "invalid digest"))
 }
 
 impl MrtReplayArchive {

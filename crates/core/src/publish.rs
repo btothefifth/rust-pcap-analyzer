@@ -93,7 +93,7 @@ pub fn write_new_with(
             "temporary-name budget exhausted",
         )
     })?;
-    let mut budgeted = Budgeted {
+    let mut budgeted = ByteBudget {
         inner: std::io::BufWriter::new(file),
         remaining: maximum,
     };
@@ -126,13 +126,14 @@ pub fn write_new_with(
     })
 }
 
-/// Refuses any write that would take the output past `remaining` bytes.
-struct Budgeted<W: Write> {
-    inner: W,
-    remaining: u64,
+/// A writer that refuses, with an I/O error, any write that would take the
+/// output past `remaining` bytes.
+pub struct ByteBudget<W: Write> {
+    pub inner: W,
+    pub remaining: u64,
 }
 
-impl<W: Write> Write for Budgeted<W> {
+impl<W: Write> Write for ByteBudget<W> {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
         if bytes.len() as u64 > self.remaining {
             return Err(std::io::Error::other("output byte budget exceeded"));
