@@ -1023,8 +1023,14 @@ fn bgp_pcap_depth_emits_normalized_route_evidence() {
         ],
     );
     assert!(!limited_journal.success());
-    assert!(limited_workspace.join("bgp.journal.partial").exists());
-    assert!(!limited_workspace.join("bgp.journal").exists());
+    // An incomplete run publishes only its receipt; the events and the journal
+    // stay behind as partial files.
+    let receipt = fs::read_to_string(limited_workspace.join("receipt.json")).expect("receipt");
+    assert!(receipt.contains(r#""status":"incomplete""#), "{receipt}");
+    for name in ["events.ndjson", "bgp.journal"] {
+        assert!(limited_workspace.join(format!("{name}.partial")).exists());
+        assert!(!limited_workspace.join(name).exists());
+    }
 }
 
 /// Named fix: `bgp import-mrt` and `bgp import-bmp` create the workspace only

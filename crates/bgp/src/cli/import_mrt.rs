@@ -67,7 +67,10 @@ pub(super) fn run(v: &[String], usage: fn() -> Error) -> Result<()> {
     let mut staged = Staged::new(&workspace)?;
     let archive = prepared.write_new(&staged.reserve("bgp.mrt")?)?;
     let receipt = crate::render::import::mrt_import_receipt(&archive, peer_relationship);
-    staged.write("receipt.json", receipt.encode_bounded(1024 * 1024)?.as_bytes())?;
+    staged.write(
+        "receipt.json",
+        receipt.encode_bounded(1024 * 1024)?.as_bytes(),
+    )?;
     staged.publish()?;
     Ok(())
 }

@@ -4,7 +4,7 @@ use pcap_evidence_core::{
     cli,
     json::Json,
     provenance::{EvidenceBytes, PacketId},
-    publish::ByteBudget,
+    publish::{write_new, ByteBudget, Staged},
     sha256, Error, ErrorCode, Result,
 };
 use pcap_evidence_product::{
@@ -14,7 +14,7 @@ use pcap_evidence_product::{
 };
 use pcap_evidence_stream::{analyze_reader, NdjsonSink, StreamConfig};
 use std::{
-    fs::{self, File, OpenOptions},
+    fs::{self, File},
     io::{BufReader, BufWriter, Read, Write},
     path::Path,
     process::ExitCode,
@@ -137,14 +137,14 @@ fn analyze(v: &[String]) -> Result<()> {
         return Err(usage());
     }
     fs::create_dir(workspace)?;
-    let out = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(workspace.join(if format == "tlv" {
-            "events.tlv.partial"
-        } else {
-            "events.ndjson.partial"
-        }))?;
+    // The receipt, staged last, is the workspace's commit marker.
+    let mut staged = Staged::new(workspace)?;
+    let out = staged.create(if format == "tlv" {
+        "events.tlv"
+    } else {
+        "events.ndjson"
+    })?;
+    let journal = staged.reserve("bgp.journal")?;
     let mut writer = ByteBudget {
         inner: BufWriter::with_capacity(256 * 1024, out),
         remaining: max_output,
@@ -169,7 +169,7 @@ fn analyze(v: &[String]) -> Result<()> {
                     Limits::default(),
                     context.clone(),
                 )?;
-                sink.enable_bgp_journal(&workspace.join("bgp.journal.partial"), max_bgp_journal)?;
+                sink.enable_bgp_journal(&journal, max_bgp_journal)?;
                 let mut product = ProductSink {
                     inner: &mut sink,
                     packets: 0,
@@ -200,10 +200,7 @@ fn analyze(v: &[String]) -> Result<()> {
                         Limits::default(),
                         context.clone(),
                     )?;
-                    sink.enable_bgp_journal(
-                        &workspace.join("bgp.journal.partial"),
-                        max_bgp_journal,
-                    )?;
+                    sink.enable_bgp_journal(&journal, max_bgp_journal)?;
                     let mut product = ProductSink {
                         inner: &mut sink,
                         packets: 0,
@@ -228,7 +225,6 @@ fn analyze(v: &[String]) -> Result<()> {
             }
         }
         writer.flush()?;
-        writer.inner.get_ref().sync_all()?;
         Ok(())
     })();
     let status = Json::object([
@@ -255,32 +251,16 @@ fn analyze(v: &[String]) -> Result<()> {
             ),
         ),
     ]);
-    let receipt_partial = workspace.join("receipt.json.partial");
-    let mut manifest = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&receipt_partial)?;
-    manifest.write_all(status.encode().as_bytes())?;
-    manifest.sync_all()?;
+    let receipt = status.encode();
     if result.is_ok() {
-        let name = if format == "tlv" {
-            "events.tlv"
-        } else {
-            "events.ndjson"
-        };
-        fs::hard_link(
-            workspace.join(format!("{name}.partial")),
-            workspace.join(name),
-        )?;
-        fs::remove_file(workspace.join(format!("{name}.partial")))?;
-        fs::hard_link(
-            workspace.join("bgp.journal.partial"),
-            workspace.join("bgp.journal"),
-        )?;
-        fs::remove_file(workspace.join("bgp.journal.partial"))?;
+        staged.write("receipt.json", receipt.as_bytes())?;
+        staged.publish()?;
+    } else {
+        // An incomplete run publishes only its receipt. The events and the
+        // journal stay behind as partial files for inspection.
+        drop(staged.keep_partials());
+        write_new(&workspace.join("receipt.json"), receipt.as_bytes())?;
     }
-    fs::hard_link(&receipt_partial, workspace.join("receipt.json"))?;
-    fs::remove_file(receipt_partial)?;
     result
 }
 
