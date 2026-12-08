@@ -470,9 +470,10 @@ impl Family for Iec104 {
         let e = seen.event;
         let raw = shared.map.materialize(&e.evidence, &shared.limits)?;
         let result = if let Some(id) = e.session {
+            // Dropping live sessions to admit another would restart them
+            // without their state, so the budget fails the run instead.
             if !self.sessions.contains_key(&id) && self.sessions.len() >= shared.limits.active {
-                set(own, "depth_state_boundary", "active_state_budget".into())?;
-                self.sessions.clear();
+                return Err(Error::limit("depth_iec104_sessions"));
             }
             self.sessions.entry(id).or_default().observe(
                 e.direction.unwrap_or(0),
@@ -1326,6 +1327,27 @@ mod tests {
             sink.augment(&start(11, 2)).unwrap();
             let error = sink.augment(&start(13, 3)).unwrap_err();
             assert_eq!(error.field, "depth_window_sessions");
+        });
+    }
+
+    #[test]
+    fn more_iec104_sessions_than_the_budget_fail_instead_of_resetting() {
+        // STARTDT act: an APCI whose state the session keeps.
+        let startdt = [0x68, 0x04, 0x07, 0x00, 0x00, 0x00];
+        let limits = Limits {
+            active: 1,
+            ..Limits::default()
+        };
+        with_test_sink(limits, &startdt, |sink, _| {
+            let mut event = map_message(sink, &startdt);
+            event.protocol = Some("iec104".into());
+            sink.augment(&event).unwrap();
+            let kept = sink.iec104.sessions[&9].json();
+            event.session = Some(11);
+            let error = sink.augment(&event).unwrap_err();
+            assert_eq!(error.code, ErrorCode::LimitExceeded);
+            assert_eq!(error.field, "depth_iec104_sessions");
+            assert_eq!(sink.iec104.sessions[&9].json(), kept);
         });
     }
 

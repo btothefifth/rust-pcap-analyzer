@@ -48,6 +48,8 @@ The default limits are 1 MiB per unit, 4,096 fields, 1,024 elements, depth 16,
 4,096 evidence spans, 128 active states, 16 MiB retained evidence, 8 MiB work,
 and 8 MiB encoded output. Callers may lower them, but a zero or excessive value
 is rejected. Limits are logical safety budgets, not a claim about process RSS.
+A run that needs more active states than the budget fails; the depth sink
+never drops a live session's state to admit another.
 
 ## Implemented protocol subsets
 
