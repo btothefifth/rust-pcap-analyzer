@@ -1,6 +1,6 @@
 //! `bgp chronology STORE …` and `bgp window STORE …`: export the evidence
 //! sequence of one or more PCBMRT02 stores, whole or within a window.
-use super::stream::{new_file, publish_link, validate_storage, write_json, MAX_EXPORT_BYTES};
+use super::stream::{stage, validate_storage, write_json, MAX_EXPORT_BYTES};
 use super::{parse_peer_relationship, parse_session_context, Flags};
 use crate::budget::Profile;
 use pcap_evidence_core::depth::Limits;
@@ -156,10 +156,8 @@ pub(super) fn run(v: &[String], usage: fn() -> Error) -> Result<()> {
     };
     let workspace = workspace.ok_or_else(usage)?;
     fs::create_dir(&workspace)?;
-    let mut output = BufWriter::with_capacity(
-        256 * 1024,
-        new_file(&workspace.join("evidence.ndjson.partial"))?,
-    );
+    let mut staged = stage(&workspace)?;
+    let mut output = BufWriter::with_capacity(256 * 1024, staged.create("evidence.ndjson")?);
     let limits = Limits {
         input_bytes: stream.record_bytes,
         fields: record_fields,
@@ -179,14 +177,8 @@ pub(super) fn run(v: &[String], usage: fn() -> Error) -> Result<()> {
         &mut output,
     )?;
     output.flush()?;
-    output.get_ref().sync_all()?;
-    write_json(
-        &workspace.join("sequence.json.partial"),
-        manifest.sequence.json(),
-    )?;
-    write_json(&workspace.join("manifest.json.partial"), manifest.json())?;
-    publish_link(&workspace, "evidence.ndjson")?;
-    publish_link(&workspace, "sequence.json")?;
-    publish_link(&workspace, "manifest.json")?;
+    write_json(&mut staged, "sequence.json", manifest.sequence.json())?;
+    write_json(&mut staged, "manifest.json", manifest.json())?;
+    staged.publish()?;
     Ok(())
 }

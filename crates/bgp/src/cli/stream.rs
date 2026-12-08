@@ -1,37 +1,19 @@
 //! Files and admission shared by the PCBMRT02 stream commands.
 use crate::store::mrt_stream::MrtStreamLimits;
+use pcap_evidence_core::publish::Staged;
 use pcap_evidence_core::{json::Json, Error, Result};
-use std::{
-    fs::{self, File, OpenOptions},
-    io::Write,
-    path::Path,
-};
+use std::path::Path;
 
-pub(super) fn new_file(path: &Path) -> Result<File> {
-    let mut options = OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    Ok(options.open(path)?)
+/// Stage files for a new stream workspace. The file staged last is the commit
+/// marker. Partial files are never removed: after publication they share
+/// storage with the published names, and after a failure they remain as
+/// evidence of how far the command got.
+pub(super) fn stage(workspace: &Path) -> Result<Staged> {
+    Ok(Staged::new(workspace)?.keep_partials())
 }
 
-pub(super) fn write_json(path: &Path, value: Json) -> Result<()> {
-    let mut file = new_file(path)?;
-    file.write_all(value.encode_bounded_line(1024 * 1024)?.as_bytes())?;
-    file.sync_all()?;
-    Ok(())
-}
-
-pub(super) fn publish_link(workspace: &Path, name: &str) -> Result<()> {
-    // Retain both links monotonically. They share storage, and publication
-    // never deletes a pathname or turns a completed manifest into an unlink
-    // error. Inspection/retirement remains an explicit workspace-owner action.
-    let partial = workspace.join(format!("{name}.partial"));
-    fs::hard_link(&partial, workspace.join(name))?;
-    Ok(())
+pub(super) fn write_json(staged: &mut Staged, name: &str, value: Json) -> Result<()> {
+    staged.write(name, value.encode_bounded_line(1024 * 1024)?.as_bytes())
 }
 
 /// The largest `--max-output-bytes` an export admits. Exports are written as they

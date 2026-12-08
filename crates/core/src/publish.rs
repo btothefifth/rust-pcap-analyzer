@@ -202,7 +202,8 @@ fn committed(what: &str, error: &std::io::Error) -> Error {
 /// staged is the commit marker**: a reader treats the set as complete only when
 /// that name exists. If a link fails before the marker is published, the names
 /// this call already linked are withdrawn and nothing is published. Dropping a
-/// `Staged` that was not published removes its partial files.
+/// `Staged` that was not published removes its partial files unless
+/// [`Staged::keep_partials`] was set.
 ///
 /// Like [`write_new`], this requires a trusted, stable directory on a
 /// filesystem that supports hard links.
@@ -233,8 +234,9 @@ impl Staged {
         })
     }
 
-    /// Leave each `<name>.partial` link in place after publication instead of
-    /// removing it. Both names then refer to the same file.
+    /// Never remove a `<name>.partial` file. After publication both names refer
+    /// to the same file; a set that is never published leaves its partial files
+    /// behind for inspection.
     pub fn keep_partials(mut self) -> Self {
         self.keep_partials = true;
         self
@@ -359,7 +361,7 @@ impl Staged {
 
 impl Drop for Staged {
     fn drop(&mut self) {
-        if self.owns_partials {
+        if self.owns_partials && !self.keep_partials {
             for name in &self.names {
                 let _ = fs::remove_file(self.partial(name));
             }
@@ -493,6 +495,19 @@ mod tests {
         assert_eq!(
             fs::read(scratch.0.join("store.bin.partial")).unwrap(),
             b"store"
+        );
+    }
+
+    #[test]
+    fn kept_partials_survive_a_set_that_was_never_published() {
+        let scratch = Scratch::new("keep-unpublished");
+        let mut staged = Staged::new(&scratch.0).unwrap().keep_partials();
+        staged.write("evidence.ndjson", b"first rows").unwrap();
+        drop(staged);
+        assert_eq!(scratch.names(), ["evidence.ndjson.partial"]);
+        assert_eq!(
+            fs::read(scratch.0.join("evidence.ndjson.partial")).unwrap(),
+            b"first rows"
         );
     }
 

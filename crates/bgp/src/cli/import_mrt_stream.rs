@@ -1,6 +1,6 @@
 //! `bgp import-mrt-stream MRT --workspace NEW_DIR --source-id ID --checkpoint ID
 //! [STREAM_LIMITS]`: write a PCBMRT02 record stream while parsing the source.
-use super::stream::{new_file, publish_link, validate_storage, write_json};
+use super::stream::{stage, validate_storage, write_json};
 use super::Flags;
 use crate::budget::Profile;
 use crate::import::mrt::container::MrtSource;
@@ -43,8 +43,8 @@ pub(super) fn run(v: &[String], usage: fn() -> Error) -> Result<()> {
         return Err(Error::limit("mrt_stream_source"));
     }
     fs::create_dir(&workspace)?;
-    let output = new_file(&workspace.join("bgp.mrt-stream.partial"))?;
-    let mut output = BufWriter::new(output);
+    let mut staged = stage(&workspace)?;
+    let mut output = BufWriter::new(staged.create("bgp.mrt-stream")?);
     let receipt = crate::store::mrt_stream::write_stream(
         &mut BufReader::new(file),
         &mut output,
@@ -53,9 +53,7 @@ pub(super) fn run(v: &[String], usage: fn() -> Error) -> Result<()> {
         &limits,
     )?;
     output.flush()?;
-    output.get_ref().sync_all()?;
-    write_json(&workspace.join("receipt.json.partial"), receipt.json())?;
-    publish_link(&workspace, "bgp.mrt-stream")?;
-    publish_link(&workspace, "receipt.json")?;
+    write_json(&mut staged, "receipt.json", receipt.json())?;
+    staged.publish()?;
     Ok(())
 }
