@@ -1,4 +1,5 @@
 //! Fixed sequence expectations, not endpoint, source-authentication or RIB truth.
+use crate::refusal::refusal;
 use pcap_evidence_bgp::{
     analysis::association::{
         self as association, AssociationStatus, Coverage, Reason, RouteContext,
@@ -303,7 +304,10 @@ fn changed_content_at_an_existing_ordinal_is_retained_and_quarantined() {
         ReplayStatus::Quarantined
     );
     assert!(r.is_quarantined());
-    assert!(r.candidate_state().is_err());
+    assert_eq!(
+        refusal(r.candidate_state()),
+        (ErrorCode::ProtocolFraming, "bgp_replay_quarantined")
+    );
     assert_eq!(r.records()[0].alternatives().len(), 1);
     assert!(json::document(r.receipt().encode()).any_member("candidate_state_sha256", &Value::Null));
     let after = r.receipt().encode().to_owned();
@@ -374,14 +378,15 @@ fn conflicts_cannot_authorize_an_append_or_clear_with_a_final_marker() {
     .unwrap();
     assert_eq!(r.completion(), Completion::Partial);
     let before = r.receipt().encode().to_owned();
-    assert!(r
-        .apply(&page(
+    assert_eq!(
+        refusal(r.apply(&page(
             &c,
             r.cursor(),
             vec![record(&c, 1, "b")],
             Completion::Partial
-        ))
-        .is_err());
+        ))),
+        (ErrorCode::ProtocolFraming, "bgp_replay_closed")
+    );
     assert_eq!(r.receipt().encode(), before);
 }
 #[test]
@@ -523,17 +528,19 @@ fn malformed_boundary_and_generation_overflow_are_rejected_before_feed_creation(
     for (previous, next) in [(7, 9), (7, 7), (7, 6), (u64::MAX, 0)] {
         let mut c = declaration();
         c.generation = next;
-        assert!(pcap_evidence_bgp::import::context::normalize_boundary(
-            c,
-            GenerationBoundary {
-                previous_generation: previous,
-                reason: "boundary".into()
-            },
-            "boundary".into(),
-            None,
-            &Limits::default()
-        )
-        .is_err());
+        assert_eq!(
+            refusal(pcap_evidence_bgp::import::context::normalize_boundary(
+                c,
+                GenerationBoundary {
+                    previous_generation: previous,
+                    reason: "boundary".into()
+                },
+                "boundary".into(),
+                None,
+                &Limits::default()
+            )),
+            (ErrorCode::ProtocolFraming, "bgp_import_boundary")
+        );
     }
 }
 #[test]
@@ -601,14 +608,16 @@ fn cross_partition_record_and_boundary_cannot_be_smuggled_under_a_feed_declarati
         record(&other, 0, "a"),
         boundary(&other, 0, "boundary", 7, 8),
     ] {
-        assert!(FeedEnvelope::new(
-            c.clone(),
-            r.cursor().clone(),
-            vec![item],
-            Completion::Partial,
-            &Limits::default()
-        )
-        .is_err());
+        assert_eq!(
+            refusal(FeedEnvelope::new(
+                c.clone(),
+                r.cursor().clone(),
+                vec![item],
+                Completion::Partial,
+                &Limits::default()
+            )),
+            (ErrorCode::ProtocolFraming, "bgp_replay_partition")
+        );
     }
 }
 #[test]
@@ -636,14 +645,16 @@ fn reversed_or_skipped_ordinals_are_rejected_not_timestamp_sorted() {
         vec![record(&c, 1, "b"), record(&c, 0, "a")],
         vec![record(&c, 0, "a"), record(&c, 2, "c")],
     ] {
-        assert!(FeedEnvelope::new(
-            c.clone(),
-            r.cursor().clone(),
-            records,
-            Completion::Partial,
-            &Limits::default()
-        )
-        .is_err());
+        assert_eq!(
+            refusal(FeedEnvelope::new(
+                c.clone(),
+                r.cursor().clone(),
+                records,
+                Completion::Partial,
+                &Limits::default()
+            )),
+            (ErrorCode::ProtocolFraming, "bgp_replay_record_order")
+        );
     }
 }
 #[test]
@@ -759,14 +770,16 @@ fn feed_clock_context_cannot_override_a_record_clock() {
     let mut other = c.clone();
     other.clock.reported_uncertainty_ns = Some(0);
     let r = FeedReplay::new(c.clone(), Limits::default()).unwrap();
-    assert!(FeedEnvelope::new(
-        c,
-        r.cursor().clone(),
-        vec![record(&other, 0, "a")],
-        Completion::Partial,
-        &Limits::default()
-    )
-    .is_err());
+    assert_eq!(
+        refusal(FeedEnvelope::new(
+            c,
+            r.cursor().clone(),
+            vec![record(&other, 0, "a")],
+            Completion::Partial,
+            &Limits::default()
+        )),
+        (ErrorCode::ProtocolFraming, "bgp_replay_partition")
+    );
 }
 #[test]
 fn malformed_identity_hash_ranges_and_duplicate_keys_are_typed_errors() {
@@ -789,10 +802,26 @@ fn malformed_identity_hash_ranges_and_duplicate_keys_are_typed_errors() {
         panic!()
     };
     items.push(("source_id", "duplicate".into()));
-    assert!(FeedRecord::from_normalized(0, &value, Coverage::Unknown, &Limits::default()).is_err());
+    assert_eq!(
+        refusal(FeedRecord::from_normalized(
+            0,
+            &value,
+            Coverage::Unknown,
+            &Limits::default()
+        )),
+        (ErrorCode::ProtocolFraming, "bgp_replay_duplicate_key")
+    );
     let mut value = normalized(&c, "a", Some(0), 7, RouteAction::Announce, None, 5);
     set(&mut value, "record_id", "   ".into());
-    assert!(FeedRecord::from_normalized(0, &value, Coverage::Unknown, &Limits::default()).is_err());
+    assert_eq!(
+        refusal(FeedRecord::from_normalized(
+            0,
+            &value,
+            Coverage::Unknown,
+            &Limits::default()
+        )),
+        (ErrorCode::ProtocolFraming, "bgp_state_identity")
+    );
 }
 #[test]
 fn malformed_cursor_hash_ordinal_overflow_and_overlong_metadata_fail() {
@@ -800,27 +829,34 @@ fn malformed_cursor_hash_ordinal_overflow_and_overlong_metadata_fail() {
     let r = FeedReplay::new(c.clone(), Limits::default()).unwrap();
     let mut cursor = r.cursor().clone();
     cursor.feed_sha256 = "bad".into();
-    assert!(FeedEnvelope::new(
-        c.clone(),
-        cursor,
-        Vec::new(),
-        Completion::Partial,
-        &Limits::default()
-    )
-    .is_err());
+    assert_eq!(
+        refusal(FeedEnvelope::new(
+            c.clone(),
+            cursor,
+            Vec::new(),
+            Completion::Partial,
+            &Limits::default()
+        )),
+        (ErrorCode::ProtocolFraming, "bgp_replay_hash")
+    );
     let mut cursor = r.cursor().clone();
     cursor.next_ordinal = u64::MAX;
-    assert!(FeedEnvelope::new(
-        c.clone(),
-        cursor,
-        vec![record(&c, u64::MAX, "last")],
-        Completion::Partial,
-        &Limits::default()
-    )
-    .is_err());
+    assert_eq!(
+        refusal(FeedEnvelope::new(
+            c.clone(),
+            cursor,
+            vec![record(&c, u64::MAX, "last")],
+            Completion::Partial,
+            &Limits::default()
+        )),
+        (ErrorCode::LimitExceeded, "bgp_replay_ordinal")
+    );
     let mut c = c;
     c.source_version = Some("x".repeat(1025));
-    assert!(FeedReplay::new(c, Limits::default()).is_err());
+    assert_eq!(
+        refusal(FeedReplay::new(c, Limits::default())),
+        (ErrorCode::LimitExceeded, "bgp_import_metadata")
+    );
 }
 #[test]
 fn unknown_members_are_refused_and_incomplete_coverage_survives_replay() {
@@ -866,13 +902,15 @@ fn authority_claims_are_false_and_positive_nested_claims_are_rejected() {
             "opaque_extension",
             Json::object([(key, true.into())]),
         );
-        assert!(FeedRecord::from_normalized(
-            0,
-            &value,
-            Coverage::DeclaredComplete,
-            &Limits::default()
-        )
-        .is_err());
+        assert_eq!(
+            refusal(FeedRecord::from_normalized(
+                0,
+                &value,
+                Coverage::DeclaredComplete,
+                &Limits::default()
+            )),
+            (ErrorCode::ProtocolFraming, "bgp_replay_authority")
+        );
     }
     assert!(r.receipt().encode().contains(RECEIPT_SCHEMA));
 }
@@ -919,20 +957,28 @@ fn source_kind_parity_does_not_turn_captured_or_legacy_records_into_imported_fee
     assert_ne!(get(&captured, "source_kind"), get(&imported, "source_kind"));
     assert_ne!(get(&captured, "evidence"), &Json::Null);
     assert_eq!(get(&imported, "evidence"), &Json::Null);
-    assert!(FeedRecord::from_normalized(
-        0,
-        &captured,
-        Coverage::DeclaredComplete,
-        &Limits::default()
-    )
-    .is_err());
+    assert_eq!(
+        refusal(FeedRecord::from_normalized(
+            0,
+            &captured,
+            Coverage::DeclaredComplete,
+            &Limits::default()
+        )),
+        (ErrorCode::ProtocolFraming, "bgp_replay_context")
+    );
     let mut legacy = imported.clone();
     set(&mut legacy, "import_context", Json::Null);
     set(&mut legacy, "generation", Json::Null);
     set(&mut legacy, "direction", Json::Null);
     assert!(Observation::from_normalized(&legacy, None, &Limits::default()).is_ok());
-    assert!(
-        FeedRecord::from_normalized(0, &legacy, Coverage::Unknown, &Limits::default()).is_err()
+    assert_eq!(
+        refusal(FeedRecord::from_normalized(
+            0,
+            &legacy,
+            Coverage::Unknown,
+            &Limits::default()
+        )),
+        (ErrorCode::ProtocolFraming, "bgp_replay_context")
     );
 }
 
@@ -1103,9 +1149,10 @@ fn final_does_not_upgrade_unknown_record_coverage_and_quarantine_blocks_associat
         Completion::Final,
     ))
     .unwrap();
-    assert!(r
-        .association_receipt(&route_context(), &Limits::default())
-        .is_err());
+    assert_eq!(
+        refusal(r.association_receipt(&route_context(), &Limits::default())),
+        (ErrorCode::ProtocolFraming, "bgp_replay_quarantined")
+    );
     assert!(json::document(r.receipt().encode()).any_member("quarantined", &true));
 }
 #[test]
@@ -1133,7 +1180,10 @@ fn association_does_not_infer_namespace_or_allow_clock_override() {
         .reasons
         .contains(&Reason::MissingNamespace));
     context.captured_or_legacy_clock = Some(c.clock);
-    assert!(r.association_receipt(&context, &Limits::default()).is_err());
+    assert_eq!(
+        refusal(r.association_receipt(&context, &Limits::default())),
+        (ErrorCode::ProtocolFraming, "bgp_replay_clock_override")
+    );
 }
 #[test]
 fn replay_rechecks_record_and_output_limits_and_failure_is_atomic() {
@@ -1236,15 +1286,16 @@ fn context_record_node_span_string_and_association_limits_are_enforced() {
         ))
         .unwrap();
     let before = replay.receipt().encode().to_owned();
-    assert!(replay
-        .association_receipt(
+    assert_eq!(
+        refusal(replay.association_receipt(
             &route_context(),
             &Limits {
                 input_bytes: 32,
                 ..Limits::default()
             }
-        )
-        .is_err());
+        )),
+        (ErrorCode::LimitExceeded, "bgp_replay_string")
+    );
     assert_eq!(replay.receipt().encode(), before);
 }
 #[test]
@@ -1455,7 +1506,10 @@ fn changed_historical_record_after_reset_cannot_revive_retired_state() {
     assert_eq!(r.apply(&changed).unwrap().status, ReplayStatus::Quarantined);
     assert_eq!(r.records().len(), 2);
     assert_eq!(r.records()[0].alternatives().len(), 1);
-    assert!(r.candidate_state().is_err());
+    assert_eq!(
+        refusal(r.candidate_state()),
+        (ErrorCode::ProtocolFraming, "bgp_replay_quarantined")
+    );
     assert_eq!(get(r.receipt().json(), "current_generation"), &Json::Null);
     assert_eq!(
         get(r.receipt().json(), "candidate_state_sha256"),
@@ -1524,7 +1578,10 @@ fn immutable_hash_only_or_batch_only_context_is_retained_without_fabrication() {
     let mut missing = declaration();
     missing.batch.sha256 = None;
     missing.batch.batch_id = None;
-    assert!(FeedReplay::new(missing, Limits::default()).is_err());
+    assert_eq!(
+        refusal(FeedReplay::new(missing, Limits::default())),
+        (ErrorCode::ProtocolFraming, "bgp_import_batch")
+    );
 }
 #[test]
 fn conflict_alternative_retention_exhaustion_is_atomic() {

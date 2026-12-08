@@ -1,4 +1,5 @@
 //! Hand-built event traces; these tests do not use the reducer as an oracle.
+use crate::refusal::refusal;
 use pcap_evidence_bgp::{
     analysis::policy::{
         self as bgp_policy, AgeRule, BestPathInputs, MedEvidence, MedRule, PolicyCandidate,
@@ -20,6 +21,7 @@ use pcap_evidence_bgp::{
 };
 use pcap_evidence_core::depth::Limits;
 use pcap_evidence_core::json::Json;
+use pcap_evidence_core::ErrorCode;
 use pcap_evidence_testkit::json;
 use std::net::{IpAddr, Ipv4Addr};
 
@@ -273,8 +275,8 @@ fn capability_multiplicity_is_preserved_without_code_only_ambiguity() {
             common_codes: vec![1]
         }
     );
-    assert!(observer
-        .apply(event(
+    assert_eq!(
+        refusal(observer.apply(event(
             "bad-hash",
             0,
             Some(0),
@@ -285,8 +287,9 @@ fn capability_multiplicity_is_preserved_without_code_only_ambiguity() {
                 }],
                 ambiguous: false,
             }),
-        ))
-        .is_err());
+        ))),
+        (ErrorCode::ProtocolFraming, "bgp_session_capability_hash")
+    );
 }
 
 #[test]
@@ -294,9 +297,10 @@ fn tuple_reuse_needs_reset_and_old_replay_is_inert() {
     let mut observer = SessionObserver::new(session(), Limits::default()).unwrap();
     let first = event("open-old", 10, Some(0), open(65));
     observer.apply(first.clone()).unwrap();
-    assert!(observer
-        .apply(event("new-implicit", 11, Some(0), open(65)))
-        .is_err());
+    assert_eq!(
+        refusal(observer.apply(event("new-implicit", 11, Some(0), open(65)))),
+        (ErrorCode::ProtocolFraming, "bgp_session_generation")
+    );
     assert_eq!(observer.events().len(), 1);
     observer
         .apply(event("notification", 10, Some(1), EventKind::Notification))
@@ -357,8 +361,8 @@ fn decoded_protocol_reset_requires_exact_successor_and_is_replay_safe() {
     );
 
     let before = observer.events().len();
-    assert!(observer
-        .apply(event(
+    assert_eq!(
+        refusal(observer.apply(event(
             "skipped",
             8,
             Some(0),
@@ -366,8 +370,9 @@ fn decoded_protocol_reset_requires_exact_successor_and_is_replay_safe() {
                 next_generation: 10,
                 kind: ProtocolResetKind::UpdateError,
             },
-        ))
-        .is_err());
+        ))),
+        (ErrorCode::ProtocolFraming, "bgp_session_protocol_reset")
+    );
     assert_eq!(observer.events().len(), before);
     assert_eq!(observer.view().unwrap().generation, 8);
 }
@@ -390,7 +395,10 @@ fn imported_generations_require_the_exact_successor() {
         },
     );
     skipped.session = imported_key;
-    assert!(observer.apply(skipped).is_err());
+    assert_eq!(
+        refusal(observer.apply(skipped)),
+        (ErrorCode::ProtocolFraming, "bgp_session_reset")
+    );
     assert_eq!(observer.view().unwrap().generation, 5);
 
     let mut initial = announce("initial", 5, 10);
@@ -407,7 +415,10 @@ fn imported_generations_require_the_exact_successor() {
         },
     );
     skipped.scope.source.kind = PartitionKind::Imported;
-    assert!(rib.apply(skipped).is_err());
+    assert_eq!(
+        refusal(rib.apply(skipped)),
+        (ErrorCode::ProtocolFraming, "bgp_rib_reset")
+    );
     assert_eq!(rib.events().len(), 1);
 }
 
@@ -525,7 +536,10 @@ fn session_budget_exact_and_one_below_are_atomic() {
         },
     ] {
         let mut limited = SessionObserver::new(session(), limits).unwrap();
-        assert!(limited.apply(input.clone()).is_err());
+        assert_eq!(
+            refusal(limited.apply(input.clone())),
+            (ErrorCode::LimitExceeded, "bgp_session_budget")
+        );
         assert!(limited.events().is_empty());
         assert!(limited.view().is_none());
     }
@@ -563,7 +577,10 @@ fn rib_withdraw_reannounce_reset_and_historical_replay() {
         rib.entries().values().next().unwrap().status,
         RouteStatus::Active
     );
-    assert!(rib.apply(announce("implicit", 4, 1)).is_err());
+    assert_eq!(
+        refusal(rib.apply(announce("implicit", 4, 1))),
+        (ErrorCode::ProtocolFraming, "bgp_rib_generation")
+    );
     rib.apply(rib_event(
         "reset",
         4,
@@ -742,7 +759,10 @@ fn multi_prefix_update_is_one_atomic_record() {
         });
     }
     let before = rib.events().len();
-    assert!(rib.apply(invalid).is_err());
+    assert_eq!(
+        refusal(rib.apply(invalid)),
+        (ErrorCode::ProtocolFraming, "bgp_rib_prefix")
+    );
     assert_eq!(rib.events().len(), before);
 }
 
@@ -1082,7 +1102,14 @@ fn absent_med_is_zero_and_public_route_keys_are_validated() {
         Some("a")
     );
     a.key.prefix.address = "not-an-address".into();
-    assert!(bgp_policy::evaluate(&policy_config(), &[a], &Limits::default()).is_err());
+    assert_eq!(
+        refusal(bgp_policy::evaluate(
+            &policy_config(),
+            &[a],
+            &Limits::default()
+        )),
+        (ErrorCode::ProtocolFraming, "bgp_rib_prefix")
+    );
 }
 
 #[test]
@@ -1124,12 +1151,13 @@ fn policy_complete_trace_exact_limit_and_one_below() {
         ..Limits::default()
     };
     assert_eq!(reference.encode_canonical(&exact).unwrap(), canonical);
-    assert!(reference
-        .encode_canonical(&Limits {
+    assert_eq!(
+        refusal(reference.encode_canonical(&Limits {
             output_bytes: size - 1,
             ..Limits::default()
-        })
-        .is_err());
+        })),
+        (ErrorCode::LimitExceeded, "bgp_policy_output_bytes")
+    );
     assert_eq!(
         bgp_policy::evaluate(&config, &candidates, &exact).unwrap(),
         reference
@@ -1366,7 +1394,10 @@ fn rib_typed_charge_oracle_exact_and_one_below() {
         },
     ] {
         let mut rib = AdjRibIn::new(limits).unwrap();
-        assert!(rib.apply(input.clone()).is_err());
+        assert_eq!(
+            refusal(rib.apply(input.clone())),
+            (ErrorCode::LimitExceeded, "bgp_rib_budget")
+        );
         assert!(rib.events().is_empty());
         assert!(rib.gaps().is_empty());
         assert_eq!((rib.retained_bytes(), rib.accounted_work()), (0, 0));
@@ -1424,7 +1455,10 @@ fn rib_prepared_multi_action_failure_retains_indexes_and_history() {
             rib.accounted_work(),
             rib.transaction_diagnostics(),
         );
-        assert!(rib.apply(update.clone()).is_err());
+        assert_eq!(
+            refusal(rib.apply(update.clone())),
+            (ErrorCode::LimitExceeded, "bgp_rib_budget")
+        );
         assert_eq!(rib.events(), events);
         assert_eq!(rib.entries(), &entries);
         assert!(rib.gaps().is_empty() && rib.eors().is_empty() && rib.rejections().is_empty());
@@ -1725,7 +1759,10 @@ fn rib_native_occurrence_literal_charge_and_atomic_replay() {
             rib.accounted_work(),
             rib.transaction_diagnostics(),
         );
-        assert!(rib.apply_with_origin(event.clone(), [2; 32]).is_err());
+        assert_eq!(
+            refusal(rib.apply_with_origin(event.clone(), [2; 32])),
+            (ErrorCode::LimitExceeded, "bgp_rib_budget")
+        );
         assert_eq!(rib.entries(), &entries);
         assert_eq!(rib.events().len(), 1);
         assert_eq!(

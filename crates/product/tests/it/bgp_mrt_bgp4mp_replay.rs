@@ -1,5 +1,6 @@
 //! Source-built contracts for conservative, source-order BGP4MP replay.
 //! Fixtures are synthetic and prove parser behavior only, not collector truth.
+use crate::refusal::refusal;
 use pcap_evidence_bgp::{
     import::mrt::container::{MrtBatch, MrtLimits, MrtSource},
     rib::candidate_state::{ApplyStatus, CandidateState, ObservationKind},
@@ -7,6 +8,7 @@ use pcap_evidence_bgp::{
     wire::RouteAction,
 };
 use pcap_evidence_core::depth::Limits;
+use pcap_evidence_core::ErrorCode;
 use pcap_evidence_core::{json::Json, sha256};
 use pcap_evidence_testkit::bgp::{
     self, as_path_segment, attribute, mrt, prefix, Open, AS_PATH, AS_SEQUENCE, AS_TRANS,
@@ -595,9 +597,10 @@ fn feedback_session_event(
     );
     assert_eq!(exact, bytes);
     let mut short = Vec::new();
-    assert!(archive
-        .write_session_query_bounded_line(session, &mut short, size - 1)
-        .is_err());
+    assert_eq!(
+        refusal(archive.write_session_query_bounded_line(session, &mut short, size - 1)),
+        (ErrorCode::LimitExceeded, "report_bytes")
+    );
     assert!(short.is_empty(), "query preflight leaves no partial output");
 }
 
@@ -858,13 +861,14 @@ fn feedback_unknown_interface_ambiguity_invalidates_all_compatible_real_scopes()
             feedback_session_event(&archive, &candidate.session, last, affected);
         }
         let mut missing = Vec::new();
-        assert!(archive
-            .write_session_query_bounded_line(
+        assert_eq!(
+            refusal(archive.write_session_query_bounded_line(
                 "missing-source-session",
                 &mut missing,
                 4 * 1024 * 1024
-            )
-            .is_err());
+            )),
+            (ErrorCode::InvalidIndex, "bgp_session")
+        );
         assert!(missing.is_empty());
         feedback_fresh_selection(&path, &archive, 1);
     }
@@ -1187,9 +1191,10 @@ fn unsupported_rib_entry_is_exposed_as_opaque_evidence_not_a_route_candidate() {
         body_bytes + 1
     );
     let mut short_line = Vec::new();
-    assert!(archive
-        .write_bounded_line(&mut short_line, body_bytes)
-        .is_err());
+    assert_eq!(
+        refusal(archive.write_bounded_line(&mut short_line, body_bytes)),
+        (ErrorCode::LimitExceeded, "report_bytes")
+    );
     assert!(
         short_line.is_empty(),
         "failed preflight writes no partial line"
@@ -1215,15 +1220,17 @@ fn unsupported_rib_entry_is_exposed_as_opaque_evidence_not_a_route_candidate() {
         output_bytes: body_bytes - 1,
         ..Limits::default()
     };
-    assert!(bgp_mrt_store::create(
-        &short_path,
-        &bytes,
-        source("opaque-rib"),
-        4 * 1024 * 1024,
-        MrtLimits::default(),
-        short_limits,
-    )
-    .is_err());
+    assert_eq!(
+        refusal(bgp_mrt_store::create(
+            &short_path,
+            &bytes,
+            source("opaque-rib"),
+            4 * 1024 * 1024,
+            MrtLimits::default(),
+            short_limits,
+        )),
+        (ErrorCode::LimitExceeded, "report_bytes")
+    );
     assert!(
         !short_path.exists(),
         "one-byte-short preflight must reject before creating the store"
@@ -1478,7 +1485,10 @@ fn imported_generation_boundaries_preserve_order_and_fail_closed_when_missing_or
         observations[second_update].clone(),
     ];
     let mut missing = CandidateState::new(Limits::default()).expect("new candidate state");
-    assert!(missing.apply_batch(without_notification_boundary).is_err());
+    assert_eq!(
+        refusal(missing.apply_batch(without_notification_boundary)),
+        (ErrorCode::ProtocolFraming, "bgp_import_transition")
+    );
     assert!(missing.observations().is_empty(), "failed batch is atomic");
 
     let reversed_boundary = vec![
@@ -1487,7 +1497,10 @@ fn imported_generation_boundaries_preserve_order_and_fail_closed_when_missing_or
         observations[notification_boundary_index].clone(),
     ];
     let mut reversed = CandidateState::new(Limits::default()).expect("new candidate state");
-    assert!(reversed.apply_batch(reversed_boundary).is_err());
+    assert_eq!(
+        refusal(reversed.apply_batch(reversed_boundary)),
+        (ErrorCode::ProtocolFraming, "bgp_import_transition")
+    );
     assert!(reversed.observations().is_empty(), "failed batch is atomic");
 }
 
@@ -2418,13 +2431,15 @@ fn malformed_complete_bgp4mp_messages_remain_sealed_and_quarantine_only_their_se
         altered[location + exact_record.len() - 1] ^= 1;
         let corrupt = scratch.file(&format!("{case}-corrupt.store"));
         fs::write(&corrupt, altered).unwrap();
-        assert!(bgp_mrt_store::replay(
-            &corrupt,
-            4 * 1024 * 1024,
-            MrtLimits::default(),
-            Limits::default()
-        )
-        .is_err());
+        assert_eq!(
+            refusal(bgp_mrt_store::replay(
+                &corrupt,
+                4 * 1024 * 1024,
+                MrtLimits::default(),
+                Limits::default()
+            )),
+            (ErrorCode::SourceMismatch, "bgp_mrt_store_seal")
+        );
     }
 }
 
@@ -2506,12 +2521,14 @@ fn malformed_bgp4mp_preamble_and_empty_message_retain_exact_opaque_record() {
         .unwrap();
         assert_eq!(archive.batch(), replay.batch());
         // The outer MRT framing still refuses partial declared records.
-        assert!(pcap_evidence_bgp::import::mrt::container::MrtBatch::parse(
-            &bytes[..bytes.len() - 1],
-            source(case),
-            &MrtLimits::default()
-        )
-        .is_err());
+        assert_eq!(
+            refusal(pcap_evidence_bgp::import::mrt::container::MrtBatch::parse(
+                &bytes[..bytes.len() - 1],
+                source(case),
+                &MrtLimits::default()
+            )),
+            (ErrorCode::ProtocolFraming, "mrt_record")
+        );
     }
 }
 
@@ -2690,9 +2707,10 @@ fn imported_session_rib_exact_output_and_store_limits_fail_before_publication() 
         .unwrap();
     assert_eq!(exact_line.len(), output_bytes + 1);
     let mut unpublished = Vec::new();
-    assert!(reference
-        .write_bounded_line(&mut unpublished, output_bytes)
-        .is_err());
+    assert_eq!(
+        refusal(reference.write_bounded_line(&mut unpublished, output_bytes)),
+        (ErrorCode::LimitExceeded, "report_bytes")
+    );
     assert!(unpublished.is_empty());
     let rib_line = reference
         .bgp4mp_rib_json(None)
@@ -2709,9 +2727,10 @@ fn imported_session_rib_exact_output_and_store_limits_fail_before_publication() 
     );
     for cap in [rib_line.len() - 1, 1] {
         let mut unpublished = Vec::new();
-        assert!(reference
-            .write_bgp4mp_rib_bounded_line(None, &mut unpublished, cap)
-            .is_err());
+        assert_eq!(
+            refusal(reference.write_bgp4mp_rib_bounded_line(None, &mut unpublished, cap)),
+            (ErrorCode::LimitExceeded, "report_bytes")
+        );
         assert!(unpublished.is_empty(), "RIB preflight precedes all output");
     }
     let session = reference.bgp4mp_candidates[0].session.clone();
@@ -2725,9 +2744,14 @@ fn imported_session_rib_exact_output_and_store_limits_fail_before_publication() 
         .unwrap();
     assert_eq!(exact_query, query);
     let mut unpublished = Vec::new();
-    assert!(reference
-        .write_session_query_bounded_line(&session, &mut unpublished, query.len() - 1)
-        .is_err());
+    assert_eq!(
+        refusal(reference.write_session_query_bounded_line(
+            &session,
+            &mut unpublished,
+            query.len() - 1
+        )),
+        (ErrorCode::LimitExceeded, "report_bytes")
+    );
     assert!(unpublished.is_empty());
 }
 

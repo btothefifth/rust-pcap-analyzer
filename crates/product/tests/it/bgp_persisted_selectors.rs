@@ -1,4 +1,5 @@
 //! Tiny independently constructed journals exercise selector behavior at sealed replay.
+use crate::refusal::refusal;
 use pcap_evidence_bgp::{
     import::mrt::container::MrtLimits,
     model::source::ClockPolicy,
@@ -12,6 +13,7 @@ use pcap_evidence_bgp::{
 };
 use pcap_evidence_core::depth::Limits;
 use pcap_evidence_core::provenance::{EvidenceBytes, PacketId};
+use pcap_evidence_core::ErrorCode;
 use pcap_evidence_testkit::bgp::{self, as_path_segment, attribute, mrt, prefix, Open};
 use pcap_evidence_testkit::json::{self, Value};
 use pcap_evidence_testkit::{cli, scratch};
@@ -194,34 +196,49 @@ fn canonical_prefix_and_selector_contract_rejects_aliases_and_conflicts() {
         ),
         ..Query::default()
     };
-    assert!(q.validate().is_err());
-    assert!(Query {
-        asn: Some(AsnSelector {
-            asn: 0,
-            role: AsnRole::Origin
-        }),
-        ..Query::default()
-    }
-    .validate()
-    .is_err());
-    assert!(Query {
-        direction: Some(2),
-        ..Query::default()
-    }
-    .validate()
-    .is_err());
-    assert!(Query {
-        time_window: Some(ReportedTimeWindow {
-            source: "capture-q".into(),
-            clock_policy: ClockPolicy::Unknown,
-            clock_id: "clock".into(),
-            start_ns: -10,
-            end_ns: 0
-        }),
-        ..Query::default()
-    }
-    .validate()
-    .is_err());
+    assert_eq!(
+        refusal(q.validate()),
+        (ErrorCode::ProtocolFraming, "bgp_query_prefix")
+    );
+    assert_eq!(
+        refusal(
+            Query {
+                asn: Some(AsnSelector {
+                    asn: 0,
+                    role: AsnRole::Origin
+                }),
+                ..Query::default()
+            }
+            .validate()
+        ),
+        (ErrorCode::ProtocolFraming, "bgp_query_selector")
+    );
+    assert_eq!(
+        refusal(
+            Query {
+                direction: Some(2),
+                ..Query::default()
+            }
+            .validate()
+        ),
+        (ErrorCode::ProtocolFraming, "bgp_query_selector")
+    );
+    assert_eq!(
+        refusal(
+            Query {
+                time_window: Some(ReportedTimeWindow {
+                    source: "capture-q".into(),
+                    clock_policy: ClockPolicy::Unknown,
+                    clock_id: "clock".into(),
+                    start_ns: -10,
+                    end_ns: 0
+                }),
+                ..Query::default()
+            }
+            .validate()
+        ),
+        (ErrorCode::ProtocolFraming, "bgp_query_clock")
+    );
 }
 #[test]
 fn historical_attributes_never_match_current_and_conjunction_stays_in_one_version() {
@@ -370,15 +387,16 @@ fn prefix_containment_is_directional_and_full_output_limits_are_exact() {
         ..Limits::default()
     };
     assert_eq!(store.query(&q, &exact).unwrap(), output);
-    assert!(store
-        .query(
+    assert_eq!(
+        refusal(store.query(
             &q,
             &Limits {
                 output_bytes: output.len() - 1,
                 ..exact
             }
-        )
-        .is_err());
+        )),
+        (ErrorCode::LimitExceeded, "bgp_persisted_projection")
+    );
 }
 #[test]
 fn cli_rejects_duplicate_partial_and_noncanonical_selectors_before_store_io() {
@@ -605,15 +623,16 @@ fn observation_events_match_raw_unknown_communities_without_admitting_native_ver
         ..Limits::default()
     };
     assert_eq!(store.query(&events, &exact).unwrap(), output);
-    assert!(store
-        .query(
+    assert_eq!(
+        refusal(store.query(
             &events,
             &Limits {
                 output_bytes: output.len() - 1,
                 ..exact
             }
-        )
-        .is_err());
+        )),
+        (ErrorCode::LimitExceeded, "bgp_persisted_projection")
+    );
     let known_false_unknown = Query {
         asn: Some(AsnSelector {
             asn: 65010,
@@ -631,19 +650,33 @@ fn observation_events_match_raw_unknown_communities_without_admitting_native_ver
     assert_eq!(coverage(&output).dec_at("excluded_rows"), 1);
     assert_eq!(coverage(&output).dec_at("field_unavailable_rows"), 1);
     let profile=PolicyProfile::parse(b"schema=pcap-evidence.bgp.persisted-policy.v1\nprovenance=selector-fixture\ncomparison_context=offline-fixture\nmissing_local_preference=100\nmed_rule=skip\nage_rule=skip\n",&Limits::default()).unwrap();
-    assert!(store.policy(&events, &profile, &Limits::default()).is_err());
-    assert!(Query {
-        status: Some("rejected".into()),
-        ..events.clone()
-    }
-    .validate()
-    .is_err());
-    assert!(Query {
-        version_index: Some(0),
-        ..events
-    }
-    .validate()
-    .is_err());
+    assert_eq!(
+        refusal(store.policy(&events, &profile, &Limits::default())),
+        (
+            ErrorCode::ProtocolFraming,
+            "bgp_persisted_policy_observation_event"
+        )
+    );
+    assert_eq!(
+        refusal(
+            Query {
+                status: Some("rejected".into()),
+                ..events.clone()
+            }
+            .validate()
+        ),
+        (ErrorCode::ProtocolFraming, "bgp_query_scope")
+    );
+    assert_eq!(
+        refusal(
+            Query {
+                version_index: Some(0),
+                ..events
+            }
+            .validate()
+        ),
+        (ErrorCode::ProtocolFraming, "bgp_query_scope")
+    );
 }
 
 #[test]
@@ -820,7 +853,10 @@ fn captured_raw_values_validate_digest_ranges_and_keep_attribute_identity() {
         .find(|(k, _)| *k == "value_hex")
         .unwrap()
         .1 = "80990001020304AB".into();
-    assert!(Observation::from_normalized(&alphabetic, None, &limits).is_err());
+    assert_eq!(
+        refusal(Observation::from_normalized(&alphabetic, None, &limits)),
+        (ErrorCode::ProtocolFraming, "bgp_state_semantic_identity")
+    );
 }
 
 #[test]

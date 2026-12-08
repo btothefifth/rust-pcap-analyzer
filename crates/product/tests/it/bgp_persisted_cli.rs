@@ -1,5 +1,6 @@
 //! Tiny source-built stores exercised by fresh CLI processes. Expected policy
 //! order and winning IDs are hand-calculated, not obtained from the evaluator.
+use crate::refusal::refusal;
 use pcap_evidence_bgp::{
     import::mrt::container::MrtLimits,
     persisted::{PolicyProfile, Query, VerifiedStore},
@@ -8,6 +9,7 @@ use pcap_evidence_bgp::{
     wire::PcapMetadata,
 };
 use pcap_evidence_core::depth::Limits;
+use pcap_evidence_core::ErrorCode;
 use pcap_evidence_core::{
     provenance::{EvidenceBytes, PacketId},
     sha256,
@@ -445,21 +447,24 @@ fn captured_native_rejections_reach_fresh_query_policy_and_preserve_accepted_rou
             .unwrap(),
             *rendered
         );
-        assert!(render(&Limits {
-            output_bytes: rendered.len() - 1,
-            ..Limits::default()
-        })
-        .is_err());
+        assert_eq!(
+            refusal(render(&Limits {
+                output_bytes: rendered.len() - 1,
+                ..Limits::default()
+            })),
+            (ErrorCode::LimitExceeded, "bgp_persisted_projection")
+        );
     }
-    assert!(store
-        .query(
+    assert_eq!(
+        refusal(store.query(
             &Query::default(),
             &Limits {
                 elements: 3,
                 ..Limits::default()
             }
-        )
-        .is_err());
+        )),
+        (ErrorCode::LimitExceeded, "bgp_persisted_elements")
+    );
     // Find the real replay admission threshold, then exercise the last accepted
     // unit and the adjacent refusal without deriving a debug-string estimate.
     for retained in [true, false] {
@@ -492,7 +497,10 @@ fn captured_native_rejections_reach_fresh_query_policy_and_preserve_accepted_rou
             }
         }
         assert!(replay(lo).is_ok());
-        assert!(replay(lo - 1).is_err());
+        assert_eq!(
+            refusal(replay(lo - 1)),
+            (ErrorCode::LimitExceeded, "bgp_journal_adapter")
+        );
     }
     let output = scratch.join("rejected.json");
     let queried = cli(&[
@@ -794,24 +802,26 @@ fn imported_rejections_reach_rich_query_and_policy_without_replacing_active_rout
             ..Limits::default()
         };
         assert_eq!(store.query(&query, &exact).unwrap(), result);
-        assert!(store
-            .query(
+        assert_eq!(
+            refusal(store.query(
                 &query,
                 &Limits {
                     output_bytes: result.len() - 1,
                     ..Limits::default()
                 }
-            )
-            .is_err());
-        assert!(store
-            .query(
+            )),
+            (ErrorCode::LimitExceeded, "bgp_persisted_projection")
+        );
+        assert_eq!(
+            refusal(store.query(
                 &Query::default(),
                 &Limits {
                     elements: 2,
                     ..Limits::default()
                 }
-            )
-            .is_err());
+            )),
+            (ErrorCode::LimitExceeded, "bgp_persisted_elements")
+        );
         let absent = Query {
             source: Some("other-source".into()),
             ..query.clone()
@@ -1389,7 +1399,10 @@ fn strict_profile_rejects_unknown_duplicate_missing_malformed_and_limits() {
     small.input_bytes = good.len();
     assert!(PolicyProfile::parse(good.as_bytes(), &small).is_ok());
     small.input_bytes -= 1;
-    assert!(PolicyProfile::parse(good.as_bytes(), &small).is_err());
+    assert_eq!(
+        refusal(PolicyProfile::parse(good.as_bytes(), &small)),
+        (ErrorCode::LimitExceeded, "bgp_policy_profile")
+    );
 }
 #[test]
 fn fresh_policy_query_filters_trace_missing_inputs_med_scope_and_tie() {
@@ -1667,7 +1680,10 @@ fn multi_store_association_preserves_partitions_clock_unknown_and_occurrences() 
     };
     assert_eq!(store.query(&Query::default(), &l).unwrap(), base);
     l.output_bytes -= 1;
-    assert!(store.query(&Query::default(), &l).is_err());
+    assert_eq!(
+        refusal(store.query(&Query::default(), &l)),
+        (ErrorCode::LimitExceeded, "bgp_persisted_projection")
+    );
 }
 
 fn assert_association_clock_report(
@@ -2190,8 +2206,14 @@ fn lowered_consumer_limits_admit_complete_rows_before_projection_copies() {
         elements: 1,
         ..Limits::default()
     };
-    assert!(store.query(&Query::default(), &l).is_err());
-    assert!(store.policy(&Query::default(), &profile, &l).is_err());
+    assert_eq!(
+        refusal(store.query(&Query::default(), &l)),
+        (ErrorCode::LimitExceeded, "bgp_persisted_elements")
+    );
+    assert_eq!(
+        refusal(store.policy(&Query::default(), &profile, &l)),
+        (ErrorCode::LimitExceeded, "bgp_persisted_elements")
+    );
     l.elements = 2;
     assert!(store.query(&Query::default(), &l).is_ok());
     let base = store.query(&Query::default(), &Limits::default()).unwrap();
@@ -2199,7 +2221,10 @@ fn lowered_consumer_limits_admit_complete_rows_before_projection_copies() {
     l.output_bytes = base.len();
     assert_eq!(store.query(&Query::default(), &l).unwrap(), base);
     l.output_bytes -= 1;
-    assert!(store.query(&Query::default(), &l).is_err());
+    assert_eq!(
+        refusal(store.query(&Query::default(), &l)),
+        (ErrorCode::LimitExceeded, "bgp_persisted_projection")
+    );
     for (field, value) in [
         ("output", 1),
         ("retained", 1),
@@ -2278,8 +2303,14 @@ fn lowered_consumer_limits_admit_complete_rows_before_projection_copies() {
             "retained" => l.retained_bytes = 1,
             _ => l.work = 1,
         }
-        assert!(store.query(&Query::default(), &l).is_err());
-        assert!(store.policy(&Query::default(), &profile, &l).is_err());
+        assert_eq!(
+            refusal(store.query(&Query::default(), &l)),
+            (ErrorCode::LimitExceeded, "report_bytes")
+        );
+        assert_eq!(
+            refusal(store.policy(&Query::default(), &profile, &l)),
+            (ErrorCode::LimitExceeded, "report_bytes")
+        );
     }
     let mut l = Limits {
         output_bytes: baseline.len(),
@@ -2287,7 +2318,10 @@ fn lowered_consumer_limits_admit_complete_rows_before_projection_copies() {
     };
     assert_eq!(store.query(&Query::default(), &l).unwrap(), baseline);
     l.output_bytes -= 1;
-    assert!(store.query(&Query::default(), &l).is_err());
+    assert_eq!(
+        refusal(store.query(&Query::default(), &l)),
+        (ErrorCode::LimitExceeded, "bgp_persisted_projection")
+    );
 }
 
 #[test]
@@ -2450,7 +2484,10 @@ fn complete_empty_and_populated_outputs_obey_exact_structural_limits() {
             };
             assert_eq!(render(&limits).unwrap(), baseline);
             limits.depth -= 1;
-            assert!(render(&limits).is_err());
+            assert_eq!(
+                refusal(render(&limits)),
+                (ErrorCode::LimitExceeded, "bgp_persisted_depth")
+            );
         }
     }
 }

@@ -1,4 +1,5 @@
 //! Fixed expected boundaries for caller-asserted imports, not a reference RIB.
+use crate::refusal::refusal;
 use pcap_evidence_bgp::rib::candidate_state::{
     ApplyStatus, CandidateState, EffectKind, ImportScope, Observation,
 };
@@ -148,7 +149,14 @@ fn legacy_api_has_explicit_unknowns_and_accepts_old_zero_placeholder() {
     // A wide value has one spelling: the numeric form of the generation is refused.
     let mut numeric = j.clone();
     set(&mut numeric, "generation", 0u8.into());
-    assert!(Observation::from_normalized(&numeric, None, &Limits::default()).is_err());
+    assert_eq!(
+        refusal(Observation::from_normalized(
+            &numeric,
+            None,
+            &Limits::default()
+        )),
+        (ErrorCode::ProtocolFraming, "bgp_state_number")
+    );
     set(&mut j, "generation", Json::int(0u64));
     let old = Observation::from_normalized(&j, None, &Limits::default()).unwrap();
     assert_eq!(old.source().generation, None);
@@ -303,17 +311,24 @@ fn missing_backward_skipped_and_cross_checkpoint_boundaries_fail_atomically() {
     for generation in [0, 6, 8, u64::MAX] {
         let mut b = a.clone();
         b.generation = generation;
-        assert!(s
-            .apply(observation(&b, "bad-transition", RouteAction::Withdraw))
-            .is_err());
+        assert_eq!(
+            refusal(s.apply(observation(&b, "bad-transition", RouteAction::Withdraw))),
+            (ErrorCode::ProtocolFraming, "bgp_import_transition")
+        );
         assert_eq!(s.encode(), before);
     }
     let mut b = a.clone();
     b.checkpoint_id = "new".into();
-    assert!(s.apply(boundary(&b, "reset")).is_err());
+    assert_eq!(
+        refusal(s.apply(boundary(&b, "reset"))),
+        (ErrorCode::ProtocolFraming, "bgp_import_transition")
+    );
     assert_eq!(s.encode(), before);
     let mut empty = state();
-    assert!(empty.apply(boundary(&a, "no-predecessor")).is_err());
+    assert_eq!(
+        refusal(empty.apply(boundary(&a, "no-predecessor"))),
+        (ErrorCode::ProtocolFraming, "bgp_import_transition")
+    );
     assert!(empty.observations().is_empty());
 }
 
@@ -331,7 +346,10 @@ fn contextual_batch_uses_ordered_boundaries_and_rolls_back_as_a_unit() {
 
     let mut rejected = state();
     let before = rejected.encode().to_owned();
-    assert!(rejected.apply_batch(vec![first.clone(), invalid]).is_err());
+    assert_eq!(
+        refusal(rejected.apply_batch(vec![first.clone(), invalid])),
+        (ErrorCode::ProtocolFraming, "bgp_import_transition")
+    );
     assert_eq!(rejected.encode(), before);
     assert!(rejected.observations().is_empty());
 
@@ -352,7 +370,10 @@ fn contextual_batch_uses_ordered_boundaries_and_rolls_back_as_a_unit() {
     ];
     let mut quarantined = state();
     let before = quarantined.encode().to_owned();
-    assert!(quarantined.apply_batch(conflicting).is_err());
+    assert_eq!(
+        refusal(quarantined.apply_batch(conflicting)),
+        (ErrorCode::ProtocolFraming, "bgp_import_transition")
+    );
     assert_eq!(quarantined.encode(), before);
     assert!(quarantined.observations().is_empty());
 }
@@ -408,7 +429,10 @@ fn changed_record_payload_is_a_conflict_not_a_vote_and_does_not_escape_partition
     );
     assert_eq!(s.routes().len(), 1);
     assert_eq!(s.apply(o).unwrap().status, ApplyStatus::IdenticalReplay);
-    assert!(s.apply(boundary(&c, "cannot-clear-conflict")).is_err());
+    assert_eq!(
+        refusal(s.apply(boundary(&c, "cannot-clear-conflict"))),
+        (ErrorCode::ProtocolFraming, "bgp_import_transition")
+    );
 }
 #[test]
 fn clock_uncertainty_and_unknown_timestamp_are_not_zero_or_ordering() {
@@ -503,10 +527,16 @@ fn malformed_hashes_are_rejected_on_batch_and_provenance() {
     ] {
         let mut c = context();
         c.batch.sha256 = Some(hash.into());
-        assert!(c.validate(&Limits::default()).is_err());
+        assert_eq!(
+            refusal(c.validate(&Limits::default())),
+            (ErrorCode::ProtocolFraming, "bgp_import_hash")
+        );
         let mut c = context();
         c.provenance[0].sha256 = Some(hash.into());
-        assert!(c.validate(&Limits::default()).is_err());
+        assert_eq!(
+            refusal(c.validate(&Limits::default())),
+            (ErrorCode::ProtocolFraming, "bgp_import_hash")
+        );
     }
 }
 #[test]
@@ -527,10 +557,16 @@ fn hash_only_and_batch_only_identities_preserve_unknowns() {
 fn unknown_clock_policy_cannot_claim_accuracy() {
     let mut c = context();
     c.clock.reported_uncertainty_ns = Some(0);
-    assert!(c.validate(&Limits::default()).is_err());
+    assert_eq!(
+        refusal(c.validate(&Limits::default())),
+        (ErrorCode::ProtocolFraming, "bgp_import_clock")
+    );
     c.clock.reported_uncertainty_ns = None;
     c.clock.clock_id = Some("clock".into());
-    assert!(c.validate(&Limits::default()).is_err());
+    assert_eq!(
+        refusal(c.validate(&Limits::default())),
+        (ErrorCode::ProtocolFraming, "bgp_import_clock")
+    );
 }
 #[test]
 fn malformed_ranges_are_rejected_but_reordered_duplicate_ranges_are_retained() {
@@ -538,7 +574,10 @@ fn malformed_ranges_are_rejected_but_reordered_duplicate_ranges_are_retained() {
         let mut c = context();
         c.provenance[0].start = start;
         c.provenance[0].end = end;
-        assert!(c.validate(&Limits::default()).is_err());
+        assert_eq!(
+            refusal(c.validate(&Limits::default())),
+            (ErrorCode::ProtocolFraming, "bgp_import_range")
+        );
     }
     let mut c = context();
     c.provenance = vec![
@@ -586,35 +625,45 @@ fn mismatched_outer_source_session_peer_generation_and_direction_are_rejected() 
     }
     let mut v = input(&c, "r", RouteAction::Announce);
     v.session = None;
-    assert!(pcap_evidence_bgp::import::context::normalize_with_context(
-        v,
-        c.clone(),
-        &Limits::default()
-    )
-    .is_err());
-    assert!(Observation::from_normalized(
-        &normalized(&c, "r", RouteAction::Announce),
-        Some(ImportScope {
-            generation: 7,
-            direction: 0
-        }),
-        &Limits::default()
-    )
-    .is_err());
+    assert_eq!(
+        refusal(pcap_evidence_bgp::import::context::normalize_with_context(
+            v,
+            c.clone(),
+            &Limits::default()
+        )),
+        (ErrorCode::ProtocolFraming, "bgp_import_context")
+    );
+    assert_eq!(
+        refusal(Observation::from_normalized(
+            &normalized(&c, "r", RouteAction::Announce),
+            Some(ImportScope {
+                generation: 7,
+                direction: 0
+            }),
+            &Limits::default()
+        )),
+        (ErrorCode::ProtocolFraming, "bgp_import_context")
+    );
 }
 #[test]
 fn invented_packet_evidence_and_boundary_routes_are_rejected() {
     let c = context();
     let mut j = normalized(&c, "r", RouteAction::Announce);
     set(&mut j, "evidence", Json::object([]));
-    assert!(Observation::from_normalized(&j, None, &Limits::default()).is_err());
+    assert_eq!(
+        refusal(Observation::from_normalized(&j, None, &Limits::default())),
+        (ErrorCode::ProtocolFraming, "bgp_state_import")
+    );
     let mut j = boundary(&c, "b").normalized().clone();
     set(
         &mut j,
         "routes",
         get(&normalized(&c, "r", RouteAction::Announce), "routes").clone(),
     );
-    assert!(Observation::from_normalized(&j, None, &Limits::default()).is_err());
+    assert_eq!(
+        refusal(Observation::from_normalized(&j, None, &Limits::default())),
+        (ErrorCode::ProtocolFraming, "bgp_state_message")
+    );
 }
 #[test]
 fn duplicate_unknown_missing_and_authoritative_context_fields_are_rejected() {
@@ -709,7 +758,13 @@ fn legacy_normalizer_enforces_bounds_before_path_allocation() {
     );
     let mut v = input(&c, "r", RouteAction::Announce);
     v.prefix.address[3] = 1;
-    assert!(pcap_evidence_bgp::import::context::normalize_imported(v, &Limits::default()).is_err());
+    assert_eq!(
+        refusal(pcap_evidence_bgp::import::context::normalize_imported(
+            v,
+            &Limits::default()
+        )),
+        (ErrorCode::ProtocolFraming, "bgp_import_prefix")
+    );
 }
 #[test]
 fn aggregate_span_route_and_partition_exhaustion_leave_snapshot_unchanged() {
@@ -787,7 +842,10 @@ fn small_output_and_retention_limits_cannot_partially_publish_a_reset() {
     .unwrap();
     s.apply(a).unwrap();
     let before = s.encode().to_owned();
-    assert!(s.apply(b).is_err());
+    assert_eq!(
+        refusal(s.apply(b)),
+        (ErrorCode::LimitExceeded, "report_bytes")
+    );
     assert_eq!(s.encode(), before);
     assert_eq!(s.routes().len(), 1);
     let mut small = CandidateState::new(Limits {
@@ -796,9 +854,10 @@ fn small_output_and_retention_limits_cannot_partially_publish_a_reset() {
     })
     .unwrap();
     let before = small.encode().to_owned();
-    assert!(small
-        .apply(observation(&c, "r", RouteAction::Announce))
-        .is_err());
+    assert_eq!(
+        refusal(small.apply(observation(&c, "r", RouteAction::Announce))),
+        (ErrorCode::LimitExceeded, "bgp_state_retention")
+    );
     assert_eq!(small.encode(), before);
 }
 #[test]
@@ -867,7 +926,14 @@ fn captured_and_imported_envelopes_share_schema_but_not_context_or_candidates() 
         "import_context",
         get(&imported, "import_context").clone(),
     );
-    assert!(Observation::from_normalized(&forged, None, &Limits::default()).is_err());
+    assert_eq!(
+        refusal(Observation::from_normalized(
+            &forged,
+            None,
+            &Limits::default()
+        )),
+        (ErrorCode::ProtocolFraming, "bgp_state_scope")
+    );
 }
 #[test]
 fn same_source_record_legacy_and_contextual_imports_cannot_merge() {
@@ -944,7 +1010,10 @@ fn optional_authority_claims_cannot_be_laundered_through_normalized_input() {
     ] {
         let mut j = normalized(&context(), "r", RouteAction::Announce);
         set(&mut j, key, true.into());
-        assert!(Observation::from_normalized(&j, None, &Limits::default()).is_err());
+        assert_eq!(
+            refusal(Observation::from_normalized(&j, None, &Limits::default())),
+            (ErrorCode::ProtocolFraming, "bgp_state_authority")
+        );
         set(&mut j, key, false.into());
         assert!(Observation::from_normalized(&j, None, &Limits::default()).is_ok());
     }

@@ -1,5 +1,6 @@
 //! Finite source-built witnesses. Assertions derive from the explicit wire
 //! announcements and caller expectations, not the analysis result builder.
+use crate::refusal::refusal;
 use pcap_evidence_bgp::{
     import::mrt::container::MrtLimits,
     persisted::{analysis::ExpectationProfile, Query, VerifiedStore},
@@ -8,6 +9,7 @@ use pcap_evidence_bgp::{
     wire::PcapMetadata,
 };
 use pcap_evidence_core::depth::Limits;
+use pcap_evidence_core::ErrorCode;
 use pcap_evidence_core::{
     provenance::{EvidenceBytes, PacketId},
     sha256,
@@ -342,7 +344,10 @@ fn exact_output_byte_boundary_and_one_below_are_distinct() {
     };
     assert_eq!(v.expectations(&p, &limit).unwrap(), out);
     limit.output_bytes -= 1;
-    assert!(v.expectations(&p, &limit).is_err());
+    assert_eq!(
+        refusal(v.expectations(&p, &limit)),
+        (ErrorCode::LimitExceeded, "bgp_analysis_output")
+    );
     let out = v.changes(&Query::default(), &Limits::default()).unwrap();
     let mut limit = Limits {
         output_bytes: out.len(),
@@ -350,7 +355,10 @@ fn exact_output_byte_boundary_and_one_below_are_distinct() {
     };
     assert_eq!(v.changes(&Query::default(), &limit).unwrap(), out);
     limit.output_bytes -= 1;
-    assert!(v.changes(&Query::default(), &limit).is_err());
+    assert_eq!(
+        refusal(v.changes(&Query::default(), &limit)),
+        (ErrorCode::LimitExceeded, "bgp_analysis_output")
+    );
 }
 #[test]
 fn explicit_eor_reset_end_and_lifecycle_reuse_are_retained() {
@@ -419,21 +427,30 @@ fn exact_profile_input_and_work_admission_boundaries() {
     };
     assert!(ExpectationProfile::parse(text.as_bytes(), &limit).is_ok());
     limit.input_bytes -= 1;
-    assert!(ExpectationProfile::parse(text.as_bytes(), &limit).is_err());
+    assert_eq!(
+        refusal(ExpectationProfile::parse(text.as_bytes(), &limit)),
+        (ErrorCode::LimitExceeded, "bgp_expectation_profile")
+    );
     let mut limit = Limits {
         work: text.len() * 6 + 4096,
         ..Limits::default()
     };
     assert!(ExpectationProfile::parse(text.as_bytes(), &limit).is_ok());
     limit.work -= 1;
-    assert!(ExpectationProfile::parse(text.as_bytes(), &limit).is_err());
+    assert_eq!(
+        refusal(ExpectationProfile::parse(text.as_bytes(), &limit)),
+        (ErrorCode::LimitExceeded, "bgp_expectation_profile")
+    );
     let mut limit = Limits {
         retained_bytes: text.len() * 6 + 4096,
         ..Limits::default()
     };
     assert!(ExpectationProfile::parse(text.as_bytes(), &limit).is_ok());
     limit.retained_bytes -= 1;
-    assert!(ExpectationProfile::parse(text.as_bytes(), &limit).is_err());
+    assert_eq!(
+        refusal(ExpectationProfile::parse(text.as_bytes(), &limit)),
+        (ErrorCode::LimitExceeded, "bgp_expectation_profile")
+    );
 }
 #[test]
 fn scope_absence_tokens_and_lifecycle_are_exact() {
@@ -474,24 +491,26 @@ fn scope_absence_tokens_and_lifecycle_are_exact() {
 #[test]
 fn changes_reject_terminal_row_selectors() {
     let (_s, v) = fixture(&[(1, false)], false);
-    assert!(v
-        .changes(
+    assert_eq!(
+        refusal(v.changes(
             &Query {
                 status: Some("active".into()),
                 ..Query::default()
             },
             &Limits::default()
-        )
-        .is_err());
-    assert!(v
-        .changes(
+        )),
+        (ErrorCode::ProtocolFraming, "bgp_changes_query")
+    );
+    assert_eq!(
+        refusal(v.changes(
             &Query {
                 version_index: Some(0),
                 ..Query::default()
             },
             &Limits::default()
-        )
-        .is_err());
+        )),
+        (ErrorCode::ProtocolFraming, "bgp_changes_query")
+    );
 }
 fn imported_update(width: usize, local_pref: bool) -> Vec<u8> {
     let mut attributes = [
@@ -762,7 +781,13 @@ fn captured_partition_profile_copies_query_native_partition_exactly() {
     );
     let invalid = profile("present", "203.0.113.0/24", "origin:65001", "unknown")
         .replace(":captured-lifecycle:0", ":captured-lifecycle:1");
-    assert!(ExpectationProfile::parse(invalid.as_bytes(), &Limits::default()).is_err());
+    assert_eq!(
+        refusal(ExpectationProfile::parse(
+            invalid.as_bytes(),
+            &Limits::default()
+        )),
+        (ErrorCode::ProtocolFraming, "bgp_expectation_profile")
+    );
 }
 #[test]
 fn unknown_generation_boundary_remains_uncertain_after_first_observed_generation() {
@@ -896,7 +921,10 @@ fn profile_file_read_admits_input_work_and_retained_before_reading() {
             "work" => limit.work -= 1,
             _ => limit.retained_bytes -= 1,
         };
-        assert!(ExpectationProfile::read(&path, &limit).is_err());
+        assert_eq!(
+            refusal(ExpectationProfile::read(&path, &limit)),
+            (ErrorCode::LimitExceeded, "bgp_expectation_profile")
+        );
     }
 }
 /// The total length of every array held by a member called `spans`, `packets`,

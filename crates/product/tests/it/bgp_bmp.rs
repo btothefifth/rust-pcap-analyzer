@@ -1,4 +1,5 @@
 //! Independently built small RFC 7854/8671/9736 byte witnesses.
+use crate::refusal::refusal;
 use pcap_evidence_bgp::{
     import::bmp::container::{BmpBatch, BmpBody, BmpLimits, BmpSource},
     import::mrt::container::MrtLimits,
@@ -640,13 +641,34 @@ fn original_declared_frame_truncates_at_every_byte_boundary() {
     }
     let mut trailing = bytes.clone();
     trailing.push(3);
-    assert!(BmpBatch::parse(&trailing, source("collector-a"), &BmpLimits::default()).is_err());
+    assert_eq!(
+        refusal(BmpBatch::parse(
+            &trailing,
+            source("collector-a"),
+            &BmpLimits::default()
+        )),
+        (ErrorCode::Truncated, "bmp_common")
+    );
     let mut invalid = bytes.clone();
     invalid[0] = 2;
-    assert!(BmpBatch::parse(&invalid, source("collector-a"), &BmpLimits::default()).is_err());
+    assert_eq!(
+        refusal(BmpBatch::parse(
+            &invalid,
+            source("collector-a"),
+            &BmpLimits::default()
+        )),
+        (ErrorCode::UnsupportedVersion, "bmp_version")
+    );
     invalid = bytes;
     invalid[1..5].copy_from_slice(&5u32.to_be_bytes());
-    assert!(BmpBatch::parse(&invalid, source("collector-a"), &BmpLimits::default()).is_err());
+    assert_eq!(
+        refusal(BmpBatch::parse(
+            &invalid,
+            source("collector-a"),
+            &BmpLimits::default()
+        )),
+        (ErrorCode::ProtocolFraming, "bmp_length")
+    );
 }
 #[test]
 fn malformed_complete_known_record_retains_exact_range_and_neighbors() {
@@ -720,10 +742,16 @@ fn exact_framing_charges_and_one_unit_below_are_atomic() {
     let bytes = append(&[up(1), up(2)]);
     let mut limits = defaults.clone();
     limits.peers = 1;
-    assert!(BmpBatch::parse(&bytes, source("collector-a"), &limits).is_err());
+    assert_eq!(
+        refusal(BmpBatch::parse(&bytes, source("collector-a"), &limits)),
+        (ErrorCode::LimitExceeded, "bmp_peers")
+    );
     limits.peers = 2;
     limits.records = 1;
-    assert!(BmpBatch::parse(&bytes, source("collector-a"), &limits).is_err());
+    assert_eq!(
+        refusal(BmpBatch::parse(&bytes, source("collector-a"), &limits)),
+        (ErrorCode::LimitExceeded, "bmp_records")
+    );
     limits.records = 2;
     assert!(BmpBatch::parse(&bytes, source("collector-a"), &limits).is_ok());
 }
@@ -752,7 +780,14 @@ fn peer_up_namespace_and_repeated_tlv_order_are_preserved() {
         tlvs: 2,
         ..BmpLimits::default()
     };
-    assert!(BmpBatch::parse(&message(3, &up_body), source("collector-a"), &limits).is_err());
+    assert_eq!(
+        refusal(BmpBatch::parse(
+            &message(3, &up_body),
+            source("collector-a"),
+            &limits
+        )),
+        (ErrorCode::LimitExceeded, "bmp_tlvs")
+    );
     up_body.extend_from_slice(&[0, 4, 0, 2, 255, 255]);
     let batch = BmpBatch::parse(
         &message(3, &up_body),
@@ -1054,46 +1089,53 @@ fn sealed_restart_corruption_no_overwrite_and_exact_output_budget() {
         bgp_bmp_store::replay(&path, 1_000_000, BmpLimits::default(), Limits::default()).unwrap();
     assert_eq!(archive.json(), replay.json());
     let old = fs::read(&path).unwrap();
-    assert!(bgp_bmp_store::create(
-        &path,
-        &bytes,
-        source("new"),
-        1_000_000,
-        BmpLimits::default(),
-        Limits::default()
-    )
-    .is_err());
+    assert_eq!(
+        refusal(bgp_bmp_store::create(
+            &path,
+            &bytes,
+            source("new"),
+            1_000_000,
+            BmpLimits::default(),
+            Limits::default()
+        )),
+        (ErrorCode::Io, "io")
+    );
     assert_eq!(old, fs::read(&path).unwrap());
     let mut corrupted = old.clone();
     let middle = corrupted.len() / 2;
     corrupted[middle] ^= 1;
     fs::write(scratch.file("bad.bmp"), corrupted).unwrap();
-    assert!(bgp_bmp_store::replay(
-        &scratch.file("bad.bmp"),
-        1_000_000,
-        BmpLimits::default(),
-        Limits::default()
-    )
-    .is_err());
+    assert_eq!(
+        refusal(bgp_bmp_store::replay(
+            &scratch.file("bad.bmp"),
+            1_000_000,
+            BmpLimits::default(),
+            Limits::default()
+        )),
+        (ErrorCode::SourceMismatch, "bmp_store_seal")
+    );
     let output = archive.export_ndjson(1_000_000).unwrap();
     assert_eq!(archive.export_ndjson(output.len()).unwrap(), output);
     let mut writer = Vec::new();
-    assert!(archive
-        .write_export_ndjson(&mut writer, output.len() - 1)
-        .is_err());
+    assert_eq!(
+        refusal(archive.write_export_ndjson(&mut writer, output.len() - 1)),
+        (ErrorCode::LimitExceeded, "report_bytes")
+    );
     assert!(writer.is_empty());
     let rejected = scratch.file("rejected.bmp");
     let mut short = bytes;
     short.pop();
-    assert!(bgp_bmp_store::create(
-        &rejected,
-        &short,
-        source("bad"),
-        1_000_000,
-        BmpLimits::default(),
-        Limits::default()
-    )
-    .is_err());
+    assert_eq!(
+        refusal(bgp_bmp_store::create(
+            &rejected,
+            &short,
+            source("bad"),
+            1_000_000,
+            BmpLimits::default(),
+            Limits::default()
+        )),
+        (ErrorCode::Truncated, "bmp_record")
+    );
     assert!(!rejected.exists());
 }
 #[test]
@@ -1153,7 +1195,14 @@ fn known_structural_cuts_quarantine_without_losing_original_bytes() {
     // One unit beyond the trustworthy length remains fatal outer framing.
     let mut invalid = complete;
     invalid[1..5].copy_from_slice(&127u32.to_be_bytes());
-    assert!(BmpBatch::parse(&invalid, source("collector-a"), &BmpLimits::default()).is_err());
+    assert_eq!(
+        refusal(BmpBatch::parse(
+            &invalid,
+            source("collector-a"),
+            &BmpLimits::default()
+        )),
+        (ErrorCode::Truncated, "bmp_record")
+    );
 }
 
 #[test]
@@ -1248,16 +1297,20 @@ fn borrowed_output_matches_convenience_and_preflights_every_writer() {
     archive.write_json(&mut bytes, expected.len()).unwrap();
     assert_eq!(bytes, expected.as_bytes());
     bytes.clear();
-    assert!(archive.write_json(&mut bytes, expected.len() - 1).is_err());
+    assert_eq!(
+        refusal(archive.write_json(&mut bytes, expected.len() - 1)),
+        (ErrorCode::LimitExceeded, "report_bytes")
+    );
     assert!(bytes.is_empty());
     archive
         .write_bounded_line(&mut bytes, expected.len() + 1)
         .unwrap();
     assert_eq!(bytes, format!("{expected}\n").as_bytes());
     bytes.clear();
-    assert!(archive
-        .write_bounded_line(&mut bytes, expected.len())
-        .is_err());
+    assert_eq!(
+        refusal(archive.write_bounded_line(&mut bytes, expected.len())),
+        (ErrorCode::LimitExceeded, "report_bytes")
+    );
     assert!(bytes.is_empty());
     let expected_query = archive.session_query_json("bmp:0:pre").unwrap().encode();
     assert_eq!(
@@ -1271,9 +1324,14 @@ fn borrowed_output_matches_convenience_and_preflights_every_writer() {
         .unwrap();
     assert_eq!(bytes, format!("{expected_query}\n").as_bytes());
     bytes.clear();
-    assert!(archive
-        .write_session_query_bounded_line("bmp:0:pre", &mut bytes, expected_query.len())
-        .is_err());
+    assert_eq!(
+        refusal(archive.write_session_query_bounded_line(
+            "bmp:0:pre",
+            &mut bytes,
+            expected_query.len()
+        )),
+        (ErrorCode::LimitExceeded, "report_bytes")
+    );
     assert!(bytes.is_empty());
     let expected_rib = archive.bmp_rib_json(None).encode();
     archive
@@ -1281,9 +1339,10 @@ fn borrowed_output_matches_convenience_and_preflights_every_writer() {
         .unwrap();
     assert_eq!(bytes, format!("{expected_rib}\n").as_bytes());
     bytes.clear();
-    assert!(archive
-        .write_bmp_rib_bounded_line(None, &mut bytes, expected_rib.len())
-        .is_err());
+    assert_eq!(
+        refusal(archive.write_bmp_rib_bounded_line(None, &mut bytes, expected_rib.len())),
+        (ErrorCode::LimitExceeded, "report_bytes")
+    );
     assert!(bytes.is_empty());
     let export = archive.export_ndjson(1_000_000).unwrap();
     archive
@@ -1291,9 +1350,10 @@ fn borrowed_output_matches_convenience_and_preflights_every_writer() {
         .unwrap();
     assert_eq!(bytes, export.as_bytes());
     bytes.clear();
-    assert!(archive
-        .write_export_ndjson(&mut bytes, export.len() - 1)
-        .is_err());
+    assert_eq!(
+        refusal(archive.write_export_ndjson(&mut bytes, export.len() - 1)),
+        (ErrorCode::LimitExceeded, "report_bytes")
+    );
     assert!(bytes.is_empty());
     assert_eq!(
         export.lines().last().unwrap(),
@@ -1309,15 +1369,17 @@ fn borrowed_output_matches_convenience_and_preflights_every_writer() {
         output_bytes: 1,
         ..Limits::default()
     };
-    assert!(bgp_bmp_store::create(
-        &rejected,
-        &up(1),
-        source("a"),
-        1_000_000,
-        BmpLimits::default(),
-        limits
-    )
-    .is_err());
+    assert_eq!(
+        refusal(bgp_bmp_store::create(
+            &rejected,
+            &up(1),
+            source("a"),
+            1_000_000,
+            BmpLimits::default(),
+            limits
+        )),
+        (ErrorCode::LimitExceeded, "report_bytes")
+    );
     assert!(!rejected.exists());
 }
 
@@ -1548,18 +1610,20 @@ fn final_combined_retention_exact_floor_and_one_below_are_atomic() {
         + event_bytes.max(archive.state.retained_bytes());
     assert!(old_piecemeal_cap < exact);
     let witness_path = scratch.file("piecemeal.bmp");
-    assert!(bgp_bmp_store::create(
-        &witness_path,
-        &bytes,
-        source("collector-a"),
-        1_000_000,
-        BmpLimits::default(),
-        Limits {
-            retained_bytes: old_piecemeal_cap,
-            ..Limits::default()
-        }
-    )
-    .is_err());
+    assert_eq!(
+        refusal(bgp_bmp_store::create(
+            &witness_path,
+            &bytes,
+            source("collector-a"),
+            1_000_000,
+            BmpLimits::default(),
+            Limits {
+                retained_bytes: old_piecemeal_cap,
+                ..Limits::default()
+            }
+        )),
+        (ErrorCode::LimitExceeded, "bmp_source_event_retained")
+    );
     assert!(!witness_path.exists());
     let exact_limits = Limits {
         retained_bytes: exact,
@@ -1584,17 +1648,27 @@ fn final_combined_retention_exact_floor_and_one_below_are_atomic() {
         ..Limits::default()
     };
     let rejected = scratch.file("below.bmp");
-    assert!(bgp_bmp_store::create(
-        &rejected,
-        &bytes,
-        source("collector-a"),
-        1_000_000,
-        BmpLimits::default(),
-        one_below.clone()
-    )
-    .is_err());
+    assert_eq!(
+        refusal(bgp_bmp_store::create(
+            &rejected,
+            &bytes,
+            source("collector-a"),
+            1_000_000,
+            BmpLimits::default(),
+            one_below.clone()
+        )),
+        (ErrorCode::LimitExceeded, "bmp_replay_retained")
+    );
     assert!(!rejected.exists());
-    assert!(bgp_bmp_store::replay(&path, 1_000_000, BmpLimits::default(), one_below).is_err());
+    assert_eq!(
+        refusal(bgp_bmp_store::replay(
+            &path,
+            1_000_000,
+            BmpLimits::default(),
+            one_below
+        )),
+        (ErrorCode::LimitExceeded, "bmp_replay_retained")
+    );
     let exact_work = archive.batch().work_charge
         + typed_bytes
         + event_bytes
@@ -1614,18 +1688,20 @@ fn final_combined_retention_exact_floor_and_one_below_are_atomic() {
     )
     .unwrap();
     let work_below = scratch.file("work-below.bmp");
-    assert!(bgp_bmp_store::create(
-        &work_below,
-        &bytes,
-        source("collector-a"),
-        1_000_000,
-        BmpLimits::default(),
-        Limits {
-            work: exact_work - 1,
-            ..Limits::default()
-        }
-    )
-    .is_err());
+    assert_eq!(
+        refusal(bgp_bmp_store::create(
+            &work_below,
+            &bytes,
+            source("collector-a"),
+            1_000_000,
+            BmpLimits::default(),
+            Limits {
+                work: exact_work - 1,
+                ..Limits::default()
+            }
+        )),
+        (ErrorCode::LimitExceeded, "bmp_replay_work")
+    );
     assert!(!work_below.exists());
 }
 
@@ -1747,18 +1823,20 @@ fn assert_session_retains_bmp_event(
             .unwrap(),
         text
     );
-    assert!(archive
-        .encode_session_query_bounded(session, text.len() - 1)
-        .is_err());
+    assert_eq!(
+        refusal(archive.encode_session_query_bounded(session, text.len() - 1)),
+        (ErrorCode::LimitExceeded, "report_bytes")
+    );
     let mut output = Vec::new();
     archive
         .write_session_query_bounded_line(session, &mut output, text.len() + 1)
         .unwrap();
     assert_eq!(output, format!("{text}\n").as_bytes());
     output.clear();
-    assert!(archive
-        .write_session_query_bounded_line(session, &mut output, text.len())
-        .is_err());
+    assert_eq!(
+        refusal(archive.write_session_query_bounded_line(session, &mut output, text.len())),
+        (ErrorCode::LimitExceeded, "report_bytes")
+    );
     assert!(output.is_empty());
 }
 

@@ -1,4 +1,5 @@
 //! Tiny and virtual sources; no corpus, persistent large fixture, or packet IDs.
+use crate::refusal::refusal;
 use pcap_evidence_bgp::{
     import::mrt::container::{MrtBatch, MrtLimits, MrtSource},
     store::mrt_blob::{EvidenceLayout, MrtReplayOptions},
@@ -6,6 +7,7 @@ use pcap_evidence_bgp::{
     store::mrt_stream_visit::{visit_verified, StreamEvent},
 };
 use pcap_evidence_core::depth::Limits;
+use pcap_evidence_core::ErrorCode;
 use pcap_evidence_core::{json::Json, sha256};
 use pcap_evidence_testkit::bgp::{
     self, as_path_segment, attribute, mrt, prefix, Open, AS_PATH, AS_SEQUENCE, FLAG_TRANSITIVE,
@@ -182,18 +184,20 @@ fn every_store_truncation_corruption_and_trailing_byte_precedes_callbacks() {
     let encoded = store(&record(1, 99, 0, b"opaque"));
     for end in 0..encoded.len() {
         let mut called = 0;
-        assert!(visit_verified(
-            &mut Cursor::new(&encoded[..end]),
-            &MrtStreamLimits::default(),
-            &Limits::default(),
-            &MrtReplayOptions::default(),
-            EvidenceLayout::LegacyV2,
-            |_| {
-                called += 1;
-                Ok(())
-            }
-        )
-        .is_err());
+        assert_eq!(
+            refusal(visit_verified(
+                &mut Cursor::new(&encoded[..end]),
+                &MrtStreamLimits::default(),
+                &Limits::default(),
+                &MrtReplayOptions::default(),
+                EvidenceLayout::LegacyV2,
+                |_| {
+                    called += 1;
+                    Ok(())
+                }
+            )),
+            (ErrorCode::SourceMismatch, "mrt_stream_truncated")
+        );
         assert_eq!(called, 0);
     }
     let header = 20 + source().source_id.len() + source().checkpoint_id.len();
@@ -232,7 +236,13 @@ fn every_store_truncation_corruption_and_trailing_byte_precedes_callbacks() {
     }
     let mut bytes = encoded;
     bytes.push(0);
-    assert!(verify_stream(&mut Cursor::new(bytes), &MrtStreamLimits::default()).is_err());
+    assert_eq!(
+        refusal(verify_stream(
+            &mut Cursor::new(bytes),
+            &MrtStreamLimits::default()
+        )),
+        (ErrorCode::SourceMismatch, "mrt_stream_trailing_or_growth")
+    );
 }
 #[test]
 fn exact_resource_caps_accept_and_one_below_rejects() {
@@ -280,17 +290,19 @@ fn exact_resource_caps_accept_and_one_below_rejects() {
         .is_err());
     }
     let twice = [raw.clone(), raw].concat();
-    assert!(write_stream(
-        &mut Cursor::new(&twice),
-        &mut Vec::new(),
-        twice.len() as u64,
-        source(),
-        &MrtStreamLimits {
-            records: 1,
-            ..MrtStreamLimits::default()
-        }
-    )
-    .is_err());
+    assert_eq!(
+        refusal(write_stream(
+            &mut Cursor::new(&twice),
+            &mut Vec::new(),
+            twice.len() as u64,
+            source(),
+            &MrtStreamLimits {
+                records: 1,
+                ..MrtStreamLimits::default()
+            }
+        )),
+        (ErrorCode::LimitExceeded, "mrt_stream_records")
+    );
     let all = visit_verified(
         &mut Cursor::new(&encoded),
         &MrtStreamLimits::default(),
@@ -371,18 +383,26 @@ fn admitted_length_rejects_truncation_growth_and_partial_record_without_seal() {
             &MrtStreamLimits::default()
         )
         .is_err());
-        assert!(verify_stream(&mut Cursor::new(out), &MrtStreamLimits::default()).is_err());
+        assert_eq!(
+            refusal(verify_stream(
+                &mut Cursor::new(out),
+                &MrtStreamLimits::default()
+            )),
+            (ErrorCode::SourceMismatch, "mrt_stream_truncated")
+        );
     }
     let mut extra = raw.clone();
     extra.push(0);
-    assert!(write_stream(
-        &mut Cursor::new(extra),
-        &mut Vec::new(),
-        raw.len() as u64,
-        source(),
-        &MrtStreamLimits::default()
-    )
-    .is_err());
+    assert_eq!(
+        refusal(write_stream(
+            &mut Cursor::new(extra),
+            &mut Vec::new(),
+            raw.len() as u64,
+            source(),
+            &MrtStreamLimits::default()
+        )),
+        (ErrorCode::SourceMismatch, "mrt_stream_trailing_or_growth")
+    );
 }
 #[test]
 fn actual_pit_offsets_and_digests_survive_opaque_addpath_series() {
@@ -410,14 +430,16 @@ fn actual_pit_offsets_and_digests_survive_opaque_addpath_series() {
     .unwrap();
     assert_eq!(got, Some(expected));
     let invalid = [pit.clone(), record(11, 99, 0, b"unrelated"), rib()].concat();
-    assert!(write_stream(
-        &mut Cursor::new(&invalid),
-        &mut Vec::new(),
-        invalid.len() as u64,
-        source(),
-        &MrtStreamLimits::default()
-    )
-    .is_err());
+    assert_eq!(
+        refusal(write_stream(
+            &mut Cursor::new(&invalid),
+            &mut Vec::new(),
+            invalid.len() as u64,
+            source(),
+            &MrtStreamLimits::default()
+        )),
+        (ErrorCode::ProtocolFraming, "mrt_peer_table")
+    );
     let two = [pit.clone(), pit, rib()].concat();
     let limit = MrtStreamLimits {
         peers: 1,
@@ -510,18 +532,20 @@ fn bgp4mp_open_fsm_and_update_grammar_continues_across_records() {
     ]
     .concat();
     let bytes = store(&two);
-    assert!(visit_verified(
-        &mut Cursor::new(bytes),
-        &MrtStreamLimits {
-            sessions: 1,
-            ..MrtStreamLimits::default()
-        },
-        &Limits::default(),
-        &MrtReplayOptions::default(),
-        EvidenceLayout::LegacyV2,
-        |_| Ok(())
-    )
-    .is_err());
+    assert_eq!(
+        refusal(visit_verified(
+            &mut Cursor::new(bytes),
+            &MrtStreamLimits {
+                sessions: 1,
+                ..MrtStreamLimits::default()
+            },
+            &Limits::default(),
+            &MrtReplayOptions::default(),
+            EvidenceLayout::LegacyV2,
+            |_| Ok(())
+        )),
+        (ErrorCode::LimitExceeded, "bgp_mrt_active_sessions")
+    );
 }
 #[test]
 fn invalid_et_update_keeps_unknown_observation_time_in_stream_and_v1_replay() {
@@ -651,18 +675,20 @@ fn second_pass_rebuilt_store_change_rejects_final_receipt() {
         seeks: 0,
     };
     let mut called = 0;
-    assert!(visit_verified(
-        &mut reader,
-        &MrtStreamLimits::default(),
-        &Limits::default(),
-        &MrtReplayOptions::default(),
-        EvidenceLayout::LegacyV2,
-        |_| {
-            called += 1;
-            Ok(())
-        }
-    )
-    .is_err());
+    assert_eq!(
+        refusal(visit_verified(
+            &mut reader,
+            &MrtStreamLimits::default(),
+            &Limits::default(),
+            &MrtReplayOptions::default(),
+            EvidenceLayout::LegacyV2,
+            |_| {
+                called += 1;
+                Ok(())
+            }
+        )),
+        (ErrorCode::SourceMismatch, "mrt_stream_changed")
+    );
     assert_eq!(
         called, 1,
         "callback was provisional until final identity comparison"
