@@ -1,15 +1,16 @@
 #![forbid(unsafe_code)]
+use pcap_evidence_core::cli::{self, usage};
 use pcap_evidence_history::application::{analyze, Request};
 use pcap_evidence_history::query::History;
-use pcap_evidence_history::GenerationId;
+use pcap_evidence_history::{Error, ErrorCode, GenerationId, Result};
 use pcap_evidence_protocols::depth::Limits;
-use std::{io::Write, path::Path};
+use std::{io::Write, path::Path, process::ExitCode};
 /// The default output budget: 1 GiB (AD-9). A larger budget is explicit.
 const DEFAULT_MAX_OUTPUT_BYTES: u64 = 1024 * 1024 * 1024;
 
 /// Trailing options: `--ua-security-none` and `--max-output-bytes N`, each
 /// at most once.
-fn options(rest: &[String]) -> Result<(bool, u64), Box<dyn std::error::Error>> {
+fn options(rest: &[String]) -> Result<(bool, u64)> {
     let (mut ua_security_none, mut max_output) = (false, None);
     let mut rest = rest.iter();
     while let Some(flag) = rest.next() {
@@ -18,14 +19,15 @@ fn options(rest: &[String]) -> Result<(bool, u64), Box<dyn std::error::Error>> {
             "--max-output-bytes" if max_output.is_none() => {
                 let n: u64 = rest
                     .next()
-                    .ok_or("--max-output-bytes needs a value")?
-                    .parse()?;
+                    .ok_or_else(|| usage("--max-output-bytes needs a value"))?
+                    .parse()
+                    .map_err(|_| usage("invalid --max-output-bytes"))?;
                 if n == 0 {
-                    return Err("--max-output-bytes must be positive".into());
+                    return Err(usage("--max-output-bytes must be positive"));
                 }
                 max_output = Some(n);
             }
-            _ => return Err("unknown option".into()),
+            _ => return Err(usage("unknown option")),
         }
     }
     Ok((
@@ -34,18 +36,29 @@ fn options(rest: &[String]) -> Result<(bool, u64), Box<dyn std::error::Error>> {
     ))
 }
 
-fn run() -> Result<(), Box<dyn std::error::Error>> {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+fn run() -> Result<()> {
+    let args = cli::text_args()?;
     if args.len() < 6 {
-        return Err("USAGE: pcap-evidence-history-app CAPTURE HISTORY_DIR GENERATION_HEX DIRECTION PROTOCOL NEW_OUTPUT [--ua-security-none] [--max-output-bytes N]".into());
+        return Err(usage("USAGE: pcap-evidence-history-app CAPTURE HISTORY_DIR GENERATION_HEX DIRECTION PROTOCOL NEW_OUTPUT [--ua-security-none] [--max-output-bytes N]"));
     }
-    let generation = args[2].parse::<GenerationId>()?;
+    let generation = args[2]
+        .parse::<GenerationId>()
+        .map_err(|e| usage(format!("invalid generation: {e}")))?;
     let (ua_security_none, max_output_bytes) = options(&args[6..])?;
-    let direction = args[3].parse::<u8>()?;
+    let direction = args[3]
+        .parse::<u8>()
+        .map_err(|_| usage("invalid direction"))?;
     let mut history = History::open(Path::new(&args[0]), Path::new(&args[1]))?;
     let (start, end) = history
         .extent(generation, direction, 1_000_000_000)?
-        .ok_or("generation/direction has no intervals")?;
+        .ok_or_else(|| {
+            Error::new(
+                ErrorCode::InvalidOption,
+                0,
+                "generation",
+                "generation/direction has no intervals",
+            )
+        })?;
     let request = Request {
         generation,
         direction,
@@ -59,7 +72,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let out = Path::new(&args[5]);
     let partial = out.with_extension("history-app.partial");
     if out.exists() {
-        return Err("output exists".into());
+        return Err(Error::new(
+            ErrorCode::OutputExists,
+            0,
+            "output",
+            "output exists",
+        ));
     }
     let file = std::fs::OpenOptions::new()
         .write(true)
@@ -80,10 +98,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     std::fs::remove_file(partial)?;
     Ok(())
 }
-fn main() {
-    if let Err(e) = run() {
-        eprintln!("history application analysis: {e}");
-        std::process::exit(4);
+fn main() -> ExitCode {
+    match run() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => cli::fail(&e),
     }
 }
 
@@ -91,8 +109,8 @@ fn main() {
 mod tests {
     use super::*;
 
-    fn parse(v: &[&str]) -> Result<(bool, u64), String> {
-        options(&v.iter().map(|s| s.to_string()).collect::<Vec<_>>()).map_err(|e| e.to_string())
+    fn parse(v: &[&str]) -> Result<(bool, u64)> {
+        options(&v.iter().map(|s| s.to_string()).collect::<Vec<_>>())
     }
 
     #[test]
@@ -110,7 +128,7 @@ mod tests {
             &["--max-output-bytes", "1", "--max-output-bytes", "2"],
             &["--other"],
         ] {
-            assert!(parse(bad).is_err(), "{bad:?}");
+            assert_eq!(parse(bad).unwrap_err().code, ErrorCode::Usage, "{bad:?}");
         }
     }
 }

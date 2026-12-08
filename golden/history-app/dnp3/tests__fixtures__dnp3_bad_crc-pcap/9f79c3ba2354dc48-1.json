@@ -1,5 +1,5 @@
 {
  "exit": 4,
- "stderr": "history application analysis: checksum at byte 0 (dnp3_data_crc): data block CRC mismatch\n",
+ "stderr": "{\"error\":{\"code\":\"checksum\",\"offset\":\"0\",\"field\":\"dnp3_data_crc\",\"detail\":\"data block CRC mismatch\"}}\n",
  "stdout": ""
 }

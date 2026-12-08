@@ -47,6 +47,35 @@ impl Run {
     pub fn expect_success(&self) -> &Self {
         self.expect_code(0)
     }
+
+    /// Panics unless the process exited with `exit` and wrote one error line
+    /// to stderr, `{"error":{"code":CODE,"offset":...,"field":...,"detail":...}}`,
+    /// the shape every tool shares. Tools exit 2 for a usage error, 3 for
+    /// input they cannot read or output they cannot publish, and 4 for input
+    /// they read and rejected.
+    #[track_caller]
+    pub fn expect_error(&self, exit: i32, code: &str) -> &Self {
+        self.expect_code(exit);
+        let text = self.stderr_text();
+        let line = text.strip_suffix('\n').unwrap_or(text);
+        assert!(
+            !line.is_empty() && !line.contains('\n'),
+            "one error line expected: {text}"
+        );
+        let error = crate::json::document(line);
+        assert_eq!(
+            error.get("error.code").and_then(|v| v.as_str()),
+            Some(code),
+            "{text}"
+        );
+        for member in ["error.offset", "error.field", "error.detail"] {
+            assert!(
+                error.get(member).and_then(|v| v.as_str()).is_some(),
+                "{member}: {text}"
+            );
+        }
+        self
+    }
 }
 
 /// Runs `binary` with `arguments` and an empty standard input, and waits for it to exit.

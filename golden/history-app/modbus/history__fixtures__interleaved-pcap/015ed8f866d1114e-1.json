@@ -1,5 +1,5 @@
 {
  "exit": 4,
- "stderr": "history application analysis: generation/direction has no intervals\n",
+ "stderr": "{\"error\":{\"code\":\"invalid_option\",\"offset\":\"0\",\"field\":\"generation\",\"detail\":\"generation/direction has no intervals\"}}\n",
  "stdout": ""
 }

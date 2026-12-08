@@ -1,6 +1,10 @@
 #![forbid(unsafe_code)]
 use pcap_evidence_core::{
-    capture::ParseMode, json::Json, tcp::OverlapPolicy, wire::ChecksumPolicy,
+    capture::ParseMode,
+    cli::{self, usage},
+    json::Json,
+    tcp::OverlapPolicy,
+    wire::ChecksumPolicy,
 };
 use pcap_evidence_product::{
     output::{ByteBudget, ProductSink},
@@ -12,6 +16,7 @@ use std::{
     fs::{self, File, OpenOptions},
     io::{self, BufReader, BufWriter, Write},
     path::{Path, PathBuf},
+    process::ExitCode,
 };
 const HELP:&str="pcap-product 0.2.0\nUSAGE: pcap-product analyze CAPTURE [--profile it-light|it-full|ics-core|ics-full]\n [--format ndjson|tlv] [-o NEW_FILE] [--max-packets N] [--max-output-bytes N]\n [--max-source-bytes N] [--run-id ID] [--window-bytes N] [--include-payload] [--evidence]\n [--strict-checksums] [--overlap reject|first|last] [--allow-port-hints]\n [--dnp3-port N[,N...]] [--modbus-port N[,N...]] [--iec104-port N[,N...]]\n pcap-product registry\n pcap-product --version\nOffline local files only. Full-history reconstruction is NOT claimed.\n";
 struct Args {
@@ -23,9 +28,6 @@ struct Args {
     max_packets: u64,
     max_output: u64,
     c: StreamConfig,
-}
-fn usage(s: &str) -> Error {
-    Error::new(ErrorCode::Usage, 0, "arguments", s)
 }
 fn ports(value: &str, into: &mut Vec<u16>, first: bool) -> Result<()> {
     if first {
@@ -204,25 +206,18 @@ fn publish(a: &Args, path: &Path) -> Result<()> {
     let _ = fs::remove_file(&temp);
     result
 }
-fn main() {
-    let v: Vec<String> = match std::env::args_os()
-        .skip(1)
-        .map(|v| v.into_string())
-        .collect()
-    {
+fn main() -> ExitCode {
+    let v = match cli::text_args() {
         Ok(v) => v,
-        Err(_) => {
-            eprintln!("command arguments must be valid UTF-8");
-            std::process::exit(2);
-        }
+        Err(e) => return cli::fail(&e),
     };
     if v == ["--version"] {
         println!("pcap-product 0.2.0");
-        return;
+        return ExitCode::SUCCESS;
     }
     if v.is_empty() || v == ["--help"] || v == ["-h"] {
         print!("{HELP}");
-        return;
+        return ExitCode::SUCCESS;
     }
     if v == ["registry"] {
         println!(
@@ -236,7 +231,7 @@ fn main() {
             ])))
             .encode()
         );
-        return;
+        return ExitCode::SUCCESS;
     }
     let result = args(&v).and_then(|a| {
         if let Some(path) = &a.output {
@@ -251,22 +246,8 @@ fn main() {
             result
         }
     });
-    if let Err(e) = result {
-        eprintln!(
-            "{}",
-            Json::object([
-                ("error", e.code.as_str().into()),
-                ("field", e.field.into()),
-                ("detail", e.detail.into())
-            ])
-            .encode()
-        );
-        std::process::exit(if e.code == ErrorCode::Usage {
-            2
-        } else if e.code == ErrorCode::Io || e.code == ErrorCode::OutputExists {
-            3
-        } else {
-            4
-        });
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => cli::fail(&e),
     }
 }

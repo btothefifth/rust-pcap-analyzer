@@ -130,11 +130,10 @@ fn cli(args: &[&str]) -> Run {
     runner::run(env!("CARGO_BIN_EXE_pcap-depth"), args)
 }
 fn assert_cli_usage(result: &Run) {
-    assert_eq!(result.code, Some(4));
-    let d = json::document(&result.stderr);
-    assert!(
-        d.at("error") == "usage" && d.at("field") == "arguments",
-        "{d}"
+    result.expect_error(2, "usage");
+    assert_eq!(
+        json::document(&result.stderr).str_at("error.field"),
+        "arguments"
     );
 }
 fn text(path: &Path) -> &str {

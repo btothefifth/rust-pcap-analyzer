@@ -9,6 +9,6 @@
   "packets.map": "",
   "receipt.json": "{\"schema\":\"pcap-evidence.depth-run.v1\",\"status\":\"incomplete\",\"all_protocol_gaps_closed\":false,\"source_binding\":\"requires_terminal_event_and_source_verification\",\"bgp_journal\":null}"
  },
- "stderr": "{\"error\":\"length_mismatch\",\"field\":\"block_trailer\",\"detail\":\"leading and trailing lengths differ\"}\n",
+ "stderr": "{\"error\":{\"code\":\"length_mismatch\",\"offset\":\"24\",\"field\":\"block_trailer\",\"detail\":\"leading and trailing lengths differ\"}}\n",
  "stdout": ""
 }

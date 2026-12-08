@@ -1,5 +1,5 @@
 use pcap_evidence_testkit::cli::{self, Run};
-use pcap_evidence_testkit::scratch;
+use pcap_evidence_testkit::{json, scratch};
 use std::{ffi::OsStr, fs};
 
 fn invoke(generation: &str) -> Run {
@@ -20,23 +20,25 @@ fn invoke(generation: &str) -> Run {
 }
 
 fn assert_rejected_generation(run: Run) {
-    let stderr = run.stderr_text();
-    assert_eq!(run.code, Some(4), "stderr: {stderr}");
+    assert!(
+        !run.stderr_text().contains("panicked at"),
+        "{}",
+        run.stderr_text()
+    );
+    run.expect_error(2, "usage");
     assert_eq!(
-        stderr.trim(),
-        "history application analysis: generation must be 64 hexadecimal characters"
+        json::document(run.stderr_text()).str_at("error.detail"),
+        "invalid generation: generation must be 64 hexadecimal characters"
     );
 }
 
 fn assert_valid_generation_reaches_history_open(run: Run) {
-    let stderr = run.stderr_text();
-    assert_eq!(run.code, Some(4), "stderr: {stderr}");
     assert!(
-        stderr.contains("history application analysis: io at byte 0 (io):"),
-        "stderr: {stderr}"
+        !run.stderr_text().contains("panicked at"),
+        "{}",
+        run.stderr_text()
     );
-    assert!(!stderr.contains("generation must be 64 hexadecimal characters"));
-    assert!(!stderr.contains("panicked at"), "stderr: {stderr}");
+    run.expect_error(3, "io");
 }
 
 #[test]

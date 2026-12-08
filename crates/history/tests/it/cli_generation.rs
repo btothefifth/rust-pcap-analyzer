@@ -20,35 +20,30 @@ fn invoke(generation: &str) -> Run {
     )
 }
 
-/// The `error` text of the one JSON document a failed `pcap-history` writes to standard error.
-fn reported_error(run: &Run) -> String {
-    let stderr = run.stderr_text();
-    assert_eq!(run.code, Some(2), "stderr: {stderr}");
-    assert!(!stderr.contains("panicked at"), "stderr: {stderr}");
-    let report = json::document(stderr);
-    assert_eq!(report.at("complete"), &false, "stderr: {stderr}");
-    report.str_at("error").to_owned()
+/// The error detail a failed `pcap-history` reports, once its exit status
+/// and error code are checked.
+fn reported_error(run: &Run, exit: i32, code: &str) -> String {
+    assert!(
+        !run.stderr_text().contains("panicked at"),
+        "{}",
+        run.stderr_text()
+    );
+    run.expect_error(exit, code);
+    json::document(run.stderr_text())
+        .str_at("error.detail")
+        .to_owned()
 }
 
 fn assert_rejected_generation(run: Run) {
-    let error = reported_error(&run);
-    assert_eq!(error, "generation must be 64 hexadecimal characters");
-    assert!(
-        !run.stderr_text().contains("io at byte 0 (io):"),
-        "stderr: {}",
-        run.stderr_text()
+    let error = reported_error(&run, 2, "usage");
+    assert_eq!(
+        error,
+        "invalid generation: generation must be 64 hexadecimal characters"
     );
 }
 
 fn assert_valid_generation_reaches_history_open(run: Run) {
-    let error = reported_error(&run);
-    assert!(error.starts_with("io at byte 0 (io):"), "error: {error}");
-    assert!(
-        !run.stderr_text()
-            .contains("generation must be 64 hexadecimal characters"),
-        "stderr: {}",
-        run.stderr_text()
-    );
+    reported_error(&run, 3, "io");
 }
 
 #[test]

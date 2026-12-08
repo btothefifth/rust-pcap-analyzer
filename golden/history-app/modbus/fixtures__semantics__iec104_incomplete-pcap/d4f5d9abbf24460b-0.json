@@ -1,5 +1,5 @@
 {
  "exit": 4,
- "stderr": "history application analysis: protocol_framing at byte 0 (modbus_framing): nonzero protocol ID\n",
+ "stderr": "{\"error\":{\"code\":\"protocol_framing\",\"offset\":\"0\",\"field\":\"modbus_framing\",\"detail\":\"nonzero protocol ID\"}}\n",
  "stdout": ""
 }

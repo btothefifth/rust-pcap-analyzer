@@ -21,9 +21,9 @@ fn non_utf8_argument_is_a_typed_usage_error() {
             OsString::from_vec(vec![0xff]),
         ],
     );
-    assert_eq!(output.code, Some(2));
+    output.expect_error(2, "usage");
     let error = output.stderr_text();
-    assert_eq!(json::document(error).str_at("field"), "arguments");
+    assert_eq!(json::document(error).str_at("error.field"), "arguments");
     assert!(error.contains("UTF-8"));
     assert!(!error.contains("panicked"));
 }

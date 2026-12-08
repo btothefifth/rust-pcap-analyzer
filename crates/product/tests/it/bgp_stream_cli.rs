@@ -686,8 +686,11 @@ fn ordinary_window_keeps_half_open_boundaries_and_unknown_witnesses() {
         "clock-source",
     );
     let scope_error = load(&root, "unknown-clock-error.json");
-    assert_eq!(scope_error.str_at("error"), "protocol_framing");
-    assert_eq!(scope_error.str_at("field"), "bgp_evidence_clock_scope");
+    assert_eq!(scope_error.str_at("error.code"), "protocol_framing");
+    assert_eq!(
+        scope_error.str_at("error.field"),
+        "bgp_evidence_clock_scope"
+    );
     for rows in [&record_rows, &rib_rows, &observation_rows] {
         let start = observation_at(rows.iter(), 1);
         let end = observation_at(rows.iter(), 2);
@@ -862,8 +865,8 @@ fn ordinary_window_distinguishes_literal_all_source_clocks_from_all_clock_select
     assert_eq!(int_at(&exact_manifest, "coverage.selected"), 1);
     assert_eq!(int_at(&all_manifest, "coverage.selected"), 2);
     let error = load(&root, "absent-literal-error.json");
-    assert_eq!(error.str_at("error"), "protocol_framing");
-    assert_eq!(error.str_at("field"), "bgp_evidence_clock_scope");
+    assert_eq!(error.str_at("error.code"), "protocol_framing");
+    assert_eq!(error.str_at("error.field"), "bgp_evidence_clock_scope");
 }
 
 fn tree_bytes(path: &Path) -> Vec<(PathBuf, Vec<u8>)> {

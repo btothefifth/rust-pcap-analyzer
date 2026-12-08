@@ -9,6 +9,6 @@
   "packets.map": "",
   "receipt.json": "{\"schema\":\"pcap-evidence.depth-run.v1\",\"status\":\"incomplete\",\"all_protocol_gaps_closed\":false,\"source_binding\":\"requires_terminal_event_and_source_verification\",\"bgp_journal\":null}"
  },
- "stderr": "{\"error\":\"truncated\",\"field\":\"record\",\"detail\":\"EOF after 65 bytes; need 66\"}\n",
+ "stderr": "{\"error\":{\"code\":\"truncated\",\"offset\":\"24\",\"field\":\"record\",\"detail\":\"EOF after 65 bytes; need 66\"}}\n",
  "stdout": ""
 }

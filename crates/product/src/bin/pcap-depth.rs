@@ -1,6 +1,7 @@
 //! Actual opt-in pipeline. Does not change the established pcap-product default.
 #![forbid(unsafe_code)]
 use pcap_evidence_core::{
+    cli,
     json::Json,
     provenance::{EvidenceBytes, PacketId},
     sha256, Error, ErrorCode, Result,
@@ -15,6 +16,7 @@ use std::{
     fs::{self, File, OpenOptions},
     io::{BufReader, BufWriter, Read, Write},
     path::Path,
+    process::ExitCode,
 };
 fn usage() -> Error {
     Error::new(ErrorCode::Usage,0,"arguments","pcap-depth bgp import-mrt-stream MRT --workspace NEW_DIR --source-id ID --checkpoint ID [STREAM_LIMITS] | bgp chronology STORE [--with-store STORE] --workspace NEW_DIR [--peer-relationship unknown|internal|external] [--session-context observed|mrt-subtype] [--comparison-fields legacy-v1|per-field-v2] [--evidence-format shared-v3|legacy-v2] [STREAM_LIMITS] | bgp window STORE [--with-store STORE] --workspace NEW_DIR --asn N --asn-role origin|path-member --time-basis mrt-record|rib-originated|observation (--clock-source SOURCE_ID|--clock-scope SOURCE_ID|all-source-clocks) --start-ns I --end-ns I [--peer-relationship unknown|internal|external] [--session-context observed|mrt-subtype] [--comparison-fields legacy-v1|per-field-v2] [--evidence-format shared-v3|legacy-v2] [STREAM_LIMITS] | analyze CAPTURE --workspace NEW_DIR [--format ndjson|tlv] [--ua-security-none] [--max-source-bytes N] [--max-output-bytes N] [--max-bgp-journal-bytes N] | decode PROTOCOL UNIT [--function N] [--fcs] [--ua-security-none] | bgp import-mrt MRT --workspace NEW_DIR --source-id ID --checkpoint ID [--peer-relationship unknown|internal|external] [--max-mrt-bytes N] [--max-journal-bytes N] | bgp import-bmp BMP --workspace NEW_DIR --source-id ID --checkpoint ID [--peer-relationship unknown|internal|external] [--max-bmp-bytes N] [--max-journal-bytes N] | bgp changes STORE --output NEW_FILE [FILTERS] | bgp expectations STORE --profile PROFILE --output NEW_FILE | bgp policy STORE --policy-profile PROFILE --output NEW_FILE [FILTERS] [--peer-relationship unknown|internal|external] [--session-context observed|mrt-subtype] | bgp associate STORE --with-store STORE --comparison-namespace ID --clock-policy same-clock|ignore [--clock-basis BASIS] [--peer-relationship unknown|internal|external] [--other-peer-relationship unknown|internal|external] [--session-context observed|mrt-subtype] [--other-session-context observed|mrt-subtype] --output NEW_FILE | bgp replay|state|export STORE --output NEW_FILE [--peer-relationship unknown|internal|external] [--session-context observed|mrt-subtype] [--max-journal-bytes N] [--max-output-bytes N] | bgp query STORE --output NEW_FILE [--session ID] [--prefix CIDR] [--afi N] [--safi N] [--peer ID] [--source ID] [--checkpoint ID] [--status active|withdrawn|unresolved|collector_candidate] [--evidence legacy|full] [RICH_SELECTORS] [--peer-relationship unknown|internal|external] [--session-context observed|mrt-subtype] [--max-journal-bytes N] [--max-output-bytes N] | STREAM_LIMITS: --max-source-bytes N --max-store-bytes N --max-record-bytes N --max-records N --max-work N (exports also --max-output-bytes N, --max-rows N and --max-record-fields N, at most 65536) | RICH_SELECTORS: --prefix-mode exact|contains|contained-by --asn N --asn-role origin|path-member --community U16:U16 --large-community U32:U32:U32 --extended-community HEX16 --next-hop IP --partition ID --generation N --direction 0|1 --path-id absent|unknown|N --lifecycle N --attribute-scope current-effective|any-retained-version|observation-event --version-index N --occurrence-id ID --reported-clock-policy source-label|ingestion-label --reported-clock-id ID --reported-clock-source ID --reported-start-ns I --reported-end-ns I")
@@ -281,29 +283,14 @@ fn analyze(v: &[String]) -> Result<()> {
     result
 }
 
-fn main() {
-    let v: Vec<String> = match std::env::args_os()
-        .skip(1)
-        .map(|value| value.into_string())
-        .collect()
-    {
-        Ok(values) => values,
-        Err(_) => {
-            eprintln!(
-                "{}",
-                Json::object([
-                    ("error", "usage".into()),
-                    ("field", "arguments".into()),
-                    ("detail", "command arguments must be valid UTF-8".into()),
-                ])
-                .encode()
-            );
-            std::process::exit(2);
-        }
+fn main() -> ExitCode {
+    let v = match cli::text_args() {
+        Ok(v) => v,
+        Err(e) => return cli::fail(&e),
     };
     if v.is_empty() || v == ["--help"] {
         println!("{}", usage().detail);
-        return;
+        return ExitCode::SUCCESS;
     }
     let result = if v[0] == "analyze" {
         analyze(&v)
@@ -312,16 +299,8 @@ fn main() {
     } else {
         run(&v)
     };
-    if let Err(e) = result {
-        eprintln!(
-            "{}",
-            Json::object([
-                ("error", e.code.as_str().into()),
-                ("field", e.field.into()),
-                ("detail", e.detail.into())
-            ])
-            .encode()
-        );
-        std::process::exit(4);
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => cli::fail(&e),
     }
 }

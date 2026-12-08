@@ -1,7 +1,10 @@
 #![forbid(unsafe_code)]
 use pcap_evidence::cli_ports::extend_ports;
 use pcap_evidence_core::{
-    capture::ParseMode, json::Json, tcp::OverlapPolicy, wire::ChecksumPolicy,
+    capture::ParseMode,
+    cli::{self, usage, Exit},
+    tcp::OverlapPolicy,
+    wire::ChecksumPolicy,
 };
 use pcap_evidence_stream::{
     analyze_reader, Error, ErrorCode, NdjsonSink, Registry, Result, StreamConfig,
@@ -11,6 +14,7 @@ use std::{
     fs::{self, File, OpenOptions},
     io::{self, BufReader, BufWriter, Read, Write},
     path::{Path, PathBuf},
+    process::ExitCode,
     time::{SystemTime, UNIX_EPOCH},
 };
 const HELP: &str = r#"pcap-stream 0.1.0 — incremental evidence, bounded reconstruction windows
@@ -57,9 +61,6 @@ struct Args {
     run_id: String,
     config: StreamConfig,
     clean: bool,
-}
-fn usage(detail: impl Into<String>) -> Error {
-    Error::new(ErrorCode::Usage, 0, "arguments", detail)
 }
 fn number<T: std::str::FromStr>(s: &str) -> Result<T> {
     s.parse().map_err(|_| usage("invalid numeric argument"))
@@ -231,7 +232,7 @@ fn publish_output(
     }
     Ok(summary)
 }
-fn run(a: Args) -> Result<i32> {
+fn run(a: Args) -> Result<Exit> {
     let registry = Registry::builtins(&a.config)?;
     let input: Box<dyn Read> = if a.input == "-" {
         Box::new(io::stdin())
@@ -252,44 +253,26 @@ fn run(a: Args) -> Result<i32> {
         result
     };
     Ok(if a.clean && result.degraded_events > 0 {
-        4
+        Exit::Rejected
     } else {
-        0
+        Exit::Success
     })
 }
-fn main() {
-    let args: Vec<String> = match std::env::args_os()
-        .skip(1)
-        .map(|x| x.into_string())
-        .collect()
-    {
-        Ok(v) => v,
-        Err(_) => {
-            eprintln!("arguments must be UTF-8");
-            std::process::exit(2);
-        }
+fn main() -> ExitCode {
+    let args = match cli::text_args() {
+        Ok(args) => args,
+        Err(e) => return cli::fail(&e),
     };
     if args.len() == 1 && ["--help", "-h"].contains(&args[0].as_str()) {
         print!("{HELP}");
-        return;
+        return ExitCode::SUCCESS;
     }
     if args.len() == 1 && args[0] == "--version" {
         println!("pcap-stream {}", env!("CARGO_PKG_VERSION"));
-        return;
+        return ExitCode::SUCCESS;
     }
-    let code = match parse(&args).and_then(run) {
-        Ok(n) => n,
-        Err(e) => {
-            eprintln!(
-                "{}",
-                Json::object([("error", e.to_string().into())]).encode()
-            );
-            match e.code {
-                ErrorCode::Usage | ErrorCode::InvalidLabel => 2,
-                ErrorCode::Io | ErrorCode::OutputExists => 3,
-                _ => 4,
-            }
-        }
-    };
-    std::process::exit(code);
+    match parse(&args).and_then(run) {
+        Ok(exit) => exit.into(),
+        Err(e) => cli::fail(&e),
+    }
 }

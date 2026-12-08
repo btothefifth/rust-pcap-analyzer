@@ -1,6 +1,6 @@
 {
  "exit": 4,
- "stderr": "{\"error\":\"length_mismatch\",\"field\":\"block_trailer\",\"detail\":\"leading and trailing lengths differ\"}\n",
+ "stderr": "{\"error\":{\"code\":\"length_mismatch\",\"offset\":\"24\",\"field\":\"block_trailer\",\"detail\":\"leading and trailing lengths differ\"}}\n",
  "stdout": {
   "bytes": 2934,
   "sha256": "ba59b904581088ad79e00764d5489d31ce0d1323a10f204407451eb5c4e65d5d"

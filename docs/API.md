@@ -321,8 +321,12 @@ exact IP addresses and ports, and `tcp` or `udp`. Bounds are inclusive; matching
 bidirectional. Wildcards, duplicate IDs, invented epoch defaults and float timestamps
 are not accepted. `tests/fixtures/attempts.tsv` is an executable example.
 
-Exit codes: **0** completed; **2** usage/label error; **3** I/O/publication failure;
-**4** malformed/unsupported operation or `--require-clean` diagnostic result.
+Every tool (`pcap-evidence`, `pcap-stream`, `pcap-product`, `pcap-depth`,
+`pcap-history` and `pcap-evidence-history-app`) shares one exit table: **0**
+completed; **2** usage/label error; **3** I/O/publication failure; **4**
+malformed/unsupported input, an exceeded budget, or a `--require-clean`
+diagnostic result. A failure writes one line to standard error,
+`{"error":{"code":...,"offset":"...","field":...,"detail":...}}`.
 For `--require-clean`, the analysis report is still emitted before exit 4. An ordinary
 `analyze` may complete with nonempty diagnostics and exit 0; consumers must inspect
 report status, not infer clean evidence from successful process exit.

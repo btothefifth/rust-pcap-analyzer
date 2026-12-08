@@ -2,6 +2,7 @@
 
 mod application;
 mod cli_generation;
+mod exit_status;
 mod generations;
 mod journal;
 mod notices;

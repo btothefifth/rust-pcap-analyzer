@@ -1,5 +1,5 @@
 {
- "exit": 2,
+ "exit": 4,
  "files": {
   "journal.bin": {
    "bytes": 335,
@@ -8,6 +8,6 @@
   "packets.idx": "",
   "placements.raw": ""
  },
- "stderr": "{\"error\":\"truncated at byte 24 (record): EOF after 65 bytes; need 66\",\"complete\":false}\n",
+ "stderr": "{\"error\":{\"code\":\"truncated\",\"offset\":\"24\",\"field\":\"record\",\"detail\":\"EOF after 65 bytes; need 66\"}}\n",
  "stdout": ""
 }

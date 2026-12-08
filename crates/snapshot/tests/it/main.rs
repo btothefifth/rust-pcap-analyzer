@@ -9,6 +9,7 @@ mod correlation_capture_scope;
 mod dnp3_confirmations;
 mod dnp3_semantic_guards;
 mod dnp3_workflow;
+mod exit_status;
 mod fragment_admission;
 mod hostile_inputs;
 mod integrity;

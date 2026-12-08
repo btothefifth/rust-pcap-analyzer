@@ -33,6 +33,7 @@ mod deep_contracts;
 mod deep_sessions;
 mod depth_cli_arguments;
 mod dnp3_workflow;
+mod exit_status;
 mod extensions;
 mod framing;
 mod framing_stream;

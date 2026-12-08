@@ -1,24 +1,30 @@
 //! Shared command-line plumbing: one argument cursor, one exit-code table and
 //! the one-line JSON error written to standard error.
 //!
+//! Every tool exits 0 when it completes, 2 for a usage or label error, 3 when
+//! it cannot read its input or publish its output, and 4 when it read the
+//! input and rejected it (malformed, unsupported, over a budget, or a failed
+//! `--require-clean`).
+//!
 //! Arguments come from `args_os`. A path that is not UTF-8 is still a usable
 //! path, and an option or number that is not UTF-8 is a usage error rather than
 //! a panic.
 use crate::{json::Json, Error, ErrorCode, Result};
 use std::ffi::{OsStr, OsString};
 use std::path::PathBuf;
+use std::process::ExitCode;
 use std::str::FromStr;
 
 /// Process exit status shared by every tool.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Exit {
     Success,
-    /// The command line was wrong.
+    /// The command line or a label file was wrong.
     Usage,
+    /// The input could not be read or the output could not be published.
+    Io,
     /// The input was read and rejected.
     Rejected,
-    /// An I/O failure, an existing output, or a broken internal invariant.
-    Failure,
 }
 
 impl Exit {
@@ -26,26 +32,44 @@ impl Exit {
         match self {
             Self::Success => 0,
             Self::Usage => 2,
-            Self::Rejected => 3,
-            Self::Failure => 4,
+            Self::Io => 3,
+            Self::Rejected => 4,
         }
     }
 
-    /// The status for a failed run. Every code that describes the input maps
-    /// to [`Exit::Rejected`].
+    /// The status for a failed run.
     pub fn of(error: &Error) -> Self {
         match error.code {
-            ErrorCode::Usage => Self::Usage,
-            ErrorCode::Io | ErrorCode::OutputExists | ErrorCode::Invariant => Self::Failure,
+            ErrorCode::Usage | ErrorCode::InvalidLabel => Self::Usage,
+            ErrorCode::Io | ErrorCode::OutputExists => Self::Io,
             _ => Self::Rejected,
         }
     }
 }
 
-impl From<Exit> for std::process::ExitCode {
+impl From<Exit> for ExitCode {
     fn from(exit: Exit) -> Self {
         Self::from(exit.code())
     }
+}
+
+/// Writes `error` to standard error as its [`error_line`] and returns the
+/// status a tool exits with.
+pub fn fail(error: &Error) -> ExitCode {
+    eprintln!("{}", error_line(error));
+    Exit::of(error).into()
+}
+
+/// The process arguments after the program name, as text. An argument that
+/// is not UTF-8 is a usage error.
+pub fn text_args() -> Result<Vec<String>> {
+    std::env::args_os()
+        .skip(1)
+        .map(|item| {
+            item.into_string()
+                .map_err(|_| usage("command arguments must be UTF-8".to_owned()))
+        })
+        .collect()
 }
 
 /// The error as one JSON object, without a trailing newline:
@@ -64,7 +88,8 @@ pub fn error_line(error: &Error) -> String {
     .encode()
 }
 
-fn usage(detail: String) -> Error {
+/// A usage error about the command line.
+pub fn usage(detail: impl Into<String>) -> Error {
     Error::new(ErrorCode::Usage, 0, "arguments", detail)
 }
 
@@ -163,17 +188,19 @@ mod tests {
     #[test]
     fn exit_codes_are_zero_two_three_and_four() {
         assert_eq!(
-            [Exit::Success, Exit::Usage, Exit::Rejected, Exit::Failure].map(Exit::code),
+            [Exit::Success, Exit::Usage, Exit::Io, Exit::Rejected].map(Exit::code),
             [0, 2, 3, 4]
         );
     }
 
     #[test]
-    fn errors_map_to_usage_rejected_input_or_failure() {
+    fn errors_map_to_usage_io_or_rejected_input() {
         let exit = |code| Exit::of(&Error::new(code, 0, "field", "detail"));
-        assert_eq!(exit(ErrorCode::Usage), Exit::Usage);
-        for code in [ErrorCode::Io, ErrorCode::OutputExists, ErrorCode::Invariant] {
-            assert_eq!(exit(code), Exit::Failure, "{code:?}");
+        for code in [ErrorCode::Usage, ErrorCode::InvalidLabel] {
+            assert_eq!(exit(code), Exit::Usage, "{code:?}");
+        }
+        for code in [ErrorCode::Io, ErrorCode::OutputExists] {
+            assert_eq!(exit(code), Exit::Io, "{code:?}");
         }
         for code in [
             ErrorCode::BadMagic,
@@ -181,7 +208,7 @@ mod tests {
             ErrorCode::LimitExceeded,
             ErrorCode::ProtocolFraming,
             ErrorCode::SourceMismatch,
-            ErrorCode::InvalidLabel,
+            ErrorCode::Invariant,
         ] {
             assert_eq!(exit(code), Exit::Rejected, "{code:?}");
         }

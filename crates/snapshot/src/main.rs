@@ -3,6 +3,7 @@ use pcap_evidence::engine::{self, Config};
 use pcap_evidence::index::{Index, VerifiedIndex};
 use pcap_evidence::{correlate, report};
 use pcap_evidence_core::capture::ParseMode;
+use pcap_evidence_core::cli::{self, usage, Exit};
 use pcap_evidence_core::json::Json;
 use pcap_evidence_core::publish::{read_bounded, write_new};
 use pcap_evidence_core::tcp::OverlapPolicy;
@@ -11,6 +12,7 @@ use pcap_evidence_core::{sha256, Error, ErrorCode, Result};
 use std::collections::BTreeSet;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::process::ExitCode;
 const HELP: &str = concat!(
     "pcap-evidence ",
     env!("CARGO_PKG_VERSION"),
@@ -56,9 +58,6 @@ struct Args {
     include_payload: bool,
     require_clean: bool,
     config: Config,
-}
-fn usage(detail: &str) -> Error {
-    Error::new(ErrorCode::Usage, 0, "arguments", detail)
 }
 fn parse_args(args: Vec<String>) -> Result<Args> {
     if args.len() < 2 {
@@ -230,7 +229,7 @@ fn write_report(line: &str, path: Option<&Path>) -> Result<()> {
     }
     Ok(())
 }
-fn run(args: Args) -> Result<i32> {
+fn run(args: Args) -> Result<Exit> {
     let input = read_bounded(&args.input, args.config.limits.max_input_bytes)?;
     match args.command.as_str() {
         "inspect" => emit(
@@ -255,7 +254,7 @@ fn run(args: Args) -> Result<i32> {
             let line = report::analysis_line(&analysis, args.include_payload, REPORT_LIMIT)?;
             write_report(&line, args.output.as_deref())?;
             if args.require_clean && degraded {
-                return Ok(4);
+                return Ok(Exit::Rejected);
             }
         }
         "index" => {
@@ -311,38 +310,23 @@ fn run(args: Args) -> Result<i32> {
         }
         _ => return Err(usage("unknown command")),
     }
-    Ok(0)
+    Ok(Exit::Success)
 }
-fn main() {
-    let args: Vec<String> = match std::env::args_os()
-        .skip(1)
-        .map(|s| s.into_string())
-        .collect()
-    {
+fn main() -> ExitCode {
+    let args = match cli::text_args() {
         Ok(args) => args,
-        Err(_) => {
-            eprintln!("usage: command-line arguments must be UTF-8");
-            std::process::exit(2);
-        }
+        Err(e) => return cli::fail(&e),
     };
     if args.len() == 1 && ["--help", "-h"].contains(&args[0].as_str()) {
         print!("{HELP}");
-        return;
+        return ExitCode::SUCCESS;
     }
     if args.len() == 1 && args[0] == "--version" {
         println!("pcap-evidence {}", env!("CARGO_PKG_VERSION"));
-        return;
+        return ExitCode::SUCCESS;
     }
-    let code = match parse_args(args).and_then(run) {
-        Ok(code) => code,
-        Err(e) => {
-            eprintln!("{}", pcap_evidence_core::cli::error_line(&e));
-            match e.code {
-                ErrorCode::Usage | ErrorCode::InvalidLabel => 2,
-                ErrorCode::Io | ErrorCode::OutputExists => 3,
-                _ => 4,
-            }
-        }
-    };
-    std::process::exit(code);
+    match parse_args(args).and_then(run) {
+        Ok(exit) => exit.into(),
+        Err(e) => cli::fail(&e),
+    }
 }
