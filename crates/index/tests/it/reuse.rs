@@ -125,6 +125,26 @@ fn an_altered_receipt_refuses_reuse() {
             "\"limitations\"".into(),
             "\"limitation\"".into(),
         ),
+        (
+            "session count name",
+            "\"peak_open\":".into(),
+            "\"peak_opened\":".into(),
+        ),
+        (
+            "session count type",
+            "\"ledger_cuts\":\"0\"".into(),
+            "\"ledger_cuts\":{}".into(),
+        ),
+        (
+            "session count leading zero",
+            "\"ledger_cuts\":\"0\"".into(),
+            "\"ledger_cuts\":\"00\"".into(),
+        ),
+        (
+            "extra session count",
+            "\"tcp_late_syn_after_data\":".into(),
+            "\"extra\":\"1\",\"tcp_late_syn_after_data\":".into(),
+        ),
         ("spacing", "\"schema\":".into(), "\"schema\": ".into()),
         ("trailing text", "}\n".into(), "}{}\n".into()),
         ("no final newline", "}\n".into(), "}".into()),
@@ -161,6 +181,66 @@ fn an_extra_entry_or_a_missing_binding_refuses_reuse() {
         (error.code.as_str(), error.field),
         ("invalid_index", "object_version_binding")
     );
+}
+
+/// With its binding removed, an object version that a published run indexes
+/// is not bound again to other bytes under another profile; nor is any
+/// version while a run's receipt cannot be read to show which it indexes.
+#[test]
+fn a_published_version_whose_binding_is_missing_is_not_bound_again() {
+    let root = scratch!("reuse-rebind");
+    let (source, _) = published(&root, "v1", 7, 2);
+    for binding in fs::read_dir(root.join("index/versions")).unwrap() {
+        fs::remove_file(binding.unwrap().path()).unwrap();
+    }
+    fs::write(&source, capture(9, 3)).unwrap();
+    let mut other = config("v1");
+    other.community_id_seed = 7;
+    let error = refused(build(&source, &root.join("index"), &other), "a rebinding");
+    assert_eq!(
+        (error.code.as_str(), error.field),
+        ("invalid_index", "object_version_binding")
+    );
+    assert_eq!(
+        fs::read_dir(root.join("index/versions")).unwrap().count(),
+        0
+    );
+
+    // Another version builds, unless a run cannot show what it indexes.
+    let stray = root.join("index/runs/stray");
+    fs::create_dir(&stray).unwrap();
+    let error = refused(
+        build(&source, &root.join("index"), &config("v2")),
+        "a stray run",
+    );
+    assert_eq!(error.field, "object_version_binding");
+    fs::remove_dir(&stray).unwrap();
+    assert!(
+        !build(&source, &root.join("index"), &config("v2"))
+            .unwrap()
+            .reused
+    );
+}
+
+/// A reuse holds the range index's non-packet records under the current
+/// budget, as a build of the same source would: a run with more is refused.
+#[test]
+fn a_reuse_holds_no_more_metadata_records_than_its_budget() {
+    let root = scratch!("reuse-metadata");
+    let source = root.join("capture.pcapng");
+    let frame = udp((A, 1), (B, 2), b"x");
+    let capture = pcap_evidence_testkit::capture::PcapNg::new()
+        .interface(1, 0)
+        .packet(0, 1, &frame)
+        .bytes();
+    fs::write(&source, capture).unwrap();
+    rebuild(&root, &source, "v1").unwrap();
+    let mut c = config("v1");
+    c.max_metadata_records = 1;
+    let error = refused(build(&source, &root.join("index"), &c), "over budget");
+    assert_eq!(error.field, "range_index_metadata_records");
+    c.max_metadata_records = 2;
+    assert!(build(&source, &root.join("index"), &c).unwrap().reused);
 }
 
 /// A build that loses the race to publish verifies the winner's run as a

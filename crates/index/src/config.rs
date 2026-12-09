@@ -128,6 +128,9 @@ pub struct IndexConfig {
 }
 
 impl IndexConfig {
+    /// The default for [`IndexConfig::max_metadata_records`].
+    pub const DEFAULT_METADATA_RECORDS: usize = 65_536;
+
     pub fn new(object: ObjectIdentity) -> Self {
         let limits = Limits::default();
         Self {
@@ -149,7 +152,7 @@ impl IndexConfig {
             community_id_seed: 0,
             sort_memory_bytes: 64 * 1024 * 1024,
             max_work_bytes: 4 * 1024 * 1024 * 1024,
-            max_metadata_records: 65_536,
+            max_metadata_records: Self::DEFAULT_METADATA_RECORDS,
             parse_mode: ParseMode::Strict,
             max_tcp_provisional_fins: 64,
         }

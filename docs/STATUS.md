@@ -31,8 +31,10 @@ Checked by `python3 scripts/check.py full` on the current tree (see
   each and the frames in none, a sealed per-record range index, and a receipt;
   published all or nothing under explicit budgets
   ([index contract](index/CONTRACT.md)). TCP sessions follow the tracker's
-  generation decisions, measured from each direction's advancing frontier so a
-  long connection stays one session; tests compare the two packet by packet. A
+  generation decisions, measured over each direction's extent (its first byte
+  to its advancing frontier) so a long connection stays one session and a late
+  retransmission is never a later generation's; tests compare the two packet
+  by packet. A
   published run is verified file by file against its receipt before it is
   reused, and a killed build is recovered by the next.
 - **C ABI** (`pcap-evidence-ffi`) over snapshot analysis, with a linked C test.

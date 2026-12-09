@@ -70,6 +70,9 @@ pub struct Session {
     /// Packets that this session and at least one other could each own, left
     /// unassigned and naming every candidate.
     pub ambiguous_frames: u64,
+    /// The earliest frame of those packets. A fragment of an ambiguous unit
+    /// can precede the session's own first frame.
+    pub ambiguous_first_frame: Option<u64>,
     pub tcp: Option<GenerationState>,
     /// A SYN arrived after data in its direction. The tracker would then
     /// re-check that data against the SYN; the ledger keeps no data and
@@ -231,8 +234,9 @@ impl Ledger {
                 self.cut_order.push_back(ident);
                 if self.cut_order.len() > self.max_sessions {
                     if let Some(oldest) = self.cut_order.pop_front() {
-                        self.cut.remove(&oldest);
-                        self.forgotten_predecessors += 1;
+                        if self.cut.remove(&oldest).is_some() {
+                            self.forgotten_predecessors += 1;
+                        }
                     }
                 }
             }
@@ -246,6 +250,14 @@ impl Ledger {
             self.ended.push(session);
         }
         Ok(())
+    }
+
+    /// Take the last session a cut ended on `ident`, out of both the map and
+    /// the queue that bounds it.
+    fn recall(&mut self, ident: &(u8, FlowKey)) -> Option<u64> {
+        let link = self.cut.remove(ident)?;
+        self.cut_order.retain(|k| k != ident);
+        Some(link)
     }
 
     /// Room for one more session: under [`LedgerFull::Cut`], the tuple seen
@@ -298,14 +310,12 @@ impl Ledger {
         community: String,
         tcp: Option<GenerationState>,
     ) -> Result<u64> {
-        // The tuple's own cut is read before making room, which may forget
-        // the oldest cut, and again after, which may cut this very tuple.
-        let earlier = self.cut.remove(&ident);
+        // The tuple's own cut is recalled before making room, so making room
+        // can neither forget it nor count it forgotten, and again after,
+        // since making room may cut this very tuple.
+        let earlier = self.recall(&ident);
         self.room(unit.frame)?;
-        let predecessor = self.cut.remove(&ident).or(earlier);
-        if predecessor.is_some() {
-            self.cut_order.retain(|k| *k != ident);
-        }
+        let predecessor = self.recall(&ident).or(earlier);
         if self.sessions.contains_key(&unit.frame) {
             return Err(invariant("birth_frame"));
         }
@@ -351,6 +361,7 @@ impl Ledger {
                 first_frame: unit.first_frame,
                 last_frame: unit.last_frame,
                 ambiguous_frames: 0,
+                ambiguous_first_frame: None,
                 tcp,
                 late_syn_after_data: false,
                 extent_seen: [false; 2],
@@ -427,10 +438,15 @@ impl Ledger {
                 let mut births = Vec::with_capacity(candidates.len());
                 for g in candidates {
                     let birth = generations[g];
-                    self.sessions
+                    let s = self
+                        .sessions
                         .get_mut(&birth)
-                        .ok_or_else(|| invariant("session"))?
-                        .ambiguous_frames += unit.packets;
+                        .ok_or_else(|| invariant("session"))?;
+                    s.ambiguous_frames += unit.packets;
+                    s.ambiguous_first_frame = Some(
+                        s.ambiguous_first_frame
+                            .map_or(unit.first_frame, |f| f.min(unit.first_frame)),
+                    );
                     births.push(birth);
                 }
                 return Ok(Outcome::Ambiguous {

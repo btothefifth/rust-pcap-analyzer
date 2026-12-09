@@ -11,10 +11,16 @@
   the history model to `core::wire` and `core::tunnel`. No existing output
   changed (every golden case is identical). `core::tcp::OwnershipRules` gained
   a `SequenceWindow`: the tracker keeps measuring sequence plausibility from
-  each generation's anchor, and the index measures it from the advancing
-  frontier, so a long connection stays one session. A reused run is verified
+  each generation's anchor, and the index measures it over each direction's
+  extent, from its first byte to its advancing frontier, so a long connection
+  stays one session and a late retransmission after a reused tuple is
+  ambiguous rather than the later generation's. A reused run is verified
   file by file against its receipt, and the run key carries a format revision
-  instead of the package version.
+  (now 3) instead of the package version. An object version whose binding was
+  removed is not bound again while a published run indexes it; a reuse and
+  every new directory are synced; each sort charges its buffer's allocated
+  slots and the items beside a merge to its share; and a session record gives
+  `ambiguous_first_frame`, where a search for its ambiguous frames starts.
 - The hosted workflow parses again. Its pip command had an unquoted `: ` inside
   a plain scalar, which YAML reads as a mapping, so GitHub rejected the file and
   no job started on any push since the workflow was restored. The value is now

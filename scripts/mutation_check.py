@@ -48,6 +48,15 @@ MUTANTS = [
         "a_connection_moving_more_than_the_default_stream_span_is_one_session",
     ),
     (
+        "crates/core/src/tcp/generation.rs",
+        "Some(u64::from(seq.wrapping_sub(start)) <= reach)",
+        "Some(start == start && sequence_delta(seq, f.sequence)"
+        ".is_ok_and(|d| d.abs() <= max_span))",
+        "pcap-evidence-index",
+        "long",
+        "a_delayed_retransmission_after_reuse_is_never_the_later_sessions",
+    ),
+    (
         "crates/index/src/build.rs",
         'expect("outputs", Json::array(outputs))?;',
         "let _ = outputs;",

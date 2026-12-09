@@ -143,7 +143,9 @@ and exponent `u8`, offset seconds `i64`. A field a kind lacks is zero.
 
 The terminal is `SHA-256("pcap-evidence.range-index.v1\0" || every preceding
 byte)`, the rule of `core::sealed`, computed as the file is written.
-`RangeIndex::open` recomputes it over the whole file before reading any field.
+`RangeIndex::open` recomputes it over the whole file before reading any field,
+and refuses an index whose trailer could hold more metadata entries than the
+caller's bound (`range_index_metadata_records`) before reading the trailer.
 To verify one record, read its bytes and the bytes of every block that
 interprets it from the source, and compare each digest
 (`RangeIndex::verify_record`): for a classic capture the file header; for
@@ -163,14 +165,17 @@ come from a trusted place.
 The frames of every session, `u64` each, session after session in the order of
 `sessions.ndjson`. A record's `frames.offset` and `frames.count` count entries,
 not bytes. Each session's frames ascend. The file's length is eight times the
-receipt's `frames.assigned`.
+receipt's `frames.assigned`; the build checks that before it publishes.
 
 ### `receipt.json`
 
 One line: the receipt exactly as the core JSON encoder writes it (no
 whitespace outside strings, members in schema order), then a newline. A reuse
 compares each member it can restate with the encoding of the value it must
-hold, so a receipt in any other form is refused.
+hold, so a receipt in any other form is refused. The `sessions` counts it
+cannot restate must still be exactly `records`, `peak_open`, `ledger_cuts`,
+`predecessor_links_forgotten` and `tcp_late_syn_after_data`, in that order,
+each a decimal string.
 
 ### Canonical encoding
 

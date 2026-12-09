@@ -10,11 +10,13 @@ use std::process::ExitCode;
 const HELP: &str = r#"pcap-index 0.1.0 — compact session records for one sealed capture
 
 pcap-index build CAPTURE ROOT --object-key KEY --object-version VERSION [OPTIONS]
-pcap-index inspect RUN_DIRECTORY [--frames FIRST..LAST]
+pcap-index inspect RUN_DIRECTORY [--frames FIRST..LAST] [--metadata-records N]
 
 build publishes ROOT/runs/<run>/ and prints its receipt. A run already
 published for the same object version and settings is verified against
 CAPTURE and printed again; different bytes for one object version are refused.
+inspect reads a run's range index, holding at most --metadata-records
+non-packet records (default 65536).
 
   --object-store NAME       Store the object version belongs to (default local).
   --capture-point NAME      Capture point the sessions belong to (default: the object).
@@ -24,6 +26,9 @@ CAPTURE and printed again; different bytes for one object version are refused.
                             least recently seen session, marked ledger_cut.
   --idle-ns N               Packet-time idle limit (default 120000000000).
   --idle-frames N           Frame idle limit (default 100000).
+  --stream-span N           Bytes a TCP segment may sit outside the sequence
+                            extent its direction has covered; further is
+                            unassigned (default 4194304, below 1073741824).
   --tunnel-depth N          GRE/VXLAN/Geneve nesting limit (default 4).
   --tunnel-contexts N       Fragment reassembly contexts (default 32).
   --fragment-bytes N        Fragment bytes held across contexts (default 8388608).
@@ -76,6 +81,7 @@ fn build_command(mut cursor: ArgCursor) -> Result<()> {
             }
             "--idle-ns" => c.idle_timeout_ns = number(&mut cursor, &flag)?,
             "--idle-frames" => c.idle_frames = number(&mut cursor, &flag)?,
+            "--stream-span" => c.max_stream_span = number(&mut cursor, &flag)?,
             "--tunnel-depth" => c.max_tunnel_depth = number(&mut cursor, &flag)?,
             "--tunnel-contexts" => c.max_fragment_contexts = number(&mut cursor, &flag)?,
             "--fragment-bytes" => c.max_fragment_bytes = number(&mut cursor, &flag)?,
@@ -102,8 +108,12 @@ fn build_command(mut cursor: ArgCursor) -> Result<()> {
 fn inspect_command(mut cursor: ArgCursor) -> Result<()> {
     let directory = cursor.path("run directory")?;
     let mut frames = None;
+    let mut max_metadata = None;
     while let Some(flag) = cursor.next_text("option")? {
         match flag.as_str() {
+            "--metadata-records" if max_metadata.is_none() => {
+                max_metadata = Some(number(&mut cursor, &flag)?);
+            }
             "--frames" if frames.is_none() => {
                 let text = cursor.text("value for --frames")?;
                 let (first, last) = text
@@ -115,7 +125,11 @@ fn inspect_command(mut cursor: ArgCursor) -> Result<()> {
             _ => return Err(usage(format!("unexpected option {flag}"))),
         }
     }
-    let mut index = RangeIndex::open(&directory.join(pcap_evidence_index::build::RANGE_INDEX))?;
+    let max_metadata = max_metadata.unwrap_or(IndexConfig::DEFAULT_METADATA_RECORDS);
+    let mut index = RangeIndex::open(
+        &directory.join(pcap_evidence_index::build::RANGE_INDEX),
+        max_metadata,
+    )?;
     println!("{}", index.json(frames)?.encode());
     Ok(())
 }

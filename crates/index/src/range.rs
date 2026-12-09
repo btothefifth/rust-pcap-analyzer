@@ -295,8 +295,10 @@ pub struct RangeIndex {
 }
 
 impl RangeIndex {
-    /// Open `path`, recompute its seal over every byte, and read its trailer.
-    pub fn open(path: &Path) -> Result<Self> {
+    /// Open `path`, recompute its seal over every byte, and read its trailer,
+    /// which may list at most `max_metadata` non-packet records: the index is
+    /// refused before its trailer is read when it could hold more.
+    pub fn open(path: &Path, max_metadata: usize) -> Result<Self> {
         let mut file = File::open(path)?;
         let length = file.metadata()?.len();
         if length < HEADER_BYTES + FOOTER_BYTES {
@@ -349,6 +351,15 @@ impl RangeIndex {
         {
             return Err(malformed("range_index_trailer_offset"));
         }
+        // The format, the metadata count and entries, three texts, and the
+        // source length, digest and record count.
+        let most = max_metadata
+            .checked_mul(METADATA_BYTES)
+            .and_then(|n| n.checked_add(1 + 4 + 3 * (4 + MAX_TEXT) + 8 + 32 + 8))
+            .ok_or_else(|| Error::limit("range_index_metadata_records"))?;
+        if length - FOOTER_BYTES - trailer_offset > most as u64 {
+            return Err(Error::limit("range_index_metadata_records"));
+        }
         file.seek(SeekFrom::Start(trailer_offset))?;
         let mut trailer = vec![0u8; (length - FOOTER_BYTES - trailer_offset) as usize];
         file.read_exact(&mut trailer)?;
@@ -362,6 +373,9 @@ impl RangeIndex {
         let count = t.u32()? as usize;
         if count > trailer.len() / METADATA_BYTES {
             return Err(malformed("range_index_metadata_count"));
+        }
+        if count > max_metadata {
+            return Err(Error::limit("range_index_metadata_records"));
         }
         let mut metadata = Vec::with_capacity(count);
         for _ in 0..count {
@@ -439,11 +453,12 @@ impl RangeIndex {
         })
     }
 
-    /// Every packet entry's frame, in order, read sequentially.
-    pub fn packet_frames(&self) -> Result<impl Iterator<Item = Result<u64>>> {
-        let mut file = self.file.try_clone()?;
-        file.seek(SeekFrom::Start(HEADER_BYTES))?;
-        let mut reader = BufReader::with_capacity(64 << 10, file);
+    /// Every packet entry's frame, in order, read sequentially. The iterator
+    /// holds the index, so no other read of its file moves the position
+    /// under it.
+    pub fn packet_frames(&mut self) -> Result<impl Iterator<Item = Result<u64>> + '_> {
+        self.file.seek(SeekFrom::Start(HEADER_BYTES))?;
+        let mut reader = BufReader::with_capacity(64 << 10, &self.file);
         let mut left = self.packets;
         Ok(std::iter::from_fn(move || {
             if left == 0 {

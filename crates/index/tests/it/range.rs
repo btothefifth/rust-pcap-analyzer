@@ -13,7 +13,7 @@ fn every_packet_record_verifies_against_the_source_and_tampering_is_found() {
     let frames = connection((A, 1), (B, 2), 7, 2);
     let capture = pcap(&frames);
     let indexed = run(&root, "r", &capture, &config("v1")).unwrap();
-    let mut index = RangeIndex::open(&indexed.built.directory.join(RANGE_INDEX)).unwrap();
+    let mut index = RangeIndex::open(&indexed.built.directory.join(RANGE_INDEX), 65_536).unwrap();
     assert_eq!(index.packets, frames.len() as u64);
     assert_eq!(index.records, frames.len() as u64 + 1);
     assert_eq!(index.source_bytes, capture.len() as u64);
@@ -51,7 +51,7 @@ fn every_packet_record_verifies_against_the_source_and_tampering_is_found() {
     bytes[20] ^= 1;
     let copy = root.join("tampered.bin");
     std::fs::write(&copy, &bytes).unwrap();
-    let error = RangeIndex::open(&copy).err().unwrap();
+    let error = RangeIndex::open(&copy, 65_536).err().unwrap();
     assert_eq!(error.field, "range_index_seal");
 }
 
@@ -65,7 +65,7 @@ fn an_interface_resolution_change_is_found_and_absent_timestamps_are_flagged() {
         .simple_packet(frame.len() as u32, &frame)
         .bytes();
     let indexed = run(&root, "ng", &capture, &config("v1")).unwrap();
-    let mut index = RangeIndex::open(&indexed.built.directory.join(RANGE_INDEX)).unwrap();
+    let mut index = RangeIndex::open(&indexed.built.directory.join(RANGE_INDEX), 65_536).unwrap();
     let timed = index.frame(1).unwrap().unwrap();
     let untimed = index.frame(2).unwrap().unwrap();
     assert!(timed.timestamp && !untimed.timestamp);
@@ -101,7 +101,7 @@ fn a_section_header_change_refuses_that_sections_records_only() {
         .bytes();
     let capture = [little.clone(), big].concat();
     let indexed = run(&root, "sections", &capture, &config("v1")).unwrap();
-    let mut index = RangeIndex::open(&indexed.built.directory.join(RANGE_INDEX)).unwrap();
+    let mut index = RangeIndex::open(&indexed.built.directory.join(RANGE_INDEX), 65_536).unwrap();
     let first = index.frame(1).unwrap().unwrap();
     let second = index.frame(2).unwrap().unwrap();
     let headers: Vec<usize> = [&first, &second]

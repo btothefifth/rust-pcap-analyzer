@@ -52,7 +52,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 /// build never reuses a run an incompatible revision wrote; a change that
 /// alters no output leaves it, and every published run, alone.
 /// `tests/it/revision.rs` pins a fixed corpus's outputs to it.
-pub const FORMAT_REVISION: u32 = 2;
+pub const FORMAT_REVISION: u32 = 3;
 /// The build that wrote a run, recorded for provenance; not part of the run key.
 pub const IMPLEMENTATION: &str = concat!("pcap-evidence-index/", env!("CARGO_PKG_VERSION"));
 pub const RANGE_INDEX: &str = "range-index.bin";
@@ -87,12 +87,22 @@ const RECEIPT_MEMBERS: [&str; 12] = [
 const MAX_RECEIPT_BYTES: usize = 1 << 20;
 /// The largest scope key a session record carries.
 const MAX_SCOPE_KEY: usize = 1 << 16;
+/// The receipt's `sessions` counts, in order; each a decimal string.
+const SESSION_COUNTS: [&str; 5] = [
+    "records",
+    "peak_open",
+    "ledger_cuts",
+    "predecessor_links_forgotten",
+    "tcp_late_syn_after_data",
+];
+
 /// The longest reason or detail an unassigned frame carries.
 const MAX_REASON: usize = 4096;
 /// Known limits of what the index decides, carried by every receipt.
-const LIMITATIONS: [&str; 6] = [
+const LIMITATIONS: [&str; 7] = [
     "tcp_late_syn_after_data_not_rechecked",
-    "tcp_segments_beyond_the_span_of_the_frontier_unassigned",
+    "tcp_segments_beyond_the_span_of_the_extent_unassigned",
+    "tcp_reuse_within_an_extent_ambiguous",
     "tcp_clock_reversal_not_reconciled",
     "tcp_tuples_also_end_after_idle_frames",
     "ip_protocols_without_ports_unassigned",
@@ -122,6 +132,10 @@ pub fn build(source: &Path, root: &Path, config: &IndexConfig) -> Result<Built> 
 pub enum Step {
     /// Every output is written under `work/`.
     Written,
+    /// The binding of the object version to the source bytes is linked into
+    /// `versions/`, not yet synced. Only a build that makes the binding
+    /// reaches this step.
+    Linked,
     /// The object version is bound to the source bytes, durably.
     Bound,
     /// Every output and the output directory are synced.
@@ -152,15 +166,15 @@ pub fn build_with_hook(
     let runs = root.join("runs");
     let directory = runs.join(hex::encode(&run));
     for dir in [&runs, &root.join("versions"), &root.join("work")] {
-        fs::create_dir_all(dir)?;
+        create_durable(dir)?;
     }
     if directory.exists() {
-        return verify_run(&directory, source, root, config);
+        return reuse(&directory, source, root, config);
     }
     let work = Work::create(root)?;
     let (outputs, source_bytes, source_sha256) = pass(source, &work.path, config)?;
     hook(Step::Written)?;
-    bind_version(root, &work.path, config, source_bytes, &source_sha256)?;
+    bind_version(root, &work.path, config, source_bytes, &source_sha256, hook)?;
     hook(Step::Bound)?;
     for name in OUTPUTS.map(|(name, _)| name).into_iter().chain([RECEIPT]) {
         File::open(outputs.join(name))?.sync_all()?;
@@ -184,9 +198,42 @@ pub fn build_with_hook(
             })
         }
         // A concurrent run of the same object version and profile won.
-        Err(_) if directory.exists() => verify_run(&directory, source, root, config),
+        Err(_) if directory.exists() => reuse(&directory, source, root, config),
         Err(e) => Err(e.into()),
     }
+}
+
+/// Verify a published run and finish making it durable: the build that
+/// published it may have stopped after its rename or its binding's link and
+/// before the sync that follows.
+fn reuse(directory: &Path, source: &Path, root: &Path, config: &IndexConfig) -> Result<Built> {
+    let built = verify_run(directory, source, root, config)?;
+    publish::sync_directory(&root.join("versions"))?;
+    publish::sync_directory(&root.join("runs"))?;
+    Ok(built)
+}
+
+/// Create `dir` and any missing parents, syncing the parent of each so the
+/// new entry survives a crash. One that another build creates meanwhile is
+/// synced too, since that build may stop before syncing it.
+fn create_durable(dir: &Path) -> Result<()> {
+    if dir.is_dir() {
+        return Ok(());
+    }
+    let parent = match dir.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => {
+            create_durable(parent)?;
+            parent
+        }
+        _ => Path::new("."),
+    };
+    match fs::create_dir(dir) {
+        Ok(()) => {}
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists && dir.is_dir() => {}
+        Err(e) => return Err(e.into()),
+    }
+    publish::sync_directory(parent)?;
+    Ok(())
 }
 
 /// The run directory's name: the format revision, the object version and
@@ -277,7 +324,7 @@ fn verify_run(directory: &Path, source: &Path, root: &Path, config: &IndexConfig
 
     let (bytes, digest) = hash_source(source, config.max_source_bytes)?;
     check_binding(root, config, bytes, &digest)?;
-    let index = RangeIndex::open(&directory.join(RANGE_INDEX))?;
+    let index = RangeIndex::open(&directory.join(RANGE_INDEX), config.max_metadata_records)?;
     if index.object != config.object || index.source_bytes != bytes || index.source_sha256 != digest
     {
         return Err(invalid_run(
@@ -306,6 +353,27 @@ fn verify_run(directory: &Path, source: &Path, root: &Path, config: &IndexConfig
             "run_outputs",
             "the session and unassigned frames do not account for every packet",
         ));
+    }
+    // The counts are trusted, as the receipt is; their names and encoding
+    // are checked.
+    if receipt.keys("sessions")? != SESSION_COUNTS {
+        return Err(invalid_run(
+            "run_receipt",
+            "the receipt's session counts differ",
+        ));
+    }
+    for name in SESSION_COUNTS {
+        let raw = receipt.raw(&format!("sessions.{name}"))?;
+        let digits = raw
+            .strip_prefix('"')
+            .and_then(|r| r.strip_suffix('"'))
+            .filter(|d| d == &"0" || !d.starts_with('0'));
+        if digits.is_none_or(|d| d.parse::<u64>().is_err()) {
+            return Err(invalid_run(
+                "run_receipt",
+                format!("the receipt's sessions.{name} is not a decimal string"),
+            ));
+        }
     }
     expect("sessions.records", Json::int(sessions.lines))?;
     expect("frames", frames_json(frames.bytes / 8, unassigned.lines))?;
@@ -428,27 +496,70 @@ fn check_binding(root: &Path, config: &IndexConfig, bytes: u64, digest: &[u8; 32
 
 /// Bind the object version to these source bytes, or check an earlier binding.
 /// The binding is linked into place, so of two runs that race, one binds and
-/// the other is checked against it.
+/// the other is checked against it. Either way the binding is synced before
+/// any run of the version is published: the build that linked it may have
+/// stopped before syncing.
 fn bind_version(
     root: &Path,
     work: &Path,
     config: &IndexConfig,
     bytes: u64,
     digest: &[u8; 32],
+    hook: &mut dyn FnMut(Step) -> Result<()>,
 ) -> Result<()> {
     let path = binding_path(root, config)?;
+    if !path.exists() {
+        refuse_unbound_runs(root, config)?;
+    }
     let staged = work.join("binding");
     publish::write_new(&staged, &binding_bytes(bytes, digest))?;
     match fs::hard_link(&staged, &path) {
-        Ok(()) => {
-            publish::sync_directory(&root.join("versions"))?;
-            Ok(())
-        }
+        Ok(()) => hook(Step::Linked)?,
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
-            check_binding(root, config, bytes, digest)
+            check_binding(root, config, bytes, digest)?
         }
-        Err(e) => Err(e.into()),
+        Err(e) => return Err(e.into()),
     }
+    publish::sync_directory(&root.join("versions"))?;
+    Ok(())
+}
+
+/// Refuse to bind an object version that a published run already indexes:
+/// its binding was removed, and binding other bytes now would leave that run
+/// bound to bytes it did not index. A run whose receipt cannot be read cannot
+/// be shown not to index the version, so it refuses the binding too.
+fn refuse_unbound_runs(root: &Path, config: &IndexConfig) -> Result<()> {
+    let object = config.object.json().encode();
+    for entry in fs::read_dir(root.join("runs"))? {
+        let entry = entry?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let indexes = publish::read_bounded(&entry.path().join(RECEIPT), MAX_RECEIPT_BYTES)
+            .ok()
+            .and_then(|bytes| String::from_utf8(bytes).ok())
+            .and_then(|text| {
+                let text = text.strip_suffix('\n')?;
+                let receipt = Receipt::parse(text).ok()?;
+                Some(receipt.raw("object").ok()? == object)
+            });
+        match indexes {
+            Some(false) => {}
+            Some(true) => {
+                return Err(invalid_run(
+                    "object_version_binding",
+                    format!("run {name} indexes this object version, whose binding is missing"),
+                ))
+            }
+            None => {
+                return Err(invalid_run(
+                    "object_version_binding",
+                    format!(
+                        "run {name} has no readable receipt, so it may index this object version"
+                    ),
+                ))
+            }
+        }
+    }
+    Ok(())
 }
 
 /// The source's length and SHA-256, within the source budget.
@@ -635,14 +746,23 @@ fn pass(source: &Path, work: &Path, config: &IndexConfig) -> Result<(PathBuf, u6
     // The assigned frames in frame order, for the partition check. The
     // session sorts are done, so this sort has their memory.
     let mut check = ExternalSort::new(&sort, "check", 2 * memory, &budget);
-    let mut frames = io::BufReader::with_capacity(64 << 10, File::open(out.join(SESSION_FRAMES))?);
+    let frames = File::open(out.join(SESSION_FRAMES))?;
+    if Some(frames.metadata()?.len()) != assigned.checked_mul(8) {
+        return Err(Error::new(
+            ErrorCode::Invariant,
+            0,
+            "frame_partition",
+            "the session frames are not exactly the frames the sessions were assigned",
+        ));
+    }
+    let mut frames = io::BufReader::with_capacity(64 << 10, frames);
     let mut frame = [0u8; 8];
     for _ in 0..assigned {
         frames.read_exact(&mut frame)?;
         check.push(u128::from(u64::from_le_bytes(frame)), Vec::new())?;
     }
     let mut check = check.finish()?;
-    let index = RangeIndex::open(&out.join(RANGE_INDEX))?;
+    let mut index = RangeIndex::open(&out.join(RANGE_INDEX), config.max_metadata_records)?;
     let mut partition = Partition::new(
         index.packet_frames()?,
         std::iter::from_fn(|| {
@@ -673,16 +793,18 @@ fn pass(source: &Path, work: &Path, config: &IndexConfig) -> Result<(PathBuf, u6
         ("outputs", Json::array(outputs)),
         (
             "sessions",
-            Json::object([
-                ("records", Json::int(session_count)),
-                ("peak_open", Json::int(ledger.peak_sessions)),
-                ("ledger_cuts", Json::int(ledger.cuts)),
-                (
-                    "predecessor_links_forgotten",
-                    Json::int(ledger.forgotten_predecessors),
+            Json::object(
+                SESSION_COUNTS.into_iter().zip(
+                    [
+                        session_count,
+                        ledger.peak_sessions as u64,
+                        ledger.cuts,
+                        ledger.forgotten_predecessors,
+                        late_syn,
+                    ]
+                    .map(Json::int),
                 ),
-                ("tcp_late_syn_after_data", Json::int(late_syn)),
-            ]),
+            ),
         ),
         ("frames", frames_json(assigned, unassigned)),
         ("limitations", Json::array(LIMITATIONS.map(Json::from))),
@@ -816,6 +938,10 @@ fn session_body(s: &Session) -> String {
         ("packets", pair(s.packets)),
         ("payload_bytes", pair(s.bytes)),
         ("ambiguous_frames", Json::int(s.ambiguous_frames)),
+        (
+            "ambiguous_first_frame",
+            Json::opt_int(s.ambiguous_first_frame),
+        ),
         ("first_timestamp_ns", Json::opt_int(s.first_ns)),
         ("last_timestamp_ns", Json::opt_int(s.last_ns)),
         (

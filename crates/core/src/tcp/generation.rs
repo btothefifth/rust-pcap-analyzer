@@ -278,14 +278,19 @@ impl GenerationState {
         ordinal: usize,
     ) {
         if segment.syn() {
+            let first_syn = self.syn[direction].is_none();
             self.syn[direction] = Some(segment.sequence);
             self.provisional_fin_starts[direction].clear();
             self.syn_sequence_len[direction] = self.syn_sequence_len[direction]
                 .max(1 + segment.payload.len() + usize::from(segment.fin()));
             self.anchors[direction] = Some(segment.data_sequence());
-            // A SYN after data moves the origin: measure the frontier from it.
-            if let Some(f) = self.frontier[direction].as_mut() {
-                f.advanced = forward(f.sequence, segment.data_sequence());
+            // The first SYN after data sets the origin: measure the frontier
+            // from it. A repeated SYN moves nothing, so the distance already
+            // covered, which may exceed half the sequence space, is kept.
+            if first_syn {
+                if let Some(f) = self.frontier[direction].as_mut() {
+                    f.advanced = forward(f.sequence, segment.data_sequence());
+                }
             }
         } else {
             self.anchors[direction].get_or_insert(segment.data_sequence());
@@ -398,11 +403,31 @@ impl GenerationState {
         })
     }
 
-    /// The sequence a direction's window is centred on.
-    fn window_base(&self, direction: usize, window: SequenceWindow) -> Option<u32> {
+    /// Whether `seq` lies within `max_span` of what `direction` has covered,
+    /// or `None` before the direction has a sequence of its own. Under the
+    /// anchor window that is the anchor alone. Under the frontier window it is
+    /// the whole extent from the anchor to the frontier, so a retransmission
+    /// of anything the generation carried stays plausible for it; an extent
+    /// that spans the whole sequence space covers every sequence.
+    fn covers(
+        &self,
+        direction: usize,
+        seq: u32,
+        max_span: i64,
+        window: SequenceWindow,
+    ) -> Option<bool> {
+        let anchor = self.anchors[direction]?;
         match (window, self.frontier[direction]) {
-            (SequenceWindow::Frontier, Some(f)) => Some(f.sequence),
-            _ => self.anchors[direction],
+            (SequenceWindow::Frontier, Some(f)) => {
+                let span = max_span.max(0) as u64;
+                let reach = f.advanced.saturating_add(span.saturating_mul(2));
+                if reach >= 1 << 32 {
+                    return Some(true);
+                }
+                let start = anchor.wrapping_sub(span as u32);
+                Some(u64::from(seq.wrapping_sub(start)) <= reach)
+            }
+            _ => Some(sequence_delta(seq, anchor).is_ok_and(|d| d.abs() <= max_span)),
         }
     }
 
@@ -414,11 +439,9 @@ impl GenerationState {
         max_span: i64,
         window: SequenceWindow,
     ) -> bool {
-        let pair = self
-            .window_base(direction, window)
-            .map(|base| (seq, base))
-            .or_else(|| ack.zip(self.window_base(1 - direction, window)));
-        pair.is_none_or(|(seq, base)| sequence_delta(seq, base).is_ok_and(|d| d.abs() <= max_span))
+        self.covers(direction, seq, max_span, window)
+            .or_else(|| ack.and_then(|ack| self.covers(1 - direction, ack, max_span, window)))
+            .unwrap_or(true)
     }
 
     /// Whether the generation is within the idle horizon at `when`. An
@@ -853,23 +876,25 @@ impl TcpTracker {
 pub struct OwnershipRules {
     /// A generation idle longer than this, by packet time, no longer owns a segment.
     pub idle_ns: i128,
-    /// The furthest a segment may sit from the centre of its direction's window.
+    /// The furthest a segment may sit outside its direction's window.
     pub max_stream_span: i64,
     pub window: SequenceWindow,
 }
 
-/// Where a direction's sequence window is centred: the furthest a segment
-/// may sit from it is [`OwnershipRules::max_stream_span`].
+/// What a direction's sequence plausibility is measured from: a segment may
+/// sit at most [`OwnershipRules::max_stream_span`] outside it.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SequenceWindow {
     /// The direction's anchor: its SYN origin, or its first data sequence.
     /// [`TcpTracker`] keeps at most a span of bytes per direction, so a
     /// segment beyond it cannot be reconstructed with the generation anyway.
     Anchor,
-    /// The direction's furthest recorded stream end, so a connection may move
-    /// any distance while each segment stays within a span of its progress.
-    /// For a driver that keeps no payload: ownership is then not bounded by
-    /// how much of a stream could be reconstructed.
+    /// The extent the direction has covered, from its anchor to its furthest
+    /// recorded stream end (the frontier). A connection may move any
+    /// distance, and a retransmission of anything it carried stays plausible
+    /// for it, so a later generation on the tuple never takes it alone. For a
+    /// driver that keeps no payload: ownership is then not bounded by how much
+    /// of a stream could be reconstructed.
     Frontier,
 }
 

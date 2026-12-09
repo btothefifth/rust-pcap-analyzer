@@ -17,8 +17,9 @@ const SOURCE: &str = "PCAP_INDEX_CRASH_SOURCE";
 const ROOT: &str = "PCAP_INDEX_CRASH_ROOT";
 const KILLED: i32 = 86;
 
-const STEPS: [(&str, Step); 5] = [
+const STEPS: [(&str, Step); 6] = [
     ("written", Step::Written),
+    ("linked", Step::Linked),
     ("bound", Step::Bound),
     ("synced", Step::Synced),
     ("renamed", Step::Renamed),
@@ -71,8 +72,10 @@ fn a_build_killed_at_any_step_is_recovered_by_the_next() {
             .status()
             .unwrap();
         assert_eq!(status.code(), Some(KILLED), "{name}");
-        // The binding is durable from Bound on, the run from Renamed on, and
-        // the killed build's scratch space is left behind.
+        // The binding is in place from Linked on (durable from Bound on), the
+        // run from Renamed on, and the killed build's scratch space is left
+        // behind. A process exit loses nothing the kernel holds, so this
+        // shows recovery from each step, not durability across power loss.
         assert_eq!(
             count(&out.join("versions")),
             usize::from(step != Step::Written)

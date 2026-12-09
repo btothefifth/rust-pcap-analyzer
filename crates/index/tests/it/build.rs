@@ -300,6 +300,38 @@ fn a_full_ledger_fails_by_default_and_cuts_with_a_predecessor_when_asked() {
     assert!(s[1].at("possible_predecessor").is_null());
     assert_eq!(s[2].str_at("possible_predecessor"), s[0].str_at("identity"));
     assert_eq!(cut.receipt.dec_at("sessions.ledger_cuts"), 2);
+    // The recalled link was kept, and B's is still within the bound.
+    assert_eq!(
+        cut.receipt.dec_at("sessions.predecessor_links_forgotten"),
+        0
+    );
+
+    // A third tuple pushes A's link out before A returns: A's second session
+    // names no predecessor, and each link lost to the bound is counted once.
+    let mut frames = frames;
+    frames.insert(2, udp((A, 3), (B, 9), b"x"));
+    let lost = run(&root, "lost", &pcap(&frames), &c).unwrap();
+    assert!(lost.sessions[3].at("possible_predecessor").is_null());
+    assert_eq!(lost.receipt.dec_at("sessions.ledger_cuts"), 3);
+    assert_eq!(
+        lost.receipt.dec_at("sessions.predecessor_links_forgotten"),
+        2
+    );
+
+    // With room for two links: B's link is recalled while A's is older, so
+    // the queue that bounds the links must drop B, or the cut that follows
+    // would forget A's though two links fit.
+    c.max_sessions = 2;
+    let tuple = |port| udp((A, port), (B, 9), b"x");
+    let frames = [1, 2, 3, 4, 2, 1].map(tuple);
+    let kept = run(&root, "kept", &pcap(&frames), &c).unwrap();
+    let s = &kept.sessions;
+    assert_eq!(s[4].str_at("possible_predecessor"), s[1].str_at("identity"));
+    assert_eq!(s[5].str_at("possible_predecessor"), s[0].str_at("identity"));
+    assert_eq!(
+        kept.receipt.dec_at("sessions.predecessor_links_forgotten"),
+        0
+    );
 }
 
 #[test]

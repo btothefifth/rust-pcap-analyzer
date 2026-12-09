@@ -18,6 +18,7 @@
     "packets",
     "payload_bytes",
     "ambiguous_frames",
+    "ambiguous_first_frame",
     "first_timestamp_ns",
     "last_timestamp_ns",
     "packets_without_timestamp",
@@ -190,9 +191,21 @@
       "additionalProperties": false
     },
     "ambiguous_frames": {
-      "$comment": "Packets this session and at least one other could each own: unassigned, each naming every candidate in its candidate_sessions. The count bounds a search of unassigned-frames.ndjson from first_frame for the frames that name this session.",
+      "$comment": "Packets this session and at least one other could each own: unassigned, each naming every candidate in its candidate_sessions. The count bounds a search of unassigned-frames.ndjson from ambiguous_first_frame for the frames that name this session.",
       "type": "string",
       "pattern": "^(0|[1-9][0-9]*)$"
+    },
+    "ambiguous_first_frame": {
+      "$comment": "The earliest of those frames, or null when there are none. A fragment of an ambiguous unit can precede first_frame, the first frame the session owns.",
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "string",
+          "pattern": "^[1-9][0-9]*$"
+        }
+      ]
     },
     "first_timestamp_ns": {
       "anyOf": [

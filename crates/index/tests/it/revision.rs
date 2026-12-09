@@ -2,22 +2,41 @@
 //!
 //! The run key carries [`FORMAT_REVISION`], so a build reuses only runs that
 //! the same revision wrote. That holds only while the revision moves with the
-//! outputs; this test holds it there. When it fails, an output changed: bump
-//! `FORMAT_REVISION` and append the new fingerprint to [`REVISIONS`]. A row is
-//! never edited, so a fingerprint change cannot land without a new revision.
-//! The corpus covers what a session can be, not every rule that decides one;
-//! the goldens under `golden/index/` cover more, without this pin.
+//! outputs; this test holds it there. The fingerprint covers the receipt,
+//! which binds every output by digest, less the members that name the
+//! revision and the build: so a change to an output, a count or the
+//! limitations is a change to the fingerprint. When it fails, bump
+//! `FORMAT_REVISION` and append the new fingerprint to [`REVISIONS`]. A
+//! revision may also move for a change this corpus does not show, with the
+//! fingerprint unchanged. Rows are appended, never edited; that is a review
+//! rule, since the test cannot see earlier versions of this file. The corpus
+//! covers what a session can be, not every rule that decides one; the goldens
+//! under `golden/index/` cover more, without this pin.
 use crate::support::*;
 use pcap_evidence_core::{hex, sha256};
 use pcap_evidence_index::build::FORMAT_REVISION;
+use pcap_evidence_index::receipt::Receipt;
 use pcap_evidence_testkit::packet::{Ethernet, Ipv4, Udp};
 use pcap_evidence_testkit::scratch;
 
 /// Every format revision since the pin began, with its corpus fingerprint.
 const REVISIONS: &[(u32, &str)] = &[(
-    2,
-    "4d3ad9c40b6f953d92412c90d91f171f26877e3e193dccc1fcc6b05380442eb7",
+    3,
+    "32d3f685978d475ba3ba89e4368d523053294e56de5ce827ccf5cc4bc79dac08",
 )];
+
+/// The receipt's members but `run`, `format_revision` and `implementation`,
+/// one `name=value` line each, and their SHA-256.
+fn fingerprint(receipt: &str) -> (String, String) {
+    let receipt = Receipt::parse(receipt).unwrap();
+    let mut members = String::new();
+    for name in receipt.keys("").unwrap() {
+        if !matches!(name, "run" | "format_revision" | "implementation") {
+            members.push_str(&format!("{name}={}\n", receipt.raw(name).unwrap()));
+        }
+    }
+    (hex::encode(&sha256::digest(members.as_bytes())), members)
+}
 
 fn corpus() -> Vec<Vec<u8>> {
     let (c, s) = ((A, 40_000), (B, 80));
@@ -48,16 +67,9 @@ fn corpus() -> Vec<Vec<u8>> {
 fn the_outputs_of_a_fixed_corpus_are_pinned_to_the_format_revision() {
     let root = scratch!("revision");
     let indexed = run(&root, "corpus", &pcap(&corpus()), &config("v1")).unwrap();
-    let mut outputs = String::new();
-    for output in indexed.receipt.array_at("outputs") {
-        outputs.push_str(output.str_at("name"));
-        outputs.push(' ');
-        outputs.push_str(output.str_at("sha256"));
-        outputs.push('\n');
-    }
-    let fingerprint = hex::encode(&sha256::digest(outputs.as_bytes()));
+    let (fingerprint, members) = fingerprint(&indexed.built.receipt);
     for pair in REVISIONS.windows(2) {
-        assert!(pair[0].0 < pair[1].0 && pair[0].1 != pair[1].1);
+        assert!(pair[0].0 < pair[1].0, "revisions ascend");
     }
     let &(revision, pinned) = REVISIONS.last().unwrap();
     assert_eq!(
@@ -68,7 +80,7 @@ fn the_outputs_of_a_fixed_corpus_are_pinned_to_the_format_revision() {
         fingerprint,
         pinned,
         "the outputs changed: bump FORMAT_REVISION and append ({}, \"{fingerprint}\") to \
-         REVISIONS\n{outputs}",
+         REVISIONS\n{members}",
         FORMAT_REVISION + 1
     );
 }

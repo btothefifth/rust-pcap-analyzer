@@ -1,5 +1,6 @@
-//! Long-lived TCP connections: a session follows its sequence frontier, not
-//! the reconstruction span around its first byte.
+//! Long-lived TCP connections: a session covers the sequence extent it has
+//! carried, from its first byte to its frontier, not the reconstruction span
+//! around its first byte.
 use crate::support::*;
 use pcap_evidence_testkit::scratch;
 
@@ -74,9 +75,10 @@ fn the_frontier_crosses_sequence_wraparound() {
 }
 
 /// At a 4 KiB span: segments swapped in pairs, a retransmission 1,000 bytes
-/// behind the frontier, and one about 9,900 bytes behind it.
+/// behind the frontier, one of the first data segment about 9,900 bytes
+/// behind it, and a segment 5,000 bytes before the first byte.
 #[test]
-fn out_of_order_and_delayed_retransmissions_follow_the_frontier() {
+fn out_of_order_and_delayed_retransmissions_stay_within_the_extent() {
     let root = scratch!("long-reorder");
     let mut config = config("v1");
     config.max_stream_span = 4_096;
@@ -89,21 +91,59 @@ fn out_of_order_and_delayed_retransmissions_follow_the_frontier() {
     frames.insert(80, near);
     let far = tcp(C, S, 1_001, 77_001, PSH_ACK, &[0x5a; 100]);
     frames.insert(105, far);
+    let before = tcp(
+        C,
+        S,
+        1_001u32.wrapping_sub(5_000),
+        77_001,
+        PSH_ACK,
+        &[0x5a; 100],
+    );
+    frames.insert(106, before);
     let indexed = run(&root, "reorder", &pcap(&frames), &config).unwrap();
     assert_eq!(indexed.sessions.len(), 1);
-    // The far retransmission (frame 106) is outside every window: an explicit
-    // coverage limitation, never a guess.
+    // Only the segment from before the first byte, by more than the span, is
+    // outside the extent: an explicit coverage limitation, never a guess.
     assert_eq!(
         indexed.reasons(),
-        [(106, "sequence_outside_known_generations".to_owned())]
+        [(107, "sequence_outside_known_generations".to_owned())]
     );
-    let expected: Vec<u64> = (1..=frames.len() as u64).filter(|f| *f != 106).collect();
+    let expected: Vec<u64> = (1..=frames.len() as u64).filter(|f| *f != 107).collect();
     assert_eq!(indexed.frames_of(&indexed.sessions[0]), expected);
 }
 
+/// A connection is reset and its tuple reused with an ISN inside the first
+/// connection's extent; then a delayed retransmission of the first
+/// connection arrives. It lies within both generations' extents, so it is
+/// ambiguous between them, never the second session's.
+#[test]
+fn a_delayed_retransmission_after_reuse_is_never_the_later_sessions() {
+    let root = scratch!("long-reset-reuse");
+    let mut config = config("v1");
+    config.max_stream_span = 4_096;
+    let mut frames = bulk(1_000, 100, 100);
+    frames.truncate(103);
+    frames.push(tcp(C, S, 11_001, 77_001, RST, b""));
+    let reset = frames.len() as u64;
+    frames.extend(bulk(1_989, 3, 10));
+    frames.push(tcp(C, S, 2_001, 77_001, PSH_ACK, &[0x5a; 100]));
+    let late = frames.len() as u64;
+    let indexed = run(&root, "reset", &pcap(&frames), &config).unwrap();
+    assert_eq!(indexed.sessions.len(), 2);
+    let first: Vec<u64> = (1..=reset).collect();
+    assert_eq!(indexed.frames_of(&indexed.sessions[0]), first);
+    assert!(!indexed.frames_of(&indexed.sessions[1]).contains(&late));
+    let reasons = indexed.reasons();
+    assert!(
+        reasons.contains(&(late, "ambiguous_tcp_generation".to_owned())),
+        "{reasons:?}"
+    );
+}
+
 /// A tuple reused after a long first generation: a far ISN is a separate
-/// session; an ISN near the first generation's frontier (but far from its
-/// first byte) is ambiguous between the two, and is never merged into it.
+/// session; an ISN near the first generation's frontier, or in the middle of
+/// its extent (far from both its first byte and its frontier), is ambiguous
+/// between the two, and is never merged into it.
 #[test]
 fn an_advanced_frontier_never_merges_a_reused_tuple() {
     let mut config = config("v1");
@@ -113,6 +153,7 @@ fn an_advanced_frontier_never_merges_a_reused_tuple() {
     for (label, isn, ambiguous) in [
         ("far", frontier + 100_000, false),
         ("near", frontier + 500, true),
+        ("middle", 6_000, true),
     ] {
         let root = scratch!("long-reuse");
         let mut frames = first.clone();
@@ -173,4 +214,32 @@ fn provisional_fin_positions_hold_at_their_limit_and_fail_one_past_it() {
     assert_eq!(error.field, "index_tcp_provisional_fins");
     assert_eq!(error.offset, 5, "the frame that exceeded the bound");
     assert_nothing_published(&root.join("over"));
+}
+
+/// A direction that has moved more than half the sequence space keeps its
+/// extent through a retransmitted SYN: a retransmission from the middle of
+/// what it carried is still its own.
+#[test]
+fn a_repeated_syn_keeps_an_extent_beyond_half_the_sequence_space() {
+    let root = scratch!("long-repeated-syn");
+    let mut config = config("v1");
+    let span: u32 = (1 << 30) - 1;
+    config.max_stream_span = span as usize;
+    let server = 77_000;
+    let data = [0x5a; 100];
+    // Each segment lies just inside a span past the frontier: after four,
+    // the client has moved about three quarters of the sequence space.
+    let at = |k: u32| 1_001u32.wrapping_add(k.wrapping_mul(span - 1_000));
+    let mut frames = vec![
+        tcp(C, S, 1_000, 0, SYN, b""),
+        tcp(S, C, server, 1_001, SYN_ACK, b""),
+        tcp(C, S, 1_001, server + 1, ACK, b""),
+    ];
+    for k in 0..4 {
+        frames.push(tcp(C, S, at(k), server + 1, PSH_ACK, &data));
+    }
+    frames.push(tcp(C, S, 1_000, 0, SYN, b""));
+    frames.push(tcp(C, S, at(2), server + 1, PSH_ACK, &data));
+    let indexed = run(&root, "resyn", &pcap(&frames), &config).unwrap();
+    one_session(&indexed, frames.len());
 }

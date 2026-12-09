@@ -33,13 +33,19 @@ What a run holds at once, each bounded by a setting:
 | predecessor links kept after a ledger cut | `--max-sessions`; an older link is forgotten and counted in the receipt |
 | IP fragment payload the core holds for reassembly | `--fragment-bytes` across all contexts (each of the `--tunnel-contexts` gets an equal share), with the core's set and per-set limits |
 | the frame number and time of each fragment held, one map entry each | the same fragment limits: a held fragment carries at least one payload byte |
-| sort items while they are pushed (session frames, unassigned frames, ended sessions) | `--sort-memory`, a third to each of the three sorts; a sort spills a run to disk when its share is full |
-| sort merges | the same share: each run a merge reads is charged a read buffer (512 bytes to 64 KiB), the largest item sorted and a 256-byte slot, so a merge takes as many runs as the share allows, at most 64. Runs of one level are merged into one run of the next as soon as there are that many, so the runs held at once grow with the logarithm of the items. A sort that spills without room to merge two runs fails with `index_sort_memory` |
+| sort items while they are pushed (session frames, unassigned frames, ended sessions) | `--sort-memory`, a third to each of the three sorts. A share is charged every payload byte and every 48-byte slot its buffer has allocated, used or not, plus room for one more item as large as any so far (the one being pushed when the buffer spills); the buffer grows only within that and is released when it spills a run to disk |
+| sort merges | the same share: each run a merge reads is charged a read buffer (512 bytes to 64 KiB), the largest item sorted and a 256-byte slot, and the merge two more largest items (the one in flight while the next is read, and the one being pushed or last returned), so a merge takes as many runs as the share allows, at most 64. Runs of one level are merged into one run of the next as soon as there are that many, so the runs held at once grow with the logarithm of the items. A sort that spills without room to merge two runs fails with `index_sort_memory` |
 | the frame-partition check | two thirds of `--sort-memory` for a sort of the assigned frames, which runs after the session sorts are done, and one frame from each of three streams |
 | metadata entries of the range index | `--metadata-records` |
 
 Beyond these, a run holds fixed buffers: 64 KiB for each file it reads in
-sequence and the standard 8 KiB for each file it writes. Disk is bounded by
+sequence and the standard 8 KiB for each file it writes, a sort's run files
+included, and 24 bytes for each sort run on disk. An item larger than every
+earlier item of its sort can exceed the share once, by the difference. Live
+allocations were measured outside the test suite with a counting allocator
+(the workspace forbids `unsafe`, which one needs): with 64 KiB items, tiny
+items and mixed ones, a sort's peak stayed within its share plus about
+8.5 KiB, the writer's buffer and the run list. Disk is bounded by
 `--work-bytes`, which counts sort runs (the partition check's included, 20
 bytes per assigned frame when it spills) and every output file together. There
 is no single byte budget for memory: the session bound is a count, and a
@@ -87,10 +93,16 @@ that wrote the run, for provenance, and is not part of the key.
   binding, the sealed range index (its seal recomputed) and the receipt. Each
   output's length and SHA-256 must match the receipt, and the receipt's counts
   of assigned frames, unassigned frames and session records must match the
-  outputs. A run that fails any of these is refused with `invalid_index` and
-  left as it is, never rebuilt or replaced. Two runs that race publish once:
-  the second rename fails, and the loser verifies the winner's directory the
-  same way. The receipt is deterministic; it holds no time or run id.
+  outputs. The receipt's `sessions` must hold exactly its five counts, each a
+  decimal string. A run that fails any of these is refused with
+  `invalid_index` and left as it is, never rebuilt or replaced. Two runs that
+  race publish once: the second rename fails, and the loser verifies the
+  winner's directory the same way. One exception: the rename replaces an
+  empty directory, so an empty directory that something other than a build
+  creates at `runs/<run>` after the run looked for it is replaced by the
+  complete run rather than refused. A rename that refuses to replace needs a
+  platform call the index cannot make without `unsafe` code, which the
+  workspace forbids. The receipt is deterministic; it holds no time or run id.
 - **What verification trusts.** It finds a run that was damaged, truncated,
   partly deleted or mixed with another run's files. It trusts the receipt:
   whoever can rewrite the receipt together with every output it names is not
@@ -102,7 +114,12 @@ that wrote the run, for provenance, and is not part of the key.
   fails with `source_mismatch`, field `object_version`, and publishes nothing.
   The binding is durable before any run of the version is published, so a
   published run whose binding is missing is refused with
-  `object_version_binding`.
+  `object_version_binding`. Nor is a version whose binding is missing bound
+  again: before it binds a version, a build reads every published run's
+  receipt and refuses with `object_version_binding` when one indexes that
+  version, or when one has no readable receipt and so might. Two first builds
+  of one version race on the link itself: one binds, and the other is checked
+  against it.
 
 ## Recovery
 
@@ -113,9 +130,10 @@ from each; tests kill a child process at every step and rerun.
 | Killed after | What is on disk | The next build |
 | --- | --- | --- |
 | the outputs are written | a stale `work/<id>` | builds the run again |
-| the binding is linked and synced | the binding and a stale `work/<id>` | checks the binding, then builds the run again |
+| the binding is linked | the binding, possibly not yet durable, and a stale `work/<id>` | checks the binding and syncs it, then builds the run again |
+| the binding is synced | the binding and a stale `work/<id>` | checks the binding, then builds the run again |
 | the outputs and their directory are synced | the same | the same |
-| the rename into `runs/` | the run, possibly not yet durable, and a stale `work/<id>` | verifies the run and reuses it |
+| the rename into `runs/` | the run, possibly not yet durable, and a stale `work/<id>` | verifies the run, syncs `runs/` and `versions/`, and reuses it |
 | the rename is synced | the run and a stale `work/<id>` | verifies the run and reuses it |
 
 A build that fails with an error, rather than being killed, removes its own
@@ -124,7 +142,12 @@ build is running under the root, and removing it changes nothing. A run that
 was renamed but not synced may be lost on power failure; the binding then
 remains, and the next build of the same bytes builds the run again. A rename
 that succeeds but whose sync fails reports the error; the next build verifies
-the run it finds.
+the run it finds. Every reuse syncs `runs/` and `versions/` before it returns,
+and a build syncs the parent of every directory it creates (the root, `runs/`,
+`versions/`, `work/`), so what a reuse reports is durable whichever build
+stopped before its sync. A process exit loses nothing the kernel already
+holds, so the tests show recovery from each step; durability across power
+loss follows from the syncs and is not simulated.
 
 ## Sessions
 
@@ -136,22 +159,31 @@ the run it finds.
   the tracker's flows packet by packet.
 - **Long connections.** The tracker measures sequence plausibility from each
   generation's anchor, because it bounds what it can reconstruct. The index
-  keeps no payload, so it measures from each direction's frontier, the
-  furthest stream end seen, which advances with the connection
+  keeps no payload, so it measures from each direction's extent: everything
+  from its anchor (its SYN origin, or its first data sequence) to its
+  frontier, the furthest stream end seen, which advances with the connection
   (`SequenceWindow::Frontier`). A connection moves any number of bytes, across
-  sequence wraparound, and stays one session; `--stream-span` bounds only how
-  far a segment may sit from the frontier. A retransmission or reordered
-  segment more than that behind the frontier is unassigned as
-  `sequence_outside_known_generations`, and a reused tuple whose sequence
-  numbers fall within that distance of the old frontier is ambiguous; neither
-  is merged into a session.
+  sequence wraparound, and stays one session, and a retransmission of
+  anything it carried, however long ago, stays plausible for it.
+  `--stream-span` bounds only how far a segment may sit outside the extent:
+  one further than that is unassigned as `sequence_outside_known_generations`.
+  Only the first SYN of a direction sets its origin; a repeated SYN keeps the
+  distance already covered. A reused tuple whose sequence numbers fall within
+  an earlier generation's extent, or within the span of it, is ambiguous
+  between the generations, as is a late retransmission of the earlier one
+  that arrives after the reuse; neither is merged into a session. Once a
+  direction has carried 2^32 bytes less twice the span, its extent covers
+  every sequence number, and every later segment on the tuple that a new
+  generation could also own is ambiguous until the long generation ends.
 - **Ambiguity.** A segment more than one generation could own is unassigned
   as `ambiguous_tcp_generation`, and its record names every candidate in
   `candidate_sessions`. Each candidate's session record counts such frames in
-  `ambiguous_frames`, so a consumer that starts from a session can find them:
-  scan the unassigned frames from the session's `first_frame` for records
-  naming its identity, until `ambiguous_frames` are found. They are never in
-  any session's frames.
+  `ambiguous_frames` and gives the earliest in `ambiguous_first_frame`, so a
+  consumer that starts from a session can find them: scan the unassigned
+  frames from `ambiguous_first_frame` for records naming its identity, until
+  `ambiguous_frames` are found. That frame can precede the session's own
+  `first_frame`, when the ambiguous unit is a datagram whose first fragment
+  arrived earlier. They are never in any session's frames.
 - **UDP, ICMP, ICMPv6 and SCTP.** One session per tuple at a time, keyed by
   ports. ICMP is keyed by the ports Community ID hashes it as: a message type
   and its counterpart's type, so an echo request and its reply are one
@@ -222,10 +254,13 @@ The receipt lists these under `limitations`:
   direction, the tracker re-checks that data against the SYN; the index keeps
   no data and cannot. The session records `tcp.late_syn_after_data: true` and
   the receipt counts them.
-- `tcp_segments_beyond_the_span_of_the_frontier_unassigned`: a segment more
-  than `--stream-span` from its direction's frontier, such as a retransmission
-  that far behind, is unassigned rather than placed; a reused tuple within that
-  distance is ambiguous rather than a new session (see Long connections).
+- `tcp_segments_beyond_the_span_of_the_extent_unassigned`: a segment more
+  than `--stream-span` outside its direction's extent, such as one from before
+  the first byte the index saw, is unassigned rather than placed.
+- `tcp_reuse_within_an_extent_ambiguous`: a reused tuple whose sequence
+  numbers fall within an earlier generation's extent, or within the span of
+  it, is ambiguous rather than a new session, and after a direction has
+  carried nearly 2^32 bytes every reuse is (see Long connections).
 - `tcp_clock_reversal_not_reconciled`: a tuple that ended idle by time is
   gone; if packet time then runs backwards, the tracker could still find the
   old generation active, and the index starts a new one.

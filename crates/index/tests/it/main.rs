@@ -1,4 +1,5 @@
 mod build;
+mod cli;
 mod community_id;
 mod crash;
 mod long;
