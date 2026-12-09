@@ -73,10 +73,13 @@ root, never from a path written in the export.
 1. Candidates are committed `session-record.v1` records in the investigation
    snapshot's input revision set (#18) whose capture point is the mapped
    sensor.
-2. Transport and the unordered endpoint pair must match, and so must VLANs
-   when the record states them. Community ID must match when both sides carry
-   one; an equal tuple with another Community ID (usually another seed) is
-   excluded as `community_id_disagrees`.
+2. Transport and the unordered endpoint pair must match. So must each other
+   component of the session's packet scope (#8) that the record states: the
+   logical interface (through the sensor map), the VLAN path and the tunnel
+   path. A component the record omits is not compared, so sessions that differ
+   only in it are all candidates (`ambiguous`). Community ID must match when
+   both sides carry one; an equal tuple with another Community ID (usually
+   another seed) is excluded as `community_id_disagrees`.
 3. The external interval, widened by its stated precision and a declared
    tolerance, must overlap the session's first and last exact timestamps. A
    session without exact times stays a candidate marked `time_unresolved`, as
@@ -86,16 +89,23 @@ root, never from a path written in the export.
 |---|---|
 | `linked` | exactly one candidate |
 | `ambiguous` | more than one; every candidate is listed |
-| `no_candidate` | with a reason: `sensor_unmapped`, `capture_not_imported`, `outside_snapshot`, `packets_not_retained` |
+| `no_candidate` | with a reason: `sensor_unmapped`, `capture_not_imported`, `outside_snapshot`, `packets_not_retained`; never with candidates |
 | `unsupported` | the external schema version or record type is not supported |
+
+An unmapped sensor has no capture point, so rule 1 admits no session and the
+outcome is `no_candidate` with `sensor_unmapped`. To help the operator map the
+sensor, the result lists the sessions from every capture point that pass rules
+2 and 3 in a separate `unscoped_suggestions` field. A suggestion is never a
+candidate or a link, and it counts against the candidates-per-record budget.
 
 Each link records its basis: the keys compared, the tolerance, and both raw
 times with the normalization applied (#11's rule). The same Community ID on a
 reused tuple at another time or on another sensor is excluded with its reason.
-On another VLAN (VLANs are not in the hash) it is excluded when the record
-states its VLAN, and listed as a second candidate (`ambiguous`) when not. When
-an external record states packet or byte counts that differ from the session's,
-the link says `count_differs`; nothing is reconciled.
+On another logical interface, VLAN path or tunnel path (none of them is in the
+hash) it is excluded when the record states that component, and listed as
+another candidate (`ambiguous`) when not. When an external record states
+packet or byte counts that differ from the session's, the link says
+`count_differs`; nothing is reconciled.
 
 ## Evidence export and pivot links
 
@@ -112,15 +122,19 @@ the link says `count_differs`; nothing is reconciled.
   exactly; a checked-in table lists each lost or unmapped field per format.
 - **Third-party names:** Zeek or Arkime field names are used only for fields
   #15 or #11 established with real parity evidence. Fixture equality is not
-  such evidence.
+  such evidence. Third-party equivalence (#11, #15 and this note) does not gate
+  the first local release.
 - **Links** (`evidence-link.v1`, working id): workspace or case, investigation
   snapshot (#18), and the identity of a session, transaction or evidence
   reference. One snapshot can name several chains, so a link never relies on a
   bare revision number.
-  A link resolves only through committed artifacts (#7's cursor and receipts,
-  #9's committed projection), never through a search document alone, a file
-  path or a URL. It is served on loopback with the existing token, Host and
-  Origin checks.
+  A link resolves only through committed receipts (#6, #7), sealed artifacts
+  (range indexes, export manifests) and #20's committed analysis manifests.
+  It never resolves through a search projection (#8, #9, #19), a file path or
+  a URL, so deleting or rebuilding a projection changes no link. A link
+  presented under another snapshot than its own is refused with
+  `snapshot_mismatch` (#18). It is served on loopback with the existing token,
+  Host and Origin checks.
 
 ## Fixtures
 
@@ -131,11 +145,19 @@ pins; Zeek `conn.log` and `modbus.log` JSON rows with `community_id`, shaped by
 capture point.
 
 Decoys share a Community ID with a linked record: a reused tuple later, another
-sensor, another VLAN. Edge cases: a record outside every imported member,
-unassigned frames, a duplicated packet that makes counts differ, Zeek's
-fractional-second times against nanosecond local times, an unknown external
-field, and a newer external export version. As in #17, each decoy is excluded
-under the full rule and included when only its excluding key is dropped.
+sensor, another logical interface at the same capture point, another VLAN, and
+another tunnel path. Each scope decoy is excluded when the external record
+states that component and listed as `ambiguous` when it omits it. An unmapped
+sensor gives `no_candidate` with `sensor_unmapped`, no candidates, and the
+matching sessions in `unscoped_suggestions`. A pivot link made under one
+snapshot and opened under another gives `snapshot_mismatch`, and every link
+resolves the same with the search projections removed.
+
+Edge cases: a record outside every imported member, unassigned frames, a
+duplicated packet that makes counts differ, Zeek's fractional-second times
+against nanosecond local times, an unknown external field, and a newer external
+export version. As in #17, each decoy is excluded under the full rule and
+included when only its excluding key is dropped.
 
 ## Open decisions
 
@@ -143,8 +165,9 @@ under the full rule and included when only its excluding key is dropped.
    and #15 (recommended), or Rust beside the snapshot label matcher.
 2. **Time tolerance:** none beyond the stated precision by default
    (recommended); an operator value is recorded in each link's basis.
-3. **Unmapped sensors:** list candidates from every capture point, unlinked
-   (recommended), or refuse the record.
+3. **Unmapped sensors:** `no_candidate` with unlinked `unscoped_suggestions`
+   from every capture point (recommended, and the rule above), or refuse the
+   record.
 4. **The `--labels` TSV:** keep it unchanged as a single-capture tool
    (recommended).
 
