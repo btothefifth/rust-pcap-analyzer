@@ -18,9 +18,12 @@ No code builds nodes, edges or operator labels. The inputs exist:
   stored for correlation and is never part of an identity.
 - **`initiator` is the first observed sender**, not a proven client: the
   ledger sets it to the direction of the unit that started the session
-  (`crates/index/src/ledger.rs`). Only a TCP record with `midstream: false`
-  (the generation began with an observed opening SYN) can support more;
-  simultaneous opens and `late_syn_after_data` need their own tests.
+  (`crates/index/src/ledger.rs`). A TCP record with `midstream: false` shows
+  that the generation began with an observed SYN, not who opened it: a normal
+  handshake and a simultaneous open both give `syn_observed` true on both
+  sides and `midstream: false`. Telling them apart needs replay: the history
+  engine marks the second SYN of a simultaneous open
+  `simultaneous_open_candidate`.
 - **Typed observations.** Modbus messages carry the unit ID, and #21's
   projection carries the device (server endpoint and unit ID, #14's scope),
   function and space.
@@ -61,9 +64,16 @@ An edge connects two observed endpoints:
   under that snapshot. Drill-down returns those session identities, then
   #21's transaction rows, then #13's evidence, all under the same snapshot; a
   link opened under another snapshot is refused with `snapshot_mismatch`.
-- **Direction:** each edge states `initiator_basis`: `opening_syn`,
-  `first_observed_sender`, or `unknown` when its sessions disagree. A midstream
-  session never makes a client claim.
+- **Direction:** each edge states `initiator_basis`. From #6's records alone
+  every session gives `first_observed_sender`, and for TCP that holds for a
+  normal handshake, a simultaneous open, a midstream start and a late SYN
+  after data alike. A session gives `opening_syn` only when a replay (#20)
+  shows, in the history engine's decisions, its generation starting at the
+  initiator's SYN (`observed_syn_generation_boundary`) and no
+  `simultaneous_open_candidate`. A midstream session never gives
+  `opening_syn`. An edge whose sessions name the same initiator takes the
+  weakest basis among them; an edge whose sessions name different initiators
+  gives `unknown`.
 
 ## Operator annotations
 
@@ -80,6 +90,11 @@ with it.
 - A rename is a new revision. A case view pinned to the earlier revision
   renders exactly as before, and rollback selects an earlier revision without
   deleting the later one.
+- **Retention (#19).** An annotation revision that a retention pin holds,
+  through a case revision or a pinned snapshot, cannot be deleted: deletion is
+  refused with `pinned_by_case`. A case finding that shows a label, role or
+  asset join lists the `annotations` category in its dependency closure, so an
+  exported topology view travels with the revision it was drawn under.
 
 ## Filters and gaps
 
@@ -105,6 +120,11 @@ with it.
   the investigation snapshot digest (which fixes the revisions and the
   annotation revision), filters and overflow. The loopback route and
   #18's command line call one function, so their IDs and counts agree.
+- **Projection identity.** The topology is a derived projection. Its schema
+  version and builder digest are among the snapshot's projection identities
+  (#18), and it records its own manifest with the snapshot digest and the
+  analysis identity. It is never pinned (#19); a case carries what a finding
+  cites, and the topology is rebuilt from pinned inputs when needed.
 - **Large graph:** generated directly as synthetic session records (no
   capture), which tests budgets and top-N with a small disk footprint.
 - **Profile A (mandatory):** the existing workbench plus the graph view, over
