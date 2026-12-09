@@ -49,17 +49,18 @@ A package is one archive with `case-manifest.v1` (working id) and its members:
 | Member | From |
 |---|---|
 | case manifest | this feature |
-| query and result IDs | the workspace (#18) |
+| investigation snapshot, query and result IDs | the workspace (#18) |
 | receipts and, within a size limit, range indexes | #6, #7 |
 | session exports: PCAPNG plus `session-export-manifest.v1` | #8 |
 | replay output and transaction evidence bundles | #8, #13 |
 | register maps, by identifier, version and SHA-256 | #14 |
 | case notes | the investigator, as a separate member |
 
-The manifest pins the workspace manifest digest, the query, the chain revision,
-the receipt digests, the analyzer executable's SHA-256 and profile digest, the
-maps, every evidence reference digest, and the inventory (path, length,
-SHA-256 of each member's uncompressed bytes).
+The manifest pins the workspace manifest digest, the investigation snapshot
+(#18) with the query and result IDs bound to it, the receipt digests, the
+analyzer executable's SHA-256 and profile digest, the maps, every evidence
+reference digest, each finding's dependency closure (below), and the inventory
+(path, length, SHA-256 of each member's uncompressed bytes).
 
 **Two coordinate systems.** Each included record keeps its physical source
 coordinates (store, key, version ID, record offset, original frame) from #8's
@@ -87,6 +88,75 @@ nothing else. Decoded values, addresses, timing, sizes and hashes of short
 ranges remain and can be sensitive. Every export says so, and sharing outside
 the workspace's owner needs an explicit acknowledgement, as the research export
 already requires for raw captures.
+
+## Case dependency closure
+
+Selected field bytes alone may not justify a finding. A read address comes
+from pairing, a value from a conflict decision, an interpretation from a map
+choice, and an absence from coverage. Every finding in the manifest therefore
+lists its dependencies by category and states its **case dependency closure**:
+
+| Category | What it is | Needed for |
+|---|---|---|
+| `cited_records` | the records holding the cited spans, with their range index entries | record verification |
+| `session_records` | every record of the session export the derivation read (#8) | re-running the derivation |
+| `pairing` | the request and response units, the correlator verdict and its pairing basis (`direct_wire_field`, `pairing_read_mapping`, ...) | a paired value or address |
+| `conflict` | every captured copy of the overlapping bytes, and the conflict outcome | a value from retransmitted bytes |
+| `coverage` | the export manifest's boundaries with their kinds (`informational`, `reconstruction-limiting`, `pairing-limiting`, #8), committed gaps (#7), and #22's quality view rows for the finding's logical observation scope | an absence or a gap |
+| `map` | the map's bytes, version and the selection basis (scope, validity) (#14) | an interpretation |
+| `analysis` | the analysis identity from the snapshot: engine SHA-256, profile digest | reproduction |
+
+Each applicable category is `included` (its bytes are in the package),
+`referenced` (named by digest or object version; the receiver must read it) or
+`absent`. The closure is one of:
+
+- **`reproducible`:** every applicable category is included or referenced. The
+  engine executable is always referenced, never packaged, so reproduction
+  still needs it registered on the receiver (#20); without it the result is
+  `reproduction_unavailable`, not a failure of the case.
+- **`selected_records`:** only `cited_records` are present. The receiver can
+  verify the selected records' bytes and the derived digests. It cannot
+  re-derive the pairing, conflict outcome, map choice or coverage, and the
+  verification result says so per finding.
+
+The verifier recomputes each finding's closure from the inventory. A manifest
+that claims `reproducible` while an applicable category is absent is refused
+with `closure_claim_unsupported`, naming the category. A self-contained export
+defaults to `reproducible`; `selected_records` is an explicit choice, for
+example to keep a package small.
+
+## Retention pins
+
+Several deleters act on a workspace: #20's cache eviction, #9's search
+compaction and superseded-index removal, #7's retention of superseded
+revisions, source cleanup of object versions, and case deletion. They follow
+one rule, owned here because a retained case is what they must not break.
+
+- **A retention pin** is a create-only record held by a case revision. It names
+  the case's investigation snapshot and every dependency its findings list as
+  `included` or `referenced` at export: object versions, version bindings,
+  receipts, range indexes and checkpoints (#6, #7), the superseded revision
+  they belong to, replay results by key (#20), map versions (#14) and the
+  annotation revision (#23).
+- **Every deleter checks pins first.** A pinned item is kept and the outcome
+  `retained_pinned_by_case` is recorded with the pin's case revision. Source
+  cleanup of a pinned object version is refused with `pinned_by_case`.
+- **Projections are not pinned.** A search projection, transaction projection
+  or quality view is disposable; a case resolves through receipts and sealed
+  artifacts, never through search documents (#8, #9). Compaction may remove or
+  merge any projection. A package carries the quality view rows a finding
+  cites as its own members. A pinned query that needs a projection rebuilds it
+  from the pinned inputs, and #9's projection manifest says whether a rebuilt
+  projection represents the same input set.
+- **Release is explicit.** Only a recorded case retention action releases a
+  pin (`released_by_policy`), listing the dependencies it unpinned. If a later
+  deletion removes one of them, verifying that case revision reports
+  `dependency_missing` with the item and downgrades its closure; it never
+  silently loses a dependency.
+- **Packages are independent.** A self-contained package carries its
+  `included` dependencies, so no workspace deletion changes what it verifies.
+  Pins protect the workspace copy of a case and the `referenced` dependencies
+  of a references-only package.
 
 ## Verification reports layers, not one verdict
 
