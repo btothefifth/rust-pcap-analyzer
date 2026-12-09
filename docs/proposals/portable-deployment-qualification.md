@@ -44,6 +44,25 @@ figures into [STATUS](../STATUS.md#measured), and this file is deleted.
   project storage outside the checkout. This checkout, with its build trees,
   measured about 7.5 GB (apparent size) when this note was written.
 
+## Evidence tiers and release scope
+
+Three tiers, each reported on its own and never substituted for another:
+
+1. **Native acceptance (profile A), mandatory.** The gate on one machine, with
+   checked-in fixtures and no network. Every change passes it.
+2. **Real local-service qualification (profile B).** The qualification script
+   against real services on loopback, recorded with their image digests. It is
+   evidence about those services on that machine, not a gate.
+3. **Cloud endpoint qualification (profile C), later.** The same suite against
+   a real versioned bucket and search endpoint. Neither of the first two tiers
+   stands in for it.
+
+The first local release needs tier 1 only: the demo path below, natively.
+Profile B, the larger benchmarks and cloud qualification do not gate it. The
+demo calls none of the extensions (natural-language answers #25, multi-sensor
+correlation #27, baselines #28, live analysis #12 and #16), and their
+qualification is not part of the mandatory tier.
+
 ## Two entry points, kept apart
 
 1. **A one-command demo**, profile A only: a temporary directory, the
@@ -65,11 +84,13 @@ script. Its cases:
 - a stale publisher (#9's marker compare-and-swap);
 - compaction and reconciliation;
 - source quarantine after a failed record verification (#8);
-- reads pinned to an older chain revision (#7).
+- reads pinned to an older investigation snapshot (#18), whose input revision
+  set names an older chain revision (#7).
 
 Results are compared after normalization: query result identities, coverage
-statements and verified bytes must be equal. Physical identifiers (index names,
-version IDs, ETags) may differ and are not compared.
+statements, verified bytes and investigation snapshot identities must be equal.
+Physical identifiers (index names, version IDs, ETags) may differ and are not
+compared; projection manifests (#9) are compared with them removed.
 
 **Capabilities are probed, not assumed.** Before the suite, the script checks
 the backend for an atomic alias request that fails when a remove names a
@@ -82,18 +103,19 @@ is local-service evidence, not proof of the cloud service's behaviour.
 
 `migration-manifest.v1` (working id) lists every immutable item: object
 versions with their version bindings, receipts, sealed artifacts, chain
-cursors, workspace manifests and case packages. Per item it records the source
-locator, the destination locator, length and SHA-256.
+cursors, workspace manifests and case packages. It includes every item inside a
+case dependency closure (#19) or under a retention pin (#19, #20); a pinned item
+missing from the manifest blocks activation. Per item it records the original
+identity, the destination locator, length and SHA-256.
 
 1. Copy each item create-only to a fresh backend. Originals are never moved
    or changed.
-2. Verify every copy and the source mapping before activation. A destination
-   store assigns its own version IDs, so evidence keeps naming the original
-   identity and resolves through the verified mapping; nothing historical is
-   rewritten.
+2. Verify every copy and write its locator mapping (below) before activation.
+   A single mismatch blocks activation and names the item.
 3. Activate by moving the workspace's backend selection (#18's manifest
    pointer).
-4. Rebuild projections from the committed artifacts and compare normalized
+4. Rebuild projections from the committed artifacts, never by indexing the
+   destination objects under their own identities, and compare normalized
    query outputs with the source backend.
 5. Re-export each prior case and compare its manifest digest (#19).
 6. Roll back by moving the pointer back; the source backend is untouched.
@@ -101,11 +123,60 @@ locator, the destination locator, length and SHA-256.
 Backup and restore are the same procedure to a backup location and back into a
 fresh workspace.
 
-**Identity hazard.** #6's session identity includes the capture point, which
-defaults to the object identity. Re-indexing a migrated object under its new
-identity would therefore change session identities. Migration rebuilds
-projections from committed artifacts, never by re-indexing, and the demo
-declares capture points explicitly.
+## Identity-preserving migration
+
+**Definition.** A migration is identity-preserving when copying bytes to a
+different store, key or version changes where they are read from and nothing
+they are called. Every identity minted before the migration keeps its value:
+object identities and their version bindings, capture points and epochs,
+session identities, receipt keys, evidence references, investigation snapshots
+(#18), case manifest digests and case dependency closures (#19). Each resolves
+through a verified locator mapping. Nothing historical is regenerated from the
+destination's names.
+
+**Why #6 makes this matter.** #6 indexes a lone capture as a one-member chain
+whose capture point is the declared object identity (store, key, version ID) and
+whose epoch is the object's source SHA-256. The session identity hashes the
+capture point, and the receipt key includes the same declared object identity. A
+destination store assigns its own key or version ID. Indexing the copied object
+under that new identity would give every session of the capture a new identity,
+even though the bytes and SHA-256 are unchanged, and evidence references, case
+manifests and pivot links (#26) would name identities nothing resolves. An
+explicit `--capture-point` avoids this only for captures that declared one.
+
+**Locator mapping** (`locator-mapping.v1`, working id), one entry per migrated
+object:
+
+- the original object identity (store, key, version ID), which stays the
+  object's name;
+- the destination locator (store, key, version ID) as the destination assigned
+  it;
+- length and source SHA-256, equal to the original version binding's;
+- the digest of the migration manifest that produced it.
+
+Rules:
+
+1. An entry is usable only after the copy's length and SHA-256 match the
+   original version binding. A mismatching entry is refused; one original
+   identity never maps to two digests (#6's version binding rule).
+2. Reads start from the original identity: look up the entry, read the
+   destination, and verify as today (#8 checks each range read against the
+   range index). A destination locator is never written into an identity, a
+   receipt or an evidence reference.
+3. Mappings compose to the original. Migrating a migrated object maps the
+   original identity to the newest locator; an intermediate locator never
+   becomes an original.
+4. Re-indexing after a migration (for example under a new analyzer profile)
+   takes the capture point and declared object identity from the original
+   identity in the mapping, so session identities stay equal. Indexing a
+   destination object under its own identity makes a new capture with new
+   identities; it is never published as the migrated one.
+5. Rollback deletes nothing. Moving the backend selection back makes the
+   original locators current again, and the mapping entries stay as a record.
+
+The rehearsal includes one lone capture indexed without `--capture-point`, so
+the object-derived fallback is exercised; the demo itself declares capture
+points.
 
 ## Benchmarks and the disk ceiling
 
@@ -128,8 +199,29 @@ checkout and count toward the ceiling. Every run first measures occupancy and
 estimates its peak, and stops with headroom.
 
 Each figure records the machine, toolchain, profile, at least three runs, and
-for profile B the pinned image digests. The gate checks configured limits and a
-pinned local baseline (`bench check` ceilings), never a cloud target.
+for profile B the pinned image digests.
+
+**Two kinds of measurement, kept apart.** The gate keeps #10's cheap native
+regression check: `bench check` on small generated inputs, on every change,
+against configured limits and pinned local ceilings, never a cloud target. The
+larger seeded datasets, the repeated three-run qualification figures and every
+profile B run belong to the qualification script; they are never a gate step
+and never block a change. A qualification figure can justify changing a gate
+ceiling, in a commit of its own.
+
+**Measured limits, not guarantees.** Benchmarks and recovery tests describe
+what was measured on the stated machine and configuration:
+
+- the largest dataset that completed, its rates and latencies, peak RSS and
+  peak disk, and where a larger run stopped and why (a budget, the disk
+  estimate, a failure);
+- for each injected crash, restore and rollback: what was recovered, what was
+  redone, the measured recovery time and the bounds it ran under.
+
+A size that was not run is reported as not run, not extrapolated. Core counts
+derived from one core stay planning (#10). No figure is a capacity claim,
+throughput guarantee or SLA, and no recovery claim covers a failure that was not
+injected.
 
 ## Open decisions
 
@@ -141,8 +233,9 @@ pinned local baseline (`bench check` ceilings), never a cloud target.
    command outside the gate.
 3. **Fuzz dependencies offline.** Document the one online `cargo fetch`
    (recommended), or vendor the ten crates into the repository.
-4. **Run count.** Three runs for every published figure (recommended, as the
-   roadmap asks), where #10 proposes two.
+4. **Run count.** Three runs for every published qualification figure
+   (recommended, as the roadmap asks). #10's in-gate regression check keeps its
+   own inputs and run count.
 
 ## What the external sources say
 
