@@ -43,11 +43,30 @@ that interpret them. An export then:
    length matches;
 4. hashes each metadata block and each full record against the range index.
 
-So a changed object, a wrong version, a short or shifted range, a changed
-timestamp with unchanged payload, and a changed interface resolution each fail
-the export. What this does not cover: an adversary who can rewrite both the
-sealed artifacts and the receipt. The receipt's own storage is the trust anchor,
-and the product docs must say so.
+## Three kinds of verification
+
+They answer different questions and are never reported as one another:
+
+| Kind | What it establishes | What it does not |
+|---|---|---|
+| **Record verification** (every export and link resolution) | the bytes actually read: the interface blocks and each exported record match the hashes in the range index, from the named version and range | anything about bytes outside the ranges read |
+| **Source-version binding** (once, at index time) | the whole object version hashed to the bound SHA-256 when it was indexed, and the receipt, range index and version binding agree | that the stored bytes are still intact today |
+| **Full-source audit** (an explicit command) | re-reading the whole version today reproduces the bound SHA-256 | nothing more; it costs a full read |
+
+A wrong version, a short or shifted range, a changed timestamp with unchanged
+payload, and a changed interface resolution inside the records read each fail
+record verification. A change elsewhere in the object does not: an export that
+never reads those bytes succeeds, and only an audit finds the change.
+
+**Quarantine.** When record verification fails, the version is marked
+quarantined in the adapter's store, with the failing record and the reason.
+Every later export or link resolution into that version is refused with
+`source_quarantined` until an audit and an operator decision clear it. A
+successful record verification never upgrades a version to "audited".
+
+What none of these covers: an adversary who can rewrite both the sealed
+artifacts and the receipt. The receipt's storage is the trust anchor, and the
+product docs must say so.
 
 ## Output rules
 
@@ -76,7 +95,7 @@ and the product docs must say so.
 ## Replay: the analysis path
 
 Replay is how a selected session gets deep analysis. It runs the existing
-engines over a committed export:
+engines over a committed export, then translates the evidence back:
 
 1. export the session (above);
 2. run the existing analyzer over the export file, unchanged;
@@ -84,17 +103,54 @@ engines over a committed export:
    data offset map to the origin object version, record offset and data offset.
    The byte range within the packet does not change.
 
-A field whose bytes straddle two rotated members therefore decodes once, with
-spans naming both objects. This needs no carried payload in the index path.
-Replay inherits each engine's budgets and coverage statements; a session larger
-than the chosen engine's window is analyzed with that engine's stated boundary.
-The replay output names the export's manifest digest, so it is reproducible.
+**What the export and replay preserve, by construction:**
+
+- **Logical interface identity.** Each output interface maps, in the manifest,
+  to the capture point's logical interface (from the chain declaration) and to
+  the source member's (section, interface). Replay events name the export's
+  interface; translation restores the logical one, so two members' interfaces
+  that the chain maps to one logical interface stay one scope, and interfaces
+  the chain keeps apart stay apart.
+- **Scope.** VLANs, tunnel paths and endpoints are in the packet bytes, which
+  are unchanged.
+- **Order.** Member order, then record order within each member: the capture
+  order of the session's packets.
+- **Coverage boundaries.** The manifest lists the session's index-time
+  boundaries (`chain_gap`, `cut_by_budget`, unassigned fragments, ambiguous
+  packets left out) at their positions in the export. Replay output repeats
+  them as boundary records, so a missing member is never mistaken for an idle
+  period.
+- **Provenance.** Every translated span names the origin object version,
+  record offset and record hash.
+
+**What replay does not reproduce.** An export holds one session's packets and
+nothing else, so a replay is a fresh analysis of those packets, not a slice of a
+full-capture run:
+
+- the stream engine's windows close after a number of packets or payload
+  bytes, and in the full capture other traffic shares those windows, so window
+  boundaries fall elsewhere;
+- frame-based idle rules count frames, and the export has fewer frames between
+  the session's packets;
+- packets left out as ambiguous are absent from replay, although the full run
+  saw them;
+- a full run's transaction pairing and correlators may see neighbouring
+  sessions that replay does not.
+
+Replay output therefore states `analysis_scope: session_replay` and names the
+manifest digest. Where agreement with a full run is claimed, a differential test
+pins it, and every known difference has a test that shows it. A field straddling
+two rotated members decodes once, with spans naming both objects, and no
+payload is carried in the index path.
 
 ## Input contract
 
 The first slice accepts versioned, uncompressed PCAP or PCAPNG originals only.
-A compressed object is refused with a named error, not read wrongly. Two ways to
-support a compressed pilot feed, each a separate decision:
+A compressed object is refused with a named error, not read wrongly. Arkime's
+S3 writer compresses with zstd by default, so the actual pilot feed is
+investigated first: its compression setting, block layout and how its packet
+positions are encoded. Only then is one of two ways chosen, each a separate
+decision:
 
 - **A block-aware read path**, qualified against the writer's actual format:
   how packet positions are encoded, block boundaries, and a test proving that
