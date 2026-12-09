@@ -52,3 +52,40 @@ Extending the C helper keeps `unsafe` out of the Rust workspace, where only the
 FFI crate may use it. A Rust capture driver would need an ADR to allow `unsafe`
 in a second crate. If feed rates need a memory-mapped ring (`TPACKET_V3`) or
 fanout across cores, that decision comes with them.
+
+## What incumbents and cloud sources add
+
+- **Arkime.** It rotates at `maxFileSizeG` (default 12) and by size only unless
+  `maxFileTimeM` is set, wants free disk of at least ten times the maximum file
+  size, and deletes PCAP (not session records) to keep `freeSpaceG` free
+  ([settings](https://arkime.com/settings)). Its S3 writer compresses with zstd,
+  uploads by multipart in parts of at least 5 MB, and an object cannot be
+  downloaded until its upload completes ([S3](https://arkime.com/s3)). A time
+  bound on rotation is what keeps search lag bounded.
+- **Others.** Malcolm's capture rotates by `PCAP_ROTATE_MEGABYTES` and
+  `PCAP_ROTATE_MINUTES`
+  ([Malcolm config](https://cisagov.github.io/Malcolm/docs/malcolm-config.html)).
+  Security Onion's Suricata writes PCAP for all traffic, alerts only or tagged
+  traffic, under a total size cap, with optional lz4
+  ([full packet capture](https://docs.securityonion.net/en/3/main/full-packet-capture/)).
+- **Cloud mirroring as the source.** AWS drops mirrored traffic first when the
+  source exceeds its bandwidth or packet-rate limits ("gives production traffic
+  priority"), and per-flow mirroring above 2.5 Gbps is dropped outside placement
+  groups. The loss appears only in CloudWatch `NetworkSkipMirrorIn`/`Out` and
+  `NetworkPacketsSkipMirrorIn`/`Out`. Packets are truncated only for a standalone
+  instance target when they exceed its MTU, and the source MTU must be 54 bytes
+  below the target's for IPv4, 74 for IPv6
+  ([limits](https://docs.aws.amazon.com/vpc/latest/mirroring/traffic-mirroring-network-limitations.html),
+  [metrics](https://docs.aws.amazon.com/vpc/latest/mirroring/traffic-mirror-cloudwatch.html)).
+  Kernel drop counters cannot see any of this. The rotation record has to carry
+  the mirror skip counts for its interval, or coverage is overstated.
+- **Unprivileged receive.** Zeek reads mirrored VXLAN from a UDP socket
+  (`udp::0.0.0.0:4789:vxlan`) without `CAP_NET_RAW`
+  ([Zeek with AWS Traffic Mirroring](https://zeek.org/2026/02/using-zeek-with-aws-traffic-mirroring-and-kafka/)).
+  The same option here would avoid AF_PACKET and privileges for a mirror target.
+  The analyzer already decodes VXLAN, but a UDP socket does not deliver the outer
+  headers, so the files would record inner frames and the mirror identity would
+  move into the rotation record.
+- **Upload integrity.** A full-object checksum (CRC64NVME, CRC32 or CRC32C) on a
+  multipart upload fails completion with `BadDigest` on mismatch
+  ([multipart upload](https://docs.aws.amazon.com/AmazonS3/latest/userguide/mpuoverview.html)).
