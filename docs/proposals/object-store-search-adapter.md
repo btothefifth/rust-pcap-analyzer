@@ -59,33 +59,68 @@ written once with a create-only write. Every receipt names the binding, and a
 run whose computed digest differs from an existing binding is refused before it
 publishes anything.
 
-## Commit and reader contract
+## Prepared, committed, searchable
 
-The receipt is the commit point. Visibility follows the receipt and never
-precedes it:
+The cross-capture proposal defines the single commit decision: a member is
+committed when a compare-and-swap on the chain cursor references its receipt.
+This adapter keeps the three states apart:
 
-1. The sealed artifacts (range index, packet rows, session table, checkpoint)
-   are written as versioned objects.
-2. Session documents go into a **staging index** that no reader alias includes.
-   Every bulk response is checked item by item: a bulk call can succeed overall
-   while individual items fail, so the response's error flag and each item's
-   status are read. After an explicit refresh, the document count and a
-   digest over the document IDs are checked against the session table.
-3. The receipt is written with a create-only write. It names the version
-   binding, the artifacts' versions and digests, the staging index, the
-   document count and the chain revision.
-4. One atomic alias update adds the staging index to the **read alias**.
+1. **Prepared.** The sealed artifacts and the receipt are written create-only.
+   Session documents are bulk-written into a **staging index** that no reader
+   alias includes. Every bulk response is checked item by item, since a bulk
+   call can succeed overall while individual items fail. After an explicit
+   refresh, the document count and a digest over the document IDs are checked
+   against the session table, and the receipt records the staging index.
+2. **Committed.** The cursor swap. The adapter's `ObjectSink` supplies it.
+3. **Searchable.** Alias membership, derived from the committed cursor by the
+   visibility protocol below. No worker adds its own index to the alias.
 
-Every query, aggregation, dashboard and export lookup goes through the read
-alias. Dashboards are configured on the alias, never on an index pattern that
-matches staging indices. A reconciler makes alias membership equal the set of
-receipts for the current chain revisions: it adds a committed index whose alias
-step was lost, and removes any index without a receipt. Readers may briefly
-miss a committed capture; they never see an uncommitted one.
+## Visibility protocol
 
-Staging indices are small and numerous. A compaction job merges committed
-indices for a period into one index and swaps them in a single alias update.
-The number of indices and shards is a budget with a default, not an accident.
+Every query, aggregation, dashboard and export lookup goes through the **read
+alias**; dashboards are configured on the alias, never on an index pattern that
+matches staging indices. The alias holds, per chain, one empty **marker index**
+whose name encodes a visibility sequence number and the cursor version it
+reflects. Every change to the chain's visible indices is one atomic alias
+request that also removes the current marker and adds the next one:
+
+1. read the chain's marker (sequence s, applied cursor version v0);
+2. then read the cursor (version v, which is at least v0 because cursor
+   versions only grow and the cursor is read second);
+3. if v equals v0 and nothing else is pending, stop;
+4. otherwise send one atomic request: remove marker (s, v0), add marker
+   (s + 1, v), and the add and remove actions that turn the visible set into
+   the one cursor version v defines.
+
+If another applier changed the chain's visibility after step 1, its marker
+(s, v0) is gone, the remove fails, and the whole request fails. So the marker
+is a compare-and-swap, and an applier holding a stale cursor can never apply
+its view. **This depends on the deployed search engine failing an atomic alias
+request whose remove action targets an alias the index does not have** (or
+supporting an equivalent "must exist" flag). The filesystem fake implements
+exactly that rule, and the real-endpoint qualification must prove it on the
+deployed version. If it does not hold, readers go through the adapter with a
+committed-receipt filter instead, and dashboards lose direct access.
+
+**Crashes.** An atomic alias request applies fully or not at all. A crash
+between the cursor swap and the alias request leaves the member committed but
+not searchable until the next pass. A crash after the alias request is
+complete.
+
+**Revision swaps.** When the cursor makes revision R+1 current, the next pass
+removes R's superseded indices and adds R+1's in the same marker swap.
+Superseded indices are then deleted; an applier that read an older cursor
+cannot re-add them, because its marker swap fails.
+
+**Compaction.** Compaction merges committed indices of one chain into one
+index, and only for members older than the chain's repair horizon, which no
+revision repair can supersede. Its swap is the same marker compare-and-swap,
+with remove actions for every source index, so it fails if any source has left
+the alias in the meantime. Compaction and repair therefore touch disjoint
+indices, and neither can undo the other.
+
+**Reconciler.** The reconciler is just an applier run on a schedule. It also
+removes from the alias any index that no committed receipt references.
 
 ## Sessions that span members
 
@@ -96,12 +131,12 @@ place. The search view groups segments by session identity and shows the
 members covered so far and whether the session is still open at the latest
 committed member.
 
-A chain revision (cross-capture proposal) swaps its members' indices into the
-alias in one update. Superseded indices leave the alias but are retained by
-explicit revision. An export records the session identity, the chain revision,
-the members it covered and their receipt digests, so re-running it later gives
-the same bytes even after more members commit or a newer revision becomes
-current.
+A chain revision (cross-capture proposal) becomes visible in one marker swap,
+and its superseded indices leave the search index. Historical exports do not
+depend on them: an export records the session identity, the chain revision, the
+members it covered and their receipt digests, and resolves through receipts and
+sealed artifacts in the object store. Re-running it later gives the same bytes
+even after more members commit or a newer revision becomes current.
 
 ## The chain cursor's store
 
