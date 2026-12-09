@@ -67,8 +67,10 @@ pinned scope and has its own budget.
 
 - **Arguments** are validated against the tool's schema by the validator the
   service already uses. Unknown fields are refused, not ignored.
-- **Scope** (workspace or case, chain revision, profile, map versions) is fixed
-  when the session starts. An argument naming anything else is refused with
+- **Scope** is one investigation snapshot (#18), in a workspace or a case: its
+  explicit input revision set and the analysis and projection identities it
+  names (profile, map versions, #21 and #22 projections). It is fixed when the
+  session starts. An argument naming anything else is refused with
   `argument_out_of_scope`.
 - **Budgets:** calls per question, rows per call, context bytes, model output
   bytes, wall time and replay jobs (default 0), each with one default next to
@@ -77,6 +79,10 @@ pinned scope and has its own budget.
 - **Nothing else is reachable.** No tool runs a shell command or SQL, opens a
   path or URL, uploads or exports packets, writes to a control system or makes
   a network request. Refused calls are recorded with their reasons.
+- **Read-only.** No tool changes evidence, a case, a map, a snapshot or a
+  setting. `request_replay` is the one tool that causes work: off by default, it
+  queues a #20 job over sessions already in the snapshot, and that job writes
+  only new derived artifacts.
 
 Permissions come from local policy at startup. Model output is parsed as data
 against a schema. Captured strings reach the model only inside typed fields of
@@ -86,10 +92,10 @@ decoded from packets, maps or case notes cannot change a permission.
 ## The answer and its two checks
 
 An answer is a versioned artifact (`investigation-answer.v1`, a working id): the
-question, the pinned scope, the query as run, each tool result's digest, the
-counts copied from #21's result (`candidates`, `evaluated`, `matched`,
-`pending`, `unavailable`, `time_unknown`, and whether coverage is `complete`),
-and the claims. The view renders coverage from the
+question, the investigation snapshot it ran against (#18), the query as run,
+each tool result's digest, the counts copied from #21's result (`candidates`,
+`evaluated`, `matched`, `pending`, `unavailable`, `time_unknown`, and whether
+coverage is `complete`), and the claims. The view renders coverage from the
 artifact, never from the prose. Each claim gets two independent statuses:
 
 | Check | Applies to | Outcomes |
@@ -97,8 +103,8 @@ artifact, never from the prose. Each claim gets two independent statuses:
 | Citation resolution (#13 resolver) | every prose span | `resolved`, `uncited`, `unresolvable`, `out_of_scope`, `revision_mismatch`, `profile_mismatch`, `source_unavailable` |
 | Typed check (#13 verifier, extended) | typed claims only | `verified`, `contradicted`, `not_typed` |
 
-- `revision_mismatch`: the reference belongs to another chain revision. It is
-  not re-resolved against the current one.
+- `revision_mismatch`: the reference belongs to a revision outside the
+  snapshot's input revision set. It is not re-resolved against the current one.
 - `profile_mismatch`: a derived reference's producer profile digest differs
   from the pinned profile.
 - `source_unavailable`: a references-only case (#19) lacks the bytes. Bytes
@@ -112,6 +118,14 @@ The typed claims go past #13's first scope (its open decision 4): a pairing
 status and reason, and a coverage count. When nothing matches, the answer says
 so beside its coverage; "no writes found" with unevaluated candidates is shown
 as partial, never as "none occurred".
+
+## Release scope
+
+The assistant is an extension. The first local release ships without it, and
+none of that release's acceptance tests calls the adapter. The native tests
+here run with no model (`fake` or none), so they never need weights, an API
+key or a provider. Local-model evaluation (profile B) and hosted providers are
+qualified separately and are not a prerequisite for the first release.
 
 ## Providers and the data boundary
 
