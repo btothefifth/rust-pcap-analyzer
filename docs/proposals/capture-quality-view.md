@@ -67,11 +67,14 @@ A chain gap says a member is missing; how many packets it held is unknown.
 ## The view
 
 `quality-view.v1`, keyed by (capture point, epoch, chain revision, digest of
-the receipt set, implementation and profile digests). Each row is (scope, time
+the receipt set, implementation and profile digests): exactly one entry of an
+investigation snapshot's input revision set (#18) plus its analysis identity.
+A snapshot with several chains has one view per entry. Each row is (scope, time
 bin or `unknown_time`, metric, reason, count, `additive`, links):
 
-- **Scopes:** capture point, chain member, logical scope (section, interface,
-  VLANs, tunnel path, as in #6's session key), session. Each reason appears at
+- **Scopes:** capture point, chain member, logical observation scope (#8:
+  section and interface mapped to the capture point, VLANs, tunnel path, as in
+  #6's session key), session. Each reason appears at
   the scopes where it is defined: `chain_gap` at chain and member scope,
   `snaplen_truncated_packet` at frame scope aggregated upward,
   `stream.conflict` at session scope for replayed sessions only, with the
@@ -80,7 +83,14 @@ bin or `unknown_time`, metric, reason, count, `additive`, links):
   members behind it, and from there #13's evidence references.
 - **Overlap:** one frame can carry several diagnostics, and a session with a
   gap can also be ledger-cut. Per-reason counts are exact; a sum across
-  reasons is labelled `additive: false` and never shown as a total.
+  reasons is labelled `additive: false` and never shown as a total. Only the
+  frame disposition is a partition: each frame is assigned to one session or
+  unassigned with exactly one reason (#6), so those counts are `additive: true`
+  and sum to the packet count. Diagnostics (truncation, absent timestamp,
+  clock reversal, gaps, cuts) overlap the disposition and each other.
+- **Boundaries:** each boundary row carries its #8 kind (`informational`,
+  `reconstruction-limiting` or `pairing-limiting`), so a reader sees whether a
+  boundary limited reconstruction, pairing, or neither.
 - **Time:** bins are exact integer nanoseconds over known timestamps. A frame
   without an exact time is counted under `unknown_time` and never binned. A
   clock reversal is a row with its frames; frames are never reordered.
@@ -101,8 +111,11 @@ bin or `unknown_time`, metric, reason, count, `additive`, links):
 - A late member gives #7's revision R+1, and R+1 gets a new view. R's view
   stays reproducible from R's receipts, and a diff lists the changed rows.
 - Search (#21) and timeline (#24) results carry the digest of the quality view
-  for their revision, and show only rows for their own scope: a gap on VLAN 10
-  does not mark VLAN 20.
+  for each entry of their investigation snapshot (#18), and show only rows for
+  their own logical observation scope: a gap on VLAN 10 does not mark VLAN 20.
+- A quality view is never identified by a revision number alone: its key is a
+  snapshot entry, so two chains at the same revision number never share a
+  view.
 - The view is derived and disposable. Rebuilding it from the same receipts
   and replay outputs gives the same bytes.
 
