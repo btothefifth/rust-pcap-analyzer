@@ -48,6 +48,10 @@ apart already exist.
 - **Capture points.** Each is its own committed chain (#7) with its own
   receipts and revision. Nothing is merged, and sensor-local identities do not
   change.
+- **Investigation snapshot** (#18). A run names one snapshot: its explicit input
+  revision set lists each capture point's chain revision, and it names the
+  analysis and projection identities read (#21, #22, #23). One revision number
+  cannot identify a run over several chains.
 - **Clock model** (`clock-model.v1`, working id), per capture point: a
   reference capture point, an offset in exact signed nanoseconds, an
   uncertainty bound, a validity interval in that capture point's raw time, and
@@ -90,7 +94,7 @@ offset, widened by the uncertainty of both clock models.
 | `candidate` | exactly one counterpart within the window and budget; the basis agrees |
 | `ambiguous` | several counterparts; all are listed |
 | `contradictory` | the basis key agrees and the content differs; both are kept |
-| `partial_visibility` | no counterpart at one sensor: `not_observed_in_covered_interval`, or `interval_not_covered` when that sensor's #22 `quality-view.v1` shows a gap, missing member or unknown time there |
+| `partial_visibility` | no counterpart at one sensor: `not_observed_in_covered_interval`, or `interval_not_covered` when that sensor's #22 `quality-view.v1` shows a gap, missing member, unknown time or a #8 coverage boundary other than `informational` there |
 | `no_candidate` | none within the window |
 | `candidates_exceed_budget` | more than the budget; the first N in canonical order, and a statement that more exist |
 | `clock_unknown` | no clock model; time-based bases are refused |
@@ -109,10 +113,15 @@ offset, widened by the uncertainty of both clock models.
 
 ## Versions and budgets
 
-- **Projection key:** a digest of each capture point's revision and receipt
-  digests, the clock models, the profile and the implementation. A changed clock
-  model, profile or revision (a late member under #7) gives a new projection
-  version; earlier ones stay resolvable, and a case (#19) pins one.
+- **Projection key:** a digest of the investigation snapshot (#18), each
+  capture point's receipt digests, the clock models, the profile and the
+  implementation. A changed clock model, profile or snapshot (a late member
+  under #7 gives a new input revision set) gives a new projection version;
+  earlier ones stay resolvable, and a case (#19) pins one.
+- **Release scope.** Multi-sensor correlation is an extension. The first local
+  release works on one capture point at a time and needs none of this; its
+  acceptance never runs a correlation, and this feature's qualification on real
+  feeds is not a prerequisite for that release.
 - **Budgets:** window width, candidates per observation, groups, state bytes,
   output bytes and wall time, each with a default next to its struct
   ([ADR 0003](../adr/0003-budgets.md)). A run-wide budget failure publishes
@@ -131,8 +140,9 @@ edge cases:
   times (NAT and tuple reuse);
 - the same tuple at B inside the window with one payload byte changed
   (`contradictory`);
-- a response missing at B, once inside a covered interval and once inside a
-  missing member;
+- a response missing at B, once inside a covered interval, once inside a
+  missing member, and once where B's quality rows carry a #8 boundary of each
+  kind;
 - a packet duplicated at B; an observation just outside the offset's uncertainty;
   and a run with no clock model for B.
 
