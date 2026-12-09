@@ -57,17 +57,22 @@ Three tiers, each reported on its own and never substituted for another:
    a real versioned bucket and search endpoint. Neither of the first two tiers
    stands in for it.
 
-The first local release needs tier 1 only: the demo path below, natively.
-Profile B, the larger benchmarks and cloud qualification do not gate it. The
-demo calls none of the extensions (natural-language answers #25, multi-sensor
-correlation #27, baselines #28, live analysis #12 and #16), and their
-qualification is not part of the mandatory tier.
+The first local release is the roadmap's M0 plus M1 on profile A: #17's path,
+the #18 workspace, #19 case packages, and #20 pinned replay and diff. It needs
+tier 1 only: the demo path below, natively. M2 (#21 to #24) builds on it and
+does not gate it. Profile B, the larger benchmarks and cloud qualification do
+not gate it, nor does third-party parity (#11, #15, #26). The demo calls none
+of the extensions (natural-language answers #25, multi-sensor correlation #27,
+baselines #28, live analysis #12 and #16), and their qualification is not part
+of the mandatory tier.
 
 ## Two entry points, kept apart
 
 1. **A one-command demo**, profile A only: a temporary directory, the
-   checked-in fixtures, no network. It runs #17's path, exports a case (#19),
-   runs a semantic query (#21) and builds the quality view (#22). It becomes a
+   checked-in fixtures, no network. It runs #17's path in a #18 workspace,
+   exports a #19 case and verifies it offline, and runs a #20 pinned replay
+   and diff. The #21 semantic query and the #22 quality view join the demo
+   when M2 lands; they are not part of the first release. It becomes a
    `full`-tier gate step, since it downloads nothing.
 2. **A qualification script** (working name `scripts/qualify.py`), never a gate
    step: it runs the backend contract suite against profile B and the larger
@@ -101,12 +106,23 @@ is local-service evidence, not proof of the cloud service's behaviour.
 
 ## Migration rehearsal
 
-`migration-manifest.v1` (working id) lists every immutable item: object
-versions with their version bindings, receipts, sealed artifacts, chain
-cursors, workspace manifests and case packages. It includes every item inside a
-case dependency closure (#19) or under a retention pin (#19, #20); a pinned item
-missing from the manifest blocks activation. Per item it records the original
-identity, the destination locator, length and SHA-256.
+`migration-manifest.v1` (working id) lists every immutable item a migrated
+workspace needs:
+
+- object versions with their version bindings, receipts and sealed artifacts
+  (#6);
+- chain cursors, and #7's chain declarations, history pages, revision records
+  and checkpoints;
+- #8's export manifests;
+- #14's map versions;
+- #18's workspace manifests and investigation snapshots;
+- #19's case packages and retention pins;
+- #23's annotation revisions.
+
+It includes every item inside a case dependency closure (#19) or under a
+retention pin (#19, #20); a pinned item missing from the manifest blocks
+activation. Per item it records the original identity, the destination
+locator, length and SHA-256.
 
 1. Copy each item create-only to a fresh backend. Originals are never moved
    or changed.
@@ -135,14 +151,21 @@ through a verified locator mapping. Nothing historical is regenerated from the
 destination's names.
 
 **Why #6 makes this matter.** #6 indexes a lone capture as a one-member chain
-whose capture point is the declared object identity (store, key, version ID) and
-whose epoch is the object's source SHA-256. The session identity hashes the
-capture point, and the receipt key includes the same declared object identity. A
-destination store assigns its own key or version ID. Indexing the copied object
-under that new identity would give every session of the capture a new identity,
-even though the bytes and SHA-256 are unchanged, and evidence references, case
-manifests and pivot links (#26) would name identities nothing resolves. An
-explicit `--capture-point` avoids this only for captures that declared one.
+whose epoch is the object's source SHA-256. It encodes the capture point as
+tagged bytes: the declared `--capture-point` text, or, when none was declared,
+the object identity (store, key, version ID) given by `--object-store`,
+`--object-key` and `--object-version` (`crates/index/src/config.rs`,
+`capture_point_bytes`). The two cases carry different tags, so they never
+coincide: declaring the object identity's text as `--capture-point` still
+gives other bytes. The receipt records which case applied, as
+`capture_point.declared` (the text, or null) and `capture_point.sha256`. The
+session identity hashes the capture point, and the run key includes the object
+identity. A destination store assigns its own key or version ID. Indexing the
+copied object under that new identity would give every session of the capture
+a new identity, even though the bytes and SHA-256 are unchanged, and evidence
+references, case manifests and pivot links (#26) would name identities nothing
+resolves. An explicit `--capture-point` keeps session identities only for
+captures that declared one when first indexed.
 
 **Locator mapping** (`locator-mapping.v1`, working id), one entry per migrated
 object:
@@ -150,9 +173,16 @@ object:
 - the original object identity (store, key, version ID), which stays the
   object's name;
 - the destination locator (store, key, version ID) as the destination assigned
-  it;
-- length and source SHA-256, equal to the original version binding's;
+  it, and that location's validator: its ETag, or the native backend's
+  generation. A validator is an opaque token, compared only for equality;
+- the length and source SHA-256 verified when the entry was written, equal to
+  the original version binding's;
 - the digest of the migration manifest that produced it.
+
+A locator mapping is create-only and sealed: the workspace manifest revision
+that activates it records its SHA-256, and every read checks that digest
+before it uses an entry. A mapping whose bytes no longer match is refused
+before any read, naming the mapping.
 
 Rules:
 
@@ -161,22 +191,42 @@ Rules:
    identity never maps to two digests (#6's version binding rule).
 2. Reads start from the original identity: look up the entry, read the
    destination, and verify as today (#8 checks each range read against the
-   range index). A destination locator is never written into an identity, a
+   original range index). Each read names the destination's version ID and
+   sends `If-Match` with its validator. A validator that no longer matches,
+   because the destination object was replaced, fails the read with #8's
+   `source_read_failed`: a read failure, not corruption, so nothing is
+   quarantined. A destination locator is never written into an identity, a
    receipt or an evidence reference.
 3. Mappings compose to the original. Migrating a migrated object maps the
-   original identity to the newest locator; an intermediate locator never
-   becomes an original.
+   original identity to the newest locator and its validator; an intermediate
+   locator never becomes an original.
 4. Re-indexing after a migration (for example under a new analyzer profile)
-   takes the capture point and declared object identity from the original
-   identity in the mapping, so session identities stay equal. Indexing a
-   destination object under its own identity makes a new capture with new
-   identities; it is never published as the migrated one.
+   passes the original object identity from the mapping as `--object-store`,
+   `--object-key` and `--object-version`, and passes `--capture-point` only
+   when the original receipt's `capture_point.declared` is not null, with that
+   text. Session identities then stay equal. The rehearsal compares the new
+   receipt's `capture_point.sha256` with the original's and refuses a re-index
+   where they differ, such as a fallback capture given a `--capture-point`.
+   Indexing a destination object under its own identity makes a new capture
+   with new identities; it is never published as the migrated one.
 5. Rollback deletes nothing. Moving the backend selection back makes the
    original locators current again, and the mapping entries stay as a record.
 
 The rehearsal includes one lone capture indexed without `--capture-point`, so
 the object-derived fallback is exercised; the demo itself declares capture
-points.
+points. Its cases include:
+
+- re-indexing the fallback capture with a `--capture-point` added gives
+  different session identities, and the rehearsal refuses it;
+- after migration, an export through the mapping sends the destination's
+  validator in `If-Match` and verifies against the original range index; with
+  the destination object replaced, the export fails with `source_read_failed`
+  and nothing is quarantined;
+- a locator mapping with one byte changed is refused before any read, naming
+  the mapping;
+- `migration-manifest.v1` and `locator-mapping.v1` each have a schema file and
+  golden cases; the manifest's golden case holds one item of each kind listed
+  above.
 
 ## Benchmarks and the disk ceiling
 
