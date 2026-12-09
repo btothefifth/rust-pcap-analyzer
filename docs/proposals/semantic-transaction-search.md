@@ -76,8 +76,8 @@ replay output.
   event, item ordinal.
 - **Operation:** `write` (FC6 request, FC16 request, FC23 write half) or `read`
   (FC3, FC4 and FC23 read responses), with `source_function`.
-- **Device** (the logical observation scope from #8, server endpoint and unit
-  ID, as #14's map scope), **space**
+- **Device** (the packet scope from #8, server endpoint and unit ID, as #14's
+  map scope), **space**
   (`holding_register` or `input_register`, by function), and **address** with
   its basis: `direct_wire_field`, `starting_address_plus_record_ordinal` or
   `pairing_read_mapping`.
