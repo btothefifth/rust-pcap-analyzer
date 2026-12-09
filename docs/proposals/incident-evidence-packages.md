@@ -117,8 +117,8 @@ that does not use one never lists it:
 | Category | What it is | Needed for |
 |---|---|---|
 | `annotations` | the operator annotation revision (#23) | a label, role or asset join the finding shows |
-| `correlation` | the clock models and the correlation profile (#27) | a match across sensors |
-| `baseline` | the baseline rules and the frozen anomaly run (#28) | an anomaly |
+| `correlation` | the correlation result (`sensor-correlation.v1`), its clock models and the correlation profile (#27) | a match across sensors |
+| `baseline` | the frozen anomaly run (`anomaly-run.v1`) and its baseline rule set (#28) | an anomaly |
 
 Each applicable category is `included` (its bytes are in the package),
 `referenced` (named by digest or object version; the receiver must read it) or
@@ -159,12 +159,14 @@ small.
 
 ## Retention pins
 
-Several deleters act on evidence in a workspace: #20's cache eviction, #7's
-retention of superseded revisions, source cleanup of object versions, and case
-deletion. They follow one rule, owned here because a retained case is what
-they must not break. Cleanup removes whole items (an object version, a
-superseded revision's pages and records, a #20 result); it never removes
-single records from a capture.
+Several deleters act on evidence and derived results in a workspace: #20's
+cache eviction, cleanup of superseded #27 correlation versions and of #28
+anomaly runs, #7's retention of superseded revisions, source cleanup of object
+versions, and case deletion. They follow one rule, owned here because a
+retained case is what they must not break. Cleanup removes whole items (an
+object version, a superseded revision's pages and records, a #20 result, a
+correlation version, an anomaly run); it never removes single records from a
+capture.
 
 - **A retention pin** (`retention-pin.v1`, working id) is a create-only record
   with one holder: a case revision, or a workspace snapshot that a user pinned
@@ -175,8 +177,8 @@ single records from a capture.
     and history pages (#6, #7), the superseded revision they belong to, export
     manifests with their scope maps (#8), replay results by key (#20), map
     versions (#14), and, when a finding uses them, the annotation revision
-    (#23), the clock models and correlation profile (#27), and the baseline
-    rules and frozen run (#28).
+    (#23), the correlation result with its clock models and correlation
+    profile (#27), and the frozen anomaly run with its rule set (#28).
   - A snapshot pin names the snapshot and what its entries and analysis
     identity reach: the receipts, range indexes, checkpoints, history pages
     and object versions of each entry, the map versions and the annotation
@@ -185,16 +187,24 @@ single records from a capture.
   `retained_pinned_by_case` is recorded with the pin's holder (the case
   revision or the pinned snapshot). Source cleanup of a pinned object version
   is refused with `pinned_by_case`.
-- **Projections are not pinned.** A search projection, transaction projection,
-  quality view or topology is disposable; a case resolves through receipts
-  and sealed artifacts, never through search documents (#8, #9). #9's
-  compaction and superseded-index removal touch only projections, so they
-  check no pins and record nothing about them; they cannot reach pinned
-  evidence. A package carries the quality view rows a finding cites as its
-  own members. A pinned query that needs a projection rebuilds it from the
-  pinned inputs, and the projection's manifest (#9's per chain for session
-  search, or a derived projection's own, #18) says whether a rebuilt
-  projection represents the same inputs.
+- **Derived results are pinned; projections are not.** A derived result is a
+  pinnable dependency, like the evidence it was computed from: #20's replay
+  results by key, #27's correlation results (`sensor-correlation.v1`) with
+  their clock models and correlation profile, and #28's frozen anomaly runs
+  (`anomaly-run.v1`) with their rule set. The deleters that act on them, #20's
+  cache eviction and the cleanup of superseded #27 correlation versions and
+  #28 runs, check pins and record `retained_pinned_by_case` like any other.
+  A projection is disposable: session search (#9), #21's transaction
+  projection, #22's quality view, #23's topology and #24's timelines are
+  rebuilt from pinned inputs and never pinned. A case resolves through
+  receipts, sealed artifacts and results, never through search documents (#8,
+  #9). #9's compaction and superseded-index removal touch only projections,
+  so they check no pins and record nothing about them; they cannot reach
+  pinned evidence or results. A package carries the quality view rows a
+  finding cites as its own members. A pinned query that needs a projection
+  rebuilds it from the pinned inputs, and the projection's manifest (#9's per
+  chain for session search, or a derived projection's own, #18) says whether
+  a rebuilt projection represents the same inputs.
 - **Release is explicit.** Only a recorded retention action
   (`retention-release.v1`, working id) releases a pin, with the outcome
   `released_by_policy` and the dependencies it unpinned. If a later deletion
