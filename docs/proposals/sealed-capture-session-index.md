@@ -13,6 +13,12 @@ into the product docs and this file is deleted.
   2,048 packets, 256 KiB of payload or 100,000 idle frames by default
   (`crates/stream/src/config.rs`), so one long connection becomes several flows
   inside a single capture. Session search needs one record per connection.
+- **Generation decisions are already shared.** `core::tcp::ownership` decides
+  which TCP generation of a tuple owns a segment: a repeated opening SYN, a
+  simultaneous open, a new generation, or a midstream start. The stream's
+  `TcpTracker` and the history engine each implement its `OwnershipPolicy`
+  (`crates/core/src/tcp/generation.rs`, `crates/history/src/state.rs`). An index
+  must reuse it, not restate the rules.
 - **Packet identity is provisional until EOF.** A stream run's packet IDs carry a
   run namespace; `capture.complete` binds the run to the source SHA-256 and byte
   count ([streaming contract](../streaming/CONTRACT.md)).
@@ -21,8 +27,14 @@ into the product docs and this file is deleted.
   source twice, and journals the raw TCP bytes, so its disk use grows with the
   capture ([history contract](../history/CONTRACT.md)). That is too heavy to run
   on every capture just to build a search index.
-- **The packet index** (`PCIDX001`, [FORMAT](../FORMAT.md)) maps frames to record
-  offsets for one capture. Loading it verifies it by re-reading the whole source.
+- **The packet index** (`PCIDX001`, [FORMAT](../FORMAT.md),
+  `crates/snapshot/src/index.rs`) maps frames to record offsets for one capture.
+  It holds one whole-source SHA-256 and no per-record hash, and
+  `VerifiedIndex::load` re-reads and re-parses the whole source. It cannot
+  verify a byte-range read on its own.
+- **Absent timestamps exist.** A PCAPNG Simple Packet Block parses to a packet
+  with `timestamp: None` (`crates/core/src/capture.rs`), and neither writer can
+  emit a packet without a timestamp (`crates/core/src/writer.rs`).
 - **Drivers plug into one pipeline.** `core::pipeline` walks the layers; a driver
   supplies a `PacketObserver` and an `EvictionPolicy` and parses no headers itself
   ([ARCHITECTURE](../../ARCHITECTURE.md)).
@@ -33,47 +45,117 @@ into the product docs and this file is deleted.
 - **Budgets.** Source size defaults to at most 1 GiB; a larger sealed capture
   needs an explicit flag ([ADR 0003](../adr/0003-budgets.md)).
 
+## Two paths, kept apart
+
+The index path and the analysis path have different costs and different
+claims, and are built and measured separately.
+
+| | Index path (this proposal) | Replay path (session export proposal) |
+|---|---|---|
+| Reads | every packet header of every capture | only one selected session's records |
+| Holds | fixed-size state per session, plus a bounded probe prefix | whatever the existing engines hold, within their budgets |
+| Produces | session identity, counts, times, flags, packet rows | messages, fields, transactions, field evidence |
+| Never does | TCP reassembly, application decoding, payload retention past the probe | run over captures nobody selected |
+
+The index path decides *which packets belong to which session*. The replay path
+takes that session's original records, in capture order, and runs the existing
+engines over them.
+
+## Session identity
+
+One rule, used by this proposal and extended unchanged by the cross-capture one:
+
+- **Scope.** A session lives in one capture point and one chain epoch. A lone
+  capture is indexed as a one-member chain: its capture point is the declared
+  object identity and its epoch is that object's source SHA-256.
+- **Birth.** The packet that started the session: the segment for which
+  `core::tcp::ownership` returns a new generation (an opening SYN or a midstream
+  start), or the first packet of a UDP or other flow under the idle rule. The
+  birth is recorded as (member sequence, member source SHA-256, frame).
+- **Identity.** A domain-separated SHA-256 over the capture point, the epoch,
+  the birth (member sequence, member source SHA-256, frame) and the scope key
+  (section and interface mapped to the capture point, SLL2 link interface,
+  VLANs, tunnel path, transport, endpoints). Two sessions cannot share a birth
+  packet, so the identity is unique within the scope and stable across re-runs.
+- **Community ID** is computed and stored as a correlation field. It leaves out
+  interfaces, VLANs and tunnels, and it repeats when a tuple is reused, so it is
+  never part of the identity.
+
 ## Design sketch
 
 A fourth driver next to snapshot, stream and history: an index driver whose
-`PacketObserver` keeps per-connection metadata and whose `EvictionPolicy` keeps
-no payload beyond the protocol probe's prefix (at most `max_probe_bytes` per
-direction, released once the probe decides).
+`PacketObserver` keeps per-session metadata and whose `EvictionPolicy` keeps no
+payload beyond the probe prefix (at most `max_probe_bytes` per direction,
+released once the probe decides).
 
-The connection ledger uses the stream's active key (section, interface, SLL2
-link interface, VLANs, tunnel path, transport, endpoints). Per connection it
-holds a generation ordinal, per-direction sequence frontiers, SYN, FIN and RST
-observations, first and last raw timestamps, packet and byte counts per
-direction, the probe's selection and status, and the connection's frame list.
-Apart from the frame list this is fixed-size state, so it outlives window cuts
-without retaining payload. Generation rules follow
-[ADR 0001](../adr/0001-evidence-policy.md) decision 5: a closed generation never
-takes later payload, a new SYN starts a new generation, and a late packet that
-fits neither is reported as unassigned.
+**Ledger.** Per open session: the identity, a `Handshake` state per generation
+(as `core::tcp::ownership` reads it), per-direction sequence frontiers, SYN, FIN
+and RST observations, first and last raw timestamps, packet and byte counts per
+direction, and the probe's selection and status. This is fixed-size state, so
+it outlives window cuts without retaining payload. The driver implements
+`OwnershipPolicy` over the ledger, so generation decisions follow the same code
+as the stream and history engines.
 
-Output is staged and published only after `capture.complete`, through the
-no-overwrite publisher in `core::publish`, with the receipt as the last
-(commit) name. An aborted run publishes nothing. The authority for later
-retrieval is a sealed per-capture artifact (the session table plus the packet
-index), whose digest the receipt names; search documents are a projection of it.
+**Packet rows, streamed.** Each packet's row is appended to a per-capture row
+file as the packet is seen: frame, record offset, record length, record SHA-256,
+section, interface, timestamp presence, and the assigned session identity or an
+unassigned reason. Nothing accumulates per session in memory, however long the
+session. A bounded external sort by (session identity, frame), with explicit
+memory and disk budgets, then produces the per-session lookup. Exceeding either
+budget fails the run; a packet list is never truncated.
 
-The receipt key is the declared object identity, the source SHA-256, the
-configuration digest and the engine version. The configuration digest covers
-every setting that changes output bytes, as the history engine's
-`ReplayProfile` does.
+**Sealed range index** (`range-index.v1`). The artifact export relies on,
+sealed with `core::sealed` and named by the receipt. It binds:
 
-Detail on demand reuses the existing stream, product and depth sinks over
-exactly one session's packets, read by record offset from the same object
-version.
+- the object identity (store, key, version ID), the source SHA-256 and length,
+  and the container format;
+- the metadata needed to interpret each record: the classic global header, or
+  each PCAPNG section header and interface description block, by offset, length
+  and SHA-256, with the parsed link type, snap length, timestamp resolution and
+  offset;
+- every record's full bytes (record header and packet bytes), by offset, length
+  and SHA-256, with its section, interface and data offset.
+
+Hashing the whole record means a change to a timestamp, a length or the packet
+bytes all fail verification. Hashing the interface blocks means a changed
+timestamp resolution or link type fails too, even when no packet record
+changed. `PCIDX001` stays as it is for local files.
+
+**Publication.** Output is staged and published only after `capture.complete`,
+through `core::publish::Staged`, with the receipt staged last as the commit
+marker. An aborted run publishes nothing. The receipt key is the declared object
+identity, the source SHA-256, the analyzer profile digest (every setting that
+changes output bytes, as the history engine's `ReplayProfile` does) and the
+engine version. The object store adapter adds a separate version binding so
+that one version ID can never have two digests.
+
+**Input contract.** Versioned, uncompressed PCAP or PCAPNG originals. A
+compressed original is refused with a named error. Supporting one is a separate
+decision: either a qualified block-aware reader, or a decoded derivative bound to
+the exact original version. Original offsets and decoded offsets are then
+separate coordinates, never mixed.
+
+## What a cutoff does
+
+Every cutoff is reported. None silently changes an identity.
+
+| Cutoff | Identity | Coverage | What downstream may claim |
+|---|---|---|---|
+| Ledger full (active sessions), default policy `fail` | none created | run fails, nothing published | nothing |
+| Ledger full, opt-in policy `cut` | the oldest idle session ends; a later packet of the same connection starts a new identity at a midstream birth, with a `possible_predecessor` link | both records say `coverage: cut_by_budget` with the frame | search shows both; export and replay say coverage is partial; parity counts a budget split, not a defect |
+| Probe prefix budget, or the probe cannot decide | unchanged | unchanged | protocol is `undecided` with the reason; a protocol filter does not match it unless asked; replay can still decode |
+| Capability: a link type, encapsulation or record the index cannot attribute | none | the packet's row says `unassigned` with the reason; counts per member in the receipt | no session export includes it; the coverage statement lists the counts |
+| Row file or sort budget | none | run fails, nothing published | nothing |
+| Source budget | none | refused before reading | nothing |
 
 ## Risks
 
-- A long-lived connection's frame list grows with the capture. Split it at a
-  per-record bound into linked continuation records; never truncate.
 - A capture that starts mid-connection gives the probe no prefix. Record the
   probe status as it is (`candidate`, `ambiguous`, `unsupported`).
 - UDP sessions have no close. Their boundary is the existing idle rule in frames;
   a missing timestamp never creates a time expiry.
+- The sort step adds disk traffic proportional to the packet count. Its cost is
+  measured with the index path, not hidden in it.
 
 ## What the external sources add
 
@@ -87,15 +169,13 @@ version.
   Suricata PCAP can be lz4-compressed
   ([full packet capture](https://docs.securityonion.net/en/3/main/full-packet-capture/)).
   The analyzer reads only uncompressed PCAP and PCAPNG and has no third-party
-  dependencies, so a compressed capture needs decompressing before the index
-  driver, outside the analyzer. Range export then needs an uncompressed copy or
-  a block index.
+  dependencies, so a compressed pilot feed needs one of the two paths in the
+  input contract above.
 - **Join key.** Malcolm links Zeek and Arkime records by Community ID
   (`network.community_id`) ([Malcolm and Arkime](https://cisagov.github.io/Malcolm/docs/arkime.html)),
   and Corelight appends it to `conn.log` to pivot to packets
   ([Smart PCAP](https://corelight.com/platform/smart-pcap)). A session record
-  should carry it as a join key. Community ID leaves out VLANs, interfaces and
-  tunnels, so it is never the record's identity.
+  carries it for correlation only.
 - **Duplicate triggers.** S3 event notifications arrive at least once, can be
   duplicated and are not ordered
   ([S3 event notifications](https://docs.aws.amazon.com/AmazonS3/latest/userguide/notification-how-to-event-types-and-destinations.html)).
@@ -103,4 +183,4 @@ version.
   runs for the same key start together.
 - **Closest analogue.** Arkime can "index only the session metadata (SPI data)
   and skip saving PCAP" ([Arkime](https://arkime.com/index)). This index does
-  that, with every packet reference bound to a capture hash.
+  that, with every packet reference bound to a record hash.
