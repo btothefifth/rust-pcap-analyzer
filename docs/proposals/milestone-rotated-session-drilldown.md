@@ -66,7 +66,7 @@ reason:
 | the same 5-tuple on another VLAN | the query's capture scope (no VLAN) |
 | the same tuple reused after a FIN/ACK close, strictly after the connection under test | the query's time window |
 | an unrelated Modbus connection | the query's tuple |
-| DNS over UDP | the query's transport |
+| a UDP datagram with the connection's exact addresses and ports | the query's transport only |
 
 It also writes the expected answers as a JSON fixture checked by the gate:
 each session's identity inputs and packet list (object, frame, record offset,
@@ -78,4 +78,24 @@ A decoy excluded for the wrong reason would pass a weaker test. So each
 exclusion is checked twice: once excluded by the full query, and once included
 when only its excluding filter is removed. The VLAN twin returns as a separate
 session when the scope filter is dropped. The reused tuple returns as a second
-session, with its own identity, when the time window is widened.
+session, with its own identity, when the time window is widened. The UDP decoy
+shares the connection's addresses and ports, so it matches every filter except
+transport, and returns only when the transport filter is dropped.
+
+## What the evidence supports about missing bytes
+
+A test asserts a missing extent only where both edges were observed: a sequence
+gap between two observed segments of the same direction has a known length. A
+stream that starts mid-connection (no SYN, as in the missing-member case) has
+no observed anchor before its first byte, so nothing is asserted about how many
+bytes came before it; the bundle says only that the earlier bytes were not
+observed. The same holds after the last observed byte of an unclosed stream.
+
+## Qualify the new fixture first
+
+The new DNP3 fixture is built and checked before the features that use it. Its
+first test runs both existing engines that decode DNP3 over TCP, the stream
+engine (`pcap-stream analyze`) and the history engine with its application path
+(`pcap-history`, `pcap-evidence-history-app`), on the unrotated capture and
+pins their actual per-event output in goldens. Only fields those goldens show,
+with their actual byte ranges, are used in later assertions.
