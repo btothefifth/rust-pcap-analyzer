@@ -61,13 +61,28 @@ pub(super) struct Flow {
     pub(super) id: usize,
     pub(super) generation: usize,
     pub(super) key: FlowKey,
+    pub(super) state: GenerationState,
+    pub(super) inputs: Vec<Input>,
+    pub(super) outside_syn_span: Vec<PacketId>,
+    pub(super) uncertain_payload: Option<PacketId>,
+}
+
+/// What one TCP generation's headers have shown: the state the tracker's
+/// ownership decisions read and recording a segment updates. It holds no
+/// payload, so a driver that keeps no stream bytes can make the tracker's
+/// decisions with [`decide`] over states it records itself.
+///
+/// `closed_at` and `first_payload_at` are ordinals in the recording driver's
+/// own capture order: the position of the segment among those it recorded.
+#[derive(Clone, Debug)]
+pub struct GenerationState {
     pub(super) syn: [Option<u32>; 2],
     pub(super) syn_sequence_len: [usize; 2],
     pub(super) anchors: [Option<u32>; 2],
     // FIN data positions in directions whose SYN has not yet supplied an origin.
     pub(super) provisional_fin_starts: [BTreeSet<u32>; 2],
     pub(super) fin_next: [Option<u32>; 2],
-    // Furthest retained payload end per direction, in TCP sequence space.
+    // Furthest payload end per direction, in TCP sequence space.
     pub(super) payload_end: [Option<u32>; 2],
     pub(super) closed_at: Option<usize>,
     pub(super) rst_seen: bool,
@@ -75,10 +90,8 @@ pub(super) struct Flow {
     pub(super) midstream: bool,
     pub(super) first_ns: Option<i128>,
     pub(super) last_ns: Option<i128>,
-    pub(super) inputs: Vec<Input>,
-    pub(super) outside_syn_span: Vec<PacketId>,
+    // Each anomaly once, in the order first seen.
     pub(super) anomalies: Vec<&'static str>,
-    pub(super) uncertain_payload: Option<PacketId>,
 }
 #[derive(Clone, Debug)]
 pub struct FlowResult {
@@ -151,6 +164,34 @@ fn within_syn_span(sequence: u32, first: u32, max_span: i64) -> bool {
 }
 
 impl Flow {
+    fn record(&mut self, input: &Input) {
+        let ordinal = input.arrival.ordinal;
+        self.state
+            .record(input.direction, &input.segment, input.when, ordinal);
+    }
+}
+
+impl GenerationState {
+    /// A generation with nothing recorded yet; `midstream` when it began
+    /// without an observed opening SYN.
+    pub fn new(midstream: bool) -> Self {
+        Self {
+            syn: [None, None],
+            syn_sequence_len: [0; 2],
+            anchors: [None, None],
+            provisional_fin_starts: Default::default(),
+            fin_next: [None, None],
+            payload_end: [None; 2],
+            closed_at: None,
+            rst_seen: false,
+            first_payload_at: None,
+            midstream,
+            first_ns: None,
+            last_ns: None,
+            anomalies: Vec::new(),
+        }
+    }
+
     pub(super) fn open_at(&self, ordinal: usize) -> bool {
         self.closed_at.is_none_or(|at| at >= ordinal)
     }
@@ -173,10 +214,22 @@ impl Flow {
         self.last_ns = None;
         self.anomalies.clear();
     }
-    fn record(&mut self, input: &Input) {
-        let direction = input.direction;
-        let segment = &input.segment;
-        let when = input.when;
+
+    fn anomaly(&mut self, anomaly: &'static str) {
+        if !self.anomalies.contains(&anomaly) {
+            self.anomalies.push(anomaly);
+        }
+    }
+
+    /// Record a segment the generation now owns. `ordinal` is the segment's
+    /// position among the segments the driver recorded, in capture order.
+    pub fn record(
+        &mut self,
+        direction: usize,
+        segment: &TcpSegment,
+        when: Option<i128>,
+        ordinal: usize,
+    ) {
         if segment.syn() {
             self.syn[direction] = Some(segment.sequence);
             self.provisional_fin_starts[direction].clear();
@@ -188,15 +241,15 @@ impl Flow {
         }
         if let Some(now) = when {
             if self.last_ns.is_some_and(|last| now < last) {
-                self.anomalies.push("capture_clock_reversal");
+                self.anomaly("capture_clock_reversal");
             }
             self.first_ns = Some(self.first_ns.map_or(now, |first| first.min(now)));
             self.last_ns = Some(self.last_ns.map_or(now, |last| last.max(now)));
         } else {
-            self.anomalies.push("packet_time_unavailable");
+            self.anomaly("packet_time_unavailable");
         }
         if !segment.payload.is_empty() {
-            self.first_payload_at.get_or_insert(input.arrival.ordinal);
+            self.first_payload_at.get_or_insert(ordinal);
             let end = segment
                 .data_sequence()
                 .wrapping_add(segment.payload.len() as u32);
@@ -219,7 +272,7 @@ impl Flow {
         }
         self.rst_seen |= segment.rst();
         if self.rst_seen || self.fin_next.iter().all(Option::is_some) {
-            self.closed_at.get_or_insert(input.arrival.ordinal);
+            self.closed_at.get_or_insert(ordinal);
         }
     }
 
@@ -276,6 +329,44 @@ impl Flow {
             .or_else(|| ack.zip(self.anchors[1 - direction]));
         pair.is_none_or(|(seq, base)| sequence_delta(seq, base).is_ok_and(|d| d.abs() <= max_span))
     }
+
+    /// Whether the generation is within the idle horizon at `when`. An
+    /// unavailable time never becomes an invented expiry.
+    pub fn active_at(&self, when: Option<i128>, idle_ns: i128) -> bool {
+        match (when, self.last_ns) {
+            (Some(now), Some(last)) => now.saturating_sub(last) <= idle_ns,
+            _ => true,
+        }
+    }
+
+    fn plausible(&self, direction: usize, segment: &TcpSegment, max_span: i64) -> bool {
+        (!segment.contributes_stream_extent()
+            || self.admits_stream_start(direction, segment.data_sequence()))
+            && self.sequence_plausible(
+                direction,
+                segment.data_sequence(),
+                segment.ack().then_some(segment.acknowledgement),
+                max_span,
+            )
+    }
+
+    fn is_final_ack(&self, direction: usize, segment: &TcpSegment) -> bool {
+        if self.rst_seen
+            || segment.syn()
+            || segment.fin()
+            || segment.rst()
+            || !segment.ack()
+            || !segment.payload.is_empty()
+        {
+            return false;
+        }
+        match (self.fin_next[direction], self.fin_next[1 - direction]) {
+            (Some(own_next), Some(peer_next)) => {
+                segment.data_sequence() == own_next && segment.acknowledgement == peer_next
+            }
+            _ => false,
+        }
+    }
 }
 
 pub struct TcpTracker {
@@ -323,56 +414,20 @@ impl TcpTracker {
             id,
             generation,
             key,
-            syn: [None, None],
-            syn_sequence_len: [0; 2],
-            anchors: [None, None],
-            provisional_fin_starts: Default::default(),
-            fin_next: [None, None],
-            payload_end: [None; 2],
-            closed_at: None,
-            rst_seen: false,
-            first_payload_at: None,
-            midstream,
-            first_ns: None,
-            last_ns: None,
+            state: GenerationState::new(midstream),
             outside_syn_span: Vec::new(),
             inputs: Vec::new(),
-            anomalies: Vec::new(),
             uncertain_payload: None,
         });
         Ok(id)
     }
     pub(super) fn active_at(&self, flow: &Flow, when: Option<i128>) -> bool {
-        match (when, flow.last_ns) {
-            (Some(now), Some(last)) => now.saturating_sub(last) <= self.idle_ns,
-            _ => true, // unavailable time never becomes an invented expiry
-        }
+        flow.state.active_at(when, self.idle_ns)
     }
-    fn plausible(&self, flow: &Flow, direction: usize, segment: &TcpSegment) -> bool {
-        (!segment.contributes_stream_extent()
-            || flow.admits_stream_start(direction, segment.data_sequence()))
-            && flow.sequence_plausible(
-                direction,
-                segment.data_sequence(),
-                segment.ack().then_some(segment.acknowledgement),
-                self.limits.max_stream_span as i64,
-            )
-    }
-    fn is_final_ack(flow: &Flow, direction: usize, segment: &TcpSegment) -> bool {
-        if flow.rst_seen
-            || segment.syn()
-            || segment.fin()
-            || segment.rst()
-            || !segment.ack()
-            || !segment.payload.is_empty()
-        {
-            return false;
-        }
-        match (flow.fin_next[direction], flow.fin_next[1 - direction]) {
-            (Some(own_next), Some(peer_next)) => {
-                segment.data_sequence() == own_next && segment.acknowledgement == peer_next
-            }
-            _ => false,
+    fn rules(&self) -> OwnershipRules {
+        OwnershipRules {
+            idle_ns: self.idle_ns,
+            max_stream_span: self.limits.max_stream_span as i64,
         }
     }
     pub(super) fn arrival(&self) -> Arrival {
@@ -445,34 +500,23 @@ impl TcpTracker {
         when: Option<i128>,
         segment: &TcpSegment,
     ) -> Result<Owner> {
-        let policy = FlowOwnership {
-            tracker: self,
-            history: self.keys.get(key).map_or(&[][..], Vec::as_slice),
+        let history = self.keys.get(key).map_or(&[][..], Vec::as_slice);
+        let decision = decide(
+            history.len(),
+            |generation| &self.flows[history[generation]].state,
+            self.rules(),
+            self.next_input,
             when,
             segment,
-        };
-        let (owner, basis) = ownership::owner(&policy, &Control::of(segment, direction))?;
-        let id = |c: &ownership::Candidate<()>| policy.history[c.generation];
-        Ok(match owner {
-            // The most recent generation that already holds this SYN owns it.
-            ownership::Owner::Existing(found) if basis == Basis::RepeatedSyn => {
-                Owner::Existing(found.last().map(id).ok_or_else(|| {
-                    Error::new(
-                        ErrorCode::Invariant,
-                        0,
-                        "tcp_owner",
-                        "repeated SYN without owner",
-                    )
-                })?)
-            }
-            ownership::Owner::Existing(found) if found.len() == 1 => Owner::Existing(id(&found[0])),
-            ownership::Owner::Existing(found) => Owner::Unresolved(Assignment::Ambiguous {
-                candidate_flow_ids: found.iter().map(id).collect(),
+            direction,
+        )?;
+        Ok(match decision {
+            Decision::Existing(generation) => Owner::Existing(history[generation]),
+            Decision::New { midstream } => Owner::New { midstream },
+            Decision::Ambiguous(generations) => Owner::Unresolved(Assignment::Ambiguous {
+                candidate_flow_ids: generations.iter().map(|&g| history[g]).collect(),
             }),
-            ownership::Owner::New { midstream } => Owner::New { midstream },
-            ownership::Owner::Unassigned(reason) => {
-                Owner::Unresolved(Assignment::Unassigned { reason })
-            }
+            Decision::Unassigned(reason) => Owner::Unresolved(Assignment::Unassigned { reason }),
         })
     }
     /// TCP payload bytes currently held across all generations in this tracker.
@@ -487,7 +531,9 @@ impl TcpTracker {
     ) -> Option<usize> {
         let excluded = match owner {
             Owner::Unresolved(_) => return Some(self.retained),
-            Owner::Existing(id) if segment.syn() && self.flows[*id].syn[direction].is_none() => {
+            Owner::Existing(id)
+                if segment.syn() && self.flows[*id].state.syn[direction].is_none() =>
+            {
                 let first = segment.data_sequence();
                 self.flows[*id]
                     .inputs
@@ -544,7 +590,7 @@ impl TcpTracker {
         if flow.inputs.len() >= self.limits.max_segments_per_flow {
             return Ok(Err(Capacity::SegmentsPerFlow));
         }
-        let reconcile = segment.syn() && flow.syn[direction].is_none();
+        let reconcile = segment.syn() && flow.state.syn[direction].is_none();
         let displaced = if reconcile {
             self.displaced_headers(key, selected, direction, segment.data_sequence())?
         } else {
@@ -559,7 +605,7 @@ impl TcpTracker {
             let outside =
                 |input: &Input| input.outside_span(direction, first, self.limits.max_stream_span);
             if flow.inputs.iter().any(outside) {
-                flow.reset_observations();
+                flow.state.reset_observations();
                 for input in std::mem::take(&mut flow.inputs) {
                     if outside(&input) {
                         flow.outside_syn_span.extend_from_slice(&input.packets);
@@ -619,7 +665,7 @@ impl TcpTracker {
                     let flow = &mut self.flows[id];
                     let expired = header
                         .time
-                        .zip(flow.first_ns)
+                        .zip(flow.state.first_ns)
                         .is_some_and(|(seen, start)| start.saturating_sub(seen) > self.idle_ns);
                     if !expired
                         && header.within_final_idle(flow, self.idle_ns)
@@ -632,8 +678,8 @@ impl TcpTracker {
         }
         let mut output = Vec::with_capacity(self.flows.len());
         for mut flow in self.flows {
-            let mut a = StreamAssembler::new(flow.syn[0], self.limits.clone())?;
-            let mut b = StreamAssembler::new(flow.syn[1], self.limits.clone())?;
+            let mut a = StreamAssembler::new(flow.state.syn[0], self.limits.clone())?;
+            let mut b = StreamAssembler::new(flow.state.syn[1], self.limits.clone())?;
             let mut reconstruction_errors = Vec::new();
             let mut invalid = [false, false];
             let mut packets = Vec::new();
@@ -686,22 +732,22 @@ impl TcpTracker {
             packets.dedup();
             flow.outside_syn_span.sort_unstable();
             flow.outside_syn_span.dedup();
-            flow.anomalies.sort();
-            flow.anomalies.dedup();
+            flow.state.anomalies.sort();
+            flow.state.anomalies.dedup();
             output.push(FlowResult {
                 id: flow.id,
                 generation: flow.generation,
                 key: flow.key,
-                syn: flow.syn,
-                closed: flow.closed_at.is_some(),
-                midstream: flow.midstream,
-                first_ns: flow.first_ns,
-                last_ns: flow.last_ns,
+                syn: flow.state.syn,
+                closed: flow.state.closed_at.is_some(),
+                midstream: flow.state.midstream,
+                first_ns: flow.state.first_ns,
+                last_ns: flow.state.last_ns,
                 packets,
                 outside_syn_span: flow.outside_syn_span,
                 streams: [first, second],
                 reconstruction_errors,
-                anomalies: flow.anomalies,
+                anomalies: flow.state.anomalies,
                 uncertain_payload: flow.uncertain_payload,
             });
         }
@@ -709,36 +755,97 @@ impl TcpTracker {
     }
 }
 
+/// The parameters of the tracker's ownership rules.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct OwnershipRules {
+    /// A generation idle longer than this, by packet time, no longer owns a segment.
+    pub idle_ns: i128,
+    /// The furthest a segment may sit from a generation's sequence anchor.
+    pub max_stream_span: i64,
+}
+
+/// The tracker's ownership decision for one segment, naming generations by
+/// their index in the tuple's history, oldest first.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Decision {
+    Existing(usize),
+    New { midstream: bool },
+    Ambiguous(Vec<usize>),
+    Unassigned(&'static str),
+}
+
+/// The decision [`TcpTracker`] makes for `segment`, travelling in `direction`
+/// of its tuple, among the tuple's `generations` (oldest first, each read
+/// through `state`). `ordinal` is the position the segment would take among
+/// the segments recorded so far. A driver that keeps no payload calls this
+/// over the states it records itself and gets the tracker's decisions.
+pub fn decide<'a>(
+    generations: usize,
+    state: impl Fn(usize) -> &'a GenerationState,
+    rules: OwnershipRules,
+    ordinal: usize,
+    when: Option<i128>,
+    segment: &TcpSegment,
+    direction: usize,
+) -> Result<Decision> {
+    let policy = FlowOwnership {
+        state,
+        generations,
+        rules,
+        ordinal,
+        when,
+        segment,
+    };
+    let (owner, basis) = ownership::owner(&policy, &Control::of(segment, direction))?;
+    Ok(match owner {
+        // The most recent generation that already holds this SYN owns it.
+        ownership::Owner::Existing(found) if basis == Basis::RepeatedSyn => {
+            Decision::Existing(found.last().map(|c| c.generation).ok_or_else(|| {
+                Error::new(
+                    ErrorCode::Invariant,
+                    0,
+                    "tcp_owner",
+                    "repeated SYN without owner",
+                )
+            })?)
+        }
+        ownership::Owner::Existing(found) if found.len() == 1 => {
+            Decision::Existing(found[0].generation)
+        }
+        ownership::Owner::Existing(found) => {
+            Decision::Ambiguous(found.iter().map(|c| c.generation).collect())
+        }
+        ownership::Owner::New { midstream } => Decision::New { midstream },
+        ownership::Owner::Unassigned(reason) => Decision::Unassigned(reason),
+    })
+}
+
 /// The tracker's ownership policy: generations expire after the idle horizon,
 /// a closed generation takes only its exact final ACK, and a segment has at
 /// most one owner. Several possible owners make it ambiguous.
-struct FlowOwnership<'a> {
-    tracker: &'a TcpTracker,
-    /// Flow ids of the tuple's generations, oldest first.
-    history: &'a [usize],
+struct FlowOwnership<'s, F> {
+    /// A generation's state, by index in the tuple's history, oldest first.
+    state: F,
+    generations: usize,
+    rules: OwnershipRules,
+    ordinal: usize,
     when: Option<i128>,
-    segment: &'a TcpSegment,
+    segment: &'s TcpSegment,
 }
 
-impl FlowOwnership<'_> {
-    fn flow(&self, generation: usize) -> &Flow {
-        &self.tracker.flows[self.history[generation]]
-    }
-}
-
-impl OwnershipPolicy for FlowOwnership<'_> {
+impl<'a, F: Fn(usize) -> &'a GenerationState> OwnershipPolicy for FlowOwnership<'_, F> {
     type Placement = ();
 
     fn generations(&self) -> usize {
-        self.history.len()
+        self.generations
     }
 
     fn handshake(&self, generation: usize) -> Handshake {
-        let f = self.flow(generation);
+        let f = (self.state)(generation);
         Handshake {
             syn: f.syn,
             midstream: f.midstream,
-            open: f.closed_at.is_none() && self.tracker.active_at(f, self.when),
+            open: f.closed_at.is_none() && f.active_at(self.when, self.rules.idle_ns),
             quiet: f.first_payload_at.is_none(),
         }
     }
@@ -746,14 +853,14 @@ impl OwnershipPolicy for FlowOwnership<'_> {
     fn origin(&self) {}
 
     fn classify(&self, generation: usize, c: &Control, placements: &mut Vec<()>) -> Result<Class> {
-        let (tracker, f, segment) = (self.tracker, self.flow(generation), self.segment);
-        let direction = c.direction;
-        if !tracker.active_at(f, self.when) {
+        let (f, segment) = ((self.state)(generation), self.segment);
+        let (direction, max_span) = (c.direction, self.rules.max_stream_span);
+        if !f.active_at(self.when, self.rules.idle_ns) {
             return Ok(Class::Expired);
         }
         if c.syn() && f.acknowledges_syn(c.peer(), c.acknowledgement) == Some(false) {
             return Ok(Class::ConflictingSyn {
-                open: f.closed_at.is_none() && tracker.plausible(f, direction, segment),
+                open: f.closed_at.is_none() && f.plausible(direction, segment, max_span),
             });
         }
         if c.syn()
@@ -761,14 +868,14 @@ impl OwnershipPolicy for FlowOwnership<'_> {
                 direction,
                 c.sequence,
                 c.acknowledgement,
-                tracker.next_input,
-                tracker.limits.max_stream_span as i64,
+                self.ordinal,
+                max_span,
             )
         {
             placements.push(());
             return Ok(Class::Open);
         }
-        if !tracker.plausible(f, direction, segment) {
+        if !f.plausible(direction, segment, max_span) {
             return Ok(Class::Excluded);
         }
         if c.syn() && f.syn[direction].is_some_and(|isn| isn != c.sequence) {
@@ -779,7 +886,7 @@ impl OwnershipPolicy for FlowOwnership<'_> {
         placements.push(());
         Ok(if f.closed_at.is_some() {
             Class::Closed {
-                final_ack: TcpTracker::is_final_ack(f, direction, segment),
+                final_ack: f.is_final_ack(direction, segment),
             }
         } else {
             Class::Open
