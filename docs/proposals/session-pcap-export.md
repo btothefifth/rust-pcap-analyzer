@@ -26,6 +26,11 @@ into the product docs and this file is deleted.
 - **An independent reader exists.** `tools/evidence/containers.py` parses PCAP
   and PCAPNG without the Rust code, and `tools/evidence/differential.py` already
   uses it as the exact-packet comparison.
+- **Reconstruction keys on the physical interface.** `core::pipeline` builds
+  each packet's `Scope` from the record's section and interface
+  (`crates/core/src/pipeline.rs`), and flows, reassembly and pairing are keyed
+  by it. Two output interfaces are two scopes, so a field whose bytes arrive on
+  both is never reassembled, whatever is translated afterwards.
 
 ## Trust basis for a range read
 
@@ -71,8 +76,10 @@ product docs must say so.
 ## Output rules
 
 - PCAPNG is the default. Each source interface (per member, with its link type,
-  snap length, resolution and offset) becomes one output interface, so clocks
-  are written exactly as captured.
+  snap length, resolution and offset) becomes one **physical export
+  interface**, so clocks are written exactly as captured. Physical export
+  interfaces are about bytes and clocks only; they never decide which packets
+  are analyzed together.
 - Classic PCAP is written only when it loses nothing: one link type and
   timestamps representable in the chosen magic. Otherwise the export is refused,
   not converted.
@@ -83,8 +90,20 @@ product docs must say so.
   faithfully is a follow-up if a pilot feed needs it.
 - Packets are written in chain-member order, then record order. The manifest
   (`session-export-manifest.v1`) lists each output packet's origin: object
-  identity with version, source SHA-256, frame, record offset, data offset and
-  record hash. It also names the output file's SHA-256 and length.
+  identity with version, source SHA-256, member, member-local section,
+  interface and frame, record offset, data offset and record hash. It also
+  names the output file's SHA-256 and length, the logical observation scope
+  map and the coverage boundaries (below).
+- **Pinned inputs.** The manifest names its inputs explicitly: for each chain,
+  the capture point, epoch, revision, the `cursor_sequence` it resolved at and
+  the receipt digests used. A bare revision number is never enough, because a
+  multi-chain query has one per chain. This is the input set #18's
+  **investigation snapshot** pins, and the manifest also lists the sealed
+  artifacts it read, so retention (#9) can keep what it depends on.
+- **Linked export, on request.** `--with-predecessors` also exports the
+  session's `possible_predecessor` sessions (after a `chain_gap` or a ledger
+  cut), predecessors first, as Arkime's `segments` does. The link between two
+  sessions is always a `reconstruction-limiting` boundary.
 - IP fragments and tunnel outer packets are written as captured. Packets whose
   session assignment is ambiguous are listed in the manifest and left out unless
   an explicit flag includes them.
@@ -95,33 +114,82 @@ product docs must say so.
 ## Replay: the analysis path
 
 Replay is how a selected session gets deep analysis. It runs the existing
-engines over a committed export, then translates the evidence back:
+engines over a committed export, with two inputs the manifest supplies
+**before** reconstruction, then translates the evidence back:
 
 1. export the session (above);
-2. run the existing analyzer over the export file, unchanged;
+2. run the existing analyzer over the export file, given the manifest's
+   logical observation scope map and coverage boundaries;
 3. translate every evidence span through the manifest: the export's frame and
-   data offset map to the origin object version, record offset and data offset.
-   The byte range within the packet does not change.
+   data offset map to the origin object version, member, member-local section,
+   interface and frame, record offset and data offset. The byte range within
+   the packet does not change.
+
+Translating events after the analysis cannot recover a field that was never
+reassembled, so neither input is applied afterwards.
+
+### Logical observation scope
+
+A packet's **logical observation scope** is the capture point and the logical
+interface the chain declaration (#7) maps its (member, section, interface) to.
+For a lone capture with no declaration, each (section, interface) is its own
+scope. The manifest maps each physical export interface to one logical
+observation scope. `core::pipeline` takes that map as configuration and uses
+the scope in place of the physical (section, interface) where it builds a
+packet's `Scope`, so flows, reassembly and pairing key on the logical scope.
+VLANs, tunnel paths and endpoints still come from the packet bytes. Without a
+map, every interface is its own scope, which is today's behaviour.
+
+So two members whose interface ordinals or clock metadata differ, but which
+the declaration maps to one logical interface, are written as separate
+physical export interfaces with exact clocks and are reconstructed as one
+scope. Interfaces the declaration keeps apart stay apart, even when their
+traffic looks identical. Evidence references then name the original source
+coordinates: object version, member, member-local section, interface and
+frame, never the export's.
+
+### Coverage boundary kinds
+
+Every coverage boundary has one of three kinds, and the kind applies while the
+engines run, not as an annotation added afterwards:
+
+| Kind | During analysis | Missing bytes |
+|---|---|---|
+| `informational` | nothing changes; the boundary is reported at its position | none implied |
+| `pairing-limiting` | reconstruction may continue across it; no request, response or other pairing joins a unit before it with one after it, and an open request at the boundary ends unpaired, naming the boundary | none implied |
+| `reconstruction-limiting` | every reassembly and pairing context of the scope ends at the boundary as at the end of a capture, and restarts after it as at a midstream start; no stream range, message, field or pair spans it | `unknown`, even when sequence numbers on both sides look contiguous |
+
+A reconstruction-limiting boundary is also pairing-limiting. The boundary
+types and their kinds:
+
+| Boundary | Kind |
+|---|---|
+| `member_boundary`: consecutive members of one chain, no gap | `informational` |
+| `midstream_start`: the session's birth is midstream, so earlier requests were not observed | `pairing-limiting` |
+| `chain_gap`, or another chain boundary from #7 | `reconstruction-limiting` |
+| `cut_by_budget`: #6's `ledger_cut` under the opt-in `cut` policy | `reconstruction-limiting` |
+| `fragment_unassigned`: an unassigned fragment with the session's addresses and IP protocol, which may hold its bytes | `reconstruction-limiting` |
+| `ambiguous_excluded`: a packet left out as ambiguous | `reconstruction-limiting` |
+| `session_link`: between a predecessor and its successor in a linked export | `reconstruction-limiting` |
+
+A missing length is stated only between two observed edges of the same
+direction with no reconstruction-limiting boundary between them; otherwise it
+is `unknown`. Replay output records each boundary where it was applied, so a
+missing member is never mistaken for an idle period.
 
 **What the export and replay preserve, by construction:**
 
-- **Logical interface identity.** Each output interface maps, in the manifest,
-  to the capture point's logical interface (from the chain declaration) and to
-  the source member's (section, interface). Replay events name the export's
-  interface; translation restores the logical one, so two members' interfaces
-  that the chain maps to one logical interface stay one scope, and interfaces
-  the chain keeps apart stay apart.
+- **Logical observation scope,** as above.
 - **Scope.** VLANs, tunnel paths and endpoints are in the packet bytes, which
   are unchanged.
 - **Order.** Member order, then record order within each member: the capture
   order of the session's packets.
-- **Coverage boundaries.** The manifest lists the session's index-time
-  boundaries (`chain_gap`, `cut_by_budget`, unassigned fragments, ambiguous
-  packets left out) at their positions in the export. Replay output repeats
-  them as boundary records, so a missing member is never mistaken for an idle
-  period.
+- **Coverage boundaries,** applied by kind during the analysis.
 - **Provenance.** Every translated span names the origin object version,
-  record offset and record hash.
+  member-local coordinates, record offset and record hash. The object version
+  is a locator; the source SHA-256 and record hash are the identity, and a
+  copy of the evidence in another store resolves through a verified locator
+  mapping without changing either.
 
 **What replay does not reproduce.** An export holds one session's packets and
 nothing else, so a replay is a fresh analysis of those packets, not a slice of a
@@ -138,7 +206,9 @@ full-capture run:
   sessions that replay does not.
 
 Replay output therefore states `analysis_scope: session_replay` and names the
-manifest digest. Where agreement with a full run is claimed, a differential test
+manifest digest and its analysis identity: the engine build and format
+revision, the analyzer profile digest, and the digests of the scope map and
+boundary list it was given. Where agreement with a full run is claimed, a differential test
 pins it, and every known difference has a test that shows it. A field straddling
 two rotated members decodes once, with spans naming both objects, and no
 payload is carried in the index path.
