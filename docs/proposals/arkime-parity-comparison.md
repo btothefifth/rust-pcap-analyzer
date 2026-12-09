@@ -23,14 +23,16 @@ definition.
    are not matched by document. Arkime can store one long connection as more
    than one session document, so a match may be one-to-many. Categories: matched,
    only in Arkime, only here, split, merged, unresolved.
-   - **Ambiguous matches stay unresolved.** Scope here is the logical
-     observation scope (session export proposal): capture point, interface,
-     VLANs and tunnel path. When a tuple is reused and the first-packet times
-     of two connections become equal at the comparison precision, the
+   - **Ambiguous matches stay unresolved.** Scope here is the packet scope
+     (#8): the logical observation scope (capture point, logical interface)
+     plus VLANs and tunnel path. When a tuple is reused and the first-packet
+     times of two connections become equal at the comparison precision, the
      comparator does not pick one: it reports the match as unresolved and lists
      every candidate. A connection with the same tuple and time in a different
-     scope is never a match; where Arkime's record does not carry the scope
-     component that tells them apart, that match is unresolved too.
+     packet scope is never a match. Where Arkime's record omits the scope
+     component that tells two such connections apart (for example, the VLAN
+     tag that is their only difference), the comparator cannot tell which one
+     the record is, so that match is unresolved too, with both candidates.
 2. **Exported packets.** For a sample of sessions, both systems export PCAP. The
    comparator compares packets as multisets of (captured bytes, original
    length, capture time), so a duplicated packet on one side and a single copy
@@ -44,8 +46,11 @@ definition.
    - **What a packet match establishes.** Equal multisets mean the two exports
      hold the same packets, each the same number of times. They say nothing
      about packet order, or about whether the two systems would reconstruct the
-     same streams or transactions from them; the session export proposal owns
-     those guarantees, and this comparison does not test them.
+     same streams or transactions from them. #8 guarantees only what exporting
+     and replaying one session preserves: its records in capture order, and
+     the inputs the replay ran with (manifest, engine build, profile, scope map
+     and boundaries). Nothing guarantees that two systems reconstruct the same
+     streams, and this comparison does not test it.
    - **Provenance.** Every sampled export from this project carries its manifest
      (object version, record offset and record hash per packet), and the
      comparison checks the export against it. For Arkime's side, the operator
