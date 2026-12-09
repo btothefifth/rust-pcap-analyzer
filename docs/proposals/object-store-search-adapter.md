@@ -75,13 +75,22 @@ contract:
 
 ## Version binding
 
-A receipt key includes the source SHA-256, so two runs that compute different
-digests for the same declared version would otherwise produce two valid
-receipts. A separate **version binding** record, keyed by (store, key, version
-ID) alone, holds the source SHA-256, the length and the store's checksum. It is
-written once with a create-only write. Every receipt names the binding, and a
-run whose computed digest differs from an existing binding is refused before it
-publishes anything.
+#6 defines both keys (its contract's run identity and version binding). A
+run's key is a SHA-256 over the format revision, the object identity (store,
+key, version ID) and the profile, every setting that can change an output
+byte. It is known before the source is read and holds no source digest. The
+source is bound separately: the first run of an object version writes the
+**version binding** `versions/<sha(object)>`, keyed by the object identity
+alone, holding the source length and SHA-256. A later run of that version,
+under any profile, whose bytes differ fails with `source_mismatch` (field
+`object_version`) and publishes nothing. The binding is durable before any run
+of the version is published, so a published run whose binding is missing, or
+a binding that is not a length and SHA-256, is refused with
+`object_version_binding`. The receipt names the object identity and the source
+length and SHA-256, and a reuse checks them against the binding. The adapter's
+`ObjectSink` writes the binding create-only. The store's checksum is not part
+of it: the adapter records the checksum type and value in its own create-only
+record beside the binding, as a second check.
 
 ## Prepared, committed, searchable
 
@@ -93,8 +102,9 @@ This adapter keeps the three states apart:
    Session documents are bulk-written into a **staging index** that no reader
    alias includes. Every bulk response is checked item by item, since a bulk
    call can succeed overall while individual items fail. After an explicit
-   refresh, the document count and a digest over the document IDs are checked
-   against the session table, and the receipt records the staging index.
+   refresh, the document count and the content digest (below) are checked
+   against the documents built from the session table, and the receipt records
+   the staging index.
 2. **Committed.** The cursor swap. The adapter's `ObjectSink` supplies it.
 3. **Searchable.** Alias membership, derived from the committed cursor by the
    visibility protocol below. No worker adds its own index to the alias.
@@ -149,25 +159,36 @@ receipts, so it never depends on the search engine's own state. It binds:
 
 - **the inputs:** the chain (capture point, epoch), the revision, the
   `cursor_sequence` it represents, and the committed receipt set at that
-  point, named by the cursor's head entry and last history page digest (#7),
-  which fix the whole set;
+  point. #7's sealed history pages are immutable, but up to P − 1 committed
+  entries, gaps included, live only in the cursor's tail, which the next
+  advance, repair or revision swap changes. So the manifest names the last
+  sealed page's number and digest and lists the head and every tail entry
+  explicitly: member sequence, `committed` or `gap` with its reason, receipt
+  or gap digest, and checkpoint digest. The sealed pages and that list give
+  the whole ordered input set, without the cursor;
 - **the projection identity:** the index template's version and digest, and
   the document builder's version and #6's format revision;
 - **the physical indices:** each index's name, the receipts it represents, its
-  document count and the digest over its document IDs; for a compacted index,
-  the indices and the manifest it was built from;
+  document count and its content digest, a SHA-256 over its canonical document
+  bytes (ID and content) in ID order; for a compacted index, the indices and
+  the manifest it was built from;
 - **`supersedes`:** the previous manifest's digest.
 
 The current projection is the manifest the live marker names. Every applier,
 the reconciler and compaction derive their actions from it:
 
 - A receipt that the current manifest does not yet represent is added from the
-  staging index it names. One that it represents is found through the
+  staging index it names, which retention keeps until a manifest represents
+  the receipt. If that index is missing anyway, the applier rebuilds the
+  receipt's documents from its sealed artifacts with the current projection
+  identity, checks the rebuilt index's count and content digest as at
+  prepare, and adds it. A receipt that the manifest represents is found through the
   manifest, never through the receipt's original staging index.
 - An index the current manifest does not name is never added, so a compacted
   source cannot return.
 - A manifest no marker names (a crash before its swap) is not current; the
-  index it alone names is deleted as unreferenced after the grace period.
+  index it alone names is deleted as unreferenced after the grace period,
+  unless it is a staging index that retention keeps.
 
 A projection migration (a new template, builder or engine version) rebuilds
 indices from the committed receipts and sealed artifacts, writes a manifest
@@ -186,10 +207,12 @@ removed under the projection retention policy below.
 
 **Compaction.** Compaction merges committed indices of one chain into one
 index, and only for members older than the chain's repair horizon, which no
-revision repair can supersede. It builds the merged index, checks that its
-document count and ID digest equal the union of its sources' (from the current
-manifest), and writes a new manifest naming the merged index for those
-receipts instead of its sources. Its swap is the same marker compare-and-swap,
+revision repair can supersede. It builds the merged index, reads it back, and
+checks that its document count and content digest equal those of its sources'
+documents together, each source first checked against its own digest in the
+current manifest. A digest over document IDs alone would pass a document that
+kept its ID while a searchable value changed. Only then does it write a new
+manifest naming the merged index for those receipts instead of its sources. Its swap is the same marker compare-and-swap,
 with remove actions for every source index, so it fails if any source has left
 the alias in the meantime. Compaction and repair therefore touch disjoint
 indices, and neither can undo the other.
@@ -213,7 +236,9 @@ policy deletes what the other keeps:
 - **Search projections:** staging indices, superseded indices and compacted
   sources. They are disposable. An index the current projection manifest does
   not name is deleted after a grace period (one default next to its struct),
-  whatever pins exist. A pinned snapshot whose projection is gone rebuilds it
+  whatever pins exist, with one exception: the staging index of a committed
+  receipt that the current manifest does not yet represent is kept until a
+  manifest represents that receipt, since adding the receipt needs it. A pinned snapshot whose projection is gone rebuilds it
   from the manifest's receipt set and projection identity, or reports
   `projection_unavailable` for search; its exports and evidence links still
   resolve, because they go through receipts and sealed artifacts.
@@ -221,14 +246,23 @@ policy deletes what the other keeps:
 ## Identity through migration
 
 Copying evidence to another store, key or version must not regenerate an
-identity. A migration copies each object, verifies its SHA-256 against the
-version binding, and writes a **locator mapping** from the original object
-identity to the new location. Version bindings, receipts, capture points and
-session identities keep naming the original object identity, and reads go
-through the mapping. This matters most for a capture point that #6 derived
-from the object identity: re-indexing the copy under its new identity would
-make a different capture point and different session identities, so a
-migration never re-indexes. Search projections are rebuilt, as above.
+identity. A migration copies each object, verifies its length and SHA-256
+against the version binding, and writes a **locator mapping** entry
+(`locator-mapping.v1`, defined in #29) from the original object identity to
+the new location. Version bindings, receipts, capture points and session
+identities keep naming the original object identity, and reads go through the
+mapping. A migration never re-indexes; search projections are rebuilt, as
+above.
+
+This matters because of #6's capture-point rule. #6 encodes the capture point
+as a tagged value: the declared `--capture-point` text, or, when none was
+declared, the original object identity (`IndexConfig::capture_point_bytes`).
+Session identities hash it. A later re-index of a migrated capture (under a
+new profile, for example) reads through the mapping, passes the original
+object identity, and passes `--capture-point` only if the original receipt
+declared one (its `capture_point` is not null). Indexing the copy under its
+new object identity, or passing a capture point for a capture indexed without
+one, mints a new capture point and new session identities.
 
 ## Completion status
 
@@ -304,7 +338,8 @@ template is a versioned, checked-in file.
   CRC64NVME, CRC32, CRC32C; composite SHA-256 and others)
   ([multipart upload](https://docs.aws.amazon.com/AmazonS3/latest/userguide/mpuoverview.html)).
   None is the object's SHA-256, so the indexer computes SHA-256 on the stream
-  and records the S3 checksum in the receipt as a second check.
+  and the adapter records the S3 checksum beside the version binding as a
+  second check.
 - **Notifications.** `s3:ObjectCreated:*` (including `CompleteMultipartUpload`)
   goes to SNS, SQS, Lambda or EventBridge, at least once, unordered, and
   occasionally duplicated. SQS FIFO is reachable only through EventBridge
