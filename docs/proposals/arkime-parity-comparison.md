@@ -22,7 +22,15 @@ definition.
    connection identity: scope, endpoints, transport and first packet time. They
    are not matched by document. Arkime can store one long connection as more
    than one session document, so a match may be one-to-many. Categories: matched,
-   only in Arkime, only here, split, merged.
+   only in Arkime, only here, split, merged, unresolved.
+   - **Ambiguous matches stay unresolved.** Scope here is the logical
+     observation scope (session export proposal): capture point, interface,
+     VLANs and tunnel path. When a tuple is reused and the first-packet times
+     of two connections become equal at the comparison precision, the
+     comparator does not pick one: it reports the match as unresolved and lists
+     every candidate. A connection with the same tuple and time in a different
+     scope is never a match; where Arkime's record does not carry the scope
+     component that tells them apart, that match is unresolved too.
 2. **Exported packets.** For a sample of sessions, both systems export PCAP. The
    comparator compares packets as multisets of (captured bytes, original
    length, capture time), so a duplicated packet on one side and a single copy
@@ -33,6 +41,11 @@ definition.
      session, both raw values and the normalization applied. A difference that
      disappears only after normalization is its own category, never folded
      into "matched".
+   - **What a packet match establishes.** Equal multisets mean the two exports
+     hold the same packets, each the same number of times. They say nothing
+     about packet order, or about whether the two systems would reconstruct the
+     same streams or transactions from them; the session export proposal owns
+     those guarantees, and this comparison does not test them.
    - **Provenance.** Every sampled export from this project carries its manifest
      (object version, record offset and record hash per packet), and the
      comparison checks the export against it. For Arkime's side, the operator
@@ -60,8 +73,9 @@ inputs. Collecting the inputs from a live feed is an operator procedure, written
 down in the PR and the module docstring.
 
 The run on a real feed produces scale evidence, recorded separately from local
-checks as AGENTS.md requires. Real captures and exports stay outside this
-repository.
+checks as AGENTS.md requires. It is not part of the native product's initial
+acceptance, which does not wait for it. Real captures and exports stay outside
+this repository.
 
 ## Arkime specifics that shape the comparison
 
