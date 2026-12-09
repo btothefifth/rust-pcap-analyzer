@@ -132,7 +132,7 @@ limits the writer did. `RangeIndex::open` holds at most `--metadata-records`
 metadata entries and checks every packet entry in the pass that recomputes the
 seal: frames are the packet ordinals in order, records and metadata blocks lie
 within the source and do not overlap, and each record names a block that can
-interpret it; [FORMAT](../FORMAT.md#range-indexbin-range-indexv1) lists each
+interpret it, in PCAPNG from the record's own section; [FORMAT](../FORMAT.md#range-indexbin-range-indexv1) lists each
 refusal by field. `RangeIndex::verify_record` hashes each block as it reads
 it through a fixed buffer, and tells apart a source that cannot be read
 (`io`), a source that ends before a block the index names (`truncated`) and

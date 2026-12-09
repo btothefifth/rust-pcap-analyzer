@@ -88,6 +88,14 @@ MUTANTS = [
         "range",
         "an_unreadable_short_or_changed_source_are_three_outcomes",
     ),
+    (
+        "crates/index/src/range.rs",
+        "Some(section) if section == block.section => {}",
+        "Some(_) => {}",
+        "pcap-evidence-index",
+        "range",
+        "a_sealed_index_naming_another_sections_interface_is_refused",
+    ),
 ]
 
 

@@ -173,7 +173,8 @@ sealed with `core::sealed` and named by the receipt. It binds:
 
 A seal is not validation: a reader refuses a correctly sealed index whose
 frames are out of order or repeated, whose records or metadata blocks lie
-outside the source, or whose records name a block that cannot interpret them.
+outside the source or overlap, or whose records name a block that cannot
+interpret them, such as an interface of another section.
 Verification streams each digest through a fixed buffer, and an unreadable
 source, a source shorter than the index says, and different bytes are three
 distinct outcomes: only the last is evidence that the bytes changed.

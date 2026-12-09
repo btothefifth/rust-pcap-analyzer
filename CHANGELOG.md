@@ -22,8 +22,8 @@
   slots and the items beside a merge to its share; and a session record gives
   `ambiguous_first_frame`, where a search for its ambiguous frames starts.
   Opening a range index checks every entry against the index (frames in
-  order, records and blocks within the source, a block that can interpret
-  each record), not only its seal; record verification streams each digest
+  order, records and blocks within the source and apart, a block of the
+  record's own section that can interpret it), not only its seal; record verification streams each digest
   and reports an unreadable source (`io`), a short one (`truncated`) and
   other bytes (`source_mismatch`) apart; `pcap-index inspect` prints at most
   `--packet-entries` entries; and a damaged version binding is `invalid_index`,

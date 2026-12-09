@@ -156,16 +156,17 @@ that names the fault:
 |---|---|
 | `range_index_frame` | packet entry `i` is not frame `i + 1` (frames out of order, repeated or missing) |
 | `range_index_record_extent` | a packet record does not lie within the source length |
-| `range_index_record_order` | a packet record begins before the previous one ends |
+| `range_index_record_order` | a packet record begins before the previous one ends, or overlaps a metadata block |
 | `range_index_data_offset` | the packet-data offset lies past the record's end |
 | `range_index_block` | the entry's metadata entry does not exist, is not the container's interpreting kind (classic header, or interface description), or does not end before the record begins |
 | `range_index_flags` | a flag bit other than bit 0 is set |
 | `range_index_metadata_extent` | a metadata block does not lie within the source length |
+| `range_index_metadata_order` | a metadata block begins before the previous one ends |
 | `range_index_metadata_kind` | a classic header in a PCAPNG index, or a section or interface in a classic one |
-| `range_index_section` | a section number repeats, or an interface does not belong to the section before it |
+| `range_index_section` | a section number repeats, an interface does not belong to the section before it, or a PCAPNG packet's interface is not in the section the record is in |
 | `range_index_records` | the record count is not the packet entries and metadata entries together |
 
-Opening holds the metadata (within the caller's bound), the section numbers
+Opening holds the metadata (within the caller's bound), the sections
 and a 64 KiB read buffer, whatever the file's length. `RangeIndex::entry`
 checks each entry it reads the same way, so an index changed after it was
 opened is refused rather than followed.

@@ -236,6 +236,20 @@ fn a_sealed_index_whose_entries_contradict_it_is_refused_by_name() {
             "range_index_record_order",
         ),
         (
+            "a record over the interface block",
+            Box::new(move |b| {
+                let at = metadata(1) + 1;
+                let interface = u64::from_le_bytes(b[at..at + 8].try_into().unwrap());
+                put_u64(b, entry(0) + 8, interface);
+            }),
+            "range_index_record_order",
+        ),
+        (
+            "metadata blocks out of order",
+            Box::new(move |b| put_u64(b, metadata(1) + 1, 0)),
+            "range_index_metadata_order",
+        ),
+        (
             "a packet-data offset past the record",
             Box::new(move |b| {
                 let length = record_length(b, 0);
@@ -302,6 +316,39 @@ fn a_sealed_index_whose_entries_contradict_it_is_refused_by_name() {
             "{label}: {error}"
         );
     }
+}
+
+/// A packet interpreted by an interface of an earlier section would be
+/// verified against that section's header, whose byte order may differ, and
+/// pass: the index is refused instead.
+#[test]
+fn a_sealed_index_naming_another_sections_interface_is_refused() {
+    let root = scratch!("range-sealed-section");
+    let frame = udp((A, 1), (B, 2), b"x");
+    let little = PcapNg::new().interface(1, 0).packet(0, 5, &frame).bytes();
+    let big = PcapNg::big_endian()
+        .interface(1, 0)
+        .packet(0, 6, &frame)
+        .bytes();
+    let capture = [little, big].concat();
+    let indexed = run(&root, "sections", &capture, &config("v1")).unwrap();
+    let mut bytes = std::fs::read(indexed.built.directory.join(RANGE_INDEX)).unwrap();
+    // Metadata: section 0, its interface, section 1, its interface. Frame 2
+    // is in section 1; point it at section 0's interface.
+    let block = 10 + 64 + 24;
+    assert_eq!(
+        u32::from_le_bytes(bytes[block..block + 4].try_into().unwrap()),
+        3
+    );
+    bytes[block..block + 4].copy_from_slice(&1u32.to_le_bytes());
+    reseal(&mut bytes);
+    let path = root.join("edited.bin");
+    std::fs::write(&path, &bytes).unwrap();
+    let error = RangeIndex::open(&path, 16).err().unwrap();
+    assert_eq!(
+        (error.code.as_str(), error.field),
+        ("invalid_index", "range_index_section")
+    );
 }
 
 /// A classic file header in an index that says it is PCAPNG is refused too.

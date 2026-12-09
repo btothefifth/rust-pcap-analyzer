@@ -345,27 +345,48 @@ struct Trailer {
     records: u64,
     packets: u64,
     trailer_offset: u64,
+    sections: Vec<(u64, u32)>,
 }
 
-/// What every packet entry is checked against: the format, the metadata and
-/// the source length.
+/// What every packet entry is checked against: the format, the metadata, the
+/// PCAPNG sections in file order (offset, number) and the source length.
 struct Context<'a> {
     format: Option<Format>,
     metadata: &'a [MetadataEntry],
+    sections: &'a [(u64, u32)],
     source_bytes: u64,
 }
 
 impl Context<'_> {
     /// Check the entry at `index` on its own: entry `i` is frame `i + 1`; its
-    /// record lies within the source and holds its packet-data offset; and
-    /// its block is the format's interpreting block (the classic file header,
-    /// or a PCAPNG interface description), ending before the record begins.
+    /// record lies within the source, overlaps no metadata block and holds
+    /// its packet-data offset; and its block is the format's interpreting
+    /// block (the classic file header, or a PCAPNG interface description),
+    /// ending before the record begins and, in PCAPNG, in the section the
+    /// record is in.
     fn check(&self, index: u64, e: &PacketEntry) -> Result<()> {
         if index.checked_add(1) != Some(e.frame) {
             return Err(malformed("range_index_frame"));
         }
         if !within(e.record_offset, e.record_length, self.source_bytes) {
             return Err(malformed("range_index_record_extent"));
+        }
+        // Metadata ascends without overlap (`check_metadata`), so only the
+        // blocks either side of the record can overlap it.
+        let end = e.record_offset + u64::from(e.record_length);
+        let next = self
+            .metadata
+            .partition_point(|m| m.record_offset < e.record_offset);
+        let before = next
+            .checked_sub(1)
+            .and_then(|i| self.metadata.get(i))
+            .map_or(0, |m| m.record_offset + u64::from(m.record_length));
+        let after = self
+            .metadata
+            .get(next)
+            .map_or(u64::MAX, |m| m.record_offset);
+        if before > e.record_offset || after < end {
+            return Err(malformed("range_index_record_order"));
         }
         if e.data_offset > e.record_length {
             return Err(malformed("range_index_data_offset"));
@@ -375,30 +396,51 @@ impl Context<'_> {
             Some(Format::PcapNg) => MetadataKind::Interface,
             None => return Err(malformed("range_index_block")),
         };
-        match self.metadata.get(e.block as usize) {
+        let block = match self.metadata.get(e.block as usize) {
             Some(b)
                 if b.kind == interprets
                     && b.record_offset.saturating_add(u64::from(b.record_length))
-                        <= e.record_offset => {}
+                        <= e.record_offset =>
+            {
+                b
+            }
             _ => return Err(malformed("range_index_block")),
+        };
+        if interprets == MetadataKind::Interface {
+            // The section in effect at the record: the last one to begin
+            // before it. Its header gives the record's byte order.
+            let at = self
+                .sections
+                .partition_point(|&(offset, _)| offset < e.record_offset);
+            match at.checked_sub(1).map(|i| self.sections[i].1) {
+                Some(section) if section == block.section => {}
+                _ => return Err(malformed("range_index_section")),
+            }
         }
         Ok(())
     }
 }
 
 /// Check the metadata against the format and the source: every block lies
-/// within the source, classic headers only in a classic capture and sections
-/// and interfaces only in PCAPNG, each section number once, and each
-/// interface in the section before it. Every record is a packet or a
-/// metadata entry.
-fn check_metadata(t: &Trailer) -> Result<()> {
-    let mut sections = std::collections::BTreeSet::new();
+/// within the source, the blocks ascend without overlap, classic headers
+/// appear only in a classic capture and sections and interfaces only in
+/// PCAPNG, each section number once, and each interface in the section before
+/// it. Every record is a packet or a metadata entry. Returns the sections in
+/// file order, as (offset, number).
+fn check_metadata(t: &Trailer) -> Result<Vec<(u64, u32)>> {
+    let mut numbers = std::collections::BTreeSet::new();
+    let mut sections = Vec::new();
     let mut current = None;
+    let mut previous_end = 0u64;
     let pcapng = t.format == Some(Format::PcapNg);
     for m in &t.metadata {
         if !within(m.record_offset, m.record_length, t.source_bytes) {
             return Err(malformed("range_index_metadata_extent"));
         }
+        if m.record_offset < previous_end {
+            return Err(malformed("range_index_metadata_order"));
+        }
+        previous_end = m.record_offset + u64::from(m.record_length);
         match m.kind {
             MetadataKind::PcapHeader if t.format != Some(Format::Pcap) => {
                 return Err(malformed("range_index_metadata_kind"));
@@ -407,9 +449,10 @@ fn check_metadata(t: &Trailer) -> Result<()> {
                 return Err(malformed("range_index_metadata_kind"));
             }
             MetadataKind::Section => {
-                if !sections.insert(m.section) {
+                if !numbers.insert(m.section) {
                     return Err(malformed("range_index_section"));
                 }
+                sections.push((m.record_offset, m.section));
                 current = Some(m.section);
             }
             MetadataKind::Interface => {
@@ -423,7 +466,7 @@ fn check_metadata(t: &Trailer) -> Result<()> {
     if t.packets.checked_add(t.metadata.len() as u64) != Some(t.records) {
         return Err(malformed("range_index_records"));
     }
-    Ok(())
+    Ok(sections)
 }
 
 /// A sealed range index, opened and checked.
@@ -436,6 +479,7 @@ pub struct RangeIndex {
     pub source_sha256: [u8; 32],
     pub records: u64,
     pub packets: u64,
+    sections: Vec<(u64, u32)>,
 }
 
 impl RangeIndex {
@@ -446,7 +490,7 @@ impl RangeIndex {
     /// the seal pass checks every packet entry as it hashes it (each on its
     /// own, as [`RangeIndex::entry`] does, and records ascending without
     /// overlap). Opening is one sequential read of the file and holds the
-    /// metadata, the section numbers and a 64 KiB buffer. A correctly sealed
+    /// metadata, the sections and a 64 KiB buffer. A correctly sealed
     /// index that contradicts itself is refused as `invalid_index`, its field
     /// naming what is wrong; a broken seal is reported before anything the
     /// sealed bytes say.
@@ -491,6 +535,7 @@ impl RangeIndex {
                 let context = Context {
                     format: t.format,
                     metadata: &t.metadata,
+                    sections: &t.sections,
                     source_bytes: t.source_bytes,
                 };
                 for bytes in buffer[..n].chunks_exact(ENTRY_BYTES as usize) {
@@ -537,6 +582,7 @@ impl RangeIndex {
             source_sha256: t.source_sha256,
             records: t.records,
             packets: t.packets,
+            sections: t.sections,
         })
     }
 
@@ -544,13 +590,15 @@ impl RangeIndex {
         Context {
             format: self.format,
             metadata: &self.metadata,
+            sections: &self.sections,
             source_bytes: self.source_bytes,
         }
     }
 
     /// The `index`th packet entry, in frame order, checked on its own as
-    /// `open` checked it: its frame is `index + 1`, its record and its
-    /// packet-data offset lie within the source, and its block interprets it.
+    /// `open` checked it: its frame is `index + 1`, its record lies within the
+    /// source clear of every metadata block and holds its packet-data offset,
+    /// and its block interprets it from the record's own section.
     pub fn entry(&mut self, index: u64) -> Result<PacketEntry> {
         if index >= self.packets {
             return Err(malformed("range_index_entry"));
@@ -839,7 +887,7 @@ fn read_trailer(file: &mut File, length: u64, max_metadata: usize) -> Result<Tra
     let source_sha256 = t.hash()?;
     let records = t.u64()?;
     t.finish()?;
-    let trailer = Trailer {
+    let mut trailer = Trailer {
         format,
         metadata,
         object,
@@ -848,7 +896,8 @@ fn read_trailer(file: &mut File, length: u64, max_metadata: usize) -> Result<Tra
         records,
         packets,
         trailer_offset,
+        sections: Vec::new(),
     };
-    check_metadata(&trailer)?;
+    trailer.sections = check_metadata(&trailer)?;
     Ok(trailer)
 }
