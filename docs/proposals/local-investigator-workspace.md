@@ -80,9 +80,15 @@ no time, path or random ID.
 
 | Member | Holds |
 |---|---|
-| input revision set | one entry per (capture point, epoch), ordered by both: the chain revision (#7), that revision's committed head (last member sequence) and a digest over its committed receipt digests and committed gaps in sequence order. A lone capture is #6's one-member chain: its capture point is the declared object identity and its epoch is the source SHA-256 |
-| analysis identity | the engine executable's SHA-256, the profile's configuration digest, each map's identifier, version and SHA-256 (#14), and the operator annotation revision (#23) |
-| projection identities | for each projection a view reads (session search, #21's transaction projection, #22's quality view), its schema version and builder digest |
+| input revision set | one entry per (capture point, epoch), ordered by both: the chain declaration's header digest (#7), the chain revision, that revision's committed head (last member sequence) and a digest over its committed receipt digests and committed gaps in sequence order. A lone capture is #6's one-member chain and has no declaration digest: its capture point is the declared `--capture-point`, or, when none was declared, the object identity, and its epoch is the source SHA-256 |
+| analysis identity | a map from each executable role (for example the stream engine and the history engine) to that executable's SHA-256, the profile's configuration digest, each map's identifier, version and SHA-256 (#14), and the operator annotation revision (#23) |
+| projection identities | for each derived projection a view reads, its schema version and builder digest: #21's transaction projection, #22's quality view, #23's topology and #24's timelines. For session search, #9's projection identity: the index template's version and digest, the document builder's version and #6's format revision |
+
+#6 encodes the two capture point forms with different tags
+(`capture_point_bytes` in `crates/index/src/config.rs`), so a declared capture
+point never equals an object identity, and the same bytes indexed with and
+without `--capture-point` give two different entries. #20 reads the
+declaration digest from the entry.
 
 Rules:
 
@@ -91,30 +97,44 @@ Rules:
   Their cursors, links and exports carry it. A cursor or link presented under
   another snapshot is refused with `snapshot_mismatch`. Nothing is identified
   by a single revision integer.
+- **Entries outlive their revision.** An entry's (revision, committed head)
+  resolves from #7's history pages, not from the cursor. When a repair makes
+  R+1 current, #7 seals R's tail, its head included, into a final page, so an
+  entry naming R still resolves.
+- **Options stay outside.** Per-request export and analysis options are not
+  part of the snapshot. A result that depends on them keys them itself (#20),
+  and a view that depends on replay names its options beside the snapshot.
 - **Explicit set.** There is no "latest" entry. A chain absent from the set is
   out of scope for every view on that snapshot.
 - **Ingestion never changes a snapshot.** A newly committed member, a committed
   gap or a new current revision (#7) is seen only in a new snapshot, made by an
   explicit `refresh`. An open view keeps its snapshot, and its later pages
   return the rows its first page was drawn from.
-- **Projections must match.** #9's projection manifest states which input
-  revision set and analysis identity a physical projection represents. A view
-  reads only a projection whose manifest matches its snapshot. Sessions the
-  projection does not yet cover are reported `pending` (#21); rows from two
-  input sets are never mixed.
+- **Projections must match.** #9's projection manifest is per chain: it holds
+  that chain's inputs and the projection identity, and no analysis identity. A
+  view uses a session-search projection only when, for each chain in the
+  snapshot, #9's manifest for that chain names the entry's revision and
+  committed head, its committed receipt set gives the entry's receipt-and-gap
+  digest, and its projection identity is the snapshot's. A derived projection
+  (#21–#24) records its own manifest, with the snapshot digest and the
+  analysis identity it was built under, and a view reads it only when both
+  match. Sessions a projection does not yet cover are reported `pending`
+  (#21); rows from two input sets are never mixed.
 - **Identities, not locators.** Moving bytes to another store changes locators
   only; it never rewrites a snapshot entry (#29 owns the verified locator
   mapping).
 - **Lifetime.** A snapshot stays resolvable while a retention pin (#19) holds
-  it. Opening a snapshot whose inputs were since removed reports each missing
-  dependency by name; it never shows a partial view as complete.
+  it: a pin held by a case revision, or one the user placed on the snapshot.
+  Opening a snapshot whose inputs were since removed reports each missing
+  dependency by name, with the outcome `snapshot_dependency_missing`; it never
+  shows a partial view as complete.
 
 Making a snapshot is a manifest revision, so restart reopens the same one.
 
 ## Import is ingest, and it is idempotent
 
 Import copies a capture into the workspace's filesystem object store (#9's
-filesystem implementation) as a create-only object version, then indexes it
+native filesystem backend) as a create-only object version, then indexes it
 (#6) and commits it to its chain (#7). The declared version is bound to the
 bytes the first time:
 
@@ -125,21 +145,21 @@ bytes the first time:
 - bytes that differ from a declaration's expected SHA-256: refused before any
   copy.
 
-#9 describes its filesystem implementation as a test fake. Here it becomes the
-profile A product backend, so it needs the durability the fake can skip: file
-and directory sync, and crash-safe create-only writes.
+#9's native filesystem backend is the production backend of profile A, not a
+test fake: it syncs every file and directory change, and its create-only
+writes are crash-safe.
 
 ## One service contract, two front ends
 
 A service module (working name `tools/desktop/workspace.py`) holds the
-operations: `init`, `import`, `query`, `open` (a session or transaction),
-`replay`, `evidence`, `status`, `cancel`. The HTTP routes in
-`tools/desktop/server.py` call it, and a command line
-(`python -m tools.desktop.workspace ...`) calls the same functions in process.
-Neither front end computes evidence. Session identities come from #6's
-records, span and derived reference digests from #13's builder, and every
-analysis runs as a Rust child process, as the worker does today. That is what
-makes the CLI and the UI return the same identifiers. The CLI takes the same
+operations: `init`, `import`, `refresh` (make a new investigation snapshot),
+`query`, `open` (a session or transaction), `replay`, `evidence`, `status`,
+`cancel`. The HTTP routes in `tools/desktop/server.py` call it, and a command
+line (`python -m tools.desktop.workspace ...`) calls the same functions in
+process. Neither front end computes evidence. Session identities come from
+#6's records, span and derived reference digests from #13's builder, and
+every analysis runs as a Rust child process, as the worker does today. That
+is what makes the CLI and the UI return the same identifiers. The CLI takes the same
 `.owner.lock`, so it is refused while a server holds the workspace.
 
 The roadmap's conceptual `workspace init/ingest/query/replay` commands map to
@@ -184,16 +204,15 @@ loopback is a later, separate qualification.
 
 ## Release scope
 
-The first local release is this workspace on profile A over the offline
-milestone (#17), plus portable case packages (#19). Replay jobs (#20),
+The first local release is the roadmap's M0 and M1 on profile A: #17's path,
+this workspace, portable case packages (#19), and pinned replay jobs with
+typed diffs (#20). M2 builds on it and follows the release without gating it:
 transaction search (#21), the quality view (#22), topology (#23) and timelines
-(#24) build on it; the first release does not wait for them. These are
-extensions, and their qualification is not a prerequisite for the first
-release:
+(#24). These never gate the first release:
 
-- the optional model adapter (#25);
-- multi-sensor correlation (#27);
-- baselines and anomalies (#28);
+- the M3 follow-ons: the optional model adapter (#25), interoperability
+  pivots (#26), multi-sensor correlation (#27), and baselines and anomalies
+  (#28);
 - live capture and live analysis that would replace a running deployment (#12,
   #16);
 - real-feed parity and third-party equivalence (#11, #15, #26);
@@ -211,6 +230,6 @@ release:
 3. **Workspace disk budget default.** 1 GiB with an explicit flag, as ADR 0003
    requires (recommended), or keep the workbench's 10 GiB and record the
    exception.
-4. **Profile A search store.** #9's filesystem document sink, made durable
+4. **Profile A search store.** #9's native filesystem document sink
    (recommended: one contract across profiles), or a SQLite table per
    workspace.
