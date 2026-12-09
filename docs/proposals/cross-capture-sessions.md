@@ -44,26 +44,78 @@ qualified.
 
 ## Design sketch
 
-**Chain declaration.** A capture chain is declared, never inferred: a capture
-point identity, an epoch, and an ordered list of members (sequence number,
-object identity with version, expected source SHA-256 when known, and a mapping
-from each member's section and interface to the capture point's interface).
+**Chain declaration.** A capture chain is declared, never inferred. It has two
+parts, each sealed and named by its digest:
+
+- **The header:** the capture point identity, the epoch, and the capture
+  point's logical interfaces (each with its link type, and its name when
+  known).
+- **One entry per member:** the sequence number, the object identity with
+  version, the expected source SHA-256 when known, and the mapping from each of
+  the member's (section, interface) pairs to a logical interface.
+
 Stitching happens only inside one declared chain. Before stitching, each mapped
-interface's link type is checked, and its name when the file records one. A
-capture service restart, or a re-declared chain, starts a new epoch.
+interface's link type is checked, and its name when the file records one. The
+mapping is applied before any session is keyed, so a member-local interface
+ordinal never reaches the scope key; #6's identity takes the logical interface.
+
+The declaration is bound, not just checked by its parts. The epoch's first
+cursor record holds the header digest, and every receipt and checkpoint binds
+both the header digest and its own member entry's digest. Entries are
+append-only. A changed header, or a changed entry for a member already
+committed, is a new declaration: it starts a new epoch, and resume refuses any
+checkpoint bound to another header or entry digest
+(`checkpoint_declaration_mismatch`). Epoch, predecessor, source and profile
+checks alone do not prove that the same mapping was used, so a declaration
+change can never reuse an old checkpoint. A capture service restart starts a
+new epoch too.
 
 **Checkpoint.** At the end of member N, the index driver writes a sealed
 checkpoint of the carried state. It binds:
 
 - the capture point and epoch;
+- the declaration header digest and member N's entry digest;
 - member N's sequence number, object version and source SHA-256;
 - the predecessor checkpoint's digest;
-- the analyzer profile digest and engine version.
+- the analyzer profile digest and #6's format revision.
 
-**Chain cursor.** One authoritative record per (capture point, epoch): the next
-member sequence to index, the last committed member and its checkpoint digest,
-the committed gaps, and the current chain revision. It is updated only by a
-conditional write (compare-and-swap on its version). The cursor, not message
+The profile digest covers every setting that changes output, including #6's
+ledger policy and budgets, so a checkpoint carries the policy it was made
+under.
+
+**Chain cursor.** One authoritative record per (capture point, epoch). It is
+small and bounded; long-lived history lives in immutable pages it references.
+The cursor holds:
+
+- `cursor_sequence`, which grows by exactly one on every accepted update;
+- the declaration header digest;
+- the current revision, and a pending revision with its head when a repair is
+  running;
+- the next member sequence to index;
+- the head: the last committed member, its receipt or gap digest and its
+  checkpoint digest;
+- the history tail: at most P − 1 entries not yet in a sealed page;
+- the last sealed page's number and digest.
+
+**History pages.** A committed entry is (member sequence, `committed` or
+`gap` with its reason, receipt or gap-record digest, checkpoint digest). Once
+the tail holds P entries, they move to a sealed page that names the previous
+page's digest. The page is written create-only under a key derived from
+(capture point, epoch, revision, page number) before the cursor update that
+empties the tail; an identical second write is a no-op, and different bytes are
+a conflict that stops the update. A revision R+1 writes its own pages from the
+page holding its first re-indexed member. An immutable revision record, written
+create-only when the repair starts, names its base revision R, the base's
+revision record digest and the first page R+1 wrote; earlier pages are R's. The
+cursor's encoded size is therefore bounded by P, however long the chain runs,
+and a reader finds a member's entry by page number, following base revisions
+only for pages the revision did not rewrite, never by scanning the history.
+
+**Order and compare-and-swap are separate.** The cursor is updated only by a
+conditional write on the store's version token: an ETag on S3, a generation in
+the native filesystem backend. The token is opaque and only compared for
+equality, never ordered. Logical order is `cursor_sequence`, the revision and
+the member sequence, all fields inside the record. The cursor, not message
 order, schedules work: a notification only wakes the scheduler, which indexes
 the member the cursor names when that member's object exists.
 
@@ -72,14 +124,17 @@ between the first two:
 
 - **Prepared.** A worker writes member N's sealed artifacts and its **receipt**
   as create-only, content-addressed objects. The receipt binds its context: the
-  capture point, epoch and revision, the member sequence, the version binding,
-  the predecessor checkpoint digest it was built on, the analyzer profile and
-  its own checkpoint digest. Two workers preparing the same context write
+  capture point, epoch and revision, the declaration header and member entry
+  digests, the member sequence, the version binding, the predecessor
+  checkpoint digest it was built on, the analyzer profile and its own
+  checkpoint digest. Two workers preparing the same context write
   byte-identical receipts, so the second write is a verified no-op. Nothing
   prepared is visible to any reader.
 - **Committed.** The single authoritative commit decision is a compare-and-swap
-  on the chain cursor from the version the worker read, appending (member,
-  receipt digest). The swap is accepted only if the receipt's revision and
+  on the chain cursor from the version token the worker read. It makes (member,
+  receipt digest) the head, adds the previous head to the history tail (moving
+  a full tail to a sealed page first), and increments `cursor_sequence`. The
+  swap is accepted only if the receipt's revision and
   predecessor digest equal the cursor's current head for that revision. A
   stale worker, one that built on an older head or revision, fails the swap,
   and its prepared objects stay unreferenced. Readers and exports resolve only
@@ -114,8 +169,22 @@ differing checkpoint.
   new members to R meanwhile. When R+1's head equals R's head, one cursor swap
   makes R+1 current; if R gained a member in between, the swap fails and the
   repair indexes that member too before trying again. Until then readers see R,
-  never a mixture. R's receipts and artifacts stay resolvable by explicit
-  revision, so an export made from R reproduces byte for byte.
+  never a mixture. R's receipts, pages and artifacts stay resolvable by
+  explicit revision, so an export made from R reproduces byte for byte.
+- **Repair always finishes.** Retrying alone can chase a moving head forever
+  when ingestion is as fast as repair. So the repair has a bounded number of
+  switch attempts (`--repair-switch-attempts`, one default next to its
+  struct). Once R+1 is within `--repair-drain-members` of R's head, or the
+  attempts are used up, the repair sets `switch_pending` in the cursor by
+  compare-and-swap. While it is set, ingestion still prepares members but
+  commits none to R. The repair indexes the members R gained before the flag,
+  at most the lag at that moment, and switches. The prepared members then fail
+  the predecessor check, as stale workers do, and are prepared again on R+1's
+  head. The cursor records the outcome: `switched`, with the attempts used and
+  how many members waited, or `repair_failed` with a named reason (the late
+  member's object is gone, or indexing it fails), which clears the flag and
+  leaves R current. No other outcome exists, and the wait ingestion sees is
+  bounded by the drain.
 - **A late member outside the horizon** is indexed as a standalone epoch with
   the reason `late_member_outside_horizon` and is not stitched. R is unchanged.
 
@@ -123,15 +192,29 @@ differing checkpoint.
 
 - A missing member, or one whose first timestamp precedes the previous member's
   last, makes a chain boundary with a reason. Members are never reordered
-  silently.
+  silently. Open sessions end at a chain boundary as they do at a gap, and the
+  next member's packets start new identities with `possible_predecessor` links.
 - A sequence gap at the rotation is a gap in the session's coverage. The index
   records it; the replay path reports the affected unit as undecoded.
-- An IP fragment set open at the rotation is not carried; its fragments in both
-  members are unassigned with the reason `fragment_set_open_at_member_end`, as
-  the session index proposal describes.
-- When carried state exceeds its budget, the sessions it cannot carry end at the
-  member boundary with `coverage: cut_by_budget`, following the cutoff table in
-  the session index proposal; the receipt counts them.
+- An IP fragment set open at the rotation is not carried. Claims stay within
+  what each member retained: member 1's open sets are unassigned with
+  `fragment_set_open_at_member_end` and counted in member 1's receipt. Member 2
+  has no association state from member 1, so it cannot tell that its
+  fragments continue those sets. It reports its own unresolved fragments
+  independently, with whatever the core reports for them there (an incomplete
+  or evicted set, or a set open at member 2's end), counted in member 2's
+  receipt. Neither record names the other member's fragments.
+- Carried state follows #6's ledger policy, which the profile selects and the
+  checkpoint binds. Under the default, `--ledger-full fail`, a member whose
+  carried and new sessions exceed `--max-sessions` fails with #6's
+  `index_sessions`: nothing is prepared, the cursor does not move, and the
+  member is retried only by an explicit operator decision. Under `cut`, chosen
+  explicitly, the sessions end as #6 ends them (`end.reason: ledger_cut`, and
+  a later session of the tuple names a `possible_predecessor`), and the receipt
+  counts them. A member is never indexed under another policy than its
+  predecessor's checkpoint: that is a profile mismatch, refused at resume, and
+  a changed policy or budget means re-indexing the chain from its first member
+  under the new profile.
 
 ## What the external sources add
 
