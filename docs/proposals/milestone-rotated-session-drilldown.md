@@ -10,8 +10,10 @@ file is deleted.
 It proves the capability being replaced: find a session in search and export
 exactly its packets. It also proves what this analyzer adds: select a decoded
 field and land on the original bytes, in the original object versions, with any
-uncertainty stated. It runs offline in the gate, on synthetic captures and the
-filesystem object store with version IDs.
+uncertainty stated. It runs offline in the gate, on synthetic captures and #9's
+native filesystem backend with version IDs. Its completion is #9's native
+acceptance status only; local-service and deployed-endpoint qualification are
+recorded elsewhere and are not part of it.
 
 It exercises both paths. The index path finds and stitches the session from
 headers alone. The replay path exports that session's original records from
@@ -38,6 +40,19 @@ The golden output gives the request's evidence spans as message-relative bytes
 Splitting the capture into two rotation members between frames 4 and 5 makes
 the read start address straddle two objects, while the first response register
 straddles two segments within member 2.
+
+The frame numbers in this table are the unrotated capture's. After rotation
+they are **pre-rotation labels** (`F4` to `F7`), not frame numbers.
+
+## Frame numbers and labels
+
+Every output and every assertion names a packet by (member, member-local
+frame): the 1-based frame within that member's file, which is what the index,
+the export manifest and evidence references record. Decoys share the members,
+so a member-local frame cannot be derived from a label by subtraction. The
+expected-answers JSON maps each label to its (member, member-local frame,
+record offset), and tests look frames up through that map. A label never
+appears as a frame number in any output.
 
 ## A new DNP3 fixture
 
@@ -69,8 +84,17 @@ reason:
 | a UDP datagram with the connection's exact addresses and ports | the query's transport only |
 
 It also writes the expected answers as a JSON fixture checked by the gate:
-each session's identity inputs and packet list (object, frame, record offset,
-record hash), and each tested field's spans.
+each session's identity inputs and packet list (label, member, member-local
+frame, record offset, record hash, raw timestamp), and each tested field's
+spans.
+
+**An independent oracle.** The expected answers come from the fixture script's
+own construction: it knows which packet it placed in which member, at which
+offset, with which timestamp and which field bytes. Nothing in them is copied
+from the Rust outputs or their goldens. `tools/evidence/containers.py` then
+re-parses each member and checks the JSON's offsets, record hashes and
+timestamps, so membership, offsets, timestamps and field spans are each
+checked by code that shares nothing with the analyzer.
 
 ## What the decoys prove
 
@@ -90,6 +114,40 @@ stream that starts mid-connection (no SYN, as in the missing-member case) has
 no observed anchor before its first byte, so nothing is asserted about how many
 bytes came before it; the bundle says only that the earlier bytes were not
 observed. The same holds after the last observed byte of an unclosed stream.
+Across a `reconstruction-limiting` boundary (#8's coverage boundary kinds) the
+length is `unknown` even when the sequence numbers on both sides look
+contiguous.
+
+## What final acceptance must also cover
+
+The two-member Modbus and DNP3 chains prove one straddling field each. Final
+acceptance also covers:
+
+- **Member-local interface ordinals mapped before reconstruction.** The
+  members are written as PCAPNG. In member 2 the connection is on interface 1,
+  behind a decoy interface 0, with a different timestamp resolution. The chain
+  declaration maps both to one logical interface, so the straddling fields
+  decode only because #8 applies the **logical observation scope** before
+  reconstruction. A second declaration of the same members maps the two
+  interfaces apart, and then no field, message or pair spans them.
+- **Boundaries that constrain reconstruction and pairing.** A three-member
+  chain with member 2 withheld, whose member 3 continues the connection's
+  sequence numbers exactly where member 1 stopped. A linked export of the
+  session after the gap with its predecessor, replayed, gives no field from
+  bytes on both sides, no pair across the gap, and a missing length of
+  `unknown`. The same holds for a link made by #6's opt-in `cut` policy.
+- **A long connection.** One connection across both members that exceeds the
+  stream engine's packet window and byte window (`--window-packets`,
+  `--window-bytes`), and carries more than the index's `--stream-span` bytes
+  in each direction. The limits are set low through those flags, so the
+  fixture stays small, and it exceeds
+  each by at least a factor of two. The index keeps it one session with one
+  identity across both members (#6's frontier window), no packet of it is
+  unassigned as `sequence_outside_known_generations`, the export holds every
+  record, and replay reports where its windows closed.
+- **The independent oracle** above, for membership, offsets, timestamps and
+  field spans.
+- **Member-local frames, never labels,** in every output and assertion.
 
 ## Qualify the new fixture first
 
@@ -99,3 +157,8 @@ engine (`pcap-stream analyze`) and the history engine with its application path
 (`pcap-history`, `pcap-evidence-history-app`), on the unrotated capture and
 pins their actual per-event output in goldens. Only fields those goldens show,
 with their actual byte ranges, are used in later assertions.
+
+That qualification is fixture-stage progress. It shows the engines decode the
+field from one unrotated capture; it does not establish cross-object
+acceptance, which needs the rotated members, the decoys, the expected answers
+and the integrated search, export, replay and evidence path.
