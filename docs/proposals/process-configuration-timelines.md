@@ -58,6 +58,9 @@ when interpreted, coverage status, and #13 evidence references.
   reason and is never plotted in engineering units.
 - A new map version produces a new interpretation beside the old one, and
   #20's diff names it. Raw rows are byte-identical across map versions.
+- Each row carries its exact time (ticks, resolution, offset) and basis, and
+  `unix_ns` only when exact. A point's position on the axis is for display; its
+  details and the export show the exact time.
 - A unit the decoder did not frame (a gap or conflict inside it) has no typed
   value (#13). The timeline shows an undecoded marker with its layer-1 reason
   at the time of its first packet, or under unknown time.
@@ -73,6 +76,11 @@ when interpreted, coverage status, and #13 evidence references.
   consecutive points of a series is optional, off by default, and never drawn
   across an unknown interval from #22, a chain gap, an undecoded marker or a
   time without coverage. There is no interpolation and no carry-forward.
+- **Gaps are drawn.** Each #22 unknown interval and chain gap in a series'
+  scope is drawn on the axis as a band with its reason. #8's coverage boundaries
+  are drawn with their kind: an `informational` boundary does not break a
+  series; a `reconstruction-limiting` or `pairing-limiting` one breaks it as a
+  gap does.
 - **Unknown time** rows are listed beside the chart, never placed on its axis.
 - **Downsampling** keeps, per bin, the count, minimum, maximum, first and last
   points and a bounded page of the original row IDs. It never synthesizes a
@@ -89,6 +97,19 @@ exist for the same device scope, space, address and type, and both are raw
 words or both interpreted under one map version. If an unknown interval lies
 between them, the change states it. An acknowledgement alone never yields
 `change_observed`.
+
+## Pinned inputs
+
+A timeline is built for one investigation snapshot (#18): its explicit input
+revision set and the analysis and projection identities it names (#21's rows,
+#22's quality view, the #14 map versions). The timeline's identity is a digest
+of that snapshot and the implementation, never a bare revision number. Another
+snapshot gives another timeline; the earlier one stays resolvable.
+
+A #19 case that includes a timeline carries the case dependency closure behind
+its points: the map versions applied, the pairing of each transaction and the
+#22 coverage rows, not only the selected field bytes. Without them a reviewer
+could verify the bytes but not reproduce a point or a gap.
 
 ## The fixture and profiles
 
