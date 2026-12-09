@@ -159,7 +159,8 @@ pressure at 1/100 psi.
 
 1. FC3 reads register 100: 2000 (20.00 psi).
 2. FC6 writes 2500 (25.00 psi) to register 100; the echo follows.
-3. FC4 reads register 200 periodically; a capture gap removes several reads.
+3. FC4 reads register 200 periodically, on three TCP connections in turn. A
+   capture gap removes several reads from the middle connection.
 4. FC3 reads register 100 again: 2500.
 
 Negative cases sit in the same chain: an unpaired FC3 response, a short read,
@@ -167,6 +168,17 @@ a conflicting retransmission of a value, records without timestamps, an FC23
 with read start 100 and write start 7, and a request and response that fall in
 two map versions. Records without timestamps sit in their own TCP connections,
 so that their flow anomaly does not make the positive cases ambiguous.
+
+The capture gap and the conflicting retransmission also sit in TCP connections
+of their own. Modbus pairs nothing in a flow with transport loss: a gap, a
+conflict, a reconstruction error or uncertain payload anywhere in the flow
+makes each of its messages `transport_discontinuity` (`loss_blocks_pairing` in
+`crates/protocols/src/modbus/pairing.rs`, `has_transport_loss` in
+`crates/core/src/tcp/generation.rs`). So the reads on the gap's connection are
+not paired or plotted, and the pressure series has points from the first and
+third connections with the gap's band between them. The setpoint connection
+(steps 1, 2 and 4) sends nothing during the gap, so its write is read back
+across the gap with no loss in its own flow.
 
 Map selection cases use their own sample maps, for device scopes the main map
 does not cover:
