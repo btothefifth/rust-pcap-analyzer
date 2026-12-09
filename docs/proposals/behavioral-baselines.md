@@ -63,6 +63,12 @@ count does not depend on whether a response was seen.
   a chain gap or unknown extent, partial under inferred loss or a measured gap,
   covered otherwise. Only covered bins enter numerators and denominators. A
   held-out bin that is not covered gives `insufficient_data`, never zero.
+- **#8's coverage boundary kinds** in a bin apply per feature. `informational`
+  leaves the bin covered. `reconstruction-limiting` makes it partial for every
+  feature. `pairing-limiting` makes it partial for `process_range`, which needs
+  a paired response, and leaves request counts (`new_peer`,
+  `new_function_code`, `write_rate`) covered, since a counted request does not
+  depend on its response.
 - **Novelty needs baseline coverage.** If part of the baseline window was not
   covered, absence there is not evidence of novelty: the result is
   `partial_scope`, listing the uncovered intervals.
@@ -73,13 +79,22 @@ count does not depend on whether a response was seen.
 
 Results are `alert`, `no_alert`, `insufficient_data`, `partial_scope` and
 `uninterpreted`. Reasons describe the observation (`peer_not_in_baseline`,
-`write_rate_above_threshold`), never intent. There is no score.
+`write_rate_above_threshold`), never intent. There is no score. An alert says
+an observation differs from a baseline under a stated rule; it does not
+establish malicious intent, an attack or a fault.
+
+**Every result states its basis:** the rule's windows, bin width, threshold
+and exclusions; the denominator's value (the covered bins it counted); the
+covered, partial and unknown bin counts in the baseline and held-out windows;
+the uncovered intervals; and what each exclusion removed. A reader can tell
+from the result alone how much of the window it rests on.
 
 ## Runs, freezing and comparison
 
-- **A run** (`anomaly-run.v1`, working id) pins the rule set digest, the input
-  set (each capture point's chain revision and profile, and the projection
-  versions of #21–#24), the windows, the budgets and the implementation. The
+- **A run** (`anomaly-run.v1`, working id) pins the rule set digest, one
+  investigation snapshot (#18: the explicit input revision set across capture
+  points, the profile, and the projection identities of #21–#24), the windows,
+  the budgets and the implementation. The
   baseline's aggregates are frozen in the run with their digest.
 - **Alert IDs** are a digest of the run key, rule ID and version, feature key,
   and bin. A rerun over the same pinned inputs gives the same IDs and values.
@@ -119,6 +134,9 @@ run never change. Labels feed measurement only, never a later run.
   generated baseline. No live stream, no hosted ML.
 - **Profile C, later:** the same bounded batch job, scheduled; isolation,
   false-positive rates and operational outcomes are qualified there.
+- **Release scope.** Baselines and anomalies are an extension. The first local
+  release ships without them; its acceptance runs no rule, and this feature's
+  measurement on representative data is not a prerequisite for that release.
 
 ## Open decisions
 
