@@ -2,10 +2,11 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "urn:pcap-evidence.ingest-receipt.v1",
   "title": "Ingest receipt, v1",
-  "$comment": "receipt.json in a `pcap-index build` run directory, also printed by the command. It binds every output by length and SHA-256 to the source bytes and the profile that shaped them. Deterministic: two runs over the same bytes with the same profile write the same receipt. `limitations` lists what the index does not decide.",
+  "$comment": "receipt.json in a `pcap-index build` run directory, also printed by the command. It binds every output by length and SHA-256 to the source bytes and the profile that shaped them. Deterministic: two runs over the same bytes with the same profile write the same receipt. `limitations` lists what the index does not decide. A reuse verifies every output against this receipt; the receipt itself is trusted as written.",
   "type": "object",
   "required": [
     "schema",
+    "format_revision",
     "implementation",
     "run",
     "object",
@@ -20,6 +21,12 @@
   "properties": {
     "schema": {
       "const": "pcap-evidence.ingest-receipt.v1"
+    },
+    "format_revision": {
+      "$comment": "The revision of what the outputs mean and how they are written; the run key carries it, so a run is reused only by the same revision. implementation names the build that wrote the run, for provenance only.",
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 4294967295
     },
     "implementation": {
       "type": "string"
@@ -248,6 +255,7 @@
         "records",
         "peak_open",
         "ledger_cuts",
+        "predecessor_links_forgotten",
         "tcp_late_syn_after_data"
       ],
       "properties": {
@@ -260,6 +268,11 @@
           "pattern": "^(0|[1-9][0-9]*)$"
         },
         "ledger_cuts": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$"
+        },
+        "predecessor_links_forgotten": {
+          "$comment": "Cut tuples whose last session was forgotten to keep the predecessor links bounded (--max-sessions): a later session on such a tuple names no possible_predecessor though a cut ended one.",
           "type": "string",
           "pattern": "^(0|[1-9][0-9]*)$"
         },

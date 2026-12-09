@@ -1,6 +1,6 @@
 //! TCP loss witnesses: headers whose payload was not retained, kept until
 //! the owning generation is known.
-use super::generation::{Arrival, Flow, FlowKey, TcpTracker};
+use super::generation::{Arrival, Flow, FlowKey, SequenceWindow, TcpTracker};
 use crate::provenance::PacketId;
 use crate::wire::{Scope, TcpHeader};
 use crate::{Error, Result};
@@ -154,7 +154,7 @@ impl UnretainedHeader {
             })
             && flow
                 .state
-                .admits_stream_start(self.direction, self.sequence)
+                .admits_stream_start(self.direction, self.sequence, SequenceWindow::Anchor)
     }
 
     pub(super) fn candidate(&self, flow: &Flow, max_span: i64) -> Option<HeaderCandidate> {
@@ -170,10 +170,13 @@ impl UnretainedHeader {
             // as a retained SYN-ACK would. Its missing bytes remain uncertain.
             return Some(HeaderCandidate::Open);
         }
-        if !flow
-            .state
-            .sequence_plausible(self.direction, self.sequence, self.ack, max_span)
-        {
+        if !flow.state.sequence_plausible(
+            self.direction,
+            self.sequence,
+            self.ack,
+            max_span,
+            SequenceWindow::Anchor,
+        ) {
             return None;
         }
         Some(if flow.state.open_at(self.arrival.ordinal) {

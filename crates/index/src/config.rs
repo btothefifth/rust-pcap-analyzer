@@ -121,6 +121,10 @@ pub struct IndexConfig {
     pub max_metadata_records: usize,
     /// `Strict` refuses contradictory record lengths; `Evidence` keeps them.
     pub parse_mode: ParseMode,
+    /// Distinct FIN positions one TCP generation may record before its SYN
+    /// gives them an origin. More fails the run: the tracker's decisions need
+    /// every one of them, and none is dropped.
+    pub max_tcp_provisional_fins: usize,
 }
 
 impl IndexConfig {
@@ -147,6 +151,7 @@ impl IndexConfig {
             max_work_bytes: 4 * 1024 * 1024 * 1024,
             max_metadata_records: 65_536,
             parse_mode: ParseMode::Strict,
+            max_tcp_provisional_fins: 64,
         }
     }
 
@@ -173,6 +178,7 @@ impl IndexConfig {
             self.max_fragment_bytes,
             self.sort_memory_bytes,
             self.max_metadata_records,
+            self.max_tcp_provisional_fins,
         ];
         if positive.contains(&0)
             || self.max_source_bytes == 0
@@ -233,8 +239,9 @@ impl IndexConfig {
     }
 
     /// Every setting that can change an output byte, in a fixed order. The
-    /// sort memory, the work-byte budget, the source budget and the metadata
-    /// budget only decide whether a run completes, so they are left out.
+    /// sort memory, the work-byte budget, the source budget, the metadata
+    /// budget and the provisional FIN budget only decide whether a run
+    /// completes, so they are left out.
     pub fn profile(&self) -> Result<Vec<u8>> {
         let mut e = IndexEncoder::default();
         e.text("pcap-evidence.index-profile.v1")?;

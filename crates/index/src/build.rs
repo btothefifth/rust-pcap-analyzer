@@ -23,7 +23,9 @@
 use crate::community_id::{icmp_ports, Ports};
 use crate::config::{IndexCodec, IndexConfig, IndexEncoder};
 use crate::ledger::{End, Ledger, Outcome, Session, Unit};
+use crate::partition::Partition;
 use crate::range::{RangeIndex, RangeWriter};
+use crate::receipt::Receipt;
 use crate::sort::{Charged, DiskBudget, ExternalSort};
 use pcap_evidence_core::capture::{CaptureReader, HashReader};
 use pcap_evidence_core::codec::Decoder;
@@ -44,19 +46,53 @@ use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-pub const IMPLEMENTATION: &str = "pcap-evidence-index/0.1.0";
+/// The revision of what the outputs mean and how they are written. Bump it with
+/// any change that can alter an output byte for the same source and profile:
+/// ownership rules, record fields, serialization. The run key carries it, so a
+/// build never reuses a run an incompatible revision wrote; a change that
+/// alters no output leaves it, and every published run, alone.
+/// `tests/it/revision.rs` pins a fixed corpus's outputs to it.
+pub const FORMAT_REVISION: u32 = 2;
+/// The build that wrote a run, recorded for provenance; not part of the run key.
+pub const IMPLEMENTATION: &str = concat!("pcap-evidence-index/", env!("CARGO_PKG_VERSION"));
 pub const RANGE_INDEX: &str = "range-index.bin";
 pub const SESSIONS: &str = "sessions.ndjson";
 pub const SESSION_FRAMES: &str = "session-frames.bin";
 pub const UNASSIGNED: &str = "unassigned-frames.ndjson";
 pub const RECEIPT: &str = "receipt.json";
+const RECEIPT_SCHEMA: &str = "pcap-evidence.ingest-receipt.v1";
+/// The outputs a receipt binds, in its order, with their formats.
+const OUTPUTS: [(&str, &str); 4] = [
+    (RANGE_INDEX, "pcap-evidence.range-index.v1"),
+    (SESSIONS, "pcap-evidence.session-record.v1"),
+    (SESSION_FRAMES, "pcap-evidence.session-frames.v1"),
+    (UNASSIGNED, "pcap-evidence.unassigned-frame.v1"),
+];
+/// A receipt's members, in order.
+const RECEIPT_MEMBERS: [&str; 12] = [
+    "schema",
+    "format_revision",
+    "implementation",
+    "run",
+    "object",
+    "source",
+    "capture_point",
+    "profile",
+    "outputs",
+    "sessions",
+    "frames",
+    "limitations",
+];
 /// The largest receipt read back from an earlier run.
 const MAX_RECEIPT_BYTES: usize = 1 << 20;
 /// The largest scope key a session record carries.
 const MAX_SCOPE_KEY: usize = 1 << 16;
+/// The longest reason or detail an unassigned frame carries.
+const MAX_REASON: usize = 4096;
 /// Known limits of what the index decides, carried by every receipt.
-const LIMITATIONS: [&str; 5] = [
+const LIMITATIONS: [&str; 6] = [
     "tcp_late_syn_after_data_not_rechecked",
+    "tcp_segments_beyond_the_span_of_the_frontier_unassigned",
     "tcp_clock_reversal_not_reconciled",
     "tcp_tuples_also_end_after_idle_frames",
     "ip_protocols_without_ports_unassigned",
@@ -74,8 +110,37 @@ pub struct Built {
 }
 
 /// Index `source` under `root`. A run whose directory already exists is
-/// verified against `source` and returned as it is.
+/// verified against `source` and returned as it is; one that fails is
+/// refused, never rebuilt or replaced.
 pub fn build(source: &Path, root: &Path, config: &IndexConfig) -> Result<Built> {
+    build_with_hook(source, root, config, &mut |_| Ok(()))
+}
+
+/// The points of a build at which its durable state changes, in order.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Step {
+    /// Every output is written under `work/`.
+    Written,
+    /// The object version is bound to the source bytes, durably.
+    Bound,
+    /// Every output and the output directory are synced.
+    Synced,
+    /// The output directory is renamed into `runs/`.
+    Renamed,
+    /// The rename is synced.
+    Published,
+}
+
+/// [`build`], calling `hook` after each [`Step`]; an error from the hook stops
+/// the build there. For fault injection.
+#[doc(hidden)]
+pub fn build_with_hook(
+    source: &Path,
+    root: &Path,
+    config: &IndexConfig,
+    hook: &mut dyn FnMut(Step) -> Result<()>,
+) -> Result<Built> {
     config.validate()?;
     // Refused before reading when the length is known; the read stops at the
     // budget too, for a source that grows while it is read.
@@ -90,18 +155,23 @@ pub fn build(source: &Path, root: &Path, config: &IndexConfig) -> Result<Built> 
         fs::create_dir_all(dir)?;
     }
     if directory.exists() {
-        return existing(&directory, source, root, config);
+        return verify_run(&directory, source, root, config);
     }
     let work = Work::create(root)?;
     let (outputs, source_bytes, source_sha256) = pass(source, &work.path, config)?;
+    hook(Step::Written)?;
     bind_version(root, &work.path, config, source_bytes, &source_sha256)?;
-    for name in [RANGE_INDEX, SESSIONS, SESSION_FRAMES, UNASSIGNED, RECEIPT] {
+    hook(Step::Bound)?;
+    for name in OUTPUTS.map(|(name, _)| name).into_iter().chain([RECEIPT]) {
         File::open(outputs.join(name))?.sync_all()?;
     }
     publish::sync_directory(&outputs)?;
+    hook(Step::Synced)?;
     match fs::rename(&outputs, &directory) {
         Ok(()) => {
+            hook(Step::Renamed)?;
             publish::sync_directory(&runs)?;
+            hook(Step::Published)?;
             let receipt = String::from_utf8(publish::read_bounded(
                 &directory.join(RECEIPT),
                 MAX_RECEIPT_BYTES,
@@ -114,49 +184,207 @@ pub fn build(source: &Path, root: &Path, config: &IndexConfig) -> Result<Built> 
             })
         }
         // A concurrent run of the same object version and profile won.
-        Err(_) if directory.join(RECEIPT).exists() => existing(&directory, source, root, config),
+        Err(_) if directory.exists() => verify_run(&directory, source, root, config),
         Err(e) => Err(e.into()),
     }
 }
 
-/// The run directory's name: the object version and every output-affecting
-/// setting, so the directory is known before the source is read.
+/// The run directory's name: the format revision, the object version and
+/// every output-affecting setting, so the directory is known before the source
+/// is read.
 fn run_key(config: &IndexConfig) -> Result<[u8; 32]> {
     let mut e = IndexEncoder::default();
     e.text("pcap-evidence.index-run.v1")?;
-    e.text(IMPLEMENTATION)?;
+    e.u32(FORMAT_REVISION);
     config.object.encode(&mut e)?;
     e.bytes(&config.profile()?)?;
     Ok(sha256::digest(&e.0))
 }
 
-/// Verify a published run against `source`, and return its receipt.
-fn existing(directory: &Path, source: &Path, root: &Path, config: &IndexConfig) -> Result<Built> {
-    let receipt_path = directory.join(RECEIPT);
-    if !receipt_path.exists() {
-        return Err(Error::new(
-            ErrorCode::OutputExists,
-            0,
+fn invalid_run(field: &'static str, detail: impl Into<String>) -> Error {
+    Error::new(ErrorCode::InvalidIndex, 0, field, detail)
+}
+
+/// Verify a published run against `source` and return its receipt.
+///
+/// The run must hold exactly its five files. Its receipt must name this run,
+/// format revision, object version, capture point, profile and limitations;
+/// record the source's length and SHA-256, as the sealed range index and the
+/// bytes themselves do; record each output's exact length and SHA-256; and
+/// count the frames and records the outputs hold. The object version must be
+/// bound to these source bytes.
+///
+/// This finds a run that was damaged, truncated, partly deleted or mixed with
+/// another run's files. It trusts the receipt: a receipt rewritten together
+/// with every output it names is not detected.
+fn verify_run(directory: &Path, source: &Path, root: &Path, config: &IndexConfig) -> Result<Built> {
+    let mut names = Vec::new();
+    for entry in fs::read_dir(directory)? {
+        let entry = entry?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        // A directory entry's type is not followed through a link.
+        if !entry.file_type()?.is_file() {
+            return Err(invalid_run(
+                "run_directory",
+                format!("{name} is not a regular file"),
+            ));
+        }
+        names.push(name);
+    }
+    names.sort();
+    let mut expected: Vec<&str> = OUTPUTS.map(|(name, _)| name).to_vec();
+    expected.push(RECEIPT);
+    expected.sort();
+    if names != expected {
+        return Err(invalid_run(
             "run_directory",
-            "a run directory without a receipt exists",
+            format!("the run holds {names:?}, not {expected:?}"),
         ));
     }
-    let index = RangeIndex::open(&directory.join(RANGE_INDEX))?;
+
+    let text = String::from_utf8(publish::read_bounded(
+        &directory.join(RECEIPT),
+        MAX_RECEIPT_BYTES,
+    )?)
+    .map_err(|_| invalid_run("run_receipt", "not UTF-8"))?;
+    let text = text
+        .strip_suffix('\n')
+        .ok_or_else(|| invalid_run("run_receipt", "the receipt does not end in a newline"))?;
+    let receipt = Receipt::parse(text)?;
+    if receipt.keys("")? != RECEIPT_MEMBERS {
+        return Err(invalid_run("run_receipt", "the receipt's members differ"));
+    }
+    let expect = |path: &'static str, value: Json| -> Result<()> {
+        if receipt.raw(path)? == value.encode() {
+            Ok(())
+        } else {
+            Err(invalid_run(
+                "run_receipt",
+                format!("the receipt's {path} differs from this run"),
+            ))
+        }
+    };
+    expect("schema", RECEIPT_SCHEMA.into())?;
+    expect("format_revision", FORMAT_REVISION.into())?;
+    if !receipt.raw("implementation")?.starts_with('"') {
+        return Err(invalid_run("run_receipt", "implementation is not a string"));
+    }
+    expect("run", hex::encode(&run_key(config)?).into())?;
+    expect("object", config.object.json())?;
+    expect("capture_point", capture_point_json(config)?)?;
+    expect("profile", config.profile_json()?)?;
+    expect("limitations", Json::array(LIMITATIONS.map(Json::from)))?;
+
     let (bytes, digest) = hash_source(source, config.max_source_bytes)?;
+    check_binding(root, config, bytes, &digest)?;
+    let index = RangeIndex::open(&directory.join(RANGE_INDEX))?;
     if index.object != config.object || index.source_bytes != bytes || index.source_sha256 != digest
     {
-        return Err(version_mismatch());
+        return Err(invalid_run(
+            "range_index",
+            "the range index names another object or other source bytes",
+        ));
     }
-    check_binding(root, config, bytes, &digest)?;
-    let receipt = publish::read_bounded(&receipt_path, MAX_RECEIPT_BYTES)?;
+    expect(
+        "source",
+        source_json(bytes, &digest, index.records, index.packets),
+    )?;
+
+    let mut outputs = Vec::new();
+    let mut digests = Vec::new();
+    for (name, format) in OUTPUTS {
+        let found = digest_output(&directory.join(name))?;
+        outputs.push(output_json(name, format, &found));
+        digests.push(found);
+    }
+    expect("outputs", Json::array(outputs))?;
+    let [_, sessions, frames, unassigned] = &digests[..] else {
+        unreachable!("four outputs");
+    };
+    if frames.bytes % 8 != 0 || frames.bytes / 8 + unassigned.lines != index.packets {
+        return Err(invalid_run(
+            "run_outputs",
+            "the session and unassigned frames do not account for every packet",
+        ));
+    }
+    expect("sessions.records", Json::int(sessions.lines))?;
+    expect("frames", frames_json(frames.bytes / 8, unassigned.lines))?;
     Ok(Built {
         directory: directory.to_owned(),
-        receipt: String::from_utf8(receipt)
-            .map_err(|_| Error::new(ErrorCode::InvalidIndex, 0, "receipt", "not UTF-8"))?
-            .trim_end()
-            .to_owned(),
+        receipt: text.to_owned(),
         reused: true,
     })
+}
+
+/// An output's length, SHA-256 and newline count.
+struct Digested {
+    bytes: u64,
+    sha256: [u8; 32],
+    lines: u64,
+}
+
+fn digest_output(path: &Path) -> Result<Digested> {
+    let mut file = File::open(path)?;
+    let mut hash = sha256::Sha256::new();
+    let mut buffer = vec![0u8; 1 << 16];
+    let (mut bytes, mut lines) = (0u64, 0u64);
+    loop {
+        let n = match file.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e.into()),
+        };
+        hash.update(&buffer[..n]);
+        bytes += n as u64;
+        lines += buffer[..n].iter().filter(|b| **b == b'\n').count() as u64;
+    }
+    Ok(Digested {
+        bytes,
+        sha256: hash.finalize(),
+        lines,
+    })
+}
+
+fn output_json(name: &str, format: &str, found: &Digested) -> Json {
+    Json::object([
+        ("name", name.into()),
+        ("format", format.into()),
+        ("bytes", Json::int(found.bytes)),
+        ("sha256", hex::encode(&found.sha256).into()),
+    ])
+}
+
+fn source_json(bytes: u64, digest: &[u8; 32], records: u64, packets: u64) -> Json {
+    Json::object([
+        ("bytes", Json::int(bytes)),
+        ("sha256", hex::encode(digest).into()),
+        ("records", Json::int(records)),
+        ("packets", Json::int(packets)),
+    ])
+}
+
+fn capture_point_json(config: &IndexConfig) -> Result<Json> {
+    Ok(Json::object([
+        (
+            "declared",
+            config
+                .capture_point
+                .as_deref()
+                .map_or(Json::Null, Json::from),
+        ),
+        (
+            "sha256",
+            hex::encode(&sha256::digest(&config.capture_point_bytes()?)).into(),
+        ),
+    ]))
+}
+
+fn frames_json(assigned: u64, unassigned: u64) -> Json {
+    Json::object([
+        ("assigned", Json::int(assigned)),
+        ("unassigned", Json::int(unassigned)),
+    ])
 }
 
 fn version_mismatch() -> Error {
@@ -183,12 +411,17 @@ fn binding_bytes(bytes: u64, digest: &[u8; 32]) -> Vec<u8> {
 }
 
 /// Refuse source bytes that differ from the bytes bound to the object version.
+/// The binding is made durable before any run of the version is published, so
+/// a published run whose binding is missing is refused too.
 fn check_binding(root: &Path, config: &IndexConfig, bytes: u64, digest: &[u8; 32]) -> Result<()> {
     let path = binding_path(root, config)?;
     match publish::read_bounded(&path, 64) {
         Ok(found) if found == binding_bytes(bytes, digest) => Ok(()),
         Ok(_) => Err(version_mismatch()),
-        Err(e) if e.code == ErrorCode::Io && !path.exists() => Ok(()),
+        Err(e) if e.code == ErrorCode::Io && !path.exists() => Err(invalid_run(
+            "object_version_binding",
+            "a published run's object version is bound to no source bytes",
+        )),
         Err(e) => Err(e),
     }
 }
@@ -207,7 +440,10 @@ fn bind_version(
     let staged = work.join("binding");
     publish::write_new(&staged, &binding_bytes(bytes, digest))?;
     match fs::hard_link(&staged, &path) {
-        Ok(()) => Ok(()),
+        Ok(()) => {
+            publish::sync_directory(&root.join("versions"))?;
+            Ok(())
+        }
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
             check_binding(root, config, bytes, digest)
         }
@@ -388,60 +624,51 @@ fn pass(source: &Path, work: &Path, config: &IndexConfig) -> Result<(PathBuf, u6
         source: source_sha256,
     };
     let (assigned, session_lines) = write_sessions(&out, &budget, sessions, rows, &identity)?;
-    let unassigned = write_unassigned(&out, &budget, unassigned)?;
-    if assigned + unassigned != packets || session_lines != session_count {
+    if session_lines != session_count {
         return Err(Error::new(
             ErrorCode::Invariant,
             0,
-            "frame_accounting",
-            "every packet frame must appear exactly once",
+            "session_accounting",
+            "every ended session must be written once",
         ));
     }
+    // The assigned frames in frame order, for the partition check. The
+    // session sorts are done, so this sort has their memory.
+    let mut check = ExternalSort::new(&sort, "check", 2 * memory, &budget);
+    let mut frames = io::BufReader::with_capacity(64 << 10, File::open(out.join(SESSION_FRAMES))?);
+    let mut frame = [0u8; 8];
+    for _ in 0..assigned {
+        frames.read_exact(&mut frame)?;
+        check.push(u128::from(u64::from_le_bytes(frame)), Vec::new())?;
+    }
+    let mut check = check.finish()?;
+    let index = RangeIndex::open(&out.join(RANGE_INDEX))?;
+    let mut partition = Partition::new(
+        index.packet_frames()?,
+        std::iter::from_fn(|| {
+            check
+                .next_item()
+                .map(|i| i.map(|(f, _)| f as u64))
+                .transpose()
+        }),
+    );
+    let unassigned = write_unassigned(&out, &budget, unassigned, &identity, &mut partition)?;
+    partition.finish()?;
     let mut outputs = Vec::new();
-    for (name, schema) in [
-        (RANGE_INDEX, "pcap-evidence.range-index.v1"),
-        (SESSIONS, "pcap-evidence.session-record.v1"),
-        (SESSION_FRAMES, "pcap-evidence.session-frames.v1"),
-        (UNASSIGNED, "pcap-evidence.unassigned-frame.v1"),
-    ] {
-        let (bytes, digest) = hash_source(&out.join(name), u64::MAX)?;
-        outputs.push(Json::object([
-            ("name", name.into()),
-            ("format", schema.into()),
-            ("bytes", Json::int(bytes)),
-            ("sha256", hex::encode(&digest).into()),
-        ]));
+    for (name, format) in OUTPUTS {
+        outputs.push(output_json(name, format, &digest_output(&out.join(name))?));
     }
     let receipt = Json::object([
-        ("schema", "pcap-evidence.ingest-receipt.v1".into()),
+        ("schema", RECEIPT_SCHEMA.into()),
+        ("format_revision", FORMAT_REVISION.into()),
         ("implementation", IMPLEMENTATION.into()),
         ("run", hex::encode(&run_key(config)?).into()),
         ("object", config.object.json()),
         (
             "source",
-            Json::object([
-                ("bytes", Json::int(source_bytes)),
-                ("sha256", hex::encode(&source_sha256).into()),
-                ("records", Json::int(records)),
-                ("packets", Json::int(packets)),
-            ]),
+            source_json(source_bytes, &source_sha256, records, packets),
         ),
-        (
-            "capture_point",
-            Json::object([
-                (
-                    "declared",
-                    config
-                        .capture_point
-                        .as_deref()
-                        .map_or(Json::Null, Json::from),
-                ),
-                (
-                    "sha256",
-                    hex::encode(&sha256::digest(&identity.capture_point)).into(),
-                ),
-            ]),
-        ),
+        ("capture_point", capture_point_json(config)?),
         ("profile", config.profile_json()?),
         ("outputs", Json::array(outputs)),
         (
@@ -450,16 +677,14 @@ fn pass(source: &Path, work: &Path, config: &IndexConfig) -> Result<(PathBuf, u6
                 ("records", Json::int(session_count)),
                 ("peak_open", Json::int(ledger.peak_sessions)),
                 ("ledger_cuts", Json::int(ledger.cuts)),
+                (
+                    "predecessor_links_forgotten",
+                    Json::int(ledger.forgotten_predecessors),
+                ),
                 ("tcp_late_syn_after_data", Json::int(late_syn)),
             ]),
         ),
-        (
-            "frames",
-            Json::object([
-                ("assigned", Json::int(assigned)),
-                ("unassigned", Json::int(unassigned)),
-            ]),
-        ),
+        ("frames", frames_json(assigned, unassigned)),
         ("limitations", Json::array(LIMITATIONS.map(Json::from))),
     ]);
     let mut file = Charged::create(&out.join(RECEIPT), &budget)?;
@@ -590,12 +815,14 @@ fn session_body(s: &Session) -> String {
         ("responder", endpoint_json(responder)),
         ("packets", pair(s.packets)),
         ("payload_bytes", pair(s.bytes)),
+        ("ambiguous_frames", Json::int(s.ambiguous_frames)),
         ("first_timestamp_ns", Json::opt_int(s.first_ns)),
         ("last_timestamp_ns", Json::opt_int(s.last_ns)),
         (
             "packets_without_timestamp",
             Json::int(s.packets_without_timestamp),
         ),
+        ("first_frame", Json::int(s.first_frame)),
         ("last_frame", Json::int(s.last_frame)),
         (
             "end",
@@ -696,14 +923,38 @@ fn write_sessions(
     Ok((written, count))
 }
 
-fn write_unassigned(out: &Path, budget: &DiskBudget, unassigned: ExternalSort) -> Result<u64> {
+/// Write the unassigned frames, in frame order, checking each against the
+/// partition as it goes. Returns how many there were.
+fn write_unassigned<E, A>(
+    out: &Path,
+    budget: &DiskBudget,
+    unassigned: ExternalSort,
+    identity: &Identity,
+    partition: &mut Partition<E, A>,
+) -> Result<u64>
+where
+    E: Iterator<Item = Result<u64>>,
+    A: Iterator<Item = Result<u64>>,
+{
     let mut sorted = unassigned.finish()?;
     let mut lines = Charged::create(&out.join(UNASSIGNED), budget)?;
     let mut count = 0u64;
     while let Some((frame, payload)) = sorted.next_item()? {
-        let text = String::from_utf8(payload)
-            .map_err(|_| Error::new(ErrorCode::Invariant, 0, "unassigned", "not UTF-8"))?;
-        let (reason, detail) = text.split_once('\0').unwrap_or((&text, ""));
+        partition.unassigned(frame as u64)?;
+        let mut d = Decoder::<IndexCodec>::new(&payload);
+        let reason = d.text(MAX_REASON)?;
+        let detail = d.text(MAX_REASON)?;
+        let births = (0..d.u32()?).map(|_| d.u64()).collect::<Result<Vec<_>>>()?;
+        let candidates = if births.is_empty() {
+            Vec::new()
+        } else {
+            let scope_key = d.bytes(MAX_SCOPE_KEY)?;
+            births
+                .iter()
+                .map(|&birth| Ok(hex::encode(&identity.of(birth, scope_key)?).into()))
+                .collect::<Result<Vec<Json>>>()?
+        };
+        d.finish()?;
         let line = Json::object([
             ("schema", "pcap-evidence.unassigned-frame.v1".into()),
             ("frame", Json::int(frame as u64)),
@@ -716,6 +967,7 @@ fn write_unassigned(out: &Path, budget: &DiskBudget, unassigned: ExternalSort) -
                     detail.into()
                 },
             ),
+            ("candidate_sessions", Json::array(candidates)),
         ]);
         lines.write_all(line.encode().as_bytes())?;
         lines.write_all(b"\n")?;
@@ -737,7 +989,7 @@ struct Pass {
     ledger: Ledger,
     /// `birth << 64 | frame`, one per assigned packet.
     rows: ExternalSort,
-    /// `frame`, with `reason \0 detail`.
+    /// `frame`, with the reason, the detail and any candidate sessions.
     unassigned: ExternalSort,
     /// `birth`, with the scope key, the predecessor and the record body.
     sessions: ExternalSort,
@@ -745,10 +997,10 @@ struct Pass {
     /// The walked packet's frame and exact time.
     frame: u64,
     time: Option<i128>,
-    /// Frames this walk decides, and whether each has an exact time.
-    group: Vec<(u64, bool)>,
-    /// Frames held in incomplete fragment sets.
-    pending: BTreeMap<u64, bool>,
+    /// Frames this walk decides, with their exact times.
+    group: Vec<(u64, Option<i128>)>,
+    /// Frames held in incomplete fragment sets, with their exact times.
+    pending: BTreeMap<u64, Option<i128>>,
     reason: Option<(&'static str, String)>,
     /// The walk is retiring the fragment sets left at the end of the capture.
     finishing: bool,
@@ -758,45 +1010,70 @@ struct Pass {
 
 impl Pass {
     fn unassign(&mut self, frame: u64, reason: &str, detail: &str) -> Result<()> {
-        let mut payload = reason.as_bytes().to_vec();
-        if !detail.is_empty() {
-            payload.push(0);
-            payload.extend_from_slice(detail.as_bytes());
+        self.unassign_among(frame, reason, detail, &[], &[])
+    }
+
+    /// Unassign `frame`, naming the sessions (by birth frame, with their
+    /// shared scope key) that could each have owned it.
+    fn unassign_among(
+        &mut self,
+        frame: u64,
+        reason: &str,
+        detail: &str,
+        births: &[u64],
+        scope_key: &[u8],
+    ) -> Result<()> {
+        let mut e = IndexEncoder::default();
+        e.text(reason)?;
+        e.text(detail)?;
+        e.u32(births.len() as u32);
+        for birth in births {
+            e.u64(*birth);
         }
-        self.unassigned.push(u128::from(frame), payload)
+        if !births.is_empty() {
+            e.bytes(scope_key)?;
+        }
+        self.unassigned.push(u128::from(frame), e.0)
     }
 
     /// Take the unsettled packets among `packets` out of the group and the
-    /// pending sets, with whether each had an exact time.
-    fn take(&mut self, packets: &[PacketId]) -> Vec<(u64, bool)> {
+    /// pending sets, with their exact times.
+    fn take(&mut self, packets: &[PacketId]) -> Vec<(u64, Option<i128>)> {
         let mut taken = Vec::new();
         for p in packets {
             if let Some(at) = self.group.iter().position(|(f, _)| *f == p.frame) {
                 taken.push(self.group.swap_remove(at));
-            } else if let Some(timed) = self.pending.remove(&p.frame) {
-                taken.push((p.frame, timed));
+            } else if let Some(time) = self.pending.remove(&p.frame) {
+                taken.push((p.frame, time));
             }
         }
         taken
     }
 
-    /// Account one transport unit made of `packets` and settle them.
+    /// Account one transport unit made of `members`, decided at `frame` and
+    /// `time`, and settle them.
     fn unit(
         &mut self,
-        members: Vec<(u64, bool)>,
+        members: Vec<(u64, Option<i128>)>,
         frame: u64,
         time: Option<i128>,
         payload_bytes: u64,
         decide: impl FnOnce(&mut Ledger, &Unit) -> Result<Outcome>,
     ) -> Result<()> {
-        if members.is_empty() {
+        let frames = members.iter().map(|(f, _)| *f);
+        let (Some(first_frame), Some(last_frame)) = (frames.clone().min(), frames.max()) else {
             return Ok(());
-        }
+        };
+        let times = members.iter().filter_map(|(_, t)| *t);
         let unit = Unit {
             frame,
             time,
             packets: members.len() as u64,
-            untimed: members.iter().filter(|(_, timed)| !timed).count() as u64,
+            untimed: members.iter().filter(|(_, t)| t.is_none()).count() as u64,
+            first_frame,
+            last_frame,
+            first_ns: times.clone().min(),
+            last_ns: times.max(),
             payload_bytes,
         };
         match decide(&mut self.ledger, &unit)? {
@@ -809,6 +1086,11 @@ impl Pass {
             Outcome::Unassigned(reason) => {
                 for (f, _) in members {
                     self.unassign(f, reason, "")?;
+                }
+            }
+            Outcome::Ambiguous { births, scope_key } => {
+                for (f, _) in members {
+                    self.unassign_among(f, "ambiguous_tcp_generation", "", &births, &scope_key)?;
                 }
             }
         }
@@ -903,14 +1185,14 @@ impl PacketObserver for Pass {
     fn packet(&mut self, packet: &PacketStart<'_>) -> Result<()> {
         self.frame = packet.id.frame;
         self.time = packet.time;
-        self.group = vec![(packet.id.frame, packet.time.is_some())];
+        self.group = vec![(packet.id.frame, packet.time)];
         self.reason = None;
         Ok(())
     }
 
     fn disposition(&mut self, _: PacketId, _: PacketDisposition) -> Result<()> {
-        for (frame, timed) in std::mem::take(&mut self.group) {
-            self.pending.insert(frame, timed);
+        for (frame, time) in std::mem::take(&mut self.group) {
+            self.pending.insert(frame, time);
         }
         Ok(())
     }
@@ -947,8 +1229,8 @@ impl PacketObserver for Pass {
 
     fn reassembled(&mut self, _: &Datagram, packets: &[PacketId]) -> Result<()> {
         for p in packets {
-            if let Some(timed) = self.pending.remove(&p.frame) {
-                self.group.push((p.frame, timed));
+            if let Some(time) = self.pending.remove(&p.frame) {
+                self.group.push((p.frame, time));
             }
         }
         Ok(())

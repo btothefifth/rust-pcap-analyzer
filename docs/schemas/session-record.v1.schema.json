@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "urn:pcap-evidence.session-record.v1",
   "title": "Session record, v1",
-  "$comment": "One line of sessions.ndjson in a `pcap-index build` run directory (crates/index/src/build.rs). The identity is a SHA-256 over the capture point, the epoch and member the session was born in, its birth frame and its scope key (docs/FORMAT.md). A Community ID is for correlation only and is never part of an identity. `frames` names the session's slice of session-frames.bin, in entries of eight bytes. Records are capture-derived observations, not endpoint truth.",
+  "$comment": "One line of sessions.ndjson in a `pcap-index build` run directory (crates/index/src/build.rs). The identity is a SHA-256 over the capture point, the epoch and member the session was born in, its birth frame and its scope key (docs/FORMAT.md). A Community ID is for correlation only and is never part of an identity. first_timestamp_ns and last_timestamp_ns bound every packet the session owns, fragments included; birth_frame is the frame whose unit started the session. `frames` names the session's slice of session-frames.bin, in entries of eight bytes. Records are capture-derived observations, not endpoint truth.",
   "type": "object",
   "required": [
     "schema",
@@ -17,9 +17,11 @@
     "responder",
     "packets",
     "payload_bytes",
+    "ambiguous_frames",
     "first_timestamp_ns",
     "last_timestamp_ns",
     "packets_without_timestamp",
+    "first_frame",
     "last_frame",
     "end",
     "tcp",
@@ -187,6 +189,11 @@
       },
       "additionalProperties": false
     },
+    "ambiguous_frames": {
+      "$comment": "Packets this session and at least one other could each own: unassigned, each naming every candidate in its candidate_sessions. The count bounds a search of unassigned-frames.ndjson from first_frame for the frames that name this session.",
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]*)$"
+    },
     "first_timestamp_ns": {
       "anyOf": [
         {
@@ -210,6 +217,11 @@
       ]
     },
     "packets_without_timestamp": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]*)$"
+    },
+    "first_frame": {
+      "$comment": "The first packet frame the session owns. A unit's packets can precede the frame that decided it (fragments), so it can precede birth_frame.",
       "type": "string",
       "pattern": "^(0|[1-9][0-9]*)$"
     },

@@ -29,17 +29,22 @@ What a run holds at once, each bounded by a setting:
 | Held | Bound |
 | --- | --- |
 | open sessions (fixed-size counts, endpoints, scope, and for TCP the header-only generation state with its deduplicated anomaly names) | `--max-sessions` |
-| predecessor links kept after a ledger cut | `--max-sessions` |
+| distinct FIN positions a TCP generation records before its SYN | `--tcp-provisional-fins` per generation; one more fails the run with `index_tcp_provisional_fins` |
+| predecessor links kept after a ledger cut | `--max-sessions`; an older link is forgotten and counted in the receipt |
 | IP fragment payload the core holds for reassembly | `--fragment-bytes` across all contexts (each of the `--tunnel-contexts` gets an equal share), with the core's set and per-set limits |
-| the frame numbers of fragments held, one map entry each | the same fragment limits: a held fragment carries at least one payload byte |
-| buffered sort items (session frames, unassigned frames, ended sessions) | `--sort-memory`, shared by the three sorts; each spills to disk at its share |
+| the frame number and time of each fragment held, one map entry each | the same fragment limits: a held fragment carries at least one payload byte |
+| sort items while they are pushed (session frames, unassigned frames, ended sessions) | `--sort-memory`, a third to each of the three sorts; a sort spills a run to disk when its share is full |
+| sort merges | the same share: each run a merge reads is charged a read buffer (512 bytes to 64 KiB), the largest item sorted and a 256-byte slot, so a merge takes as many runs as the share allows, at most 64. Runs of one level are merged into one run of the next as soon as there are that many, so the runs held at once grow with the logarithm of the items. A sort that spills without room to merge two runs fails with `index_sort_memory` |
+| the frame-partition check | two thirds of `--sort-memory` for a sort of the assigned frames, which runs after the session sorts are done, and one frame from each of three streams |
 | metadata entries of the range index | `--metadata-records` |
 
-Disk is bounded by `--work-bytes`, which counts sort runs and every output
-file together. There is no single byte budget for memory: the session bound is
-a count, and a session's size depends on its scope (VLAN tags and tunnel hops).
-The fragment payload is the largest bound by default (8 MiB) after the sorts
-(64 MiB).
+Beyond these, a run holds fixed buffers: 64 KiB for each file it reads in
+sequence and the standard 8 KiB for each file it writes. Disk is bounded by
+`--work-bytes`, which counts sort runs (the partition check's included, 20
+bytes per assigned frame when it spills) and every output file together. There
+is no single byte budget for memory: the session bound is a count, and a
+session's size depends on its scope (VLAN tags and tunnel hops). The fragment
+payload is the largest bound by default (8 MiB) after the sorts (64 MiB).
 
 ## What a run publishes
 
@@ -55,35 +60,98 @@ Under the root given on the command line:
 | `versions/<object>` | the source length and SHA-256 first indexed for the object version |
 | `work/` | each run's scratch space, removed when the run ends |
 
-`<run>` is a SHA-256 over the object identity, the implementation and the
+`<run>` is a SHA-256 over the format revision, the object identity and the
 profile: every setting that can change an output byte. It is known before the
-source is read.
+source is read. The format revision (`FORMAT_REVISION`, also in the receipt)
+moves with any change to what the outputs mean or how they are written, so a
+build never reuses a run an incompatible revision wrote; a test pins a fixed
+corpus's outputs to it. The `implementation` the receipt names is the build
+that wrote the run, for provenance, and is not part of the key.
 
 - **Every packet frame appears exactly once**, in one session's frames or as an
-  unassigned frame. The run checks this before it publishes.
+  unassigned frame. Before it publishes, the run merges three ascending
+  streams: the packet frames of the range index, the assigned frames sorted by
+  frame, and the unassigned frames as they are written. A frame assigned
+  twice, both assigned and unassigned, missing, or not a packet frame fails
+  the run with `frame_partition`, whatever the counts say.
 - **All or nothing.** The run writes its outputs into its own work directory
   and renames that directory to `runs/<run>` only after the source was read to
   the end and every output was written and synced. A run that fails at any
   point (a malformed record, a budget, an I/O error) publishes nothing and
   removes its work directory.
-- **Idempotent.** When `runs/<run>` already exists, the run hashes the source,
-  checks it against the published range index and the version binding, and
-  prints the published receipt. Two runs that race publish once: the second
-  rename fails, and the loser verifies the winner's directory the same way.
-  The receipt is deterministic; it holds no time or run id.
+- **Idempotent, and verified when reused.** When `runs/<run>` already exists,
+  the run verifies it and prints its receipt. The directory must hold exactly
+  its five regular files. The receipt must be exactly as the encoder writes it
+  and name this run, format revision, object version, capture point, profile
+  and limitations. The source's length and SHA-256 must match the version
+  binding, the sealed range index (its seal recomputed) and the receipt. Each
+  output's length and SHA-256 must match the receipt, and the receipt's counts
+  of assigned frames, unassigned frames and session records must match the
+  outputs. A run that fails any of these is refused with `invalid_index` and
+  left as it is, never rebuilt or replaced. Two runs that race publish once:
+  the second rename fails, and the loser verifies the winner's directory the
+  same way. The receipt is deterministic; it holds no time or run id.
+- **What verification trusts.** It finds a run that was damaged, truncated,
+  partly deleted or mixed with another run's files. It trusts the receipt:
+  whoever can rewrite the receipt together with every output it names is not
+  detected, and members no output restates (the build's `implementation`,
+  `peak_open`, `ledger_cuts`, `predecessor_links_forgotten`,
+  `tcp_late_syn_after_data`) are taken as written.
 - **One object version, one set of bytes.** The first run of an object version
   links `versions/<object>`; a later run, with any profile, whose bytes differ
   fails with `source_mismatch`, field `object_version`, and publishes nothing.
+  The binding is durable before any run of the version is published, so a
+  published run whose binding is missing is refused with
+  `object_version_binding`.
+
+## Recovery
+
+A build makes durable changes in this order. A process killed between any two
+leaves one of these states, and the next build of the same source recovers
+from each; tests kill a child process at every step and rerun.
+
+| Killed after | What is on disk | The next build |
+| --- | --- | --- |
+| the outputs are written | a stale `work/<id>` | builds the run again |
+| the binding is linked and synced | the binding and a stale `work/<id>` | checks the binding, then builds the run again |
+| the outputs and their directory are synced | the same | the same |
+| the rename into `runs/` | the run, possibly not yet durable, and a stale `work/<id>` | verifies the run and reuses it |
+| the rename is synced | the run and a stale `work/<id>` | verifies the run and reuses it |
+
+A build that fails with an error, rather than being killed, removes its own
+`work/<id>`. A stale `work/<id>` is never read: it can be removed whenever no
+build is running under the root, and removing it changes nothing. A run that
+was renamed but not synced may be lost on power failure; the binding then
+remains, and the next build of the same bytes builds the run again. A rename
+that succeeds but whose sync fails reports the error; the next build verifies
+the run it finds.
 
 ## Sessions
 
 - **TCP.** A tuple's sessions are its generations, decided by
   `core::tcp::decide` over header-only `GenerationState`s: the same rules the
   stream and history engines use, including repeated and simultaneous opens,
-  midstream starts, and ambiguity. A segment the tracker would not assign is an
-  unassigned frame with the tracker's reason (for example
-  `ambiguous_tcp_generation`). Tests compare the index's sessions with the
-  tracker's flows packet by packet.
+  midstream starts, and ambiguity. A segment the rules would not assign is an
+  unassigned frame with their reason. Tests compare the index's sessions with
+  the tracker's flows packet by packet.
+- **Long connections.** The tracker measures sequence plausibility from each
+  generation's anchor, because it bounds what it can reconstruct. The index
+  keeps no payload, so it measures from each direction's frontier, the
+  furthest stream end seen, which advances with the connection
+  (`SequenceWindow::Frontier`). A connection moves any number of bytes, across
+  sequence wraparound, and stays one session; `--stream-span` bounds only how
+  far a segment may sit from the frontier. A retransmission or reordered
+  segment more than that behind the frontier is unassigned as
+  `sequence_outside_known_generations`, and a reused tuple whose sequence
+  numbers fall within that distance of the old frontier is ambiguous; neither
+  is merged into a session.
+- **Ambiguity.** A segment more than one generation could own is unassigned
+  as `ambiguous_tcp_generation`, and its record names every candidate in
+  `candidate_sessions`. Each candidate's session record counts such frames in
+  `ambiguous_frames`, so a consumer that starts from a session can find them:
+  scan the unassigned frames from the session's `first_frame` for records
+  naming its identity, until `ambiguous_frames` are found. They are never in
+  any session's frames.
 - **UDP, ICMP, ICMPv6 and SCTP.** One session per tuple at a time, keyed by
   ports. ICMP is keyed by the ports Community ID hashes it as: a message type
   and its counterpart's type, so an echo request and its reply are one
@@ -92,11 +160,16 @@ source is read.
   are part of the key. The same five-tuple on two VLANs or two interfaces is two
   sessions with the same Community ID and different identities.
 - **Counts.** Packets and payload bytes per direction (TCP and UDP payload; the
-  whole ICMP or SCTP message), first and last exact timestamps, and the packets
+  whole ICMP or SCTP message), the earliest and latest exact timestamps and the
+  first and last frames of every packet the session owns, and the packets
   without an exact timestamp (absent, as in a Simple Packet Block, or not a
   whole number of nanoseconds).
 - **Fragments.** The core reassembles them per tunnel path in any order. A
-  completed datagram assigns every contributing fragment. A set the core
+  completed datagram assigns every contributing fragment, and each fragment's
+  own frame and timestamp count toward the session's bounds: `first_frame`
+  and `first_timestamp_ns` can precede `birth_frame`, the frame whose
+  completed unit started the session, and a capture clock that runs backwards
+  between fragments still gives the true earliest and latest. A set the core
   retires (incomplete, evicted, conflicting) leaves its fragments unassigned
   with the diagnostic as the reason and the fragment code as the detail; a set
   still open at the end of the capture leaves them unassigned as
@@ -128,14 +201,18 @@ identity; settings that only change it (the seed) leave identities unchanged.
 | --- | --- | --- |
 | Idle by packet time (`--idle-ns`), both times exact | `end.reason: idle_time` | the next packet of the tuple starts a new session |
 | Idle by frames (`--idle-frames`) | `end.reason: idle_frames` | the same; TCP tuples end this way too |
-| End of the capture | `end.reason: capture_end` | the session may continue in a later capture |
+| End of the capture | `end.reason: capture_end` | only that the capture ended: the connection was not seen to complete, and may continue in a later capture |
 | Ledger full, default `--ledger-full fail` | none | the run fails with `index_sessions` and publishes nothing |
 | Ledger full, `--ledger-full cut` | the least recently seen tuple ends with `end.reason: ledger_cut` and the frame that needed room; a later session of the tuple names it as `possible_predecessor` | coverage of both is partial; the link is a possibility, not a claim |
-| Work bytes, sort memory, metadata records, source bytes | none | the run fails with the budget's field and publishes nothing |
+| Work bytes, sort memory, metadata records, source bytes, provisional FIN positions | none | the run fails with the budget's field and publishes nothing |
 
 A tuple ends as a whole, never one generation at a time, so the generations the
 tracker still considers are always in the ledger. A ledger cut keeps at most
-`--max-sessions` predecessor links; an older cut is forgotten.
+`--max-sessions` predecessor links; an older cut is forgotten, and the receipt
+counts those in `sessions.predecessor_links_forgotten`: a later session on
+such a tuple names no `possible_predecessor` though a cut ended one. A TCP
+generation closed by FIN or reset ends with its tuple, by idle time or frames;
+`tcp.closed` records the close itself.
 
 ## Known limits
 
@@ -145,6 +222,10 @@ The receipt lists these under `limitations`:
   direction, the tracker re-checks that data against the SYN; the index keeps
   no data and cannot. The session records `tcp.late_syn_after_data: true` and
   the receipt counts them.
+- `tcp_segments_beyond_the_span_of_the_frontier_unassigned`: a segment more
+  than `--stream-span` from its direction's frontier, such as a retransmission
+  that far behind, is unassigned rather than placed; a reused tuple within that
+  distance is ambiguous rather than a new session (see Long connections).
 - `tcp_clock_reversal_not_reconciled`: a tuple that ended idle by time is
   gone; if packet time then runs backwards, the tracker could still find the
   old generation active, and the index starts a new one.

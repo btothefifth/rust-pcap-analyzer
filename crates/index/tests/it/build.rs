@@ -350,10 +350,17 @@ fn small_sort_memory_spills_and_publishes_the_same_bytes() {
     }
     let capture = pcap(&frames);
     let base = run(&root, "memory", &capture, &config("v1")).unwrap();
+    // Room for a few session records a run and a merge of two or three runs:
+    // the 400 records spill over several merge levels.
     let mut c = config("v1");
-    c.sort_memory_bytes = 3 * 2_048;
+    c.sort_memory_bytes = 3 * 6_144;
     let spilled = run(&root, "spilled", &capture, &c).unwrap();
     assert_eq!(base.receipt.at("outputs"), spilled.receipt.at("outputs"));
+    // Too little to merge two runs of session records fails by name.
+    c.sort_memory_bytes = 3 * 2_048;
+    let error = run(&root, "too-small", &capture, &c).err().unwrap();
+    assert_eq!(error.field, "index_sort_memory");
+    assert_nothing_published(&root.join("too-small"));
 }
 
 #[test]

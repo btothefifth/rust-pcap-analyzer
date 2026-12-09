@@ -9,7 +9,12 @@
   `GenerationState`s; `HashReader` moved from the stream engine to
   `core::capture`; and the endpoint, address and tunnel hop encoders moved from
   the history model to `core::wire` and `core::tunnel`. No existing output
-  changed (every golden case is identical).
+  changed (every golden case is identical). `core::tcp::OwnershipRules` gained
+  a `SequenceWindow`: the tracker keeps measuring sequence plausibility from
+  each generation's anchor, and the index measures it from the advancing
+  frontier, so a long connection stays one session. A reused run is verified
+  file by file against its receipt, and the run key carries a format revision
+  instead of the package version.
 - A route-evidence document a caller hands the library
   (`Observation::from_normalized`, `RouteEvidence::from_normalized`,
   `FeedRecord::from_normalized`) is held to the typed shape of its schema

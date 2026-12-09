@@ -1,5 +1,10 @@
 mod build;
 mod community_id;
+mod crash;
+mod long;
+mod members;
 mod range;
+mod reuse;
+mod revision;
 mod support;
 mod tracker;

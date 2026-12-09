@@ -84,6 +84,8 @@ pub struct GenerationState {
     pub(super) fin_next: [Option<u32>; 2],
     // Furthest payload end per direction, in TCP sequence space.
     pub(super) payload_end: [Option<u32>; 2],
+    // Furthest stream extent per direction, for a frontier window.
+    pub(super) frontier: [Option<Frontier>; 2],
     pub(super) closed_at: Option<usize>,
     pub(super) rst_seen: bool,
     pub(super) first_payload_at: Option<usize>,
@@ -93,6 +95,14 @@ pub struct GenerationState {
     // Each anomaly once, in the order first seen.
     pub(super) anomalies: Vec<&'static str>,
 }
+/// The furthest stream end recorded in one direction: its sequence number,
+/// and how far it lies past the direction's anchor without wrapping.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) struct Frontier {
+    pub(super) sequence: u32,
+    pub(super) advanced: u64,
+}
+
 #[derive(Clone, Debug)]
 pub struct FlowResult {
     pub id: usize,
@@ -163,6 +173,11 @@ fn within_syn_span(sequence: u32, first: u32, max_span: i64) -> bool {
     sequence_delta(sequence, first).is_ok_and(|delta| (0..=max_span).contains(&delta))
 }
 
+/// How far `sequence` lies past `origin`, or zero when it lies before it.
+fn forward(sequence: u32, origin: u32) -> u64 {
+    sequence_delta(sequence, origin).map_or(0, |delta| delta.max(0) as u64)
+}
+
 impl Flow {
     fn record(&mut self, input: &Input) {
         let ordinal = input.arrival.ordinal;
@@ -182,6 +197,7 @@ impl GenerationState {
             provisional_fin_starts: Default::default(),
             fin_next: [None, None],
             payload_end: [None; 2],
+            frontier: [None; 2],
             closed_at: None,
             rst_seen: false,
             first_payload_at: None,
@@ -211,6 +227,12 @@ impl GenerationState {
     pub fn midstream(&self) -> bool {
         self.midstream
     }
+    /// Distinct FIN positions recorded in directions whose SYN has not yet
+    /// supplied an origin. They are kept until that SYN arrives, so a driver
+    /// whose generations live long must bound them.
+    pub fn provisional_fins(&self) -> usize {
+        self.provisional_fin_starts.iter().map(BTreeSet::len).sum()
+    }
     /// Each anomaly once, in the order first recorded.
     pub fn anomalies(&self) -> &[&'static str] {
         &self.anomalies
@@ -231,6 +253,7 @@ impl GenerationState {
         self.provisional_fin_starts = Default::default();
         self.fin_next = [None; 2];
         self.payload_end = [None; 2];
+        self.frontier = [None; 2];
         self.closed_at = None;
         self.rst_seen = false;
         self.first_payload_at = None;
@@ -260,8 +283,32 @@ impl GenerationState {
             self.syn_sequence_len[direction] = self.syn_sequence_len[direction]
                 .max(1 + segment.payload.len() + usize::from(segment.fin()));
             self.anchors[direction] = Some(segment.data_sequence());
+            // A SYN after data moves the origin: measure the frontier from it.
+            if let Some(f) = self.frontier[direction].as_mut() {
+                f.advanced = forward(f.sequence, segment.data_sequence());
+            }
         } else {
             self.anchors[direction].get_or_insert(segment.data_sequence());
+        }
+        if segment.contributes_stream_extent() {
+            let end = segment
+                .data_sequence()
+                .wrapping_add(segment.payload.len() as u32);
+            match self.frontier[direction].as_mut() {
+                None => {
+                    let anchor = self.anchors[direction].unwrap_or(end);
+                    self.frontier[direction] = Some(Frontier {
+                        sequence: end,
+                        advanced: forward(end, anchor),
+                    });
+                }
+                Some(f) => {
+                    if let Ok(step @ 1..) = sequence_delta(end, f.sequence) {
+                        f.sequence = end;
+                        f.advanced = f.advanced.saturating_add(step as u64);
+                    }
+                }
+            }
         }
         if let Some(now) = when {
             if self.last_ns.is_some_and(|last| now < last) {
@@ -335,10 +382,28 @@ impl GenerationState {
         nearest.is_none_or(|&fin| !within_syn_span(fin, first, max_span))
     }
 
-    pub(super) fn admits_stream_start(&self, direction: usize, sequence: u32) -> bool {
-        self.syn[direction].is_none_or(|isn| {
-            sequence_delta(sequence, isn.wrapping_add(1)).is_ok_and(|delta| delta >= 0)
+    /// Whether `sequence` lies at or after the direction's SYN origin. Under a
+    /// frontier window it is measured from the frontier, which may lie more
+    /// than half the sequence space past the origin.
+    pub(super) fn admits_stream_start(
+        &self,
+        direction: usize,
+        sequence: u32,
+        window: SequenceWindow,
+    ) -> bool {
+        self.syn[direction].is_none_or(|isn| match (window, self.frontier[direction]) {
+            (SequenceWindow::Frontier, Some(f)) => sequence_delta(sequence, f.sequence)
+                .is_ok_and(|delta| i128::from(f.advanced) + i128::from(delta) >= 0),
+            _ => sequence_delta(sequence, isn.wrapping_add(1)).is_ok_and(|delta| delta >= 0),
         })
+    }
+
+    /// The sequence a direction's window is centred on.
+    fn window_base(&self, direction: usize, window: SequenceWindow) -> Option<u32> {
+        match (window, self.frontier[direction]) {
+            (SequenceWindow::Frontier, Some(f)) => Some(f.sequence),
+            _ => self.anchors[direction],
+        }
     }
 
     pub(super) fn sequence_plausible(
@@ -347,10 +412,12 @@ impl GenerationState {
         seq: u32,
         ack: Option<u32>,
         max_span: i64,
+        window: SequenceWindow,
     ) -> bool {
-        let pair = self.anchors[direction]
+        let pair = self
+            .window_base(direction, window)
             .map(|base| (seq, base))
-            .or_else(|| ack.zip(self.anchors[1 - direction]));
+            .or_else(|| ack.zip(self.window_base(1 - direction, window)));
         pair.is_none_or(|(seq, base)| sequence_delta(seq, base).is_ok_and(|d| d.abs() <= max_span))
     }
 
@@ -363,14 +430,15 @@ impl GenerationState {
         }
     }
 
-    fn plausible(&self, direction: usize, segment: &TcpSegment, max_span: i64) -> bool {
+    fn plausible(&self, direction: usize, segment: &TcpSegment, rules: &OwnershipRules) -> bool {
         (!segment.contributes_stream_extent()
-            || self.admits_stream_start(direction, segment.data_sequence()))
+            || self.admits_stream_start(direction, segment.data_sequence(), rules.window))
             && self.sequence_plausible(
                 direction,
                 segment.data_sequence(),
                 segment.ack().then_some(segment.acknowledgement),
-                max_span,
+                rules.max_stream_span,
+                rules.window,
             )
     }
 
@@ -452,6 +520,7 @@ impl TcpTracker {
         OwnershipRules {
             idle_ns: self.idle_ns,
             max_stream_span: self.limits.max_stream_span as i64,
+            window: SequenceWindow::Anchor,
         }
     }
     pub(super) fn arrival(&self) -> Arrival {
@@ -784,8 +853,24 @@ impl TcpTracker {
 pub struct OwnershipRules {
     /// A generation idle longer than this, by packet time, no longer owns a segment.
     pub idle_ns: i128,
-    /// The furthest a segment may sit from a generation's sequence anchor.
+    /// The furthest a segment may sit from the centre of its direction's window.
     pub max_stream_span: i64,
+    pub window: SequenceWindow,
+}
+
+/// Where a direction's sequence window is centred: the furthest a segment
+/// may sit from it is [`OwnershipRules::max_stream_span`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SequenceWindow {
+    /// The direction's anchor: its SYN origin, or its first data sequence.
+    /// [`TcpTracker`] keeps at most a span of bytes per direction, so a
+    /// segment beyond it cannot be reconstructed with the generation anyway.
+    Anchor,
+    /// The direction's furthest recorded stream end, so a connection may move
+    /// any distance while each segment stays within a span of its progress.
+    /// For a driver that keeps no payload: ownership is then not bounded by
+    /// how much of a stream could be reconstructed.
+    Frontier,
 }
 
 /// The tracker's ownership decision for one segment, naming generations by
@@ -878,13 +963,13 @@ impl<'a, F: Fn(usize) -> &'a GenerationState> OwnershipPolicy for FlowOwnership<
 
     fn classify(&self, generation: usize, c: &Control, placements: &mut Vec<()>) -> Result<Class> {
         let (f, segment) = ((self.state)(generation), self.segment);
-        let (direction, max_span) = (c.direction, self.rules.max_stream_span);
+        let (direction, max_span, rules) = (c.direction, self.rules.max_stream_span, &self.rules);
         if !f.active_at(self.when, self.rules.idle_ns) {
             return Ok(Class::Expired);
         }
         if c.syn() && f.acknowledges_syn(c.peer(), c.acknowledgement) == Some(false) {
             return Ok(Class::ConflictingSyn {
-                open: f.closed_at.is_none() && f.plausible(direction, segment, max_span),
+                open: f.closed_at.is_none() && f.plausible(direction, segment, rules),
             });
         }
         if c.syn()
@@ -899,7 +984,7 @@ impl<'a, F: Fn(usize) -> &'a GenerationState> OwnershipPolicy for FlowOwnership<
             placements.push(());
             return Ok(Class::Open);
         }
-        if !f.plausible(direction, segment, max_span) {
+        if !f.plausible(direction, segment, rules) {
             return Ok(Class::Excluded);
         }
         if c.syn() && f.syn[direction].is_some_and(|isn| isn != c.sequence) {

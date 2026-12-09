@@ -86,3 +86,54 @@ fn an_interface_resolution_change_is_found_and_absent_timestamps_are_flagged() {
         .unwrap_err();
     assert_eq!(error.field, "interpreting_block_sha256");
 }
+
+/// Two PCAPNG sections, little-endian then big-endian: a packet's Section
+/// Header Block is part of what interprets it, and a change to one section's
+/// header refuses that section's records only.
+#[test]
+fn a_section_header_change_refuses_that_sections_records_only() {
+    let root = scratch!("range-sections");
+    let frame = udp((A, 1), (B, 2), b"x");
+    let little = PcapNg::new().interface(1, 0).packet(0, 5, &frame).bytes();
+    let big = PcapNg::big_endian()
+        .interface(1, 0)
+        .packet(0, 6, &frame)
+        .bytes();
+    let capture = [little.clone(), big].concat();
+    let indexed = run(&root, "sections", &capture, &config("v1")).unwrap();
+    let mut index = RangeIndex::open(&indexed.built.directory.join(RANGE_INDEX)).unwrap();
+    let first = index.frame(1).unwrap().unwrap();
+    let second = index.frame(2).unwrap().unwrap();
+    let headers: Vec<usize> = [&first, &second]
+        .iter()
+        .map(|entry| {
+            let blocks = index.interpreting_blocks(entry).unwrap();
+            assert_eq!(blocks.len(), 2);
+            assert_eq!(blocks[0].0.kind.as_str(), "section");
+            assert_eq!(blocks[1].0.kind.as_str(), "interface");
+            blocks[0].0.record_offset as usize
+        })
+        .collect();
+    assert_eq!(headers, [0, little.len()]);
+    for entry in [&first, &second] {
+        index
+            .verify_record(&mut Cursor::new(&capture), entry)
+            .unwrap();
+    }
+    // The section length field (bytes 16..24 of a Section Header Block), with
+    // the Interface Description Block and the packet record unchanged.
+    for (changed, refused, kept) in [(0, &first, &second), (1, &second, &first)] {
+        let mut tampered = capture.clone();
+        tampered[headers[changed] + 16] ^= 1;
+        let error = index
+            .verify_record(&mut Cursor::new(&tampered), refused)
+            .unwrap_err();
+        assert_eq!(
+            (error.code.as_str(), error.field),
+            ("source_mismatch", "section_block_sha256")
+        );
+        index
+            .verify_record(&mut Cursor::new(&tampered), kept)
+            .unwrap();
+    }
+}

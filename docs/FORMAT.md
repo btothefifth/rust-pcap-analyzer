@@ -144,23 +144,39 @@ and exponent `u8`, offset seconds `i64`. A field a kind lacks is zero.
 The terminal is `SHA-256("pcap-evidence.range-index.v1\0" || every preceding
 byte)`, the rule of `core::sealed`, computed as the file is written.
 `RangeIndex::open` recomputes it over the whole file before reading any field.
-To verify one record, read its bytes and the bytes of its metadata entry from
-the source and compare both digests (`RangeIndex::verify_record`). A changed
-timestamp, length or packet byte fails the record's digest; a changed link
-type or timestamp resolution fails the interpreting block's digest even when
-no packet record changed. The seal is tamper evidence for the index file, not
-a signature: whoever can rewrite the file can reseal it, so the receipt that
-names its SHA-256 must come from a trusted place.
+To verify one record, read its bytes and the bytes of every block that
+interprets it from the source, and compare each digest
+(`RangeIndex::verify_record`): for a classic capture the file header; for
+PCAPNG the Section Header Block of the record's section (its byte order and
+version) and the Interface Description Block (link type, snap length, time
+resolution and offset). A changed timestamp, length or packet byte fails the
+record's digest; a changed byte order, link type or timestamp resolution fails
+an interpreting block's digest even when no packet record changed, and only
+for the records that block interprets. This verifies records one at a time; it
+is not an audit of the whole source, which the source SHA-256 is for. The
+seal is tamper evidence for the index file, not a signature: whoever can
+rewrite the file can reseal it, so the receipt that names its SHA-256 must
+come from a trusted place.
 
 ### `session-frames.bin`
 
 The frames of every session, `u64` each, session after session in the order of
 `sessions.ndjson`. A record's `frames.offset` and `frames.count` count entries,
-not bytes. Each session's frames ascend.
+not bytes. Each session's frames ascend. The file's length is eight times the
+receipt's `frames.assigned`.
+
+### `receipt.json`
+
+One line: the receipt exactly as the core JSON encoder writes it (no
+whitespace outside strings, members in schema order), then a newline. A reuse
+compares each member it can restate with the encoding of the value it must
+hold, so a receipt in any other form is refused.
 
 ### Canonical encoding
 
-Run keys, profiles, scope keys and identities use the `core::codec` encoding:
+Run keys (the text `pcap-evidence.index-run.v1`, the format revision `u32`,
+the object identity, the profile bytes), profiles, scope keys and identities
+use the `core::codec` encoding:
 integers little-endian at their width, byte strings and text as a `u32` length
 followed by the bytes, an optional `u32` as a presence byte and the value,
 endpoints and tunnel hops as `Endpoint::encode` and `TunnelHop::encode` write

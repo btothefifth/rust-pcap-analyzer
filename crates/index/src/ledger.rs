@@ -12,9 +12,12 @@
 //! frames. The tracker ignores generations past the idle horizon, so ending
 //! the whole tuple leaves every later decision unchanged; ending only some of
 //! its generations would not.
+use crate::build::scope_key;
 use crate::community_id::{community_id, Ports};
 use crate::config::{IndexConfig, LedgerFull};
-use pcap_evidence_core::tcp::{decide, Decision, FlowKey, GenerationState, OwnershipRules};
+use pcap_evidence_core::tcp::{
+    decide, Decision, FlowKey, GenerationState, OwnershipRules, SequenceWindow,
+};
 use pcap_evidence_core::wire::{Endpoint, Scope, TcpSegment};
 use pcap_evidence_core::{Error, ErrorCode, Result};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -56,10 +59,17 @@ pub struct Session {
     /// Packets and transport payload bytes per direction.
     pub packets: [u64; 2],
     pub bytes: [u64; 2],
+    /// The earliest and latest timestamps of its packets, fragments included.
     pub first_ns: Option<i128>,
     pub last_ns: Option<i128>,
     pub packets_without_timestamp: u64,
+    /// Its first and last packet frames. A unit's packets can precede the
+    /// frame that decided it, so the first frame can precede the birth frame.
+    pub first_frame: u64,
     pub last_frame: u64,
+    /// Packets that this session and at least one other could each own, left
+    /// unassigned and naming every candidate.
+    pub ambiguous_frames: u64,
     pub tcp: Option<GenerationState>,
     /// A SYN arrived after data in its direction. The tracker would then
     /// re-check that data against the SYN; the ledger keeps no data and
@@ -72,20 +82,33 @@ pub struct Session {
 }
 
 /// Where a transport unit went.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Outcome {
     /// The session, by birth frame.
     Assigned(u64),
     Unassigned(&'static str),
+    /// Unassigned: more than one TCP generation could own it. The candidate
+    /// sessions, by birth frame, and the scope key they share.
+    Ambiguous {
+        births: Vec<u64>,
+        scope_key: Vec<u8>,
+    },
 }
 
 /// A transport unit as the ledger reads it.
 pub struct Unit {
+    /// The frame and time that decided the unit: the packet that completed it.
     pub frame: u64,
     pub time: Option<i128>,
     /// Contributing packets, and how many of them had no timestamp.
     pub packets: u64,
     pub untimed: u64,
+    /// The first and last frames, and the earliest and latest timestamps, of
+    /// its packets.
+    pub first_frame: u64,
+    pub last_frame: u64,
+    pub first_ns: Option<i128>,
+    pub last_ns: Option<i128>,
     pub payload_bytes: u64,
 }
 
@@ -102,6 +125,7 @@ pub struct Ledger {
     rules: OwnershipRules,
     idle_frames: u64,
     max_sessions: usize,
+    max_provisional_fins: usize,
     full: LedgerFull,
     seed: u16,
     ids: BTreeMap<(u8, FlowKey), u64>,
@@ -121,6 +145,9 @@ pub struct Ledger {
     ended: Vec<Session>,
     pub peak_sessions: usize,
     pub cuts: u64,
+    /// Cut tuples whose last session was forgotten to keep `cut` bounded: a
+    /// later session on such a tuple names no predecessor though it had one.
+    pub forgotten_predecessors: u64,
 }
 
 impl Ledger {
@@ -129,9 +156,13 @@ impl Ledger {
             rules: OwnershipRules {
                 idle_ns: c.idle_timeout_ns,
                 max_stream_span: c.max_stream_span as i64,
+                // The ledger keeps no payload, so a session follows its
+                // connection's progress rather than a reconstruction span.
+                window: SequenceWindow::Frontier,
             },
             idle_frames: c.idle_frames,
             max_sessions: c.max_sessions,
+            max_provisional_fins: c.max_tcp_provisional_fins,
             full: c.ledger_full,
             seed: c.community_id_seed,
             ids: BTreeMap::new(),
@@ -146,6 +177,7 @@ impl Ledger {
             ended: Vec::new(),
             peak_sessions: 0,
             cuts: 0,
+            forgotten_predecessors: 0,
         }
     }
 
@@ -200,6 +232,7 @@ impl Ledger {
                 if self.cut_order.len() > self.max_sessions {
                     if let Some(oldest) = self.cut_order.pop_front() {
                         self.cut.remove(&oldest);
+                        self.forgotten_predecessors += 1;
                     }
                 }
             }
@@ -315,7 +348,9 @@ impl Ledger {
                 first_ns: None,
                 last_ns: None,
                 packets_without_timestamp: 0,
-                last_frame: birth,
+                first_frame: unit.first_frame,
+                last_frame: unit.last_frame,
+                ambiguous_frames: 0,
                 tcp,
                 late_syn_after_data: false,
                 extent_seen: [false; 2],
@@ -335,10 +370,13 @@ impl Ledger {
         s.packets[direction] += unit.packets;
         s.bytes[direction] += unit.payload_bytes;
         s.packets_without_timestamp += unit.untimed;
-        s.last_frame = s.last_frame.max(unit.frame);
-        if let Some(now) = unit.time {
-            s.first_ns = Some(s.first_ns.map_or(now, |t| t.min(now)));
-            s.last_ns = Some(s.last_ns.map_or(now, |t| t.max(now)));
+        s.first_frame = s.first_frame.min(unit.first_frame);
+        s.last_frame = s.last_frame.max(unit.last_frame);
+        if let Some(first) = unit.first_ns {
+            s.first_ns = Some(s.first_ns.map_or(first, |t| t.min(first)));
+        }
+        if let Some(last) = unit.last_ns {
+            s.last_ns = Some(s.last_ns.map_or(last, |t| t.max(last)));
         }
         Ok(())
     }
@@ -385,7 +423,21 @@ impl Ledger {
                 let id = self.create(ident, direction, unit, community, Some(state))?;
                 (unit.frame, id)
             }
-            Decision::Ambiguous(_) => return Ok(Outcome::Unassigned("ambiguous_tcp_generation")),
+            Decision::Ambiguous(candidates) => {
+                let mut births = Vec::with_capacity(candidates.len());
+                for g in candidates {
+                    let birth = generations[g];
+                    self.sessions
+                        .get_mut(&birth)
+                        .ok_or_else(|| invariant("session"))?
+                        .ambiguous_frames += unit.packets;
+                    births.push(birth);
+                }
+                return Ok(Outcome::Ambiguous {
+                    births,
+                    scope_key: scope_key(6, &ident.1)?,
+                });
+            }
             Decision::Unassigned(reason) => return Ok(Outcome::Unassigned(reason)),
         };
         let ordinal = self.ordinal;
@@ -401,6 +453,15 @@ impl Ledger {
             session.late_syn_after_data = true;
         }
         state.record(direction, segment, unit.time, ordinal);
+        if state.provisional_fins() > self.max_provisional_fins {
+            return Err(Error::new(
+                ErrorCode::LimitExceeded,
+                unit.frame,
+                "index_tcp_provisional_fins",
+                "a TCP generation recorded more distinct FIN positions before its SYN than \
+                 --tcp-provisional-fins allows",
+            ));
+        }
         session.extent_seen[direction] |= segment.contributes_stream_extent();
         self.ordinal += 1;
         self.count(birth, direction, unit)?;

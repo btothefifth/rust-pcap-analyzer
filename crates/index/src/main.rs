@@ -31,6 +31,8 @@ CAPTURE and printed again; different bytes for one object version are refused.
   --sort-memory N           Bytes the external sorts buffer (default 67108864).
   --work-bytes N            Bytes the run may write, outputs included (default 4294967296).
   --metadata-records N      Non-packet records indexed (default 65536).
+  --tcp-provisional-fins N  Distinct FIN positions a TCP generation may hold
+                            before its SYN; more fails the run (default 64).
   --strict-checksums        Refuse units whose checksums do not verify.
   --evidence                Keep structurally readable container anomalies.
 
@@ -81,6 +83,7 @@ fn build_command(mut cursor: ArgCursor) -> Result<()> {
             "--sort-memory" => c.sort_memory_bytes = number(&mut cursor, &flag)?,
             "--work-bytes" => c.max_work_bytes = number(&mut cursor, &flag)?,
             "--metadata-records" => c.max_metadata_records = number(&mut cursor, &flag)?,
+            "--tcp-provisional-fins" => c.max_tcp_provisional_fins = number(&mut cursor, &flag)?,
             "--strict-checksums" => c.checksum_policy = ChecksumPolicy::RequireValid,
             "--evidence" => c.parse_mode = ParseMode::Evidence,
             _ => return Err(usage(format!("unknown option {flag}"))),

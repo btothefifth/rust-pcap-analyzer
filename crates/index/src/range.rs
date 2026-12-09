@@ -439,6 +439,27 @@ impl RangeIndex {
         })
     }
 
+    /// Every packet entry's frame, in order, read sequentially.
+    pub fn packet_frames(&self) -> Result<impl Iterator<Item = Result<u64>>> {
+        let mut file = self.file.try_clone()?;
+        file.seek(SeekFrom::Start(HEADER_BYTES))?;
+        let mut reader = BufReader::with_capacity(64 << 10, file);
+        let mut left = self.packets;
+        Ok(std::iter::from_fn(move || {
+            if left == 0 {
+                return None;
+            }
+            left -= 1;
+            let mut entry = [0u8; ENTRY_BYTES as usize];
+            Some(
+                reader
+                    .read_exact(&mut entry)
+                    .map(|()| u64::from_le_bytes(entry[..8].try_into().unwrap_or_default()))
+                    .map_err(Into::into),
+            )
+        }))
+    }
+
     /// The entry for `frame`, found by binary search (frames ascend).
     pub fn frame(&mut self, frame: u64) -> Result<Option<PacketEntry>> {
         let (mut low, mut high) = (0, self.packets);
@@ -454,25 +475,47 @@ impl RangeIndex {
         Ok(None)
     }
 
+    /// The metadata blocks that interpret a packet, outermost first: the
+    /// classic file header; or the PCAPNG Section Header Block (its byte order
+    /// and version) and the Interface Description Block (link type, snap
+    /// length, time resolution and offset).
+    pub fn interpreting_blocks(
+        &self,
+        entry: &PacketEntry,
+    ) -> Result<Vec<(&MetadataEntry, &'static str)>> {
+        let block = self
+            .metadata
+            .get(entry.block as usize)
+            .ok_or_else(|| malformed("range_index_block"))?;
+        let mut blocks = Vec::with_capacity(2);
+        if block.kind == MetadataKind::Interface {
+            let section = self
+                .metadata
+                .iter()
+                .find(|m| m.kind == MetadataKind::Section && m.section == block.section)
+                .ok_or_else(|| malformed("range_index_section"))?;
+            blocks.push((section, "section_block_sha256"));
+        }
+        blocks.push((block, "interpreting_block_sha256"));
+        Ok(blocks)
+    }
+
     /// Verify one packet record against `source`: the record's own bytes, and
-    /// the bytes of the metadata block that interprets it. Only the bytes read
-    /// are verified; this says nothing about the rest of the source.
+    /// the bytes of every metadata block that interprets it. Only the bytes
+    /// read are verified; this says nothing about the rest of the source.
     pub fn verify_record<S: Read + Seek>(&self, source: &mut S, entry: &PacketEntry) -> Result<()> {
-        let block = &self.metadata[entry.block as usize];
-        for (offset, length, digest, field) in [
-            (
-                block.record_offset,
-                block.record_length,
-                &block.record_sha256,
-                "interpreting_block_sha256",
-            ),
-            (
-                entry.record_offset,
-                entry.record_length,
-                &entry.record_sha256,
-                "record_sha256",
-            ),
-        ] {
+        let mut checks: Vec<_> = self
+            .interpreting_blocks(entry)?
+            .into_iter()
+            .map(|(b, field)| (b.record_offset, b.record_length, &b.record_sha256, field))
+            .collect();
+        checks.push((
+            entry.record_offset,
+            entry.record_length,
+            &entry.record_sha256,
+            "record_sha256",
+        ));
+        for (offset, length, digest, field) in checks {
             source.seek(SeekFrom::Start(offset))?;
             let mut bytes = vec![0u8; length as usize];
             source

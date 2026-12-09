@@ -10,6 +10,6 @@ pub use assembler::{
 };
 pub use generation::{
     decide, Assignment, Capacity, Decision, FlowKey, FlowResult, GenerationState, OwnershipRules,
-    TcpTracker,
+    SequenceWindow, TcpTracker,
 };
 pub use loss::HeaderDisposition;

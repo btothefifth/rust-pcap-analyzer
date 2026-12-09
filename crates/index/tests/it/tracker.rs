@@ -173,3 +173,29 @@ fn a_new_syn_after_close_and_interleaved_tuples_follow_the_tracker() {
     frames.push(tcp(C, S, 10, 0, SYN, b""));
     same_as_tracker("interleaved", frames);
 }
+
+/// The server's handshake is captured late: its data and its FIN come first,
+/// so the FIN position is provisional until the SYN-ACK supplies an origin.
+/// Once with an open generation, once after the client closed too, and once
+/// with the server's sequence numbers wrapping past zero.
+#[test]
+fn a_delayed_syn_ack_after_provisional_fins_follows_the_tracker() {
+    for (label, server_isn, client_closes) in [
+        ("delayed-open", 9_000u32, false),
+        ("delayed-closed", 9_000, true),
+        ("delayed-wrap", u32::MAX - 4, true),
+    ] {
+        let data = server_isn.wrapping_add(1);
+        let mut frames = vec![
+            tcp(C, S, 1_000, 0, SYN, b""),
+            tcp(S, C, data, 1_001, PSH_ACK, b"abcdefgh"),
+            tcp(S, C, data.wrapping_add(8), 1_001, FIN_ACK, b""),
+        ];
+        if client_closes {
+            frames.push(tcp(C, S, 1_001, data.wrapping_add(9), FIN_ACK, b""));
+        }
+        frames.push(tcp(S, C, server_isn, 1_001, SYN_ACK, b""));
+        frames.push(tcp(C, S, 1_001, data, ACK, b""));
+        same_as_tracker(label, frames);
+    }
+}
