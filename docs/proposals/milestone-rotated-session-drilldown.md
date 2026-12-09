@@ -11,9 +11,10 @@ It proves the capability being replaced: find a session in search and export
 exactly its packets. It also proves what this analyzer adds: select a decoded
 field and land on the original bytes, in the original object versions, with any
 uncertainty stated. It runs offline in the gate, on synthetic captures and #9's
-native filesystem backend with version IDs. Its completion is #9's native
-acceptance status only; local-service and deployed-endpoint qualification are
-recorded elsewhere and are not part of it.
+native filesystem backend with version IDs. #9's native acceptance is a
+prerequisite, and this milestone is complete when its own native
+search-to-bytes test passes. Local-service and deployed-endpoint
+qualification are recorded elsewhere and are not part of it.
 
 It exercises both paths. The index path finds and stitches the session from
 headers alone. The replay path exports that session's original records from
@@ -129,22 +130,36 @@ acceptance also covers:
   declaration maps both to one logical interface, so the straddling fields
   decode only because #8 applies the **logical observation scope** before
   reconstruction. A second declaration of the same members maps the two
-  interfaces apart, and then no field, message or pair spans them.
+  interfaces apart. Both resulting sessions go into one export (#8's
+  several-session export) and one replay, and no field, message or pair spans
+  them. Two separate exports would pass even if replay merged every interface
+  it received.
 - **Boundaries that constrain reconstruction and pairing.** A three-member
   chain with member 2 withheld, whose member 3 continues the connection's
-  sequence numbers exactly where member 1 stopped. A linked export of the
-  session after the gap with its predecessor, replayed, gives no field from
-  bytes on both sides, no pair across the gap, and a missing length of
-  `unknown`. The same holds for a link made by #6's opt-in `cut` policy.
+  sequence numbers exactly where member 1 stopped, in both directions. Member
+  1's last client bytes are a complete FC23 request (transaction 42) and then
+  the first byte of a second request's read start address; member 3 begins
+  with the rest of that second request and, from the server, a complete
+  response with transaction 42. So each assertion can fail on its own: a
+  replay that ignored the boundary would decode the split field from bytes on
+  both sides, and would pair two complete units across the gap. A linked
+  export of the session after the gap with its predecessor, replayed, gives no
+  field from bytes on both sides, no pair across the gap (the request ends
+  unpaired, naming `chain_gap`), and a missing length of `unknown`. The same
+  holds for a link made by #6's opt-in `cut` policy.
 - **A long connection.** One connection across both members that exceeds the
   stream engine's packet window and byte window (`--window-packets`,
-  `--window-bytes`), and carries more than the index's `--stream-span` bytes
-  in each direction. The limits are set low through those flags, so the
-  fixture stays small, and it exceeds
-  each by at least a factor of two. The index keeps it one session with one
-  identity across both members (#6's frontier window), no packet of it is
-  unassigned as `sequence_outside_known_generations`, the export holds every
-  record, and replay reports where its windows closed.
+  `--window-bytes`), and whose new sequence-space progress in each direction
+  exceeds the index's `--stream-span`: bytes beyond the furthest stream end
+  seen so far, so retransmitted bytes do not count. The oracle asserts that
+  progress per direction from the fixture's construction. Without that check,
+  a fixture whose bytes are mostly retransmissions could carry more than the
+  span without moving its frontier, pass under an anchor-based window as
+  well, and leave #6's anchor-to-extent window unexercised. The limits are set low through those flags, so the fixture stays
+  small, and it exceeds each by at least a factor of two. The index keeps it
+  one session with one identity across both members (#6's frontier window),
+  no packet of it is unassigned as `sequence_outside_known_generations`, the
+  export holds every record, and replay reports where its windows closed.
 - **The independent oracle** above, for membership, offsets, timestamps and
   field spans.
 - **Member-local frames, never labels,** in every output and assertion.
