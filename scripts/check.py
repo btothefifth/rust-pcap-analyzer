@@ -276,6 +276,7 @@ GATES: tuple[Gate, ...] = (
          needs=("test",)),
     Gate("schemas", "quick", lambda c: ok(script("check_schemas")), needs=("test",)),
     Gate("docs", "quick", lambda c: ok(script("check_docs"))),
+    Gate("workflows", "quick", lambda c: ok(script("check_workflows"))),
     Gate("doctest", "full", lambda c: ok(cargo("test", "--workspace", "--doc", *CARGO_FLAGS))),
     Gate("doc", "full", lambda c: ok(cargo("doc", "--workspace", "--no-deps", *CARGO_FLAGS)),
          env=(("RUSTDOCFLAGS", "-D warnings"),)),
