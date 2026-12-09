@@ -70,8 +70,9 @@ root, never from a path written in the export.
 
 ## Candidate rule and outcomes
 
-1. Candidates are committed `session-record.v1` records in the pinned revision
-   whose capture point is the mapped sensor.
+1. Candidates are committed `session-record.v1` records in the investigation
+   snapshot's input revision set (#18) whose capture point is the mapped
+   sensor.
 2. Transport and the unordered endpoint pair must match, and so must VLANs
    when the record states them. Community ID must match when both sides carry
    one; an equal tuple with another Community ID (usually another seed) is
@@ -85,7 +86,7 @@ root, never from a path written in the export.
 |---|---|
 | `linked` | exactly one candidate |
 | `ambiguous` | more than one; every candidate is listed |
-| `no_candidate` | with a reason: `sensor_unmapped`, `capture_not_imported`, `outside_pinned_revision`, `packets_not_retained` |
+| `no_candidate` | with a reason: `sensor_unmapped`, `capture_not_imported`, `outside_snapshot`, `packets_not_retained` |
 | `unsupported` | the external schema version or record type is not supported |
 
 Each link records its basis: the keys compared, the tolerance, and both raw
@@ -99,17 +100,23 @@ the link says `count_differs`; nothing is reconciled.
 ## Evidence export and pivot links
 
 - **Export** (`evidence-export.v1`, working id): NDJSON with a header line
-  (schema, pinned revision, case reference, profile digest, query), then #21's
-  `transaction-row.v1` rows, session records, coverage (#21's
+  (schema, investigation snapshot, case reference, profile digest, query),
+  then #21's `transaction-row.v1` rows, session records, coverage (#21's
   `search-coverage.v1`, #22's `quality-view.v1`) and #13 reference digests.
   CSV is for flat fields only; a nested value refuses CSV, never flattens.
+- **An export is not a case.** Its header states that it carries no case
+  dependency closure (#19): it holds selected rows and references, not the
+  pairing, map and coverage inputs needed to reproduce them. Reproduction goes
+  through the referenced case package.
 - **Round trip:** reading an export back reproduces every supported field
   exactly; a checked-in table lists each lost or unmapped field per format.
 - **Third-party names:** Zeek or Arkime field names are used only for fields
   #15 or #11 established with real parity evidence. Fixture equality is not
   such evidence.
-- **Links** (`evidence-link.v1`, working id): workspace or case, chain
-  revision, and the identity of a session, transaction or evidence reference.
+- **Links** (`evidence-link.v1`, working id): workspace or case, investigation
+  snapshot (#18), and the identity of a session, transaction or evidence
+  reference. One snapshot can name several chains, so a link never relies on a
+  bare revision number.
   A link resolves only through committed artifacts (#7's cursor and receipts,
   #9's committed projection), never through a search document alone, a file
   path or a URL. It is served on loopback with the existing token, Host and
