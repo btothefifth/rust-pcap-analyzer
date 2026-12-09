@@ -67,13 +67,31 @@ conditional write (compare-and-swap on its version). The cursor, not message
 order, schedules work: a notification only wakes the scheduler, which indexes
 the member the cursor names when that member's object exists.
 
-**Commit.** Indexing member N stages its outputs and checkpoint, writes the
-receipt (the commit point), then advances the cursor. A crash after the receipt
-and before the cursor update is repaired by the next scheduler pass, which finds
-a receipt whose predecessor digest matches the cursor and advances it. A crash
-before the receipt leaves staged files that are discarded. A second worker for
-the same member loses the cursor update and publishes nothing new; its outputs,
-if complete, must be byte-identical to the winner's.
+**Prepared, committed and searchable.** Three states, and one decision
+between the first two:
+
+- **Prepared.** A worker writes member N's sealed artifacts and its **receipt**
+  as create-only, content-addressed objects. The receipt binds its context: the
+  capture point, epoch and revision, the member sequence, the version binding,
+  the predecessor checkpoint digest it was built on, the analyzer profile and
+  its own checkpoint digest. Two workers preparing the same context write
+  byte-identical receipts, so the second write is a verified no-op. Nothing
+  prepared is visible to any reader.
+- **Committed.** The single authoritative commit decision is a compare-and-swap
+  on the chain cursor from the version the worker read, appending (member,
+  receipt digest). The swap is accepted only if the receipt's revision and
+  predecessor digest equal the cursor's current head for that revision. A
+  stale worker, one that built on an older head or revision, fails the swap,
+  and its prepared objects stay unreferenced. Readers and exports resolve only
+  receipts the cursor references.
+- **Searchable.** Search visibility is derived from the committed cursor by
+  the object-store adapter's visibility protocol, never decided by a worker.
+  A crash between the cursor swap and the alias update leaves the member
+  committed but not yet searchable; the next visibility pass catches up.
+
+A crash before the swap leaves only prepared objects, which a later run
+reuses or a sweep removes. A crash after the swap is complete as far as
+commitment is concerned.
 
 **Resume and audit.** Normal resume trusts the committed checkpoint the cursor
 names, after checking its seal and every bound field. It never re-reads member
@@ -90,11 +108,14 @@ differing checkpoint.
   are not merged, since the tuple may have been reused inside the missing
   member.
 - **A late member inside the repair horizon.** Results are versioned by chain
-  revision. A late member N opens revision R+1, which re-indexes from member N
-  forward. Every later checkpoint changes because its predecessor changed. When
-  R+1 reaches the cursor's head, one cursor update makes R+1 current. Until then
-  readers see R, never a mixture. R stays readable by explicit revision, so an
-  export made from R reproduces byte for byte.
+  revision. A late member N opens revision R+1 in the cursor as a pending
+  revision, which re-indexes from member N forward. Every later checkpoint
+  changes because its predecessor changed. Normal ingestion keeps committing
+  new members to R meanwhile. When R+1's head equals R's head, one cursor swap
+  makes R+1 current; if R gained a member in between, the swap fails and the
+  repair indexes that member too before trying again. Until then readers see R,
+  never a mixture. R's receipts and artifacts stay resolvable by explicit
+  revision, so an export made from R reproduces byte for byte.
 - **A late member outside the horizon** is indexed as a standalone epoch with
   the reason `late_member_outside_horizon` and is not stitched. R is unchanged.
 
@@ -105,6 +126,9 @@ differing checkpoint.
   silently.
 - A sequence gap at the rotation is a gap in the session's coverage. The index
   records it; the replay path reports the affected unit as undecoded.
+- An IP fragment set open at the rotation is not carried; its fragments in both
+  members are unassigned with the reason `fragment_set_open_at_member_end`, as
+  the session index proposal describes.
 - When carried state exceeds its budget, the sessions it cannot carry end at the
   member boundary with `coverage: cut_by_budget`, following the cutoff table in
   the session index proposal; the receipt counts them.
