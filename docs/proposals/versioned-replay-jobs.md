@@ -42,17 +42,24 @@ builds `transaction-evidence.v1` with evidence references. Neither is built.
 ## The job envelope and the key
 
 A request becomes `replay-job.v1` (working id), written create-only and never
-changed. Its key is a SHA-256, in #13's canonical binary encoding, over every
-input that can change an output byte:
+changed. Its key is a SHA-256, in the canonical binary encoding #13 uses
+(`core::codec`: little-endian integers, `u32`-length-prefixed byte strings),
+over every input that can change an output byte:
 
 - the session identity and the chain revision (#7);
-- the committed receipt digests of the members the session spans (#6), and
-  the chain declaration's digest, which fixes the logical observation scope
-  #8 supplies to reconstruction; together these fix the coverage boundaries
-  and their kinds (`informational`, `reconstruction-limiting`,
+- the committed receipt digests of the members the exported sessions span
+  (#6), and the digests of the committed gap records among those members
+  (#7), so a `--with-predecessors` export whose predecessor lies across a gap
+  keys differently from one over contiguous members;
+- the chain declaration's header digest, from the snapshot entry (#18), which
+  fixes the logical observation scope #8 supplies to reconstruction. A lone
+  capture has none, and each of its (section, interface) pairs is its own
+  scope (#8). The receipts, gaps and declaration together fix the coverage
+  boundaries and their kinds (`informational`, `reconstruction-limiting`,
   `pairing-limiting`) that #8 applies during replay;
 - export options that change the export (including ambiguous packets);
-- the engine executable's SHA-256 and the profile's configuration digest;
+- the SHA-256 of each engine executable the replay runs, and the profile's
+  configuration digest;
 - each map's identifier, version and SHA-256 (#14);
 - analysis options that change output bytes.
 
@@ -61,8 +68,10 @@ example a maximum output size), is recorded in the envelope but kept out of
 the key, as #6 keeps it out of the run identity.
 
 **Snapshot.** A request comes from one investigation snapshot (#18). The
-chain revision and receipt digests are taken from that snapshot's entry for the
-session's chain, and the engine, profile and maps from its analysis identity.
+chain revision, the receipt and gap digests and the declaration header digest
+are taken from that snapshot's entry for the session's chain, and the
+executables (by role), profile and maps from its analysis identity. Export and
+analysis options are the request's own, not the snapshot's.
 The envelope records the snapshot digest; the key leaves it out, so two
 snapshots that share those inputs share one result. A result is valid for any
 snapshot whose entry and analysis identity give the same key.
@@ -99,7 +108,12 @@ retried: the same request would fail the same way.
 
 **Corruption** is checked before use: reading a result first verifies every
 file against its manifest. A mismatch moves the entry to `quarantine/` (kept,
-not deleted) with `cache_entry_corrupt`, and the job recomputes.
+not deleted) with `cache_entry_corrupt`, and the job recomputes with the
+executables the key names. When one of them is missing or no longer matches
+its SHA-256, which can happen to a pinned entry kept long after its build, the
+result reports both `cache_entry_corrupt` and `reproduction_unavailable`
+(`pinned_executable_missing` or `pinned_executable_mismatch`). No other
+executable is run in its place.
 
 ## Verifying old results
 
@@ -125,7 +139,9 @@ finding.
 `analysis-diff.v1` compares two analysis manifests' typed outputs, never their
 JSON text. A field's identity across runs is the session identity, the first
 request record (object version and record offset) and the field path; run
-sequence numbers are not stable. Each row names the old and new evidence
+sequence numbers are not stable. An unpaired response has no request record,
+so its fields are keyed by the response's own first record instead, with the
+side (`response`) in the identity so the two forms never collide. Each row names the old and new evidence
 references and the key inputs that differ. Each side names its investigation
 snapshot, so a diff between revision R and R+1 is a diff between two named
 snapshots, never between two revision numbers.
@@ -156,7 +172,8 @@ stay in the bench scratch directory, sized in MiB, as
    explicit maximum of 4 (recommended).
 3. **Engine registry.** Operator-registered executables recorded by SHA-256
    (recommended); no discovery on `PATH`.
-4. **Diff identity.** Session identity, first request record and field path
-   (recommended), or #13's transaction identity once it exists.
+4. **Diff identity.** Session identity, first request record (the first
+   response record for an unpaired response) and field path (recommended), or
+   #13's transaction identity once it exists.
 5. **State names.** Keep the workbench's `complete` and `interrupted`
    (recommended), or adopt the roadmap's `completed`.
