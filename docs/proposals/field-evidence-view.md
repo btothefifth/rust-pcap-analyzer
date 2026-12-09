@@ -29,46 +29,82 @@ field and stating per field what weakens it.
   selected bytes. Its reverse pivot finds events whose spans intersect. It works
   per event and one packet at a time ([GUI](../product/GUI.md)).
 
-## Field support
+## Four layers, kept apart
 
-For each field, the bundle states a support status and its reasons, derived
-only from observations that intersect or bound the field's source spans:
+A bundle separates what was seen from what was inferred from it:
 
-| Status | When |
-|---|---|
-| `observed` | Every byte is present once, with no conflicting alternative |
-| `conflicting` | A retransmission or overlap carries different bytes for part of the field |
-| `incomplete` | A gap falls inside the field, or the unit ended before it |
-| `truncated` | A contributing record's captured length is below its original length inside the field |
-| `pairing_ambiguous` | The value depends on a request/response pairing that is ambiguous or absent |
+| Layer | What it holds | Where uncertainty shows |
+|---|---|---|
+| 1. Observed bytes | each byte range of a direction's stream, with every packet that witnessed it | `observed` (one or more identical witnesses), `conflicting` (witnesses differ; every alternative listed), `missing` (a sequence gap), `truncated` (captured length below original) |
+| 2. Decoded values | typed fields from a decoder that framed the unit, each referring to layer-1 ranges | a typed field exists only when every byte it covers is `observed`; otherwise the unit is an **undecoded region** with its reason and layer-1 references, and no typed fields |
+| 3. Transaction pairing | request and response associations, with the correlation basis | `paired`, `unpaired` or `ambiguous`, with reasons; values that depend on the pairing (a read response's register addresses) inherit this status |
+| 4. Interpretations | engineering values from a register map | map identity, version and selection reason; none when the map or the address is not established |
 
-A status is never upgraded by a later step, and there is no confidence number
-([ADR 0001](../adr/0001-evidence-policy.md) decisions 5, 6 and 8). Adjacent
-fields outside a conflict keep their own status.
+Two consequences matter:
 
-## Links and summaries
+- **An identical retransmission supports a field.** A second witness with the
+  same bytes is listed as a duplicate. The field stays `observed`.
+- **Missing or conflicting bytes can remove the field entirely.** The decoders
+  do not decode a unit from partial or conflicting bytes
+  ([ADR 0001](../adr/0001-evidence-policy.md) decision 6). The bundle then shows
+  layer 1 with the gap or conflict and an undecoded region in layer 2. There is
+  no "incomplete field" to point at.
 
-An evidence link names the source SHA-256, the object identity when the capture
-came from an object store, the frame, the record offset and the byte range. It
-resolves offline: read the record, check its hash, slice the bytes.
+No status is upgraded by a later layer, and there is no confidence number
+(decision 8).
 
-A summarizer (an AI model or a person) receives the same bundle. Its summary is
-structured as claims, each citing links. The repository ships the validator,
-not the summarizer. The validator rejects a claim with no link, a link that does
-not resolve, or a link to a field outside the bundle.
+## Evidence references
+
+One reusable reference type (`evidence-ref.v1`), with a digest, in one of two
+forms:
+
+- **span**: object identity with version (or a local source), source SHA-256,
+  frame, record offset, data offset, a byte range within the packet data, and
+  the SHA-256 of those bytes;
+- **derived**: the kind (field, undecoded region, pairing, interpretation), the
+  producer (component, version and profile digest), the digests of its input
+  references, and the digest of its output.
+
+A bundle is a graph of references. A span resolves to bytes and checks its hash.
+A derived reference resolves to its inputs, and re-running the producer over
+them reproduces its output digest. Notices, summaries and register
+interpretations all cite these references.
+
+## Citations and claims
+
+- **Citation resolver.** A summarizer (an AI model or a person) receives the
+  bundle and returns claims with cited references. The resolver checks that
+  every citation resolves inside the bundle and that every claim cites
+  something. Its result says `citations_resolved`, never "verified": a
+  fabricated claim that cites a real field resolves perfectly well.
+- **Claim verifier (narrow).** For claims that can be checked mechanically, a
+  typed schema states the field reference, the asserted value and the asserted
+  support status. The verifier compares them with the bundle and reports
+  `verified` or `contradicted`. Free text is never verified.
 
 ## Fixtures that already exist
 
 - `fixtures/semantics/modbus_fc23_split.pcap`: a function 23 request split so
   that its read start address (`0xab` | `0xcd`) straddles frames 4 and 5, and a
   response split so that its first register (`0x12` | `0x34`) straddles frames 6
-  and 7. The stream golden pins the request's spans.
+  and 7. The stream golden pins the request's spans. The request also carries a
+  write start address (7) and a written value (`0x9abc`) wholly in frame 5.
 - `fixtures/semantics/dnp3_split_valid.pcap`, `dnp3_split_gap.pcap` and
-  `dnp3_split_conflict.pcap`: a DNP3 response whose link frame arrives tail
-  first, then head. In `valid` an identical head is retransmitted. In `gap` the
-  tail starts one byte late. In `conflict` the retransmitted head differs in byte
-  8, the first byte of the link-header CRC, while the address bytes before it
-  agree.
+  `dnp3_split_conflict.pcap`: a DNP3 response whose 10-byte link header arrives
+  after the response's application data. Frame 5 holds the application data
+  (including the decoded object values), frame 6 the link header.
+  - In `valid`, frame 7 repeats the link header exactly: a duplicate witness.
+  - In `gap`, the application data starts one byte late, leaving a one-byte gap.
+  - In `conflict`, frame 7 repeats the link header with byte 8, the first CRC
+    byte, changed.
+
+  The stream goldens show what this means for layer 2. In `gap` and `conflict`
+  the response is not decoded at all: the stream emits a gap
+  (`missing_capture_bytes` or `conflicting_capture_bytes`) and, for `conflict`,
+  a conflict event naming frames 6 and 7 with no byte extent. The request in
+  frame 4 still decodes, and its transaction is `incomplete` with the reason
+  `response_may_lie_in_transport_loss`. The bundle builder computes the
+  conflict's byte extent itself, from the witnesses' bytes.
 
 ## Citation shapes in use
 
@@ -78,9 +114,10 @@ not resolve, or a link to a field outside the bundle.
   Its guardrails apply to the input and the generated response, not to the
   retrieved references
   ([retrieve and generate](https://docs.aws.amazon.com/en_en/bedrock/latest/userguide/kb-test-retrieve-generate.html)).
-  The validator should accept this shape: each cited span is a claim, each
-  reference location must be an evidence link into the bundle, and uncited spans
-  are reported.
+  The citation resolver accepts this shape: each cited span is a claim, each
+  reference location must be an evidence reference into the bundle, and
+  uncited spans are reported. Resolving them says nothing about whether the
+  generated text is true.
 - Corelight's Ask Lux warns that answers "may contain errors or omissions" and
   asks users to verify against the raw evidence. Its natural-language query shows
   the generated query and lets the user edit it. The fetched pages say nothing
