@@ -47,16 +47,31 @@ this file is deleted.
   header, inner-flow affinity holds only when the mirror source derives the
   outer UDP source port from the inner flow. The fetched AWS pages do not say
   that it does. Either measure it, or put a dispatcher in front that hashes the
-  analyzer's own scope key.
+  analyzer's own scope key. Two conditions are tested separately:
+  - **Load distribution.** A constant outer tuple sends every inner flow to one
+    worker. That concentrates load; it does not split a flow.
+  - **Flow affinity.** One inner flow arriving under differing outer tuples
+    (the outer UDP source port varies, while the VNI and outer addresses that
+    make up its tunnel scope do not) may be spread across workers by an outer
+    hash. That splits the flow, and the dispatcher must prevent it.
 - **Fragments need one decision per datagram.** A symmetric 5-tuple hash cannot
   place a non-first IP fragment, which has no ports. Hashing port-bearing
   packets by 5-tuple and later fragments by IP ID, independently, can send one
   datagram's fragments to different workers. The dispatcher therefore makes one
   routing decision per datagram, from the first fragment's flow key, and records
-  it in a bounded table keyed by the fragment identity (addresses, protocol and
-  IP ID; for IPv6, the fragment header's identification). Later fragments
-  follow the table. Fragments that arrive before the first are held, within a
-  byte and time budget, until the decision exists. On expiry, or after a
+  it in a bounded table keyed by the scoped datagram identity: the flow key's
+  logical observation scope (interface, VLANs, tunnel path) plus addresses,
+  protocol and IP ID (for IPv6, the fragment header's identification). Without
+  the scope, concurrent datagrams with the same ID from different VLANs or
+  tunnels collide. Later fragments follow the table. Fragments that arrive
+  before the first are held, within a byte and time budget, under the same
+  scoped identity, until the decision exists. An entry lives until its
+  datagram's fragments are all seen (offsets covered and the last fragment
+  present, tracked without payload) or the core's fragment lifetime expires. A reused
+  identity starts a new entry only after the old one ends, as the core's
+  reassembly does; a first fragment arriving while an entry for the same
+  identity is still open is a collision, and the remaining fragments of both
+  datagrams take the unresolved outcome below. On expiry, or after a
   dispatcher restart that lost the table, they go to a deterministic fallback
   worker with an explicit coverage outcome (`fragment_route_unresolved`), and
   that worker records the datagram as incomplete. Reassembling in the
