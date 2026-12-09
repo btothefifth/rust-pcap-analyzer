@@ -34,14 +34,19 @@ event pages; links in the pull request):
   at least 10, a third at least 100); `^` means Zeek flipped direction by
   heuristic; `x` means analysis was partial. Several letters can be derived from
   the analyzer's observations. `^` cannot: the analyzer does not guess roles.
-- **`uid`** is "a unique identifier of the connection". The pages do not say it
-  is stable across runs, so the contract must not use it as a key between tools.
-  Malcolm joins Zeek and Arkime records by Community ID
-  (`network.community_id`), and maps Zeek's `uid` to Arkime's `rootId` only
-  within its own store. Zeek's `conn.log` carries `community_id` when that policy
-  script is loaded.
+- **`uid`** is "a unique identifier of the connection". Within one Zeek run it
+  is the join key between logs: `conn.log` rows join to `modbus.log`,
+  `dns.log`, notices and file records by `uid`. The pages do not say it is
+  stable across runs, so it is never a key between tools. Malcolm joins Zeek
+  and Arkime records by Community ID (`network.community_id`), and maps Zeek's
+  `uid` to Arkime's `rootId` only within its own store. Zeek's `conn.log`
+  carries `community_id` when that policy script is loaded.
 - **`missed_bytes`** counts bytes missed in content gaps, "representative of
-  packet loss". The analyzer's gap events carry the same fact.
+  packet loss". It is not the same quantity as the analyzer's gap events in
+  general. For example, without `-C` Zeek discards a packet with a bad checksum
+  and may count its bytes as missed, while the analyzer keeps the packet and
+  sees no gap. Zeek's own reassembly rules decide the rest. The mapping is
+  established only by a parity run under the deployed configuration.
 - **Checksums.** Zeek discards packets with checksum errors unless run with
   `-C`; `differential.py` passes `-C`. The analyzer observes checksums without
   discarding. A parity run must state which mode Zeek used.
@@ -67,5 +72,21 @@ Each consumed field gets exactly one:
 | missing | The analyzer does not observe it; implement or drop |
 | different | Zeek's value encodes its own policy or heuristics; state the analyzer's alternative or drop |
 
+A field is classified "exact" or "derivable" only with proof: a fixture with
+the expected value, and a parity-run row where Zeek, under the deployed
+configuration, produced that value for the same traffic. Until both exist the
+field is "different" or "missing".
+
 Zeek is a comparison, not an oracle. Each disagreement in a parity run is
 explained, and then fixed or recorded as a difference of definition.
+
+## Joins to preserve
+
+- **Inside one run.** The projection emits a `uid` per session, derived from the
+  session identity, and uses the same value in every log it writes for that
+  session. Every join the inventory finds a consumer using (for example
+  `conn.log` to `modbus.log` by `uid`) has a test.
+- **Between tools.** Community ID alone collides across sensors, VLANs and
+  reused tuples. Correlation with Zeek, Arkime or Malcolm records uses Community
+  ID plus the sensor (capture point), the scope and a time window, and reports
+  every candidate when more than one matches.
