@@ -24,13 +24,32 @@ definition.
    than one session document, so a match may be one-to-many. Categories: matched,
    only in Arkime, only here, split, merged.
 2. **Exported packets.** For a sample of sessions, both systems export PCAP. The
-   comparator matches packets by captured bytes and capture time and reports the
-   first diverging packet of each session. Time precision is normalized
-   explicitly, and the normalization is reported, never hidden.
+   comparator compares packets as multisets of (captured bytes, original
+   length, capture time), so a duplicated packet on one side and a single copy
+   on the other is a difference of multiplicity, not a match. It reports the
+   first diverging packet of each session.
+   - **Clocks.** When the two sides record time at different precision or
+     offset, the comparator compares at the coarser precision and reports, per
+     session, both raw values and the normalization applied. A difference that
+     disappears only after normalization is its own category, never folded
+     into "matched".
+   - **Provenance.** Every sampled export from this project carries its manifest
+     (object version, record offset and record hash per packet), and the
+     comparison checks the export against it. For Arkime's side, the operator
+     records which files and positions the export came from, where Arkime
+     exposes them. A sample without exact provenance on this project's side is
+     a failed sample, not a match.
 3. **Lag.** Time from a capture being sealed to its sessions being searchable,
    as p50, p95 and maximum over the run.
 4. **Cost.** CPU seconds and peak memory per GiB of capture, search storage per
    GiB of capture, and object reads per export.
+
+## Rotated captures
+
+Arkime splits a long connection into linked segments, and this project keeps one
+session across rotated files. The parity run therefore needs the cross-capture
+sessions feature: without it, every connection that crosses a rotation would be
+an artificial split on this project's side.
 
 ## Where the inputs come from
 
