@@ -25,12 +25,14 @@ The engineering-value half of this feature exists as library code, in
   operator assertion, never from a read response alone. The wire decoder
   likewise never invents addresses for a read response
   ([semantics contract](../semantics/CONTRACT.md)).
-- The transaction correlator pairs a register read (functions 3, 4 and 23)
-  only when the response's byte count is twice the requested quantity
-  (`crates/protocols/src/modbus/transaction.rs`). A response of any other
-  length does not pair, and reports `request_quantity` and
-  `response_byte_count` as the disagreeing fields, so it establishes no
-  addresses.
+- The transaction correlator accepts a register read (functions 3, 4 and 23)
+  as compatible only when the response's byte count is twice the requested
+  quantity (`crates/protocols/src/modbus/transaction.rs`). A unique request and
+  response that disagree are still kept as one transaction, with status
+  `rejected` and reason `inconsistent_response`
+  (`crates/protocols/src/transaction.rs`), and the report lists
+  `request_quantity` and `response_byte_count` as its disagreeing fields. It
+  has no `read_mapping`, so it establishes no addresses.
 
 The schema README describes it as "supplied in code; library only, pinned
 sample". What is missing for an operator:
@@ -57,9 +59,9 @@ sample". What is missing for an operator:
 The first slice makes the existing scalar model usable for real devices and
 adds nothing the model does not already compute:
 
-- **Scope.** A map applies to (server endpoint, unit ID) within a logical
-  observation scope: the capture point, interface, VLANs and tunnel path that
-  reconstruction keys the session by (session export proposal). Two devices
+- **Scope.** A map applies to (server endpoint, unit ID) within a packet scope
+  (#8): the logical observation scope (capture point, logical interface) plus
+  VLANs and tunnel path, which reconstruction keys the session by. Two devices
   with the same endpoint, unit ID and time on different VLANs or tunnel paths
   stay separately interpretable. A map meant to span scopes says so
   explicitly: it declares which scope components it leaves open (for example
@@ -130,6 +132,15 @@ follow-up, unless the pilot's devices need one of them.
   under the request's version, so its values stay uninterpreted with
   `map_time_unknown`, unless the selected version is valid for all time. A
   request's written values depend only on the request's time.
+- **A timed response outside every version.** When the response's first
+  packet has an exact `unix_ns` outside the request's version's interval and
+  inside no other version's interval of the same scope, the values stay
+  uninterpreted with `map_time_mismatch`, naming the request's version and the
+  response's time. The response is not interpreted under the request's
+  version, and the request's written values are unaffected. A test places a
+  request in version 1's interval `[t0, t1)` with no version after it, and its
+  response at `t1`: the read values get `map_time_mismatch`; with the response
+  one nanosecond before `t1`, they are interpreted under version 1.
 - **Scope first, then time; no fallback.** The most specific matching scope is
   chosen first, and only its versions are searched by time. When none of them
   is valid at the selection time, the result is `no_map_version`, naming that
