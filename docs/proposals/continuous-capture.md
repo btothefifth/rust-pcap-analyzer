@@ -29,12 +29,14 @@ that it exits 3 and writes nothing. No gate captures from a real NIC.
 - **Rotation.** Close the current file at a size or time bound and publish it
   exactly as today (fsync, link, no overwrite). Then write a rotation record next
   to it: capture point identity, sequence number, the previous file's SHA-256
-  (a hash chain), first and last raw times, and kernel drop counters at open and
-  at close. The rotation records are the `capture-chain.v1` declaration that the
+  (a hash chain), first and last raw times, and the kernel drop counters for
+  the file's interval. The rotation records are the `capture-chain.v1` declaration that the
   cross-capture session proposal consumes.
 - **Spool.** Sealed files wait in a local spool with a byte bound. An uploader
-  writes each one to the versioned object store through the adapter, checks the
-  stored checksum and version, and only then deletes the local copy.
+  writes each one through the object-store adapter's upload contract: a
+  multipart upload with a full-object checksum, then the returned version and
+  the store's checksum read back and bound to the file's SHA-256. Only then is
+  the local copy deleted.
 - **Outage.** When the spool is full, one declared policy applies:
   - stop capturing and exit with a status;
   - or keep capturing, drop whole rotation files, and record each dropped file
@@ -43,8 +45,21 @@ that it exits 3 and writes nothing. No gate captures from a real NIC.
   Nothing is lost without a record.
 - **Drop accounting.** Per file: kernel drops, packets dropped by the spool
   policy, and files lost. A capture status output carries the running totals.
+- **Kernel counters reset when read.** Reading `PACKET_STATISTICS` with
+  `getsockopt` returns the counts since the previous read and resets them. The
+  helper therefore reads them exactly once per rotation, at the boundary, and
+  records that read as the closing file's interval. Nothing else may read them,
+  or it would take counts from a file's interval. The first file's interval
+  starts at socket open. The counter structure differs under `TPACKET_V3`; a
+  ring changes the code, not the rule.
 - **Crash.** A partial temporary file is never published. On restart, the next
-  sequence number records a gap for the interval the crash lost.
+  sequence number records a gap. Its interval is bounded, not exact: it runs
+  from the last durably published packet's time to the first packet after
+  restart, and the drop counters for that interval are unavailable.
+- **Mirror loss precision.** Mirror skip metrics come from the cloud provider
+  per metric period, not per packet or per file. A rotation record lists the
+  metric periods that overlap its interval, with their values and the period
+  length. It never apportions them to files as exact counts.
 
 ## Language
 
