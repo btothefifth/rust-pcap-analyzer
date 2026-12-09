@@ -132,9 +132,11 @@ The index reuses the core's fragment reassembly instead of keeping its own:
   one completes or expires.
 - A set still open at the end of a member is reported incomplete there. The
   index carries no fragment bytes across a rotation, so its fragments stay
-  unassigned with the reason `fragment_set_open_at_member_end`, and any later
-  fragments of the same datagram in the next member are unassigned the same
-  way. Both members' receipts count them.
+  unassigned with the reason `fragment_set_open_at_member_end`, counted in
+  that member's receipt. The next member holds no association state from it,
+  so it cannot tell that later fragments continue the set: it reports them on
+  its own terms (an incomplete, evicted or reset set, or one open at its own
+  end) and counts them in its own receipt. Neither names the other's.
 
 ## Design sketch
 
