@@ -43,8 +43,9 @@ do.
 A rule set (`baseline-rules.v1`, working id) is a checked-in, versioned file
 with a digest. Each rule names its feature; its scope (capture point, a #23
 service endpoint or asset candidate, protocol); baseline and held-out windows;
-bin width; denominator; threshold (an exact integer or rational); and
-exclusions (peers, functions or intervals by name).
+bin width; denominator; threshold (an exact integer or rational);
+exclusions (peers, functions or intervals by name); and, for `write_rate` and
+`process_range`, an optional minimum baseline coverage (below).
 
 | Feature | Key | Alert when |
 |---|---|---|
@@ -69,9 +70,20 @@ count does not depend on whether a response was seen.
   a paired response, and leaves request counts (`new_peer`,
   `new_function_code`, `write_rate`) covered, since a counted request does not
   depend on its response.
+- **No covered baseline bin, no result.** When the baseline window has no
+  covered bin, the denominator is zero and the result is `insufficient_data`
+  for every feature, never 0 and never an alert.
 - **Novelty needs baseline coverage.** If part of the baseline window was not
   covered, absence there is not evidence of novelty: the result is
   `partial_scope`, listing the uncovered intervals.
+- **Rates and ranges state their minimum coverage.** `write_rate` compares
+  with the maximum over covered baseline bins and `process_range` with the
+  range over them, so an uncovered bin can hide a higher rate or a wider
+  range. A rule for either may state a minimum baseline coverage: an exact
+  fraction of the baseline window's bins that must be covered. At or above it,
+  the result uses the covered bins and states the fraction it rests on. Below
+  it, or when the rule states none and any baseline bin is not covered, the
+  result is `partial_scope`, listing the uncovered intervals.
 - **Unknown time stays out of bins.** Observations without exact time are
   counted separately. When they could change a result, it is `partial_scope`.
 - **One map version per comparison.** A version change splits the comparison;
@@ -93,8 +105,9 @@ from the result alone how much of the window it rests on.
 
 - **A run** (`anomaly-run.v1`, working id) pins the rule set digest, one
   investigation snapshot (#18: the explicit input revision set across capture
-  points, the profile, and the projection identities of #21–#24), the windows,
-  the budgets and the implementation. The
+  points, the profile, and the projection identities of #21–#24, each listed
+  by #18 with its schema version and builder digest), the windows, the budgets
+  and the implementation. The
   baseline's aggregates are frozen in the run with their digest.
 - **Alert IDs** are a digest of the run key, rule ID and version, feature key,
   and bin. A rerun over the same pinned inputs gives the same IDs and values.
@@ -111,6 +124,14 @@ from the result alone how much of the window it rests on.
 Reviewers label an alert `useful`, `benign`, `unknown` or `dismissed`. The
 label is a case note (#19), which makes a new case revision. The alert and its
 run never change. Labels feed measurement only, never a later run.
+
+A finding in a #19 case that cites an alert lists the `baseline` category in
+its case dependency closure: the `baseline-rules.v1` file and the frozen
+`anomaly-run.v1`, each included or referenced. The case revision's retention
+pin covers both. A run is a #20 job, so #20's cache eviction checks the pin
+first: it keeps a pinned run and records `retained_pinned_by_case`. A closure
+that claims `reproducible_offline` or `reproducible_with_sources` while either
+is absent is refused with `closure_claim_unsupported`, naming `baseline`.
 
 ## Measurement
 
