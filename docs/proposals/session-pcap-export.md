@@ -55,3 +55,30 @@ must say so.
   an explicit flag includes them.
 - Output goes through the no-overwrite publisher; a failed export publishes
   nothing.
+
+## Range reads against an object store
+
+- S3 GetObject takes one range per request: "Amazon S3 doesn't support
+  retrieving multiple ranges of data per `GET` request"
+  ([GetObject](https://docs.aws.amazon.com/AmazonS3/latest/API/API_GetObject.html)).
+  A session of N packets scattered through an object can cost N requests. The
+  plan therefore coalesces records whose distance is below a bound into one
+  range, and reports the request count and the bytes over-read.
+- Each read names the version ID and sends `If-Match` with the ETag recorded at
+  index time, so a replaced object fails with 412 before any byte is used.
+- S3's stored checksums do not replace the per-record hash. Multipart objects
+  carry composite or full-object CRC checksums, not the object's SHA-256, and the
+  GetObject page does not state checksums for range reads.
+- A zstd-compressed object (Arkime's S3 writer default) has no record offsets to
+  range-read. Export needs uncompressed objects or a block index.
+
+## How others expose export
+
+Arkime exports one session or many as PCAP or PCAPNG, optionally with all linked
+segments (`/api/session/entire/:nodeName/:id/pcap`, `/api/sessions/pcap`,
+`segments`) ([API](https://arkime.com/apiv3)). Corelight's Smart PCAP links each
+`conn.log` row to its packets (`spcap.url`, Community ID) and requires
+authentication and allow/deny lists for every download
+([Smart PCAP](https://corelight.com/platform/smart-pcap)). Access control and an
+audit trail for exports belong to the deployment; this feature makes the export
+exact and checkable.
