@@ -94,7 +94,9 @@ fixtures, Python lint and tests, web tests, goldens, doctests and rustdoc,
 release builds, feature sets, fuzz corpus replay, benchmark memory bounds,
 CLI, semantic cases, output parity, the linked ABI, live-capture denial,
 mutation, and the research tier). Receipts go to the ignored `out/check/`
-directory. Acceptance is a local `full` pass; there is no hosted CI.
+directory. Acceptance is a local `full` pass. Hosted CI mirrors the entrypoint
+when its limited quota allows; it is never the acceptance signal, and a run
+skipped for quota is ignored.
 
 ## Where to read next
 

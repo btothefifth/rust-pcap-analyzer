@@ -19,7 +19,8 @@ python3 scripts/check.py full    # adds release tests, feature profiles, ABI, fu
 ```
 
 Run `quick` while you work and `full` before a change lands. `full` is the
-acceptance signal; there is no hosted CI. `python3 scripts/check.py research`
+acceptance signal; hosted CI repeats it only when its limited quota allows,
+and a hosted run skipped for quota is ignored. `python3 scripts/check.py research`
 runs the research-tooling tests and catalog audit on their own; `full` includes
 them. Each gate writes its log to `out/check/<commit>/<gates>/`, which git ignores.
 `python3 scripts/check.py --list` prints the gates, and any gate can be run by
