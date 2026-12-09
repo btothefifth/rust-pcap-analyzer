@@ -43,3 +43,27 @@ down in the PR and the module docstring.
 The run on a real feed produces scale evidence, recorded separately from local
 checks as AGENTS.md requires. Real captures and exports stay outside this
 repository.
+
+## Arkime specifics that shape the comparison
+
+From the Arkime [settings](https://arkime.com/settings),
+[protocols](https://arkime.com/protocols), [S3](https://arkime.com/s3) and API
+([v7](https://arkime.com/apiv7), [v3](https://arkime.com/apiv3)) pages:
+
+- **Sessions.** `tcpTimeout` 480, `udpTimeout` 60, `tcpSaveTimeout` 480 and
+  `maxPackets` 10000 by default. A long connection becomes linked segments, and
+  the PCAP export endpoints take `segments` to return them together.
+- **Queries.** `/api/sessions` (JSON) and `/api/sessions/csv` take `date` or
+  `startTime`/`stopTime` (seconds since the epoch), `expression`, `fields`,
+  `length`, `bounding` (default `last`) and `strictly` (default `false`). The
+  last two decide which sessions a time range matches.
+- **Export.** `/api/sessions/pcap` (by `ids` or query) and
+  `/api/session/entire/:nodeName/:id/pcap`, with PCAPNG variants. The v7 page is
+  a release candidate, "subject to change", so a run pins the API version.
+- **Missing packets.** Arkime deletes PCAP to keep `freeSpaceG` (default 5%)
+  free but keeps session records; `s3ExpireDays` expires PCAP in S3; rules and
+  metadata-only mode skip PCAP. Those sessions are a category of their own.
+- **Protocols.** A `modbus` parser (5 fields) and a `dnp3` parser (4 fields), so
+  a few protocol fields can be compared directly.
+- **Lag.** S3 objects written by multipart upload cannot be downloaded until the
+  upload completes, so lag depends on rotation on both sides.
