@@ -51,18 +51,25 @@ Two consequences matter:
   no "incomplete field" to point at.
 
 No status is upgraded by a later layer, and there is no confidence number
-(decision 8). In the coverage vocabulary of the session export proposal, the
-layer-1 statuses `missing`, `conflicting` and `truncated` come from
-reconstruction-limiting boundaries, and the layer-3 statuses `unpaired` and
-`ambiguous` from pairing-limiting ones.
+(decision 8). Each weakened status keeps its own reason, from the observation
+or pairing that produced it: `missing` names the sequence gap, `conflicting`
+the witnesses that differ, `truncated` the record whose captured length is
+below its original length, `unpaired` the side with no counterpart, and
+`ambiguous` the candidates. A conflict or an ambiguous pairing can arise inside
+one input with no coverage boundary in it. A status cites a #8 coverage
+boundary (`reconstruction-limiting` or `pairing-limiting`) only when one
+actually constrained the result: for example, a request left `unpaired`
+because a `chain_gap` ended its pairing context. The conflict in
+`dnp3_split_conflict.pcap` below cites none.
 
 ## Evidence references
 
 One reusable reference type (`evidence-ref.v1`), in one of two forms:
 
 - **span**: object identity with version (or a local source), source SHA-256,
-  frame, record offset, record hash, data offset, a byte range within the
-  packet data, and the SHA-256 of those bytes;
+  frame, record offset, record length, record hash (the SHA-256 of the whole
+  record, container framing included, as #6's range index holds it), data
+  offset, a byte range within the packet data, and the SHA-256 of those bytes;
 - **derived**: the kind (field, undecoded region, pairing, interpretation) and
   **every input that can change its output**:
   - the producer: component name, version, and the digest of its profile (the
@@ -76,56 +83,91 @@ One reusable reference type (`evidence-ref.v1`), in one of two forms:
 
 **Canonical form.** A reference's digest is SHA-256 over a domain-separated
 binary encoding (`core::sealed` framing with the `core::codec` primitives): a
-version byte, then each member in a fixed order, length-prefixed, with integers
-in fixed-width big-endian and text in UTF-8. JSON is only a rendering and is
+version byte, then each member in a fixed order, as `core::codec` writes it:
+integers little-endian at their fixed width, and byte strings and UTF-8 text as
+a `u32` length followed by the bytes. JSON is only a rendering and is
 never hashed, so key order, number formatting and whitespace cannot change a
 digest. Two producers that agree on the inputs and output produce the same
 digest; any differing input changes it.
 
-A bundle is a graph of references. A span resolves to bytes and checks its
-hash. A derived reference resolves to its inputs, and re-running the named
-producer at the named version and profile over them reproduces its output
-digest. Notices, summaries and register interpretations all cite these
+A bundle is a graph of references. A span resolves to its record's bytes and
+checks them as the `source_records` basis below does. A derived reference
+resolves to its inputs, and re-running the named producer at the named version
+and profile over them reproduces its output digest. Notices, summaries and register interpretations all cite these
 references. A bundle built in the investigator workspace names the
 investigation snapshot it was read from (local workspace proposal), so the same
 selection over changed inputs is visibly a different snapshot.
 
 ### What a check establishes
 
-Every resolution or verification result has one of three outcomes, and names
-its basis:
+Every check names its basis and has one of three outcomes.
 
-- `verified`, `contradicted`, or `unavailable`. **Unavailable** means the check
-  could not be made: the source object is not reachable, the register map is
-  missing, or the producer version named by a derived reference cannot be run
-  here. It is never reported as `contradicted`, and never as `verified`, and it
-  names which input was unavailable.
-- The **basis** says what was compared: `stored_bundle` (equality with the
-  value stored in the bundle), `source_records` (span bytes re-read from the
-  current source and checked against their hashes), or `reproduced_derivation`
-  (the named producer re-run over its inputs, reproducing the output digest).
-  `verified` on the stored bundle alone says nothing about the source; a reader
-  sees which check was made.
+- **Basis.** The caller selects it in the request. A request may name several
+  bases; each is checked and reported on its own, and none stands in for
+  another. A request that names none is checked against `stored_bundle`, and
+  the result says so.
+  - `stored_bundle`: equality with the value stored in the bundle. `verified`
+    here says nothing about the source.
+  - `source_records`: #8's record verification of every record a span cites,
+    through #6's `RangeIndex::verify_record`: the named object version, the
+    record's range, the hash of the full record, and the hashes of the blocks
+    that interpret it (a classic capture's file header; for PCAPNG, the Section
+    Header Block of the record's section and its Interface Description Block).
+    Then the span's byte range is checked against its own hash. Span bytes
+    alone are not enough: a changed timestamp leaves the payload, and so the
+    span's bytes, unchanged.
+  - `reproduced_derivation`: the named producer re-run over its inputs,
+    reproducing the output digest.
+- **Outcomes.** `verified`, `contradicted` or `unavailable`.
+  - `unavailable` means the selected check could not be made, and names the
+    missing dependency of that check: for `source_records`, the object version,
+    its range index, or a source read that failed; for
+    `reproduced_derivation`, the producer version that cannot be run here, or
+    the register map. `stored_bundle` needs nothing outside the bundle.
+    `unavailable` is never reported as `contradicted` or `verified`.
+  - #6's record outcomes map as follows, each naming the field #6 reports
+    (`section_block_sha256`, `interpreting_block_sha256` or `record_sha256`):
+    `io` is `unavailable`, naming the source read; `source_mismatch` is
+    `contradicted`; `truncated` is `contradicted` with the reason
+    `source_truncated`.
+
+A test changes one record's timestamp and leaves its packet bytes alone: the
+span's bytes still match their hash, and the `source_records` check is
+`contradicted`, naming `record_sha256`.
 
 ### Resolution limits
 
 Request-size limits on the server do not bound resolution: one small bundle can
 name deep chains of derived references, many witnesses, or one input shared by
-many references. Resolution therefore has its own end-to-end limits, each with
-a default and each reported by name when reached:
+many references. Resolution therefore has its own limits. Each is charged
+across the whole request, not per reference or per path, and each is reported
+by name when reached:
 
-- reference depth;
-- witnesses per byte range, and references per bundle;
-- total source bytes read;
-- derivation re-runs (a reference that appears more than once is resolved once,
-  by digest, so a shared input costs one re-run, not one per path to it);
-- rendered output bytes.
+| Limit | Default | What it counts |
+|---|---|---|
+| `reference_depth` | 32 | the longest dependency path below a requested reference |
+| `references_per_request` | 4,096 | distinct references resolved |
+| `input_references_per_request` | 16,384 | input references named by derived references, summed over all of them (the fan-out) |
+| `witnesses_per_range` | 16 | witnesses of one byte range |
+| `source_bytes_read` | 64 MiB | bytes read from sources, interpreting blocks included |
+| `derivation_reruns` | 256 | producer re-runs |
+| `producer_input_bytes` | 64 MiB | bytes fed to producers, summed over all re-runs |
+| `rendered_output_bytes` | 16 MiB | the response |
 
-A reference that does not decode, has an unknown version, or has a digest that
-does not match its encoding is `malformed_reference` with the reason. A limit
-reached is `limit_exceeded` naming the limit. Neither returns a partial result
-labelled as resolved. This is a finite contract at one boundary, not a general
-graph framework.
+A reference that appears more than once is resolved once, by digest, so a
+shared input costs one re-run, not one per path to it. Caching saves work, not
+depth: a reference's depth is computed from its inputs' depths, so a shared
+reference that was already resolved still counts along the deepest path that
+reaches it.
+
+`malformed_reference` (a reference that does not decode, has an unknown
+version, or has a digest that does not match its encoding, with the reason) and
+`limit_exceeded` (naming the limit) are request failures, not check outcomes. A
+failed request reports no `verified`, `contradicted` or `unavailable` for any
+reference, and no partial result labelled as resolved. Tests run
+`references_per_request` and `derivation_reruns` at the limit, which succeeds,
+and one past it, which fails with `limit_exceeded` naming that limit. This is a
+finite contract at one boundary, not a general graph framework.
 
 ## Citations and claims
 
@@ -137,8 +179,8 @@ graph framework.
 - **Claim verifier (narrow).** For claims that can be checked mechanically, a
   typed schema states the field reference, the asserted value and the asserted
   support status. The verifier compares them with the bundle and reports
-  `verified`, `contradicted` or `unavailable`, with its basis, as above. Free
-  text is never verified.
+  `verified`, `contradicted` or `unavailable` for each selected basis, as
+  above. Free text is never verified.
 
 ## Fixtures that already exist
 
