@@ -40,7 +40,7 @@ No code builds nodes, edges or operator labels. The inputs exist:
 
 | Identity | Defined by | What it claims |
 |---|---|---|
-| Observed endpoint | capture point, logical observation scope (#8: interface mapped to the capture point, VLANs, tunnel path) and address | this address was seen in this scope |
+| Observed endpoint | packet scope (#8: capture point and logical interface, VLANs, tunnel path) and address | this address was seen in this scope |
 | Service endpoint | an observed endpoint plus transport and port, and for Modbus the unit ID | this service was addressed in this scope |
 | Asset candidate | an operator mapping that joins observed endpoints, with a validity interval | an operator assertion, never an observation |
 
