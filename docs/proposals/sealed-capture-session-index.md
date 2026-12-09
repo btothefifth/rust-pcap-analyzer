@@ -4,6 +4,14 @@ Design note for the draft pull request of the same name, which holds the
 objectives and acceptance criteria. When the feature lands, its contract moves
 into the product docs and this file is deleted.
 
+**Status.** The single-capture index is implemented in `crates/index`; its
+contract is [docs/index/CONTRACT.md](../index/CONTRACT.md). It differs from this
+sketch in three ways: publication renames a whole run directory instead of
+staging files with `Staged` (so concurrent runs of one version publish once);
+rows carry only (session, frame), because the range index already holds each
+record's offset, length and digest; and the application protocol probe is not
+built. Still open here: the probe and the object store adapter.
+
 ## What exists today
 
 - **Flows are per window, not per connection.** `flow.start` carries a

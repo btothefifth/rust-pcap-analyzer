@@ -2,6 +2,14 @@
 
 ## Unreleased — workspace refactor and cleanup
 
+- `pcap-index` (new crate `crates/index`) indexes one sealed capture into
+  session records, a sealed range index and a receipt
+  ([index contract](docs/index/CONTRACT.md)). To share code with it, the TCP
+  tracker's ownership decision is `core::tcp::decide` over header-only
+  `GenerationState`s; `HashReader` moved from the stream engine to
+  `core::capture`; and the endpoint, address and tunnel hop encoders moved from
+  the history model to `core::wire` and `core::tunnel`. No existing output
+  changed (every golden case is identical).
 - A route-evidence document a caller hands the library
   (`Observation::from_normalized`, `RouteEvidence::from_normalized`,
   `FeedRecord::from_normalized`) is held to the typed shape of its schema

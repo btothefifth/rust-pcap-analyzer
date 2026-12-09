@@ -109,6 +109,63 @@ An attacker cannot authorize an offset merely by rehashing a forged index. Loadi
 is intentionally O(source bytes); repeated lookup is direct after validation. Time
 queries scan entries and separately return timestamps that cannot be resolved.
 
+## Run directory v1: `pcap-index`
+
+The files `pcap-index build` publishes; what they mean is in the
+[index contract](index/CONTRACT.md). Every integer is little-endian.
+
+### `range-index.bin` (`range-index.v1`)
+
+| Part | Layout |
+|---|---|
+| header | ASCII `PCRIX001`, version `u16` = 1 |
+| packet entries | one per packet record, in frame order, **64 bytes** each (below) |
+| trailer | container `u8` (0 none, 1 pcap, 2 pcapng), metadata count `u32`, the metadata entries, the object store, key and version (each a `u32` length and UTF-8), source length `u64`, source SHA-256, record count `u64` |
+| footer | trailer offset `u64`, packet entry count `u64`, terminal SHA-256 |
+
+Packet entry:
+
+| Offset | Bytes | Meaning |
+|---|---|---|
+| 0 | 8 | frame (1-based packet ordinal) |
+| 8 | 8 | record offset in the source |
+| 16 | 4 | record length, container framing included |
+| 20 | 4 | packet-data offset within the record |
+| 24 | 4 | metadata entry that interprets the record |
+| 28 | 4 | flags; bit 0: the record has a timestamp |
+| 32 | 32 | SHA-256 of the whole record |
+
+Metadata entry, **71 bytes**: kind `u8` (1 classic header, 2 section header,
+3 interface description, 4 any other block), record offset `u64`, record
+length `u32`, record SHA-256, section `u32`, interface `u32`, link type `u32`,
+snap length `u32`, resolution kind `u8` (0 none, 1 power of ten, 2 power of two)
+and exponent `u8`, offset seconds `i64`. A field a kind lacks is zero.
+
+The terminal is `SHA-256("pcap-evidence.range-index.v1\0" || every preceding
+byte)`, the rule of `core::sealed`, computed as the file is written.
+`RangeIndex::open` recomputes it over the whole file before reading any field.
+To verify one record, read its bytes and the bytes of its metadata entry from
+the source and compare both digests (`RangeIndex::verify_record`). A changed
+timestamp, length or packet byte fails the record's digest; a changed link
+type or timestamp resolution fails the interpreting block's digest even when
+no packet record changed. The seal is tamper evidence for the index file, not
+a signature: whoever can rewrite the file can reseal it, so the receipt that
+names its SHA-256 must come from a trusted place.
+
+### `session-frames.bin`
+
+The frames of every session, `u64` each, session after session in the order of
+`sessions.ndjson`. A record's `frames.offset` and `frames.count` count entries,
+not bytes. Each session's frames ascend.
+
+### Canonical encoding
+
+Run keys, profiles, scope keys and identities use the `core::codec` encoding:
+integers little-endian at their width, byte strings and text as a `u32` length
+followed by the bytes, an optional `u32` as a presence byte and the value,
+endpoints and tunnel hops as `Endpoint::encode` and `TunnelHop::encode` write
+them.
+
 ## Analysis report additions
 
 The versioned analysis report keeps TCP applications under `applications` and places

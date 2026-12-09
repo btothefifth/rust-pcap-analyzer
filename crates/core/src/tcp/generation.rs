@@ -192,6 +192,30 @@ impl GenerationState {
         }
     }
 
+    /// A SYN was recorded per direction (0 from the lower endpoint).
+    pub fn syn_observed(&self) -> [bool; 2] {
+        self.syn.map(|syn| syn.is_some())
+    }
+    /// A FIN was recorded per direction.
+    pub fn fin_observed(&self) -> [bool; 2] {
+        self.fin_next.map(|fin| fin.is_some())
+    }
+    pub fn reset_observed(&self) -> bool {
+        self.rst_seen
+    }
+    /// A reset, or a FIN in both directions, was recorded.
+    pub fn closed(&self) -> bool {
+        self.closed_at.is_some()
+    }
+    /// The generation began without an observed opening SYN.
+    pub fn midstream(&self) -> bool {
+        self.midstream
+    }
+    /// Each anomaly once, in the order first recorded.
+    pub fn anomalies(&self) -> &[&'static str] {
+        &self.anomalies
+    }
+
     pub(super) fn open_at(&self, ordinal: usize) -> bool {
         self.closed_at.is_none_or(|at| at >= ordinal)
     }

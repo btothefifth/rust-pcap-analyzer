@@ -328,6 +328,22 @@ def collect() -> dict[str, dict]:
 
         for capture in core + history:
             name = case_name(capture)
+            root = scratch / "index" / name
+            built = run(
+                "pcap-index",
+                ["build", rel(capture), str(root), "--object-key", name, "--object-version", "g"],
+                scrub,
+                root,
+            )
+            cases[f"index/build/{name}"] = built
+            if built["exit"] == 0:
+                (directory,) = (root / "runs").iterdir()
+                cases[f"index/inspect/{name}"] = run(
+                    "pcap-index", ["inspect", str(directory), "--frames", "1..2"], scrub
+                )
+
+        for capture in core + history:
+            name = case_name(capture)
             workspace = scratch / "history" / name
             workspace.parent.mkdir(parents=True, exist_ok=True)
             built = run("pcap-history", ["build", rel(capture), str(workspace)], scrub, workspace)
@@ -898,6 +914,7 @@ def main() -> int:
             "pcap-depth",
             "pcap-history",
             "pcap-evidence-history-app",
+            "pcap-index",
         )
         if not (binary_dir() / b).exists()
     ]

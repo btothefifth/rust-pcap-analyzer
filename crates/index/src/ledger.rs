@@ -1,0 +1,450 @@
+//! The session ledger: fixed-size state per open session, the TCP tracker's
+//! generation decisions over it, and the idle rule for every other transport.
+//!
+//! A tuple (protocol, scope and endpoint pair) holds its sessions oldest
+//! first. A TCP tuple's sessions are its generations, decided by
+//! [`pcap_evidence_core::tcp::decide`] over header-only
+//! [`GenerationState`]s, so they follow the same rules as the stream and
+//! history engines. Any other tuple holds one session at a time.
+//!
+//! A tuple ends as a whole, never one generation at a time, when every
+//! session in it is idle: by packet time (where both times exist) or by
+//! frames. The tracker ignores generations past the idle horizon, so ending
+//! the whole tuple leaves every later decision unchanged; ending only some of
+//! its generations would not.
+use crate::community_id::{community_id, Ports};
+use crate::config::{IndexConfig, LedgerFull};
+use pcap_evidence_core::tcp::{decide, Decision, FlowKey, GenerationState, OwnershipRules};
+use pcap_evidence_core::wire::{Endpoint, Scope, TcpSegment};
+use pcap_evidence_core::{Error, ErrorCode, Result};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+
+/// Why a session left the ledger.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum End {
+    IdleTime,
+    IdleFrames,
+    /// The ledger was full under [`LedgerFull::Cut`]; the frame that needed room.
+    LedgerCut {
+        frame: u64,
+    },
+    CaptureEnd,
+}
+
+impl End {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::IdleTime => "idle_time",
+            Self::IdleFrames => "idle_frames",
+            Self::LedgerCut { .. } => "ledger_cut",
+            Self::CaptureEnd => "capture_end",
+        }
+    }
+}
+
+/// One session. Its local key is its birth frame: the frame that started
+/// it, unique within the member.
+#[derive(Clone, Debug)]
+pub struct Session {
+    pub birth_frame: u64,
+    pub protocol: u8,
+    /// The scope and the canonical endpoint pair (`a` <= `b`).
+    pub key: FlowKey,
+    /// The direction of the unit that started the session: 0 from `a`.
+    pub initiator: usize,
+    pub community_id: String,
+    /// Packets and transport payload bytes per direction.
+    pub packets: [u64; 2],
+    pub bytes: [u64; 2],
+    pub first_ns: Option<i128>,
+    pub last_ns: Option<i128>,
+    pub packets_without_timestamp: u64,
+    pub last_frame: u64,
+    pub tcp: Option<GenerationState>,
+    /// A SYN arrived after data in its direction. The tracker would then
+    /// re-check that data against the SYN; the ledger keeps no data and
+    /// cannot, so decisions for this session may differ from the tracker's.
+    pub late_syn_after_data: bool,
+    extent_seen: [bool; 2],
+    /// The session that a ledger cut ended on this tuple before this one began.
+    pub predecessor: Option<u64>,
+    pub end: End,
+}
+
+/// Where a transport unit went.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Outcome {
+    /// The session, by birth frame.
+    Assigned(u64),
+    Unassigned(&'static str),
+}
+
+/// A transport unit as the ledger reads it.
+pub struct Unit {
+    pub frame: u64,
+    pub time: Option<i128>,
+    /// Contributing packets, and how many of them had no timestamp.
+    pub packets: u64,
+    pub untimed: u64,
+    pub payload_bytes: u64,
+}
+
+struct Tuple {
+    protocol: u8,
+    key: FlowKey,
+    /// Birth frames, oldest first.
+    sessions: Vec<u64>,
+    last_frame: u64,
+    last_ns: Option<i128>,
+}
+
+pub struct Ledger {
+    rules: OwnershipRules,
+    idle_frames: u64,
+    max_sessions: usize,
+    full: LedgerFull,
+    seed: u16,
+    ids: BTreeMap<(u8, FlowKey), u64>,
+    tuples: BTreeMap<u64, Tuple>,
+    next_tuple: u64,
+    sessions: BTreeMap<u64, Session>,
+    /// Tuples by their last frame and by their last time, for the idle rule.
+    by_frame: BTreeSet<(u64, u64)>,
+    by_time: BTreeSet<(i128, u64)>,
+    /// The last session a cut ended per tuple, oldest cut first, at most
+    /// `max_sessions` of them.
+    cut: BTreeMap<(u8, FlowKey), u64>,
+    cut_order: VecDeque<(u8, FlowKey)>,
+    /// TCP segments recorded so far: the ordinal of the next one.
+    ordinal: usize,
+    /// Sessions that left the ledger and are not yet taken.
+    ended: Vec<Session>,
+    pub peak_sessions: usize,
+    pub cuts: u64,
+}
+
+impl Ledger {
+    pub fn new(c: &IndexConfig) -> Self {
+        Self {
+            rules: OwnershipRules {
+                idle_ns: c.idle_timeout_ns,
+                max_stream_span: c.max_stream_span as i64,
+            },
+            idle_frames: c.idle_frames,
+            max_sessions: c.max_sessions,
+            full: c.ledger_full,
+            seed: c.community_id_seed,
+            ids: BTreeMap::new(),
+            tuples: BTreeMap::new(),
+            next_tuple: 0,
+            sessions: BTreeMap::new(),
+            by_frame: BTreeSet::new(),
+            by_time: BTreeSet::new(),
+            cut: BTreeMap::new(),
+            cut_order: VecDeque::new(),
+            ordinal: 0,
+            ended: Vec::new(),
+            peak_sessions: 0,
+            cuts: 0,
+        }
+    }
+
+    pub fn open_sessions(&self) -> usize {
+        self.sessions.len()
+    }
+
+    /// Sessions that left the ledger since the last call.
+    pub fn take_ended(&mut self) -> Vec<Session> {
+        std::mem::take(&mut self.ended)
+    }
+
+    /// End every tuple idle at `frame` and `now`.
+    pub fn sweep(&mut self, frame: u64, now: Option<i128>) -> Result<()> {
+        while let Some(&(last, id)) = self.by_frame.first() {
+            if frame.saturating_sub(last) <= self.idle_frames {
+                break;
+            }
+            self.end_tuple(id, End::IdleFrames)?;
+        }
+        if let Some(now) = now {
+            while let Some(&(last, id)) = self.by_time.first() {
+                if now.saturating_sub(last) <= self.rules.idle_ns {
+                    break;
+                }
+                self.end_tuple(id, End::IdleTime)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// End every session left, at the end of the capture.
+    pub fn finish(&mut self) -> Result<()> {
+        let ids: Vec<u64> = self.tuples.keys().copied().collect();
+        for id in ids {
+            self.end_tuple(id, End::CaptureEnd)?;
+        }
+        Ok(())
+    }
+
+    fn end_tuple(&mut self, id: u64, end: End) -> Result<()> {
+        let tuple = self.tuples.remove(&id).ok_or_else(|| invariant("tuple"))?;
+        self.by_frame.remove(&(tuple.last_frame, id));
+        if let Some(last) = tuple.last_ns {
+            self.by_time.remove(&(last, id));
+        }
+        let ident = (tuple.protocol, tuple.key);
+        self.ids.remove(&ident);
+        if let (End::LedgerCut { .. }, Some(&latest)) = (end, tuple.sessions.last()) {
+            if self.cut.insert(ident.clone(), latest).is_none() {
+                self.cut_order.push_back(ident);
+                if self.cut_order.len() > self.max_sessions {
+                    if let Some(oldest) = self.cut_order.pop_front() {
+                        self.cut.remove(&oldest);
+                    }
+                }
+            }
+        }
+        for birth in tuple.sessions {
+            let mut session = self
+                .sessions
+                .remove(&birth)
+                .ok_or_else(|| invariant("session"))?;
+            session.end = end;
+            self.ended.push(session);
+        }
+        Ok(())
+    }
+
+    /// Room for one more session: under [`LedgerFull::Cut`], the tuple seen
+    /// least recently ends with its sessions marked cut.
+    fn room(&mut self, frame: u64) -> Result<()> {
+        if self.sessions.len() < self.max_sessions {
+            return Ok(());
+        }
+        if self.full == LedgerFull::Fail {
+            return Err(Error::new(
+                ErrorCode::LimitExceeded,
+                frame,
+                "index_sessions",
+                "the session ledger is full; raise --max-sessions or choose --ledger-full cut",
+            ));
+        }
+        let &(_, id) = self
+            .by_frame
+            .first()
+            .ok_or_else(|| invariant("ledger_order"))?;
+        self.cuts += 1;
+        self.end_tuple(id, End::LedgerCut { frame })
+    }
+
+    fn touch(&mut self, id: u64, frame: u64, time: Option<i128>) -> Result<()> {
+        let tuple = self.tuples.get_mut(&id).ok_or_else(|| invariant("tuple"))?;
+        self.by_frame.remove(&(tuple.last_frame, id));
+        if let Some(last) = tuple.last_ns {
+            self.by_time.remove(&(last, id));
+        }
+        tuple.last_frame = tuple.last_frame.max(frame);
+        tuple.last_ns = match (tuple.last_ns, time) {
+            (Some(a), Some(b)) => Some(a.max(b)),
+            (a, b) => a.or(b),
+        };
+        self.by_frame.insert((tuple.last_frame, id));
+        if let Some(last) = tuple.last_ns {
+            self.by_time.insert((last, id));
+        }
+        Ok(())
+    }
+
+    /// Start a session on the tuple `ident` (creating the tuple if needed).
+    #[allow(clippy::too_many_arguments)]
+    fn create(
+        &mut self,
+        ident: (u8, FlowKey),
+        direction: usize,
+        unit: &Unit,
+        community: String,
+        tcp: Option<GenerationState>,
+    ) -> Result<u64> {
+        // The tuple's own cut is read before making room, which may forget
+        // the oldest cut, and again after, which may cut this very tuple.
+        let earlier = self.cut.remove(&ident);
+        self.room(unit.frame)?;
+        let predecessor = self.cut.remove(&ident).or(earlier);
+        if predecessor.is_some() {
+            self.cut_order.retain(|k| *k != ident);
+        }
+        if self.sessions.contains_key(&unit.frame) {
+            return Err(invariant("birth_frame"));
+        }
+        let id = match self.ids.get(&ident) {
+            Some(&id) => id,
+            None => {
+                let id = self.next_tuple;
+                self.next_tuple += 1;
+                self.ids.insert(ident.clone(), id);
+                self.tuples.insert(
+                    id,
+                    Tuple {
+                        protocol: ident.0,
+                        key: ident.1.clone(),
+                        sessions: Vec::new(),
+                        last_frame: unit.frame,
+                        last_ns: None,
+                    },
+                );
+                self.by_frame.insert((unit.frame, id));
+                id
+            }
+        };
+        let birth = unit.frame;
+        self.tuples
+            .get_mut(&id)
+            .ok_or_else(|| invariant("tuple"))?
+            .sessions
+            .push(birth);
+        self.sessions.insert(
+            birth,
+            Session {
+                birth_frame: birth,
+                protocol: ident.0,
+                key: ident.1,
+                initiator: direction,
+                community_id: community,
+                packets: [0; 2],
+                bytes: [0; 2],
+                first_ns: None,
+                last_ns: None,
+                packets_without_timestamp: 0,
+                last_frame: birth,
+                tcp,
+                late_syn_after_data: false,
+                extent_seen: [false; 2],
+                predecessor,
+                end: End::CaptureEnd,
+            },
+        );
+        self.peak_sessions = self.peak_sessions.max(self.sessions.len());
+        Ok(id)
+    }
+
+    fn count(&mut self, birth: u64, direction: usize, unit: &Unit) -> Result<()> {
+        let s = self
+            .sessions
+            .get_mut(&birth)
+            .ok_or_else(|| invariant("session"))?;
+        s.packets[direction] += unit.packets;
+        s.bytes[direction] += unit.payload_bytes;
+        s.packets_without_timestamp += unit.untimed;
+        s.last_frame = s.last_frame.max(unit.frame);
+        if let Some(now) = unit.time {
+            s.first_ns = Some(s.first_ns.map_or(now, |t| t.min(now)));
+            s.last_ns = Some(s.last_ns.map_or(now, |t| t.max(now)));
+        }
+        Ok(())
+    }
+
+    /// A TCP segment: the tracker's decision over the tuple's generations.
+    pub fn tcp(&mut self, scope: Scope, segment: &TcpSegment, unit: &Unit) -> Result<Outcome> {
+        let (key, direction) = FlowKey::new(scope, segment.source, segment.destination);
+        let ident = (6u8, key);
+        let id = self.ids.get(&ident).copied();
+        let generations: Vec<u64> = id
+            .and_then(|id| self.tuples.get(&id))
+            .map_or_else(Vec::new, |t| t.sessions.clone());
+        let decision = {
+            let states = generations
+                .iter()
+                .map(|birth| {
+                    self.sessions
+                        .get(birth)
+                        .and_then(|s| s.tcp.as_ref())
+                        .ok_or_else(|| invariant("tcp_generation"))
+                })
+                .collect::<Result<Vec<_>>>()?;
+            decide(
+                states.len(),
+                |g| states[g],
+                self.rules,
+                self.ordinal,
+                unit.time,
+                segment,
+                direction,
+            )?
+        };
+        let (birth, id) = match decision {
+            Decision::Existing(g) => (generations[g], id.ok_or_else(|| invariant("tuple"))?),
+            Decision::New { midstream } => {
+                let community = community_id(
+                    self.seed,
+                    segment.source.address,
+                    segment.destination.address,
+                    6,
+                    Ports::Transport(segment.source.port, segment.destination.port),
+                );
+                let state = GenerationState::new(midstream);
+                let id = self.create(ident, direction, unit, community, Some(state))?;
+                (unit.frame, id)
+            }
+            Decision::Ambiguous(_) => return Ok(Outcome::Unassigned("ambiguous_tcp_generation")),
+            Decision::Unassigned(reason) => return Ok(Outcome::Unassigned(reason)),
+        };
+        let ordinal = self.ordinal;
+        let session = self
+            .sessions
+            .get_mut(&birth)
+            .ok_or_else(|| invariant("session"))?;
+        let state = session
+            .tcp
+            .as_mut()
+            .ok_or_else(|| invariant("tcp_generation"))?;
+        if segment.syn() && !state.syn_observed()[direction] && session.extent_seen[direction] {
+            session.late_syn_after_data = true;
+        }
+        state.record(direction, segment, unit.time, ordinal);
+        session.extent_seen[direction] |= segment.contributes_stream_extent();
+        self.ordinal += 1;
+        self.count(birth, direction, unit)?;
+        self.touch(id, unit.frame, unit.time)?;
+        Ok(Outcome::Assigned(birth))
+    }
+
+    /// A unit of any other transport: the tuple's open session, or a new one.
+    pub fn other(
+        &mut self,
+        protocol: u8,
+        scope: Scope,
+        source: Endpoint,
+        destination: Endpoint,
+        ports: Ports,
+        unit: &Unit,
+    ) -> Result<Outcome> {
+        let (key, direction) = FlowKey::new(scope, source, destination);
+        let ident = (protocol, key);
+        let existing = self
+            .ids
+            .get(&ident)
+            .copied()
+            .and_then(|id| Some((id, *self.tuples.get(&id)?.sessions.last()?)));
+        let (id, birth) = match existing {
+            Some(found) => found,
+            None => {
+                let community = community_id(
+                    self.seed,
+                    source.address,
+                    destination.address,
+                    protocol,
+                    ports,
+                );
+                let id = self.create(ident, direction, unit, community, None)?;
+                (id, unit.frame)
+            }
+        };
+        self.count(birth, direction, unit)?;
+        self.touch(id, unit.frame, unit.time)?;
+        Ok(Outcome::Assigned(birth))
+    }
+}
+
+fn invariant(field: &'static str) -> Error {
+    Error::new(ErrorCode::Invariant, 0, field, "session ledger invariant")
+}

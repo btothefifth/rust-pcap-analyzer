@@ -44,6 +44,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "pcap-evidence-index"
+version = "0.1.0"
+dependencies = [
+ "pcap-evidence-core",
+ "pcap-evidence-testkit",
+]
+
+[[package]]
 name = "pcap-evidence-product"
 version = "0.2.0"
 dependencies = [

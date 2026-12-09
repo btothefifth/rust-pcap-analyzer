@@ -1,0 +1,38 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:pcap-evidence.unassigned-frame.v1",
+  "title": "Unassigned frame, v1",
+  "$comment": "One line of unassigned-frames.ndjson in a `pcap-index build` run directory: a packet frame that belongs to no session, with the walk's or the ledger's reason and its detail (a fragment code, a link protocol, or an error as code:field).",
+  "type": "object",
+  "required": [
+    "schema",
+    "frame",
+    "reason",
+    "detail"
+  ],
+  "properties": {
+    "schema": {
+      "const": "pcap-evidence.unassigned-frame.v1"
+    },
+    "frame": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]*)$"
+    },
+    "reason": {
+      "type": "string",
+      "minLength": 1
+    },
+    "detail": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "string",
+          "minLength": 1
+        }
+      ]
+    }
+  },
+  "additionalProperties": false
+}

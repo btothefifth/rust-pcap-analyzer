@@ -26,6 +26,12 @@ Checked by `python3 scripts/check.py full` on the current tree (see
   and BMP import into sealed stores, replay, query, policy, changes,
   expectations and association. Protocol coverage is listed in
   [PROTOCOL_MATRIX](PROTOCOL_MATRIX.md) and [product/PROTOCOLS](product/PROTOCOLS.md).
+- **Session index** (`pcap-index`). One record per TCP generation, UDP, ICMP
+  or SCTP session of one sealed capture, with stable identities, the frames of
+  each and the frames in none, a sealed per-record range index, and a receipt;
+  published all or nothing under explicit budgets
+  ([index contract](index/CONTRACT.md)). TCP sessions follow the tracker's
+  generation decisions; tests compare the two packet by packet.
 - **C ABI** (`pcap-evidence-ffi`) over snapshot analysis, with a linked C test.
 
 ## Open work
@@ -141,5 +147,11 @@ below bind long before query cost does.
   only its denial path is tested.
 - The desktop web interface has unit tests for its model and view code but no
   browser-to-server test.
+- The session index carries no application protocol, leaves IP protocols
+  without ports unassigned, and differs from the TCP tracker where a SYN
+  arrives after data, where packet time runs backwards, and where a TCP tuple
+  idles past `--idle-frames` (listed in every receipt). It indexes one capture;
+  rotated captures, export and replay are not built. It has run only on the
+  checked-in fixtures and synthetic tests; no throughput figure exists.
 - BGP output describes what a source recorded. It does not establish router
   state, route installation or reachability. See [LIMITATIONS](LIMITATIONS.md).
