@@ -36,25 +36,87 @@ code that the project should not write by hand.
 
 - `ObjectSource`: identity (store, key, version ID, size), streamed read and
   byte-range read. A read without a version ID is refused: "latest" is not an
-  identity.
-- `DocumentSink`: create-only put by document ID, and get. An existing document
-  with identical bytes is success; different bytes are a conflict, and the
-  existing document is left as it is. This is ADR 0001 decision 9 applied to a
-  search index.
-- A filesystem fake for both, with version IDs, used by every gate test. No gate
-  test touches a network.
+  identity. A range read returns the version ID and the range actually served,
+  and the caller checks both.
+- `ObjectSink`: create-only write and compare-and-swap write, for the version
+  binding, receipts and the chain cursor.
+- `DocumentSink`: create a staging index, bulk create-only put with a result per
+  item, refresh, count, and an atomic alias update. An existing document with
+  identical bytes is success; different bytes are a conflict, and the existing
+  document is left as it is. This is ADR 0001 decision 9 applied to a search
+  index.
+- A filesystem fake for all three, with version IDs, conditional writes, per-item
+  bulk failures and a refresh delay, used by every gate test. No gate test
+  touches a network.
 
-## Publication order
+## Version binding
 
-1. The sealed per-capture artifact (session table and packet index) is written
-   to the object store as its own versioned object.
-2. Session documents are written with deterministic IDs derived from the receipt
-   key and the session ID.
-3. The receipt document is written last and names the artifact's version and
-   digest. Consumers treat sessions without a receipt as not yet indexed.
+A receipt key includes the source SHA-256, so two runs that compute different
+digests for the same declared version would otherwise produce two valid
+receipts. A separate **version binding** record, keyed by (store, key, version
+ID) alone, holds the source SHA-256, the length and the store's checksum. It is
+written once with a create-only write. Every receipt names the binding, and a
+run whose computed digest differs from an existing binding is refused before it
+publishes anything.
 
-A failure at any step leaves a state that a re-run completes. A re-run of a
-completed capture is a verified no-op.
+## Commit and reader contract
+
+The receipt is the commit point. Visibility follows the receipt and never
+precedes it:
+
+1. The sealed artifacts (range index, packet rows, session table, checkpoint)
+   are written as versioned objects.
+2. Session documents go into a **staging index** that no reader alias includes.
+   Every bulk response is checked item by item: a bulk call can succeed overall
+   while individual items fail, so the response's error flag and each item's
+   status are read. After an explicit refresh, the document count and a
+   digest over the document IDs are checked against the session table.
+3. The receipt is written with a create-only write. It names the version
+   binding, the artifacts' versions and digests, the staging index, the
+   document count and the chain revision.
+4. One atomic alias update adds the staging index to the **read alias**.
+
+Every query, aggregation, dashboard and export lookup goes through the read
+alias. Dashboards are configured on the alias, never on an index pattern that
+matches staging indices. A reconciler makes alias membership equal the set of
+receipts for the current chain revisions: it adds a committed index whose alias
+step was lost, and removes any index without a receipt. Readers may briefly
+miss a committed capture; they never see an uncommitted one.
+
+Staging indices are small and numerous. A compaction job merges committed
+indices for a period into one index and swaps them in a single alias update.
+The number of indices and shards is a budget with a default, not an accident.
+
+## Sessions that span members
+
+Each member's ingest writes one segment document per session it touched:
+session identity, member sequence, counts and times for that member, and whether
+the session was still open at the member's end. Documents are never updated in
+place. The search view groups segments by session identity and shows the
+members covered so far and whether the session is still open at the latest
+committed member.
+
+A chain revision (cross-capture proposal) swaps its members' indices into the
+alias in one update. Superseded indices leave the alias but are retained by
+explicit revision. An export records the session identity, the chain revision,
+the members it covered and their receipt digests, so re-running it later gives
+the same bytes even after more members commit or a newer revision becomes
+current.
+
+## The chain cursor's store
+
+The cross-capture cursor needs a compare-and-swap write. On S3 that is a
+conditional write on the cursor object's ETag; a key-value store with
+conditional updates also works. The filesystem fake implements the same
+semantics, and the duplicate-worker tests run against it.
+
+## Upload contract (only if in-house capture proceeds)
+
+If the deferred capture feature is built, its uploader writes through this
+adapter: a multipart upload with a full-object checksum; on completion, the
+returned version ID and the store's checksum are read back and the version
+binding is written; only then may the uploader delete its local copy. A
+mismatch leaves the local copy and reports the failure.
 
 ## Search document shape
 
