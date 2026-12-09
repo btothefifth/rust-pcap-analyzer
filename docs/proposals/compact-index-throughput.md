@@ -29,18 +29,41 @@ write far less than it reads. `bench check` currently fails any command that
 "writes less than it read", so the index command needs its own output rule: an
 upper bound, not a lower one.
 
-## Parallelism
+## Two paths, two measurements
 
-Sealed files index independently, one process per file, except that a rotation
-chain is serial: member N+1 needs member N's carried-state checkpoint. Capacity
-is therefore per-core rate times the number of chains indexed at once, bounded
-by the slowest chain's feed rate. That arithmetic belongs in the go/no-go rule.
+The index path (headers, ledger, packet rows, sort) and the replay path (export
+one session, run the engines over it) are measured separately. The index path
+is judged on sustained rate and memory. The replay path is judged on the time
+from selecting a session to having its fields, as a function of the session's
+size. A fast index does not excuse a slow drill-down, or the reverse.
+
+## Local benchmark and endpoint measurement
+
+- **Local, in the gate.** `scripts/bench.py` on small generated inputs, as today:
+  rate, peak memory and output size for each path, with `bench check` guarding
+  against regressions. It runs on every change.
+- **Endpoint, outside the gate.** One representative rotation chain, at a
+  realistic member size, indexed through the actual object-store and search
+  writer. It records sustained packets per second, the backlog of members
+  waiting over time, and seal-to-searchable latency (p50, p95, maximum). It is
+  recorded as endpoint evidence, separately from local checks.
+
+## Capacity planning
+
+Sealed files index independently, except that a rotation chain is serial:
+member N+1 needs member N's checkpoint. Capacity is therefore per-core rate
+times the number of chains indexed at once, bounded by the slowest chain's feed
+rate. Core counts derived from a single-core figure are capacity planning, not
+acceptance evidence. They become evidence only when a parallel run measures
+them.
 
 ## Inputs this feature needs from the operator
 
 - Sustained and peak feed rates per capture point (bytes and packets per second).
 - The acceptable indexing lag (capture sealed to session searchable).
 - The machine class indexing will run on.
+- One representative chain (member size, rotation period, packet mix) for the
+  endpoint measurement.
 
 Without these, the feature still records figures, but it cannot decide.
 
