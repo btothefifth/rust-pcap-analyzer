@@ -54,9 +54,12 @@ apart already exist.
   cannot identify a run over several chains.
 - **Clock model** (`clock-model.v1`, working id), per capture point: a
   reference capture point, an offset in exact signed nanoseconds, an
-  uncertainty bound, a validity interval in that capture point's raw time, and
-  an attributed basis (operator statement or a named synchronization record).
-  Absent means `clock_unknown`, never zero offset.
+  uncertainty bound, a validity interval in that capture point's exact raw
+  time, and an attributed basis (operator statement or a named synchronization
+  record). Validity intervals are half-open, `[start, end)`, as in #14: an
+  observation at exactly `end` belongs to the next interval. Absent, or no
+  interval containing the observation's time, means `clock_unknown`, never zero
+  offset.
 - **Correlation profile** (`correlation-profile.v1`, working id): the capture
   points, the comparison basis, the time window, the candidate budget per
   observation, and any declared scope equivalence (for example, a trunk port's
@@ -94,10 +97,20 @@ offset, widened by the uncertainty of both clock models.
 | `candidate` | exactly one counterpart within the window and budget; the basis agrees |
 | `ambiguous` | several counterparts; all are listed |
 | `contradictory` | the basis key agrees and the content differs; both are kept |
-| `partial_visibility` | no counterpart at one sensor: `not_observed_in_covered_interval`, or `interval_not_covered` when that sensor's #22 `quality-view.v1` shows a gap, missing member, unknown time or a #8 coverage boundary other than `informational` there |
+| `partial_visibility` | no counterpart at one sensor: `not_observed_in_covered_interval`, or `interval_not_covered` when that sensor's #22 `quality-view.v1` shows a gap, missing member, unknown time or a #8 coverage boundary that limits the basis there (below) |
 | `no_candidate` | none within the window |
 | `candidates_exceed_budget` | more than the budget; the first N in canonical order, and a statement that more exist |
-| `clock_unknown` | no clock model; time-based bases are refused |
+| `clock_unknown` | no clock model valid at the observation's time; time-based bases are refused |
+| `time_unresolved` | the observation has no exact time, so it cannot be placed in the window even under a valid clock model; the counterparts that agree on the basis key are listed, none is a `candidate`, and it is never `no_candidate` |
+
+**Coverage boundaries by kind and basis.** A #8 boundary limits a basis by
+what its kind implies. A `reconstruction-limiting` boundary implies unknown
+missing bytes, so it gives `interval_not_covered` for every basis. A
+`pairing-limiting` boundary implies no missing bytes; it only stops pairing
+across it, so it gives `interval_not_covered` for the `transaction` basis
+only. Under the other bases a missing counterpart there is
+`not_observed_in_covered_interval`. An `informational` boundary limits no
+basis.
 
 - **Multiplicity is kept.** One packet seen once at sensor A and twice at
   sensor B is three observations in one group. Each sensor's own duplicates stay
@@ -118,6 +131,14 @@ offset, widened by the uncertainty of both clock models.
   implementation. A changed clock model, profile or snapshot (a late member
   under #7 gives a new input revision set) gives a new projection version;
   earlier ones stay resolvable, and a case (#19) pins one.
+- **Cases.** A finding in a #19 case that cites a correlation group lists the
+  `correlation` category in its case dependency closure: the `clock-model.v1`
+  versions, the `correlation-profile.v1` and the `sensor-correlation.v1`
+  result, each included or referenced. The case revision's retention pin
+  covers all three, so a deleter keeps them and records
+  `retained_pinned_by_case`. A closure that claims `reproducible_offline` or
+  `reproducible_with_sources` while one of them is absent is refused with
+  `closure_claim_unsupported`, naming `correlation`.
 - **Release scope.** Multi-sensor correlation is an extension. The first local
   release works on one capture point at a time and needs none of this; its
   acceptance never runs a correlation, and this feature's qualification on real
@@ -142,7 +163,21 @@ edge cases:
   (`contradictory`);
 - a response missing at B, once inside a covered interval, once inside a
   missing member, and once where B's quality rows carry a #8 boundary of each
-  kind;
+  kind, each compared under the `transport_segment` and `transaction` bases: a
+  `reconstruction-limiting` boundary gives `interval_not_covered` under both;
+  a `pairing-limiting` one gives `interval_not_covered` under `transaction`
+  and `not_observed_in_covered_interval` under `transport_segment`; an
+  `informational` one gives `not_observed_in_covered_interval` under both;
+- a packet without a timestamp at B under a valid clock model
+  (`time_unresolved`);
+- observations at exactly a clock model interval's `end` (the next interval's
+  model, or `clock_unknown` when there is none) and one nanosecond before (the
+  current model);
+- a case citing a correlation group, with one clock model removed from a
+  package that claims `reproducible_offline` (`closure_claim_unsupported`
+  naming `correlation`), and a cleanup of superseded correlation versions that
+  keeps the pinned result, its clock models and its profile and records
+  `retained_pinned_by_case`;
 - a packet duplicated at B; an observation just outside the offset's uncertainty;
   and a run with no clock model for B.
 
