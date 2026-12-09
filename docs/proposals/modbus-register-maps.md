@@ -43,23 +43,68 @@ sample". What is missing for an operator:
 7. **No versions over time.** No rule for which map version applies to a
    capture, so a map update silently changes old interpretations.
 
-## Design sketch
+## First slice
 
-`register-model.v2` keeps every v1 field and adds:
+The first slice makes the existing scalar model usable for real devices and
+adds nothing the model does not already compute:
 
-- an address space per field;
-- a device scope: server endpoint, unit ID and, optionally, capture point and
-  interface;
-- enumeration labels and bit fields;
-- strings with stated byte order;
-- a map version with a validity interval in capture time.
+- **Scope.** A map applies to (server endpoint, unit ID), optionally narrowed by
+  capture point and interface.
+- **Versions.** Each map version has an identifier, a SHA-256 and a validity
+  interval in capture time, or is declared valid for all time.
+- **Two register spaces.** Holding registers (functions 3, 6, 16 and 23) and
+  input registers (function 4), because confusing them gives wrong values, not
+  missing ones.
+- **Validation.** Overlapping fields within one space, unknown types, a
+  multi-word type without a word order, a zero denominator and an interval that
+  ends before it starts are refused at load.
+- **Fields.** The existing `Scalar` types, word order, byte swap, rational scale
+  and offset, and unit. Nothing new.
 
-Validation refuses overlapping fields within one space. The file is read at one
-boundary module into typed values (ARCHITECTURE "typed in, JSON out").
+Coils, discrete inputs, strings, bit fields and enumeration labels are a
+follow-up, unless the pilot's devices need one of them.
 
-Selection is explicit. An operator either names a map version, or a capture's
-times fall inside exactly one version's validity interval. Two matches, or none,
-leave the values unannotated with a reason. There is no implicit "latest".
+## Which time selects the map
+
+- **The request's time.** A transaction's map version is selected by the exact
+  `unix_ns` of the first packet that contributes to the request. A write is
+  interpreted at the moment it was sent, and a read's addresses come from the
+  same request.
+- **Unknown time.** When that packet has no timestamp, or its timestamp has no
+  exact `unix_ns`, only a version declared valid for all time applies.
+  Otherwise the values stay uninterpreted with the reason `map_time_unknown`.
+- **A version change inside a transaction.** When the response's first packet
+  falls in a different version's interval from the request's, the values stay
+  uninterpreted with the reason `map_version_changed_within_transaction`, and
+  both versions are named. Choosing either would guess which configuration the
+  device used.
+- **No match or two matches** leave values uninterpreted with a reason. There is
+  no implicit "latest".
+
+## Function 23 has two address paths
+
+Function 23 (read/write multiple registers) reads from one start address and
+writes to another. Today the transaction correlator records only the read half
+(`Pdu::ReadWrite` becomes a read of `start` and `count` in
+`crates/protocols/src/modbus/transaction.rs`). The response's values take their
+addresses from the request's read start. The request's written values take
+theirs from its write start, and need no response. The seed fixture shows both:
+read start `0xabcd` (two registers, answered with `0x1234` and `0x5678`) and
+write start 7 (one register, `0x9abc`).
+
+## Overlay
 
 Annotation is an overlay. Wire fields are byte-identical with and without a
-map, and each annotation names the map identifier, version and SHA-256.
+map, and each annotation names the map identifier, version and SHA-256, as a
+derived evidence reference whose inputs are the decoded field and the pairing.
+
+## How others handle register meaning
+
+- Zeek's log list includes `modbus_register_change.log`, which records changes
+  to holding register values over time
+  ([Zeek log files](https://docs.zeek.org/en/current/reference/zeekscript/log-files.html)).
+  That is a value-history feature, not a map, and a natural consumer of this
+  one once interpretations exist.
+- Arkime's `modbus` parser exposes five fields
+  ([Arkime protocols](https://arkime.com/protocols)); it does not interpret
+  registers.
