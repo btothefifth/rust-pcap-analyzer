@@ -59,8 +59,11 @@ does not, and says so). A chain outside the snapshot is not searched.
 - **A protocol filter never excludes on its own.** With no probe, every session
   of a transport that can carry the protocol is a candidate. When #6's probe
   exists, a positive result orders work first; a negative or undecided result
-  is not a proven nonmatch. #6's design let a protocol filter skip `undecided`
-  sessions unless asked; `complete` mode always asks.
+  is not a proven nonmatch. In `available` mode as in `complete` mode, a
+  session whose probe result is undecided stays a candidate: it is evaluated
+  if projected, and otherwise counted as `pending`. #6's design let a protocol
+  filter skip `undecided` sessions unless asked; this planner never skips
+  them.
 - **A port rule is an explicit narrowing**, reported as `narrowed_by_port_rule`.
 
 ## The projection
@@ -96,15 +99,34 @@ field (#13), so it has no row. Its session's coverage record counts it as an
 undecoded region with the layer-1 reason (`missing_capture_bytes`,
 `conflicting_capture_bytes`).
 
+**The transaction projection manifest.** #9's projection manifest is per
+chain and describes session-search indices; it does not describe this
+projection. The transaction projection has its own manifest
+(`transaction-projection-manifest.v1`, working id), which states what a
+physical copy holds:
+
+- the investigation snapshot digest (#18);
+- the analysis identity and the analysis options the rows were built under;
+- its projection identity: `transaction-row.v1`'s schema version and the row
+  builder's digest, as #18's snapshot lists it;
+- per chain, the snapshot entry it covers and the #20 results, by key, whose
+  rows it holds.
+
+It is canonical and its SHA-256 is its identity, so rebuilding from the same
+inputs gives the same manifest. Results and cursors name it. It is one
+contract for both stores: the SQLite file in profile A and the OpenSearch
+indices in profile B hold the same rows under the same manifest digest.
+
 ## Coverage, results and query semantics
 
-`search-coverage.v1`, one record per (session, chain revision, analysis key):
+`search-coverage.v1`, one record per (session, epoch, chain revision, analysis
+key):
 `projected`, `pending`, `stale`, or `unavailable` with a reason
 (`source_quarantined`, `member_missing`, `replay_failed`, `budget_exhausted`),
 plus its undecoded-region count.
 
-`search-result.v1` names its investigation snapshot and the #9 projection
-manifest it read, and returns rows and counts: `candidates`, `evaluated`,
+`search-result.v1` names its investigation snapshot and the transaction
+projection manifest it read, and returns rows and counts: `candidates`, `evaluated`,
 `matched`, `pending`, `unavailable`, `stale_excluded`, `time_unknown`,
 `evaluated_with_undecoded_regions` and `unknown_predicate`. Coverage is
 `complete` only when every candidate was evaluated with no undecoded region;
@@ -117,14 +139,14 @@ otherwise `incomplete`, with every reason that applies.
 - **Unknown is a third value.** A predicate on an absent value (no address on
   an unpaired read, no scaled value for NaN) is `unknown`: counted, not
   returned, not a nonmatch.
-- **Order:** capture point, chain revision, session identity, the
+- **Order:** capture point, epoch, chain revision, session identity, the
   transaction's first frame, item ordinal. Time quality cannot reorder it.
 - **Pages.** A cursor holds the last sort key and the digests of the query,
-  the investigation snapshot and the projection manifest. A cursor presented
-  under another snapshot is refused (`snapshot_mismatch`, #18); one whose
-  projection manifest changed within the snapshot, for example after
-  `complete` mode projected more sessions, is refused
-  (`cursor_projection_changed`).
+  the investigation snapshot and the transaction projection manifest. A
+  cursor presented under another snapshot is refused (`snapshot_mismatch`,
+  #18); one whose transaction projection manifest changed within the
+  snapshot, for example after `complete` mode projected more sessions, is
+  refused (`cursor_projection_changed`).
 - **Budgets:** wall time, candidates, output rows, replay jobs and bytes.
   Exhaustion gives `incomplete` with `budget_exhausted` and the counts, never
   a smaller result reported as complete ([ADR 0003](../adr/0003-budgets.md)).
@@ -138,16 +160,22 @@ otherwise `incomplete`, with every reason that applies.
   removed.
 - The projection is disposable. Deleting and rebuilding it from #20's
   committed results gives the same row IDs and normalized results.
-- A session's rows and coverage record publish together: one SQLite
-  transaction in profile A, #9's staging index and alias marker swap in
-  profile B. A failed build exposes nothing.
-- **Profile A (mandatory).** Recommended store: a disposable SQLite file per
-  workspace (`search.v1`), leaving the pinned `analytics.v1` schema text
-  untouched. Comparisons run in Python, whose integers are exact. #18's
+- A session's rows and coverage record publish together, with the
+  transaction projection manifest that names them: one SQLite transaction in
+  profile A, #9's staging index and alias marker swap in profile B. A failed
+  build exposes nothing.
+- **Retention.** The projection and its manifest are never pinned (#19):
+  deleting them loses nothing a case needs. What #19's pins hold are its
+  inputs: #6's receipts, #7's history pages and #20's results.
+- **Profile A (mandatory).** Recommended store: a disposable, unpinned SQLite
+  file per workspace (`search.v1`), leaving the pinned `analytics.v1` schema
+  text untouched. Comparisons run in Python, whose integers are exact. #18's
   loopback route and command line call one function. No native test needs
   OpenSearch.
 - **Profile B (optional).** The same rows as documents in a pinned local
-  OpenSearch, through #9's adapter, which computes coverage itself.
+  OpenSearch, through #9's adapter, which computes coverage itself, under the
+  same transaction projection manifest. #9's own per-chain projection
+  manifest still governs session search only.
 - **Profile C (later).** Managed search behind qualified alias or manifest
   fencing.
 
