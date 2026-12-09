@@ -18,11 +18,19 @@ The engineering-value half of this feature exists as library code, in
   its interpretation: an exact rational for integers, and for floats a
   computation labelled as rounded. The report names the model's SHA-256 and the
   address basis, and states the physical-effect claims as false. A field only
-  partly inside the observed registers is noted incomplete.
+  partly inside the observed registers, on either side, is noted incomplete
+  (`model_field_not_fully_observed`) over the octets that were observed, and
+  gets no value; the fields wholly inside are interpreted.
 - The start address must come from a matched request or a separately attributed
   operator assertion, never from a read response alone. The wire decoder
   likewise never invents addresses for a read response
   ([semantics contract](../semantics/CONTRACT.md)).
+- The transaction correlator pairs a register read (functions 3, 4 and 23)
+  only when the response's byte count is twice the requested quantity
+  (`crates/protocols/src/modbus/transaction.rs`). A response of any other
+  length does not pair, and reports `request_quantity` and
+  `response_byte_count` as the disagreeing fields, so it establishes no
+  addresses.
 
 The schema README describes it as "supplied in code; library only, pinned
 sample". What is missing for an operator:
@@ -32,7 +40,8 @@ sample". What is missing for an operator:
 2. **Not applied automatically.** Nothing applies the model to paired
    transactions during a `pcap-product` or `pcap-depth` run.
 3. **Device identity is the unit ID alone.** The same unit ID behind two server
-   endpoints, or behind a gateway on two interfaces, is two devices.
+   endpoints, behind a gateway on two interfaces, or behind one endpoint
+   address on two VLANs or tunnel paths at the same interface, is two devices.
 4. **One register space.** Holding registers (functions 3, 6, 16, 23) and input
    registers (function 4) are different address spaces, as are coils and
    discrete inputs. The model does not say which space a field belongs to.
@@ -48,15 +57,24 @@ sample". What is missing for an operator:
 The first slice makes the existing scalar model usable for real devices and
 adds nothing the model does not already compute:
 
-- **Scope.** A map applies to (server endpoint, unit ID), optionally narrowed by
-  capture point and interface.
-- **Scope precedence.** A scope that names capture point and interface is more
-  specific than one naming only one of them, which is more specific than one
-  naming neither. For a transaction, the most specific matching scope wins.
-  Two matching scopes of equal specificity, or two that each name a qualifier
-  the other lacks (capture point on one, interface on the other), are
-  ambiguous: the values stay uninterpreted with `map_scope_ambiguous`. Loading
-  refuses two maps with identical scopes and overlapping intervals.
+- **Scope.** A map applies to (server endpoint, unit ID) within a logical
+  observation scope: the capture point, interface, VLANs and tunnel path that
+  reconstruction keys the session by (session export proposal). Two devices
+  with the same endpoint, unit ID and time on different VLANs or tunnel paths
+  stay separately interpretable. A map meant to span scopes says so
+  explicitly: it declares which scope components it leaves open (for example
+  every interface, VLAN and tunnel path at one capture point, or every scope).
+  A map with neither a full scope nor that declaration is refused at load with
+  `map_scope_undeclared`. The declaration is part of the matched scope that
+  every interpretation records.
+- **Scope precedence.** A map naming the full scope is the most specific.
+  Among maps that leave components open, one whose fixed components include
+  all of another's is more specific. For a transaction, the most specific
+  matching scope wins. Two matching scopes of equal specificity, or two that
+  each fix a component the other leaves open (capture point on one, interface
+  on the other), are ambiguous: the values stay uninterpreted with
+  `map_scope_ambiguous`. Loading refuses two maps with identical scopes and
+  overlapping intervals.
 - **Versions.** Each map version has an identifier, a SHA-256 and a validity
   interval in capture time, or is declared valid for all time. Intervals are
   half-open, `[start, end)` in exact `unix_ns`: a request at exactly `end`
@@ -106,6 +124,19 @@ follow-up, unless the pilot's devices need one of them.
   uninterpreted with the reason `map_version_changed_within_transaction`, and
   both versions are named. Choosing either would guess which configuration the
   device used.
+- **An untimed response.** A read response's values take the request's
+  version only when the response's first packet has an exact `unix_ns` inside
+  that version's interval. Without one, nothing shows that the response came
+  under the request's version, so its values stay uninterpreted with
+  `map_time_unknown`, unless the selected version is valid for all time. A
+  request's written values depend only on the request's time.
+- **Scope first, then time; no fallback.** The most specific matching scope is
+  chosen first, and only its versions are searched by time. When none of them
+  is valid at the selection time, the result is `no_map_version`, naming that
+  scope. Selection does not fall back to a less specific map that is valid
+  then: an expired device map does not show that a general map describes the
+  device. An operator who wants the general map to cover the gap gives the
+  specific scope a version for that interval.
 - **No match or two matches** leave values uninterpreted with a reason. There is
   no implicit "latest".
 
