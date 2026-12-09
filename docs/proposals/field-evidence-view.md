@@ -55,20 +55,35 @@ No status is upgraded by a later layer, and there is no confidence number
 
 ## Evidence references
 
-One reusable reference type (`evidence-ref.v1`), with a digest, in one of two
-forms:
+One reusable reference type (`evidence-ref.v1`), in one of two forms:
 
 - **span**: object identity with version (or a local source), source SHA-256,
-  frame, record offset, data offset, a byte range within the packet data, and
-  the SHA-256 of those bytes;
-- **derived**: the kind (field, undecoded region, pairing, interpretation), the
-  producer (component, version and profile digest), the digests of its input
-  references, and the digest of its output.
+  frame, record offset, record hash, data offset, a byte range within the
+  packet data, and the SHA-256 of those bytes;
+- **derived**: the kind (field, undecoded region, pairing, interpretation) and
+  **every input that can change its output**:
+  - the producer: component name, version, and the digest of its profile (the
+    configuration that affects output);
+  - the digests of its input references, in a fixed order;
+  - any external model it applied: the register map's identifier, version and
+    SHA-256, and the scope and time rule that selected it;
+  - any parameter of the derivation itself: the pairing's correlation key and
+    basis, the selection time used;
+  - the digest of its output value.
 
-A bundle is a graph of references. A span resolves to bytes and checks its hash.
-A derived reference resolves to its inputs, and re-running the producer over
-them reproduces its output digest. Notices, summaries and register
-interpretations all cite these references.
+**Canonical form.** A reference's digest is SHA-256 over a domain-separated
+binary encoding (`core::sealed` framing with the `core::codec` primitives): a
+version byte, then each member in a fixed order, length-prefixed, with integers
+in fixed-width big-endian and text in UTF-8. JSON is only a rendering and is
+never hashed, so key order, number formatting and whitespace cannot change a
+digest. Two producers that agree on the inputs and output produce the same
+digest; any differing input changes it.
+
+A bundle is a graph of references. A span resolves to bytes and checks its
+hash. A derived reference resolves to its inputs, and re-running the named
+producer at the named version and profile over them reproduces its output
+digest. Notices, summaries and register interpretations all cite these
+references.
 
 ## Citations and claims
 
@@ -127,5 +142,18 @@ interpretations all cite these references.
   summary was made from is worth copying.
 - A hosted model sees whatever the bundle contains. Corelight's privacy datasheet
   lists raw packet capture data among the network data its AWS-hosted service
-  processes. A bundle for an external model needs a redaction mode that keeps
-  values, ranges and hashes and drops payload bytes.
+  processes.
+
+## Payload omission is not privacy
+
+A bundle mode can omit raw payload bytes, and that is all it claims. What
+remains still describes the traffic: decoded values (register contents, names,
+commands), addresses and ports, timing, sizes, and hashes. A SHA-256 of a short
+byte range is not a secret, because a two-byte field has 65,536 possible values
+and its hash can be inverted by trying them. The mode is therefore named
+`payload_bytes_omitted`, and the docs state what it leaves in. Whether a bundle
+may leave the analyst's machine is a deployment decision.
+
+Summaries, by a model or a person, are optional consumers of the deterministic
+evidence. They are never part of its trust root: nothing in the bundle, the
+references or the resolver depends on them.
