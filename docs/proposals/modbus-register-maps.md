@@ -132,6 +132,15 @@ follow-up, unless the pilot's devices need one of them.
   under the request's version, so its values stay uninterpreted with
   `map_time_unknown`, unless the selected version is valid for all time. A
   request's written values depend only on the request's time.
+- **Untimed packets never reach these rules over TCP today.** A TCP packet
+  without an exact `unix_ns` raises the flow anomaly `packet_time_unavailable`
+  (`core::tcp`), and both engines then treat the whole flow's context as
+  ambiguous: its messages correlate as `ambiguous_stream_context`, a read is
+  never paired, and its values get `address_not_established` before any map
+  is selected. The two rules above are therefore tested at the map-selection
+  step, given a paired transaction, and end to end only for that outcome.
+  They take effect over TCP if the correlator later pairs across an untimed
+  packet.
 - **A timed response outside every version.** When the response's first
   packet has an exact `unix_ns` outside the request's version's interval and
   inside no other version's interval of the same scope, the values stay
