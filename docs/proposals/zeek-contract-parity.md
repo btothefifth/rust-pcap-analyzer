@@ -95,4 +95,9 @@ explained, and then fixed or recorded as a difference of definition.
 - **Between tools.** Community ID alone collides across sensors, VLANs and
   reused tuples. Correlation with Zeek, Arkime or Malcolm records uses Community
   ID plus the sensor (capture point), the scope and a time window, and reports
-  every candidate when more than one matches.
+  every candidate when more than one matches. The scope is #8's packet scope,
+  which includes VLANs and tunnel path; Community ID covers neither. A test
+  takes two sessions with equal Community IDs at the same capture point and
+  time, one pair differing only by VLAN and another only by tunnel path: each
+  pair stays two distinct sessions and is never joined, and a record that
+  matches both reports both as candidates.
