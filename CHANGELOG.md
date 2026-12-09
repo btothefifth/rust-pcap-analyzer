@@ -2,6 +2,12 @@
 
 ## Unreleased — workspace refactor and cleanup
 
+- The hosted workflow parses again. Its pip command had an unquoted `: ` inside
+  a plain scalar, which YAML reads as a mapping, so GitHub rejected the file and
+  no job started on any push since the workflow was restored. The value is now
+  quoted, and a new `workflows` gate (`scripts/check_workflows.py`, PyYAML,
+  pinned in `scripts/requirements-dev.txt`) parses every workflow file and
+  checks that each job has a trigger, a runner and steps that `uses` or `run`.
 - A route-evidence document a caller hands the library
   (`Observation::from_normalized`, `RouteEvidence::from_normalized`,
   `FeedRecord::from_normalized`) is held to the typed shape of its schema
