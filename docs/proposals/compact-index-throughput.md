@@ -49,3 +49,16 @@ Without these, the feature still records figures, but it cannot decide.
 Benchmark captures are generated in the bench scratch directory, sized in MiB,
 and deleted afterwards. Their peak disk use is estimated before a run, as
 AGENTS.md requires. No real capture is committed.
+
+## Per-file time
+
+A sealed member must finish within its execution environment's limit and the
+lag target. Arkime rotates at `maxFileSizeG`, default 12 (GB), by size only
+([Arkime settings](https://arkime.com/settings)). One such file takes about 32
+to 38 minutes at 5 to 6 MiB/s, and about 2.3 to 2.5 hours at 1.3 to 1.4 MiB/s.
+Lambda's timeout is at most 1,800 seconds
+([Lambda timeout](https://docs.aws.amazon.com/lambda/latest/dg/configuration-timeout.html));
+AWS Batch on Fargate has no such fixed cap and allows up to 200 GiB of ephemeral
+storage ([Batch on Fargate](https://docs.aws.amazon.com/batch/latest/userguide/create-job-definition-Fargate.html)).
+The go/no-go rule therefore has two conditions: capacity across chains, and
+time per member.
