@@ -45,9 +45,11 @@ the view into [GUI](../product/GUI.md), and this file is deleted.
 | 2. Transaction projection | #20's committed `analysis-manifest.v1` results | typed predicates on evaluated sessions | sessions not replayed |
 | 3. Replay | #8 export and replay, #13 evidence | the transaction and its bytes | anything outside the session |
 
-A query is a plan: tier 1 picks candidates by exact metadata, tier 2 answers
-for those projected under the current analysis key, and `complete` mode asks
-#20 to replay the rest within budget (`available` mode does not, and says so).
+A query is a plan over one investigation snapshot (#18): tier 1 picks
+candidates by exact metadata from the snapshot's input revision set, tier 2
+answers for those projected under the snapshot's analysis identity, and
+`complete` mode asks #20 to replay the rest within budget (`available` mode
+does not, and says so). A chain outside the snapshot is not searched.
 
 - **Exact filters exclude:** capture scope, endpoints, transport, and time
   when a session's times are known.
@@ -55,7 +57,7 @@ for those projected under the current analysis key, and `complete` mode asks
   timestamp, or `packets_without_timestamp` above zero, stays a candidate with
   time match `unknown` ([ADR 0001](../adr/0001-evidence-policy.md) decision 2).
 - **A protocol filter never excludes on its own.** With no probe, every session
-  of a transport that can carry the protocol is a candidate. When #7's probe
+  of a transport that can carry the protocol is a candidate. When #6's probe
   exists, a positive result orders work first; a negative or undecided result
   is not a proven nonmatch. #6's design let a protocol filter skip `undecided`
   sessions unless asked; `complete` mode always asks.
@@ -71,7 +73,8 @@ replay output.
   event, item ordinal.
 - **Operation:** `write` (FC6 request, FC16 request, FC23 write half) or `read`
   (FC3, FC4 and FC23 read responses), with `source_function`.
-- **Device** (server endpoint and unit ID, #14's scope), **space**
+- **Device** (the logical observation scope from #8, server endpoint and unit
+  ID, as #14's map scope), **space**
   (`holding_register` or `input_register`, by function), and **address** with
   its basis: `direct_wire_field`, `starting_address_plus_record_ordinal` or
   `pairing_read_mapping`.
@@ -81,7 +84,10 @@ replay output.
   digests for the value and the address.
 
 FC23 gives write rows at the write start, which need no pairing, and read rows
-at the read start only through a pairing. A read row is never a write.
+at the read start only through a pairing. A read row is never a write. A
+response separated from its request by a `pairing-limiting` boundary (#8) is
+unpaired, so its address is absent. The same endpoint and unit ID on two VLANs
+or tunnel paths are two devices.
 Map-derived values (#14) live in a separate table keyed by row ID and map
 version; a map never rewrites a wire column.
 
@@ -97,7 +103,8 @@ undecoded region with the layer-1 reason (`missing_capture_bytes`,
 (`source_quarantined`, `member_missing`, `replay_failed`, `budget_exhausted`),
 plus its undecoded-region count.
 
-`search-result.v1` returns rows and counts: `candidates`, `evaluated`,
+`search-result.v1` names its investigation snapshot and the #9 projection
+manifest it read, and returns rows and counts: `candidates`, `evaluated`,
 `matched`, `pending`, `unavailable`, `stale_excluded`, `time_unknown`,
 `evaluated_with_undecoded_regions` and `unknown_predicate`. Coverage is
 `complete` only when every candidate was evaluated with no undecoded region;
@@ -112,8 +119,11 @@ otherwise `incomplete`, with every reason that applies.
   returned, not a nonmatch.
 - **Order:** capture point, chain revision, session identity, the
   transaction's first frame, item ordinal. Time quality cannot reorder it.
-- **Pages.** A cursor holds the last sort key and the digests of the query and
-  the projection manifest. A cursor for another manifest is refused
+- **Pages.** A cursor holds the last sort key and the digests of the query,
+  the investigation snapshot and the projection manifest. A cursor presented
+  under another snapshot is refused (`snapshot_mismatch`, #18); one whose
+  projection manifest changed within the snapshot, for example after
+  `complete` mode projected more sessions, is refused
   (`cursor_projection_changed`).
 - **Budgets:** wall time, candidates, output rows, replay jobs and bytes.
   Exhaustion gives `incomplete` with `budget_exhausted` and the counts, never
@@ -122,8 +132,10 @@ otherwise `incomplete`, with every reason that applies.
 ## Staleness, rebuild and profiles
 
 - A new build, profile, map version or chain revision changes the analysis
-  key. Rows under the old key become `stale` and leave current results; a query
-  pinned to that key (from a #19 case) still resolves them.
+  key. Rows under the old key become `stale` and leave results on newer
+  snapshots; a query pinned to the older snapshot (from a #19 case) still
+  resolves them, rebuilding the projection from pinned inputs if it was
+  removed.
 - The projection is disposable. Deleting and rebuilding it from #20's
   committed results gives the same row IDs and normalized results.
 - A session's rows and coverage record publish together: one SQLite
