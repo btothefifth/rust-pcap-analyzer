@@ -50,8 +50,17 @@ adds nothing the model does not already compute:
 
 - **Scope.** A map applies to (server endpoint, unit ID), optionally narrowed by
   capture point and interface.
+- **Scope precedence.** A scope that names capture point and interface is more
+  specific than one naming only one of them, which is more specific than one
+  naming neither. For a transaction, the most specific matching scope wins.
+  Two matching scopes of equal specificity, or two that each name a qualifier
+  the other lacks (capture point on one, interface on the other), are
+  ambiguous: the values stay uninterpreted with `map_scope_ambiguous`. Loading
+  refuses two maps with identical scopes and overlapping intervals.
 - **Versions.** Each map version has an identifier, a SHA-256 and a validity
-  interval in capture time, or is declared valid for all time.
+  interval in capture time, or is declared valid for all time. Intervals are
+  half-open, `[start, end)` in exact `unix_ns`: a request at exactly `end`
+  belongs to the next version.
 - **Two register spaces.** Holding registers (functions 3, 6, 16 and 23) and
   input registers (function 4), because confusing them gives wrong values, not
   missing ones.
@@ -60,6 +69,25 @@ adds nothing the model does not already compute:
   ends before it starts are refused at load.
 - **Fields.** The existing `Scalar` types, word order, byte swap, rational scale
   and offset, and unit. Nothing new.
+
+## Numeric conversion
+
+These are the existing model's semantics (`crates/protocols/src/modbus/registers.rs`),
+stated so the interpretations can be checked:
+
+- **Assembly.** Output word i comes from input word `word_order[i]`; within each
+  word the bytes are swapped when `swap_bytes_in_word` is set. The result is
+  read big-endian.
+- **Integers** (u16, i16, u32, i32, u64, i64): the raw value is exact. The
+  interpretation is the exact rational raw × scale + offset, reduced to lowest
+  terms. Overflow of the 128-bit intermediate fails with a named limit error;
+  nothing is rounded.
+- **Floats** (IEEE 754 binary32 or binary64): the raw bits are authoritative.
+  binary32 is widened exactly to binary64. The scaled value is computed in
+  binary64 as raw × (scale numerator ÷ scale denominator) + (offset numerator ÷
+  offset denominator), each operation rounded to nearest, and labelled
+  `binary_float_with_rounding`. Decimal renderings are the shortest strings that
+  round-trip. A non-finite raw value (NaN or infinity) has no scaled value.
 
 Coils, discrete inputs, strings, bit fields and enumeration labels are a
 follow-up, unless the pilot's devices need one of them.
@@ -95,8 +123,10 @@ write start 7 (one register, `0x9abc`).
 ## Overlay
 
 Annotation is an overlay. Wire fields are byte-identical with and without a
-map, and each annotation names the map identifier, version and SHA-256, as a
-derived evidence reference whose inputs are the decoded field and the pairing.
+map. Each interpretation is a derived evidence reference (field evidence
+proposal) whose inputs are the decoded field, the pairing for read addresses,
+the map's identifier, version and SHA-256, the scope that matched, the
+selection time, and the conversion rule above.
 
 ## How others handle register meaning
 
