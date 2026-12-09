@@ -37,7 +37,7 @@ No code builds nodes, edges or operator labels. The inputs exist:
 
 | Identity | Defined by | What it claims |
 |---|---|---|
-| Observed endpoint | capture point, logical scope (interface, VLANs, tunnel path) and address | this address was seen in this scope |
+| Observed endpoint | capture point, logical observation scope (#8: interface mapped to the capture point, VLANs, tunnel path) and address | this address was seen in this scope |
 | Service endpoint | an observed endpoint plus transport and port, and for Modbus the unit ID | this service was addressed in this scope |
 | Asset candidate | an operator mapping that joins observed endpoints, with a validity interval | an operator assertion, never an observation |
 
@@ -47,14 +47,20 @@ another without an operator mapping. An address reused over time stays one
 observed endpoint; a mapping can bound its validity with a half-open
 interval, as #14's map versions do.
 
+A graph is computed over one investigation snapshot (#18): the sessions of its
+input revision set, #21's rows under its analysis identity, and its annotation
+revision. A chain outside the snapshot contributes nothing.
+
 An edge connects two observed endpoints:
 
-- **Key:** chain revision, scope, the unordered endpoint pair, transport, and
-  a protocol label with its basis: `decoded` (from #21's projection) or
-  `undecided`. A port is shown as a hint, never as the label.
+- **Key:** the snapshot entry (capture point, epoch, chain revision), scope,
+  the unordered endpoint pair, transport, and a protocol label with its basis:
+  `decoded` (from #21's projection) or `undecided`. A port is shown as a hint,
+  never as the label.
 - **Counts:** the exact contributing sessions, and packets per direction,
-  under the pinned revision. Drill-down returns those session identities, then
-  #21's transaction rows, then #13's evidence.
+  under that snapshot. Drill-down returns those session identities, then
+  #21's transaction rows, then #13's evidence, all under the same snapshot; a
+  link opened under another snapshot is refused with `snapshot_mismatch`.
 - **Direction:** each edge states `initiator_basis`: `opening_syn`,
   `first_observed_sender`, or `unknown` when its sessions disagree. A midstream
   session never makes a client claim.
@@ -64,8 +70,10 @@ An edge connects two observed endpoints:
 `asset-annotations.v1` (working id) is a versioned operator file: names,
 aliases, roles, and joins of observed endpoints into asset candidates. It is
 read at one boundary module into typed values and stored in the workspace
-(#18) as create-only revisions with digests. A case (#19) pins the annotation
-revision it was made with.
+(#18) as create-only revisions with digests. The annotation revision is part
+of the investigation snapshot's analysis identity, so a rename gives a new
+snapshot, and a case (#19) that pins its snapshot pins the annotation revision
+with it.
 
 - Labels sit beside the wire identity; they never replace an address, port or
   unit ID in any output.
@@ -79,7 +87,7 @@ revision it was made with.
   is neither in nor out of a range: it is counted separately and listed on
   request.
 - Filters on time, protocol, scope and device change nodes and edges by a
-  stated rule, so the same filter on the same revision gives the same graph.
+  stated rule, so the same filter on the same snapshot gives the same graph.
 - Absence is not an edge claim. An endpoint with no session in a range that
   overlaps an unknown interval of #22's quality view shows "not observed,
   coverage unknown", never "disconnected".
@@ -94,7 +102,8 @@ revision it was made with.
   of any canonical output. Only the visible, bounded subset is drawn, as SVG in
   a new dependency-free module beside `timeline.mjs`.
 - **Export:** `topology-export.v1` (working id) holds nodes, edges, counts,
-  revision, annotation revision, filters and overflow. The loopback route and
+  the investigation snapshot digest (which fixes the revisions and the
+  annotation revision), filters and overflow. The loopback route and
   #18's command line call one function, so their IDs and counts agree.
 - **Large graph:** generated directly as synthetic session records (no
   capture), which tests budgets and top-N with a small disk footprint.
