@@ -77,6 +77,12 @@ the expected value, and a parity-run row where Zeek, under the deployed
 configuration, produced that value for the same traffic. Until both exist the
 field is "different" or "missing".
 
+Without the deployment's inventory, nothing can be proven, and Zeek
+equivalence stays unqualified. That does not block the native investigator
+workspace or its local acceptance: this is separately qualified
+interoperability work, and the workspace is useful without access to a Zeek
+deployment.
+
 Zeek is a comparison, not an oracle. Each disagreement in a parity run is
 explained, and then fixed or recorded as a difference of definition.
 
