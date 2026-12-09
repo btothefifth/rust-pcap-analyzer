@@ -100,6 +100,9 @@ skipped for quota is ignored.
 
 ## Where to read next
 
+- [README roadmap](README.md#roadmap) and the
+  [product strategy](docs/product/product-strategy-and-local-first-roadmap.pdf):
+  where the architecture is going, and in what order.
 - [docs/STATUS.md](docs/STATUS.md): what is supported now.
 - [docs/streaming/CONTRACT.md](docs/streaming/CONTRACT.md): the streaming
   event contract, including transactions and confirmations.
