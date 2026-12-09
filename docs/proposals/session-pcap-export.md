@@ -225,7 +225,10 @@ candidate's record is in the range index; the export reads and verifies it like
 the session's records, without writing it, and decodes its link, VLAN, tunnel
 and IP headers. The boundary applies only when the fragment's packet scope,
 addresses and IP protocol match the session's. A candidate that cannot be
-decoded applies the boundary, conservatively. At most `--fragment-candidates`
+decoded as far as the session's headers (an outer fragment of a tunnelled
+packet whose inner headers are in another fragment, for example) applies the
+boundary, conservatively, unless the headers it does decode already differ
+from the session's. At most `--fragment-candidates`
 are read (one default next to its struct); more refuses the export with
 `export_fragment_candidates`.
 
