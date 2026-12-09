@@ -43,6 +43,15 @@ that it exits 3 and writes nothing. No gate captures from a real NIC.
     as a gap in the chain (sequence number, time range, packet and byte counts).
 
   Nothing is lost without a record.
+- **Loss records are bounded too.** A bounded spool does not bound the gap
+  journal. Consecutive dropped files coalesce into one gap record (first and
+  last sequence number, time range, summed counts), so the journal grows with
+  the number of outages, not the number of files, and it has its own byte
+  bound, reserved apart from the spool. When a loss record cannot be persisted
+  (the journal bound is reached or the write fails), the helper stops capturing
+  and exits with a named status. The loss is then covered by the restart rule
+  below: a gap bounded by the last durably published packet, with counts
+  unavailable. Capture never continues past a loss it could not record.
 - **Drop accounting.** Per file: kernel drops, packets dropped by the spool
   policy, and files lost. A capture status output carries the running totals.
 - **Kernel counters reset when read.** Reading `PACKET_STATISTICS` with
@@ -100,7 +109,18 @@ fanout across cores, that decision comes with them.
   The same option here would avoid AF_PACKET and privileges for a mirror target.
   The analyzer already decodes VXLAN, but a UDP socket does not deliver the outer
   headers, so the files would record inner frames and the mirror identity would
-  move into the rotation record.
+  move out of the packets.
+- **Decapsulated receive must keep observation scope.** The analyzer's flow
+  scope includes the tunnel path (VNI and outer endpoints), so the same inner
+  connection from two mirror sources is two flows. Inner frames alone lose
+  that. One identity per file is enough only if the file holds one scope, and a
+  listener can receive several mirror sources and VNIs at once. The receive
+  path therefore either declares one logical observation scope (mirror source
+  and VNI) per file and chain, and keeps packets from any other source out of
+  that chain with a count, or preserves the scope per packet (for example one
+  PCAPNG interface per mirror source and VNI). Identical inner tuples arriving
+  from two mirror sources or VNIs must never land in one undistinguished
+  stream.
 - **Upload integrity.** A full-object checksum (CRC64NVME, CRC32 or CRC32C) on a
   multipart upload fails completion with `BadDigest` on mismatch
   ([multipart upload](https://docs.aws.amazon.com/AmazonS3/latest/userguide/mpuoverview.html)).
