@@ -183,6 +183,43 @@ fn an_extra_entry_or_a_missing_binding_refuses_reuse() {
     );
 }
 
+/// A binding that is not a source length and SHA-256 is a damaged binding,
+/// not evidence that the source changed: it is refused as `invalid_index`,
+/// while a well-formed binding to other bytes is `source_mismatch`.
+#[test]
+fn a_damaged_binding_is_not_a_source_mismatch() {
+    let root = scratch!("reuse-damaged-binding");
+    let (source, _) = published(&root, "v1", 7, 2);
+    let binding = fs::read_dir(root.join("index/versions"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let bytes = fs::read(&binding).unwrap();
+    assert_eq!(bytes.len(), 40);
+    for damaged in [&bytes[..39], &[bytes.as_slice(), b"x"].concat()[..]] {
+        fs::write(&binding, damaged).unwrap();
+        let error = refused(rebuild(&root, &source, "v1"), "a damaged binding");
+        assert_eq!(
+            (error.code.as_str(), error.field),
+            ("invalid_index", "object_version_binding"),
+            "{} bytes",
+            damaged.len()
+        );
+    }
+    let mut other = bytes.clone();
+    other[39] ^= 1;
+    fs::write(&binding, &other).unwrap();
+    let error = refused(rebuild(&root, &source, "v1"), "another binding");
+    assert_eq!(
+        (error.code.as_str(), error.field),
+        ("source_mismatch", "object_version")
+    );
+    fs::write(&binding, &bytes).unwrap();
+    assert!(rebuild(&root, &source, "v1").unwrap().reused);
+}
+
 /// With its binding removed, an object version that a published run indexes
 /// is not bound again to other bytes under another profile; nor is any
 /// version while a run's receipt cannot be read to show which it indexes.

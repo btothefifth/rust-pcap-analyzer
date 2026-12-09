@@ -480,12 +480,24 @@ fn binding_bytes(bytes: u64, digest: &[u8; 32]) -> Vec<u8> {
 
 /// Refuse source bytes that differ from the bytes bound to the object version.
 /// The binding is made durable before any run of the version is published, so
-/// a published run whose binding is missing is refused too.
+/// a published run whose binding is missing is refused too. A binding that is
+/// not a length and a SHA-256 is damaged (`invalid_index`), which says nothing
+/// about the source; only a well-formed binding to other bytes is a
+/// `source_mismatch`. A read that fails is an I/O error.
 fn check_binding(root: &Path, config: &IndexConfig, bytes: u64, digest: &[u8; 32]) -> Result<()> {
     let path = binding_path(root, config)?;
-    match publish::read_bounded(&path, 64) {
-        Ok(found) if found == binding_bytes(bytes, digest) => Ok(()),
+    let expected = binding_bytes(bytes, digest);
+    let damaged = || {
+        invalid_run(
+            "object_version_binding",
+            "the object version's binding is not a source length and SHA-256",
+        )
+    };
+    match publish::read_bounded(&path, expected.len()) {
+        Ok(found) if found == expected => Ok(()),
+        Ok(found) if found.len() != expected.len() => Err(damaged()),
         Ok(_) => Err(version_mismatch()),
+        Err(e) if e.code == ErrorCode::LimitExceeded => Err(damaged()),
         Err(e) if e.code == ErrorCode::Io && !path.exists() => Err(invalid_run(
             "object_version_binding",
             "a published run's object version is bound to no source bytes",

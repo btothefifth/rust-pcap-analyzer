@@ -272,7 +272,7 @@ fn malformed(field: &'static str) -> Error {
     Error::new(ErrorCode::InvalidIndex, 0, field, "malformed range index")
 }
 
-/// What a verification found wrong.
+/// The source's bytes were read and hash differently: other bytes.
 fn mismatch(field: &'static str, offset: u64) -> Error {
     Error::new(
         ErrorCode::SourceMismatch,
@@ -280,6 +280,150 @@ fn mismatch(field: &'static str, offset: u64) -> Error {
         field,
         "the source bytes do not match the range index",
     )
+}
+
+/// The source ends before a block the range index names: it is shorter than
+/// the source the index was written for.
+fn short(field: &'static str, offset: u64) -> Error {
+    Error::new(
+        ErrorCode::Truncated,
+        offset,
+        field,
+        "the source ends before the end of a record the range index names",
+    )
+}
+
+/// The source could not be read: nothing is known about its bytes.
+fn unavailable(field: &'static str, offset: u64, error: &std::io::Error) -> Error {
+    Error::new(
+        ErrorCode::Io,
+        offset,
+        field,
+        format!("the source could not be read: {error}"),
+    )
+}
+
+/// The packet entries printed at most by default.
+pub const DEFAULT_PACKET_ENTRIES: u64 = 65_536;
+
+/// Whether `offset + length` lies within a source of `source_bytes`.
+fn within(offset: u64, length: u32, source_bytes: u64) -> bool {
+    offset
+        .checked_add(u64::from(length))
+        .is_some_and(|end| end <= source_bytes)
+}
+
+/// One packet entry from its 64 bytes. Only flag bit 0 is defined.
+fn decode_entry(b: &[u8]) -> Result<PacketEntry> {
+    let u64_at = |at: usize| u64::from_le_bytes(b[at..at + 8].try_into().unwrap_or_default());
+    let u32_at = |at: usize| u32::from_le_bytes(b[at..at + 4].try_into().unwrap_or_default());
+    let flags = u32_at(28);
+    if flags & !1 != 0 {
+        return Err(malformed("range_index_flags"));
+    }
+    let mut record_sha256 = [0u8; 32];
+    record_sha256.copy_from_slice(&b[32..64]);
+    Ok(PacketEntry {
+        frame: u64_at(0),
+        record_offset: u64_at(8),
+        record_length: u32_at(16),
+        data_offset: u32_at(20),
+        block: u32_at(24),
+        timestamp: flags & 1 != 0,
+        record_sha256,
+    })
+}
+
+/// What the trailer says, read before the seal is known and trusted only
+/// after it is.
+struct Trailer {
+    format: Option<Format>,
+    metadata: Vec<MetadataEntry>,
+    object: ObjectIdentity,
+    source_bytes: u64,
+    source_sha256: [u8; 32],
+    records: u64,
+    packets: u64,
+    trailer_offset: u64,
+}
+
+/// What every packet entry is checked against: the format, the metadata and
+/// the source length.
+struct Context<'a> {
+    format: Option<Format>,
+    metadata: &'a [MetadataEntry],
+    source_bytes: u64,
+}
+
+impl Context<'_> {
+    /// Check the entry at `index` on its own: entry `i` is frame `i + 1`; its
+    /// record lies within the source and holds its packet-data offset; and
+    /// its block is the format's interpreting block (the classic file header,
+    /// or a PCAPNG interface description), ending before the record begins.
+    fn check(&self, index: u64, e: &PacketEntry) -> Result<()> {
+        if index.checked_add(1) != Some(e.frame) {
+            return Err(malformed("range_index_frame"));
+        }
+        if !within(e.record_offset, e.record_length, self.source_bytes) {
+            return Err(malformed("range_index_record_extent"));
+        }
+        if e.data_offset > e.record_length {
+            return Err(malformed("range_index_data_offset"));
+        }
+        let interprets = match self.format {
+            Some(Format::Pcap) => MetadataKind::PcapHeader,
+            Some(Format::PcapNg) => MetadataKind::Interface,
+            None => return Err(malformed("range_index_block")),
+        };
+        match self.metadata.get(e.block as usize) {
+            Some(b)
+                if b.kind == interprets
+                    && b.record_offset.saturating_add(u64::from(b.record_length))
+                        <= e.record_offset => {}
+            _ => return Err(malformed("range_index_block")),
+        }
+        Ok(())
+    }
+}
+
+/// Check the metadata against the format and the source: every block lies
+/// within the source, classic headers only in a classic capture and sections
+/// and interfaces only in PCAPNG, each section number once, and each
+/// interface in the section before it. Every record is a packet or a
+/// metadata entry.
+fn check_metadata(t: &Trailer) -> Result<()> {
+    let mut sections = std::collections::BTreeSet::new();
+    let mut current = None;
+    let pcapng = t.format == Some(Format::PcapNg);
+    for m in &t.metadata {
+        if !within(m.record_offset, m.record_length, t.source_bytes) {
+            return Err(malformed("range_index_metadata_extent"));
+        }
+        match m.kind {
+            MetadataKind::PcapHeader if t.format != Some(Format::Pcap) => {
+                return Err(malformed("range_index_metadata_kind"));
+            }
+            MetadataKind::Section | MetadataKind::Interface if !pcapng => {
+                return Err(malformed("range_index_metadata_kind"));
+            }
+            MetadataKind::Section => {
+                if !sections.insert(m.section) {
+                    return Err(malformed("range_index_section"));
+                }
+                current = Some(m.section);
+            }
+            MetadataKind::Interface => {
+                if current != Some(m.section) {
+                    return Err(malformed("range_index_section"));
+                }
+            }
+            _ => {}
+        }
+    }
+    if t.packets.checked_add(t.metadata.len() as u64) != Some(t.records) {
+        return Err(malformed("range_index_records"));
+    }
+    Ok(())
 }
 
 /// A sealed range index, opened and checked.
@@ -295,22 +439,25 @@ pub struct RangeIndex {
 }
 
 impl RangeIndex {
-    /// Open `path`, recompute its seal over every byte, and read its trailer,
-    /// which may list at most `max_metadata` non-packet records: the index is
-    /// refused before its trailer is read when it could hold more.
+    /// Open `path`, recompute its seal over every byte, and check what it
+    /// says. Its trailer may list at most `max_metadata` non-packet records:
+    /// the index is refused before its trailer is read when it could hold
+    /// more. The trailer is read first and trusted only once the seal holds;
+    /// the seal pass checks every packet entry as it hashes it (each on its
+    /// own, as [`RangeIndex::entry`] does, and records ascending without
+    /// overlap). Opening is one sequential read of the file and holds the
+    /// metadata, the section numbers and a 64 KiB buffer. A correctly sealed
+    /// index that contradicts itself is refused as `invalid_index`, its field
+    /// naming what is wrong; a broken seal is reported before anything the
+    /// sealed bytes say.
     pub fn open(path: &Path, max_metadata: usize) -> Result<Self> {
         let mut file = File::open(path)?;
         let length = file.metadata()?.len();
         if length < HEADER_BYTES + FOOTER_BYTES {
             return Err(malformed("range_index_length"));
         }
-        let mut seal = Sha256::new();
-        seal.update(DOMAIN);
-        let mut reader = BufReader::new(&mut file);
-        let mut left = length - 32;
-        let mut buffer = vec![0u8; 64 * 1024];
         let mut header = [0u8; HEADER_BYTES as usize];
-        reader.read_exact(&mut header)?;
+        file.read_exact(&mut header)?;
         if &header[..8] != MAGIC || header[8..] != VERSION.to_le_bytes() {
             return Err(Error::new(
                 ErrorCode::BadMagic,
@@ -319,16 +466,56 @@ impl RangeIndex {
                 "not a range-index.v1 file",
             ));
         }
+        let trailer = read_trailer(&mut file, length, max_metadata);
+        let mut seal = Sha256::new();
+        seal.update(DOMAIN);
         seal.update(&header);
-        left -= HEADER_BYTES;
-        while left > 0 {
-            let n = buffer.len().min(left as usize);
-            reader.read_exact(&mut buffer[..n])?;
+        file.seek(SeekFrom::Start(HEADER_BYTES))?;
+        let entries_end = trailer.as_ref().map_or(HEADER_BYTES, |t| t.trailer_offset);
+        // Whole entries per read while in the entries.
+        let mut buffer = vec![0u8; 1024 * ENTRY_BYTES as usize];
+        let mut position = HEADER_BYTES;
+        let mut index = 0u64;
+        let mut previous_end = 0u64;
+        let mut invalid = None;
+        while position < length - 32 {
+            let end = if position < entries_end {
+                entries_end
+            } else {
+                length - 32
+            };
+            let n = buffer.len().min((end - position) as usize);
+            file.read_exact(&mut buffer[..n])?;
             seal.update(&buffer[..n]);
-            left -= n as u64;
+            if let (Ok(t), true) = (&trailer, position < entries_end && invalid.is_none()) {
+                let context = Context {
+                    format: t.format,
+                    metadata: &t.metadata,
+                    source_bytes: t.source_bytes,
+                };
+                for bytes in buffer[..n].chunks_exact(ENTRY_BYTES as usize) {
+                    let checked = decode_entry(bytes).and_then(|e| {
+                        context.check(index, &e)?;
+                        if e.record_offset < previous_end {
+                            return Err(malformed("range_index_record_order"));
+                        }
+                        previous_end = e.record_offset + u64::from(e.record_length);
+                        Ok(())
+                    });
+                    if let Err(e) = checked {
+                        invalid = Some(Error {
+                            offset: HEADER_BYTES + index * ENTRY_BYTES,
+                            ..e
+                        });
+                        break;
+                    }
+                    index += 1;
+                }
+            }
+            position += n as u64;
         }
         let mut terminal = [0u8; 32];
-        reader.read_exact(&mut terminal)?;
+        file.read_exact(&mut terminal)?;
         if seal.finalize() != terminal {
             return Err(Error::new(
                 ErrorCode::InvalidIndex,
@@ -337,95 +524,33 @@ impl RangeIndex {
                 "the range index seal does not match its bytes",
             ));
         }
-        drop(reader);
-        file.seek(SeekFrom::Start(length - FOOTER_BYTES))?;
-        let mut footer = [0u8; 16];
-        file.read_exact(&mut footer)?;
-        let trailer_offset = u64::from_le_bytes(footer[..8].try_into().unwrap_or_default());
-        let packets = u64::from_le_bytes(footer[8..].try_into().unwrap_or_default());
-        if packets
-            .checked_mul(ENTRY_BYTES)
-            .and_then(|n| n.checked_add(HEADER_BYTES))
-            != Some(trailer_offset)
-            || trailer_offset > length - FOOTER_BYTES
-        {
-            return Err(malformed("range_index_trailer_offset"));
+        let t = trailer?;
+        if let Some(error) = invalid {
+            return Err(error);
         }
-        // The format, the metadata count and entries, three texts, and the
-        // source length, digest and record count.
-        let most = max_metadata
-            .checked_mul(METADATA_BYTES)
-            .and_then(|n| n.checked_add(1 + 4 + 3 * (4 + MAX_TEXT) + 8 + 32 + 8))
-            .ok_or_else(|| Error::limit("range_index_metadata_records"))?;
-        if length - FOOTER_BYTES - trailer_offset > most as u64 {
-            return Err(Error::limit("range_index_metadata_records"));
-        }
-        file.seek(SeekFrom::Start(trailer_offset))?;
-        let mut trailer = vec![0u8; (length - FOOTER_BYTES - trailer_offset) as usize];
-        file.read_exact(&mut trailer)?;
-        let mut t = Decoder::<IndexCodec>::new(&trailer);
-        let format = match t.u8()? {
-            0 => None,
-            1 => Some(Format::Pcap),
-            2 => Some(Format::PcapNg),
-            _ => return Err(malformed("range_index_container")),
-        };
-        let count = t.u32()? as usize;
-        if count > trailer.len() / METADATA_BYTES {
-            return Err(malformed("range_index_metadata_count"));
-        }
-        if count > max_metadata {
-            return Err(Error::limit("range_index_metadata_records"));
-        }
-        let mut metadata = Vec::with_capacity(count);
-        for _ in 0..count {
-            let kind = MetadataKind::from_u8(t.u8()?)?;
-            let record_offset = t.u64()?;
-            let record_length = t.u32()?;
-            let record_sha256 = t.hash()?;
-            let (section, interface, link_type, snaplen) = (t.u32()?, t.u32()?, t.u32()?, t.u32()?);
-            let resolution = match (t.u8()?, t.u8()?) {
-                (0, _) => None,
-                (1, v) => Some(Resolution::Decimal(v)),
-                (2, v) => Some(Resolution::Binary(v)),
-                _ => return Err(malformed("range_index_resolution")),
-            };
-            let offset_seconds = t.i64()?;
-            metadata.push(MetadataEntry {
-                kind,
-                record_offset,
-                record_length,
-                record_sha256,
-                section,
-                interface,
-                link_type,
-                snaplen,
-                resolution,
-                offset_seconds,
-            });
-        }
-        let object = ObjectIdentity {
-            store: t.text(MAX_TEXT)?,
-            key: t.text(MAX_TEXT)?,
-            version: t.text(MAX_TEXT)?,
-        };
-        let source_bytes = t.u64()?;
-        let source_sha256 = t.hash()?;
-        let records = t.u64()?;
-        t.finish()?;
         Ok(Self {
             file,
-            format,
-            metadata,
-            object,
-            source_bytes,
-            source_sha256,
-            records,
-            packets,
+            format: t.format,
+            metadata: t.metadata,
+            object: t.object,
+            source_bytes: t.source_bytes,
+            source_sha256: t.source_sha256,
+            records: t.records,
+            packets: t.packets,
         })
     }
 
-    /// The `index`th packet entry, in frame order.
+    fn context(&self) -> Context<'_> {
+        Context {
+            format: self.format,
+            metadata: &self.metadata,
+            source_bytes: self.source_bytes,
+        }
+    }
+
+    /// The `index`th packet entry, in frame order, checked on its own as
+    /// `open` checked it: its frame is `index + 1`, its record and its
+    /// packet-data offset lie within the source, and its block interprets it.
     pub fn entry(&mut self, index: u64) -> Result<PacketEntry> {
         if index >= self.packets {
             return Err(malformed("range_index_entry"));
@@ -434,23 +559,9 @@ impl RangeIndex {
             .seek(SeekFrom::Start(HEADER_BYTES + index * ENTRY_BYTES))?;
         let mut b = [0u8; ENTRY_BYTES as usize];
         self.file.read_exact(&mut b)?;
-        let u64_at = |at: usize| u64::from_le_bytes(b[at..at + 8].try_into().unwrap_or_default());
-        let u32_at = |at: usize| u32::from_le_bytes(b[at..at + 4].try_into().unwrap_or_default());
-        let mut record_sha256 = [0u8; 32];
-        record_sha256.copy_from_slice(&b[32..]);
-        let block = u32_at(24);
-        if block as usize >= self.metadata.len() {
-            return Err(malformed("range_index_block"));
-        }
-        Ok(PacketEntry {
-            frame: u64_at(0),
-            record_offset: u64_at(8),
-            record_length: u32_at(16),
-            data_offset: u32_at(20),
-            block,
-            timestamp: u32_at(28) & 1 != 0,
-            record_sha256,
-        })
+        let entry = decode_entry(&b)?;
+        self.context().check(index, &entry)?;
+        Ok(entry)
     }
 
     /// Every packet entry's frame, in order, read sequentially. The iterator
@@ -475,19 +586,13 @@ impl RangeIndex {
         }))
     }
 
-    /// The entry for `frame`, found by binary search (frames ascend).
+    /// The entry for `frame`: entry `frame - 1`, since `open` checked that
+    /// entry `i` is frame `i + 1`.
     pub fn frame(&mut self, frame: u64) -> Result<Option<PacketEntry>> {
-        let (mut low, mut high) = (0, self.packets);
-        while low < high {
-            let middle = low + (high - low) / 2;
-            let entry = self.entry(middle)?;
-            match entry.frame.cmp(&frame) {
-                std::cmp::Ordering::Equal => return Ok(Some(entry)),
-                std::cmp::Ordering::Less => low = middle + 1,
-                std::cmp::Ordering::Greater => high = middle,
-            }
+        if frame == 0 || frame > self.packets {
+            return Ok(None);
         }
-        Ok(None)
+        self.entry(frame - 1).map(Some)
     }
 
     /// The metadata blocks that interpret a packet, outermost first: the
@@ -518,7 +623,20 @@ impl RangeIndex {
     /// Verify one packet record against `source`: the record's own bytes, and
     /// the bytes of every metadata block that interprets it. Only the bytes
     /// read are verified; this says nothing about the rest of the source.
+    ///
+    /// The entry is checked against the index first, as `open` checked every
+    /// entry (`invalid_index`). Each block is hashed as it is read, through a
+    /// 64 KiB buffer, whatever its declared length. The outcomes differ: a
+    /// read that fails is `io` and says nothing about the bytes; a source that
+    /// ends before a block's declared end is `truncated`, shorter than the
+    /// source indexed; bytes that hash differently are `source_mismatch`. The
+    /// field names the block: `section_block_sha256`,
+    /// `interpreting_block_sha256` or `record_sha256`.
     pub fn verify_record<S: Read + Seek>(&self, source: &mut S, entry: &PacketEntry) -> Result<()> {
+        if entry.frame == 0 || entry.frame > self.packets {
+            return Err(malformed("range_index_frame"));
+        }
+        self.context().check(entry.frame - 1, entry)?;
         let mut checks: Vec<_> = self
             .interpreting_blocks(entry)?
             .into_iter()
@@ -530,13 +648,28 @@ impl RangeIndex {
             &entry.record_sha256,
             "record_sha256",
         ));
+        let mut buffer = vec![0u8; 64 * 1024];
         for (offset, length, digest, field) in checks {
-            source.seek(SeekFrom::Start(offset))?;
-            let mut bytes = vec![0u8; length as usize];
             source
-                .read_exact(&mut bytes)
-                .map_err(|_| mismatch(field, offset))?;
-            if sha256::digest(&bytes) != *digest {
+                .seek(SeekFrom::Start(offset))
+                .map_err(|e| unavailable(field, offset, &e))?;
+            let mut hash = Sha256::new();
+            let mut left = u64::from(length);
+            while left > 0 {
+                let want = buffer
+                    .len()
+                    .min(usize::try_from(left).unwrap_or(usize::MAX));
+                match source.read(&mut buffer[..want]) {
+                    Ok(0) => return Err(short(field, offset)),
+                    Ok(n) => {
+                        hash.update(&buffer[..n]);
+                        left -= n as u64;
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                    Err(e) => return Err(unavailable(field, offset, &e)),
+                }
+            }
+            if hash.finalize() != *digest {
                 return Err(mismatch(field, offset));
             }
         }
@@ -544,16 +677,20 @@ impl RangeIndex {
     }
 
     /// The index as `pcap-evidence.range-index.v1` JSON, with the packet
-    /// entries whose frames fall in `frames` (inclusive).
-    pub fn json(&mut self, frames: Option<(u64, u64)>) -> Result<Json> {
+    /// entries whose frames fall in `frames` (inclusive). A range holding more
+    /// than `max_packets` entries is refused (`range_index_packet_entries`)
+    /// before any is read, so the document holds at most that many entries
+    /// and the metadata `open` was allowed.
+    pub fn json(&mut self, frames: Option<(u64, u64)>, max_packets: u64) -> Result<Json> {
         let mut packets = Vec::new();
         if let Some((first, last)) = frames {
-            for index in 0..self.packets {
-                let e = self.entry(index)?;
-                if e.frame > last {
-                    break;
+            let (first, last) = (first.max(1), last.min(self.packets));
+            if first <= last {
+                if last - first >= max_packets {
+                    return Err(Error::limit("range_index_packet_entries"));
                 }
-                if e.frame >= first {
+                for frame in first..=last {
+                    let e = self.entry(frame - 1)?;
                     packets.push(Json::object([
                         ("frame", Json::int(e.frame)),
                         ("record_offset", Json::int(e.record_offset)),
@@ -620,4 +757,98 @@ impl RangeIndex {
             ("packets", Json::array(packets)),
         ]))
     }
+}
+
+/// Read the footer and the trailer of a range index `length` bytes long. The
+/// trailer is refused before it is read when it could hold more than
+/// `max_metadata` metadata entries. Nothing here is trusted until the seal
+/// is checked.
+fn read_trailer(file: &mut File, length: u64, max_metadata: usize) -> Result<Trailer> {
+    file.seek(SeekFrom::Start(length - FOOTER_BYTES))?;
+    let mut footer = [0u8; 16];
+    file.read_exact(&mut footer)?;
+    let trailer_offset = u64::from_le_bytes(footer[..8].try_into().unwrap_or_default());
+    let packets = u64::from_le_bytes(footer[8..].try_into().unwrap_or_default());
+    if packets
+        .checked_mul(ENTRY_BYTES)
+        .and_then(|n| n.checked_add(HEADER_BYTES))
+        != Some(trailer_offset)
+        || trailer_offset > length - FOOTER_BYTES
+    {
+        return Err(malformed("range_index_trailer_offset"));
+    }
+    // The format, the metadata count and entries, three texts, and the
+    // source length, digest and record count.
+    let most = max_metadata
+        .checked_mul(METADATA_BYTES)
+        .and_then(|n| n.checked_add(1 + 4 + 3 * (4 + MAX_TEXT) + 8 + 32 + 8))
+        .ok_or_else(|| Error::limit("range_index_metadata_records"))?;
+    if length - FOOTER_BYTES - trailer_offset > most as u64 {
+        return Err(Error::limit("range_index_metadata_records"));
+    }
+    file.seek(SeekFrom::Start(trailer_offset))?;
+    let mut trailer = vec![0u8; (length - FOOTER_BYTES - trailer_offset) as usize];
+    file.read_exact(&mut trailer)?;
+    let mut t = Decoder::<IndexCodec>::new(&trailer);
+    let format = match t.u8()? {
+        0 => None,
+        1 => Some(Format::Pcap),
+        2 => Some(Format::PcapNg),
+        _ => return Err(malformed("range_index_container")),
+    };
+    let count = t.u32()? as usize;
+    if count > trailer.len() / METADATA_BYTES {
+        return Err(malformed("range_index_metadata_count"));
+    }
+    if count > max_metadata {
+        return Err(Error::limit("range_index_metadata_records"));
+    }
+    let mut metadata = Vec::with_capacity(count);
+    for _ in 0..count {
+        let kind = MetadataKind::from_u8(t.u8()?)?;
+        let record_offset = t.u64()?;
+        let record_length = t.u32()?;
+        let record_sha256 = t.hash()?;
+        let (section, interface, link_type, snaplen) = (t.u32()?, t.u32()?, t.u32()?, t.u32()?);
+        let resolution = match (t.u8()?, t.u8()?) {
+            (0, _) => None,
+            (1, v) => Some(Resolution::Decimal(v)),
+            (2, v) => Some(Resolution::Binary(v)),
+            _ => return Err(malformed("range_index_resolution")),
+        };
+        let offset_seconds = t.i64()?;
+        metadata.push(MetadataEntry {
+            kind,
+            record_offset,
+            record_length,
+            record_sha256,
+            section,
+            interface,
+            link_type,
+            snaplen,
+            resolution,
+            offset_seconds,
+        });
+    }
+    let object = ObjectIdentity {
+        store: t.text(MAX_TEXT)?,
+        key: t.text(MAX_TEXT)?,
+        version: t.text(MAX_TEXT)?,
+    };
+    let source_bytes = t.u64()?;
+    let source_sha256 = t.hash()?;
+    let records = t.u64()?;
+    t.finish()?;
+    let trailer = Trailer {
+        format,
+        metadata,
+        object,
+        source_bytes,
+        source_sha256,
+        records,
+        packets,
+        trailer_offset,
+    };
+    check_metadata(&trailer)?;
+    Ok(trailer)
 }

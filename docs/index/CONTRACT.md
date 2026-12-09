@@ -114,12 +114,31 @@ that wrote the run, for provenance, and is not part of the key.
   fails with `source_mismatch`, field `object_version`, and publishes nothing.
   The binding is durable before any run of the version is published, so a
   published run whose binding is missing is refused with
-  `object_version_binding`. Nor is a version whose binding is missing bound
+  `object_version_binding`, and so is a binding that is not a source length
+  and SHA-256: a damaged binding says nothing about the source, so only a
+  well-formed binding to other bytes is `source_mismatch`. Nor is a version whose binding is missing bound
   again: before it binds a version, a build reads every published run's
   receipt and refuses with `object_version_binding` when one indexes that
   version, or when one has no readable receipt and so might. Two first builds
   of one version race on the link itself: one binds, and the other is checked
   against it.
+
+## Reading a range index
+
+A run's range index is read by reuse, by `pcap-index inspect` and by any
+consumer that verifies a byte-range read of a record. Its seal shows only that
+the file is the one its writer sealed, so a reader holds the index to the same
+limits the writer did. `RangeIndex::open` holds at most `--metadata-records`
+metadata entries and checks every packet entry in the pass that recomputes the
+seal: frames are the packet ordinals in order, records and metadata blocks lie
+within the source and do not overlap, and each record names a block that can
+interpret it; [FORMAT](../FORMAT.md#range-indexbin-range-indexv1) lists each
+refusal by field. `RangeIndex::verify_record` hashes each block as it reads
+it through a fixed buffer, and tells apart a source that cannot be read
+(`io`), a source that ends before a block the index names (`truncated`) and
+bytes that differ (`source_mismatch`). `inspect` prints at most
+`--packet-entries` packet entries (default 65,536) and refuses a larger range
+with `range_index_packet_entries`.
 
 ## Recovery
 

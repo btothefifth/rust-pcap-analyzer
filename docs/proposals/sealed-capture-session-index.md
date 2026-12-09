@@ -171,6 +171,13 @@ sealed with `core::sealed` and named by the receipt. It binds:
 - every record's full bytes (record header and packet bytes), by offset, length
   and SHA-256, with its section, interface and data offset.
 
+A seal is not validation: a reader refuses a correctly sealed index whose
+frames are out of order or repeated, whose records or metadata blocks lie
+outside the source, or whose records name a block that cannot interpret them.
+Verification streams each digest through a fixed buffer, and an unreadable
+source, a source shorter than the index says, and different bytes are three
+distinct outcomes: only the last is evidence that the bytes changed.
+
 Hashing the whole record means a change to a timestamp, a length or the packet
 bytes all fail verification. Hashing the interface blocks means a changed
 timestamp resolution or link type fails too, even when no packet record

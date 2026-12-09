@@ -143,22 +143,58 @@ and exponent `u8`, offset seconds `i64`. A field a kind lacks is zero.
 
 The terminal is `SHA-256("pcap-evidence.range-index.v1\0" || every preceding
 byte)`, the rule of `core::sealed`, computed as the file is written.
-`RangeIndex::open` recomputes it over the whole file before reading any field,
-and refuses an index whose trailer could hold more metadata entries than the
-caller's bound (`range_index_metadata_records`) before reading the trailer.
+`RangeIndex::open` refuses an index whose trailer could hold more metadata
+entries than the caller's bound (`range_index_metadata_records`) before reading
+the trailer, then recomputes the seal over the whole file in one sequential
+pass; nothing the file says is used unless the seal holds, and a broken seal is
+reported first. A seal proves only that the file is the one its writer
+sealed, so the same pass checks what the index says, and a correctly sealed
+index that contradicts itself is refused as `invalid_index` with the field
+that names the fault:
+
+| Field | Refused when |
+|---|---|
+| `range_index_frame` | packet entry `i` is not frame `i + 1` (frames out of order, repeated or missing) |
+| `range_index_record_extent` | a packet record does not lie within the source length |
+| `range_index_record_order` | a packet record begins before the previous one ends |
+| `range_index_data_offset` | the packet-data offset lies past the record's end |
+| `range_index_block` | the entry's metadata entry does not exist, is not the container's interpreting kind (classic header, or interface description), or does not end before the record begins |
+| `range_index_flags` | a flag bit other than bit 0 is set |
+| `range_index_metadata_extent` | a metadata block does not lie within the source length |
+| `range_index_metadata_kind` | a classic header in a PCAPNG index, or a section or interface in a classic one |
+| `range_index_section` | a section number repeats, or an interface does not belong to the section before it |
+| `range_index_records` | the record count is not the packet entries and metadata entries together |
+
+Opening holds the metadata (within the caller's bound), the section numbers
+and a 64 KiB read buffer, whatever the file's length. `RangeIndex::entry`
+checks each entry it reads the same way, so an index changed after it was
+opened is refused rather than followed.
+
 To verify one record, read its bytes and the bytes of every block that
 interprets it from the source, and compare each digest
 (`RangeIndex::verify_record`): for a classic capture the file header; for
 PCAPNG the Section Header Block of the record's section (its byte order and
 version) and the Interface Description Block (link type, snap length, time
-resolution and offset). A changed timestamp, length or packet byte fails the
-record's digest; a changed byte order, link type or timestamp resolution fails
-an interpreting block's digest even when no packet record changed, and only
-for the records that block interprets. This verifies records one at a time; it
-is not an audit of the whole source, which the source SHA-256 is for. The
-seal is tamper evidence for the index file, not a signature: whoever can
-rewrite the file can reseal it, so the receipt that names its SHA-256 must
-come from a trusted place.
+resolution and offset). The entry is first checked against the index as
+above. Each block is hashed as it is read through a 64 KiB buffer, so a
+declared length never sizes an allocation. Three outcomes are distinct, each
+with the field of the block (`section_block_sha256`,
+`interpreting_block_sha256`, `record_sha256`): a read that fails is `io` and
+says nothing about the bytes; a source that ends before the block's declared
+end is `truncated`, a source shorter than the one indexed; bytes that hash
+differently are `source_mismatch`. A changed timestamp, length or packet byte
+fails the record's digest; a changed byte order, link type or timestamp
+resolution fails an interpreting block's digest even when no packet record
+changed, and only for the records that block interprets. This verifies
+records one at a time; it is not an audit of the whole source, which the
+source SHA-256 is for. The seal is tamper evidence for the index file, not a
+signature: whoever can rewrite the file can reseal it, so the receipt that
+names its SHA-256 must come from a trusted place.
+
+`pcap-index inspect` prints the entries of its `--frames` range and refuses a
+range holding more than `--packet-entries` (default 65,536) with
+`range_index_packet_entries` before reading any, so its output is bounded by
+that and the metadata bound.
 
 ### `session-frames.bin`
 

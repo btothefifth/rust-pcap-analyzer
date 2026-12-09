@@ -72,6 +72,22 @@ MUTANTS = [
         "range",
         "a_section_header_change_refuses_that_sections_records_only",
     ),
+    (
+        "crates/index/src/range.rs",
+        "if index.checked_add(1) != Some(e.frame) {",
+        "if false && index.checked_add(1) != Some(e.frame) {",
+        "pcap-evidence-index",
+        "range",
+        "a_sealed_index_whose_entries_contradict_it_is_refused_by_name",
+    ),
+    (
+        "crates/index/src/range.rs",
+        "Ok(0) => return Err(short(field, offset)),",
+        "Ok(0) => return Err(mismatch(field, offset)),",
+        "pcap-evidence-index",
+        "range",
+        "an_unreadable_short_or_changed_source_are_three_outcomes",
+    ),
 ]
 
 

@@ -36,7 +36,9 @@ Checked by `python3 scripts/check.py full` on the current tree (see
   retransmission is never a later generation's; tests compare the two packet
   by packet. A
   published run is verified file by file against its receipt before it is
-  reused, and a killed build is recovered by the next.
+  reused, and a killed build is recovered by the next. A reader checks every
+  entry of a range index, not only its seal, and verification reports an
+  unreadable, short or changed source apart.
 - **C ABI** (`pcap-evidence-ffi`) over snapshot analysis, with a linked C test.
 
 ## Open work

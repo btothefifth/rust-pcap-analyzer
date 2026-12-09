@@ -11,12 +11,15 @@ const HELP: &str = r#"pcap-index 0.1.0 — compact session records for one seale
 
 pcap-index build CAPTURE ROOT --object-key KEY --object-version VERSION [OPTIONS]
 pcap-index inspect RUN_DIRECTORY [--frames FIRST..LAST] [--metadata-records N]
+                   [--packet-entries N]
 
 build publishes ROOT/runs/<run>/ and prints its receipt. A run already
 published for the same object version and settings is verified against
 CAPTURE and printed again; different bytes for one object version are refused.
 inspect reads a run's range index, holding at most --metadata-records
-non-packet records (default 65536).
+non-packet records (default 65536), and prints the packet entries of the
+--frames range; a range holding more than --packet-entries entries is refused
+(default 65536).
 
   --object-store NAME       Store the object version belongs to (default local).
   --capture-point NAME      Capture point the sessions belong to (default: the object).
@@ -109,10 +112,14 @@ fn inspect_command(mut cursor: ArgCursor) -> Result<()> {
     let directory = cursor.path("run directory")?;
     let mut frames = None;
     let mut max_metadata = None;
+    let mut packet_entries = None;
     while let Some(flag) = cursor.next_text("option")? {
         match flag.as_str() {
             "--metadata-records" if max_metadata.is_none() => {
                 max_metadata = Some(number(&mut cursor, &flag)?);
+            }
+            "--packet-entries" if packet_entries.is_none() => {
+                packet_entries = Some(number(&mut cursor, &flag)?);
             }
             "--frames" if frames.is_none() => {
                 let text = cursor.text("value for --frames")?;
@@ -126,11 +133,13 @@ fn inspect_command(mut cursor: ArgCursor) -> Result<()> {
         }
     }
     let max_metadata = max_metadata.unwrap_or(IndexConfig::DEFAULT_METADATA_RECORDS);
+    let packet_entries =
+        packet_entries.unwrap_or(pcap_evidence_index::range::DEFAULT_PACKET_ENTRIES);
     let mut index = RangeIndex::open(
         &directory.join(pcap_evidence_index::build::RANGE_INDEX),
         max_metadata,
     )?;
-    println!("{}", index.json(frames)?.encode());
+    println!("{}", index.json(frames, packet_entries)?.encode());
     Ok(())
 }
 

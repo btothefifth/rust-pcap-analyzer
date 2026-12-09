@@ -93,3 +93,54 @@ fn inspect_holds_at_most_the_metadata_records_it_is_given() {
     let error = String::from_utf8(refused.stderr).unwrap();
     assert!(error.contains("range_index_metadata_records"), "{error}");
 }
+
+#[test]
+fn inspect_prints_at_most_the_packet_entries_it_is_given() {
+    let help = String::from_utf8(pcap_index(&["--help"]).stdout).unwrap();
+    assert!(help.contains("--packet-entries N"), "{help}");
+    let root = scratch!("cli-inspect-entries");
+    let source = root.join("capture.pcap");
+    fs::write(&source, pcap(&connection((A, 40_000), (B, 80), 7, 2))).unwrap();
+    let index = root.join("index");
+    let built = pcap_index(&[
+        "build",
+        text(&source),
+        text(&index),
+        "--object-key",
+        "k",
+        "--object-version",
+        "v",
+    ]);
+    assert_eq!(built.status.code(), Some(0), "{built:?}");
+    let run = fs::read_dir(index.join("runs"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let inspected = pcap_index(&[
+        "inspect",
+        text(&run),
+        "--frames",
+        "1..3",
+        "--packet-entries",
+        "3",
+    ]);
+    assert_eq!(inspected.status.code(), Some(0), "{inspected:?}");
+    assert_eq!(
+        json::document(&inspected.stdout).array_at("packets").len(),
+        3
+    );
+    let refused = pcap_index(&[
+        "inspect",
+        text(&run),
+        "--frames",
+        "1..3",
+        "--packet-entries",
+        "2",
+    ]);
+    assert_eq!(refused.status.code(), Some(4), "{refused:?}");
+    assert!(refused.stdout.is_empty());
+    let error = String::from_utf8(refused.stderr).unwrap();
+    assert!(error.contains("range_index_packet_entries"), "{error}");
+}
