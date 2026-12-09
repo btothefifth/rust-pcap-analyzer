@@ -19,10 +19,11 @@ per-core rate, with no headroom. They are not measurements of a parallel
 deployment.
 
 The conclusion is that a session index cannot reassemble streams or decode every
-field at capture rate on a modest machine. It has to work from headers plus a
-short probe prefix, as the index-driver proposal does, and produce detail on
-demand. This feature measures whether that path is fast enough, and fails the
-plan early if it is not.
+field at capture rate on a modest machine. It has to work from headers, as the
+session index (#6) does, and produce detail on demand. #6 holds no payload and
+has no application protocol probe; if a probe prefix is added, it becomes one
+more bound in the memory ceiling below. This feature measures whether that path
+is fast enough, and fails the plan early if it is not.
 
 `pcap-stream` writes about 79 output bytes per input byte. "Compact" here means
 the index does not reassemble or decode; it does not promise output smaller than
@@ -36,6 +37,23 @@ it read", so the index command needs its own output rule: an upper bound per
 input class, stated with that per-packet cost, not one fraction for every
 workload. A universal "smaller than the input" rule would push the design to
 drop evidence metadata.
+
+For the synthetic gate the bound is a formula over counts the generator knows
+for each fixture, using #6's layouts ([FORMAT](../FORMAT.md), once #6 lands):
+
+- 64 bytes per packet entry and 71 per metadata entry in the range index, plus
+  its header, footer and other trailer fields, which are fixed for a fixture's
+  object identity;
+- 8 bytes per assigned frame in the session frame list;
+- a per-row allowance for each session row and each unassigned-frame row. These
+  rows are NDJSON, and their length depends on scope depth and anomaly names,
+  so `bench check` pins one allowance per fixture class, from that class's
+  fixed scope shape;
+- a fixed allowance for the receipt.
+
+The run fails `bench check` when its published bytes exceed the formula. The
+same counts are checked against the receipt, so a fixture whose sessions or
+frames drift from what the generator intended fails before the size is judged.
 
 ## What disk use means
 
@@ -62,16 +80,39 @@ configured memory budget (64 MiB by default, split across the sorts) before
 they spill, so RSS can legitimately grow across small inputs and still be
 bounded. The evidence is:
 
-- **A documented ceiling:** the configured budgets that hold memory (ledger
-  capacity times its fixed per-session size, probe prefixes, fragment bytes,
-  sort memory) plus the allowances the sort states outside its budget. Peak RSS
-  stays under that sum.
+- **A documented ceiling:** the sum of the bounds in #6's memory table
+  (`docs/index/CONTRACT.md`, "Memory"), each at the run's setting:
+  - the ledger, `--max-sessions` open sessions. A ledger entry has no fixed
+    size: it depends on the session's scope (VLAN tags and tunnel hops), so the
+    ceiling uses the largest entry the fixture's scope shape produces;
+  - provisional FIN positions, `--tcp-provisional-fins` per TCP generation;
+  - predecessor links kept after a ledger cut, at most `--max-sessions`;
+  - fragment payload, `--fragment-bytes` across all tunnel contexts, and one
+    frame-and-time entry per held fragment;
+  - range-index metadata entries, `--metadata-records`;
+  - sort memory, `--sort-memory` (64 MiB by default): a third to each of the
+    three sorts, and later two thirds to the frame-partition check, which runs
+    after the session sorts finish;
+  - what the sort states outside its share: the 8 KiB buffer of each file
+    written, 24 bytes per sort run on disk, and the one-time excess of an item
+    larger than every earlier item of its sort;
+  - the 64 KiB buffer of each file read in sequence.
+
+  The RSS ceiling is that sum plus a process and allocator baseline: the peak
+  RSS of the same binary and settings over a capture with no packets, measured
+  on the same machine. Peak RSS of every run stays under the ceiling.
 - **A plateau:** with budgets set small enough to saturate at MiB-sized inputs,
-  peak RSS stops growing once the fixed buffers are full; the largest inputs
-  measure within a stated tolerance of each other.
+  peak RSS stops growing once the fixed buffers are full. The largest three
+  inputs, each at least twice the one before, measure within 5% of the largest
+  peak RSS of the three. The runs also prove the budgets were reached: the
+  spill traffic recorded above is non-zero for each of the three sorts in each
+  of those inputs, so a flat RSS is not a sort that never filled its share.
 - **Long sessions bounded on their own:** an input where one session holds most
   of the packets, at increasing length, shows that per-session state does not
-  grow with the session.
+  grow with the session. Each run asserts that the long session is still one
+  session record, that its frame list is exactly the frames the generator gave
+  it, and that the ledger cut count is zero, so the measurement is of one long
+  session and not of a session split by a budget.
 
 ## Two paths, two measurements
 
