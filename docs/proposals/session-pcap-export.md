@@ -41,8 +41,10 @@ that interpret them. An export then:
 
 1. resolves the session through the receipt and its sealed artifacts, not
    through search documents, which are a projection;
-2. reads the interface metadata blocks and the listed records by byte range,
-   naming the object version;
+2. reads the listed records and the blocks that interpret them (for PCAPNG,
+   the section header and interface blocks of each record's section; for
+   classic PCAP, the file header) by byte range, naming the version ID of the
+   location read (see range reads below);
 3. checks the response before using any byte: the returned version ID equals
    the requested one, the returned range equals the requested range, and the
    length matches;
@@ -54,20 +56,40 @@ They answer different questions and are never reported as one another:
 
 | Kind | What it establishes | What it does not |
 |---|---|---|
-| **Record verification** (every export and link resolution) | the bytes actually read: the interface blocks and each exported record match the hashes in the range index, from the named version and range | anything about bytes outside the ranges read |
+| **Record verification** (every export and link resolution) | the bytes actually read: the section header and interface blocks and each exported record match the hashes in the range index, from the named version and range | anything about bytes outside the ranges read |
 | **Source-version binding** (once, at index time) | the whole object version hashed to the bound SHA-256 when it was indexed, and the receipt, range index and version binding agree | that the stored bytes are still intact today |
 | **Full-source audit** (an explicit command) | re-reading the whole version today reproduces the bound SHA-256 | nothing more; it costs a full read |
 
-A wrong version, a short or shifted range, a changed timestamp with unchanged
-payload, and a changed interface resolution inside the records read each fail
-record verification. A change elsewhere in the object does not: an export that
-never reads those bytes succeeds, and only an audit finds the change.
+A wrong version or a short or shifted range fails the response check before
+any byte is hashed. A changed timestamp with unchanged payload, a changed
+interface resolution and a changed section header, inside the records and
+blocks read, each fail record verification; a changed section header fails it
+only for the records of that section. A change elsewhere in the object does
+not: an export that never reads those bytes succeeds, and only an audit finds
+the change.
 
-**Quarantine.** When record verification fails, the version is marked
-quarantined in the adapter's store, with the failing record and the reason.
-Every later export or link resolution into that version is refused with
-`source_quarantined` until an audit and an operator decision clear it. A
-successful record verification never upgrades a version to "audited".
+**Read failures and quarantine.** Verifying a record has #6's three outcomes
+(`io`, `truncated`, `source_mismatch`), and only evidence about the stored
+bytes quarantines a version:
+
+- **A failed read is not evidence.** `io`, and every transport failure the
+  response check finds (a short or shifted response, a wrong version ID, a
+  failed `If-Match`, a 5xx, a timeout), fail the export with
+  `source_read_failed` and the cause. Nothing is published, nothing is
+  quarantined, and a retry may succeed.
+- **Different bytes quarantine.** Bytes read from the named version and range
+  that hash differently from the range index are `source_mismatch`.
+- **A shorter object quarantines.** #6's `truncated` is a source that ends
+  before a block the index names. Over a range read, a short response alone is
+  a transport failure. The contradiction is established only when the store
+  reports the object's total length and it differs from the source length in
+  the range index; that quarantines with `source_length_mismatch`.
+
+A quarantined version is marked in the adapter's store with the failing record
+and the reason. Every later export or link resolution into that version is
+refused with `source_quarantined` until an audit and an operator decision
+clear it. A successful record verification never upgrades a version to
+"audited".
 
 What none of these covers: an adversary who can rewrite both the sealed
 artifacts and the receipt. The receipt's storage is the trust anchor, and the
@@ -97,16 +119,28 @@ product docs must say so.
 - **Pinned inputs.** The manifest names its inputs explicitly: for each chain,
   the capture point, epoch, revision, the `cursor_sequence` it resolved at and
   the receipt digests used. A bare revision number is never enough, because a
-  multi-chain query has one per chain. This is the input set #18's
-  **investigation snapshot** pins, and the manifest also lists the sealed
-  artifacts it read, so retention (#9) can keep what it depends on.
+  multi-chain query has one per chain. Next to that receipt subset, the
+  manifest records the digest of the #18 **investigation snapshot** the export
+  was made under (null for an export made directly from a receipt or revision,
+  outside a workspace). The subset alone does not name the snapshot: two
+  snapshots can differ in a committed gap or member the session never touches.
+  A manifest presented under another snapshot is refused with #18's
+  `snapshot_mismatch`. The manifest also lists the sealed artifacts it read,
+  so retention (#9) can keep what it depends on.
 - **Linked export, on request.** `--with-predecessors` also exports the
   session's `possible_predecessor` sessions (after a `chain_gap` or a ledger
   cut), predecessors first, as Arkime's `segments` does. The link between two
   sessions is always a `reconstruction-limiting` boundary.
+- **Several sessions, on request.** An export may name several sessions of one
+  chain revision. Their packets go into one file and one manifest, in capture
+  order, and one replay sees them together. This is what a negative control
+  needs: interfaces the declaration keeps apart must be fed into one replay,
+  because two single-session exports would pass even if replay merged every
+  interface it received. The manifest names each packet's session.
 - IP fragments and tunnel outer packets are written as captured. Packets whose
   session assignment is ambiguous are listed in the manifest and left out unless
-  an explicit flag includes them.
+  an explicit flag includes them. An included one is marked `candidate_only`
+  (see coverage boundary kinds below).
 - **One committed result.** The PCAPNG and its manifest are published together
   through `Staged`, with the manifest staged last as the commit marker. A PCAPNG
   without its manifest is not an export. A failed export publishes nothing.
@@ -114,19 +148,20 @@ product docs must say so.
 ## Replay: the analysis path
 
 Replay is how a selected session gets deep analysis. It runs the existing
-engines over a committed export, with two inputs the manifest supplies
+engines over a committed export, with three inputs the manifest supplies
 **before** reconstruction, then translates the evidence back:
 
 1. export the session (above);
 2. run the existing analyzer over the export file, given the manifest's
-   logical observation scope map and coverage boundaries;
+   logical observation scope map, its coverage boundaries and its
+   `candidate_only` packets;
 3. translate every evidence span through the manifest: the export's frame and
    data offset map to the origin object version, member, member-local section,
    interface and frame, record offset and data offset. The byte range within
    the packet does not change.
 
 Translating events after the analysis cannot recover a field that was never
-reassembled, so neither input is applied afterwards.
+reassembled, so none of these inputs is applied afterwards.
 
 ### Logical observation scope
 
@@ -140,11 +175,19 @@ packet's `Scope`, so flows, reassembly and pairing key on the logical scope.
 VLANs, tunnel paths and endpoints still come from the packet bytes. Without a
 map, every interface is its own scope, which is today's behaviour.
 
+A packet's **packet scope** is its logical observation scope together with
+what the packet bytes add: the SLL2 link interface, the VLAN path and the
+tunnel path. It is #6's scope key with the logical observation scope in place
+of the member-local section and interface. Coverage boundaries apply per
+packet scope, and other notes that mean this combined scope (device
+selection, for example) use this term.
+
 So two members whose interface ordinals or clock metadata differ, but which
 the declaration maps to one logical interface, are written as separate
 physical export interfaces with exact clocks and are reconstructed as one
 scope. Interfaces the declaration keeps apart stay apart, even when their
-traffic looks identical. Evidence references then name the original source
+traffic looks identical; the test that shows this feeds both into one replay
+(several sessions, above). Evidence references then name the original source
 coordinates: object version, member, member-local section, interface and
 frame, never the export's.
 
@@ -157,7 +200,7 @@ engines run, not as an annotation added afterwards:
 |---|---|---|
 | `informational` | nothing changes; the boundary is reported at its position | none implied |
 | `pairing-limiting` | reconstruction may continue across it; no request, response or other pairing joins a unit before it with one after it, and an open request at the boundary ends unpaired, naming the boundary | none implied |
-| `reconstruction-limiting` | every reassembly and pairing context of the scope ends at the boundary as at the end of a capture, and restarts after it as at a midstream start; no stream range, message, field or pair spans it | `unknown`, even when sequence numbers on both sides look contiguous |
+| `reconstruction-limiting` | every reassembly and pairing context of the boundary's packet scope ends at the boundary as at the end of a capture, and restarts after it as at a midstream start; no stream range, message, field or pair spans it | `unknown`, even when sequence numbers on both sides look contiguous |
 
 A reconstruction-limiting boundary is also pairing-limiting. The boundary
 types and their kinds:
@@ -168,9 +211,30 @@ types and their kinds:
 | `midstream_start`: the session's birth is midstream, so earlier requests were not observed | `pairing-limiting` |
 | `chain_gap`, or another chain boundary from #7 | `reconstruction-limiting` |
 | `cut_by_budget`: #6's `ledger_cut` under the opt-in `cut` policy | `reconstruction-limiting` |
-| `fragment_unassigned`: an unassigned fragment with the session's addresses and IP protocol, which may hold its bytes | `reconstruction-limiting` |
+| `fragment_unassigned`: an unassigned fragment whose packet scope, addresses and IP protocol match the session's, or one that cannot be decoded, which may hold its bytes | `reconstruction-limiting` |
 | `ambiguous_excluded`: a packet left out as ambiguous | `reconstruction-limiting` |
 | `session_link`: between a predecessor and its successor in a linked export | `reconstruction-limiting` |
+
+**Fragment candidates.** #6's unassigned rows carry a frame, a reason and a
+detail, but no scope or addresses. So the export reads each candidate: every
+unassigned frame whose reason is a fragment diagnostic (a retired set's, or
+`fragment_set_open_at_member_end`) within the session's frame span, which runs
+from its first frame to its last in every member it spans (to the end of a
+member it continues past, from the start of a member it continues into). Each
+candidate's record is in the range index; the export reads and verifies it like
+the session's records, without writing it, and decodes its link, VLAN, tunnel
+and IP headers. The boundary applies only when the fragment's packet scope,
+addresses and IP protocol match the session's. A candidate that cannot be
+decoded applies the boundary, conservatively. At most `--fragment-candidates`
+are read (one default next to its struct); more refuses the export with
+`export_fragment_candidates`.
+
+**Included ambiguous packets.** A packet excluded as ambiguous is an
+`ambiguous_excluded` boundary. One included by the flag is not a boundary: it
+is marked `candidate_only`, since another session may own it. Replay reports
+every field, message and pair whose evidence spans include its bytes, or that
+is built on such a field or message, as `conditional_on` that packet, never as
+unconditional.
 
 A missing length is stated only between two observed edges of the same
 direction with no reconstruction-limiting boundary between them; otherwise it
@@ -180,8 +244,8 @@ missing member is never mistaken for an idle period.
 **What the export and replay preserve, by construction:**
 
 - **Logical observation scope,** as above.
-- **Scope.** VLANs, tunnel paths and endpoints are in the packet bytes, which
-  are unchanged.
+- **Packet scope.** The link interface, VLANs, tunnel paths and endpoints are
+  in the packet bytes, which are unchanged.
 - **Order.** Member order, then record order within each member: the capture
   order of the session's packets.
 - **Coverage boundaries,** applied by kind during the analysis.
@@ -207,11 +271,11 @@ full-capture run:
 
 Replay output therefore states `analysis_scope: session_replay` and names the
 manifest digest and its analysis identity: the engine build and format
-revision, the analyzer profile digest, and the digests of the scope map and
-boundary list it was given. Where agreement with a full run is claimed, a differential test
-pins it, and every known difference has a test that shows it. A field straddling
-two rotated members decodes once, with spans naming both objects, and no
-payload is carried in the index path.
+revision, the analyzer profile digest, and the digests of the scope map,
+boundary list and `candidate_only` list it was given. Where agreement with a
+full run is claimed, a differential test pins it, and every known difference
+has a test that shows it. A field straddling two rotated members decodes once,
+with spans naming both objects, and no payload is carried in the index path.
 
 ## Input contract
 
@@ -240,9 +304,16 @@ decision:
   A session of N packets scattered through an object can cost N requests. The
   plan therefore coalesces records whose distance is below a bound into one
   range, and reports the request count and the bytes over-read.
-- Each read names the version ID and sends `If-Match` with the ETag recorded at
-  index time, so a replaced object fails with 412 before any byte is used. The
-  response's version ID and content range are checked as well.
+- Reads go through the locator mapping that #9's migration writes
+  (`locator-mapping.v1`, #29). Each read names the current location's version
+  ID and sends `If-Match` with the validator recorded for that location: the
+  ETag recorded at index time for an object never migrated, or the copy's own
+  for a migrated one. A replaced object fails with 412 before any byte is used.
+  The response's version ID and content range are checked as well.
+- Bytes are verified against the original range index, whatever location they
+  were read from, and evidence keeps the original coordinates. The retrieval
+  plan records the location each range was read from; the manifest names only
+  original coordinates, so a migration does not change an export.
 - S3's stored checksums do not replace the per-record hash. Multipart objects
   carry composite or full-object CRC checksums, not the object's SHA-256, and the
   GetObject page does not state checksums for range reads.
