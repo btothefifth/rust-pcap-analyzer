@@ -46,8 +46,11 @@ changed. Its key is a SHA-256, in #13's canonical binary encoding, over every
 input that can change an output byte:
 
 - the session identity and the chain revision (#7);
-- the committed receipt digests of the members the session spans (#6); these
-  also fix the coverage boundaries #8 copies into the export;
+- the committed receipt digests of the members the session spans (#6), and
+  the chain declaration's digest, which fixes the logical observation scope
+  #8 supplies to reconstruction; together these fix the coverage boundaries
+  and their kinds (`informational`, `reconstruction-limiting`,
+  `pairing-limiting`) that #8 applies during replay;
 - export options that change the export (including ambiguous packets);
 - the engine executable's SHA-256 and the profile's configuration digest;
 - each map's identifier, version and SHA-256 (#14);
@@ -57,6 +60,13 @@ A limit that can only make a run fail, never change a successful output (for
 example a maximum output size), is recorded in the envelope but kept out of
 the key, as #6 keeps it out of the run identity.
 
+**Snapshot.** A request comes from one investigation snapshot (#18). The
+chain revision and receipt digests are taken from that snapshot's entry for the
+session's chain, and the engine, profile and maps from its analysis identity.
+The envelope records the snapshot digest; the key leaves it out, so two
+snapshots that share those inputs share one result. A result is valid for any
+snapshot whose entry and analysis identity give the same key.
+
 State is separate: a small `state.json` updated with the existing atomic
 replace. The vocabulary stays the workbench's (`complete`, plus `interrupted`
 after a restart) rather than the roadmap's `completed`.
@@ -65,8 +75,9 @@ after a restart) rather than the roadmap's `completed`.
 
 A result lives at `results/<key>/`. A worker builds it in its own work
 directory and publishes it by rename, with `analysis-manifest.v1` (working id)
-written last: the key, the export manifest digest, the replay output, the
-transaction bundles, and every file's length and SHA-256.
+written last: the key, the export manifest digest, the coverage boundaries
+#8 applied (kind and position), the replay output, the transaction bundles,
+and every file's length and SHA-256.
 
 | Crash after | On restart |
 |---|---|
@@ -102,10 +113,12 @@ not deleted) with `cache_entry_corrupt`, and the job recomputes.
 Executables are registered by the operator and recorded by SHA-256. A job never
 runs an executable it finds in a result, a package or a request.
 
-**Retention.** Eviction removes result directories only. It never touches
-receipts, range indexes or object versions. A result pinned by a case (#19) is
-not evicted unless an explicit policy says so, and the outcome
-(`retained_pinned_by_case` or `released_by_policy`) is recorded.
+**Retention.** Eviction follows #19's retention pins. It removes result
+directories only and never touches receipts, range indexes or object versions.
+A result a retention pin names is kept, with `retained_pinned_by_case`
+recorded; only a recorded release (`released_by_policy`) lets eviction take
+it. An unpinned result is a cache entry: evicting it costs a recompute, never a
+finding.
 
 ## Typed diffs
 
@@ -113,7 +126,9 @@ not evicted unless an explicit policy says so, and the outcome
 JSON text. A field's identity across runs is the session identity, the first
 request record (object version and record offset) and the field path; run
 sequence numbers are not stable. Each row names the old and new evidence
-references and the key inputs that differ.
+references and the key inputs that differ. Each side names its investigation
+snapshot, so a diff between revision R and R+1 is a diff between two named
+snapshots, never between two revision numbers.
 
 | Outcome | When |
 |---|---|
