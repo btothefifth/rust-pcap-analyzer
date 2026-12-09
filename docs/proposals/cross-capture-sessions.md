@@ -203,7 +203,8 @@ differing checkpoint.
   and digest. R stays resolvable by explicit revision from its end record and
   pages, without the cursor. Removing a superseded revision's pages, records
   or artifacts checks #19's retention pins first: a pinned item is kept, and
-  the remover records `retained_pinned_by_case` with the pin's case revision.
+  the remover records `retained_pinned_by_case` with the pin's holder, a case
+  revision or a user-pinned snapshot (#19).
 - **A late member outside the horizon** is indexed as a standalone epoch with
   the reason `late_member_outside_horizon` and is not stitched. R is unchanged.
 
