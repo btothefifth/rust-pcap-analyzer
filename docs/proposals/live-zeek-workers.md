@@ -2,8 +2,10 @@
 
 Design note for the draft pull request of the same name, which holds the
 objectives and acceptance criteria. This feature is **deferred** until offline
-Zeek parity and the compact indexing figures justify a live replacement. When
-it lands, its contract moves into the product docs and this file is deleted.
+Zeek parity and the compact indexing figures justify a live replacement, and
+until the live capture path is qualified (measured rates, drops and mirror loss
+on a real feed). When it lands, its contract moves into the product docs and
+this file is deleted.
 
 ## How Zeek does it, per its documentation
 
@@ -31,8 +33,11 @@ it lands, its contract moves into the product docs and this file is deleted.
   includes the tunnel path with the outer endpoints (`core::tunnel`), so the same
   inner connection mirrored from two sources is two scopes, never silently
   merged ([ADR 0001](../adr/0001-evidence-policy.md) decision 3).
-- Carried state across capture files, once the cross-capture sessions proposal
-  lands. A live worker is the same problem without file boundaries.
+- Session identity across capture files, once the cross-capture sessions
+  proposal lands. That carries header state only; offline deep analysis
+  replays a selected session. A live worker needs protocol state continuously,
+  without file boundaries, so it runs the engines on the live stream with
+  their window budgets and coverage boundaries stated.
 - No notice or intel layer. Correlation is "many-to-many evidence, not
   attribution", and attack labels are a separate identity (decision 7).
 
@@ -43,9 +48,19 @@ it lands, its contract moves into the product docs and this file is deleted.
   outer UDP source port from the inner flow. The fetched AWS pages do not say
   that it does. Either measure it, or put a dispatcher in front that hashes the
   analyzer's own scope key.
-- **Fragments.** A symmetric 5-tuple hash cannot place a non-first IP fragment,
-  which has no ports. A dispatcher must hash fragments by addresses and IP ID, or
-  reassemble first.
+- **Fragments need one decision per datagram.** A symmetric 5-tuple hash cannot
+  place a non-first IP fragment, which has no ports. Hashing port-bearing
+  packets by 5-tuple and later fragments by IP ID, independently, can send one
+  datagram's fragments to different workers. The dispatcher therefore makes one
+  routing decision per datagram, from the first fragment's flow key, and records
+  it in a bounded table keyed by the fragment identity (addresses, protocol and
+  IP ID; for IPv6, the fragment header's identification). Later fragments
+  follow the table. Fragments that arrive before the first are held, within a
+  byte and time budget, until the decision exists. On expiry, or after a
+  dispatcher restart that lost the table, they go to a deterministic fallback
+  worker with an explicit coverage outcome (`fragment_route_unresolved`), and
+  that worker records the datagram as incomplete. Reassembling in the
+  dispatcher is the alternative, at the cost of payload state in the dispatcher.
 - **Mirror loss is outside the host.** AWS drops mirrored traffic first when the
   source exceeds its bandwidth or packet-rate limits ("gives production traffic
   priority"), and per-flow mirroring above 2.5 Gbps is dropped outside placement
