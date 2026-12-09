@@ -42,16 +42,29 @@ that it exits 3 and writes nothing. No gate captures from a real NIC.
   - or keep capturing, drop whole rotation files, and record each dropped file
     as a gap in the chain (sequence number, time range, packet and byte counts).
 
-  Nothing is lost without a record.
+  Every loss is recorded durably before any later capture is published.
 - **Loss records are bounded too.** A bounded spool does not bound the gap
   journal. Consecutive dropped files coalesce into one gap record (first and
-  last sequence number, time range, summed counts), so the journal grows with
-  the number of outages, not the number of files, and it has its own byte
-  bound, reserved apart from the spool. When a loss record cannot be persisted
-  (the journal bound is reached or the write fails), the helper stops capturing
-  and exits with a named status. The loss is then covered by the restart rule
-  below: a gap bounded by the last durably published packet, with counts
-  unavailable. Capture never continues past a loss it could not record.
+  last sequence number, time range, summed counts), and the journal has its own
+  byte bound, reserved apart from the spool. Coalescing extends only a pending
+  gap record, one #7 has not committed. Once #7 has committed a gap record's
+  digest, that record is final, since a changed entry for a committed member
+  would be a new declaration; a later dropped file starts a new gap record. The
+  journal therefore grows with outages and with #7's commits during them, not
+  with files.
+- **A loss that cannot be recorded stops publication.** When a loss record
+  cannot be persisted (the journal bound is reached or the write fails), the
+  helper publishes nothing more and exits with `loss_record_unwritable`. The
+  loss is then covered by the restart rule below. Publication stays stopped
+  while the journal is full or unwritable, across restarts: a restarted helper
+  that cannot write its recovery gap exits again with `loss_record_unwritable`
+  and publishes nothing, and the file it was capturing stays an unpublished
+  temporary file. A test keeps the journal unwritable across one restart:
+  after the failure, neither the failing run nor the restarted one publishes a
+  file or a rotation record, both exit with `loss_record_unwritable`, and once
+  the journal is writable the next restart writes one recovery gap from the
+  last durably published packet's time, with counts unavailable, before its
+  first file is published.
 - **Drop accounting.** Per file: kernel drops, packets dropped by the spool
   policy, and files lost. A capture status output carries the running totals.
 - **Kernel counters reset when read.** Reading `PACKET_STATISTICS` with
@@ -61,10 +74,12 @@ that it exits 3 and writes nothing. No gate captures from a real NIC.
   or it would take counts from a file's interval. The first file's interval
   starts at socket open. The counter structure differs under `TPACKET_V3`; a
   ring changes the code, not the rule.
-- **Crash.** A partial temporary file is never published. On restart, the next
-  sequence number records a gap. Its interval is bounded, not exact: it runs
-  from the last durably published packet's time to the first packet after
-  restart, and the drop counters for that interval are unavailable.
+- **Crash.** A partial temporary file is never published. On restart, the
+  helper writes a recovery gap durably under the next sequence number before it
+  publishes any resumed capture. The gap's interval is bounded, not exact: it
+  runs from the last durably published packet's time to the first packet after
+  restart, and the drop counters for that interval are unavailable. The first
+  resumed file is published only after the gap is synced.
 - **Mirror loss precision.** Mirror skip metrics come from the cloud provider
   per metric period, not per packet or per file. A rotation record lists the
   metric periods that overlap its interval, with their values and the period
@@ -110,17 +125,28 @@ fanout across cores, that decision comes with them.
   The analyzer already decodes VXLAN, but a UDP socket does not deliver the outer
   headers, so the files would record inner frames and the mirror identity would
   move out of the packets.
-- **Decapsulated receive must keep observation scope.** The analyzer's flow
-  scope includes the tunnel path (VNI and outer endpoints), so the same inner
-  connection from two mirror sources is two flows. Inner frames alone lose
-  that. One identity per file is enough only if the file holds one scope, and a
-  listener can receive several mirror sources and VNIs at once. The receive
-  path therefore either declares one logical observation scope (mirror source
-  and VNI) per file and chain, and keeps packets from any other source out of
-  that chain with a count, or preserves the scope per packet (for example one
-  PCAPNG interface per mirror source and VNI). Identical inner tuples arriving
-  from two mirror sources or VNIs must never land in one undistinguished
-  stream.
+- **Decapsulated receive must keep the packet scope.** The analyzer's flow
+  scope is #8's packet scope, which includes the tunnel path (VNI and outer
+  endpoints), so the same inner connection from two mirror sources is two
+  flows. Inner frames alone lose the tunnel path, and a listener can receive
+  several mirror sources and VNIs at once. The receive path therefore binds
+  each (mirror source, VNI) it retains to its own logical interface in #7's
+  chain declaration, and keeps that mapping stable across rotations and
+  restarts; changing it is a new declaration. The distinction then lives in
+  the logical observation scope (capture point, logical interface). One policy
+  is selected per listener:
+  - **retain several:** one PCAPNG interface per retained mirror source and
+    VNI, each mapped to its logical interface;
+  - **retain one:** each file and chain holds one mirror source and VNI, mapped
+    to one logical interface, and packets from any other are rejected and
+    counted per mirror source and VNI in the capture status.
+
+  Identical inner tuples arriving from two mirror sources or VNIs must never
+  land in one undistinguished stream. The test sends identical inner tuples
+  from two mirror sources, and again from two VNIs. Under **retain several**
+  the analyzer reports two flows, on two logical interfaces. Under **retain
+  one** it reports one flow, and the capture status shows the other source's
+  packets as rejected, with their count.
 - **Upload integrity.** A full-object checksum (CRC64NVME, CRC32 or CRC32C) on a
   multipart upload fails completion with `BadDigest` on mismatch
   ([multipart upload](https://docs.aws.amazon.com/AmazonS3/latest/userguide/mpuoverview.html)).
