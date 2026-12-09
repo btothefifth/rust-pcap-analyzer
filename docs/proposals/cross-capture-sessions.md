@@ -72,3 +72,26 @@ source SHA-256, the key, the birth frame and the generation ordinal.
   decision 6).
 - When carried state exceeds its budget, the affected sessions end at an explicit
   boundary with a reason; the run states how many.
+
+## What the external sources add
+
+- **Arrival order is not chain order.** S3 event notifications arrive at least
+  once and unordered
+  ([S3 event notifications](https://docs.aws.amazon.com/AmazonS3/latest/userguide/notification-how-to-event-types-and-destinations.html)),
+  so a member can be announced before its predecessor, or twice. The chain is
+  ordered by declared sequence numbers: member N+1 waits for member N's
+  checkpoint, and a duplicate is a no-op. S3 cannot notify an SQS FIFO queue
+  directly (EventBridge can), and FIFO order holds within a message group, so one
+  group per capture point gives per-chain order
+  ([SQS queue types](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-queue-types.html)).
+- **A member exists only when complete.** An object written by multipart upload
+  cannot be downloaded until the upload completes
+  ([Arkime S3](https://arkime.com/s3)), so indexing lag includes the whole
+  rotation period. A time bound on rotation keeps lag bounded; Arkime's default
+  rotation is by size only.
+- **Arkime splits instead of stitching.** Arkime saves a long connection as
+  linked segments (`maxPackets` default 10000, `tcpSaveTimeout` default 480)
+  ([settings](https://arkime.com/settings)), and its PCAP export returns them
+  together with `segments` set ([API](https://arkime.com/apiv3)). This feature
+  keeps one session across files; the parity comparison has to join Arkime's
+  segments.
