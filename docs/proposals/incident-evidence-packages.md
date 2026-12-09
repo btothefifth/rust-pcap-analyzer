@@ -100,57 +100,105 @@ lists its dependencies by category and states its **case dependency closure**:
 |---|---|---|
 | `cited_records` | the records holding the cited spans, with their range index entries | record verification |
 | `session_records` | every record of the session export the derivation read (#8) | re-running the derivation |
-| `pairing` | the request and response units, the correlator verdict and its pairing basis (`direct_wire_field`, `pairing_read_mapping`, ...) | a paired value or address |
+| `scope_map` | the export's logical observation scope map (#8) | re-running the derivation: reconstruction keys on the logical scope |
+| `pairing` | the request and response units, the correlation key, and the correlator's verdict with its status and reason (`crates/protocols/src/transaction.rs`); for a read, the `read_mapping` the pairing gives | a paired value or address |
 | `conflict` | every captured copy of the overlapping bytes, and the conflict outcome | a value from retransmitted bytes |
-| `coverage` | the export manifest's boundaries with their kinds (`informational`, `reconstruction-limiting`, `pairing-limiting`, #8), committed gaps (#7), and #22's quality view rows for the finding's logical observation scope | an absence or a gap |
+| `coverage` | the export manifest's boundaries with their kinds (`informational`, `reconstruction-limiting`, `pairing-limiting`, #8), committed gaps (#7), and #22's quality view rows for the finding's packet scope | an absence or a gap |
 | `map` | the map's bytes, version and the selection basis (scope, validity) (#14) | an interpretation |
-| `analysis` | the analysis identity from the snapshot: engine SHA-256, profile digest | reproduction |
+| `analysis` | the analysis identity from the snapshot: each executable role's SHA-256, profile digest | reproduction |
+
+A write address read directly from the request (#21's `direct_wire_field`
+basis) needs no pairing, so it adds no `pairing` category; a read address
+through `read_mapping` (#21's `pairing_read_mapping`) does.
+
+Three extension categories apply only when a finding uses them, and a finding
+that does not use one never lists it:
+
+| Category | What it is | Needed for |
+|---|---|---|
+| `annotations` | the operator annotation revision (#23) | a label, role or asset join the finding shows |
+| `correlation` | the clock models and the correlation profile (#27) | a match across sensors |
+| `baseline` | the baseline rules and the frozen anomaly run (#28) | an anomaly |
 
 Each applicable category is `included` (its bytes are in the package),
 `referenced` (named by digest or object version; the receiver must read it) or
 `absent`. The closure is one of:
 
-- **`reproducible`:** every applicable category is included or referenced. The
-  engine executable is always referenced, never packaged, so reproduction
-  still needs it registered on the receiver (#20); without it the result is
-  `reproduction_unavailable`, not a failure of the case.
+- **`reproducible_offline`:** every applicable category is `included`. The
+  engine executables are the one exception: they are always referenced, never
+  packaged, so reproduction still needs them registered on the receiver
+  (#20); without them the result is `reproduction_unavailable`, not a failure
+  of the case. The receiver needs nothing else from the workspace or the
+  object store.
+- **`reproducible_with_sources`:** every applicable category is `included` or
+  `referenced`, and at least one is only `referenced`. The receiver must read
+  each referenced item (an object version, a receipt, a #20 result) to
+  re-derive the finding; one it cannot read is reported `unavailable` for
+  that finding.
 - **`selected_records`:** only `cited_records` are present. The receiver can
   verify the selected records' bytes and the derived digests. It cannot
   re-derive the pairing, conflict outcome, map choice or coverage, and the
   verification result says so per finding.
 
+**The range index and `cited_records`.** `cited_records` is `included` only
+when both the records and the range index that binds their hashes are in the
+package. Above the range index inclusion limit the index is left out: the
+records are still included, the index binding is reported
+`not_checkable_in_package`, and `cited_records` counts as `referenced`, so the
+finding's closure is at most `reproducible_with_sources`.
+
 The verifier recomputes each finding's closure from the inventory. A manifest
-that claims `reproducible` while an applicable category is absent is refused
-with `closure_claim_unsupported`, naming the category. A self-contained export
-defaults to `reproducible`; `selected_records` is an explicit choice, for
-example to keep a package small.
+that claims `reproducible_offline` while an applicable category is only
+referenced or absent, or `reproducible_with_sources` while one is absent, is
+refused with `closure_claim_unsupported`, naming every category that breaks the
+claim. A self-contained export defaults to `reproducible_offline`, or
+`reproducible_with_sources` when the range index is left out; a
+references-only export is at most `reproducible_with_sources`.
+`selected_records` is an explicit choice, for example to keep a package
+small.
 
 ## Retention pins
 
-Several deleters act on a workspace: #20's cache eviction, #9's search
-compaction and superseded-index removal, #7's retention of superseded
-revisions, source cleanup of object versions, and case deletion. They follow
-one rule, owned here because a retained case is what they must not break.
+Several deleters act on evidence in a workspace: #20's cache eviction, #7's
+retention of superseded revisions, source cleanup of object versions, and case
+deletion. They follow one rule, owned here because a retained case is what
+they must not break. Cleanup removes whole items (an object version, a
+superseded revision's pages and records, a #20 result); it never removes
+single records from a capture.
 
-- **A retention pin** is a create-only record held by a case revision. It names
-  the case's investigation snapshot and every dependency its findings list as
-  `included` or `referenced` at export: object versions, version bindings,
-  receipts, range indexes and checkpoints (#6, #7), the superseded revision
-  they belong to, replay results by key (#20), map versions (#14) and the
-  annotation revision (#23).
+- **A retention pin** (`retention-pin.v1`, working id) is a create-only record
+  with one holder: a case revision, or a workspace snapshot that a user pinned
+  (#18 "Lifetime", #9's evidence retention).
+  - A case revision's pin names the case's investigation snapshot and every
+    dependency its findings list as `included` or `referenced` at export:
+    object versions, version bindings, receipts, range indexes, checkpoints
+    and history pages (#6, #7), the superseded revision they belong to, export
+    manifests with their scope maps (#8), replay results by key (#20), map
+    versions (#14), and, when a finding uses them, the annotation revision
+    (#23), the clock models and correlation profile (#27), and the baseline
+    rules and frozen run (#28).
+  - A snapshot pin names the snapshot and what its entries and analysis
+    identity reach: the receipts, range indexes, checkpoints, history pages
+    and object versions of each entry, the map versions and the annotation
+    revision.
 - **Every deleter checks pins first.** A pinned item is kept and the outcome
-  `retained_pinned_by_case` is recorded with the pin's case revision. Source
-  cleanup of a pinned object version is refused with `pinned_by_case`.
-- **Projections are not pinned.** A search projection, transaction projection
-  or quality view is disposable; a case resolves through receipts and sealed
-  artifacts, never through search documents (#8, #9). Compaction may remove or
-  merge any projection. A package carries the quality view rows a finding
-  cites as its own members. A pinned query that needs a projection rebuilds it
-  from the pinned inputs, and #9's projection manifest says whether a rebuilt
-  projection represents the same input set.
-- **Release is explicit.** Only a recorded case retention action releases a
-  pin (`released_by_policy`), listing the dependencies it unpinned. If a later
-  deletion removes one of them, verifying that case revision reports
+  `retained_pinned_by_case` is recorded with the pin's holder (the case
+  revision or the pinned snapshot). Source cleanup of a pinned object version
+  is refused with `pinned_by_case`.
+- **Projections are not pinned.** A search projection, transaction projection,
+  quality view or topology is disposable; a case resolves through receipts
+  and sealed artifacts, never through search documents (#8, #9). #9's
+  compaction and superseded-index removal touch only projections, so they
+  check no pins and record nothing about them; they cannot reach pinned
+  evidence. A package carries the quality view rows a finding cites as its
+  own members. A pinned query that needs a projection rebuilds it from the
+  pinned inputs, and the projection's manifest (#9's per chain for session
+  search, or a derived projection's own, #18) says whether a rebuilt
+  projection represents the same inputs.
+- **Release is explicit.** Only a recorded retention action
+  (`retention-release.v1`, working id) releases a pin, with the outcome
+  `released_by_policy` and the dependencies it unpinned. If a later deletion
+  removes one of them, verifying that case revision reports
   `dependency_missing` with the item and downgrades its closure; it never
   silently loses a dependency.
 - **Packages are independent.** A self-contained package carries its
