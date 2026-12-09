@@ -51,7 +51,10 @@ Two consequences matter:
   no "incomplete field" to point at.
 
 No status is upgraded by a later layer, and there is no confidence number
-(decision 8).
+(decision 8). In the coverage vocabulary of the session export proposal, the
+layer-1 statuses `missing`, `conflicting` and `truncated` come from
+reconstruction-limiting boundaries, and the layer-3 statuses `unpaired` and
+`ambiguous` from pairing-limiting ones.
 
 ## Evidence references
 
@@ -83,7 +86,46 @@ A bundle is a graph of references. A span resolves to bytes and checks its
 hash. A derived reference resolves to its inputs, and re-running the named
 producer at the named version and profile over them reproduces its output
 digest. Notices, summaries and register interpretations all cite these
-references.
+references. A bundle built in the investigator workspace names the
+investigation snapshot it was read from (local workspace proposal), so the same
+selection over changed inputs is visibly a different snapshot.
+
+### What a check establishes
+
+Every resolution or verification result has one of three outcomes, and names
+its basis:
+
+- `verified`, `contradicted`, or `unavailable`. **Unavailable** means the check
+  could not be made: the source object is not reachable, the register map is
+  missing, or the producer version named by a derived reference cannot be run
+  here. It is never reported as `contradicted`, and never as `verified`, and it
+  names which input was unavailable.
+- The **basis** says what was compared: `stored_bundle` (equality with the
+  value stored in the bundle), `source_records` (span bytes re-read from the
+  current source and checked against their hashes), or `reproduced_derivation`
+  (the named producer re-run over its inputs, reproducing the output digest).
+  `verified` on the stored bundle alone says nothing about the source; a reader
+  sees which check was made.
+
+### Resolution limits
+
+Request-size limits on the server do not bound resolution: one small bundle can
+name deep chains of derived references, many witnesses, or one input shared by
+many references. Resolution therefore has its own end-to-end limits, each with
+a default and each reported by name when reached:
+
+- reference depth;
+- witnesses per byte range, and references per bundle;
+- total source bytes read;
+- derivation re-runs (a reference that appears more than once is resolved once,
+  by digest, so a shared input costs one re-run, not one per path to it);
+- rendered output bytes.
+
+A reference that does not decode, has an unknown version, or has a digest that
+does not match its encoding is `malformed_reference` with the reason. A limit
+reached is `limit_exceeded` naming the limit. Neither returns a partial result
+labelled as resolved. This is a finite contract at one boundary, not a general
+graph framework.
 
 ## Citations and claims
 
@@ -95,7 +137,8 @@ references.
 - **Claim verifier (narrow).** For claims that can be checked mechanically, a
   typed schema states the field reference, the asserted value and the asserted
   support status. The verifier compares them with the bundle and reports
-  `verified` or `contradicted`. Free text is never verified.
+  `verified`, `contradicted` or `unavailable`, with its basis, as above. Free
+  text is never verified.
 
 ## Fixtures that already exist
 
