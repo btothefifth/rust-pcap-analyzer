@@ -81,6 +81,53 @@ One rule, used by this proposal and extended unchanged by the cross-capture one:
   interfaces, VLANs and tunnels, and it repeats when a tuple is reused, so it is
   never part of the identity.
 
+### Finalizing identities in one pass
+
+The source SHA-256 is known only at EOF, and rows are streamed long before
+that. The pass therefore never needs the final identity:
+
+- During the pass a session is named by its **local key**: (member sequence,
+  birth frame). The birth frame is a unique packet of the member, so the key is
+  unique within the chain, and it is all a row records.
+- Session records are written as sessions close, also under the local key, with
+  their scope key and counts. Nothing is held back for EOF.
+- At EOF the member's SHA-256 is bound (as the stream engine binds its
+  provisional run). Finalization then streams the closed-session file and the
+  row file through the bounded external sort, keyed by local key, and computes
+  each identity on the way: it is a pure function of constants, the bound
+  SHA-256, the birth frame and the scope key, all of which the session record
+  carries. A merge join attaches the identity to each row as the sorted output
+  is written.
+- Memory stays at the sort budget. Nothing is rewritten in place, and an aborted
+  run publishes neither the local keys nor the identities.
+
+Sessions born in an earlier member already have final identities: that
+member's SHA-256 was bound when it committed, and the checkpoint carries them.
+
+## Fragments
+
+Non-initial IP fragments carry no ports, so they cannot be attributed by tuple.
+The index reuses the core's fragment reassembly instead of keeping its own:
+
+- `core::pipeline` reassembles fragments per tunnel path, within the core's
+  fragment limits (sets, fragments per set, frame lifetime, contexts), and in
+  any arrival order. A completed datagram reaches the observer as an `Arrival`
+  whose `packets` lists every contributing fragment. The index assigns all of
+  them to the datagram's session at that moment, including fragments that
+  arrived before the first.
+- A fragment's row is written when its fate is known: at completion (assigned)
+  or when the core reports the set incomplete, evicted or reset (unassigned,
+  with that diagnostic as the reason). Pending rows are bounded by the core's
+  fragment limits, which already hold those fragments' bytes.
+- Encapsulation scope and identifier reuse are the core's: contexts are per
+  tunnel path, and a reused fragment identifier starts a new set once the old
+  one completes or expires.
+- A set still open at the end of a member is reported incomplete there. The
+  index carries no fragment bytes across a rotation, so its fragments stay
+  unassigned with the reason `fragment_set_open_at_member_end`, and any later
+  fragments of the same datagram in the next member are unassigned the same
+  way. Both members' receipts count them.
+
 ## Design sketch
 
 A fourth driver next to snapshot, stream and history: an index driver whose
@@ -145,6 +192,7 @@ Every cutoff is reported. None silently changes an identity.
 | Ledger full, opt-in policy `cut` | the oldest idle session ends; a later packet of the same connection starts a new identity at a midstream birth, with a `possible_predecessor` link | both records say `coverage: cut_by_budget` with the frame | search shows both; export and replay say coverage is partial; parity counts a budget split, not a defect |
 | Probe prefix budget, or the probe cannot decide | unchanged | unchanged | protocol is `undecided` with the reason; a protocol filter does not match it unless asked; replay can still decode |
 | Capability: a link type, encapsulation or record the index cannot attribute | none | the packet's row says `unassigned` with the reason; counts per member in the receipt | no session export includes it; the coverage statement lists the counts |
+| Fragment set incomplete, evicted, reset, or open at a member boundary | none for those fragments | rows `unassigned` with the core's diagnostic or `fragment_set_open_at_member_end`; counted per member | no session export includes them; the coverage statement lists the counts |
 | Row file or sort budget | none | run fails, nothing published | nothing |
 | Source budget | none | refused before reading | nothing |
 
