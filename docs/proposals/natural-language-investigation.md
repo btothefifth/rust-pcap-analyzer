@@ -15,8 +15,13 @@ is still a proposal.
   changes that, so the statement changes in the same commit.
 - **Citation resolver and claim verifier: designed, not built.** #13 specifies
   `evidence-ref.v1`, a resolver whose best result is `citations_resolved`
-  (never `verified`), and a verifier that reports `verified` or `contradicted`
-  for typed `{reference, asserted_value, asserted_status}` claims about a field.
+  (never `verified`), and a verifier for typed
+  `{reference, asserted_value, asserted_status}` claims about a field. Each
+  check names its `basis` (`stored_bundle`, `source_records` or
+  `reproduced_derivation`) and has one of three outcomes: `verified`,
+  `contradicted` or `unavailable`, which names the missing dependency.
+  `malformed_reference` and `limit_exceeded` are request failures, not
+  outcomes: a failed request reports no outcome for any reference.
 - **Query, replay jobs, cases, quality, timelines: designed, not built.** #21
   (`search-result.v1`), #20 (`replay-job.v1`), #19 (`case-manifest.v1`), #22
   (`quality-view.v1`) and #24 (`process-timeline.v1`). The query that exists is
@@ -101,18 +106,44 @@ artifact, never from the prose. Each claim gets two independent statuses:
 | Check | Applies to | Outcomes |
 |---|---|---|
 | Citation resolution (#13 resolver) | every prose span | `resolved`, `uncited`, `unresolvable`, `out_of_scope`, `revision_mismatch`, `profile_mismatch`, `source_unavailable` |
-| Typed check (#13 verifier, extended) | typed claims only | `verified`, `contradicted`, `not_typed` |
+| Typed check (#13 verifier, extended) | typed claims only | `verified`, `contradicted` or `unavailable`, each with its `basis`; `not_typed` for a claim with no typed form |
 
 - `revision_mismatch`: the reference belongs to a revision outside the
   snapshot's input revision set. It is not re-resolved against the current one.
 - `profile_mismatch`: a derived reference's producer profile digest differs
   from the pinned profile.
-- `source_unavailable`: a references-only case (#19) lacks the bytes. Bytes
-  that fail their hash are a resolver failure instead.
+- `source_unavailable`: a references-only case (#19) lacks the bytes; #13's
+  `source_records` check reports the same case as `unavailable`. Bytes that
+  fail their hash are not `source_unavailable`: the `source_records` check is
+  `contradicted`, naming the hash #13 reports.
+
+**Bases.** The adapter names the bases it asks for, and the answer records
+each basis's outcome on its own, as #13 reports it. With none named, #13 checks
+`stored_bundle` and says so; `verified` there says nothing about the source,
+and the label shows the basis. `unavailable` names the missing dependency: for
+`source_records` the object version, its range index or a failed source read;
+for `reproduced_derivation` the producer version that cannot run here, or the
+register map. It is never shown as `contradicted` or `verified`.
+
+**Request failures.** Model citations are untrusted input. A reference that
+does not decode, has an unknown version or has a digest that does not match
+its encoding fails with `malformed_reference`. One whose resolution reaches a
+#13 limit, such as `reference_depth`, fails with `limit_exceeded`, naming the
+limit. Each claim is checked in its own #13 request, so a failure marks that
+claim with the failure and no outcome, and leaves the other claims' checks
+unchanged. A failed request is never shown as `unresolvable`, `contradicted`
+or `unavailable`.
 
 A fabricated sentence citing a real field is `resolved` and `not_typed`, shown
 as **citation-resolved only**. A typed claim with a wrong value is
 `contradicted`. Free text is never `verified`.
+
+**In a case.** An answer saved into a #19 case is a non-authoritative case
+note. It is never a finding: it has no case dependency closure, and case
+verification makes no closure claim for it. The case revision's retention pin
+holds it only as a note, keeping the answer's own bytes. A dependency that
+only its citations name is not pinned, so re-checking a saved answer after
+that dependency is removed gives `unavailable`, never a changed finding.
 
 The typed claims go past #13's first scope (its open decision 4): a pairing
 status and reason, and a coverage count. When nothing matches, the answer says
@@ -121,11 +152,14 @@ as partial, never as "none occurred".
 
 ## Release scope
 
-The assistant is an extension. The first local release ships without it, and
-none of that release's acceptance tests calls the adapter. The native tests
-here run with no model (`fake` or none), so they never need weights, an API
-key or a provider. Local-model evaluation (profile B) and hosted providers are
-qualified separately and are not a prerequisite for the first release.
+The first local release is the roadmap's M0 plus M1 on profile A: #17's path,
+the #18 workspace, #19 case packages, and #20 pinned replay and diff. M2 (#21
+to #24) builds on it and does not gate it. The assistant is M3, an extension:
+the first local release ships without it, and none of that release's
+acceptance tests calls the adapter. The native tests here run with no model
+(`fake` or none), so they never need weights, an API key or a provider.
+Local-model evaluation (profile B) and hosted providers are qualified
+separately and are not a prerequisite for the first release.
 
 ## Providers and the data boundary
 
