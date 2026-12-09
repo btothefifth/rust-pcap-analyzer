@@ -74,3 +74,33 @@ version.
   probe status as it is (`candidate`, `ambiguous`, `unsupported`).
 - UDP sessions have no close. Their boundary is the existing idle rule in frames;
   a missing timestamp never creates a time expiry.
+
+## What the external sources add
+
+- **File sizes.** Arkime's capture rotates at `maxFileSizeG`, default 12 (GB),
+  and by size only unless `maxFileTimeM` is set
+  ([Arkime settings](https://arkime.com/settings)). The index's source budget
+  defaults to 1 GiB, so files of that size need an explicit `--source-bytes`; the
+  budget rule itself stays ([ADR 0003](../adr/0003-budgets.md)).
+- **Compressed objects.** Arkime's S3 writer compresses PCAP with zstd by default
+  before upload ([Arkime S3](https://arkime.com/s3)), and Security Onion's
+  Suricata PCAP can be lz4-compressed
+  ([full packet capture](https://docs.securityonion.net/en/3/main/full-packet-capture/)).
+  The analyzer reads only uncompressed PCAP and PCAPNG and has no third-party
+  dependencies, so a compressed capture needs decompressing before the index
+  driver, outside the analyzer. Range export then needs an uncompressed copy or
+  a block index.
+- **Join key.** Malcolm links Zeek and Arkime records by Community ID
+  (`network.community_id`) ([Malcolm and Arkime](https://cisagov.github.io/Malcolm/docs/arkime.html)),
+  and Corelight appends it to `conn.log` to pivot to packets
+  ([Smart PCAP](https://corelight.com/platform/smart-pcap)). A session record
+  should carry it as a join key. Community ID leaves out VLANs, interfaces and
+  tunnels, so it is never the record's identity.
+- **Duplicate triggers.** S3 event notifications arrive at least once, can be
+  duplicated and are not ordered
+  ([S3 event notifications](https://docs.aws.amazon.com/AmazonS3/latest/userguide/notification-how-to-event-types-and-destinations.html)).
+  The receipt key makes a duplicate run a verified no-op, including when two
+  runs for the same key start together.
+- **Closest analogue.** Arkime can "index only the session metadata (SPI data)
+  and skip saving PCAP" ([Arkime](https://arkime.com/index)). This index does
+  that, with every packet reference bound to a capture hash.
