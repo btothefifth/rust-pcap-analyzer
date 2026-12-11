@@ -1,4 +1,6 @@
 mod build;
+mod chain;
+mod chain_scope;
 mod cli;
 mod community_id;
 mod crash;
@@ -8,5 +10,6 @@ mod probe;
 mod range;
 mod reuse;
 mod revision;
+mod rotation;
 mod support;
 mod tracker;

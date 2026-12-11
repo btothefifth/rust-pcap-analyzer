@@ -1,5 +1,9 @@
 # Session index contract
 
+For a declared rotation, see [sessions across files](CHAIN.md) and the
+[cursor contract](CURSOR.md). The single-file format remains independent.
+
+
 `pcap-index build` reads one sealed capture once and publishes compact session
 records for it: one record per TCP generation, UDP, ICMP or SCTP session, the
 frames of each, the frames that belong to none, and a range index that lets a

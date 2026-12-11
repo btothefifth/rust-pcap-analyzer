@@ -1,6 +1,9 @@
 //! Advisory classification of the first contiguous bytes in each direction.
 //! Session ownership has already been decided when this code runs.
-use pcap_evidence_core::{json::Json, wire::TcpSegment};
+use crate::config::{IndexCodec, IndexEncoder};
+use pcap_evidence_core::{
+    codec::Decoder, json::Json, tcp::FlowKey, wire::TcpSegment, Error, ErrorCode, Result,
+};
 use pcap_evidence_protocols::{ProbeInput, ProbeResult, ProbeTransport, ProtocolId};
 
 /// Largest input any built-in probe needs: a DNP3 link header, 250 user
@@ -130,6 +133,117 @@ impl ProbeState {
                 "short_datagram"
             },
         );
+    }
+
+    pub(crate) fn encode(&self, e: &mut IndexEncoder) -> Result<()> {
+        for prefix in &self.directions {
+            match prefix {
+                Prefix::Start => e.u8(0),
+                Prefix::Reading { origin, bytes, .. } => {
+                    e.u8(1);
+                    e.u32(*origin);
+                    e.bytes(bytes)?;
+                }
+                Prefix::Matched(ids) => {
+                    e.u8(2);
+                    e.u8(ids.len() as u8);
+                    for id in ids {
+                        e.text(id.as_str())?;
+                    }
+                }
+                Prefix::Stopped(reason) => {
+                    e.u8(3);
+                    e.text(reason)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Recompute tentative matches from the bounded prefix. A decided probe
+    /// carries only the protocol names or stop reason, never its input.
+    pub(crate) fn decode(
+        d: &mut Decoder<'_, IndexCodec>,
+        protocol: u8,
+        key: &FlowKey,
+        limit: usize,
+    ) -> Result<Self> {
+        let start = d.position();
+        let invalid = || {
+            Error::new(
+                ErrorCode::InvalidIndex,
+                start as u64,
+                "checkpoint_probe",
+                "invalid probe state",
+            )
+        };
+        let mut state = Self::default();
+        for (i, prefix) in state.directions.iter_mut().enumerate() {
+            *prefix = match d.u8()? {
+                0 => Prefix::Start,
+                1 if protocol == 6 => {
+                    let origin = d.u32()?;
+                    let bytes = d.bytes(limit.saturating_sub(1))?;
+                    let (source, destination) = if i == 0 {
+                        (key.a, key.b)
+                    } else {
+                        (key.b, key.a)
+                    };
+                    let matches = if bytes.is_empty() {
+                        Vec::new()
+                    } else {
+                        let (ids, pending) = classify(ProbeInput {
+                            transport: ProbeTransport::Tcp,
+                            source_port: source.port,
+                            destination_port: destination.port,
+                            prefix: bytes,
+                        });
+                        if !pending {
+                            return Err(invalid());
+                        }
+                        ids
+                    };
+                    Prefix::Reading {
+                        origin,
+                        bytes: {
+                            let mut prefix = Vec::with_capacity(limit);
+                            prefix.extend_from_slice(bytes);
+                            prefix
+                        },
+                        matches,
+                    }
+                }
+                2 if matches!(protocol, 6 | 17) => {
+                    let count = usize::from(d.u8()?);
+                    if !(1..=ProtocolId::ALL.len()).contains(&count) {
+                        return Err(invalid());
+                    }
+                    let mut ids = Vec::new();
+                    for _ in 0..count {
+                        let id = ProtocolId::from_name(&d.text(32)?).ok_or_else(invalid)?;
+                        if ids.last().is_some_and(|&last| id <= last) {
+                            return Err(invalid());
+                        }
+                        ids.push(id);
+                    }
+                    Prefix::Matched(ids)
+                }
+                3 if matches!(protocol, 6 | 17) => {
+                    let reason = match d.text(32)?.as_str() {
+                        "midstream" if protocol == 6 => "midstream",
+                        "sequence_gap" if protocol == 6 => "sequence_gap",
+                        "conflicting_prefix" if protocol == 6 => "conflicting_prefix",
+                        "short_datagram" if protocol == 17 => "short_datagram",
+                        "probe_budget" => "probe_budget",
+                        "no_match" => "no_match",
+                        _ => return Err(invalid()),
+                    };
+                    Prefix::Stopped(reason)
+                }
+                _ => return Err(invalid()),
+            };
+        }
+        Ok(state)
     }
 
     pub(crate) fn json(&self, protocol: u8) -> Json {

@@ -12,6 +12,8 @@
 //! frames. The tracker ignores generations past the idle horizon, so ending
 //! the whole tuple leaves every later decision unchanged; ending only some of
 //! its generations would not.
+mod checkpoint;
+
 use crate::build::scope_key;
 use crate::community_id::{community_id, icmp_ports, Ports};
 use crate::config::{IndexConfig, LedgerFull};
@@ -33,6 +35,10 @@ pub enum End {
         frame: u64,
     },
     CaptureEnd,
+    /// A segment at a rotation. The session remains in the ledger.
+    MemberEnd,
+    /// An explicit break in a chain, such as a missing member.
+    ChainBoundary,
 }
 
 impl End {
@@ -42,12 +48,14 @@ impl End {
             Self::IdleFrames => "idle_frames",
             Self::LedgerCut { .. } => "ledger_cut",
             Self::CaptureEnd => "capture_end",
+            Self::MemberEnd => "member_end",
+            Self::ChainBoundary => "chain_boundary",
         }
     }
 }
 
 /// One session. Its local key is its birth frame: the frame that started
-/// it, unique within the member.
+/// it, unique within the capture or chain.
 #[derive(Clone, Debug)]
 pub struct Session {
     pub birth_frame: u64,
@@ -72,6 +80,7 @@ pub struct Session {
     /// Packets that this session and at least one other could each own, left
     /// unassigned and naming every candidate.
     pub ambiguous_frames: u64,
+    pub(crate) ambiguous_in_member: bool,
     /// The earliest frame of those packets. A fragment of an ambiguous unit
     /// can precede the session's own first frame.
     pub ambiguous_first_frame: Option<u64>,
@@ -81,8 +90,11 @@ pub struct Session {
     /// re-check that data against the SYN; the ledger keeps no data and
     /// cannot, so decisions for this session may differ from the tracker's.
     pub late_syn_after_data: bool,
-    extent_seen: [bool; 2],
-    /// The session that a ledger cut ended on this tuple before this one began.
+    /// The first stream extent in this member started beyond the carried
+    /// frontier in at least one direction.
+    pub rotation_gap: bool,
+    rotation_pending: [bool; 2],
+    /// The session that a ledger cut or chain boundary ended on this tuple.
     pub predecessor: Option<u64>,
     pub end: End,
 }
@@ -193,6 +205,39 @@ impl Ledger {
         self.sessions.len()
     }
 
+    pub(crate) fn sessions(&self) -> impl Iterator<Item = &Session> {
+        self.sessions.values()
+    }
+
+    /// Birth identities still needed to resolve sessions and links later.
+    pub(crate) fn live_births(&self) -> BTreeSet<u64> {
+        self.sessions()
+            .flat_map(|s| std::iter::once(s.birth_frame).chain(s.predecessor))
+            .chain(self.cut.values().copied())
+            .collect()
+    }
+
+    /// Start a new member. An ACK alone does not settle the question of
+    /// continuity. Each direction waits for its own first stream extent.
+    pub(crate) fn mark_rotation(&mut self) {
+        // Audit passes the ledger directly between members. Its receipt
+        // counters must start afresh just as they do on checkpoint resume.
+        self.cuts = 0;
+        self.forgotten_predecessors = 0;
+        self.peak_sessions = self.sessions.len();
+        for session in self.sessions.values_mut() {
+            if let Some(state) = &session.tcp {
+                // A direction first seen in the new member has no prior
+                // sequence to compare, even if its SYN precedes the data.
+                let origins = state.syn_observed();
+                let extents = state.extent_observed();
+                session.rotation_pending = std::array::from_fn(|i| origins[i] || extents[i]);
+            }
+            session.rotation_gap = false;
+            session.ambiguous_in_member = false;
+        }
+    }
+
     /// Sessions that left the ledger since the last call.
     pub fn take_ended(&mut self) -> Vec<Session> {
         std::mem::take(&mut self.ended)
@@ -219,9 +264,17 @@ impl Ledger {
 
     /// End every session left, at the end of the capture.
     pub fn finish(&mut self) -> Result<()> {
+        self.end_all(End::CaptureEnd)
+    }
+
+    pub(crate) fn boundary(&mut self) -> Result<()> {
+        self.end_all(End::ChainBoundary)
+    }
+
+    fn end_all(&mut self, end: End) -> Result<()> {
         let ids: Vec<u64> = self.tuples.keys().copied().collect();
         for id in ids {
-            self.end_tuple(id, End::CaptureEnd)?;
+            self.end_tuple(id, end)?;
         }
         Ok(())
     }
@@ -234,7 +287,9 @@ impl Ledger {
         }
         let ident = (tuple.protocol, tuple.key);
         self.ids.remove(&ident);
-        if let (End::LedgerCut { .. }, Some(&latest)) = (end, tuple.sessions.last()) {
+        if let (End::LedgerCut { .. } | End::ChainBoundary, Some(&latest)) =
+            (end, tuple.sessions.last())
+        {
             if self.cut.insert(ident.clone(), latest).is_none() {
                 self.cut_order.push_back(ident);
                 if self.cut_order.len() > self.max_sessions {
@@ -324,32 +379,8 @@ impl Ledger {
         if self.sessions.contains_key(&unit.frame) {
             return Err(invariant("birth_frame"));
         }
-        let id = match self.ids.get(&ident) {
-            Some(&id) => id,
-            None => {
-                let id = self.next_tuple;
-                self.next_tuple += 1;
-                self.ids.insert(ident.clone(), id);
-                self.tuples.insert(
-                    id,
-                    Tuple {
-                        protocol: ident.0,
-                        key: ident.1.clone(),
-                        sessions: Vec::new(),
-                        last_frame: unit.frame,
-                        last_ns: None,
-                    },
-                );
-                self.by_frame.insert((unit.frame, id));
-                id
-            }
-        };
         let birth = unit.frame;
-        self.tuples
-            .get_mut(&id)
-            .ok_or_else(|| invariant("tuple"))?
-            .sessions
-            .push(birth);
+        let id = self.add_birth(&ident, birth)?;
         self.sessions.insert(
             birth,
             Session {
@@ -366,10 +397,12 @@ impl Ledger {
                 first_frame: unit.first_frame,
                 last_frame: unit.last_frame,
                 ambiguous_frames: 0,
+                ambiguous_in_member: false,
                 ambiguous_first_frame: None,
                 tcp,
                 late_syn_after_data: false,
-                extent_seen: [false; 2],
+                rotation_pending: [false; 2],
+                rotation_gap: false,
                 probe: ProbeState::default(),
                 predecessor,
                 end: End::CaptureEnd,
@@ -379,14 +412,50 @@ impl Ledger {
         Ok(id)
     }
 
+    fn add_birth(&mut self, ident: &(u8, FlowKey), birth: u64) -> Result<u64> {
+        let id = match self.ids.get(ident) {
+            Some(&id) => id,
+            None => {
+                let id = self.next_tuple;
+                self.next_tuple += 1;
+                self.ids.insert(ident.clone(), id);
+                self.tuples.insert(
+                    id,
+                    Tuple {
+                        protocol: ident.0,
+                        key: ident.1.clone(),
+                        sessions: Vec::new(),
+                        last_frame: birth,
+                        last_ns: None,
+                    },
+                );
+                self.by_frame.insert((birth, id));
+                id
+            }
+        };
+        self.tuples
+            .get_mut(&id)
+            .ok_or_else(|| invariant("tuple"))?
+            .sessions
+            .push(birth);
+        Ok(id)
+    }
+
     fn count(&mut self, birth: u64, direction: usize, unit: &Unit) -> Result<()> {
         let s = self
             .sessions
             .get_mut(&birth)
             .ok_or_else(|| invariant("session"))?;
-        s.packets[direction] += unit.packets;
-        s.bytes[direction] += unit.payload_bytes;
-        s.packets_without_timestamp += unit.untimed;
+        s.packets[direction] = s.packets[direction]
+            .checked_add(unit.packets)
+            .ok_or_else(|| Error::limit("index_packets"))?;
+        s.bytes[direction] = s.bytes[direction]
+            .checked_add(unit.payload_bytes)
+            .ok_or_else(|| Error::limit("index_payload_bytes"))?;
+        s.packets_without_timestamp = s
+            .packets_without_timestamp
+            .checked_add(unit.untimed)
+            .ok_or_else(|| Error::limit("index_packets"))?;
         s.first_frame = s.first_frame.min(unit.first_frame);
         s.last_frame = s.last_frame.max(unit.last_frame);
         if let Some(first) = unit.first_ns {
@@ -448,7 +517,11 @@ impl Ledger {
                         .sessions
                         .get_mut(&birth)
                         .ok_or_else(|| invariant("session"))?;
-                    s.ambiguous_frames += unit.packets;
+                    s.ambiguous_in_member = true;
+                    s.ambiguous_frames = s
+                        .ambiguous_frames
+                        .checked_add(unit.packets)
+                        .ok_or_else(|| Error::limit("index_packets"))?;
                     s.ambiguous_first_frame = Some(
                         s.ambiguous_first_frame
                             .map_or(unit.first_frame, |f| f.min(unit.first_frame)),
@@ -471,8 +544,12 @@ impl Ledger {
             .tcp
             .as_mut()
             .ok_or_else(|| invariant("tcp_generation"))?;
-        if segment.syn() && !state.syn_observed()[direction] && session.extent_seen[direction] {
+        if segment.syn() && !state.syn_observed()[direction] && state.extent_observed()[direction] {
             session.late_syn_after_data = true;
+        }
+        if session.rotation_pending[direction] && segment.contributes_stream_extent() {
+            session.rotation_pending[direction] = false;
+            session.rotation_gap |= state.starts_beyond_frontier(direction, segment);
         }
         state.record(
             direction,
@@ -490,9 +567,11 @@ impl Ledger {
                  --tcp-provisional-fins allows",
             ));
         }
-        session.extent_seen[direction] |= segment.contributes_stream_extent();
         session.probe.tcp(direction, segment, self.max_probe_bytes);
-        self.ordinal += 1;
+        self.ordinal = self
+            .ordinal
+            .checked_add(1)
+            .ok_or_else(|| Error::limit("index_tcp_ordinal"))?;
         self.count(birth, direction, unit)?;
         self.touch(id, unit.frame, unit.time)?;
         Ok(Outcome::Assigned(birth))

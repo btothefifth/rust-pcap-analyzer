@@ -342,6 +342,52 @@ def collect() -> dict[str, dict]:
                     "pcap-index", ["inspect", str(directory), "--frames", "1..2"], scrub
                 )
 
+        # Preserve original record bytes on both sides of a rotation. A gap
+        # first closes the old session, then a late delivery repairs it.
+        raw = (ROOT / "fixtures/semantics/modbus_fc23_split.pcap").read_bytes()
+        cut = 24
+        for _ in range(4):
+            cut += 16 + struct.unpack_from("<I", raw, cut + 8)[0]
+        sources = scratch / "members"
+        sources.mkdir()
+        (sources / "1.pcap").write_bytes(raw[:cut])
+        declaration = scratch / "chain.json"
+        declaration.write_text(
+            json.dumps(
+                {
+                    "schema": "pcap-evidence.capture-chain.v1",
+                    "header": {
+                        "capture_point": "tap",
+                        "epoch": "07" * 32,
+                        "interfaces": [{"id": 12, "link_type": 1, "name": None}],
+                    },
+                    "members": [
+                        {
+                            "sequence": n,
+                            "object": {"store": "local", "key": "rotation", "version": str(n)},
+                            "expected_sha256": None,
+                            "mappings": [{"section": 0, "interface": 0, "logical": 12}],
+                        }
+                        for n in (1, 2)
+                    ],
+                }
+            ),
+            encoding="utf-8",
+        )
+        directory = scratch / "chain"
+        chain = [str(declaration), str(directory)]
+        cases["index/chain/first"] = run("pcap-index", ["chain", *chain, str(sources)], scrub)
+        cases["index/chain/gap"] = run(
+            "pcap-index", ["chain-gap", *chain, "2", "5", "5"], scrub, directory
+        )
+        (sources / "2.pcap").write_bytes(raw[:24] + raw[cut:])
+        cases["index/chain/repaired"] = run(
+            "pcap-index", ["repair-chain", *chain, str(sources), "2"], scrub, directory
+        )
+        cases["index/chain/verified"] = run(
+            "pcap-index", ["verify-chain", *chain, str(sources)], scrub
+        )
+
         for capture in core + history:
             name = case_name(capture)
             workspace = scratch / "history" / name

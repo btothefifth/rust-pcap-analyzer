@@ -5,7 +5,9 @@
 //! text with the encoding of the value it must hold, and the reader keeps text
 //! spans rather than decoding values. It accepts only what the encoder writes:
 //! one object, no whitespace outside strings, no duplicate keys, a bounded
-//! depth, and nothing after the object.
+//! depth, and nothing after the object. Hand-authored declarations share
+//! the parser with a separate entry point permitting JSON whitespace and
+//! limiting both object width and the total number of values.
 use pcap_evidence_core::{Error, ErrorCode, Result};
 use std::ops::Range;
 
@@ -29,14 +31,25 @@ fn bad(message: &'static str) -> Error {
 
 impl<'a> Receipt<'a> {
     pub fn parse(text: &'a str) -> Result<Self> {
+        Self::parse_object(text, None)
+    }
+
+    pub(crate) fn declaration(text: &'a str, max_values: usize) -> Result<Self> {
+        Self::parse_object(text, Some(max_values))
+    }
+
+    fn parse_object(text: &'a str, remaining: Option<usize>) -> Result<Self> {
         let mut p = Parser {
             bytes: text.as_bytes(),
             at: 0,
+            remaining,
         };
+        p.whitespace();
         if p.peek() != Some(b'{') {
             return Err(bad("a receipt is one JSON object"));
         }
         let (_, root) = p.value(0)?;
+        p.whitespace();
         if p.at != p.bytes.len() {
             return Err(bad("text follows the receipt object"));
         }
@@ -46,6 +59,10 @@ impl<'a> Receipt<'a> {
     /// The exact text of the member at `path`: object keys, and array
     /// positions as decimal numbers.
     pub fn raw(&self, path: &str) -> Result<&'a str> {
+        Ok(&self.text[self.find(path)?.0])
+    }
+
+    fn find(&self, path: &str) -> Result<(Range<usize>, &Node)> {
         let mut node = &self.root;
         let mut span = 0..self.text.len();
         for step in path.split('.') {
@@ -65,7 +82,14 @@ impl<'a> Receipt<'a> {
             span = range.clone();
             node = child;
         }
-        Ok(&self.text[span])
+        Ok((span, node))
+    }
+
+    pub(crate) fn array_len(&self, path: &str) -> Result<usize> {
+        match self.find(path)?.1 {
+            Node::Array(items) => Ok(items.len()),
+            _ => Err(bad("a member is not an array")),
+        }
     }
 
     /// The keys of the object at `path` ("" for the receipt itself), in order.
@@ -73,18 +97,7 @@ impl<'a> Receipt<'a> {
         let node = if path.is_empty() {
             &self.root
         } else {
-            let mut node = &self.root;
-            for step in path.split('.') {
-                node = match node {
-                    Node::Object(members) => members
-                        .iter()
-                        .find(|(key, _, _)| key == step)
-                        .map(|(_, _, child)| child),
-                    _ => None,
-                }
-                .ok_or_else(|| bad("a receipt member is missing"))?;
-            }
-            node
+            self.find(path)?.1
         };
         match node {
             Node::Object(members) => Ok(members.iter().map(|(k, _, _)| k.as_str()).collect()),
@@ -96,11 +109,20 @@ impl<'a> Receipt<'a> {
 struct Parser<'b> {
     bytes: &'b [u8],
     at: usize,
+    remaining: Option<usize>,
 }
 
 impl Parser<'_> {
     fn peek(&self) -> Option<u8> {
         self.bytes.get(self.at).copied()
+    }
+
+    fn whitespace(&mut self) {
+        if self.remaining.is_some() {
+            while matches!(self.peek(), Some(b' ' | b'\t' | b'\n' | b'\r')) {
+                self.at += 1;
+            }
+        }
     }
 
     fn expect(&mut self, byte: u8) -> Result<()> {
@@ -116,22 +138,36 @@ impl Parser<'_> {
         if depth > MAX_DEPTH {
             return Err(bad("the receipt nests too deeply"));
         }
+        if let Some(n) = &mut self.remaining {
+            *n = n
+                .checked_sub(1)
+                .ok_or_else(|| Error::limit("chain_declaration_values"))?;
+        }
+        self.whitespace();
         let start = self.at;
         let node = match self.peek() {
             Some(b'{') => {
                 self.at += 1;
+                self.whitespace();
                 let mut members: Vec<(String, Range<usize>, Node)> = Vec::new();
                 if self.peek() == Some(b'}') {
                     self.at += 1;
                 } else {
                     loop {
+                        // Cap the duplicate check before scanning an arbitrary object.
+                        if self.remaining.is_some() && members.len() == 5 {
+                            return Err(bad("too many declaration fields"));
+                        }
+                        self.whitespace();
                         let key = self.key()?;
+                        self.whitespace();
                         if members.iter().any(|(k, _, _)| *k == key) {
                             return Err(bad("a receipt object repeats a key"));
                         }
                         self.expect(b':')?;
                         let (range, child) = self.value(depth + 1)?;
                         members.push((key, range, child));
+                        self.whitespace();
                         match self.peek() {
                             Some(b',') => self.at += 1,
                             Some(b'}') => {
@@ -146,12 +182,14 @@ impl Parser<'_> {
             }
             Some(b'[') => {
                 self.at += 1;
+                self.whitespace();
                 let mut items = Vec::new();
                 if self.peek() == Some(b']') {
                     self.at += 1;
                 } else {
                     loop {
                         items.push(self.value(depth + 1)?);
+                        self.whitespace();
                         match self.peek() {
                             Some(b',') => self.at += 1,
                             Some(b']') => {

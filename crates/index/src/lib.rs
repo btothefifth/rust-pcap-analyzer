@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
-//! Indexes one sealed capture into compact session records.
+//! Indexes sealed captures into compact session records. A declared
+//! [chain] carries session identities across file rotations.
 //!
 //! One pass reads the capture through the shared packet walk and keeps a
 //! fixed-size ledger of open sessions; nothing in it decodes an application
@@ -8,6 +9,7 @@
 //! belong to none, and a receipt that binds them to the source bytes and the
 //! settings that shaped them. See [`mod@build`] for the layout.
 pub mod build;
+pub mod chain;
 pub mod community_id;
 pub mod config;
 pub mod ledger;
