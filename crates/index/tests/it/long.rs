@@ -243,3 +243,33 @@ fn a_repeated_syn_keeps_an_extent_beyond_half_the_sequence_space() {
     let indexed = run(&root, "resyn", &pcap(&frames), &config).unwrap();
     one_session(&indexed, frames.len());
 }
+
+#[test]
+fn a_retransmission_half_a_sequence_space_behind_still_belongs_to_the_session() {
+    let root = scratch!("half-wrap");
+    let mut cfg = config("v1");
+    cfg.max_stream_span = (1 << 30) - 1;
+    let mut frames = vec![tcp(C, S, 1000, 0, SYN, b"")];
+    for offset in [0, 1 << 30, (1 << 31) - 1, 0] {
+        frames.push(tcp(C, S, 1001 + offset, 0, PSH_ACK, &[42]));
+    }
+    let indexed = run(&root, "half", &pcap(&frames), &cfg).unwrap();
+    one_session(&indexed, frames.len());
+}
+
+#[test]
+fn a_retransmission_cannot_extend_the_frontier_by_more_than_the_span() {
+    let root = scratch!("false-progress");
+    let mut cfg = config("v1");
+    cfg.max_stream_span = 1 << 29;
+    let mut frames = vec![tcp(C, S, 1000, 0, SYN, b"")];
+    let offsets = (0..=4).map(|k| k << 29).chain([(1 << 31) + 1, 0, 3 << 30]);
+    for offset in offsets {
+        frames.push(tcp(C, S, 1001 + offset, 0, PSH_ACK, &[42]));
+    }
+    let indexed = run(&root, "late", &pcap(&frames), &cfg).unwrap();
+    assert_eq!(
+        indexed.reasons(),
+        [(9, "sequence_outside_known_generations".to_owned())]
+    );
+}

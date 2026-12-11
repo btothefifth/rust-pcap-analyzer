@@ -152,9 +152,12 @@ impl UnretainedHeader {
             && self.syn_isn.zip(self.ack).is_none_or(|(_, ack)| {
                 flow.state.acknowledges_syn(1 - self.direction, ack) != Some(false)
             })
-            && flow
-                .state
-                .admits_stream_start(self.direction, self.sequence, SequenceWindow::Anchor)
+            && flow.state.admits_stream_start(
+                self.direction,
+                self.sequence,
+                SequenceWindow::Anchor,
+                0,
+            )
     }
 
     pub(super) fn candidate(&self, flow: &Flow, max_span: i64) -> Option<HeaderCandidate> {

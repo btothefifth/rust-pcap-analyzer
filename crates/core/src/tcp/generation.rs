@@ -181,8 +181,13 @@ fn forward(sequence: u32, origin: u32) -> u64 {
 impl Flow {
     fn record(&mut self, input: &Input) {
         let ordinal = input.arrival.ordinal;
-        self.state
-            .record(input.direction, &input.segment, input.when, ordinal);
+        self.state.record(
+            input.direction,
+            &input.segment,
+            input.when,
+            ordinal,
+            i64::MAX,
+        );
     }
 }
 
@@ -270,12 +275,15 @@ impl GenerationState {
 
     /// Record a segment the generation now owns. `ordinal` is the segment's
     /// position among the segments the driver recorded, in capture order.
+    /// Use the same span as in `decide` for a moving frontier. The fixed
+    /// anchor tracker never uses the frontier for ownership.
     pub fn record(
         &mut self,
         direction: usize,
         segment: &TcpSegment,
         when: Option<i128>,
         ordinal: usize,
+        max_span: i64,
     ) {
         if segment.syn() {
             let first_syn = self.syn[direction].is_none();
@@ -308,9 +316,14 @@ impl GenerationState {
                     });
                 }
                 Some(f) => {
+                    // An old retransmission can look like a large positive
+                    // step after half a turn. Only advance from a reachable
+                    // start, including a segment overlapping the frontier.
                     if let Ok(step @ 1..) = sequence_delta(end, f.sequence) {
-                        f.sequence = end;
-                        f.advanced = f.advanced.saturating_add(step as u64);
+                        if step.saturating_sub(segment.payload.len() as i64) <= max_span {
+                            f.sequence = end;
+                            f.advanced = f.advanced.saturating_add(step as u64);
+                        }
                     }
                 }
             }
@@ -388,17 +401,20 @@ impl GenerationState {
     }
 
     /// Whether `sequence` lies at or after the direction's SYN origin. Under a
-    /// frontier window it is measured from the frontier, which may lie more
-    /// than half the sequence space past the origin.
+    /// frontier window the unsigned distance from the origin stays defined
+    /// even for a retransmission exactly half a turn behind the frontier.
     pub(super) fn admits_stream_start(
         &self,
         direction: usize,
         sequence: u32,
         window: SequenceWindow,
+        max_span: i64,
     ) -> bool {
         self.syn[direction].is_none_or(|isn| match (window, self.frontier[direction]) {
-            (SequenceWindow::Frontier, Some(f)) => sequence_delta(sequence, f.sequence)
-                .is_ok_and(|delta| i128::from(f.advanced) + i128::from(delta) >= 0),
+            (SequenceWindow::Frontier, Some(f)) => {
+                u64::from(sequence.wrapping_sub(isn.wrapping_add(1)))
+                    <= f.advanced.saturating_add(max_span.max(0) as u64)
+            }
             _ => sequence_delta(sequence, isn.wrapping_add(1)).is_ok_and(|delta| delta >= 0),
         })
     }
@@ -455,7 +471,12 @@ impl GenerationState {
 
     fn plausible(&self, direction: usize, segment: &TcpSegment, rules: &OwnershipRules) -> bool {
         (!segment.contributes_stream_extent()
-            || self.admits_stream_start(direction, segment.data_sequence(), rules.window))
+            || self.admits_stream_start(
+                direction,
+                segment.data_sequence(),
+                rules.window,
+                rules.max_stream_span,
+            ))
             && self.sequence_plausible(
                 direction,
                 segment.data_sequence(),

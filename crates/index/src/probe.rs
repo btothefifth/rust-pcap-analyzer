@@ -19,9 +19,20 @@ enum Prefix {
     Reading {
         origin: u32,
         bytes: Vec<u8>,
+        matches: Vec<ProtocolId>,
     },
     Matched(Vec<ProtocolId>),
     Stopped(&'static str),
+}
+
+impl Prefix {
+    fn decided(matches: Vec<ProtocolId>, reason: &'static str) -> Self {
+        if matches.is_empty() {
+            Self::Stopped(reason)
+        } else {
+            Self::Matched(matches)
+        }
+    }
 }
 
 impl ProbeState {
@@ -32,13 +43,19 @@ impl ProbeState {
             *prefix = Prefix::Reading {
                 origin: seq,
                 bytes: Vec::new(),
+                matches: Vec::new(),
             };
         }
         let payload = segment.payload.data();
         if payload.is_empty() {
             return;
         }
-        let Prefix::Reading { origin, bytes } = prefix else {
+        let Prefix::Reading {
+            origin,
+            bytes,
+            matches,
+        } = prefix
+        else {
             if matches!(prefix, Prefix::Start) {
                 *prefix = Prefix::Stopped("midstream");
             }
@@ -46,7 +63,7 @@ impl ProbeState {
         };
         let at = seq.wrapping_sub(*origin) as usize;
         let Some(tail) = bytes.get(at..) else {
-            *prefix = Prefix::Stopped("sequence_gap");
+            *prefix = Prefix::decided(std::mem::take(matches), "sequence_gap");
             return;
         };
         let shared = tail.len().min(payload.len());
@@ -72,9 +89,13 @@ impl ProbeState {
             destination_port: segment.destination.port,
             prefix: contiguous,
         };
-        if let Some(result) = classify(input, limit) {
-            *prefix = result;
-        } else if bytes.is_empty() {
+        let (found, pending) = classify(input);
+        if !pending || contiguous.len() == limit {
+            *prefix = Prefix::decided(found, if pending { "probe_budget" } else { "no_match" });
+            return;
+        }
+        *matches = found;
+        if bytes.is_empty() {
             bytes.reserve_exact(limit);
             bytes.extend_from_slice(&new[..take]);
         }
@@ -98,7 +119,17 @@ impl ProbeState {
             destination_port: destination,
             prefix: &data[..limit.min(data.len())],
         };
-        *prefix = classify(input, limit).unwrap_or(Prefix::Stopped("short_datagram"));
+        let (found, pending) = classify(input);
+        *prefix = Prefix::decided(
+            found,
+            if !pending {
+                "no_match"
+            } else if data.len() >= limit {
+                "probe_budget"
+            } else {
+                "short_datagram"
+            },
+        );
     }
 
     pub(crate) fn json(&self, protocol: u8) -> Json {
@@ -112,7 +143,12 @@ impl ProbeState {
                         reason = Some(*why);
                     }
                 }
-                Prefix::Reading { bytes, .. } if !bytes.is_empty() => {
+                Prefix::Reading {
+                    bytes,
+                    matches: ids,
+                    ..
+                } if !bytes.is_empty() => {
+                    matches.extend_from_slice(ids);
                     reason = Some("incomplete_prefix");
                 }
                 _ => {}
@@ -139,7 +175,7 @@ impl ProbeState {
 }
 
 /// Wait for all plausible probes before declaring a unique match.
-fn classify(input: ProbeInput<'_>, limit: usize) -> Option<Prefix> {
+fn classify(input: ProbeInput<'_>) -> (Vec<ProtocolId>, bool) {
     let mut matches = Vec::new();
     let mut pending = false;
     for id in ProtocolId::ALL {
@@ -149,11 +185,5 @@ fn classify(input: ProbeInput<'_>, limit: usize) -> Option<Prefix> {
             ProbeResult::NeedMore { .. } => pending = true,
         }
     }
-    if pending {
-        (input.prefix.len() == limit).then_some(Prefix::Stopped("probe_budget"))
-    } else if matches.is_empty() {
-        Some(Prefix::Stopped("no_match"))
-    } else {
-        Some(Prefix::Matched(matches))
-    }
+    (matches, pending)
 }

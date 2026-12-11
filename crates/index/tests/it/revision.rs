@@ -29,6 +29,10 @@ const REVISIONS: &[(u32, &str)] = &[
         4,
         "2acc81a908360dd3fc3c77ad55217d36cd5be58db6dc8979bc160078bbea2d7c",
     ),
+    (
+        5,
+        "2acc81a908360dd3fc3c77ad55217d36cd5be58db6dc8979bc160078bbea2d7c",
+    ),
 ];
 
 /// The receipt's members but `run`, `format_revision` and `implementation`,

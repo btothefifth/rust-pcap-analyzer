@@ -13,7 +13,7 @@
 //! the whole tuple leaves every later decision unchanged; ending only some of
 //! its generations would not.
 use crate::build::scope_key;
-use crate::community_id::{community_id, Ports};
+use crate::community_id::{community_id, icmp_ports, Ports};
 use crate::config::{IndexConfig, LedgerFull};
 use crate::probe::ProbeState;
 use pcap_evidence_core::tcp::{
@@ -52,7 +52,8 @@ impl End {
 pub struct Session {
     pub birth_frame: u64,
     pub protocol: u8,
-    /// The scope and the canonical endpoint pair (`a` <= `b`).
+    /// The scope and endpoint pair, ordered by sender for one-way ICMP,
+    /// otherwise canonical (`a` <= `b`).
     pub key: FlowKey,
     /// The direction of the unit that started the session: 0 from `a`.
     pub initiator: usize,
@@ -473,7 +474,13 @@ impl Ledger {
         if segment.syn() && !state.syn_observed()[direction] && session.extent_seen[direction] {
             session.late_syn_after_data = true;
         }
-        state.record(direction, segment, unit.time, ordinal);
+        state.record(
+            direction,
+            segment,
+            unit.time,
+            ordinal,
+            self.rules.max_stream_span,
+        );
         if state.provisional_fins() > self.max_provisional_fins {
             return Err(Error::new(
                 ErrorCode::LimitExceeded,
@@ -526,7 +533,17 @@ impl Ledger {
         ports: Ports,
         unit: &Unit,
     ) -> Result<Outcome> {
-        let (key, direction) = FlowKey::new(scope, source, destination);
+        let (key, direction) = match ports {
+            Ports::Icmp { kind, code } if icmp_ports(protocol, kind, code).2 => (
+                FlowKey {
+                    scope,
+                    a: source,
+                    b: destination,
+                },
+                0,
+            ),
+            _ => FlowKey::new(scope, source, destination),
+        };
         let ident = (protocol, key);
         let existing = self
             .ids

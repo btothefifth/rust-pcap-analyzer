@@ -52,7 +52,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 /// build never reuses a run an incompatible revision wrote; a change that
 /// alters no output leaves it, and every published run, alone.
 /// `tests/it/revision.rs` pins a fixed corpus's outputs to it.
-pub const FORMAT_REVISION: u32 = 4;
+pub const FORMAT_REVISION: u32 = 5;
 /// The build that wrote a run, recorded for provenance; not part of the run key.
 pub const IMPLEMENTATION: &str = concat!("pcap-evidence-index/", env!("CARGO_PKG_VERSION"));
 pub const RANGE_INDEX: &str = "range-index.bin";

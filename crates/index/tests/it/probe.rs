@@ -88,3 +88,28 @@ fn separate_directions_can_disagree_and_udp_datagrams_stay_separate() {
     assert_eq!(s[2].str_at("application_probe.reason"), "short_datagram");
     assert!(s[2].array_at("application_probe.candidates").is_empty());
 }
+
+#[test]
+fn a_complete_match_survives_an_incomplete_alternative() {
+    let root = scratch!("index-probe-overlap");
+    // The transaction ID also starts an IEC 104 frame of length 34.
+    let mut bytes = modbus::adu(0x6820, 1, &[3, 1, 1, 0, 2]);
+    let mut frames = opening();
+    frames.push(tcp(C, S, 101, 201, PSH_ACK, &bytes));
+    let mut cfg = config("v1");
+    for (name, limit) in [("eof", 292), ("limit", bytes.len())] {
+        cfg.max_probe_bytes = limit;
+        let indexed = run(&root, name, &pcap(&frames), &cfg).unwrap();
+        let session = &indexed.sessions[0];
+        assert_eq!(session.str_at("application_probe.status"), "candidate");
+        assert_eq!(session.str_at("application_probe.candidates[0]"), "modbus");
+    }
+    let first = bytes.len();
+    bytes.resize(34, 0);
+    frames.push(tcp(C, S, 101 + first as u32, 201, PSH_ACK, &bytes[first..]));
+    let indexed = run(&root, "both", &pcap(&frames), &config("v1")).unwrap();
+    assert_eq!(
+        indexed.sessions[0].str_at("application_probe.status"),
+        "ambiguous"
+    );
+}

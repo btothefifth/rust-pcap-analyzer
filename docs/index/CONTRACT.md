@@ -245,8 +245,8 @@ A session's identity is a SHA-256 over, in the index's canonical encoding
 3. the epoch: the source SHA-256 (a lone capture is its own epoch);
 4. the birth: member `0`, the member's source SHA-256, and the birth frame;
 5. the scope key: transport protocol, section, interface, link interface,
-   VLANs, tunnel hops (as `TunnelHop::encode` writes them) and the canonical
-   endpoint pair.
+   VLANs, tunnel hops (as `TunnelHop::encode` writes them) and the endpoint pair.
+   One-way ICMP keeps the sender first. Other pairs sort by endpoint.
 
 Two sessions cannot share a birth frame, so an identity is unique within its
 capture point and stable across re-runs over the same bytes. It needs the
@@ -315,7 +315,8 @@ matches give `ambiguous`. With no matches, a short prefix, a missing SYN,
 a discontinuity or an exhausted probe budget can leave the probe `undecided`.
 An unsupported transport or a definite nonmatch gives `unsupported`.
 A session with one positive direction and one undecided direction still
-reports the positive candidate. Replay must validate the original bytes.
+reports the positive candidate. A complete match also survives when a second
+probe still needs bytes at EOF or at the prefix limit. Replay must validate the original bytes.
 
 Session records are capture-derived observations. They do not establish what
 an endpoint did, and a session that ends at the end of a capture says nothing

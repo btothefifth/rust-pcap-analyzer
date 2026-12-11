@@ -614,3 +614,27 @@ fn every_output_setting_changes_the_profile_and_budgets_do_not() {
     budgets.max_metadata_records += 1;
     assert_eq!(digest(&budgets), digest(&base));
 }
+
+#[test]
+fn a_one_way_icmp_type_keeps_the_sender_even_when_type_equals_code() {
+    let root = scratch!("index-icmp-direction");
+    let frames = [
+        icmp(A, B, 3, 3),
+        icmp(B, A, 3, 3),
+        icmp(A, B, 3, 3),
+        icmp(A, B, 8, 0),
+        icmp(B, A, 0, 0),
+    ];
+    let indexed = run(&root, "icmp", &pcap(&frames), &config("v1")).unwrap();
+    assert_eq!(indexed.partition(), [vec![1, 3], vec![2], vec![4, 5]]);
+    for (i, (from, to)) in [(A, B), (B, A)].into_iter().enumerate() {
+        let id = community_id(
+            0,
+            from.into(),
+            to.into(),
+            1,
+            Ports::Icmp { kind: 3, code: 3 },
+        );
+        assert_eq!(indexed.sessions[i].str_at("community_id"), id);
+    }
+}

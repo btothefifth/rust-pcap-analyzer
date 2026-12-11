@@ -229,9 +229,11 @@ use the `core::codec` encoding:
 integers little-endian at their width, byte strings and text as a `u32` length
 followed by the bytes, an optional `u32` as a presence byte and the value,
 endpoints and tunnel hops as `Endpoint::encode` and `TunnelHop::encode` write
-them. In format revision 4, the profile includes `max_probe_bytes` as a
+them. Since format revision 4, the profile includes `max_probe_bytes` as a
 `u64` immediately after `max_stream_span`. The profile contributes to the
 run key. The probe budget does not enter a session identity.
+Revision 5 keeps the sender first for one-way ICMP, corrects ownership
+after half a TCP sequence turn and retains complete probe matches at cutoff.
 
 ## Analysis report additions
 
