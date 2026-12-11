@@ -222,3 +222,53 @@ pub fn historical(store: &impl Store, header: Digest, revision: u64, member: u32
     let p = read_page(store, header, root, last, number, count)?;
     Ok(p.entries[((member - 1) % PAGE_SIZE) as usize])
 }
+
+/// Complete, ordered inputs of one committed revision. The first
+/// `last_page.number * PAGE_SIZE` members are sealed history, followed by
+/// the cursor tail and the current head. No pending entries are included.
+pub struct History {
+    pub last_page: Option<(u32, Digest)>,
+    pub entries: Vec<Entry>,
+}
+
+impl<T> Snapshot<T> {
+    pub(crate) fn history(&self, store: &impl Store, max_members: u32) -> Result<History> {
+        let branch = &self.state.current;
+        let count = branch.next - 1;
+        if count > max_members {
+            return Err(Error::limit("projection_members"));
+        }
+        let mut entries = Vec::new();
+        entries
+            .try_reserve_exact(count as usize)
+            .map_err(|_| Error::limit("projection_members"))?;
+        entries.extend(branch.head);
+        entries.extend(branch.tail.iter().rev().copied());
+        let mut page = branch.last;
+        while let Some(last) = page {
+            let p = read_page(
+                store,
+                self.state.header,
+                branch.root,
+                last,
+                last.number,
+                PAGE_SIZE,
+            )?;
+            entries.extend(p.entries.into_iter().rev());
+            page = p.previous;
+        }
+        entries.reverse();
+        if entries.len() != count as usize
+            || entries
+                .iter()
+                .enumerate()
+                .any(|(i, e)| e.member as usize != i + 1)
+        {
+            return Err(invalid("history_member"));
+        }
+        Ok(History {
+            last_page: branch.last.map(|p| (p.number, p.digest)),
+            entries,
+        })
+    }
+}

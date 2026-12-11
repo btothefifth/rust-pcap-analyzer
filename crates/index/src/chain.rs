@@ -68,6 +68,14 @@ impl Worker<'_> {
     pub fn entry(&self) -> Entry {
         self.prepared.entry
     }
+    /// Sealed output for a staging consumer. It is outside committed history
+    /// until this worker wins its cursor comparison.
+    pub fn prepared_directory(&self) -> Result<PathBuf> {
+        self.chain
+            .restore(self.prepared.entry, self.prepared.predecessor, true)?;
+        Ok(self.chain.path(self.prepared.entry))
+    }
+
     pub fn commit(self) -> Result<bool> {
         self.chain
             .restore(self.prepared.entry, self.prepared.predecessor, true)?;
@@ -94,6 +102,15 @@ pub struct Pinned<'a> {
 impl Pinned<'_> {
     pub fn sequence(&self) -> u64 {
         self.view.sequence()
+    }
+
+    /// The active history at this exact cursor generation. Projection writers
+    /// can pin the page frontier and copy the unsealed entries before a repair.
+    pub fn active_history(&self, max_members: u32) -> Result<cursor::History> {
+        if self.revision != self.view.revision() {
+            return Err(bad("cursor_revision"));
+        }
+        self.view.history(&self.chain.store, max_members)
     }
 
     pub fn members(&self) -> u32 {

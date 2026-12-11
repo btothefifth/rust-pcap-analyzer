@@ -163,7 +163,8 @@ pub fn build_with_hook(
     build_expected(source, root, config, hook, None)
 }
 
-pub(crate) fn build_expected(
+/// Build or reuse a run only if its input matches the supplied SHA-256.
+pub fn build_expected(
     source: &Path,
     root: &Path,
     config: &IndexConfig,

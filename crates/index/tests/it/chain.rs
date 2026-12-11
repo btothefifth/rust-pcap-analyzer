@@ -378,3 +378,77 @@ fn birth_identity(first: &[u8]) -> String {
     bytes(&mut id, &scope);
     hex::encode(&sha256::digest(&id))
 }
+
+#[test]
+fn active_history_pins_the_page_seal_and_ordered_gap_tail_across_repair() {
+    let root = scratch!("active-history");
+    let mut cfg = config("projection");
+    cfg.max_source_bytes = 64 << 10;
+    cfg.max_work_bytes = 2 << 20;
+    cfg.sort_memory_bytes = 128 << 10;
+    cfg.max_sessions = 16;
+    cfg.max_metadata_records = 16;
+    let chain = Chain::open(&root, declaration(67), cfg).unwrap();
+    let mut expected = Vec::new();
+    for n in 1..=66 {
+        let worker = chain.prepare_gap(n, 1, 1).unwrap();
+        expected.push(worker.entry());
+        assert!(worker.commit().unwrap());
+    }
+    let pinned = chain.pin(1, None).unwrap();
+    assert_eq!(
+        pinned.active_history(65).err().unwrap().field,
+        "projection_members"
+    );
+    let original = pinned.active_history(66).unwrap();
+    assert_eq!(original.entries, expected);
+    let page = root
+        .join("chains")
+        .join(hex::encode(&sha256::digest(b"tap")))
+        .join(hex::encode(&[7; 32]))
+        .join("r1-page-1");
+    let mut bytes = fs::read(&page).unwrap();
+    let seal = bytes[bytes.len() - 32..].try_into().unwrap();
+    assert_eq!(original.last_page, Some((1, seal)));
+    let tail = &original.entries[64..];
+    assert_eq!(tail.len(), 2);
+    assert!(tail.iter().all(|e| e.status == Status::Gap));
+
+    assert!(chain.prepare_gap(67, 1, 1).unwrap().commit().unwrap());
+    let late = root.write("late.pcap", CAPTURE);
+    let result = chain
+        .repair(65, RepairLimits::default(), |m| {
+            assert_eq!(m.sequence, 65);
+            let pending = chain.pin(1, None)?.active_history(67)?;
+            assert_eq!(&pending.entries[..66], expected);
+            Ok(Some(late.clone()))
+        })
+        .unwrap();
+    assert!(matches!(result, RepairResult::Switched(2)));
+    let current = chain.pin(2, None).unwrap().active_history(67).unwrap();
+    assert_eq!(current.last_page, original.last_page);
+    assert_eq!(&current.entries[..64], &expected[..64]);
+    assert_eq!(current.entries[64].status, Status::Committed);
+    assert_eq!(current.entries[65].status, Status::Gap);
+    assert_eq!(current.entries[66].member, 67);
+
+    let reopened = chain.pin(1, Some(pinned.sequence())).unwrap();
+    for view in [&pinned, &reopened] {
+        let saved = view.active_history(66).unwrap();
+        assert_eq!(saved.entries, expected);
+        assert_eq!(saved.last_page, original.last_page);
+    }
+    assert_eq!(
+        chain
+            .pin(1, None)
+            .unwrap()
+            .active_history(67)
+            .err()
+            .unwrap()
+            .field,
+        "cursor_revision"
+    );
+    bytes[40] ^= 1;
+    fs::write(page, bytes).unwrap();
+    assert!(pinned.active_history(66).is_err());
+}

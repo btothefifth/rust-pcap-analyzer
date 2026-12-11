@@ -9,7 +9,7 @@ mod retention;
 mod tests;
 
 use crate::{Error, ErrorCode, Result};
-pub use history::historical;
+pub use history::{historical, History};
 pub use repair::{fence, Failure, Outcome, Pending, RepairLimits, Start};
 pub use retention::{remove, Holder, Item, Retention, RetentionDecision};
 

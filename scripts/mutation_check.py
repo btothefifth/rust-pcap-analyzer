@@ -193,6 +193,38 @@ MUTANTS = [
         "retrieval::tests",
         "transport_failures_do_not_quarantine_or_prevent_a_healthy_retry",
     ),
+    (
+        "crates/search/src/catalog.rs",
+        "for result in results {\n            result?",
+        "for result in results {\n            let _=result;",
+        "pcap-evidence-search",
+        "catalog::tests",
+        "partial_bulk_and_refresh_delay_never_publish_receipts",
+    ),
+    (
+        "crates/search/src/manifest.rs",
+        "self.digest != content(docs, limits)?",
+        "false",
+        "pcap-evidence-search",
+        "catalog::tests",
+        "compacted_values_are_checked_before_publication",
+    ),
+    (
+        "crates/search/src/catalog/visibility.rs",
+        "if !represented.contains(&entry.receipt) {",
+        "if false {",
+        "pcap-evidence-search",
+        "catalog::tests",
+        "offline_cleanup_keeps_commits_ahead_of_the_marker_and_rebuilds_missing_staging",
+    ),
+    (
+        "crates/search/src/catalog/reader.rs",
+        "if a.manifest != pin.manifest {",
+        "if false {",
+        "pcap-evidence-search",
+        "rotation",
+        "three_rotations_survive_compaction_restart_and_migration",
+    ),
 ]
 
 
@@ -252,6 +284,18 @@ def main() -> int:
                 "*.zip",
             ),
         )
+        # Search compiles its template and tests its indexed field coverage
+        # against the three session schemas. Keep those inputs with the code.
+        for file in [
+            "search/session-template.v1.json",
+            *(
+                f"schemas/session-{kind}.v1.schema.json"
+                for kind in ("record", "segment", "closure")
+            ),
+        ]:
+            dest = root / "docs" / file
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(ROOT / "docs" / file, dest)
         for file, old, new, package, suite, test in MUTANTS:
             baseline = run(root, package, suite, test)
             assert baseline.returncode == 0 and "1 passed" in baseline.stdout, (
