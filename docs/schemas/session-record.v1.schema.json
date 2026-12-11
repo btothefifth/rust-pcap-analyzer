@@ -1,0 +1,382 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:pcap-evidence.session-record.v1",
+  "title": "Session record, v1",
+  "$comment": "One line of sessions.ndjson in a `pcap-index build` run directory (crates/index/src/build.rs). The identity is a SHA-256 over the capture point, the epoch and member the session was born in, its birth frame and its scope key (docs/FORMAT.md). A Community ID is for correlation only and is never part of an identity. first_timestamp_ns and last_timestamp_ns bound every packet the session owns, fragments included; birth_frame is the frame whose unit started the session. `frames` names the session's slice of session-frames.bin, in entries of eight bytes. Records are capture-derived observations, not endpoint truth.",
+  "type": "object",
+  "required": [
+    "schema",
+    "identity",
+    "possible_predecessor",
+    "birth_frame",
+    "transport",
+    "protocol",
+    "application_probe",
+    "community_id",
+    "scope",
+    "initiator",
+    "responder",
+    "packets",
+    "payload_bytes",
+    "ambiguous_frames",
+    "ambiguous_first_frame",
+    "first_timestamp_ns",
+    "last_timestamp_ns",
+    "packets_without_timestamp",
+    "first_frame",
+    "last_frame",
+    "end",
+    "tcp",
+    "frames"
+  ],
+  "properties": {
+    "schema": {
+      "const": "pcap-evidence.session-record.v1"
+    },
+    "identity": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "possible_predecessor": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      ]
+    },
+    "birth_frame": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]*)$"
+    },
+    "transport": {
+      "enum": [
+        "tcp",
+        "udp",
+        "icmp",
+        "icmpv6",
+        "sctp"
+      ]
+    },
+    "protocol": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 255
+    },
+    "application_probe": {
+      "type": "object",
+      "required": ["status", "reason", "candidates"],
+      "properties": {
+        "status": {"enum": ["candidate", "ambiguous", "undecided", "unsupported"]},
+        "reason": {"enum": ["prefix_match", "multiple_matches", "transport", "no_match", "midstream", "sequence_gap", "conflicting_prefix", "short_datagram", "probe_budget", "incomplete_prefix", "no_payload"]},
+        "candidates": {
+          "type": "array",
+          "items": {"enum": ["modbus", "dnp3", "iec104"]},
+          "maxItems": 3,
+          "uniqueItems": true
+        }
+      },
+      "additionalProperties": false
+    },
+    "community_id": {
+      "type": "string",
+      "pattern": "^1:[A-Za-z0-9+/]{27}=$"
+    },
+    "scope": {
+      "type": "object",
+      "required": [
+        "section",
+        "interface",
+        "link_interface",
+        "vlans",
+        "tunnel_path"
+      ],
+      "properties": {
+        "section": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "interface": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "link_interface": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 4294967295
+            }
+          ]
+        },
+        "vlans": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 65535
+          }
+        },
+        "tunnel_path": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "initiator": {
+      "type": "object",
+      "required": [
+        "address",
+        "port"
+      ],
+      "properties": {
+        "address": {
+          "type": "string"
+        },
+        "port": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 65535
+        }
+      },
+      "additionalProperties": false
+    },
+    "responder": {
+      "type": "object",
+      "required": [
+        "address",
+        "port"
+      ],
+      "properties": {
+        "address": {
+          "type": "string"
+        },
+        "port": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 65535
+        }
+      },
+      "additionalProperties": false
+    },
+    "packets": {
+      "type": "object",
+      "required": [
+        "initiator",
+        "responder"
+      ],
+      "properties": {
+        "initiator": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$"
+        },
+        "responder": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$"
+        }
+      },
+      "additionalProperties": false
+    },
+    "payload_bytes": {
+      "type": "object",
+      "required": [
+        "initiator",
+        "responder"
+      ],
+      "properties": {
+        "initiator": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$"
+        },
+        "responder": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$"
+        }
+      },
+      "additionalProperties": false
+    },
+    "ambiguous_frames": {
+      "$comment": "Packets this session and at least one other could each own: unassigned, each naming every candidate in its candidate_sessions. The count bounds a search of unassigned-frames.ndjson from ambiguous_first_frame for the frames that name this session.",
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]*)$"
+    },
+    "ambiguous_first_frame": {
+      "$comment": "The earliest of those frames, or null when there are none. A fragment of an ambiguous unit can precede first_frame, the first frame the session owns.",
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "string",
+          "pattern": "^[1-9][0-9]*$"
+        }
+      ]
+    },
+    "first_timestamp_ns": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "string",
+          "pattern": "^(0|-?[1-9][0-9]*)$"
+        }
+      ]
+    },
+    "last_timestamp_ns": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "string",
+          "pattern": "^(0|-?[1-9][0-9]*)$"
+        }
+      ]
+    },
+    "packets_without_timestamp": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]*)$"
+    },
+    "first_frame": {
+      "$comment": "The first packet frame the session owns. A unit's packets can precede the frame that decided it (fragments), so it can precede birth_frame.",
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]*)$"
+    },
+    "last_frame": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]*)$"
+    },
+    "end": {
+      "type": "object",
+      "required": [
+        "reason",
+        "frame"
+      ],
+      "properties": {
+        "reason": {
+          "enum": [
+            "idle_time",
+            "idle_frames",
+            "ledger_cut",
+            "capture_end"
+          ]
+        },
+        "frame": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]*)$"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "tcp": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "object",
+          "required": [
+            "syn_observed",
+            "fin_observed",
+            "reset_observed",
+            "closed",
+            "midstream",
+            "late_syn_after_data",
+            "anomalies"
+          ],
+          "properties": {
+            "syn_observed": {
+              "type": "object",
+              "required": [
+                "initiator",
+                "responder"
+              ],
+              "properties": {
+                "initiator": {
+                  "type": "boolean"
+                },
+                "responder": {
+                  "type": "boolean"
+                }
+              },
+              "additionalProperties": false
+            },
+            "fin_observed": {
+              "type": "object",
+              "required": [
+                "initiator",
+                "responder"
+              ],
+              "properties": {
+                "initiator": {
+                  "type": "boolean"
+                },
+                "responder": {
+                  "type": "boolean"
+                }
+              },
+              "additionalProperties": false
+            },
+            "reset_observed": {
+              "type": "boolean"
+            },
+            "closed": {
+              "type": "boolean"
+            },
+            "midstream": {
+              "type": "boolean"
+            },
+            "late_syn_after_data": {
+              "type": "boolean"
+            },
+            "anomalies": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "frames": {
+      "type": "object",
+      "required": [
+        "offset",
+        "count"
+      ],
+      "properties": {
+        "offset": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$"
+        },
+        "count": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$"
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "additionalProperties": false
+}

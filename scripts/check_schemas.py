@@ -133,6 +133,10 @@ BY_ID = {
     "pcap-evidence.bgp.replay-feed.v2": "bgp.replay-feed.v2.schema.json",
     "pcap-evidence.bgp.replay-receipt.v2": "bgp.replay-receipt.v2.schema.json",
     "pcap-evidence.register-model.v1": "register-model.v1.schema.json",
+    "pcap-evidence.ingest-receipt.v1": "ingest-receipt.v1.schema.json",
+    "pcap-evidence.session-record.v1": "session-record.v1.schema.json",
+    "pcap-evidence.unassigned-frame.v1": "unassigned-frame.v1.schema.json",
+    "pcap-evidence.range-index.v1": "range-index.v1.schema.json",
 }
 # Library outputs no CLI writes -> the test that pins their samples.
 SAMPLE_ONLY = {

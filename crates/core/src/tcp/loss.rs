@@ -1,6 +1,6 @@
 //! TCP loss witnesses: headers whose payload was not retained, kept until
 //! the owning generation is known.
-use super::generation::{Arrival, Flow, FlowKey, TcpTracker};
+use super::generation::{Arrival, Flow, FlowKey, SequenceWindow, TcpTracker};
 use crate::provenance::PacketId;
 use crate::wire::{Scope, TcpHeader};
 use crate::{Error, Result};
@@ -98,6 +98,7 @@ impl UnretainedHeader {
             // possible only if no payload had been admitted by its arrival.
             let simultaneous = self.simultaneous_open.filter(|&id| {
                 flows[id]
+                    .state
                     .first_payload_at
                     .is_none_or(|at| at >= self.arrival.ordinal)
             });
@@ -140,18 +141,23 @@ impl UnretainedHeader {
         self.disposition == HeaderDisposition::Omitted
             || self
                 .time
-                .zip(flow.last_ns)
+                .zip(flow.state.last_ns)
                 .is_none_or(|(seen, last)| seen.saturating_sub(last) <= idle_ns)
     }
 
     fn handshake_allows(&self, flow: &Flow) -> bool {
         self.syn_isn
-            .zip(flow.syn[self.direction])
+            .zip(flow.state.syn[self.direction])
             .is_none_or(|(seen, assigned)| seen == assigned)
             && self.syn_isn.zip(self.ack).is_none_or(|(_, ack)| {
-                flow.acknowledges_syn(1 - self.direction, ack) != Some(false)
+                flow.state.acknowledges_syn(1 - self.direction, ack) != Some(false)
             })
-            && flow.admits_stream_start(self.direction, self.sequence)
+            && flow.state.admits_stream_start(
+                self.direction,
+                self.sequence,
+                SequenceWindow::Anchor,
+                0,
+            )
     }
 
     pub(super) fn candidate(&self, flow: &Flow, max_span: i64) -> Option<HeaderCandidate> {
@@ -160,16 +166,23 @@ impl UnretainedHeader {
             return None;
         }
         if self.syn_isn.zip(self.ack).is_some_and(|(isn, ack)| {
-            flow.completes_handshake(self.direction, isn, ack, self.arrival.ordinal, max_span)
+            flow.state
+                .completes_handshake(self.direction, isn, ack, self.arrival.ordinal, max_span)
         }) {
             // The observed header could invalidate the provisional close just
             // as a retained SYN-ACK would. Its missing bytes remain uncertain.
             return Some(HeaderCandidate::Open);
         }
-        if !flow.sequence_plausible(self.direction, self.sequence, self.ack, max_span) {
+        if !flow.state.sequence_plausible(
+            self.direction,
+            self.sequence,
+            self.ack,
+            max_span,
+            SequenceWindow::Anchor,
+        ) {
             return None;
         }
-        Some(if flow.open_at(self.arrival.ordinal) {
+        Some(if flow.state.open_at(self.arrival.ordinal) {
             HeaderCandidate::Open
         } else {
             HeaderCandidate::Closed
@@ -184,9 +197,10 @@ impl Flow {
                 return;
             }
             let direction = header.direction;
-            let end = self.payload_end[direction]
-                .or_else(|| self.syn[direction].map(|s| s.wrapping_add(1)));
-            let fin = self.fin_next[direction].map(|n| n.wrapping_sub(1));
+            let state = &self.state;
+            let end = state.payload_end[direction]
+                .or_else(|| state.syn[direction].map(|s| s.wrapping_add(1)));
+            let fin = state.fin_next[direction].map(|n| n.wrapping_sub(1));
             if end.is_none_or(|n| n == header.sequence) && fin.is_none_or(|n| n == header.sequence)
             {
                 return;
@@ -280,9 +294,9 @@ impl TcpTracker {
                 if !self.active_at(flow, admission_time) {
                     continue;
                 }
-                if flow.syn[direction] == Some(isn) {
+                if flow.state.syn[direction] == Some(isn) {
                     header.existing.push(id);
-                } else if Some(&id) == ids.last() && flow.can_accept_opposite_syn(direction) {
+                } else if Some(&id) == ids.last() && flow.state.can_accept_opposite_syn(direction) {
                     header.simultaneous_open = Some(id);
                 }
             }

@@ -269,6 +269,7 @@
   "pcap-evidence.history-range.v2": [],
   "pcap-evidence.history-summary.v2": [],
   "pcap-evidence.index-verification.v2": [],
+  "pcap-evidence.ingest-receipt.v1": [],
   "pcap-evidence.inspect.v2": [],
   "pcap-evidence.interpretation.v1": [],
   "pcap-evidence.modbus-alternatives.v2": [
@@ -276,6 +277,9 @@
   ],
   "pcap-evidence.packet.v2": [],
   "pcap-evidence.product-framing.v2": [],
+  "pcap-evidence.range-index.v1": [],
   "pcap-evidence.register-model.v1": [],
-  "pcap-evidence.semantic-subset.v2": []
+  "pcap-evidence.semantic-subset.v2": [],
+  "pcap-evidence.session-record.v1": [],
+  "pcap-evidence.unassigned-frame.v1": []
 }

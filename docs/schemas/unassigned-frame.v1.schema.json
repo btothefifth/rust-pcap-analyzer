@@ -1,0 +1,47 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:pcap-evidence.unassigned-frame.v1",
+  "title": "Unassigned frame, v1",
+  "$comment": "One line of unassigned-frames.ndjson in a `pcap-index build` run directory: a packet frame that belongs to no session, with the walk's or the ledger's reason and its detail (a fragment code, a link protocol, or an error as code:field), and the candidate sessions of an ambiguous frame.",
+  "type": "object",
+  "required": [
+    "schema",
+    "frame",
+    "reason",
+    "detail",
+    "candidate_sessions"
+  ],
+  "properties": {
+    "schema": {
+      "const": "pcap-evidence.unassigned-frame.v1"
+    },
+    "frame": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]*)$"
+    },
+    "reason": {
+      "type": "string",
+      "minLength": 1
+    },
+    "detail": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "string",
+          "minLength": 1
+        }
+      ]
+    },
+    "candidate_sessions": {
+      "$comment": "For reason ambiguous_tcp_generation, the identities of every session that could own the frame, oldest first; none of them does. Empty otherwise.",
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[0-9a-f]{64}$"
+      }
+    }
+  },
+  "additionalProperties": false
+}
