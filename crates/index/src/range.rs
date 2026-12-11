@@ -345,19 +345,27 @@ struct Trailer {
     records: u64,
     packets: u64,
     trailer_offset: u64,
-    sections: Vec<(u64, u32)>,
+    sections: Vec<usize>,
 }
 
 /// What every packet entry is checked against: the format, the metadata, the
-/// PCAPNG sections in file order (offset, number) and the source length.
+/// metadata indices of PCAPNG sections in file order and the source length.
 struct Context<'a> {
     format: Option<Format>,
     metadata: &'a [MetadataEntry],
-    sections: &'a [(u64, u32)],
+    sections: &'a [usize],
     source_bytes: u64,
 }
 
-impl Context<'_> {
+impl<'a> Context<'a> {
+    /// The last section header before the packet supplies its byte order.
+    fn section_at(&self, offset: u64) -> Option<&'a MetadataEntry> {
+        let end = self
+            .sections
+            .partition_point(|&i| self.metadata[i].record_offset < offset);
+        self.sections[..end].last().map(|&i| &self.metadata[i])
+    }
+
     /// Check the entry at `index` on its own: entry `i` is frame `i + 1`; its
     /// record lies within the source, overlaps no metadata block and holds
     /// its packet-data offset; and its block is the format's interpreting
@@ -407,13 +415,8 @@ impl Context<'_> {
             _ => return Err(malformed("range_index_block")),
         };
         if interprets == MetadataKind::Interface {
-            // The section in effect at the record: the last one to begin
-            // before it. Its header gives the record's byte order.
-            let at = self
-                .sections
-                .partition_point(|&(offset, _)| offset < e.record_offset);
-            match at.checked_sub(1).map(|i| self.sections[i].1) {
-                Some(section) if section == block.section => {}
+            match self.section_at(e.record_offset) {
+                Some(section) if section.section == block.section => {}
                 _ => return Err(malformed("range_index_section")),
             }
         }
@@ -425,15 +428,15 @@ impl Context<'_> {
 /// within the source, the blocks ascend without overlap, classic headers
 /// appear only in a classic capture and sections and interfaces only in
 /// PCAPNG, each section number once, and each interface in the section before
-/// it. Every record is a packet or a metadata entry. Returns the sections in
-/// file order, as (offset, number).
-fn check_metadata(t: &Trailer) -> Result<Vec<(u64, u32)>> {
+/// it. Every record is a packet or a metadata entry. Returns the metadata indices
+/// of section headers in file order.
+fn check_metadata(t: &Trailer) -> Result<Vec<usize>> {
     let mut numbers = std::collections::BTreeSet::new();
     let mut sections = Vec::new();
     let mut current = None;
     let mut previous_end = 0u64;
     let pcapng = t.format == Some(Format::PcapNg);
-    for m in &t.metadata {
+    for (index, m) in t.metadata.iter().enumerate() {
         if !within(m.record_offset, m.record_length, t.source_bytes) {
             return Err(malformed("range_index_metadata_extent"));
         }
@@ -452,7 +455,7 @@ fn check_metadata(t: &Trailer) -> Result<Vec<(u64, u32)>> {
                 if !numbers.insert(m.section) {
                     return Err(malformed("range_index_section"));
                 }
-                sections.push((m.record_offset, m.section));
+                sections.push(index);
                 current = Some(m.section);
             }
             MetadataKind::Interface => {
@@ -472,14 +475,14 @@ fn check_metadata(t: &Trailer) -> Result<Vec<(u64, u32)>> {
 /// A sealed range index, opened and checked.
 pub struct RangeIndex {
     file: File,
-    pub format: Option<Format>,
-    pub metadata: Vec<MetadataEntry>,
-    pub object: ObjectIdentity,
-    pub source_bytes: u64,
-    pub source_sha256: [u8; 32],
-    pub records: u64,
-    pub packets: u64,
-    sections: Vec<(u64, u32)>,
+    format: Option<Format>,
+    metadata: Vec<MetadataEntry>,
+    object: ObjectIdentity,
+    source_bytes: u64,
+    source_sha256: [u8; 32],
+    records: u64,
+    packets: u64,
+    sections: Vec<usize>,
 }
 
 impl RangeIndex {
@@ -586,6 +589,34 @@ impl RangeIndex {
         })
     }
 
+    pub fn format(&self) -> Option<Format> {
+        self.format
+    }
+
+    pub fn metadata(&self) -> &[MetadataEntry] {
+        &self.metadata
+    }
+
+    pub fn object(&self) -> &ObjectIdentity {
+        &self.object
+    }
+
+    pub fn source_bytes(&self) -> u64 {
+        self.source_bytes
+    }
+
+    pub fn source_sha256(&self) -> [u8; 32] {
+        self.source_sha256
+    }
+
+    pub fn records(&self) -> u64 {
+        self.records
+    }
+
+    pub fn packets(&self) -> u64 {
+        self.packets
+    }
+
     fn context(&self) -> Context<'_> {
         Context {
             format: self.format,
@@ -643,24 +674,30 @@ impl RangeIndex {
         self.entry(frame - 1).map(Some)
     }
 
-    /// The metadata blocks that interpret a packet, outermost first: the
+    /// Check that the supplied entry matches this index's row for its frame.
+    /// Return the blocks that interpret the packet, outermost first: the
     /// classic file header; or the PCAPNG Section Header Block (its byte order
     /// and version) and the Interface Description Block (link type, snap
     /// length, time resolution and offset).
     pub fn interpreting_blocks(
-        &self,
+        &mut self,
         entry: &PacketEntry,
     ) -> Result<Vec<(&MetadataEntry, &'static str)>> {
-        let block = self
-            .metadata
-            .get(entry.block as usize)
-            .ok_or_else(|| malformed("range_index_block"))?;
+        if entry.frame == 0 || entry.frame > self.packets {
+            return Err(malformed("range_index_frame"));
+        }
+        let ordinal = entry.frame - 1;
+        if self.entry(ordinal)? != *entry {
+            // Keep the specific diagnostic for structurally invalid edits.
+            self.context().check(ordinal, entry)?;
+            return Err(malformed("range_index_entry"));
+        }
+        let block = &self.metadata[entry.block as usize];
         let mut blocks = Vec::with_capacity(2);
         if block.kind == MetadataKind::Interface {
             let section = self
-                .metadata
-                .iter()
-                .find(|m| m.kind == MetadataKind::Section && m.section == block.section)
+                .context()
+                .section_at(entry.record_offset)
                 .ok_or_else(|| malformed("range_index_section"))?;
             blocks.push((section, "section_block_sha256"));
         }
@@ -672,19 +709,19 @@ impl RangeIndex {
     /// the bytes of every metadata block that interprets it. Only the bytes
     /// read are verified; this says nothing about the rest of the source.
     ///
-    /// The entry is checked against the index first, as `open` checked every
-    /// entry (`invalid_index`). Each block is hashed as it is read, through a
+    /// The complete entry must match the indexed row for this frame before
+    /// any source reads (`invalid_index`). Each block is hashed through a
     /// 64 KiB buffer, whatever its declared length. The outcomes differ: a
     /// read that fails is `io` and says nothing about the bytes; a source that
     /// ends before a block's declared end is `truncated`, shorter than the
     /// source indexed; bytes that hash differently are `source_mismatch`. The
     /// field names the block: `section_block_sha256`,
     /// `interpreting_block_sha256` or `record_sha256`.
-    pub fn verify_record<S: Read + Seek>(&self, source: &mut S, entry: &PacketEntry) -> Result<()> {
-        if entry.frame == 0 || entry.frame > self.packets {
-            return Err(malformed("range_index_frame"));
-        }
-        self.context().check(entry.frame - 1, entry)?;
+    pub fn verify_record<S: Read + Seek>(
+        &mut self,
+        source: &mut S,
+        entry: &PacketEntry,
+    ) -> Result<()> {
         let mut checks: Vec<_> = self
             .interpreting_blocks(entry)?
             .into_iter()

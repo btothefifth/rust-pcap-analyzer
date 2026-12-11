@@ -66,8 +66,8 @@ MUTANTS = [
     ),
     (
         "crates/index/src/range.rs",
-        ".find(|m| m.kind == MetadataKind::Section && m.section == block.section)",
-        ".find(|m| m.kind == MetadataKind::Section && m.section == u32::MAX)",
+        'blocks.push((section, "section_block_sha256"));',
+        "let _ = section;",
         "pcap-evidence-index",
         "range",
         "a_section_header_change_refuses_that_sections_records_only",
@@ -90,11 +90,19 @@ MUTANTS = [
     ),
     (
         "crates/index/src/range.rs",
-        "Some(section) if section == block.section => {}",
+        "Some(section) if section.section == block.section => {}",
         "Some(_) => {}",
         "pcap-evidence-index",
         "range",
         "a_sealed_index_naming_another_sections_interface_is_refused",
+    ),
+    (
+        "crates/index/src/range.rs",
+        "if self.entry(ordinal)? != *entry {",
+        "if false {",
+        "pcap-evidence-index",
+        "range",
+        "verification_binds_the_supplied_record_to_its_indexed_frame",
     ),
 ]
 

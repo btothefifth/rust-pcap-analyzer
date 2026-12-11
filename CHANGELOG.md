@@ -23,7 +23,9 @@
   `ambiguous_first_frame`, where a search for its ambiguous frames starts.
   Opening a range index checks every entry against the index (frames in
   order, records and blocks within the source and apart, a block of the
-  record's own section that can interpret it), not only its seal; record verification streams each digest
+  record's own section that can interpret it). Record verification compares
+  the supplied entry with the stored frame before reading the capture. It
+  streams each digest
   and reports an unreadable source (`io`), a short one (`truncated`) and
   other bytes (`source_mismatch`) apart; `pcap-index inspect` prints at most
   `--packet-entries` entries; and a damaged version binding is `invalid_index`,

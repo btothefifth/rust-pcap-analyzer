@@ -141,6 +141,16 @@ fn an_altered_receipt_refuses_reuse() {
             "\"ledger_cuts\":\"00\"".into(),
         ),
         (
+            "session count explicit sign",
+            "\"ledger_cuts\":\"0\"".into(),
+            "\"ledger_cuts\":\"+0\"".into(),
+        ),
+        (
+            "session count overflow",
+            "\"ledger_cuts\":\"0\"".into(),
+            "\"ledger_cuts\":\"18446744073709551616\"".into(),
+        ),
+        (
             "extra session count",
             "\"tcp_late_syn_after_data\":".into(),
             "\"extra\":\"1\",\"tcp_late_syn_after_data\":".into(),

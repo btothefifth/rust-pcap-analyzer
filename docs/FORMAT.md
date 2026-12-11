@@ -167,17 +167,20 @@ that names the fault:
 | `range_index_records` | the record count is not the packet entries and metadata entries together |
 
 Opening holds the metadata (within the caller's bound), the sections
-and a 64 KiB read buffer, whatever the file's length. `RangeIndex::entry`
-checks each entry it reads the same way, so an index changed after it was
-opened is refused rather than followed.
+and a 64 KiB read buffer, whatever the file's length. Keep the index file
+immutable while it is open. `RangeIndex::entry` repeats the structural checks
+on each requested row. Only opening the file verifies the seal and ordering
+across all rows.
 
 To verify one record, read its bytes and the bytes of every block that
 interprets it from the source, and compare each digest
 (`RangeIndex::verify_record`): for a classic capture the file header; for
 PCAPNG the Section Header Block of the record's section (its byte order and
 version) and the Interface Description Block (link type, snap length, time
-resolution and offset). The entry is first checked against the index as
-above. Each block is hashed as it is read through a 64 KiB buffer, so a
+resolution and offset). Before reading the capture, the verifier looks up
+the frame and compares all fields of the supplied entry with its stored row.
+A structurally valid entry that differs returns `invalid_index` with field
+`range_index_entry`. Each block is hashed through a 64 KiB buffer, so a
 declared length never sizes an allocation. Three outcomes are distinct, each
 with the field of the block (`section_block_sha256`,
 `interpreting_block_sha256`, `record_sha256`): a read that fails is `io` and

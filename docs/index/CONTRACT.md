@@ -132,8 +132,15 @@ limits the writer did. `RangeIndex::open` holds at most `--metadata-records`
 metadata entries and checks every packet entry in the pass that recomputes the
 seal: frames are the packet ordinals in order, records and metadata blocks lie
 within the source and do not overlap, and each record names a block that can
-interpret it, in PCAPNG from the record's own section; [FORMAT](../FORMAT.md#range-indexbin-range-indexv1) lists each
-refusal by field. `RangeIndex::verify_record` hashes each block as it reads
+interpret it, in PCAPNG from the record's own section.
+[FORMAT](../FORMAT.md#range-indexbin-range-indexv1) lists each refusal by field.
+The open index exposes its metadata and counts through read-only accessors.
+Both `interpreting_blocks` and `verify_record` take a mutable borrow to look up
+the frame and check the complete supplied entry against its stored row. A valid
+record relabeled as another frame fails with `invalid_index` before any capture
+read.
+
+`RangeIndex::verify_record` hashes each block as it reads
 it through a fixed buffer, and tells apart a source that cannot be read
 (`io`), a source that ends before a block the index names (`truncated`) and
 bytes that differ (`source_mismatch`). `inspect` prints at most

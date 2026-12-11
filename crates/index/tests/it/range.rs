@@ -15,9 +15,9 @@ fn every_packet_record_verifies_against_the_source_and_tampering_is_found() {
     let capture = pcap(&frames);
     let indexed = run(&root, "r", &capture, &config("v1")).unwrap();
     let mut index = RangeIndex::open(&indexed.built.directory.join(RANGE_INDEX), 65_536).unwrap();
-    assert_eq!(index.packets, frames.len() as u64);
-    assert_eq!(index.records, frames.len() as u64 + 1);
-    assert_eq!(index.source_bytes, capture.len() as u64);
+    assert_eq!(index.packets(), frames.len() as u64);
+    assert_eq!(index.records(), frames.len() as u64 + 1);
+    assert_eq!(index.source_bytes(), capture.len() as u64);
     let json = index.json(Some((2, 3)), 2).unwrap();
     let doc = pcap_evidence_testkit::json::document(json.encode());
     assert_eq!(doc.str_at("schema"), "pcap-evidence.range-index.v1");
@@ -70,7 +70,7 @@ fn an_interface_resolution_change_is_found_and_absent_timestamps_are_flagged() {
     let timed = index.frame(1).unwrap().unwrap();
     let untimed = index.frame(2).unwrap().unwrap();
     assert!(timed.timestamp && !untimed.timestamp);
-    let interface = &index.metadata[timed.block as usize];
+    let interface = &index.metadata()[timed.block as usize];
     assert_eq!(interface.kind.as_str(), "interface");
     assert_eq!(
         interface.resolution,
@@ -198,7 +198,7 @@ fn a_sealed_index_whose_entries_contradict_it_is_refused_by_name() {
     let mut bytes = original.clone();
     reseal(&mut bytes);
     std::fs::write(&path, &bytes).unwrap();
-    assert_eq!(RangeIndex::open(&path, 16).unwrap().packets, 3);
+    assert_eq!(RangeIndex::open(&path, 16).unwrap().packets(), 3);
 
     type Edit = Box<dyn Fn(&mut Vec<u8>)>;
     let cases: Vec<(&str, Edit, &str)> = vec![
@@ -487,4 +487,38 @@ fn inspection_prints_at_most_its_packet_entries() {
         (error.code.as_str(), error.field),
         ("limit_exceeded", "range_index_packet_entries")
     );
+}
+
+#[test]
+fn verification_binds_the_supplied_record_to_its_indexed_frame() {
+    let root = scratch!("range-entry-binding");
+    let capture = pcap(&[udp((A, 1), (B, 2), b"a"), udp((A, 1), (B, 2), b"b")]);
+    let indexed = run(&root, "records", &capture, &config("v1")).unwrap();
+    let mut index = RangeIndex::open(&indexed.built.directory.join(RANGE_INDEX), 16).unwrap();
+    let first = index.frame(1).unwrap().unwrap();
+    let second = index.frame(2).unwrap().unwrap();
+    let mut relabeled = second.clone();
+    relabeled.frame = first.frame;
+    let mut shifted = first.clone();
+    shifted.data_offset += 1;
+    let mut retimed = first.clone();
+    retimed.timestamp = !retimed.timestamp;
+    let mut substituted = first.clone();
+    substituted.record_sha256 = second.record_sha256;
+
+    for entry in [relabeled, shifted, retimed, substituted] {
+        let mut source = Cursor::new(&capture);
+        let error = index.verify_record(&mut source, &entry).unwrap_err();
+        assert_eq!(
+            (error.code.as_str(), error.field),
+            ("invalid_index", "range_index_entry")
+        );
+        assert_eq!(source.position(), 0);
+    }
+
+    for entry in [first, second] {
+        index
+            .verify_record(&mut Cursor::new(&capture), &entry)
+            .unwrap();
+    }
 }

@@ -301,7 +301,7 @@ fn verify_run(directory: &Path, source: &Path, root: &Path, config: &IndexConfig
     if receipt.keys("")? != RECEIPT_MEMBERS {
         return Err(invalid_run("run_receipt", "the receipt's members differ"));
     }
-    let expect = |path: &'static str, value: Json| -> Result<()> {
+    let expect = |path: &str, value: Json| -> Result<()> {
         if receipt.raw(path)? == value.encode() {
             Ok(())
         } else {
@@ -325,7 +325,9 @@ fn verify_run(directory: &Path, source: &Path, root: &Path, config: &IndexConfig
     let (bytes, digest) = hash_source(source, config.max_source_bytes)?;
     check_binding(root, config, bytes, &digest)?;
     let index = RangeIndex::open(&directory.join(RANGE_INDEX), config.max_metadata_records)?;
-    if index.object != config.object || index.source_bytes != bytes || index.source_sha256 != digest
+    if index.object() != &config.object
+        || index.source_bytes() != bytes
+        || index.source_sha256() != digest
     {
         return Err(invalid_run(
             "range_index",
@@ -334,7 +336,7 @@ fn verify_run(directory: &Path, source: &Path, root: &Path, config: &IndexConfig
     }
     expect(
         "source",
-        source_json(bytes, &digest, index.records, index.packets),
+        source_json(bytes, &digest, index.records(), index.packets()),
     )?;
 
     let mut outputs = Vec::new();
@@ -348,7 +350,7 @@ fn verify_run(directory: &Path, source: &Path, root: &Path, config: &IndexConfig
     let [_, sessions, frames, unassigned] = &digests[..] else {
         unreachable!("four outputs");
     };
-    if frames.bytes % 8 != 0 || frames.bytes / 8 + unassigned.lines != index.packets {
+    if frames.bytes % 8 != 0 || frames.bytes / 8 + unassigned.lines != index.packets() {
         return Err(invalid_run(
             "run_outputs",
             "the session and unassigned frames do not account for every packet",
@@ -363,17 +365,20 @@ fn verify_run(directory: &Path, source: &Path, root: &Path, config: &IndexConfig
         ));
     }
     for name in SESSION_COUNTS {
-        let raw = receipt.raw(&format!("sessions.{name}"))?;
-        let digits = raw
+        let path = format!("sessions.{name}");
+        let count = receipt
+            .raw(&path)?
             .strip_prefix('"')
             .and_then(|r| r.strip_suffix('"'))
-            .filter(|d| d == &"0" || !d.starts_with('0'));
-        if digits.is_none_or(|d| d.parse::<u64>().is_err()) {
-            return Err(invalid_run(
-                "run_receipt",
-                format!("the receipt's sessions.{name} is not a decimal string"),
-            ));
-        }
+            .and_then(|s| s.parse::<u64>().ok())
+            .ok_or_else(|| {
+                invalid_run(
+                    "run_receipt",
+                    format!("the receipt's sessions.{name} is not a decimal string"),
+                )
+            })?;
+        // Parsing also accepts a leading plus or extra zeros. Require the writer's spelling.
+        expect(&path, Json::int(count))?;
     }
     expect("sessions.records", Json::int(sessions.lines))?;
     expect("frames", frames_json(frames.bytes / 8, unassigned.lines))?;
