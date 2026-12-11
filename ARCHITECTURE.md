@@ -19,6 +19,8 @@ graph TD
   stream --> protocols
   history[pcap-evidence-history] --> protocols
   bgp[pcap-evidence-bgp] --> core
+  index["pcap-evidence-index (pcap-index)"] --> core
+  index --> protocols
   product["pcap-evidence-product (sinks, pcap-product, pcap-depth)"] --> stream
   product --> bgp
   ffi[pcap-evidence-ffi] --> snapshot
@@ -33,6 +35,7 @@ graph TD
 | `pcap-evidence-stream` | `crates/stream` | The bounded-window streaming engine, typed events, the event sinks (NDJSON), the analyzer plugin registry and window-close correlators, and the `pcap-stream` CLI. Depends on the snapshot crate for shared engine configuration; the parity harness in its tests compares the two engines. |
 | `pcap-evidence-history` | `crates/history` | The disk-backed history journal and store, range queries, and the history application path (`pcap-history`, `pcap-evidence-history-app`). |
 | `pcap-evidence-bgp` | `crates/bgp` | BGP wire decoding, sessions, the route reducers in `rib/` (`adj_rib_in`, the versioned Adj-RIB-In; `candidate_state`, the reducer of MRT and BMP replay, feed replay and association selection), MRT and BMP import, the BGP stores, persisted analyses, and `render/` (every BGP output document builder and the claims tables). Depends on core only. |
+| `pcap-evidence-index` | `crates/index` | The session index of one sealed capture (`pcap-index`): a fixed-size session ledger that decides TCP generations with `core::tcp::decide`, Community ID, the sealed range index (`range-index.v1`), a bounded external sort, and all-or-nothing publication of a run directory with its receipt. Uses bounded protocol probes for advisory hints. Reassembly of TCP streams and application decoding belong to replay. See [docs/index/CONTRACT.md](docs/index/CONTRACT.md). |
 | `pcap-evidence-product` | `crates/product` | The product and depth sinks (`ProductSink`, `DeepSink`), the product plugin registry, TLV output, and the `pcap-product` and `pcap-depth` CLIs. |
 | `pcap-evidence-ffi` | `crates/ffi` | The C ABI over the snapshot engine; the only crate allowed `unsafe`. |
 | `pcap-evidence-testkit` | `crates/testkit` | Test builders (captures, packets, DNP3, Modbus, BGP, MRT, BMP), strict JSON reading with path lookups, scratch directories. Dev-dependency only; it uses no production encoder. |
@@ -48,6 +51,7 @@ capture bytes
           │                driver supplies a PacketObserver and an EvictionPolicy
           ├─ snapshot      retains everything; report after the walk
           ├─ stream        retains a bounded window; events as it goes
+          ├─ index         header-based ownership, bounded probes, session records at EOF
           └─ history       spills to a sealed store; ranges replay later
               └─ protocols registry: probe → framer → decoder → session
                   └─ correlators (transaction, DNP3 confirmation) → projection
@@ -90,10 +94,10 @@ validated them.
 
 `python3 scripts/check.py quick|full` is the only entrypoint and holds the only
 gate table (`--list` prints it: formatting, dependency graph, clippy, tests,
-fixtures, Python lint and tests, web tests, goldens, doctests and rustdoc,
-release builds, feature sets, fuzz corpus replay, benchmark memory bounds,
-CLI, semantic cases, output parity, the linked ABI, live-capture denial,
-mutation, and the research tier). Receipts go to the ignored `out/check/`
+fixtures, Python lint and tests, web tests, goldens, schemas, docs, hosted
+workflow syntax, doctests and rustdoc, release builds, feature sets, fuzz corpus
+replay, benchmark memory bounds, CLI, semantic cases, output parity, the linked
+ABI, live-capture denial, mutation, and the research tier). Receipts go to the ignored `out/check/`
 directory. Acceptance is a local `full` pass. Hosted CI mirrors the entrypoint
 when its limited quota allows; it is never the acceptance signal, and a run
 skipped for quota is ignored.

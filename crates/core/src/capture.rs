@@ -1,4 +1,5 @@
 //! One state machine for both borrowed slices and bounded streaming input.
+use crate::sha256::Sha256;
 use crate::time::{Resolution, Timestamp};
 use crate::{Error, ErrorCode, Limits, Result};
 use std::borrow::Cow;
@@ -1043,6 +1044,66 @@ impl<'a> Iterator for CaptureIter<'a> {
     }
 }
 impl std::iter::FusedIterator for CaptureIter<'_> {}
+
+/// A capture source read with a byte budget and hashed as it is read. It
+/// reads at most `max` bytes. One byte past them is the budget failure: it is
+/// read (to tell a source of exactly `max` bytes from a longer one) but
+/// neither counted nor hashed, and the reader remembers it, because a capture
+/// reader above it sees only an I/O error; [`HashReader::cause`] names it.
+pub struct HashReader<R> {
+    inner: R,
+    hash: Sha256,
+    bytes: u64,
+    max: u64,
+    exceeded: bool,
+}
+impl<R: Read> Read for HashReader<R> {
+    fn read(&mut self, b: &mut [u8]) -> std::io::Result<usize> {
+        if b.is_empty() {
+            return Ok(0);
+        }
+        let room = self.max - self.bytes;
+        if room == 0 {
+            if self.inner.read(&mut [0u8; 1])? == 0 {
+                return Ok(0);
+            }
+            self.exceeded = true;
+            return Err(std::io::Error::other("source byte limit exceeded"));
+        }
+        let take = b.len().min(usize::try_from(room).unwrap_or(usize::MAX));
+        let n = self.inner.read(&mut b[..take])?;
+        self.bytes += n as u64;
+        self.hash.update(&b[..n]);
+        Ok(n)
+    }
+}
+impl<R> HashReader<R> {
+    pub fn new(inner: R, max: u64) -> Self {
+        Self {
+            inner,
+            hash: Sha256::new(),
+            bytes: 0,
+            max,
+            exceeded: false,
+        }
+    }
+    /// The bytes read and hashed so far.
+    pub fn bytes_read(&self) -> u64 {
+        self.bytes
+    }
+    /// `error`, or the source budget failure when that caused it.
+    pub fn cause(&self, error: Error) -> Error {
+        if self.exceeded {
+            Error::limit("source_bytes")
+        } else {
+            error
+        }
+    }
+    /// The SHA-256 of the bytes read.
+    pub fn finalize(self) -> [u8; 32] {
+        self.hash.finalize()
+    }
+}
 
 /// Streaming adapter returns owned records. The slice iterator is the zero-copy path.
 pub struct CaptureReader<R: Read> {

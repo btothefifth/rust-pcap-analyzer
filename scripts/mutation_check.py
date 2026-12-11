@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Three intentional production-code defects must make their exact tests go red.
+"""Intentional production-code defects must make their exact tests go red.
 Works in owned temporary copies, never edits the user's working tree. Compilation
 failure does NOT count as a killed semantic mutant. Requires installed pinned Rust.
 """
@@ -19,6 +19,7 @@ MUTANTS = [
         "crates/core/src/time.rs",
         "value & 0x80 == 0",
         "value & 0x70 == 0",
+        "pcap-evidence",
         "capture_contract",
         "section_endianness_interface_reset_and_signed_offset",
     ),
@@ -26,6 +27,7 @@ MUTANTS = [
         "crates/core/src/tcp/assembler.rs",
         "if policy == OverlapPolicy::RejectConflict {",
         "if false && policy == OverlapPolicy::RejectConflict {",
+        "pcap-evidence",
         "reconstruction",
         "conflicting_overlap_is_an_explicit_gap_not_fabricated_payload",
     ),
@@ -33,19 +35,85 @@ MUTANTS = [
         "crates/snapshot/src/index.rs",
         "if index.encode()?.as_slice() != sidecar {",
         "if false && index.encode()?.as_slice() != sidecar {",
+        "pcap-evidence",
         "integrity",
         "sidecar_self_hash_cannot_authorize_forged_metadata",
+    ),
+    (
+        "crates/index/src/ledger.rs",
+        "window: SequenceWindow::Frontier,",
+        "window: SequenceWindow::Anchor,",
+        "pcap-evidence-index",
+        "long",
+        "a_connection_moving_more_than_the_default_stream_span_is_one_session",
+    ),
+    (
+        "crates/core/src/tcp/generation.rs",
+        "Some(u64::from(seq.wrapping_sub(start)) <= reach)",
+        "Some(start == start && sequence_delta(seq, f.sequence)"
+        ".is_ok_and(|d| d.abs() <= max_span))",
+        "pcap-evidence-index",
+        "long",
+        "a_delayed_retransmission_after_reuse_is_never_the_later_sessions",
+    ),
+    (
+        "crates/index/src/build.rs",
+        'expect("outputs", Json::array(outputs))?;',
+        "let _ = outputs;",
+        "pcap-evidence-index",
+        "reuse",
+        "a_file_from_another_run_refuses_reuse",
+    ),
+    (
+        "crates/index/src/range.rs",
+        'blocks.push((section, "section_block_sha256"));',
+        "let _ = section;",
+        "pcap-evidence-index",
+        "range",
+        "a_section_header_change_refuses_that_sections_records_only",
+    ),
+    (
+        "crates/index/src/range.rs",
+        "if index.checked_add(1) != Some(e.frame) {",
+        "if false && index.checked_add(1) != Some(e.frame) {",
+        "pcap-evidence-index",
+        "range",
+        "a_sealed_index_whose_entries_contradict_it_is_refused_by_name",
+    ),
+    (
+        "crates/index/src/range.rs",
+        "Ok(0) => return Err(short(field, offset)),",
+        "Ok(0) => return Err(mismatch(field, offset)),",
+        "pcap-evidence-index",
+        "range",
+        "an_unreadable_short_or_changed_source_are_three_outcomes",
+    ),
+    (
+        "crates/index/src/range.rs",
+        "Some(section) if section.section == block.section => {}",
+        "Some(_) => {}",
+        "pcap-evidence-index",
+        "range",
+        "a_sealed_index_naming_another_sections_interface_is_refused",
+    ),
+    (
+        "crates/index/src/range.rs",
+        "if self.entry(ordinal)? != *entry {",
+        "if false {",
+        "pcap-evidence-index",
+        "range",
+        "verification_binds_the_supplied_record_to_its_indexed_frame",
     ),
 ]
 
 
-def run(root: Path, suite: str, test: str) -> subprocess.CompletedProcess:
+def run(root: Path, package: str, suite: str, test: str) -> subprocess.CompletedProcess:
     return subprocess.run(
         [
             "cargo",
             "test",
             "-p",
-            "pcap-evidence",
+            package,
             "--locked",
             "--offline",
             "--test",
@@ -96,8 +164,8 @@ def main() -> int:
                 "*.zip",
             ),
         )
-        for file, old, new, suite, test in MUTANTS:
-            baseline = run(root, suite, test)
+        for file, old, new, package, suite, test in MUTANTS:
+            baseline = run(root, package, suite, test)
             assert baseline.returncode == 0 and "1 passed" in baseline.stdout, (
                 baseline.stdout + baseline.stderr
             )
@@ -106,7 +174,7 @@ def main() -> int:
             assert original.count(old) == 1, (file, "mutation anchor must be unique")
             path.write_text(original.replace(old, new))
             try:
-                mutant = run(root, suite, test)
+                mutant = run(root, package, suite, test)
                 killed = (
                     mutant.returncode != 0
                     and f"test {suite}::{test} ... FAILED" in mutant.stdout
