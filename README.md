@@ -13,6 +13,11 @@ results can be checked against the source capture.
 - **`pcap-evidence-stream`** provides bounded-window streaming analysis and
   event output. Its coverage and history limits are described in the
   [streaming contract](docs/streaming/CONTRACT.md).
+- **`pcap-index`** indexes a capture or declared rotation. **`pcap-session`**
+  [exports and replays selected sessions](docs/export/CONTRACT.md), preserving
+  each field’s original packet locations.
+- **`pcap-search`** [searches committed sessions](docs/search/CONTRACT.md)
+  across files and exports the matching records from a pinned revision.
 - **`pcap-depth`**, in `crates/product`, adds bounded offline
   protocol analysis and source-bound BGP capture, MRT, and BMP stores. It can
   replay, query, export, and analyze persisted route evidence. See the
