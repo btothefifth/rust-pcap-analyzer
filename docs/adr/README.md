@@ -5,6 +5,7 @@
 | [0001](0001-evidence-policy.md) | Evidence policy: the ten decisions every output honours |
 | [0002](0002-compatibility-at-versioned-boundaries.md) | Compatibility lives at versioned boundaries |
 | [0003](0003-budgets.md) | Budgets: one default each, none above 1 GiB, explicit failure |
+| [0004](0004-local-projection.md) | Local projection and the service boundary |
 
 The crate layout and the rules that follow from these decisions are in
 [ARCHITECTURE.md](../../ARCHITECTURE.md).

@@ -1,0 +1,5 @@
+{
+ "exit": 0,
+ "stderr": "",
+ "stdout": "{\"schema\":\"pcap-evidence.session-search.v1\",\"visibility_sequence\":\"1\",\"projection_manifest_sha256\":\"e364fb040dafc00a3ed662791a61fcb7adb08ff4b2db26a5a2e8f07f47ea1a1c\",\"capture_point\":\"tap\",\"epoch\":\"0707070707070707070707070707070707070707070707070707070707070707\",\"revision\":\"1\",\"cursor_sequence\":\"2\",\"sessions\":[{\"identity\":\"43c7e5c2d6103e813021aa51e2162d4c6e703b695551b554ceb088d09932f2c8\",\"members\":[1,2],\"open\":true,\"frame_count\":\"7\",\"payload_bytes\":\"32\",\"first_timestamp_ns\":\"1700000000000000000\",\"last_timestamp_ns\":\"1700000000006000000\",\"end_reason\":\"member_end\",\"tcp_closed\":false}]}\n"
+}

@@ -41,6 +41,10 @@ Checked by `python3 scripts/check.py full` on the current tree (see
   unreadable, short or changed source apart. A [declared chain](index/CHAIN.md)
   carries session identities across sealed files, records gaps and can
   rebuild a late suffix without changing the earlier revision.
+- **Local session search** ([`pcap-search`](search/CONTRACT.md)). The native
+  catalog publishes atomic views of committed rotations, verifies source
+  migrations and keeps historical packet exports available after compaction.
+  Local-service and deployed-endpoint qualification have not run.
 - **Session export and replay** ([`pcap-session`](export/CONTRACT.md)).
   Extract verified records from one run or a declared rotation. Replay joins
   remapped interfaces and preserves original packet and field coordinates.

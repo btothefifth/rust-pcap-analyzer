@@ -2,6 +2,8 @@
 
 ## Unreleased — workspace refactor and cleanup
 
+- `pcap-search` [searches local capture chains](docs/search/CONTRACT.md).
+  Pin a result to export the same records after repair or compaction.
 - `pcap-session` [exports sessions and replays them](docs/export/CONTRACT.md)
   across capture rotations. It verifies each selected record, preserves
   physical clocks and traces reconstructed fields to their original files.

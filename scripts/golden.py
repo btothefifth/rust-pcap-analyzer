@@ -523,6 +523,34 @@ def collect() -> dict[str, dict]:
             "pcap-index", ["verify-chain", *chain, str(sources)], scrub
         )
 
+        # The same sealed member set is searchable across physical compaction.
+        base = [str(declaration), str(scratch / "search-chain"), str(scratch / "catalog")]
+
+        def search(op, label, *argv):
+            record = run("pcap-search", [op, *base, *argv], scrub)
+            cases["search/" + label] = record
+            if record["exit"] != 0:
+                raise ValueError(record["stderr"])
+            return json.loads(record["stdout"])
+
+        initial = search("ingest", "initial", str(sources))
+        pin = ["--pin", initial["visibility_sequence"], initial["projection_manifest_sha256"]]
+        identity = initial["sessions"][0]["identity"]
+        search("query", "member", "--session", identity, "--member", "2")
+        search("manifest", "original")
+        merged = search("compact", "compacted", "0")
+        if initial["sessions"] != merged["sessions"]:
+            raise ValueError("changed logical view after compaction")
+        search("manifest", "merged")
+        search("sync", "restart", str(sources))
+        copy = scratch / "copy.pcap"
+        shutil.copyfile(sources / "1.pcap", copy)
+        search("migrate", "moved", "1", "archive", "capture", "v2", str(copy))
+        search("cleanup", "collect", "--grace-seconds", "0")
+        dest = scratch / "pinned-export"
+        dest.mkdir()
+        search("export-session", "pinned", identity, str(dest), *pin)
+
         for capture in core + history:
             name = case_name(capture)
             workspace = scratch / "history" / name
@@ -1097,6 +1125,7 @@ def main() -> int:
             "pcap-evidence-history-app",
             "pcap-index",
             "pcap-session",
+            "pcap-search",
         )
         if not (binary_dir() / b).exists()
     ]
