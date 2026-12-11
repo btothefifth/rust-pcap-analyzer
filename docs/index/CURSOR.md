@@ -38,7 +38,7 @@ record kind. A seal detects corruption and gives no proof of authorship.
 Immutable creates accept identical bytes and reject conflicting bytes. A
 crash after page creation and before CAS therefore leaves a reusable page.
 
-To find member N, select page `ceil(N / 64)`. A revision record names the
+To find member N, select page `ceil(N / 64)`. A revision record is keyed by revision and digest so a losing repair cannot reserve the next revision. It names the
 first page it owns and its base revision and base record digest, if any.
 Follow base records only while the requested page precedes the first owned
 page. An inherited entry keeps its original receipt and checkpoint even in a

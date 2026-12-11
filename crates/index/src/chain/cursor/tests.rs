@@ -393,7 +393,12 @@ fn projection_and_pinned_artifact_survive_switch() {
         RetentionDecision::RetainedReferenced
     );
     guard.referenced = false;
-    assert!(remove(&snapshot(&db), &mut guard, Item::History(Key::Revision(2))).is_err());
+    assert!(remove(
+        &snapshot(&db),
+        &mut guard,
+        Item::History(Key::Revision(2, [0; 32]))
+    )
+    .is_err());
     assert!(!guard.deleted);
     assert_eq!(
         remove(&snapshot(&db), &mut guard, artifact).unwrap(),
@@ -445,4 +450,23 @@ fn two_local_writers_racing_the_same_generation_have_one_winner() {
         assert_eq!(read.sequence(), sequence);
         assert_eq!(read.head(), Some(work.entry));
     }
+}
+
+#[test]
+fn a_lost_repair_start_does_not_reserve_the_revision_for_its_gap() {
+    let db = Fake::default();
+    for _ in 0..=PAGE_SIZE {
+        commit(&db, false, Status::Gap);
+    }
+    // The first attempt creates an immutable root inheriting page one, then
+    // loses the cursor race. A different repair can still start in page one.
+    db.refuse.set(1);
+    let attempt = |member| {
+        snapshot(&db)
+            .begin_repair(&db, member, RepairLimits::default())
+            .unwrap()
+    };
+    assert_eq!(attempt(PAGE_SIZE + 1), Start::Contended);
+    assert_eq!(attempt(1), Start::Pending);
+    assert_eq!(snapshot(&db).pending().unwrap().first, 1);
 }

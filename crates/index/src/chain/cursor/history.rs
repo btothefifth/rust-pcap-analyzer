@@ -30,12 +30,13 @@ pub(super) fn initial(header: Digest) -> Root {
 }
 
 pub(super) fn write_initial(store: &impl Store, header: Digest) -> Result<()> {
-    store.create(Key::Revision(1), &revision_record(header, 1, 1, None).0)
+    let (bytes, digest) = revision_record(header, 1, 1, None);
+    store.create(Key::Revision(1, digest), &bytes)
 }
 
 fn owner(store: &impl Store, header: Digest, mut root: Root, number: u32) -> Result<u64> {
     loop {
-        let bytes = store.read(Key::Revision(root.revision))?;
+        let bytes = store.read(Key::Revision(root.revision, root.digest))?;
         let mut r = open(&bytes, REVISION, header, Some(root.digest))?;
         if r.u64()? != root.revision {
             return Err(invalid("history_revision"));
@@ -173,7 +174,7 @@ impl Branch {
             p.entries.pop()
         };
         let (bytes, digest) = revision_record(header, revision, page(first), Some(self.root));
-        store.create(Key::Revision(revision), &bytes)?;
+        store.create(Key::Revision(revision, digest), &bytes)?;
         Ok(Self {
             root: Root { revision, digest },
             next: first,

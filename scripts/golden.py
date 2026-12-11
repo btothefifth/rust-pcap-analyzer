@@ -352,19 +352,28 @@ def collect() -> dict[str, dict]:
         sources.mkdir()
         (sources / "1.pcap").write_bytes(raw[:cut])
         declaration = scratch / "chain.json"
-        declaration.write_text(json.dumps({
-            "schema": "pcap-evidence.capture-chain.v1",
-            "header": {
-                "capture_point": "tap", "epoch": "07" * 32,
-                "interfaces": [{"id": 12, "link_type": 1, "name": None}],
-            },
-            "members": [{
-                "sequence": n,
-                "object": {"store": "local", "key": "rotation", "version": str(n)},
-                "expected_sha256": None,
-                "mappings": [{"section": 0, "interface": 0, "logical": 12}],
-            } for n in (1, 2)],
-        }), encoding="utf-8")
+        declaration.write_text(
+            json.dumps(
+                {
+                    "schema": "pcap-evidence.capture-chain.v1",
+                    "header": {
+                        "capture_point": "tap",
+                        "epoch": "07" * 32,
+                        "interfaces": [{"id": 12, "link_type": 1, "name": None}],
+                    },
+                    "members": [
+                        {
+                            "sequence": n,
+                            "object": {"store": "local", "key": "rotation", "version": str(n)},
+                            "expected_sha256": None,
+                            "mappings": [{"section": 0, "interface": 0, "logical": 12}],
+                        }
+                        for n in (1, 2)
+                    ],
+                }
+            ),
+            encoding="utf-8",
+        )
         directory = scratch / "chain"
         chain = [str(declaration), str(directory)]
         cases["index/chain/first"] = run("pcap-index", ["chain", *chain, str(sources)], scrub)

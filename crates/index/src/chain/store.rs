@@ -29,7 +29,7 @@ impl Local {
     fn object(&self, key: Key) -> PathBuf {
         self.dir.join(match key {
             Key::Page(r, p) => format!("r{r}-page-{p}"),
-            Key::Revision(r) => format!("r{r}-base"),
+            Key::Revision(r, digest) => format!("r{r}-base-{}", hex::encode(&digest)),
             Key::End(r) => format!("r{r}-end"),
         })
     }

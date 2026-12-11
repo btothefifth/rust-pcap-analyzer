@@ -47,7 +47,7 @@ pub fn remove<T>(
     item: Item,
 ) -> Result<RetentionDecision> {
     let revision = match item {
-        Item::History(Key::Revision(r) | Key::Page(r, _) | Key::End(r)) => r,
+        Item::History(Key::Revision(r, _) | Key::Page(r, _) | Key::End(r)) => r,
         Item::Artifact { revision, .. } => revision,
     };
     if revision == 0 || revision >= snapshot.revision() {

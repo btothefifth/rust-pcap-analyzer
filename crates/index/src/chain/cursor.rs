@@ -21,7 +21,9 @@ pub const MAX_RECORD_BYTES: usize = 16 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Key {
-    Revision(u64),
+    /// Two competing repair proposals may share a revision number before
+    /// either one wins the cursor swap. Only the winning digest is reachable.
+    Revision(u64, Digest),
     Page(u64, u32),
     End(u64),
 }
