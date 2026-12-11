@@ -12,6 +12,7 @@ pub mod community_id;
 pub mod config;
 pub mod ledger;
 pub mod partition;
+mod probe;
 pub mod range;
 pub mod receipt;
 pub mod sort;

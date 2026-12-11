@@ -8,7 +8,7 @@ byte-range read of any record be verified on its own. The code is
 
 The index decodes no application protocol and reassembles no stream. It walks
 the layers with `core::pipeline` (link, VLAN, tunnels, IP, fragments, transport
-header) and keeps a fixed amount of state per open session.
+header) and runs advisory probes after transport assignment.
 
 ## Inputs
 
@@ -29,6 +29,7 @@ What a run holds at once, each bounded by a setting:
 | Held | Bound |
 | --- | --- |
 | open sessions (fixed-size counts, endpoints, scope, and for TCP the header-only generation state with its deduplicated anomaly names) | `--max-sessions` |
+| undecided TCP probe prefixes | at most `--probe-bytes` per direction of each open session, default 292, allowed range 1–292 |
 | distinct FIN positions a TCP generation records before its SYN | `--tcp-provisional-fins` per generation; one more fails the run with `index_tcp_provisional_fins` |
 | predecessor links kept after a ledger cut | `--max-sessions`; an older link is forgotten and counted in the receipt |
 | IP fragment payload the core holds for reassembly | `--fragment-bytes` across all contexts (each of the `--tunnel-contexts` gets an equal share), with the core's set and per-set limits |
@@ -155,6 +156,7 @@ from each; tests kill a child process at every step and rerun.
 
 | Killed after | What is on disk | The next build |
 | --- | --- | --- |
+| the capture reaches EOF, before finalizing the source digest | scratch runs with provisional keys only | builds the run again |
 | the outputs are written | a stale `work/<id>` | builds the run again |
 | the binding is linked | the binding, possibly not yet durable, and a stale `work/<id>` | checks the binding and syncs it, then builds the run again |
 | the binding is synced | the binding and a stale `work/<id>` | checks the binding, then builds the run again |
@@ -294,7 +296,26 @@ The receipt lists these under `limitations`:
 - `ip_protocols_without_ports_unassigned`: IP protocols other than TCP, UDP,
   ICMP, ICMPv6 and SCTP are unassigned with `transport_rejected`; Community ID
   supports them, the walk does not deliver them as units.
-- `no_application_protocol_probe`: sessions carry no application protocol.
+- `application_probe_is_advisory`: a prefix match can help select sessions for replay.
+  It cannot establish the application protocol or change a session's identity,
+  ownership or coverage.
+
+## Application hints
+
+Each session's `application_probe` gives a status, reason and candidate list.
+The registry probes DNP3, Modbus and IEC 104. It checks the first UDP datagram
+in each direction separately. In TCP it starts at that direction's SYN and
+extends a contiguous prefix in capture order. Identical retransmissions add
+no bytes. A gap or conflicting overlap ends a pending probe. After a decision
+the index discards the prefix and later packets cannot revise that decision.
+No payload bytes appear in the hint.
+
+A single distinct match across the two directions gives `candidate`. Multiple
+matches give `ambiguous`. With no matches, a short prefix, a missing SYN,
+a discontinuity or an exhausted probe budget can leave the probe `undecided`.
+An unsupported transport or a definite nonmatch gives `unsupported`.
+A session with one positive direction and one undecided direction still
+reports the positive candidate. Replay must validate the original bytes.
 
 Session records are capture-derived observations. They do not establish what
 an endpoint did, and a session that ends at the end of a capture says nothing

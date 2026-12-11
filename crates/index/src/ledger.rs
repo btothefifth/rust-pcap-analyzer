@@ -15,6 +15,7 @@
 use crate::build::scope_key;
 use crate::community_id::{community_id, Ports};
 use crate::config::{IndexConfig, LedgerFull};
+use crate::probe::ProbeState;
 use pcap_evidence_core::tcp::{
     decide, Decision, FlowKey, GenerationState, OwnershipRules, SequenceWindow,
 };
@@ -74,6 +75,7 @@ pub struct Session {
     /// can precede the session's own first frame.
     pub ambiguous_first_frame: Option<u64>,
     pub tcp: Option<GenerationState>,
+    pub(crate) probe: ProbeState,
     /// A SYN arrived after data in its direction. The tracker would then
     /// re-check that data against the SYN; the ledger keeps no data and
     /// cannot, so decisions for this session may differ from the tracker's.
@@ -129,6 +131,7 @@ pub struct Ledger {
     idle_frames: u64,
     max_sessions: usize,
     max_provisional_fins: usize,
+    max_probe_bytes: usize,
     full: LedgerFull,
     seed: u16,
     ids: BTreeMap<(u8, FlowKey), u64>,
@@ -159,13 +162,14 @@ impl Ledger {
             rules: OwnershipRules {
                 idle_ns: c.idle_timeout_ns,
                 max_stream_span: c.max_stream_span as i64,
-                // The ledger keeps no payload, so a session follows its
+                // The ledger reconstructs no stream. A session follows its
                 // connection's progress rather than a reconstruction span.
                 window: SequenceWindow::Frontier,
             },
             idle_frames: c.idle_frames,
             max_sessions: c.max_sessions,
             max_provisional_fins: c.max_tcp_provisional_fins,
+            max_probe_bytes: c.max_probe_bytes,
             full: c.ledger_full,
             seed: c.community_id_seed,
             ids: BTreeMap::new(),
@@ -365,6 +369,7 @@ impl Ledger {
                 tcp,
                 late_syn_after_data: false,
                 extent_seen: [false; 2],
+                probe: ProbeState::default(),
                 predecessor,
                 end: End::CaptureEnd,
             },
@@ -479,10 +484,36 @@ impl Ledger {
             ));
         }
         session.extent_seen[direction] |= segment.contributes_stream_extent();
+        session.probe.tcp(direction, segment, self.max_probe_bytes);
         self.ordinal += 1;
         self.count(birth, direction, unit)?;
         self.touch(id, unit.frame, unit.time)?;
         Ok(Outcome::Assigned(birth))
+    }
+
+    pub(crate) fn udp(
+        &mut self,
+        scope: Scope,
+        udp: &pcap_evidence_core::wire::UdpDatagram,
+        unit: &Unit,
+    ) -> Result<Outcome> {
+        let ports = Ports::Transport(udp.source.port, udp.destination.port);
+        let outcome = self.other(17, scope, udp.source, udp.destination, ports, unit)?;
+        if let Outcome::Assigned(birth) = outcome {
+            let s = self
+                .sessions
+                .get_mut(&birth)
+                .ok_or_else(|| invariant("session"))?;
+            let direction = usize::from(udp.source != s.key.a);
+            s.probe.udp(
+                direction,
+                udp.source.port,
+                udp.destination.port,
+                udp.payload.data(),
+                self.max_probe_bytes,
+            );
+        }
+        Ok(outcome)
     }
 
     /// A unit of any other transport: the tuple's open session, or a new one.

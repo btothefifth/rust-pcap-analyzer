@@ -52,7 +52,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 /// build never reuses a run an incompatible revision wrote; a change that
 /// alters no output leaves it, and every published run, alone.
 /// `tests/it/revision.rs` pins a fixed corpus's outputs to it.
-pub const FORMAT_REVISION: u32 = 3;
+pub const FORMAT_REVISION: u32 = 4;
 /// The build that wrote a run, recorded for provenance; not part of the run key.
 pub const IMPLEMENTATION: &str = concat!("pcap-evidence-index/", env!("CARGO_PKG_VERSION"));
 pub const RANGE_INDEX: &str = "range-index.bin";
@@ -106,7 +106,7 @@ const LIMITATIONS: [&str; 7] = [
     "tcp_clock_reversal_not_reconciled",
     "tcp_tuples_also_end_after_idle_frames",
     "ip_protocols_without_ports_unassigned",
-    "no_application_protocol_probe",
+    "application_probe_is_advisory",
 ];
 
 /// What a build published, or found already published.
@@ -126,10 +126,12 @@ pub fn build(source: &Path, root: &Path, config: &IndexConfig) -> Result<Built> 
     build_with_hook(source, root, config, &mut |_| Ok(()))
 }
 
-/// The points of a build at which its durable state changes, in order.
+/// Observation and fault-injection points in build order.
 #[doc(hidden)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Step {
+    /// The input walk has ended. The source digest and identities are still pending.
+    BeforeFinalize,
     /// Every output is written under `work/`.
     Written,
     /// The binding of the object version to the source bytes is linked into
@@ -172,7 +174,7 @@ pub fn build_with_hook(
         return reuse(&directory, source, root, config);
     }
     let work = Work::create(root)?;
-    let (outputs, source_bytes, source_sha256) = pass(source, &work.path, config)?;
+    let (outputs, source_bytes, source_sha256) = pass(source, &work.path, config, hook)?;
     hook(Step::Written)?;
     bind_version(root, &work.path, config, source_bytes, &source_sha256, hook)?;
     hook(Step::Bound)?;
@@ -677,7 +679,12 @@ fn walk_config(config: &IndexConfig, namespace: [u8; 32]) -> WalkConfig {
 
 /// Read the capture once and write every output into `work/out`. Returns the
 /// output directory, the source length and its SHA-256.
-fn pass(source: &Path, work: &Path, config: &IndexConfig) -> Result<(PathBuf, u64, [u8; 32])> {
+fn pass(
+    source: &Path,
+    work: &Path,
+    config: &IndexConfig,
+    hook: &mut dyn FnMut(Step) -> Result<()>,
+) -> Result<(PathBuf, u64, [u8; 32])> {
     let out = work.join("out");
     let sort = work.join("sort");
     let budget = DiskBudget::new(config.max_work_bytes);
@@ -727,6 +734,7 @@ fn pass(source: &Path, work: &Path, config: &IndexConfig) -> Result<(PathBuf, u6
     })();
     let read = reader.into_inner();
     result.map_err(|e| read.cause(e))?;
+    hook(Step::BeforeFinalize)?;
     let source_bytes = read.bytes_read();
     let source_sha256 = read.finalize();
     if range.packet_entries() != packets {
@@ -930,6 +938,7 @@ fn session_body(s: &Session) -> String {
         ("birth_frame", Json::int(s.birth_frame)),
         ("transport", transport_name(s.protocol).into()),
         ("protocol", s.protocol.into()),
+        ("application_probe", s.probe.json(s.protocol)),
         ("community_id", s.community_id.as_str().into()),
         (
             "scope",
@@ -1252,10 +1261,9 @@ impl Pass {
     fn udp(&mut self, arrival: Arrival<'_>, udp: &UdpDatagram) -> Result<()> {
         let members = self.take(&arrival.packets);
         let scope = arrival.datagram.scope.clone();
-        let ports = Ports::Transport(udp.source.port, udp.destination.port);
         let bytes = udp.payload.len() as u64;
         self.unit(members, arrival.frame, arrival.time, bytes, |l, u| {
-            l.other(17, scope, udp.source, udp.destination, ports, u)
+            l.udp(scope, udp, u)
         })
     }
 

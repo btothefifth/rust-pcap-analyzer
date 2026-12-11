@@ -39,10 +39,29 @@ fn the_stream_span_is_an_option_with_its_default_in_the_help() {
         "v",
         "--stream-span",
         "4096",
+        "--probe-bytes",
+        "8",
     ]);
     assert_eq!(built.status.code(), Some(0), "{built:?}");
     let receipt = json::document(&built.stdout);
     assert_eq!(receipt.dec_at("profile.max_stream_span"), 4_096);
+
+    assert_eq!(receipt.dec_at("profile.max_probe_bytes"), 8);
+    for n in ["0", "293"] {
+        let refused = pcap_index(&[
+            "build",
+            text(&source),
+            text(&root.join("bad-probe")),
+            "--object-key",
+            "k",
+            "--object-version",
+            "v",
+            "--probe-bytes",
+            n,
+        ]);
+        assert_eq!(refused.status.code(), Some(2), "{refused:?}");
+        assert!(!root.join("bad-probe").exists());
+    }
 
     // A span the reader cannot hold is a usage error, before any work.
     let refused = pcap_index(&[

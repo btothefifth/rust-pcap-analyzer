@@ -4,6 +4,7 @@ mod community_id;
 mod crash;
 mod long;
 mod members;
+mod probe;
 mod range;
 mod reuse;
 mod revision;

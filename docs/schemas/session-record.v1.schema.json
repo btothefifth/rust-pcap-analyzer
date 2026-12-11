@@ -11,6 +11,7 @@
     "birth_frame",
     "transport",
     "protocol",
+    "application_probe",
     "community_id",
     "scope",
     "initiator",
@@ -64,6 +65,21 @@
       "type": "integer",
       "minimum": 0,
       "maximum": 255
+    },
+    "application_probe": {
+      "type": "object",
+      "required": ["status", "reason", "candidates"],
+      "properties": {
+        "status": {"enum": ["candidate", "ambiguous", "undecided", "unsupported"]},
+        "reason": {"enum": ["prefix_match", "multiple_matches", "transport", "no_match", "midstream", "sequence_gap", "conflicting_prefix", "short_datagram", "probe_budget", "incomplete_prefix", "no_payload"]},
+        "candidates": {
+          "type": "array",
+          "items": {"enum": ["modbus", "dnp3", "iec104"]},
+          "maxItems": 3,
+          "uniqueItems": true
+        }
+      },
+      "additionalProperties": false
     },
     "community_id": {
       "type": "string",

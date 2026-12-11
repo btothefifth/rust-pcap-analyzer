@@ -48,6 +48,7 @@ name = "pcap-evidence-index"
 version = "0.1.0"
 dependencies = [
  "pcap-evidence-core",
+ "pcap-evidence-protocols",
  "pcap-evidence-testkit",
 ]
 

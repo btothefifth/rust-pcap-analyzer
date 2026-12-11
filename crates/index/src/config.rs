@@ -98,10 +98,12 @@ pub struct IndexConfig {
     /// A session idle longer than this, by packet time, ends. TCP generations
     /// follow the tracker's rule; a missing time never expires anything.
     pub idle_timeout_ns: i128,
-    /// A session without TCP state that saw no packet in this many frames ends.
+    /// End tuples of every transport after more than this many idle frames.
     pub idle_frames: u64,
-    /// The furthest a TCP segment may sit from a generation's anchor.
+    /// The furthest a TCP segment may sit outside its direction's extent.
     pub max_stream_span: usize,
+    /// Contiguous bytes each direction may contribute to advisory probes.
+    pub max_probe_bytes: usize,
     pub max_tunnel_depth: usize,
     /// Fragment reassembly contexts, one per tunnel path.
     pub max_fragment_contexts: usize,
@@ -142,6 +144,7 @@ impl IndexConfig {
             idle_timeout_ns: 120_000_000_000,
             idle_frames: 100_000,
             max_stream_span: limits.max_stream_span,
+            max_probe_bytes: crate::probe::MAX_BYTES,
             max_tunnel_depth: 4,
             max_fragment_contexts: 32,
             max_fragment_sets: limits.max_fragment_sets,
@@ -160,6 +163,17 @@ impl IndexConfig {
 
     pub fn validate(&self) -> Result<()> {
         self.object.validate()?;
+        if !(1..=crate::probe::MAX_BYTES).contains(&self.max_probe_bytes) {
+            return Err(Error::new(
+                ErrorCode::Usage,
+                0,
+                "max_probe_bytes",
+                format!(
+                    "expected 1 to {} bytes per direction",
+                    crate::probe::MAX_BYTES
+                ),
+            ));
+        }
         if self
             .capture_point
             .as_ref()
@@ -257,6 +271,7 @@ impl IndexConfig {
         e.i128(self.idle_timeout_ns);
         e.u64(self.idle_frames);
         e.u64(self.max_stream_span as u64);
+        e.u64(self.max_probe_bytes as u64);
         e.u64(self.max_tunnel_depth as u64);
         e.u64(self.max_fragment_contexts as u64);
         e.u64(self.max_fragment_sets as u64);
@@ -297,6 +312,7 @@ impl IndexConfig {
             ("idle_timeout_ns", Json::int(self.idle_timeout_ns)),
             ("idle_frames", Json::int(self.idle_frames)),
             ("max_stream_span", Json::int(self.max_stream_span)),
+            ("max_probe_bytes", Json::int(self.max_probe_bytes)),
             ("max_tunnel_depth", Json::int(self.max_tunnel_depth)),
             (
                 "max_fragment_contexts",

@@ -207,6 +207,10 @@ The frames of every session, `u64` each, session after session in the order of
 not bytes. Each session's frames ascend. The file's length is eight times the
 receipt's `frames.assigned`; the build checks that before it publishes.
 
+Each session row includes `application_probe` with `status`, `reason` and
+a deduplicated list of `candidates` in registry order. The
+[index contract](index/CONTRACT.md#application-hints) defines these hints.
+
 ### `receipt.json`
 
 One line: the receipt exactly as the core JSON encoder writes it (no
@@ -225,7 +229,9 @@ use the `core::codec` encoding:
 integers little-endian at their width, byte strings and text as a `u32` length
 followed by the bytes, an optional `u32` as a presence byte and the value,
 endpoints and tunnel hops as `Endpoint::encode` and `TunnelHop::encode` write
-them.
+them. In format revision 4, the profile includes `max_probe_bytes` as a
+`u64` immediately after `max_stream_span`. The profile contributes to the
+run key. The probe budget does not enter a session identity.
 
 ## Analysis report additions
 

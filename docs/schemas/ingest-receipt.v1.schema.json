@@ -121,6 +121,7 @@
         "idle_timeout_ns",
         "idle_frames",
         "max_stream_span",
+        "max_probe_bytes",
         "max_tunnel_depth",
         "max_fragment_contexts",
         "max_fragment_sets",
@@ -167,6 +168,10 @@
         "max_stream_span": {
           "type": "string",
           "pattern": "^(0|[1-9][0-9]*)$"
+        },
+        "max_probe_bytes": {
+          "type": "string",
+          "pattern": "^([1-9]|[1-9][0-9]|1[0-9]{2}|2[0-8][0-9]|29[0-2])$"
         },
         "max_tunnel_depth": {
           "type": "string",

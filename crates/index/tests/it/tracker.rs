@@ -75,7 +75,7 @@ fn tracker(capture: &[u8], idle_ns: i128) -> (Vec<Vec<u64>>, Vec<u64>) {
 }
 
 #[track_caller]
-fn same_as_tracker(label: &str, frames: Vec<Vec<u8>>) -> Vec<Vec<u64>> {
+fn same_as_tracker(label: &str, frames: Vec<Vec<u8>>) -> Indexed {
     let root = scratch!(label);
     let capture = pcap(&frames);
     let indexed = run(&root, label, &capture, &config("v1")).unwrap();
@@ -88,18 +88,38 @@ fn same_as_tracker(label: &str, frames: Vec<Vec<u8>>) -> Vec<Vec<u64>> {
     );
     let reasons: Vec<u64> = indexed.reasons().into_iter().map(|(f, _)| f).collect();
     assert_eq!(reasons, unassigned, "{label}: unassigned frames differ");
-    sessions
+    indexed
 }
 
 const C: End = (A, 40_000);
 const S: End = (B, 80);
 
+/// Both generations have the same source, capture point and scope key.
+/// Only the birth frame distinguishes their identity inputs.
+#[track_caller]
+fn assert_reuse(indexed: &Indexed, second_birth: u64) {
+    let sessions = &indexed.sessions;
+    assert_eq!(sessions.len(), 2);
+    let (first, second) = (&sessions[0], &sessions[1]);
+    assert!(first.bool_at("tcp.closed"));
+    assert_eq!(first.dec_at("birth_frame"), 1);
+    assert_eq!(second.dec_at("birth_frame"), second_birth);
+    for field in ["scope", "initiator", "responder", "community_id"] {
+        assert_eq!(first.at(field), second.at(field), "{field}");
+    }
+    assert_ne!(first.str_at("identity"), second.str_at("identity"));
+}
+
 #[test]
 fn tuple_reuse_after_fin_is_a_new_session_as_the_tracker_decides() {
     let mut frames = connection(C, S, 1_000, 3);
     frames.extend(connection(C, S, 100_000_000, 2));
-    let sessions = same_as_tracker("reuse-fin", frames);
-    assert_eq!(sessions, [(1..=9).collect::<Vec<_>>(), (10..=17).collect()]);
+    let indexed = same_as_tracker("reuse-fin", frames);
+    assert_eq!(
+        indexed.partition(),
+        [(1..=9).collect::<Vec<_>>(), (10..=17).collect()]
+    );
+    assert_reuse(&indexed, 10);
 }
 
 /// A reused tuple whose new sequence numbers fall inside the old
@@ -109,10 +129,11 @@ fn tuple_reuse_after_fin_is_a_new_session_as_the_tracker_decides() {
 fn reuse_inside_the_stream_span_is_ambiguous_as_the_tracker_decides() {
     let mut frames = connection(C, S, 1_000, 3);
     frames.extend(connection(C, S, 900_000, 2));
-    let sessions = same_as_tracker("reuse-near", frames.clone());
-    assert_eq!(sessions, [(1..=9).collect::<Vec<_>>(), vec![10, 11]]);
-    let root = scratch!("reuse-near-reasons");
-    let indexed = run(&root, "n", &pcap(&frames), &config("v1")).unwrap();
+    let indexed = same_as_tracker("reuse-near", frames);
+    assert_eq!(
+        indexed.partition(),
+        [(1..=9).collect::<Vec<_>>(), vec![10, 11]]
+    );
     assert!(indexed
         .reasons()
         .iter()
@@ -125,8 +146,9 @@ fn tuple_reuse_after_reset_is_a_new_session_as_the_tracker_decides() {
     frames.truncate(5);
     frames.push(tcp(S, C, 11_001, 1_003, RST, b""));
     frames.extend(connection(C, S, 500_000, 1));
-    let sessions = same_as_tracker("reuse-rst", frames);
-    assert_eq!(sessions.len(), 2);
+    let indexed = same_as_tracker("reuse-rst", frames);
+    assert_reuse(&indexed, 7);
+    assert!(indexed.sessions[0].bool_at("tcp.reset_observed"));
 }
 
 #[test]
@@ -139,8 +161,8 @@ fn simultaneous_open_is_one_session_as_the_tracker_decides() {
         tcp(C, S, 101, 701, PSH_ACK, b"a"),
         tcp(S, C, 701, 102, PSH_ACK, b"b"),
     ];
-    let sessions = same_as_tracker("simultaneous", frames);
-    assert_eq!(sessions, [(1..=6).collect::<Vec<_>>()]);
+    let indexed = same_as_tracker("simultaneous", frames);
+    assert_eq!(indexed.partition(), [(1..=6).collect::<Vec<_>>()]);
 }
 
 #[test]
@@ -153,10 +175,8 @@ fn midstream_and_far_sequences_follow_the_tracker() {
         tcp(C, S, 3_000_000_000, 9_001, PSH_ACK, b"d"),
         tcp(C, S, 5_002, 9_001, PSH_ACK, b"e"),
     ];
-    let root = scratch!("midstream");
-    let indexed = run(&root, "m", &pcap(&frames), &config("v1")).unwrap();
+    let indexed = same_as_tracker("midstream", frames);
     assert!(indexed.sessions[0].bool_at("tcp.midstream"));
-    same_as_tracker("midstream", frames);
 }
 
 #[test]

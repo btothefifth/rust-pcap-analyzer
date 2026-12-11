@@ -12,6 +12,7 @@ name = "pcap-index"
 path = "src/main.rs"
 
 [dependencies]
+pcap-evidence-protocols = { path = "../protocols" }
 pcap-evidence-core = { path = "../core" }
 
 [dev-dependencies]

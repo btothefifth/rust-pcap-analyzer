@@ -4,7 +4,8 @@ use pcap_evidence_index::community_id::{community_id, Ports};
 use pcap_evidence_index::LedgerFull;
 use pcap_evidence_testkit::capture::{Pcap, PcapNg};
 use pcap_evidence_testkit::packet::{Ethernet, Ipv4, Udp};
-use pcap_evidence_testkit::scratch;
+use pcap_evidence_testkit::tiny_capture::tunneled;
+use pcap_evidence_testkit::{scratch, sha256};
 use std::net::{IpAddr, Ipv4Addr};
 
 const C: End = (A, 40_000);
@@ -105,9 +106,12 @@ fn identities_hold_across_runs_and_change_with_the_source_and_capture_point() {
     let mut seeded = config("v1");
     seeded.community_id_seed = 9;
     assert_eq!(first, identity("c", &pcap(&frames), seeded));
+    // Each label has its own version binding. Change only one Ethernet
+    // address byte, keeping the object, session and source length fixed.
     let mut other_bytes = frames.clone();
-    other_bytes.push(udp((A, 1), (B, 2), b"later"));
-    assert_ne!(first, identity("d", &pcap(&other_bytes), config("v2")));
+    other_bytes[0][5] ^= 1;
+    assert_ne!(first, identity("d", &pcap(&other_bytes), config("v1")));
+    assert_ne!(first, identity("renamed", &pcap(&frames), config("v2")));
     let mut point = config("v1");
     point.capture_point = Some("tap-1".into());
     let declared = identity("e", &pcap(&frames), point.clone());
@@ -187,6 +191,84 @@ fn fragments(identification: u16, payload: &[u8]) -> (Vec<u8>, Vec<u8>) {
         ip_frame(&[], &first.packet(head)),
         ip_frame(&[], &second.packet(tail)),
     )
+}
+
+/// Reconstruct the v1 identity directly from the VXLAN fixture, independently
+/// of the index's encoders and the values in the published session record.
+fn vxlan_identity(capture: &[u8], birth: u64, vni: u32) -> String {
+    fn bytes(out: &mut Vec<u8>, value: &[u8]) {
+        out.extend((value.len() as u32).to_le_bytes());
+        out.extend(value);
+    }
+
+    let mut point = vec![0]; // Capture point defaults to the object.
+    bytes(&mut point, b"local");
+    bytes(&mut point, b"captures/one.pcap");
+    bytes(&mut point, b"v1");
+
+    let mut scope = vec![17]; // UDP
+    scope.extend(0u32.to_le_bytes()); // section
+    scope.extend(0u32.to_le_bytes()); // interface
+    scope.push(0); // no link interface
+    scope.extend(0u32.to_le_bytes()); // no VLANs
+    scope.extend(1u32.to_le_bytes()); // one tunnel hop
+    scope.push(4); // VXLAN
+    scope.extend(vni.to_le_bytes());
+    scope.extend([4, 192, 0, 2, 1, 4, 192, 0, 2, 2]);
+    scope.extend([4, 10, 0, 0, 1]);
+    scope.extend(7u16.to_le_bytes());
+    scope.extend([4, 10, 0, 0, 2]);
+    scope.extend(9u16.to_le_bytes());
+
+    let source = sha256::digest(capture);
+    let mut identity = Vec::new();
+    bytes(&mut identity, b"pcap-evidence.session-identity.v1");
+    bytes(&mut identity, &point);
+    identity.extend(source); // epoch
+    identity.extend(0u32.to_le_bytes()); // member
+    identity.extend(source);
+    identity.extend(birth.to_le_bytes());
+    bytes(&mut identity, &scope);
+    sha256::hex(&identity)
+}
+
+#[test]
+fn identical_inner_fragments_belong_only_to_their_own_tunnel_path() {
+    let root = scratch!("tunneled-fragments");
+    let (head, tail) = fragments(1, &[1u8; 40]);
+    // The first two frames would complete a datagram across paths if the
+    // reassembler ignored the VNI. Each path completes on its second frame.
+    let capture = pcap(&[
+        tunneled("vxlan", 42, false, &head),
+        tunneled("vxlan", 17, false, &tail),
+        tunneled("vxlan", 42, false, &tail),
+        tunneled("vxlan", 17, false, &head),
+    ]);
+    let indexed = run(&root, "paths", &capture, &config("v1")).unwrap();
+    assert_eq!(indexed.partition(), [vec![1, 3], vec![2, 4]]);
+    assert!(indexed.unassigned.is_empty());
+    let sessions = &indexed.sessions;
+    assert_eq!(
+        sessions[0].str_at("community_id"),
+        sessions[1].str_at("community_id")
+    );
+    assert_ne!(
+        sessions[0].str_at("identity"),
+        sessions[1].str_at("identity")
+    );
+    for (session, (birth, vni)) in sessions.iter().zip([(3, 42), (4, 17)]) {
+        assert_eq!(session.dec_at("birth_frame"), birth);
+        let path = session.array_at("scope.tunnel_path");
+        assert_eq!(path.len(), 1);
+        assert_eq!(
+            path[0].as_str().unwrap(),
+            format!("vxlan:{vni}@192.0.2.1,192.0.2.2")
+        );
+        assert_eq!(
+            session.str_at("identity"),
+            vxlan_identity(&capture, birth, vni)
+        );
+    }
 }
 
 #[test]
@@ -409,13 +491,21 @@ fn a_truncated_or_compressed_capture_publishes_nothing() {
     .unwrap();
     assert_eq!(error.code.as_str(), "truncated");
     assert_nothing_published(&root.join("truncated"));
-    let mut gzip = vec![0x1f, 0x8b, 8, 0];
-    gzip.extend_from_slice(&capture);
-    let error = run(&root, "gzip", &gzip, &config("v1")).err().unwrap();
-    assert_eq!(
-        (error.code.as_str(), error.field),
-        ("bad_magic", "compressed_capture")
-    );
+    for (name, magic) in [
+        ("gzip", &[0x1f, 0x8b][..]),
+        ("zstd", &[0x28, 0xb5, 0x2f, 0xfd]),
+        ("lz4", &[0x04, 0x22, 0x4d, 0x18]),
+        ("bzip2", b"BZh"),
+        ("xz", &[0xfd, b'7', b'z', b'X', b'Z', 0]),
+    ] {
+        let error = run(&root, name, magic, &config("v1")).err().unwrap();
+        assert_eq!(
+            (error.code.as_str(), error.field),
+            ("bad_magic", "compressed_capture"),
+            "{name}"
+        );
+        assert_nothing_published(&root.join(name));
+    }
 }
 
 #[test]
@@ -481,6 +571,7 @@ fn every_output_setting_changes_the_profile_and_budgets_do_not() {
         ("idle_timeout_ns", Box::new(|c| c.idle_timeout_ns += 1)),
         ("idle_frames", Box::new(|c| c.idle_frames += 1)),
         ("max_stream_span", Box::new(|c| c.max_stream_span += 1)),
+        ("max_probe_bytes", Box::new(|c| c.max_probe_bytes -= 1)),
         ("max_tunnel_depth", Box::new(|c| c.max_tunnel_depth += 1)),
         (
             "max_fragment_contexts",

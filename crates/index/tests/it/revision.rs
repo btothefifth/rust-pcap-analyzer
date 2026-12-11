@@ -20,10 +20,16 @@ use pcap_evidence_testkit::packet::{Ethernet, Ipv4, Udp};
 use pcap_evidence_testkit::scratch;
 
 /// Every format revision since the pin began, with its corpus fingerprint.
-const REVISIONS: &[(u32, &str)] = &[(
-    3,
-    "32d3f685978d475ba3ba89e4368d523053294e56de5ce827ccf5cc4bc79dac08",
-)];
+const REVISIONS: &[(u32, &str)] = &[
+    (
+        3,
+        "32d3f685978d475ba3ba89e4368d523053294e56de5ce827ccf5cc4bc79dac08",
+    ),
+    (
+        4,
+        "2acc81a908360dd3fc3c77ad55217d36cd5be58db6dc8979bc160078bbea2d7c",
+    ),
+];
 
 /// The receipt's members but `run`, `format_revision` and `implementation`,
 /// one `name=value` line each, and their SHA-256.

@@ -34,8 +34,8 @@ Checked by `python3 scripts/check.py full` on the current tree (see
   generation decisions, measured over each direction's extent (its first byte
   to its advancing frontier) so a long connection stays one session and a late
   retransmission is never a later generation's; tests compare the two packet
-  by packet. A
-  published run is verified file by file against its receipt before it is
+  by packet. A bounded prefix probe suggests candidates for replay.
+  A published run is verified file by file against its receipt before it is
   reused, and a killed build is recovered by the next. A reader checks every
   entry of a range index, not only its seal, and verification reports an
   unreadable, short or changed source apart.
@@ -154,7 +154,7 @@ below bind long before query cost does.
   only its denial path is tested.
 - The desktop web interface has unit tests for its model and view code but no
   browser-to-server test.
-- The session index carries no application protocol, leaves IP protocols
+- The session index leaves IP protocols
   without ports unassigned, and differs from the TCP tracker where a SYN
   arrives after data, where packet time runs backwards, and where a TCP tuple
   idles past `--idle-frames` (listed in every receipt). It indexes one capture;

@@ -16,7 +16,8 @@
   stays one session and a late retransmission after a reused tuple is
   ambiguous rather than the later generation's. A reused run is verified
   file by file against its receipt, and the run key carries a format revision
-  (now 3) instead of the package version. An object version whose binding was
+  (now 4) instead of the package version. The index records advisory DNP3,
+  Modbus and IEC 104 hints from bounded prefixes after assigning frames. An object version whose binding was
   removed is not bound again while a published run indexes it; a reuse and
   every new directory are synced; each sort charges its buffer's allocated
   slots and the items beside a merge to its share; and a session record gives

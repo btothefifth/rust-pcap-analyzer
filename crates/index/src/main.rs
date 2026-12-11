@@ -32,6 +32,7 @@ non-packet records (default 65536), and prints the packet entries of the
   --stream-span N           Bytes a TCP segment may sit outside the sequence
                             extent its direction has covered; further is
                             unassigned (default 4194304, below 1073741824).
+  --probe-bytes N         Contiguous probe prefix per direction (1 to 292, default 292).
   --tunnel-depth N          GRE/VXLAN/Geneve nesting limit (default 4).
   --tunnel-contexts N       Fragment reassembly contexts (default 32).
   --fragment-bytes N        Fragment bytes held across contexts (default 8388608).
@@ -84,6 +85,7 @@ fn build_command(mut cursor: ArgCursor) -> Result<()> {
             }
             "--idle-ns" => c.idle_timeout_ns = number(&mut cursor, &flag)?,
             "--idle-frames" => c.idle_frames = number(&mut cursor, &flag)?,
+            "--probe-bytes" => c.max_probe_bytes = number(&mut cursor, &flag)?,
             "--stream-span" => c.max_stream_span = number(&mut cursor, &flag)?,
             "--tunnel-depth" => c.max_tunnel_depth = number(&mut cursor, &flag)?,
             "--tunnel-contexts" => c.max_fragment_contexts = number(&mut cursor, &flag)?,
