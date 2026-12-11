@@ -2,16 +2,31 @@
 use pcap_evidence_core::capture::ParseMode;
 use pcap_evidence_core::cli::{self, usage, ArgCursor};
 use pcap_evidence_core::wire::ChecksumPolicy;
+use pcap_evidence_index::chain::{
+    cursor::RepairLimits,
+    declaration::{Declaration, Member},
+    Chain, RepairResult,
+};
 use pcap_evidence_index::range::RangeIndex;
 use pcap_evidence_index::{build, IndexConfig, LedgerFull, ObjectIdentity, Result};
 use std::collections::BTreeSet;
 use std::process::ExitCode;
 
-const HELP: &str = r#"pcap-index 0.1.0 — compact session records for one sealed capture
+const HELP: &str = r#"pcap-index 0.1.0 — index a sealed capture or a declared rotation
 
 pcap-index build CAPTURE ROOT --object-key KEY --object-version VERSION [OPTIONS]
 pcap-index inspect RUN_DIRECTORY [--frames FIRST..LAST] [--metadata-records N]
                    [--packet-entries N]
+pcap-index chain DECLARATION ROOT SOURCES [OPTIONS]
+pcap-index chain-gap DECLARATION ROOT MEMBER WAITED LIMIT [OPTIONS]
+pcap-index repair-chain DECLARATION ROOT SOURCES MEMBER [OPTIONS]
+pcap-index verify-chain DECLARATION ROOT SOURCES [OPTIONS]
+
+chain reads SOURCES/1.pcap, 2.pcap, ... in order until the next file is absent.
+chain-gap records a missing member when WAITED >= LIMIT (same units).
+repair-chain accepts --repair-horizon-members N, --repair-drain-members N
+and --repair-switch-attempts N. All chain commands take build budgets and
+get the capture point and object identities from the declaration.
 
 build publishes ROOT/runs/<run>/ and prints its receipt. A run already
 published for the same object version and settings is verified against
@@ -74,30 +89,7 @@ fn build_command(mut cursor: ArgCursor) -> Result<()> {
             "--object-key" => key = Some(cursor.text("value for --object-key")?),
             "--object-version" => version = Some(cursor.text("value for --object-version")?),
             "--capture-point" => c.capture_point = Some(cursor.text("value for --capture-point")?),
-            "--source-bytes" => c.max_source_bytes = number(&mut cursor, &flag)?,
-            "--max-sessions" => c.max_sessions = number(&mut cursor, &flag)?,
-            "--ledger-full" => {
-                c.ledger_full = match cursor.text("value for --ledger-full")?.as_str() {
-                    "fail" => LedgerFull::Fail,
-                    "cut" => LedgerFull::Cut,
-                    _ => return Err(usage("--ledger-full takes fail or cut")),
-                }
-            }
-            "--idle-ns" => c.idle_timeout_ns = number(&mut cursor, &flag)?,
-            "--idle-frames" => c.idle_frames = number(&mut cursor, &flag)?,
-            "--probe-bytes" => c.max_probe_bytes = number(&mut cursor, &flag)?,
-            "--stream-span" => c.max_stream_span = number(&mut cursor, &flag)?,
-            "--tunnel-depth" => c.max_tunnel_depth = number(&mut cursor, &flag)?,
-            "--tunnel-contexts" => c.max_fragment_contexts = number(&mut cursor, &flag)?,
-            "--fragment-bytes" => c.max_fragment_bytes = number(&mut cursor, &flag)?,
-            "--community-id-seed" => c.community_id_seed = number(&mut cursor, &flag)?,
-            "--sort-memory" => c.sort_memory_bytes = number(&mut cursor, &flag)?,
-            "--work-bytes" => c.max_work_bytes = number(&mut cursor, &flag)?,
-            "--metadata-records" => c.max_metadata_records = number(&mut cursor, &flag)?,
-            "--tcp-provisional-fins" => c.max_tcp_provisional_fins = number(&mut cursor, &flag)?,
-            "--strict-checksums" => c.checksum_policy = ChecksumPolicy::RequireValid,
-            "--evidence" => c.parse_mode = ParseMode::Evidence,
-            _ => return Err(usage(format!("unknown option {flag}"))),
+            _ => option(&mut c, &mut cursor, &flag)?,
         }
     }
     c.object = ObjectIdentity {
@@ -107,6 +99,123 @@ fn build_command(mut cursor: ArgCursor) -> Result<()> {
     };
     let built = build(&capture, &root, &c)?;
     println!("{}", built.receipt);
+    Ok(())
+}
+
+fn option(c: &mut IndexConfig, cursor: &mut ArgCursor, flag: &str) -> Result<()> {
+    match flag {
+        "--source-bytes" => c.max_source_bytes = number(cursor, flag)?,
+        "--max-sessions" => c.max_sessions = number(cursor, flag)?,
+        "--ledger-full" => {
+            c.ledger_full = match cursor.text("value for --ledger-full")?.as_str() {
+                "fail" => LedgerFull::Fail,
+                "cut" => LedgerFull::Cut,
+                _ => return Err(usage("--ledger-full takes fail or cut")),
+            }
+        }
+        "--idle-ns" => c.idle_timeout_ns = number(cursor, flag)?,
+        "--idle-frames" => c.idle_frames = number(cursor, flag)?,
+        "--probe-bytes" => c.max_probe_bytes = number(cursor, flag)?,
+        "--stream-span" => c.max_stream_span = number(cursor, flag)?,
+        "--tunnel-depth" => c.max_tunnel_depth = number(cursor, flag)?,
+        "--tunnel-contexts" => c.max_fragment_contexts = number(cursor, flag)?,
+        "--fragment-bytes" => c.max_fragment_bytes = number(cursor, flag)?,
+        "--community-id-seed" => c.community_id_seed = number(cursor, flag)?,
+        "--sort-memory" => c.sort_memory_bytes = number(cursor, flag)?,
+        "--work-bytes" => c.max_work_bytes = number(cursor, flag)?,
+        "--metadata-records" => c.max_metadata_records = number(cursor, flag)?,
+        "--tcp-provisional-fins" => c.max_tcp_provisional_fins = number(cursor, flag)?,
+        "--strict-checksums" => c.checksum_policy = ChecksumPolicy::RequireValid,
+        "--evidence" => c.parse_mode = ParseMode::Evidence,
+        _ => return Err(usage(format!("unknown option {flag}"))),
+    }
+    Ok(())
+}
+
+fn chain_command(command: &str, mut cursor: ArgCursor) -> Result<()> {
+    let declaration = Declaration::read(&cursor.path("declaration")?)?;
+    let root = cursor.path("index root")?;
+    let sources = if command == "chain-gap" {
+        None
+    } else {
+        Some(cursor.path("sources directory")?)
+    };
+    let mut repair = RepairLimits::default();
+    let mut config = IndexConfig::new(
+        declaration
+            .members
+            .first()
+            .ok_or_else(|| usage("empty chain"))?
+            .object
+            .clone(),
+    );
+    let member = if matches!(command, "repair-chain" | "chain-gap") {
+        cursor.parse::<u32>("member")?
+    } else {
+        0
+    };
+    let wait = if command == "chain-gap" {
+        Some((
+            cursor.parse::<u64>("waited")?,
+            cursor.parse::<u64>("wait limit")?,
+        ))
+    } else {
+        None
+    };
+    let mut seen = BTreeSet::new();
+    while let Some(flag) = cursor.next_text("option")? {
+        if !seen.insert(flag.clone()) {
+            return Err(usage(format!("{flag} given twice")));
+        }
+        match (command, flag.as_str()) {
+            ("repair-chain", "--repair-horizon-members") => {
+                repair.horizon_members = number(&mut cursor, &flag)?
+            }
+            ("repair-chain", "--repair-drain-members") => {
+                repair.drain_members = number(&mut cursor, &flag)?
+            }
+            ("repair-chain", "--repair-switch-attempts") => {
+                repair.switch_attempts = number(&mut cursor, &flag)?
+            }
+            _ => option(&mut config, &mut cursor, &flag)?,
+        }
+    }
+    let path = |m: &Member| {
+        sources
+            .as_ref()
+            .expect("source command")
+            .join(format!("{}.pcap", m.sequence))
+    };
+    if command == "verify-chain" {
+        let count = Chain::audit(&root, declaration, config, |m| Ok(path(m)))?;
+        println!("{{\"verified_members\":{count}}}");
+        return Ok(());
+    }
+    let chain = Chain::open(&root, declaration, config)?;
+    let locate = |m: &Member| {
+        let file = path(m);
+        Ok(file.try_exists()?.then_some(file))
+    };
+    if let Some((waited, limit)) = wait {
+        if !chain.prepare_gap(member, waited, limit)?.commit()? {
+            return Err(usage("cursor changed before gap commit"));
+        }
+    } else if command == "repair-chain" {
+        match chain.repair(member, repair, locate)? {
+            RepairResult::LateMemberOutsideHorizon(built) => {
+                println!(
+                    "{{\"reason\":\"late_member_outside_horizon\",\"standalone\":{}}}",
+                    built.receipt
+                );
+                return Ok(());
+            }
+            RepairResult::Contended => return Err(usage("cursor changed during repair")),
+            RepairResult::Switched(_) => {}
+        }
+    } else {
+        chain.ingest_available(locate)?;
+    }
+    println!("{}", chain.snapshot()?.json().encode());
     Ok(())
 }
 
@@ -155,7 +264,10 @@ fn run() -> Result<()> {
     match cursor.text("command")?.as_str() {
         "build" => build_command(cursor),
         "inspect" => inspect_command(cursor),
-        _ => Err(usage("expected build or inspect; use --help")),
+        cmd @ ("chain" | "verify-chain" | "chain-gap" | "repair-chain") => {
+            chain_command(cmd, cursor)
+        }
+        _ => Err(usage("unknown command; use --help")),
     }
 }
 

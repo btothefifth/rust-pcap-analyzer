@@ -48,6 +48,13 @@ SAMPLES = sorted(ROOT.glob("crates/*/tests/fixtures/schema_samples"))
 
 # Schema id -> schema file. An object carrying the id validates against the file.
 BY_ID = {
+    "pcap-evidence.capture-chain.v1": "capture-chain.v1.schema.json",
+    "pcap-evidence.chain-cursor.v1": "chain-cursor.v1.schema.json",
+    "pcap-evidence.chain-checkpoint.v1": "chain-checkpoint.v1.schema.json",
+    "pcap-evidence.chain-receipt.v1": "chain-receipt.v1.schema.json",
+    "pcap-evidence.member-index.v1": "member-index.v1.schema.json",
+    "pcap-evidence.session-segment.v1": "session-segment.v1.schema.json",
+    "pcap-evidence.session-closure.v1": "session-closure.v1.schema.json",
     "pcap-evidence.analysis.v2": "analysis.v2.schema.json",
     "pcap-evidence.inspect.v2": "inspect.v2.schema.json",
     "pcap-evidence.packet.v2": "packet.v2.schema.json",
@@ -140,6 +147,7 @@ BY_ID = {
 }
 # Library outputs no CLI writes -> the test that pins their samples.
 SAMPLE_ONLY = {
+    "capture-chain.v1.schema.json": "crates/index/src/chain/declaration/tests.rs",
     "bgp.candidate-boundary.v1.schema.json": "crates/product/tests/it/bgp_replay.rs",
     "bgp.replay-association.v2.schema.json": "crates/product/tests/it/bgp_replay.rs",
     "bgp.replay-feed.v2.schema.json": "crates/product/tests/it/bgp_replay.rs",

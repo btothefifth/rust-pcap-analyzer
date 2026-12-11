@@ -1,4 +1,6 @@
 //! TCP generation ownership: which connection instance owns each segment.
+mod checkpoint;
+
 use super::assembler::{sequence_delta, OverlapPolicy, StreamAssembler, StreamResult};
 use super::loss::{HeaderDisposition, UnretainedHeader};
 use super::ownership::{self, Basis, Class, Control, Handshake, OwnershipPolicy, Survey};
@@ -216,6 +218,19 @@ impl GenerationState {
     /// A SYN was recorded per direction (0 from the lower endpoint).
     pub fn syn_observed(&self) -> [bool; 2] {
         self.syn.map(|syn| syn.is_some())
+    }
+    /// Whether payload or a FIN has established a frontier in each direction.
+    pub fn extent_observed(&self) -> [bool; 2] {
+        self.frontier.map(|f| f.is_some())
+    }
+    /// A positive sequence gap from the furthest stream end, or from a
+    /// SYN's origin before the first extent. An unknown origin, a backwards
+    /// step and an unordered half-turn are not evidence of a forward gap.
+    pub fn starts_beyond_frontier(&self, direction: usize, segment: &TcpSegment) -> bool {
+        self.frontier[direction]
+            .map(|f| f.sequence)
+            .or_else(|| self.syn[direction].map(|isn| isn.wrapping_add(1)))
+            .is_some_and(|end| sequence_delta(segment.data_sequence(), end).is_ok_and(|n| n > 0))
     }
     /// A FIN was recorded per direction.
     pub fn fin_observed(&self) -> [bool; 2] {

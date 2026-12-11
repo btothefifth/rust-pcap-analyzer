@@ -20,6 +20,8 @@
 //! version and profile, renamed into place whole; `versions/<object>` binds an
 //! object version to the source bytes first indexed for it; `work/` holds each
 //! run's scratch space, removed when the run ends.
+pub(crate) mod member;
+use crate::chain::declaration::InterfaceMap;
 use crate::community_id::{icmp_ports, Ports};
 use crate::config::{IndexCodec, IndexConfig, IndexEncoder};
 use crate::ledger::{End, Ledger, Outcome, Session, Unit};
@@ -27,6 +29,7 @@ use crate::partition::Partition;
 use crate::range::{RangeIndex, RangeWriter};
 use crate::receipt::Receipt;
 use crate::sort::{Charged, DiskBudget, ExternalSort};
+use member::Rotation;
 use pcap_evidence_core::capture::{CaptureReader, HashReader};
 use pcap_evidence_core::codec::Decoder;
 use pcap_evidence_core::json::Json;
@@ -157,6 +160,16 @@ pub fn build_with_hook(
     config: &IndexConfig,
     hook: &mut dyn FnMut(Step) -> Result<()>,
 ) -> Result<Built> {
+    build_expected(source, root, config, hook, None)
+}
+
+pub(crate) fn build_expected(
+    source: &Path,
+    root: &Path,
+    config: &IndexConfig,
+    hook: &mut dyn FnMut(Step) -> Result<()>,
+    expected: Option<[u8; 32]>,
+) -> Result<Built> {
     config.validate()?;
     // Refused before reading when the length is known; the read stops at the
     // budget too, for a source that grows while it is read.
@@ -171,10 +184,13 @@ pub fn build_with_hook(
         create_durable(dir)?;
     }
     if directory.exists() {
-        return reuse(&directory, source, root, config);
+        return reuse(&directory, source, root, config, expected);
     }
     let work = Work::create(root)?;
-    let (outputs, source_bytes, source_sha256) = pass(source, &work.path, config, hook)?;
+    let (outputs, source_bytes, source_sha256) = pass(source, &work.path, config, hook, None)?;
+    if expected.is_some_and(|d| d != source_sha256) {
+        return Err(crate::chain::bad("member_sha256"));
+    }
     hook(Step::Written)?;
     bind_version(root, &work.path, config, source_bytes, &source_sha256, hook)?;
     hook(Step::Bound)?;
@@ -200,7 +216,7 @@ pub fn build_with_hook(
             })
         }
         // A concurrent run of the same object version and profile won.
-        Err(_) if directory.exists() => reuse(&directory, source, root, config),
+        Err(_) if directory.exists() => reuse(&directory, source, root, config, expected),
         Err(e) => Err(e.into()),
     }
 }
@@ -208,8 +224,21 @@ pub fn build_with_hook(
 /// Verify a published run and finish making it durable: the build that
 /// published it may have stopped after its rename or its binding's link and
 /// before the sync that follows.
-fn reuse(directory: &Path, source: &Path, root: &Path, config: &IndexConfig) -> Result<Built> {
+fn reuse(
+    directory: &Path,
+    source: &Path,
+    root: &Path,
+    config: &IndexConfig,
+    expected: Option<[u8; 32]>,
+) -> Result<Built> {
     let built = verify_run(directory, source, root, config)?;
+    if let Some(expected) = expected {
+        if Receipt::parse(&built.receipt)?.raw("source.sha256")?
+            != Json::from(hex::encode(&expected)).encode()
+        {
+            return Err(crate::chain::bad("member_sha256"));
+        }
+    }
     publish::sync_directory(&root.join("versions"))?;
     publish::sync_directory(&root.join("runs"))?;
     Ok(built)
@@ -218,7 +247,7 @@ fn reuse(directory: &Path, source: &Path, root: &Path, config: &IndexConfig) -> 
 /// Create `dir` and any missing parents, syncing the parent of each so the
 /// new entry survives a crash. One that another build creates meanwhile is
 /// synced too, since that build may stop before syncing it.
-fn create_durable(dir: &Path) -> Result<()> {
+pub(crate) fn create_durable(dir: &Path) -> Result<()> {
     if dir.is_dir() {
         return Ok(());
     }
@@ -479,6 +508,13 @@ fn binding_path(root: &Path, config: &IndexConfig) -> Result<PathBuf> {
         .join(hex::encode(&sha256::digest(&e.0))))
 }
 
+fn chain_binding(root: &Path, config: &IndexConfig) -> Result<PathBuf> {
+    let path = binding_path(root, config)?;
+    Ok(root
+        .join("chain-versions")
+        .join(path.file_name().expect("digest name")))
+}
+
 fn binding_bytes(bytes: u64, digest: &[u8; 32]) -> Vec<u8> {
     let mut b = bytes.to_le_bytes().to_vec();
     b.extend_from_slice(digest);
@@ -491,7 +527,12 @@ fn binding_bytes(bytes: u64, digest: &[u8; 32]) -> Vec<u8> {
 /// not a length and a SHA-256 is damaged (`invalid_index`), which says nothing
 /// about the source; only a well-formed binding to other bytes is a
 /// `source_mismatch`. A read that fails is an I/O error.
-fn check_binding(root: &Path, config: &IndexConfig, bytes: u64, digest: &[u8; 32]) -> Result<()> {
+pub(crate) fn check_binding(
+    root: &Path,
+    config: &IndexConfig,
+    bytes: u64,
+    digest: &[u8; 32],
+) -> Result<()> {
     let path = binding_path(root, config)?;
     let expected = binding_bytes(bytes, digest);
     let damaged = || {
@@ -548,6 +589,12 @@ fn bind_version(
 /// bound to bytes it did not index. A run whose receipt cannot be read cannot
 /// be shown not to index the version, so it refuses the binding too.
 fn refuse_unbound_runs(root: &Path, config: &IndexConfig) -> Result<()> {
+    if chain_binding(root, config)?.try_exists()? {
+        return Err(invalid_run(
+            "object_version_binding",
+            "a chain indexed this object version before its binding disappeared",
+        ));
+    }
     let object = config.object.json().encode();
     for entry in fs::read_dir(root.join("runs"))? {
         let entry = entry?;
@@ -582,7 +629,7 @@ fn refuse_unbound_runs(root: &Path, config: &IndexConfig) -> Result<()> {
 }
 
 /// The source's length and SHA-256, within the source budget.
-fn hash_source(source: &Path, max: u64) -> Result<(u64, [u8; 32])> {
+pub(crate) fn hash_source(source: &Path, max: u64) -> Result<(u64, [u8; 32])> {
     let mut reader = HashReader::new(File::open(source)?, max);
     let copied = io::copy(&mut reader, &mut io::sink());
     if let Err(e) = copied {
@@ -684,6 +731,7 @@ fn pass(
     work: &Path,
     config: &IndexConfig,
     hook: &mut dyn FnMut(Step) -> Result<()>,
+    mut rotation: Option<&mut Rotation<'_>>,
 ) -> Result<(PathBuf, u64, [u8; 32])> {
     let out = work.join("out");
     let sort = work.join("sort");
@@ -691,8 +739,18 @@ fn pass(
     let memory = config.sort_memory_bytes / 3;
     let mut range =
         RangeWriter::create(&out.join(RANGE_INDEX), &budget, config.max_metadata_records)?;
+    let mut carry = rotation.as_mut().map(|r| r.take_state(config));
+    let base = carry.as_ref().map_or(0, |c| c.through);
     let mut state = Pass {
-        ledger: Ledger::new(config),
+        base,
+        interfaces: rotation
+            .as_ref()
+            .map(|r| InterfaceMap::new(r.header, r.member))
+            .transpose()?,
+        ledger: carry.as_mut().map_or_else(
+            || Ledger::new(config),
+            |c| std::mem::replace(&mut c.ledger, Ledger::new(config)),
+        ),
         rows: ExternalSort::new(&sort, "rows", memory, &budget),
         unassigned: ExternalSort::new(&sort, "unassigned", memory, &budget),
         sessions: ExternalSort::new(&sort, "sessions", memory, &budget),
@@ -717,19 +775,40 @@ fn pass(
         while let Some(record) = reader.next_record()? {
             records += 1;
             range.record(&record)?;
+            if let Some(map) = &mut state.interfaces {
+                map.record(&record)?;
+            }
             let Some(packet) = Packet::of(&record) else {
                 continue;
             };
             packets += 1;
             let time = packet.meta.timestamp.and_then(|t| t.unix_nanos().ok());
-            state.ledger.sweep(packet.meta.frame, time)?;
+            if let (Some(c), Some(r)) = (&mut carry, &mut rotation) {
+                if packets == 1 && time.is_none() && c.last_ns.is_some() {
+                    return Err(crate::chain::bad("chain_untimed_start"));
+                }
+                if let Some(now) = time {
+                    if !r.observed_time && c.last_ns.is_some_and(|last| now < last) {
+                        state.ledger.boundary()?;
+                        r.clock_boundary = true;
+                    }
+                    c.last_ns = Some(now);
+                    r.observed_time = true;
+                }
+            }
+            state.ledger.sweep(global(base, packet.meta.frame)?, time)?;
             walk.packet(&packet, &mut state, &mut Forward)?;
             state.settle_walk()?;
         }
         state.finishing = true;
         walk.finish(&mut state)?;
         state.settle_pending()?;
-        state.ledger.finish()?;
+        if let Some(map) = &state.interfaces {
+            map.finish()?;
+            state.flush_open()?;
+        } else {
+            state.ledger.finish()?;
+        }
         state.flush_ended()
     })();
     let read = reader.into_inner();
@@ -758,6 +837,16 @@ fn pass(
     let identity = Identity {
         capture_point: config.capture_point_bytes()?,
         source: source_sha256,
+        chain: rotation
+            .as_ref()
+            .zip(carry.as_mut())
+            .map(|(r, c)| member::Origins {
+                object: config.object.clone(),
+                epoch: r.header.epoch,
+                member: r.member.sequence,
+                base,
+                prior: std::mem::take(&mut c.births),
+            }),
     };
     let (assigned, session_lines) = write_sessions(&out, &budget, sessions, rows, &identity)?;
     if session_lines != session_count {
@@ -801,13 +890,30 @@ fn pass(
     partition.finish()?;
     let mut outputs = Vec::new();
     for (name, format) in OUTPUTS {
+        let format = if rotation.is_some() && name == SESSIONS {
+            member::SEGMENT_SCHEMA
+        } else {
+            format
+        };
         outputs.push(output_json(name, format, &digest_output(&out.join(name))?));
     }
+    let schema = if rotation.is_some() {
+        "pcap-evidence.member-index.v1"
+    } else {
+        RECEIPT_SCHEMA
+    };
     let receipt = Json::object([
-        ("schema", RECEIPT_SCHEMA.into()),
+        ("schema", schema.into()),
         ("format_revision", FORMAT_REVISION.into()),
         ("implementation", IMPLEMENTATION.into()),
-        ("run", hex::encode(&run_key(config)?).into()),
+        (
+            "run",
+            hex::encode(&match &rotation {
+                Some(r) => r.run,
+                None => run_key(config)?,
+            })
+            .into(),
+        ),
         ("object", config.object.json()),
         (
             "source",
@@ -838,6 +944,13 @@ fn pass(
     file.write_all(receipt.encode().as_bytes())?;
     file.write_all(b"\n")?;
     file.finish()?;
+    if let (Some(r), Some(mut c)) = (rotation, carry) {
+        c.ledger = ledger;
+        c.through = global(base, packets)?;
+        c.update_births(&identity)?;
+        r.state = c;
+        r.used = budget.used();
+    }
     Ok((out, source_bytes, source_sha256))
 }
 
@@ -845,6 +958,7 @@ fn pass(
 struct Identity {
     capture_point: Vec<u8>,
     source: [u8; 32],
+    chain: Option<member::Origins>,
 }
 
 impl Identity {
@@ -855,10 +969,18 @@ impl Identity {
         let mut e = IndexEncoder::default();
         e.text("pcap-evidence.session-identity.v1")?;
         e.bytes(&self.capture_point)?;
-        e.hash(&self.source);
-        e.u32(0);
-        e.hash(&self.source);
-        e.u64(birth);
+        if let Some(chain) = &self.chain {
+            let origin = chain.birth(birth, self.source)?;
+            e.hash(&chain.epoch);
+            e.u32(origin.member);
+            e.hash(&origin.source);
+            e.u64(origin.frame);
+        } else {
+            e.hash(&self.source);
+            e.u32(0);
+            e.hash(&self.source);
+            e.u64(birth);
+        }
         e.bytes(scope_key)?;
         Ok(sha256::digest(&e.0))
     }
@@ -904,7 +1026,7 @@ fn transport_name(protocol: u8) -> &'static str {
 
 /// A session's record fields that are known when it ends, without the outer
 /// braces: everything but the identity and the frame slice.
-fn session_body(s: &Session) -> String {
+fn session_body(s: &Session, end: End) -> String {
     let (initiator, responder) = if s.initiator == 0 {
         (&s.key.a, &s.key.b)
     } else {
@@ -979,10 +1101,10 @@ fn session_body(s: &Session) -> String {
         (
             "end",
             Json::object([
-                ("reason", s.end.as_str().into()),
+                ("reason", end.as_str().into()),
                 (
                     "frame",
-                    match s.end {
+                    match end {
                         End::LedgerCut { frame } => Json::int(frame),
                         _ => Json::Null,
                     },
@@ -1035,8 +1157,13 @@ fn write_sessions(
             written += 1;
             next = rows.next_item()?;
         }
+        let schema = if identity.chain.is_some() {
+            member::SEGMENT_SCHEMA
+        } else {
+            "pcap-evidence.session-record.v1"
+        };
         let head = Json::object([
-            ("schema", "pcap-evidence.session-record.v1".into()),
+            ("schema", schema.into()),
             (
                 "identity",
                 hex::encode(&identity.of(birth, scope_key)?).into(),
@@ -1058,7 +1185,26 @@ fn write_sessions(
             ]),
         )])
         .encode();
-        let line = format!("{},{body},{}\n", &head[..head.len() - 1], &tail[1..]);
+        let line = if let Some(chain) = &identity.chain {
+            let origin = chain.birth(birth, identity.source)?;
+            let segment = Json::object([
+                ("member", chain.member.into()),
+                ("object", chain.object.json()),
+                ("source_sha256", hex::encode(&identity.source).into()),
+                ("frame_base", Json::int(chain.base)),
+                ("birth_member", origin.member.into()),
+                ("birth_local_frame", Json::int(origin.frame)),
+            ])
+            .encode();
+            format!(
+                "{},{},{body},{}\n",
+                &head[..head.len() - 1],
+                &segment[1..segment.len() - 1],
+                &tail[1..]
+            )
+        } else {
+            format!("{},{body},{}\n", &head[..head.len() - 1], &tail[1..])
+        };
         lines.write_all(line.as_bytes())?;
         count += 1;
     }
@@ -1129,6 +1275,11 @@ where
     Ok(count)
 }
 
+fn global(base: u64, frame: u64) -> Result<u64> {
+    base.checked_add(frame)
+        .ok_or_else(|| Error::limit("chain_frames"))
+}
+
 /// The walk's observer: the ledger, and the fate of every packet.
 ///
 /// The packets one walk decides (the walked packet, and fragments that a
@@ -1138,6 +1289,8 @@ where
 /// completes or is retired; whatever is left when the walk returns is
 /// unassigned with the last diagnostic that named it.
 struct Pass {
+    base: u64,
+    interfaces: Option<InterfaceMap>,
     ledger: Ledger,
     /// `birth << 64 | frame`, one per assigned packet.
     rows: ExternalSort,
@@ -1218,12 +1371,12 @@ impl Pass {
         };
         let times = members.iter().filter_map(|(_, t)| *t);
         let unit = Unit {
-            frame,
+            frame: global(self.base, frame)?,
             time,
             packets: members.len() as u64,
             untimed: members.iter().filter(|(_, t)| t.is_none()).count() as u64,
-            first_frame,
-            last_frame,
+            first_frame: global(self.base, first_frame)?,
+            last_frame: global(self.base, last_frame)?,
             first_ns: times.clone().min(),
             last_ns: times.max(),
             payload_bytes,
@@ -1251,7 +1404,7 @@ impl Pass {
 
     fn tcp(&mut self, arrival: Arrival<'_>, segment: &TcpSegment) -> Result<()> {
         let members = self.take(&arrival.packets);
-        let scope = arrival.datagram.scope.clone();
+        let scope = self.logical_scope(&arrival.datagram.scope)?;
         let bytes = segment.payload.len() as u64;
         self.unit(members, arrival.frame, arrival.time, bytes, |l, u| {
             l.tcp(scope, segment, u)
@@ -1260,7 +1413,7 @@ impl Pass {
 
     fn udp(&mut self, arrival: Arrival<'_>, udp: &UdpDatagram) -> Result<()> {
         let members = self.take(&arrival.packets);
-        let scope = arrival.datagram.scope.clone();
+        let scope = self.logical_scope(&arrival.datagram.scope)?;
         let bytes = udp.payload.len() as u64;
         self.unit(members, arrival.frame, arrival.time, bytes, |l, u| {
             l.udp(scope, udp, u)
@@ -1288,20 +1441,62 @@ impl Pass {
         Ok(())
     }
 
-    fn flush_ended(&mut self) -> Result<()> {
-        for session in self.ledger.take_ended() {
-            let mut e = IndexEncoder::default();
-            e.bytes(&scope_key(session.protocol, &session.key)?)?;
-            e.u8(u8::from(session.predecessor.is_some()));
-            if let Some(p) = session.predecessor {
-                e.u64(p);
+    fn logical_scope(
+        &self,
+        physical: &pcap_evidence_core::wire::Scope,
+    ) -> Result<pcap_evidence_core::wire::Scope> {
+        let mut scope = physical.clone();
+        if let Some(map) = &self.interfaces {
+            map.apply(&mut scope)?;
+        }
+        Ok(scope)
+    }
+
+    fn flush_open(&mut self) -> Result<()> {
+        for session in self.ledger.sessions() {
+            if session.last_frame > self.base || session.ambiguous_in_member {
+                Self::queue(&mut self.sessions, session, Some(End::MemberEnd))?;
+                self.session_count += 1;
+                self.late_syn += u64::from(session.late_syn_after_data);
             }
-            e.0.extend_from_slice(session_body(&session).as_bytes());
-            self.late_syn += u64::from(session.late_syn_after_data);
-            self.session_count += 1;
-            self.sessions.push(u128::from(session.birth_frame), e.0)?;
         }
         Ok(())
+    }
+
+    fn flush_ended(&mut self) -> Result<()> {
+        for session in self.ledger.take_ended() {
+            Self::queue(
+                &mut self.sessions,
+                &session,
+                self.interfaces.as_ref().map(|_| session.end),
+            )?;
+            self.late_syn += u64::from(session.late_syn_after_data);
+            self.session_count += 1;
+        }
+        Ok(())
+    }
+
+    fn queue(sort: &mut ExternalSort, session: &Session, end: Option<End>) -> Result<()> {
+        let mut e = IndexEncoder::default();
+        e.bytes(&scope_key(session.protocol, &session.key)?)?;
+        e.u8(u8::from(session.predecessor.is_some()));
+        if let Some(p) = session.predecessor {
+            e.u64(p);
+        }
+        if let Some(reason) = end {
+            let coverage = if session.rotation_gap {
+                "sequence_gap"
+            } else if matches!(reason, End::ChainBoundary) {
+                "chain_boundary"
+            } else if session.predecessor.is_some() || matches!(reason, End::LedgerCut { .. }) {
+                "partial"
+            } else {
+                "observed"
+            };
+            e.0.extend_from_slice(format!("\"coverage\":\"{coverage}\",").as_bytes());
+        }
+        e.0.extend_from_slice(session_body(session, end.unwrap_or(session.end)).as_bytes());
+        sort.push(u128::from(session.birth_frame), e.0)
     }
 }
 
@@ -1406,7 +1601,7 @@ impl PacketObserver for Pass {
             address: m.datagram.destination,
             port: destination_port,
         };
-        let scope = m.datagram.scope.clone();
+        let scope = self.logical_scope(&m.datagram.scope)?;
         let bytes = m.datagram.payload.len() as u64;
         self.unit(members, self.frame, self.time, bytes, |l, u| {
             l.other(protocol, scope, source, destination, ports, u)

@@ -2,6 +2,9 @@
 
 ## Unreleased — workspace refactor and cleanup
 
+- `pcap-index` can [index a declared rotation](docs/index/CHAIN.md), resume
+  from a sealed checkpoint, record missing members, repair a late arrival in
+  a new revision and verify the chain against the original files.
 - `pcap-index` (new crate `crates/index`) indexes one sealed capture into
   session records, a sealed range index and a receipt
   ([index contract](docs/index/CONTRACT.md)). To share code with it, the TCP

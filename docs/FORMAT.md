@@ -235,6 +235,20 @@ run key. The probe budget does not enter a session identity.
 Revision 5 keeps the sender first for one-way ICMP, corrects ownership
 after half a TCP sequence turn and retains complete probe matches at cutoff.
 
+## Capture chains v1
+
+The [chain contract](index/CHAIN.md) describes the input and session
+coordinates. The portable declaration consists of `PCCHN001`, canonical
+JSON, then SHA-256 over `pcap-evidence.capture-chain.v1`, a NUL and the
+preceding bytes. Header and entry digests use the index codec. A checkpoint
+uses the core sealed envelope with magic `PCCHAIN1`, version 1, domain
+`pcap-evidence.chain-checkpoint.v1` followed by a NUL, context digest as
+source ID and label `ledger`. The body is the length-prefixed context JSON,
+frame base for the next member, optional last timestamp, live birth
+coordinates and header ledger, in [codec order](../crates/index/src/ledger/checkpoint.rs).
+A prepared marker holds the 32-byte receipt digest followed by the 32-byte
+checkpoint digest. [Cursor pages](index/CURSOR.md) select committed receipts.
+
 ## Analysis report additions
 
 The versioned analysis report keeps TCP applications under `applications` and places

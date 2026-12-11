@@ -252,6 +252,12 @@
   "pcap-evidence.bgp.session-summary.v2": [],
   "pcap-evidence.bgp.source-journal.v1": [],
   "pcap-evidence.bgp.source-sequence.v1": [],
+  "pcap-evidence.capture-chain.v1": [],
+  "pcap-evidence.chain-checkpoint.v1": [],
+  "pcap-evidence.chain-cursor.v1": [],
+  "pcap-evidence.chain-receipt.v1": [
+    "pcap-evidence.chain-checkpoint.v1"
+  ],
   "pcap-evidence.container-inspection.v1": [],
   "pcap-evidence.depth-run.v1": [
     "pcap-evidence.bgp.source-journal.v1"
@@ -272,6 +278,7 @@
   "pcap-evidence.ingest-receipt.v1": [],
   "pcap-evidence.inspect.v2": [],
   "pcap-evidence.interpretation.v1": [],
+  "pcap-evidence.member-index.v1": [],
   "pcap-evidence.modbus-alternatives.v2": [
     "pcap-evidence.semantic-subset.v2"
   ],
@@ -280,6 +287,8 @@
   "pcap-evidence.range-index.v1": [],
   "pcap-evidence.register-model.v1": [],
   "pcap-evidence.semantic-subset.v2": [],
+  "pcap-evidence.session-closure.v1": [],
   "pcap-evidence.session-record.v1": [],
+  "pcap-evidence.session-segment.v1": [],
   "pcap-evidence.unassigned-frame.v1": []
 }
