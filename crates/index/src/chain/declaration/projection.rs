@@ -117,7 +117,9 @@ impl Field<'_> {
     }
 
     fn text(&self) -> Result<String> {
-        string(self.raw()?)
+        self.document
+            .string_bounded(&self.path, MAX_TEXT)
+            .map_err(|_| bad("expected a bounded string"))
     }
 
     fn number(&self) -> Result<u32> {
@@ -205,62 +207,4 @@ impl Field<'_> {
         self.seal(member.digest()?)?;
         Ok(member)
     }
-}
-
-// The shared parser already checked JSON escape syntax. Decode values only
-// after the declaration shape has selected a string field.
-fn string(raw: &str) -> Result<String> {
-    let token = raw
-        .strip_prefix('"')
-        .and_then(|s| s.strip_suffix('"'))
-        .ok_or_else(|| bad("expected a string"))?;
-    let mut chars = token.chars();
-    let mut result = String::new();
-    while let Some(c) = chars.next() {
-        let decoded = if c == '\\' {
-            match chars.next() {
-                Some(c @ ('"' | '\\' | '/')) => c,
-                Some('b') => '\u{8}',
-                Some('f') => '\u{c}',
-                Some('n') => '\n',
-                Some('r') => '\r',
-                Some('t') => '\t',
-                Some('u') => unicode(&mut chars)?,
-                _ => return Err(bad("invalid string escape")),
-            }
-        } else {
-            c
-        };
-        result.push(decoded);
-        if result.len() > MAX_TEXT {
-            return Err(Error::limit("chain_declaration_text"));
-        }
-    }
-    Ok(result)
-}
-
-fn unicode(chars: &mut std::str::Chars<'_>) -> Result<char> {
-    fn unit(chars: &mut std::str::Chars<'_>) -> Result<u32> {
-        (0..4).try_fold(0, |n, _| {
-            let digit = chars
-                .next()
-                .and_then(|c| c.to_digit(16))
-                .ok_or_else(|| bad("invalid Unicode escape"))?;
-            Ok(n * 16 + digit)
-        })
-    }
-    let high = unit(chars)?;
-    if let Some(c) = char::from_u32(high) {
-        return Ok(c);
-    }
-    if !(0xd800..=0xdbff).contains(&high) || chars.next() != Some('\\') || chars.next() != Some('u')
-    {
-        return Err(bad("unpaired surrogate"));
-    }
-    let low = unit(chars)?;
-    if !(0xdc00..=0xdfff).contains(&low) {
-        return Err(bad("invalid surrogate pair"));
-    }
-    char::from_u32(0x10000 + (high - 0xd800) * 1024 + low - 0xdc00)
-        .ok_or_else(|| bad("invalid Unicode escape"))
 }

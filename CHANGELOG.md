@@ -2,6 +2,9 @@
 
 ## Unreleased — workspace refactor and cleanup
 
+- `pcap-session` [exports sessions and replays them](docs/export/CONTRACT.md)
+  across capture rotations. It verifies each selected record, preserves
+  physical clocks and traces reconstructed fields to their original files.
 - `pcap-index` can [index a declared rotation](docs/index/CHAIN.md), resume
   from a sealed checkpoint, record missing members, repair a late arrival in
   a new revision and verify the chain against the original files.

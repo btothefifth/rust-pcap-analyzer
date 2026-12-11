@@ -282,13 +282,16 @@
   "pcap-evidence.modbus-alternatives.v2": [
     "pcap-evidence.semantic-subset.v2"
   ],
+  "pcap-evidence.packet-retrieval-plan.v1": [],
   "pcap-evidence.packet.v2": [],
   "pcap-evidence.product-framing.v2": [],
   "pcap-evidence.range-index.v1": [],
   "pcap-evidence.register-model.v1": [],
   "pcap-evidence.semantic-subset.v2": [],
   "pcap-evidence.session-closure.v1": [],
+  "pcap-evidence.session-export-manifest.v1": [],
   "pcap-evidence.session-record.v1": [],
+  "pcap-evidence.session-replay.v1": [],
   "pcap-evidence.session-segment.v1": [],
   "pcap-evidence.unassigned-frame.v1": []
 }

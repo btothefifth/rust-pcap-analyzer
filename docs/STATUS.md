@@ -41,6 +41,9 @@ Checked by `python3 scripts/check.py full` on the current tree (see
   unreadable, short or changed source apart. A [declared chain](index/CHAIN.md)
   carries session identities across sealed files, records gaps and can
   rebuild a late suffix without changing the earlier revision.
+- **Session export and replay** ([`pcap-session`](export/CONTRACT.md)).
+  Extract verified records from one run or a declared rotation. Replay joins
+  remapped interfaces and preserves original packet and field coordinates.
 - **C ABI** (`pcap-evidence-ffi`) over snapshot analysis, with a linked C test.
 
 ## Open work
@@ -159,8 +162,8 @@ below bind long before query cost does.
 - The session index leaves IP protocols
   without ports unassigned, and differs from the TCP tracker where a SYN
   arrives after data, where packet time runs backwards, and where a TCP tuple
-  idles past `--idle-frames` (listed in every receipt). Cross-file session export
-  and replay are still open. It has run only on the
+  idles past `--idle-frames` (listed in every receipt). Session indexing, export
+  and replay have run only on the
   checked-in fixtures and synthetic tests; no throughput figure exists.
 - BGP output describes what a source recorded. It does not establish router
   state, route installation or reachability. See [LIMITATIONS](LIMITATIONS.md).

@@ -1,14 +1,14 @@
 #![forbid(unsafe_code)]
-use pcap_evidence_core::capture::ParseMode;
 use pcap_evidence_core::cli::{self, usage, ArgCursor};
-use pcap_evidence_core::wire::ChecksumPolicy;
+use pcap_evidence_index::cli_options::option;
+
 use pcap_evidence_index::chain::{
     cursor::RepairLimits,
     declaration::{Declaration, Member},
     Chain, RepairResult,
 };
 use pcap_evidence_index::range::RangeIndex;
-use pcap_evidence_index::{build, IndexConfig, LedgerFull, ObjectIdentity, Result};
+use pcap_evidence_index::{build, IndexConfig, ObjectIdentity, Result};
 use std::collections::BTreeSet;
 use std::process::ExitCode;
 
@@ -99,36 +99,6 @@ fn build_command(mut cursor: ArgCursor) -> Result<()> {
     };
     let built = build(&capture, &root, &c)?;
     println!("{}", built.receipt);
-    Ok(())
-}
-
-fn option(c: &mut IndexConfig, cursor: &mut ArgCursor, flag: &str) -> Result<()> {
-    match flag {
-        "--source-bytes" => c.max_source_bytes = number(cursor, flag)?,
-        "--max-sessions" => c.max_sessions = number(cursor, flag)?,
-        "--ledger-full" => {
-            c.ledger_full = match cursor.text("value for --ledger-full")?.as_str() {
-                "fail" => LedgerFull::Fail,
-                "cut" => LedgerFull::Cut,
-                _ => return Err(usage("--ledger-full takes fail or cut")),
-            }
-        }
-        "--idle-ns" => c.idle_timeout_ns = number(cursor, flag)?,
-        "--idle-frames" => c.idle_frames = number(cursor, flag)?,
-        "--probe-bytes" => c.max_probe_bytes = number(cursor, flag)?,
-        "--stream-span" => c.max_stream_span = number(cursor, flag)?,
-        "--tunnel-depth" => c.max_tunnel_depth = number(cursor, flag)?,
-        "--tunnel-contexts" => c.max_fragment_contexts = number(cursor, flag)?,
-        "--fragment-bytes" => c.max_fragment_bytes = number(cursor, flag)?,
-        "--community-id-seed" => c.community_id_seed = number(cursor, flag)?,
-        "--sort-memory" => c.sort_memory_bytes = number(cursor, flag)?,
-        "--work-bytes" => c.max_work_bytes = number(cursor, flag)?,
-        "--metadata-records" => c.max_metadata_records = number(cursor, flag)?,
-        "--tcp-provisional-fins" => c.max_tcp_provisional_fins = number(cursor, flag)?,
-        "--strict-checksums" => c.checksum_policy = ChecksumPolicy::RequireValid,
-        "--evidence" => c.parse_mode = ParseMode::Evidence,
-        _ => return Err(usage(format!("unknown option {flag}"))),
-    }
     Ok(())
 }
 

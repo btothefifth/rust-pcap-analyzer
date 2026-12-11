@@ -10,6 +10,7 @@
 //! settings that shaped them. See [`mod@build`] for the layout.
 pub mod build;
 pub mod chain;
+pub mod cli_options;
 pub mod community_id;
 pub mod config;
 pub mod ledger;

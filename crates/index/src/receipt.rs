@@ -85,7 +85,17 @@ impl<'a> Receipt<'a> {
         Ok((span, node))
     }
 
-    pub(crate) fn array_len(&self, path: &str) -> Result<usize> {
+    /// Decode exactly one string value. The result is no larger than the input.
+    pub fn string(&self, path: &str) -> Result<String> {
+        self.string_bounded(path, self.text.len())
+    }
+
+    pub(crate) fn string_bounded(&self, path: &str, max: usize) -> Result<String> {
+        string(self.raw(path)?, max)
+    }
+
+    /// The exact number of values in the array at this path.
+    pub fn array_len(&self, path: &str) -> Result<usize> {
         match self.find(path)?.1 {
             Node::Array(items) => Ok(items.len()),
             _ => Err(bad("a member is not an array")),
@@ -298,6 +308,64 @@ impl Parser<'_> {
         }
         Ok(())
     }
+}
+
+// The shared parser already checked JSON escape syntax. Decode values only
+// when a caller asks for a string field.
+fn string(raw: &str, max: usize) -> Result<String> {
+    let token = raw
+        .strip_prefix('"')
+        .and_then(|s| s.strip_suffix('"'))
+        .ok_or_else(|| bad("expected a string"))?;
+    let mut chars = token.chars();
+    let mut result = String::new();
+    while let Some(c) = chars.next() {
+        let decoded = if c == '\\' {
+            match chars.next() {
+                Some(c @ ('"' | '\\' | '/')) => c,
+                Some('b') => '\u{8}',
+                Some('f') => '\u{c}',
+                Some('n') => '\n',
+                Some('r') => '\r',
+                Some('t') => '\t',
+                Some('u') => unicode(&mut chars)?,
+                _ => return Err(bad("invalid string escape")),
+            }
+        } else {
+            c
+        };
+        result.push(decoded);
+        if result.len() > max {
+            return Err(Error::limit("index_text"));
+        }
+    }
+    Ok(result)
+}
+
+fn unicode(chars: &mut std::str::Chars<'_>) -> Result<char> {
+    fn unit(chars: &mut std::str::Chars<'_>) -> Result<u32> {
+        (0..4).try_fold(0, |n, _| {
+            let digit = chars
+                .next()
+                .and_then(|c| c.to_digit(16))
+                .ok_or_else(|| bad("invalid Unicode escape"))?;
+            Ok(n * 16 + digit)
+        })
+    }
+    let high = unit(chars)?;
+    if let Some(c) = char::from_u32(high) {
+        return Ok(c);
+    }
+    if !(0xd800..=0xdbff).contains(&high) || chars.next() != Some('\\') || chars.next() != Some('u')
+    {
+        return Err(bad("unpaired surrogate"));
+    }
+    let low = unit(chars)?;
+    if !(0xdc00..=0xdfff).contains(&low) {
+        return Err(bad("invalid surrogate pair"));
+    }
+    char::from_u32(0x10000 + (high - 0xd800) * 1024 + low - 0xdc00)
+        .ok_or_else(|| bad("invalid Unicode escape"))
 }
 
 #[cfg(test)]

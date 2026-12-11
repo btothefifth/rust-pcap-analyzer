@@ -249,6 +249,13 @@ coordinates and header ledger, in [codec order](../crates/index/src/ledger/check
 A prepared marker holds the 32-byte receipt digest followed by the 32-byte
 checkpoint digest. [Cursor pages](index/CURSOR.md) select committed receipts.
 
+## Session export v1
+
+A [manifest](schemas/session-export-manifest.v1.schema.json) commits one
+classic PCAP or PCAPNG with a SHA-256 over the entire capture and one
+origin per output packet. The [export contract](export/CONTRACT.md)
+defines member numbering, replay scopes and byte-coordinate translation.
+
 ## Analysis report additions
 
 The versioned analysis report keeps TCP applications under `applications` and places

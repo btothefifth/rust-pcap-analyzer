@@ -26,6 +26,8 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+if __package__ is None:
+    sys.path.insert(0, str(ROOT))
 GOLDEN = ROOT / "golden"
 INLINE_LIMIT = 64 * 1024
 TIMEOUT_SECONDS = 120
@@ -202,6 +204,136 @@ def rel(path: Path) -> str:
     return path.relative_to(ROOT).as_posix()
 
 
+def snapshot_coordinates(value):
+    """Compare replay evidence with the original, single-file coordinates."""
+    if isinstance(value, dict):
+        if "record_offset" in value and "frame" in value:
+            keys = ("frame", "record_offset", "packet_start", "start", "end")
+            return {k: v for k, v in value.items() if k in keys}
+        return {
+            ("schema" if k == "projected_from" else k): snapshot_coordinates(v)
+            for k, v in value.items()
+        }
+    if isinstance(value, list):
+        return [snapshot_coordinates(v) for v in value]
+    return value
+
+
+def check_selected_window(capture: Path, scratch: Path, split: int, scrub: list) -> None:
+    """One unrelated SYN evicts the TCP window between halves of the request."""
+    raw = capture.read_bytes()
+    other = (ROOT / "fixtures/semantics/iec104_session.pcap").read_bytes()
+    syn = other[24 : 40 + struct.unpack_from("<I", other, 32)[0]]
+    mix = scratch / "interleaved.pcap"
+    mix.write_bytes(raw[:split] + syn + raw[split:])
+    index = scratch / "window-index"
+    built = run(
+        "pcap-index",
+        [
+            "build",
+            str(mix),
+            str(index),
+            "--object-key",
+            "mix",
+            "--object-version",
+            "1",
+            "--work-bytes",
+            "4194304",
+            "--sort-memory",
+            "196608",
+        ],
+        scrub,
+    )
+    if built["exit"]:
+        raise ValueError(built["stderr"])
+    (directory,) = (index / "runs").iterdir()
+    (chosen,) = [
+        json.loads(s)["identity"]
+        for s in (directory / "sessions.ndjson").read_text().splitlines()
+        if json.loads(s)["first_frame"] == "1"
+    ]
+    dest = scratch / "window-export"
+    dest.mkdir()
+    export = run(
+        "pcap-session", ["export-session", str(directory), str(mix), str(dest), chosen], scrub
+    )
+    if export["exit"]:
+        raise ValueError(export["stderr"])
+    for path, expect_mapping in [(mix, False), (dest / "session.pcapng", True)]:
+        events = run(
+            "pcap-stream",
+            [
+                "analyze",
+                str(path),
+                "--active-flows",
+                "1",
+                "--source-bytes",
+                "4096",
+                "--run-id",
+                "selected-window",
+            ],
+            scrub,
+        )
+        if events["exit"] or ('"read_mapping":{' in events["stdout"]) != expect_mapping:
+            raise ValueError(f"unexpected mapping in {path.name}: {events['stderr']}")
+        if not expect_mapping and "active_state_budget" not in events["stdout"]:
+            raise ValueError("missing eviction")
+    replay = run("pcap-session", ["replay-session", str(dest)], scrub)
+    if replay["exit"] or '"read_mapping":{' not in replay["stdout"]:
+        raise ValueError("replay did not join selected packets")
+
+
+def session_cases(
+    cases: dict[str, dict], capture: Path, directory: Path, scratch: Path, scrub: list
+) -> None:
+    # Cross-check the complete export independently of the Rust reader. The
+    # fixture contains exactly one FC23 session and a request split on the wire.
+    from tools.evidence.containers import Reader
+
+    session = json.loads((directory / "sessions.ndjson").read_text())["identity"]
+    sources = [str(directory), rel(capture)]
+    cases["export/audit"] = run("pcap-session", ["audit-source", *sources], scrub)
+    cases["export/plan"] = run("pcap-session", ["plan", *sources, session], scrub)
+    with capture.open("rb") as source:
+        expected = list(Reader(source).packets())
+    for fmt in ("pcapng", "pcap-us", "pcap-ns"):
+        dest = scratch / fmt
+        dest.mkdir()
+        result = run(
+            "pcap-session",
+            ["export-session", *sources, str(dest), session, "--format", fmt],
+            scrub,
+            dest,
+        )
+        cases[f"export/manifest/{fmt}"] = result
+        if result["exit"]:
+            raise ValueError(result["stderr"])
+        path = dest / ("session.pcapng" if fmt == "pcapng" else "session.pcap")
+        with path.open("rb") as exported:
+            actual = list(Reader(exported).packets())
+        for old, new in zip(expected, actual, strict=True):
+            if (old.data, old.original_length, old.link) != (
+                new.data,
+                new.original_length,
+                new.link,
+            ):
+                raise ValueError(f"changed export packet {old.frame}")
+            if (old.ticks * (1000 if fmt == "pcap-ns" else 1), 9 if fmt == "pcap-ns" else 6, 0) != (
+                new.ticks,
+                new.resolution,
+                new.offset,
+            ):
+                raise ValueError(f"changed export clock {old.frame}")
+        cases[f"export/replay/{fmt}"] = run("pcap-session", ["replay-session", str(dest)], scrub)
+
+        replay = json.loads(cases[f"export/replay/{fmt}"]["stdout"])["analysis"]
+        original = json.loads(cases[f"snapshot/analyze/{case_name(capture)}"]["stdout"])
+        for key in ("applications", "transaction_candidates"):
+            if snapshot_coordinates(replay[key]) != original[key]:
+                raise ValueError(f"replay changed {key} for {fmt}")
+    check_selected_window(capture, scratch, expected[4].record_offset, scrub)
+
+
 def collect() -> dict[str, dict]:
     cases: dict[str, dict] = {}
     core = captures("tests/fixtures", "fixtures/semantics")
@@ -341,6 +473,9 @@ def collect() -> dict[str, dict]:
                 cases[f"index/inspect/{name}"] = run(
                     "pcap-index", ["inspect", str(directory), "--frames", "1..2"], scrub
                 )
+
+                if capture.name == "modbus_fc23_split.pcap":
+                    session_cases(cases, capture, directory, scratch, scrub)
 
         # Preserve original record bytes on both sides of a rotation. A gap
         # first closes the old session, then a late delivery repairs it.
@@ -961,6 +1096,7 @@ def main() -> int:
             "pcap-history",
             "pcap-evidence-history-app",
             "pcap-index",
+            "pcap-session",
         )
         if not (binary_dir() / b).exists()
     ]
