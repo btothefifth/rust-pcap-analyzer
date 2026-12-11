@@ -68,14 +68,8 @@ impl<'a> Catalog<'a> {
             let Some(member) = d.members.get(snapshot.next_member() as usize - 1) else {
                 break;
             };
-            match self
-                .objects
-                .registered_path(&member.object, Some(&d.header.capture_point))
-            {
-                Err(e) if e.field == "missing_key" => break,
-                result => {
-                    result?;
-                }
+            if !self.objects.registered(&member.object)? {
+                break;
             }
             self.prepare_next(None, &mut |_| Ok(()))?;
             count += 1;
@@ -194,9 +188,9 @@ impl<'a> Catalog<'a> {
         Ok(part)
     }
     fn resolve(&self, pin: &Pinned<'_>, entries: &[Entry], part: &Part) -> Result<()> {
-        match self.db.documents(part.id) {
-            Ok(docs) => part.check(&docs, self.limits()),
-            Err(e) if matches!(e.field, "projection_unavailable" | "index_not_refreshed") => {
+        match self.db.refreshed(part.id)? {
+            Some(docs) => part.check(&docs, self.limits()),
+            None => {
                 let mut all = Collection::new(self.limits());
                 for entry in entries {
                     let item = pin.resolve(entry.member)?;
@@ -208,7 +202,6 @@ impl<'a> Catalog<'a> {
                 part.check(&all.docs, self.limits())?;
                 self.upload(part, &all.docs, &mut |_| Ok(()))
             }
-            Err(e) => Err(e),
         }
     }
 }

@@ -153,7 +153,7 @@ impl ObjectSink for Native {
             Ok(_) => Ok(()),
             Err(e) if e.code == ErrorCode::OutputExists => {
                 if self.read(key)?.as_deref() != Some(bytes) {
-                    return Err(bad("object_conflict"));
+                    return Err(crate::conflict("object_conflict"));
                 }
                 sync(&dir)
             }

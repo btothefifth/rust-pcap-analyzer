@@ -98,6 +98,16 @@ impl Index {
 }
 
 impl Native {
+    /// Missing or interrupted staging can be rebuilt. An unreadable or
+    /// inconsistent generation must propagate its error to the caller.
+    pub(crate) fn refreshed(&self, id: Digest) -> Result<Option<Documents>> {
+        let log = self.index(id);
+        if !log.dir.try_exists()? {
+            return Ok(None);
+        }
+        let index = Index::load(&log, &self.limits)?;
+        Ok(index.refreshed.then_some(index.docs))
+    }
     fn index(&self, id: Digest) -> Log {
         Log::new(
             self.root.join("indices").join(name(&id)),
@@ -229,7 +239,7 @@ impl DocumentSink for Native {
     ) -> Result<Alias> {
         let current = self.read_alias()?;
         if current.as_ref() != expected {
-            return Err(bad("alias_conflict"));
+            return Err(crate::conflict("alias_conflict"));
         }
         let last = expected.map_or(0, |a| a.sequence);
         let sequence = last
@@ -238,7 +248,7 @@ impl DocumentSink for Native {
         let mut indices = current.map(|a| a.indices).unwrap_or_default();
         for id in remove {
             if !indices.remove(id) {
-                return Err(bad("alias_conflict"));
+                return Err(crate::conflict("alias_conflict"));
             }
         }
         self.check_count(add.len())?;
@@ -274,7 +284,7 @@ impl DocumentSink for Native {
         let token = self
             .alias()
             .append(last, &record.0)?
-            .ok_or_else(|| bad("alias_conflict"))?;
+            .ok_or_else(|| crate::conflict("alias_conflict"))?;
         #[cfg(test)]
         if self.take_fault(tests::Fault::AfterSwap) {
             return Err(bad("after_swap"));

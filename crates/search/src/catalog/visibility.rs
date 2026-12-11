@@ -21,11 +21,11 @@ impl Catalog<'_> {
                 return Ok(None);
             };
             match self.apply(change, hook) {
-                Err(e) if e.field == "alias_conflict" => continue,
+                Err(e) if e.code == pcap_evidence_core::ErrorCode::OutputExists => continue,
                 result => return result.map(Some),
             }
         }
-        Err(bad("alias_conflict"))
+        Err(crate::conflict("alias_conflict"))
     }
     fn apply(&self, change: Change, hook: &mut Hook<'_>) -> Result<Pin> {
         let Change {
@@ -40,7 +40,7 @@ impl Catalog<'_> {
             .filter(|a| a.manifest == manifest && a.indices == desired)
         {
             if self.db.read_alias()?.as_ref() != Some(a) {
-                return Err(bad("alias_conflict"));
+                return Err(crate::conflict("alias_conflict"));
             }
             return Ok(Pin::from(a));
         }

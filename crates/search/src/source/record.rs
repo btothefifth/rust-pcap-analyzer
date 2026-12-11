@@ -122,7 +122,7 @@ impl Objects {
         }
         let binding_key = format!("versions/{}", name(&id));
         self.db.create(&binding_key, &binding.0).map_err(|e| {
-            if e.field == "object_conflict" {
+            if e.code == ErrorCode::OutputExists {
                 mismatch()
             } else {
                 e

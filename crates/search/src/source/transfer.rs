@@ -123,7 +123,7 @@ impl Objects {
         let record = Json::object([("reason", reason.into()), ("offset", Json::int(offset))]);
         let marker = format!("quarantine/{}", name(original));
         match self.db.create(&marker, record.encode().as_bytes()) {
-            Err(e) if e.field == "object_conflict" => Ok(()),
+            Err(e) if e.code == ErrorCode::OutputExists => Ok(()),
             result => result,
         }
     }
@@ -166,7 +166,7 @@ impl Objects {
             sink,
             version.composite.as_ref(),
         ) {
-            Err(e) if matches!(e.field, "checksum_parts" | "composite_sha256") => {
+            Err(e) if e.code == ErrorCode::SourceMismatch => {
                 let error = mismatch();
                 self.quarantine(original, &error)?;
                 return Err(error);

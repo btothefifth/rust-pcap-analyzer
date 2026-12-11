@@ -51,7 +51,12 @@ impl CompositeSha256 {
                 .try_fold(0u64, |n, &part| n.checked_add(part))
                 != Some(total)
         {
-            return Err(bad("checksum_parts"));
+            return Err(Error::new(
+                ErrorCode::SourceMismatch,
+                0,
+                "checksum_parts",
+                "part lengths do not cover the source",
+            ));
         }
         Ok(())
     }
@@ -133,6 +138,13 @@ impl Objects {
             return Err(bad("original_object"));
         }
         Ok(version)
+    }
+
+    pub(crate) fn registered(&self, original: &ObjectIdentity) -> Result<bool> {
+        Ok(self
+            .db
+            .read(&format!("pins/{}", name(&key(original)?)))?
+            .is_some())
     }
 
     pub fn binding(&self, original: &ObjectIdentity) -> Result<Binding> {
@@ -250,7 +262,7 @@ impl Objects {
             &mut |_| Ok(()),
             Some(version.binding.sha256),
         ) {
-            Err(e) if e.field == "member_sha256" => {
+            Err(e) if e.code == ErrorCode::SourceMismatch => {
                 let error = mismatch();
                 self.quarantine(&config.object, &error)?;
                 Err(error)

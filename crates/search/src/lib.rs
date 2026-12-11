@@ -3,6 +3,14 @@
 use pcap_evidence_core::{hex, sha256, Error, ErrorCode};
 
 pub type Digest = [u8; 32];
+fn conflict(field: &'static str) -> Error {
+    Error::new(
+        ErrorCode::OutputExists,
+        0,
+        field,
+        "conditional publication lost its comparison",
+    )
+}
 fn bad(field: &'static str) -> Error {
     Error::new(
         ErrorCode::InvalidIndex,

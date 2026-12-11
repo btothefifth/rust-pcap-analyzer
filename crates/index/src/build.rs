@@ -190,7 +190,12 @@ pub fn build_expected(
     let work = Work::create(root)?;
     let (outputs, source_bytes, source_sha256) = pass(source, &work.path, config, hook, None)?;
     if expected.is_some_and(|d| d != source_sha256) {
-        return Err(crate::chain::bad("member_sha256"));
+        return Err(Error::new(
+            ErrorCode::SourceMismatch,
+            0,
+            "member_sha256",
+            "the member differs from the declared SHA-256",
+        ));
     }
     hook(Step::Written)?;
     bind_version(root, &work.path, config, source_bytes, &source_sha256, hook)?;
@@ -237,7 +242,12 @@ fn reuse(
         if Receipt::parse(&built.receipt)?.raw("source.sha256")?
             != Json::from(hex::encode(&expected)).encode()
         {
-            return Err(crate::chain::bad("member_sha256"));
+            return Err(Error::new(
+                ErrorCode::SourceMismatch,
+                0,
+                "member_sha256",
+                "the member differs from the declared SHA-256",
+            ));
         }
     }
     publish::sync_directory(&root.join("versions"))?;

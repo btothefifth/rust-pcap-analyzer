@@ -114,8 +114,9 @@ MUTANTS = [
     ),
     (
         "crates/index/src/chain.rs",
-        "self.chain\n            .restore(self.prepared.entry, self.prepared.predecessor, true)?;",
-        "let _ = self.chain;",
+        "self.chain\n            .restore(self.prepared.entry, self.prepared.predecessor, true)?;"
+        "\n        self.view.commit",
+        "self.view.commit",
         "pcap-evidence-index",
         "chain",
         "prepared_artifacts_are_rechecked_at_commit",
