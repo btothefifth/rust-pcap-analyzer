@@ -21,6 +21,9 @@ graph TD
   bgp[pcap-evidence-bgp] --> core
   index["pcap-evidence-index (pcap-index)"] --> core
   index --> protocols
+  export["pcap-evidence-export (pcap-session)"] --> index
+  export --> snapshot
+  export --> core
   product["pcap-evidence-product (sinks, pcap-product, pcap-depth)"] --> stream
   product --> bgp
   ffi[pcap-evidence-ffi] --> snapshot
@@ -35,6 +38,7 @@ graph TD
 | `pcap-evidence-stream` | `crates/stream` | The bounded-window streaming engine, typed events, the event sinks (NDJSON), the analyzer plugin registry and window-close correlators, and the `pcap-stream` CLI. Depends on the snapshot crate for shared engine configuration; the parity harness in its tests compares the two engines. |
 | `pcap-evidence-history` | `crates/history` | The disk-backed history journal and store, range queries, and the history application path (`pcap-history`, `pcap-evidence-history-app`). |
 | `pcap-evidence-bgp` | `crates/bgp` | BGP wire decoding, sessions, the route reducers in `rib/` (`adj_rib_in`, the versioned Adj-RIB-In; `candidate_state`, the reducer of MRT and BMP replay, feed replay and association selection), MRT and BMP import, the BGP stores, persisted analyses, and `render/` (every BGP output document builder and the claims tables). Depends on core only. |
+| `pcap-evidence-export` | `crates/export` | Selects sessions from pinned index artifacts, verifies ranges from a local source, writes captures and manifests and translates [replay evidence](docs/export/CONTRACT.md) to the original packet coordinates. |
 | `pcap-evidence-index` | `crates/index` | The session index of a sealed capture or a [declared rotation](docs/index/CHAIN.md) (`pcap-index`): a fixed-size session ledger that decides TCP generations with `core::tcp::decide`, Community ID, the sealed range index (`range-index.v1`), a bounded external sort, and all-or-nothing publication of a run directory with its receipt. The chain driver checkpoints header state and commits each member through a versioned cursor. Uses bounded protocol probes for advisory hints. Reassembly of TCP streams and application decoding belong to replay. See [docs/index/CONTRACT.md](docs/index/CONTRACT.md). |
 | `pcap-evidence-product` | `crates/product` | The product and depth sinks (`ProductSink`, `DeepSink`), the product plugin registry, TLV output, and the `pcap-product` and `pcap-depth` CLIs. |
 | `pcap-evidence-ffi` | `crates/ffi` | The C ABI over the snapshot engine; the only crate allowed `unsafe`. |

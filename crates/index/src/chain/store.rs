@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 
 pub struct Local {
     dir: PathBuf,
+    generation: Option<u64>,
 }
 #[derive(Clone, Eq, PartialEq)]
 pub struct Token(u64, Digest);
@@ -19,7 +20,18 @@ impl Local {
             .join("chains")
             .join(hex::encode(&sha256::digest(point.as_bytes())))
             .join(hex::encode(&epoch));
-        Ok(Self { dir })
+        Ok(Self {
+            dir,
+            generation: None,
+        })
+    }
+
+    /// An immutable past cursor. Only used by the internal snapshot loader.
+    pub(super) fn at(&self, sequence: u64) -> Self {
+        Self {
+            dir: self.dir.clone(),
+            generation: Some(sequence),
+        }
     }
 
     fn slot(&self, n: u64) -> PathBuf {
@@ -68,7 +80,10 @@ fn link(path: &Path, bytes: &[u8]) -> Result<bool> {
 impl Store for Local {
     type Token = Token;
     fn read_cursor(&self) -> Result<Option<(Token, Vec<u8>)>> {
-        let n = self.last()?;
+        let n = match self.generation {
+            Some(n) => n,
+            None => self.last()?,
+        };
         if n == 0 {
             return Ok(None);
         }

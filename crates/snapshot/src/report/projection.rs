@@ -32,6 +32,48 @@ impl<'a> Projection<'a> {
         }
     }
 
+    // Charge each leaf before collecting the next lazy row. The final
+    // size check also covers keys, separators and empty containers.
+    pub(super) fn collect_bounded(self, left: &mut usize) -> Result<J> {
+        match self {
+            Self::Value(value) => {
+                *left -= value.encoded_len_bounded(*left)?;
+                Ok(value)
+            }
+            Self::Hex(bytes) => {
+                let size = bytes
+                    .len()
+                    .checked_mul(2)
+                    .and_then(|n| n.checked_add(2))
+                    .ok_or_else(|| Error::limit("report_bytes"))?;
+                *left = left
+                    .checked_sub(size)
+                    .ok_or_else(|| Error::limit("report_bytes"))?;
+                Ok(pcap_evidence_core::hex::encode(bytes).into())
+            }
+            Self::Array(items) => {
+                *left = left
+                    .checked_sub(2)
+                    .ok_or_else(|| Error::limit("report_bytes"))?;
+                let mut rows = Vec::new();
+                for item in items {
+                    rows.push(item.collect_bounded(left)?);
+                }
+                Ok(J::Array(rows))
+            }
+            Self::Object(fields) => {
+                *left = left
+                    .checked_sub(2)
+                    .ok_or_else(|| Error::limit("report_bytes"))?;
+                let mut rows = Vec::new();
+                for (k, v) in fields {
+                    rows.push((k, v.collect_bounded(left)?));
+                }
+                Ok(J::Object(rows))
+            }
+        }
+    }
+
     pub(super) fn write(self, out: &mut Output) -> Result<()> {
         match self {
             Self::Value(value) => out.value(&value),

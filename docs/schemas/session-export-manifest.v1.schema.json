@@ -1,0 +1,469 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:pcap-evidence.session-export-manifest.v1",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "const": "pcap-evidence.session-export-manifest.v1"
+    },
+    "verification": {
+      "const": "record_verified"
+    },
+    "format": {
+      "enum": [
+        "pcapng",
+        "pcap-us",
+        "pcap-ns"
+      ]
+    },
+    "bytes": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]*)$"
+    },
+    "sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "snapshot_sha256": {
+      "anyOf": [
+        {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "pins": {
+      "type": "object",
+      "properties": {
+        "capture_point": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "epoch": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "revision": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]*)$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "cursor_sequence": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]*)$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "receipts": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "member": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 4294967295
+              },
+              "receipt_sha256": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              "object": {
+                "type": "object",
+                "properties": {
+                  "store": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 4096
+                  },
+                  "key": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 4096
+                  },
+                  "version": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 4096
+                  }
+                },
+                "required": [
+                  "store",
+                  "key",
+                  "version"
+                ],
+                "additionalProperties": false
+              },
+              "source_sha256": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{64}$"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "artifacts": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "name": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 4096
+                    },
+                    "sha256": {
+                      "type": "string",
+                      "pattern": "^[0-9a-f]{64}$"
+                    }
+                  },
+                  "required": [
+                    "name",
+                    "sha256"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            },
+            "required": [
+              "member",
+              "receipt_sha256",
+              "object",
+              "source_sha256",
+              "artifacts"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": [
+        "capture_point",
+        "epoch",
+        "revision",
+        "cursor_sequence",
+        "receipts"
+      ],
+      "additionalProperties": false
+    },
+    "sessions": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[0-9a-f]{64}$"
+      }
+    },
+    "coverage": {
+      "enum": [
+        "selected",
+        "partial"
+      ]
+    },
+    "boundaries": {
+      "type": "array",
+      "items": {
+        "anyOf": [
+          {
+            "type": "object",
+            "properties": {
+              "member": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 4294967295
+              },
+              "frame": {
+                "type": "string",
+                "pattern": "^(0|[1-9][0-9]*)$"
+              },
+              "session": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              "scope_sha256": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              "reason": {
+                "enum": [
+                  "sequence_gap",
+                  "member_boundary"
+                ]
+              },
+              "kind": {
+                "const": "informational"
+              },
+              "missing_bytes": {
+                "const": null
+              }
+            },
+            "required": [
+              "member",
+              "frame",
+              "session",
+              "scope_sha256",
+              "reason",
+              "kind",
+              "missing_bytes"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "member": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 4294967295
+              },
+              "frame": {
+                "type": "string",
+                "pattern": "^(0|[1-9][0-9]*)$"
+              },
+              "session": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              "scope_sha256": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              "reason": {
+                "enum": [
+                  "midstream_start"
+                ]
+              },
+              "kind": {
+                "const": "pairing-limiting"
+              },
+              "missing_bytes": {
+                "const": null
+              }
+            },
+            "required": [
+              "member",
+              "frame",
+              "session",
+              "scope_sha256",
+              "reason",
+              "kind",
+              "missing_bytes"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "member": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 4294967295
+              },
+              "frame": {
+                "type": "string",
+                "pattern": "^(0|[1-9][0-9]*)$"
+              },
+              "session": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              "scope_sha256": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              "reason": {
+                "enum": [
+                  "chain_gap",
+                  "time_reversal",
+                  "cut_by_budget",
+                  "session_link",
+                  "fragment_unassigned",
+                  "ambiguous_excluded"
+                ]
+              },
+              "kind": {
+                "const": "reconstruction-limiting"
+              },
+              "missing_bytes": {
+                "const": "unknown"
+              }
+            },
+            "required": [
+              "member",
+              "frame",
+              "session",
+              "scope_sha256",
+              "reason",
+              "kind",
+              "missing_bytes"
+            ],
+            "additionalProperties": false
+          }
+        ]
+      }
+    },
+    "packets": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "origin": {
+            "type": "object",
+            "properties": {
+              "member": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 4294967295
+              },
+              "object": {
+                "type": "object",
+                "properties": {
+                  "store": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 4096
+                  },
+                  "key": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 4096
+                  },
+                  "version": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 4096
+                  }
+                },
+                "required": [
+                  "store",
+                  "key",
+                  "version"
+                ],
+                "additionalProperties": false
+              },
+              "source_sha256": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              "section": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 4294967295
+              },
+              "interface": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 4294967295
+              },
+              "frame": {
+                "type": "string",
+                "pattern": "^(0|[1-9][0-9]*)$"
+              },
+              "record_offset": {
+                "type": "string",
+                "pattern": "^(0|[1-9][0-9]*)$"
+              },
+              "data_offset": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 4294967295
+              },
+              "record_sha256": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              }
+            },
+            "required": [
+              "member",
+              "object",
+              "source_sha256",
+              "section",
+              "interface",
+              "frame",
+              "record_offset",
+              "data_offset",
+              "record_sha256"
+            ],
+            "additionalProperties": false
+          },
+          "logical_section": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          "logical_interface": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          "scope_sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "sessions": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            }
+          },
+          "candidate_only": {
+            "type": "boolean"
+          },
+          "export_interface": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295
+          }
+        },
+        "required": [
+          "origin",
+          "logical_section",
+          "logical_interface",
+          "scope_sha256",
+          "sessions",
+          "candidate_only",
+          "export_interface"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  "required": [
+    "schema",
+    "verification",
+    "format",
+    "bytes",
+    "sha256",
+    "snapshot_sha256",
+    "pins",
+    "sessions",
+    "coverage",
+    "boundaries",
+    "packets"
+  ],
+  "additionalProperties": false
+}

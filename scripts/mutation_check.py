@@ -144,6 +144,55 @@ MUTANTS = [
         "chain::cursor::tests",
         "repair_uses_fixed_target_under_sustained_ingest_then_switches_once",
     ),
+    (
+        "crates/export/src/retrieval.rs",
+        "if sha256::digest(data) != block.digest {",
+        'if block.field != "record_sha256" && sha256::digest(data) != block.digest {',
+        "pcap-evidence-export",
+        "retrieval::tests",
+        "record_header_payload_and_total_length_contradictions_quarantine_the_version",
+    ),
+    (
+        "crates/export/src/source.rs",
+        "if response.range != range {",
+        "if false {",
+        "pcap-evidence-export",
+        "retrieval::tests",
+        "transport_failures_do_not_quarantine_or_prevent_a_healthy_retry",
+    ),
+    (
+        "crates/core/src/pipeline.rs",
+        "let scope = Scope {\n            section,\n            interface,",
+        "let scope = Scope {\n            section: meta.section,"
+        "\n            interface: meta.interface,",
+        "pcap-evidence-export",
+        "chain",
+        "the_split_field_points_back_to_both_original_records_and_their_exact_bytes",
+    ),
+    (
+        "crates/export/src/replay/input.rs",
+        "f.replay.epoch = cuts.get(&f.scope).copied().unwrap_or_default();",
+        "f.replay.epoch = 0;",
+        "pcap-evidence-export",
+        "chain",
+        "linked_packets_survive_a_gap_or_cut_but_reconstruction_stops_at_the_link",
+    ),
+    (
+        "crates/export/src/replay/input.rs",
+        'interface: number(row, "logical_interface")?,',
+        "interface: 0,",
+        "pcap-evidence-export",
+        "chain",
+        "selecting_both_sessions_does_not_stitch_the_same_tuple_across_distinct_taps",
+    ),
+    (
+        "crates/export/src/source.rs",
+        ".map_err(|e| failed(at, e))?;",
+        ".map_err(|e| {let _=store.quarantine(object,&e);failed(at, e)})?;",
+        "pcap-evidence-export",
+        "retrieval::tests",
+        "transport_failures_do_not_quarantine_or_prevent_a_healthy_retry",
+    ),
 ]
 
 

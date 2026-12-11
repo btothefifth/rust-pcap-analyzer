@@ -555,6 +555,32 @@ impl LayerWalk {
         O: PacketObserver + ?Sized,
         P: EvictionPolicy<O> + ?Sized,
     {
+        self.packet_in_scope(
+            packet,
+            packet.meta.section,
+            packet.meta.interface,
+            observer,
+            policy,
+        )
+    }
+
+    /// Walk a packet in a caller-supplied observation scope. This replaces
+    /// only the container coordinates used for reconstruction. The observer
+    /// sees the original record, and all identifiers and byte offsets still
+    /// refer to that record. Link interfaces, VLANs and tunnels are decoded
+    /// from the bytes as usual, including for loss witnesses.
+    pub fn packet_in_scope<O, P>(
+        &mut self,
+        packet: &Packet<'_>,
+        section: u32,
+        interface: u32,
+        observer: &mut O,
+        policy: &mut P,
+    ) -> Result<()>
+    where
+        O: PacketObserver + ?Sized,
+        P: EvictionPolicy<O> + ?Sized,
+    {
         let meta = packet.meta;
         self.expire(meta.frame, observer, policy)?;
         let at = At {
@@ -572,8 +598,8 @@ impl LayerWalk {
             time: at.time,
         })?;
         let scope = Scope {
-            section: meta.section,
-            interface: meta.interface,
+            section,
+            interface,
             link_interface: None,
             vlans: Vec::new(),
             tunnel: TunnelPath::default(),

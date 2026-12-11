@@ -82,7 +82,76 @@ pub struct Committed {
     pub directory: PathBuf,
 }
 
+/// One committed revision as visible at a fixed cursor generation. A pending
+/// repair and all later commits stay invisible for this reader's lifetime.
+pub struct Pinned<'a> {
+    chain: &'a Chain,
+    view: Snapshot<Token>,
+    revision: u64,
+    members: u32,
+}
+
+impl Pinned<'_> {
+    pub fn sequence(&self) -> u64 {
+        self.view.sequence()
+    }
+
+    pub fn members(&self) -> u32 {
+        self.members
+    }
+
+    pub fn resolve(&self, n: u32) -> Result<Committed> {
+        self.chain.resolve_in(&self.view, self.revision, n)
+    }
+}
+
 impl Chain {
+    /// Pin an existing committed generation. Find a superseded revision's last
+    /// visible head by binary search through immutable local cursor generations.
+    pub fn pin(&self, revision: u64, sequence: Option<u64>) -> Result<Pinned<'_>> {
+        let load = |n| {
+            let view = cursor::load(&self.store.at(n), self.header)?;
+            if view.sequence() != n {
+                return Err(bad("cursor_sequence"));
+            }
+            Ok(view)
+        };
+        let mut view = self.snapshot()?;
+        if let Some(n) = sequence {
+            if n == 0 || n > view.sequence() {
+                return Err(bad("cursor_sequence"));
+            }
+            view = load(n)?;
+        }
+        if revision == 0 || revision > view.revision() {
+            return Err(bad("cursor_revision"));
+        }
+        let members = if revision == view.revision() {
+            view.next_member() - 1
+        } else {
+            let (mut low, mut high) = (0, view.sequence());
+            while high - low > 1 {
+                let mid = low + (high - low) / 2;
+                if load(mid)?.revision() <= revision {
+                    low = mid;
+                } else {
+                    high = mid;
+                }
+            }
+            let last = load(low)?;
+            if last.revision() != revision {
+                return Err(bad("cursor_revision"));
+            }
+            last.next_member() - 1
+        };
+        Ok(Pinned {
+            chain: self,
+            view,
+            revision,
+            members,
+        })
+    }
+
     /// The declared point and each member's object replace the corresponding
     /// single-capture options. All remaining profile settings apply unchanged.
     pub fn open(root: &Path, declaration: Declaration, config: IndexConfig) -> Result<Self> {
@@ -211,9 +280,12 @@ impl Chain {
 
     /// Resolve only through the requested committed revision.
     pub fn resolve(&self, revision: u64, n: u32) -> Result<Committed> {
-        let view = self.snapshot()?;
+        self.resolve_in(&self.snapshot()?, revision, n)
+    }
+
+    fn resolve_in(&self, view: &Snapshot<Token>, revision: u64, n: u32) -> Result<Committed> {
         let entry = view.lookup(&self.store, revision, n)?;
-        self.restore(entry, self.previous(&view, revision, n)?, true)?;
+        self.restore(entry, self.previous(view, revision, n)?, true)?;
         Ok(Committed {
             entry,
             directory: self.path(entry),
