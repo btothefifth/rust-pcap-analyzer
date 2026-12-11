@@ -43,6 +43,12 @@ Checked by `python3 scripts/check.py full` on the current tree (see
 
 ## Open work
 
+The product direction, and the order of the feature requests that build it, are
+in the README's [roadmap](../README.md#roadmap) and the
+[product strategy and local-first roadmap](product/product-strategy-and-local-first-roadmap.pdf).
+Each feature request is a draft pull request holding a design note; none has
+landed on `main`.
+
 The architecture refactor is complete; its plan is archived at
 [`archive/2026/implementation/ARCHITECTURE_PLAN.md`](archive/2026/implementation/ARCHITECTURE_PLAN.md),
 and the fixes made since are in the [CHANGELOG](../CHANGELOG.md).
