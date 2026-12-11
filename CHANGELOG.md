@@ -2,6 +2,50 @@
 
 ## Unreleased — workspace refactor and cleanup
 
+- `pcap-session` [exports sessions and replays them](docs/export/CONTRACT.md)
+  across capture rotations. It verifies each selected record, preserves
+  physical clocks and traces reconstructed fields to their original files.
+- `pcap-index` can [index a declared rotation](docs/index/CHAIN.md), resume
+  from a sealed checkpoint, record missing members, repair a late arrival in
+  a new revision and verify the chain against the original files.
+- `pcap-index` (new crate `crates/index`) indexes one sealed capture into
+  session records, a sealed range index and a receipt
+  ([index contract](docs/index/CONTRACT.md)). To share code with it, the TCP
+  tracker's ownership decision is `core::tcp::decide` over header-only
+  `GenerationState`s; `HashReader` moved from the stream engine to
+  `core::capture`; and the endpoint, address and tunnel hop encoders moved from
+  the history model to `core::wire` and `core::tunnel`. No existing output
+  changed (every golden case is identical). `core::tcp::OwnershipRules` gained
+  a `SequenceWindow`: the tracker keeps measuring sequence plausibility from
+  each generation's anchor, and the index measures it over each direction's
+  extent, from its first byte to its advancing frontier, so a long connection
+  stays one session and a late retransmission after a reused tuple is
+  ambiguous rather than the later generation's. A reused run is verified
+  file by file against its receipt, and the run key carries a format revision
+  (now 5) instead of the package version. The index records advisory DNP3,
+  Modbus and IEC 104 hints from bounded prefixes after assigning frames.
+  Opposite one-way ICMP messages remain separate. Retransmissions halfway
+  around TCP sequence space stay eligible for their original session.
+  An object version whose binding was
+  removed is not bound again while a published run indexes it; a reuse and
+  every new directory are synced; each sort charges its buffer's allocated
+  slots and the items beside a merge to its share; and a session record gives
+  `ambiguous_first_frame`, where a search for its ambiguous frames starts.
+  Opening a range index checks every entry against the index (frames in
+  order, records and blocks within the source and apart, a block of the
+  record's own section that can interpret it). Record verification compares
+  the supplied entry with the stored frame before reading the capture. It
+  streams each digest
+  and reports an unreadable source (`io`), a short one (`truncated`) and
+  other bytes (`source_mismatch`) apart; `pcap-index inspect` prints at most
+  `--packet-entries` entries; and a damaged version binding is `invalid_index`,
+  not a source mismatch.
+- The hosted workflow parses again. Its pip command had an unquoted `: ` inside
+  a plain scalar, which YAML reads as a mapping, so GitHub rejected the file and
+  no job started on any push since the workflow was restored. The value is now
+  quoted, and a new `workflows` gate (`scripts/check_workflows.py`, PyYAML,
+  pinned in `scripts/requirements-dev.txt`) parses every workflow file and
+  checks that each job has a trigger, a runner and steps that `uses` or `run`.
 - A route-evidence document a caller hands the library
   (`Observation::from_normalized`, `RouteEvidence::from_normalized`,
   `FeedRecord::from_normalized`) is held to the typed shape of its schema

@@ -27,6 +27,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "pcap-evidence-export"
+version = "0.1.0"
+dependencies = [
+ "pcap-evidence",
+ "pcap-evidence-core",
+ "pcap-evidence-index",
+ "pcap-evidence-testkit",
+]
+
+[[package]]
 name = "pcap-evidence-ffi"
 version = "0.1.0"
 dependencies = [
@@ -38,6 +48,15 @@ name = "pcap-evidence-history"
 version = "0.1.0"
 dependencies = [
  "pcap-evidence",
+ "pcap-evidence-core",
+ "pcap-evidence-protocols",
+ "pcap-evidence-testkit",
+]
+
+[[package]]
+name = "pcap-evidence-index"
+version = "0.1.0"
+dependencies = [
  "pcap-evidence-core",
  "pcap-evidence-protocols",
  "pcap-evidence-testkit",

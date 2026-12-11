@@ -1,0 +1,92 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:pcap-evidence.chain-receipt.v1",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "const": "pcap-evidence.chain-receipt.v1"
+    },
+    "context": {
+      "type": "object",
+      "properties": {
+        "schema": {
+          "const": "pcap-evidence.chain-checkpoint.v1"
+        }
+      },
+      "required": [
+        "schema"
+      ]
+    },
+    "checkpoint_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "through_frame": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]*)$"
+    },
+    "artifacts": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "sessions.ndjson": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            }
+          },
+          "required": [
+            "sessions.ndjson"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "range-index.bin": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            "receipt.json": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            "session-frames.bin": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            "sessions.ndjson": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            "unassigned-frames.ndjson": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            }
+          },
+          "required": [
+            "range-index.bin",
+            "receipt.json",
+            "session-frames.bin",
+            "sessions.ndjson",
+            "unassigned-frames.ndjson"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "predecessor_links_forgotten": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]*)$"
+    }
+  },
+  "required": [
+    "schema",
+    "context",
+    "checkpoint_sha256",
+    "through_frame",
+    "artifacts",
+    "predecessor_links_forgotten"
+  ],
+  "additionalProperties": false
+}

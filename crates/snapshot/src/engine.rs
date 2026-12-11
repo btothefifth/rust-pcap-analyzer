@@ -18,6 +18,8 @@ use pcap_evidence_protocols::modbus::ModbusResult;
 use pcap_evidence_protocols::ProtocolId;
 
 mod ledger;
+mod replay;
+pub use replay::ReplayFrame;
 
 #[derive(Clone, Debug)]
 pub struct Config {
@@ -425,10 +427,33 @@ fn walk_config(config: &Config, capture: [u8; 32]) -> WalkConfig {
 }
 
 pub fn analyze(input: &[u8], config: Config) -> Result<Analysis> {
+    analyze_capture(input, config, None)
+}
+
+/// Analyze a verified export in capture order. The caller supplies one
+/// logical scope and reconstruction epoch per packet, excluding metadata
+/// records. The returned evidence still refers to the input capture.
+/// Epoch zero retains the supplied logical coordinates. Nonzero epochs
+/// receive fresh section numbers in flow and datagram keys, so use the
+/// packet's mapping to report its original logical section.
+pub fn analyze_replay(input: &[u8], config: Config, frames: &[ReplayFrame]) -> Result<Analysis> {
+    let mut analysis = analyze_capture(input, config, Some(frames))?;
+    replay::finish_pairs(&mut analysis, frames);
+    Ok(analysis)
+}
+
+fn analyze_capture(
+    input: &[u8],
+    config: Config,
+    frames: Option<&[ReplayFrame]>,
+) -> Result<Analysis> {
     config.validate()?;
     if input.len() > config.limits.max_input_bytes {
         return Err(Error::limit("input_bytes"));
     }
+    let mut replay = frames
+        .map(|frames| replay::Scopes::new(frames, config.limits.max_records))
+        .transpose()?;
     let identity = sha256::digest(input);
     let mut walk = LayerWalk::new(walk_config(&config, identity));
     let mut policy = NeverEvict::new(
@@ -450,7 +475,15 @@ pub fn analyze(input: &[u8], config: Config) -> Result<Analysis> {
             }
             continue;
         };
-        walk.packet(&packet, &mut ledger, &mut policy)?;
+        if let Some(scopes) = &mut replay {
+            let (section, interface) = scopes.next(packet.meta.frame)?;
+            walk.packet_in_scope(&packet, section, interface, &mut ledger, &mut policy)?;
+        } else {
+            walk.packet(&packet, &mut ledger, &mut policy)?;
+        }
+    }
+    if let Some(scopes) = replay {
+        scopes.finish()?;
     }
     // The tracker finishes immediately afterwards and ignores rejected prefixes.
     walk.finish(&mut ledger)?;

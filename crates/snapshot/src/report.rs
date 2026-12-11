@@ -710,6 +710,14 @@ pub fn analysis(value: &Analysis, include_payload: bool) -> J {
     P::object(snapshot_fields(value, include_payload)).into_json()
 }
 
+/// Bound collection for callers that translate evidence before encoding it.
+pub fn bounded_analysis(value: &Analysis, limit: usize) -> Result<J> {
+    let mut left = limit;
+    let tree = P::object(snapshot_fields(value, false)).collect_bounded(&mut left)?;
+    tree.encoded_len_bounded(limit)?;
+    Ok(tree)
+}
+
 fn snapshot_output(value: &Analysis, include_payload: bool, limit: usize) -> Result<Output> {
     let mut out = Output {
         text: String::new(),
