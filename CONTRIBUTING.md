@@ -14,7 +14,7 @@ check that the nearest valid input still works.
 All crates are members of one Cargo workspace. Two commands cover everything:
 
 ```sh
-python3 scripts/check.py quick   # format, Clippy, debug tests, script tests, goldens, schemas, docs
+python3 scripts/check.py quick   # format, Clippy, debug tests, script tests, goldens, schemas, docs, workflows
 python3 scripts/check.py full    # adds release tests, feature profiles, ABI, fuzz corpus replay, memory bounds, mutation checks
 ```
 
@@ -26,8 +26,9 @@ them. Each gate writes its log to `out/check/<commit>/<gates>/`, which git ignor
 `python3 scripts/check.py --list` prints the gates, and any gate can be run by
 name.
 
-One development-only Python package is needed: `ruff` (the `python-lint`
-gate), looked for in the ignored `.local-tooling/venv` first, then on `PATH`.
+Two development-only Python packages are needed: `ruff` (the `python-lint`
+gate), looked for in the ignored `.local-tooling/venv` first, then on `PATH`,
+and PyYAML (the `workflows` gate), imported by the Python that runs the gate.
 Schemas are validated by `tools/schemas.py`, which uses the standard library
 only. The Rust tests need no Python.
 
@@ -37,6 +38,10 @@ python3 -m venv .local-tooling/venv
 ```
 
 Format Python with `.local-tooling/venv/bin/ruff format .`.
+
+The `workflows` gate (`scripts/check_workflows.py`) parses each hosted workflow
+file and checks that its jobs could start. A workflow that does not parse never
+starts a job, so hosted CI fails on every push while the local gate passes.
 
 The `docs` gate (`scripts/check_docs.py`) checks that Markdown links resolve and
 that living documents name no date, pull request or commit; dated history goes

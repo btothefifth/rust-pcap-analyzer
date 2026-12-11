@@ -1,0 +1,5 @@
+{
+ "exit": 0,
+ "stderr": "",
+ "stdout": "{\"schema\":\"pcap-evidence.range-index.v1\",\"object\":{\"store\":\"local\",\"key\":\"history__fixtures__wrap-pcap\",\"version\":\"g\"},\"source\":{\"bytes\":\"238\",\"sha256\":\"7bc282ec1903e212e13c04ffe38cf2b80d8e01d1feae56391005d14b1fd3ac4f\",\"format\":\"pcap\",\"records\":\"4\",\"packets\":\"3\"},\"metadata\":[{\"kind\":\"pcap_header\",\"record_offset\":\"0\",\"record_length\":24,\"record_sha256\":\"acc530668c8bc60b2d229281130b1899bfc81d70fdada5c34b3236c628f739c8\",\"section\":0,\"interface\":0,\"link_type\":1,\"snaplen\":65535,\"resolution\":{\"base\":10,\"exponent\":6},\"offset_seconds\":\"0\"}],\"packets\":[{\"frame\":\"1\",\"record_offset\":\"24\",\"record_length\":70,\"data_offset\":16,\"block\":0,\"timestamp\":\"present\",\"record_sha256\":\"a36741a2080256c24e1d711d18b0e99a8f32f10d03e142787d84c2435574e3f8\"},{\"frame\":\"2\",\"record_offset\":\"94\",\"record_length\":72,\"data_offset\":16,\"block\":0,\"timestamp\":\"present\",\"record_sha256\":\"b2851faa229346177763d45808e79ffc2e7adae2381f0adb050bc551bb3cf763\"}]}\n"
+}

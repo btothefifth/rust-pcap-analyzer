@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:pcap-evidence.session-closure.v1",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "const": "pcap-evidence.session-closure.v1"
+    },
+    "identity": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "member": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "coverage": {
+      "const": "chain_gap"
+    }
+  },
+  "required": [
+    "schema",
+    "identity",
+    "member",
+    "coverage"
+  ],
+  "additionalProperties": false
+}

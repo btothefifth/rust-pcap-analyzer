@@ -1,0 +1,54 @@
+{
+ "exit": 0,
+ "files": {
+  "chain-versions/dc25e425bacffc5db089191b1b3b0e37fecae0db65a21eb26698cffec5550779": {
+   "bytes": 40,
+   "sha256": "145a41184e31f3a5ed1d7c4c529943aa8acbf44f5725e9e0d25325fc6d456c5f"
+  },
+  "chains/729cd87c6329408e2bbfea0e2055404969539832af12773b558aca625ccc9041/0707070707070707070707070707070707070707070707070707070707070707/cursor-00000000000000000001": {
+   "bytes": 204,
+   "sha256": "0710bf39209cb6b580f21045aad4e6307365adab94ef4cfb3b453ddf9cdbf277"
+  },
+  "chains/729cd87c6329408e2bbfea0e2055404969539832af12773b558aca625ccc9041/0707070707070707070707070707070707070707070707070707070707070707/cursor-00000000000000000002": {
+   "bytes": 281,
+   "sha256": "ec1b4ec5b63b370a2d567bf624968096ae7f948c6cf117441d7ad62f89f35457"
+  },
+  "chains/729cd87c6329408e2bbfea0e2055404969539832af12773b558aca625ccc9041/0707070707070707070707070707070707070707070707070707070707070707/r1-base-757174578c5361718802cd0e3926aeae880768a54f482303fbf0e9e123595c02": {
+   "bytes": 77,
+   "sha256": "601170739974e6b0bbcc3cea5bc3528b0269bb8822f46a8940b94b11ca400b31"
+  },
+  "prepared/8c88416fc2f26b3e7af76acec391ff6b863bedf2db9b46d634f73b3539846ad5/checkpoint.bin": {
+   "bytes": 1296,
+   "sha256": "f184b3553b1a4ae1045ba5f33abe223b821bb5bfcd57fa27347b45e420d3ccae"
+  },
+  "prepared/8c88416fc2f26b3e7af76acec391ff6b863bedf2db9b46d634f73b3539846ad5/member.json": "{\"schema\":\"pcap-evidence.chain-receipt.v1\",\"context\":{\"schema\":\"pcap-evidence.chain-checkpoint.v1\",\"format_revision\":5,\"capture_point\":\"tap\",\"epoch\":\"0707070707070707070707070707070707070707070707070707070707070707\",\"revision\":\"1\",\"member\":1,\"header_sha256\":\"a344bc8fc6ee0ffbe2619d6bfdfbbf1da9fce1b5a14cea84b9085b6327a8aff0\",\"entry_sha256\":\"d817b6d862458043b83c1d126196fce387457c22b5076c5d127f07e989ebb1ba\",\"declaration_sha256\":\"8cd90af8389159a9585e2d902fb28a6e455ab02f77f72894479f38fdfe45cb3c\",\"object\":{\"store\":\"local\",\"key\":\"rotation\",\"version\":\"1\"},\"source_sha256\":\"e02551d8fc22609bd64cec07c7f70c1b9722b2295cc0b1c3ad00140349571e77\",\"predecessor\":null,\"profile_sha256\":\"05c3597a41f2a69cb7267bdccb69ed98560d756cc635a3ab7d56a12d76dd708f\",\"boundary\":null},\"checkpoint_sha256\":\"f184b3553b1a4ae1045ba5f33abe223b821bb5bfcd57fa27347b45e420d3ccae\",\"through_frame\":\"4\",\"predecessor_links_forgotten\":\"0\",\"artifacts\":{\"range-index.bin\":\"159b1c2ab65981f23bf7ec9637d87509fc61e2822c6fbf094a1230643635f2f2\",\"receipt.json\":\"bd00501091bb827a88cabf4dcafefa9bc52a65d0352d3518828aafb72da026fd\",\"session-frames.bin\":\"73e200e2b048c86d4e8c86b86bf62bbda84c7384e34e250b01aa30ab29d234a4\",\"sessions.ndjson\":\"ef3d680d92a7f203342ac6ca5b275cc2fd99e082001d7e5dfc91589ab6f71ac4\",\"unassigned-frames.ndjson\":\"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\"}}\n",
+  "prepared/8c88416fc2f26b3e7af76acec391ff6b863bedf2db9b46d634f73b3539846ad5/range-index.bin": {
+   "bytes": 464,
+   "sha256": "159b1c2ab65981f23bf7ec9637d87509fc61e2822c6fbf094a1230643635f2f2"
+  },
+  "prepared/8c88416fc2f26b3e7af76acec391ff6b863bedf2db9b46d634f73b3539846ad5/receipt.json": "{\"schema\":\"pcap-evidence.member-index.v1\",\"format_revision\":5,\"implementation\":\"pcap-evidence-index/0.1.0\",\"run\":\"e26d3ef8b20f72347cf9de4a362381ab0dc3ce7677bdf55aa2dcc0f07e4ba997\",\"object\":{\"store\":\"local\",\"key\":\"rotation\",\"version\":\"1\"},\"source\":{\"bytes\":\"313\",\"sha256\":\"e02551d8fc22609bd64cec07c7f70c1b9722b2295cc0b1c3ad00140349571e77\",\"records\":\"5\",\"packets\":\"4\"},\"capture_point\":{\"declared\":\"tap\",\"sha256\":\"7f1fc3222cd2a6821d3a964f12786108772e2b44a193f5aeb0893c366ff14c7e\"},\"profile\":{\"digest\":\"05c3597a41f2a69cb7267bdccb69ed98560d756cc635a3ab7d56a12d76dd708f\",\"capture_point\":\"tap\",\"max_sessions\":\"262144\",\"ledger_full\":\"fail\",\"idle_timeout_ns\":\"120000000000\",\"idle_frames\":\"100000\",\"max_stream_span\":\"4194304\",\"max_probe_bytes\":\"292\",\"max_tunnel_depth\":\"4\",\"max_fragment_contexts\":\"32\",\"max_fragment_sets\":\"1024\",\"max_fragments_per_set\":\"1024\",\"max_fragment_bytes\":\"8388608\",\"fragment_frame_lifetime\":\"100000\",\"checksum_policy\":\"observe\",\"community_id_seed\":0,\"parse_mode\":\"strict\"},\"outputs\":[{\"name\":\"range-index.bin\",\"format\":\"pcap-evidence.range-index.v1\",\"bytes\":\"464\",\"sha256\":\"159b1c2ab65981f23bf7ec9637d87509fc61e2822c6fbf094a1230643635f2f2\"},{\"name\":\"sessions.ndjson\",\"format\":\"pcap-evidence.session-segment.v1\",\"bytes\":\"1340\",\"sha256\":\"ef3d680d92a7f203342ac6ca5b275cc2fd99e082001d7e5dfc91589ab6f71ac4\"},{\"name\":\"session-frames.bin\",\"format\":\"pcap-evidence.session-frames.v1\",\"bytes\":\"32\",\"sha256\":\"73e200e2b048c86d4e8c86b86bf62bbda84c7384e34e250b01aa30ab29d234a4\"},{\"name\":\"unassigned-frames.ndjson\",\"format\":\"pcap-evidence.unassigned-frame.v1\",\"bytes\":\"0\",\"sha256\":\"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\"}],\"sessions\":{\"records\":\"1\",\"peak_open\":\"1\",\"ledger_cuts\":\"0\",\"predecessor_links_forgotten\":\"0\",\"tcp_late_syn_after_data\":\"0\"},\"frames\":{\"assigned\":\"4\",\"unassigned\":\"0\"},\"limitations\":[\"tcp_late_syn_after_data_not_rechecked\",\"tcp_segments_beyond_the_span_of_the_extent_unassigned\",\"tcp_reuse_within_an_extent_ambiguous\",\"tcp_clock_reversal_not_reconciled\",\"tcp_tuples_also_end_after_idle_frames\",\"ip_protocols_without_ports_unassigned\",\"application_probe_is_advisory\"]}\n",
+  "prepared/8c88416fc2f26b3e7af76acec391ff6b863bedf2db9b46d634f73b3539846ad5/session-frames.bin": "\u0001\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0002\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0003\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0004\u0000\u0000\u0000\u0000\u0000\u0000\u0000",
+  "prepared/8c88416fc2f26b3e7af76acec391ff6b863bedf2db9b46d634f73b3539846ad5/sessions.ndjson": "{\"schema\":\"pcap-evidence.session-segment.v1\",\"identity\":\"43c7e5c2d6103e813021aa51e2162d4c6e703b695551b554ceb088d09932f2c8\",\"possible_predecessor\":null,\"member\":1,\"object\":{\"store\":\"local\",\"key\":\"rotation\",\"version\":\"1\"},\"source_sha256\":\"e02551d8fc22609bd64cec07c7f70c1b9722b2295cc0b1c3ad00140349571e77\",\"frame_base\":\"0\",\"birth_member\":1,\"birth_local_frame\":\"1\",\"coverage\":\"observed\",\"birth_frame\":\"1\",\"transport\":\"tcp\",\"protocol\":6,\"application_probe\":{\"status\":\"undecided\",\"reason\":\"incomplete_prefix\",\"candidates\":[]},\"community_id\":\"1:i88ZP160i1uvqEbwAT8dtL/2Eos=\",\"scope\":{\"section\":0,\"interface\":12,\"link_interface\":null,\"vlans\":[],\"tunnel_path\":[]},\"initiator\":{\"address\":\"192.0.2.1\",\"port\":41000},\"responder\":{\"address\":\"192.0.2.2\",\"port\":502},\"packets\":{\"initiator\":\"3\",\"responder\":\"1\"},\"payload_bytes\":{\"initiator\":\"9\",\"responder\":\"0\"},\"ambiguous_frames\":\"0\",\"ambiguous_first_frame\":null,\"first_timestamp_ns\":\"1700000000000000000\",\"last_timestamp_ns\":\"1700000000003000000\",\"packets_without_timestamp\":\"0\",\"first_frame\":\"1\",\"last_frame\":\"4\",\"end\":{\"reason\":\"member_end\",\"frame\":null},\"tcp\":{\"syn_observed\":{\"initiator\":true,\"responder\":true},\"fin_observed\":{\"initiator\":false,\"responder\":false},\"reset_observed\":false,\"closed\":false,\"midstream\":false,\"late_syn_after_data\":false,\"anomalies\":[]},\"frames\":{\"offset\":\"0\",\"count\":\"4\"}}\n",
+  "prepared/8c88416fc2f26b3e7af76acec391ff6b863bedf2db9b46d634f73b3539846ad5/unassigned-frames.ndjson": "",
+  "prepared/a56f5a238f17f502a9775c9ed2316e7227416b4f7bf091d94eaca174e8e63524/checkpoint.bin": {
+   "bytes": 1006,
+   "sha256": "2580b0ffe518f6a3866f7c6a7e4fa967d2c3a4df902faaa1e2129c0c82f4d0ba"
+  },
+  "prepared/a56f5a238f17f502a9775c9ed2316e7227416b4f7bf091d94eaca174e8e63524/member.json": "{\"schema\":\"pcap-evidence.chain-receipt.v1\",\"context\":{\"schema\":\"pcap-evidence.chain-checkpoint.v1\",\"format_revision\":5,\"capture_point\":\"tap\",\"epoch\":\"0707070707070707070707070707070707070707070707070707070707070707\",\"revision\":\"1\",\"member\":2,\"header_sha256\":\"a344bc8fc6ee0ffbe2619d6bfdfbbf1da9fce1b5a14cea84b9085b6327a8aff0\",\"entry_sha256\":\"ff3016e0642984c71d13ae11f0c61cf5ff4403e2f1b02555eb319b997b7ed5a7\",\"declaration_sha256\":\"8b1f8bcff338ae1e695892476bab5889b51905846ba848fa8fe2694f344e0b3b\",\"object\":{\"store\":\"local\",\"key\":\"rotation\",\"version\":\"2\"},\"source_sha256\":null,\"predecessor\":\"f184b3553b1a4ae1045ba5f33abe223b821bb5bfcd57fa27347b45e420d3ccae\",\"profile_sha256\":\"05c3597a41f2a69cb7267bdccb69ed98560d756cc635a3ab7d56a12d76dd708f\",\"boundary\":\"chain_gap\"},\"checkpoint_sha256\":\"2580b0ffe518f6a3866f7c6a7e4fa967d2c3a4df902faaa1e2129c0c82f4d0ba\",\"through_frame\":\"4\",\"predecessor_links_forgotten\":\"0\",\"artifacts\":{\"sessions.ndjson\":\"ec1c68ee9b994dd96fb797140697cc28a3ff651c926292904e1611f9c7557e00\"}}\n",
+  "prepared/a56f5a238f17f502a9775c9ed2316e7227416b4f7bf091d94eaca174e8e63524/sessions.ndjson": "{\"schema\":\"pcap-evidence.session-closure.v1\",\"identity\":\"43c7e5c2d6103e813021aa51e2162d4c6e703b695551b554ceb088d09932f2c8\",\"member\":2,\"coverage\":\"chain_gap\"}\n",
+  "ready/93e652517a7d39140dd7e0753475e77df954c8971714259e3604e4efa7fe4edd": {
+   "bytes": 64,
+   "sha256": "8558405474585f889d52bb42d3738f293e37fe5c0fbec7397db91f945a04f8d9"
+  },
+  "ready/e26d3ef8b20f72347cf9de4a362381ab0dc3ce7677bdf55aa2dcc0f07e4ba997": {
+   "bytes": 64,
+   "sha256": "28de4e7758c6b225e155360601d7878af72abe48e56ed2e58b6d6045295dae50"
+  },
+  "versions/dc25e425bacffc5db089191b1b3b0e37fecae0db65a21eb26698cffec5550779": {
+   "bytes": 40,
+   "sha256": "145a41184e31f3a5ed1d7c4c529943aa8acbf44f5725e9e0d25325fc6d456c5f"
+  }
+ },
+ "stderr": "",
+ "stdout": "{\"schema\":\"pcap-evidence.chain-cursor.v1\",\"header\":\"a344bc8fc6ee0ffbe2619d6bfdfbbf1da9fce1b5a14cea84b9085b6327a8aff0\",\"cursor_sequence\":\"2\",\"revision\":\"1\",\"next_member\":3,\"head\":{\"revision\":\"1\",\"member\":2,\"status\":\"gap\",\"receipt\":\"a56f5a238f17f502a9775c9ed2316e7227416b4f7bf091d94eaca174e8e63524\",\"checkpoint\":\"2580b0ffe518f6a3866f7c6a7e4fa967d2c3a4df902faaa1e2129c0c82f4d0ba\"},\"sealed_pages\":0,\"tail_entries\":1,\"pending\":null,\"outcome\":null}\n"
+}
