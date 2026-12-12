@@ -1228,3 +1228,148 @@ test('indexed sessions bind IP and port to one endpoint and keep grouped paging 
   await ui.action('Open session');
   assert.deepEqual(ui.calls.at(-1), ['open', {snapshot: data.snapshot, link: data.link}]);
 });
+
+async function packetFieldUI(event, delay = null) {
+  const requests = [];
+  const net = event.kind === 'network.observed';
+  const ref = {seq: event.sequence, protocol: event.protocol};
+  const row = {
+    frame: '4', size: 320, original: 320, link: 1, section: '0', interface: '0',
+    network: net ? ref : {seq: '7', transport: 'tcp', session: '1'},
+    messages: net ? [] : [ref], network_count: 1, message_count: net ? 0 : 1
+  };
+  const ui = harness(async (path, args) => {
+    if (path === 'event') {
+      requests.push([path, args.sequence]);
+      return {event, spans: event.evidence.spans.slice(0, 256), truncated: event.evidence.spans.length > 256};
+    }
+    assert.equal(path, 'packet');
+    assert.equal(args.frame, '4');
+    assert.equal(args.count, 256);
+    requests.push([path, args.start]);
+    if (delay && args.start === 256) await delay.wait();
+    return {packet_start: String(args.start), captured_length: '320', source_start: '1000',
+      hex: '41'.repeat(Math.min(256, 320 - args.start))};
+  });
+  await ui.run(`selectJob('A'); frameDetails($('#main'), ${JSON.stringify(row)}, jobBinding())`);
+  const root = ui.roots.get('main');
+  const nodes = cls => walk(root).filter(node => node.className === cls);
+  const hex = () => nodes('hex-words').flatMap(node => node.children);
+  const hits = () => hex().filter(n => n.className === 'hit').map(n => Number(n.attrs.title.split(' ')[1]));
+  return {ui, root, requests, hits, nodes, hex};
+}
+
+function splitProductMessage() {
+  // The event lookup also includes a 256-span preview. All frame 4 evidence
+  // falls outside that preview, and its second contribution is on page two.
+  const spans = Array.from({length: 256}, (_, i) => ({
+    frame: '6', packet_start: String(54 + i), start: String(i), end: String(i + 1)
+  }));
+  spans.push(
+    {frame: '4', packet_start: '54', start: '256', end: '260'},
+    {frame: '3', packet_start: '54', start: '260', end: '264'},
+    {frame: '4', packet_start: '301', start: '264', end: '268'}
+  );
+  return {
+    sequence: '22', kind: 'protocol.message', protocol: 'enip_cip', status: 'ambiguous',
+    stream_range: {start: '1500', end: '1768'}, evidence: {byte_length: '268', spans},
+    data: {
+      decoder_version: 'product-framing/3', support: 'implemented-partial', consumed: '268',
+      issues: ['cip_service_subset'], fields: {
+        cip_service_observations: [{service: 'read', detail: 'long'.repeat(50)}],
+        sender_context: '18446744073709551615', empty: '', invalid: '7'
+      },
+      field_ranges: [
+        {name: 'cip_service_observations', start: '257', end: '266'},
+        {name: 'sender_context', start: '265', end: '267'},
+        {name: 'empty', start: '258', end: '258'},
+        {name: 'invalid', start: '265', end: '270'}
+      ]
+    }
+  };
+}
+
+test('packet details select product fields beyond the event preview and page across split bytes', async () => {
+  const {ui, root, requests, hits, nodes, hex} = await packetFieldUI(splitProductMessage());
+  const [services, context] = nodes('wire-field');
+  assert.equal(nodes('wire-field').length, 2);
+  assert.match(nodes('wire-message')[0].textContent, /ambiguous · #22/);
+  assert.match(root.textContent, /implemented-partial.*Decoder note · cip service subset/);
+  assert.match(root.textContent, /Skipped invalid field/);
+  const preview = services.children[1].textContent;
+  assert.match(preview, /^\[\{"service":"read".*…$/);
+  assert.ok(preview.length <= 161);
+  assert.equal(context.children[1].textContent, '18446744073709551615');
+  await ui.click(services);
+  assert.deepEqual(hits(), [55, 56, 57]);
+  await ui.click(walk(root).find(n => n.attrs['aria-label'] === 'Next bytes'));
+  assert.deepEqual(hits(), [301, 302]);
+  await ui.click(hex()[301 - 256]);
+  assert.deepEqual(hits(), [301, 302], 'reverse selection stays on the clicked page');
+  await ui.click(walk(root).find(n => n.attrs['aria-label'] === 'Previous bytes'));
+  await ui.click(context);
+  assert.deepEqual(hits(), [302, 303]);
+  assert.equal(nodes('hex-text').flatMap(n => n.children).filter(n => n.className === 'hit').length, 2);
+  await ui.click(hex()[302 - 256]);
+  assert.equal(context.attrs['aria-pressed'], 'true', 'an overlapping field keeps its selection');
+  await ui.click(hex()[301 - 256]);
+  assert.equal(services.attrs['aria-pressed'], 'true');
+  await ui.click(nodes('wire-message')[0]);
+  assert.deepEqual(hits(), [54, 55, 56, 57]);
+  assert.deepEqual(requests, [['packet', 0], ['event', '22'], ['packet', 256], ['packet', 0],
+    ['packet', 256], ['packet', 0]]);
+  assert.equal(ui.roots.get('notice').textContent, '');
+});
+
+test('a late product field page cannot replace a newer selection', async () => {
+  const delayed = barrier();
+  const {ui, hits, nodes} = await packetFieldUI(splitProductMessage(), delayed);
+  const [services, context] = nodes('wire-field');
+  const pending = ui.click(context);
+  await delayed.entered;
+  await ui.click(services);
+  delayed.resolve();
+  await pending;
+  assert.deepEqual(hits(), [55, 56, 57]);
+  assert.equal(services.attrs['aria-pressed'], 'true');
+  assert.equal(ui.roots.get('notice').textContent, '');
+});
+
+test('metadata-only product framing v2 keeps decimal strings and limits decoder notes', async () => {
+  const {ui, root, nodes, hits} = await packetFieldUI({
+    sequence: '20', kind: 'protocol.message', protocol: 'opcua_tcp', status: 'candidate',
+    evidence: {byte_length: '28', spans: [{frame: '4', packet_start: '54', start: '0', end: '28'}]},
+    data: {decoder_version: 'product-framing/2', support: 'metadata-only', consumed: '28',
+      issues: Array.from({length: 9}, (_, i) => 'issue_' + i),
+      fields: {message_type: 'ACK', receive_buffer: '65536'},
+      field_ranges: [
+        {name: 'message_type', start: '0', end: '3'}, {name: 'receive_buffer', start: '12', end: '16'}
+      ]}
+  });
+  assert.equal(nodes('wire-note').length, 8);
+  assert.match(root.textContent, /metadata-only.*Showing the first 8 decoder notes/);
+  await ui.click(ui.button('main', 'receive buffer65536'));
+  assert.deepEqual(hits(), [66, 67, 68, 69]);
+});
+
+test('LLDP fields use network evidence while ordinary network rows need only packet bytes', async () => {
+  const event = {
+    sequence: '12', kind: 'network.observed', protocol: 'lldp', status: 'candidate',
+    evidence: {byte_length: '50', spans: [{frame: '4', packet_start: '14', start: '0', end: '50'}]},
+    data: {decoder_version: 'product-framing/3', support: 'implemented-partial', consumed: '50',
+      issues: [], fields: {ttl_seconds: '120', lldp_tlvs: [{type: 3, value: {shutdown: false}}]},
+      field_ranges: [
+        {name: 'ttl_seconds', start: '18', end: '20'}, {name: 'lldp_tlvs', start: '0', end: '50'}
+      ]}
+  };
+  const {ui, requests, hits, nodes, hex} = await packetFieldUI(event);
+  assert.deepEqual(requests, [['packet', 0], ['event', '12']]);
+  await ui.click(hex()[32]);
+  assert.equal(nodes('wire-field')[0].attrs['aria-pressed'], 'true');
+  assert.deepEqual(hits(), [32, 33]);
+  await ui.click(nodes('wire-field')[1]);
+  assert.deepEqual(hits(), Array.from({length: 50}, (_, i) => 14 + i));
+  const ordinary = await packetFieldUI({...event, protocol: 'tcp'});
+  assert.deepEqual(ordinary.requests, [['packet', 0]]);
+  assert.equal(ordinary.nodes('wire-field').length, 0);
+});

@@ -4,6 +4,8 @@
 
 - Added [finite live capture](docs/product/LIVE_CAPTURE.md) through dumpcap,
   retaining PCAPNG, provisional events and a final replay receipt.
+  Verify recordings with `python3 -m tools.product.live verify DIRECTORY`
+  or [import them into Investigator](docs/product/LIVE_IMPORT.md).
 - Added NTP, LLDP, IPFIX and MQTT, expanded DNS, HTTP/1, TLS, DHCP and QUIC
   and added typed industrial, SNMP and NetFlow fields. See the
   [versioned field carriers](docs/product/SERVICE_FIELDS.md) and

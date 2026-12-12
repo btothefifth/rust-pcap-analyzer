@@ -115,12 +115,29 @@ pub(super) struct Catalog {
     entries: BTreeMap<u16, Option<Template>>,
 }
 
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(super) enum TemplateError {
+    Missing,
+    Duplicate,
+    Later,
+}
+
+impl TemplateError {
+    pub(super) fn as_str(self) -> &'static str {
+        match self {
+            Self::Missing => "missing_template",
+            Self::Duplicate => "duplicate_template",
+            Self::Later => "later_template",
+        }
+    }
+}
+
 impl Catalog {
-    pub(super) fn lookup(&self, s: &Set) -> std::result::Result<&Template, &'static str> {
+    pub(super) fn lookup(&self, s: &Set) -> std::result::Result<&Template, TemplateError> {
         match self.entries.get(&s.id) {
-            None => Err("missing_template"),
-            Some(None) => Err("duplicate_template"),
-            Some(Some(t)) if t.end > s.start => Err("later_template"),
+            None => Err(TemplateError::Missing),
+            Some(None) => Err(TemplateError::Duplicate),
+            Some(Some(t)) if t.end > s.start => Err(TemplateError::Later),
             Some(Some(t)) => Ok(t),
         }
     }

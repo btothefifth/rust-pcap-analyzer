@@ -17,7 +17,7 @@ under a private, writable parent on a filesystem that supports hard links.
 target/debug/pcap-product live observation \
   --allow-live-capture --interface lo --filter 'udp port 5353' \
   --duration 30 --max-packets 1000 --max-source-bytes 8388608 \
-  --max-output-bytes 33554432 --profile it-full
+  --max-output-bytes 16777216 --profile it-full
 ```
 
 Choose exactly one of `--filter` (a capture filter in libpcap syntax) and
@@ -85,18 +85,40 @@ The OS or interface can still drop packets.
   stop condition. Isolate the process group when supervising it. Treat any
   directory without a receipt as incomplete, even if a terminal event exists.
 
-## Replay and search
+## Verify, replay and search
 
-Repeat all analysis settings, including profile, limits, run ID, ports and
+Start with a stable directory. From the checkout, check its publication
+marker and compare the PCAPNG records with the event stream under independent
+read limits.
+
+```sh
+python3 -B -m tools.product.live verify observation \
+  --max-packets 1000 --max-source-bytes 8388608 --max-output-bytes 16777216
+```
+
+The command checks the receipt schema, event chain, profile and run ID,
+packet hashes and locations, interface clock and counters, and terminal
+source binding. It verifies recorded bytes. It cannot recover the original
+interface settings from the packet data, authenticate the capture, or
+independently confirm the protocol interpretation. Successful verification
+prints `local_bytes_verified` with the source digest and event totals. The
+defaults allow 100,000 packets, 1 GiB of source and 1 GiB of events.
+
+To check the analysis too, repeat all analysis settings, including profile, limits, run ID, ports and
 checksum policy. The receipt records acquisition settings and the event
 stream records analyzer configuration. Keep the original command for replay.
 
 ```sh
 target/debug/pcap-product analyze observation/capture.pcapng \
   --max-packets 1000 --max-source-bytes 8388608 \
-  --max-output-bytes 33554432 --profile it-full -o replay.ndjson
+  --max-output-bytes 16777216 --profile it-full -o replay.ndjson
 cmp observation/events.ndjson replay.ndjson
 ```
+
+[Import the directory into Investigator](LIVE_IMPORT.md) to verify it as
+part of import. That workflow accepts at most 16 MiB each of events and
+source. When using standalone file tools, verify the directory first.
+Passing only a PCAPNG path bypasses the live receipt check.
 
 Use the committed recording as the source for [session indexing](../index/CONTRACT.md),
 [search](../search/CONTRACT.md), opt-in [depth analysis](DEPTH_CONTRACT.md)

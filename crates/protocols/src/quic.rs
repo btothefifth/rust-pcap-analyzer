@@ -67,7 +67,7 @@ fn check_versions(bytes: &[u8]) -> Result<()> {
 }
 
 pub fn probe(i: &ProbeInput<'_>) -> ProbeResult {
-    if i.transport != ProbeTransport::Udp {
+    if i.transport != ProbeTransport::Udp || i.prefix.len() < 7 || i.prefix[0] & 0x80 == 0 {
         return ProbeResult::NoMatch;
     }
     let mut r = Reader::new(i.prefix);

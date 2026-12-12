@@ -4,7 +4,7 @@ mod chunked;
 mod header;
 mod report;
 
-use crate::{framing::bad, ProbeInput, ProbeResult, ProbeStrength, ProbeTransport, Result};
+use crate::{framing::bad, ProbeInput, ProbeResult, ProbeTransport, Result};
 pub use chunked::Chunks;
 pub use header::{header, Header, StartLine};
 
@@ -121,15 +121,6 @@ fn body(header: &Header<'_>, tail: &[u8]) -> Result<Body> {
     })
 }
 
-fn matched(examined_bytes: usize) -> ProbeResult {
-    ProbeResult::Match {
-        protocol: "http1",
-        strength: ProbeStrength::HeaderStructure,
-        examined_bytes,
-        reason: "bounded_structural_candidate_not_authenticated_identity",
-    }
-}
-
 /// An HTTP/1 status line, or a request line that ends in an HTTP/1 version: a
 /// SIP request (`OPTIONS sip:x SIP/2.0`) shares the method but not the version.
 pub fn probe(input: &ProbeInput<'_>) -> ProbeResult {
@@ -156,7 +147,7 @@ pub fn probe(input: &ProbeInput<'_>) -> ProbeResult {
             return ProbeResult::NeedMore { minimum_total: 9 };
         }
         return if b.starts_with(b"HTTP/1.0 ") || b.starts_with(b"HTTP/1.1 ") {
-            matched(9)
+            ProbeResult::structural("http1", 9)
         } else {
             ProbeResult::NoMatch
         };
@@ -183,7 +174,7 @@ pub fn probe(input: &ProbeInput<'_>) -> ProbeResult {
     }
     let line = &b[..end];
     if b[end + 1] == b'\n' && (line.ends_with(b" HTTP/1.0") || line.ends_with(b" HTTP/1.1")) {
-        matched(end + 2)
+        ProbeResult::structural("http1", end + 2)
     } else {
         ProbeResult::NoMatch
     }

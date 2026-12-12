@@ -2,12 +2,13 @@
 //! decodable value doesn't establish a property's declared datatype or units.
 use super::depth::Tag;
 use crate::depth::model::{signed, uint};
+use crate::report::digest;
 use pcap_evidence_core::{json::Json, sha256, Error, Result};
 
 pub(super) fn redacted(bytes: &[u8]) -> Json {
     Json::object([
         ("octets", bytes.len().to_string().into()),
-        ("sha256", sha256::hex(&sha256::digest(bytes)).into()),
+        ("sha256", digest(bytes)),
     ])
 }
 

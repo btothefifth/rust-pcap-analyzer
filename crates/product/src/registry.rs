@@ -27,7 +27,7 @@ pub fn registry(c: &StreamConfig, profile: &str) -> Result<Registry> {
             "ics-core" => p.feature() != "industrial-full" && p.feature() != "extensions",
             _ => true,
         };
-        if include && p.compiled() && p.transport() != "link" {
+        if include && p.compiled() && !p.transports().is_empty() {
             r.register(Box::new(FramingPlugin(p)))?;
         }
     }
@@ -44,24 +44,14 @@ pub fn signature(p: Protocol, b: &[u8]) -> bool {
         Protocol::Mqtt => pcap_evidence_protocols::mqtt::connect_prefix(b),
         Protocol::Snmp => b[0] == 0x30,
         Protocol::BacnetIp => b[0] == 0x81,
-        Protocol::Enip => {
-            b.len() >= 2
-                && [0x04, 0x63, 0x64, 0x65, 0x66, 0x6f, 0x70, 0x72, 0x73]
-                    .contains(&u16::from_le_bytes([b[0], b[1]]))
-        }
+        Protocol::Enip => pcap_evidence_protocols::cip::frame::command_prefix(b),
         Protocol::Mms => (0xa0..=0xad).contains(&b[0]),
         Protocol::S7 => b.starts_with(&[3, 0]),
         Protocol::HartIp => pcap_evidence_protocols::industrial::hart_signature(b),
         Protocol::FinsTcp => b.starts_with(b"FINS"),
         Protocol::FinsUdp => b.len() >= 3 && b[0] & 0x80 != 0 && b[1] == 0 && b[2] <= 7,
         Protocol::Ads => b.starts_with(&[0, 0]),
-        Protocol::OpcUa => {
-            b.len() >= 3
-                && matches!(
-                    &b[..3],
-                    b"HEL" | b"ACK" | b"ERR" | b"RHE" | b"OPN" | b"MSG" | b"CLO"
-                )
-        }
+        Protocol::OpcUa => pcap_evidence_protocols::opcua::frame::message_prefix(b),
         Protocol::Melsec => b.starts_with(&[0x50, 0]) || b.starts_with(&[0xd0, 0]),
         Protocol::Synchrophasor => b[0] == 0xaa,
         Protocol::Rtp => b[0] >> 6 == 2,
@@ -75,22 +65,13 @@ pub fn signature(p: Protocol, b: &[u8]) -> bool {
     }
 }
 pub struct FramingPlugin(pub Protocol);
-impl FramingPlugin {
-    fn allows(&self, transport: ProbeTransport) -> bool {
-        self.0 == Protocol::Enip
-            || match transport {
-                ProbeTransport::Tcp => self.0.transport() == "tcp",
-                ProbeTransport::Udp => self.0.transport() == "udp",
-            }
-    }
-}
 impl ProtocolDetector for FramingPlugin {
     fn protocol(&self) -> &'static str {
         self.0.name()
     }
     fn detect(&self, i: &ProbeInput<'_>) -> ProbeResult {
         use pcap_evidence_protocols::{cip, industrial, it, mqtt, opcua};
-        if !self.allows(i.transport) {
+        if !self.0.transports().contains(&i.transport) {
             return ProbeResult::NoMatch;
         }
         let ports = [i.source_port, i.destination_port];
@@ -118,6 +99,7 @@ impl ProtocolDetector for FramingPlugin {
                 Some(("ua_tcp_chunk_header", b.len().min(32)))
             }
             Protocol::Mqtt if ports.contains(&1883) => None,
+            Protocol::Mqtt => return ProbeResult::NoMatch,
             _ if !signature(self.0, b) => return ProbeResult::NoMatch,
             _ => None,
         };
@@ -147,7 +129,7 @@ impl ProtocolDetector for FramingPlugin {
 }
 impl AnalyzerPlugin for FramingPlugin {
     fn stream(&self, l: AnalyzerLimits) -> Option<Box<dyn StreamAnalyzer>> {
-        if !self.allows(ProbeTransport::Tcp) {
+        if !self.0.transports().contains(&ProbeTransport::Tcp) {
             None
         } else {
             Some(Box::new(Stream {
@@ -164,7 +146,7 @@ impl AnalyzerPlugin for FramingPlugin {
         }
     }
     fn datagram(&self, l: AnalyzerLimits) -> Option<Box<dyn DatagramAnalyzer>> {
-        if !self.allows(ProbeTransport::Udp) {
+        if !self.0.transports().contains(&ProbeTransport::Udp) {
             None
         } else {
             Some(Box::new(Datagram {
@@ -229,7 +211,7 @@ impl Stream {
                                 self.p.name(),
                                 &bytes,
                                 Some((at, end)),
-                                d.json(),
+                                d.into_json(),
                                 None,
                                 true,
                             )?;
@@ -336,13 +318,14 @@ impl DatagramAnalyzer for Datagram {
             );
         }
         let d = self.p.decode(i.bytes.data())?;
-        let bytes = i.bytes.slice(0..d.consumed)?;
-        out.message(self.p.name(), &bytes, None, d.json(), None, true)?;
-        if d.consumed != i.bytes.len() {
+        let consumed = d.consumed;
+        let bytes = i.bytes.slice(0..consumed)?;
+        out.message(self.p.name(), &bytes, None, d.into_json(), None, true)?;
+        if consumed != i.bytes.len() {
             out.issue(
                 self.p.name(),
                 "trailing_datagram_bytes_not_interpreted",
-                &i.bytes.slice(d.consumed..i.bytes.len())?,
+                &i.bytes.slice(consumed..i.bytes.len())?,
             )?;
         }
         Ok(())

@@ -18,7 +18,6 @@ pub fn melsec(b: &[u8]) -> Result<Frame> {
         .num("network", b[2], 2, 3)
         .num("station_number", b[3], 3, 4)
         .num("module_io_number", le16(b, 4), 4, 6)
-        // Preserve the original v2 field for the multidrop station.
         .num("station", b[6], 6, 7)
         .num("multidrop_station", b[6], 6, 7)
         .num("data_length", le16(b, 7), 7, 9);

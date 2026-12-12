@@ -18,8 +18,10 @@ supervised dumpcap process. Its PCAPNG output enters the stream driver
 through `analyze_with_records`. An observer writes the original records and
 reads cumulative interface statistics. The same registry and product sink
 process files and pipes. The provider must exit successfully before the
-reader accepts EOF. Only a published receipt makes the recording available
-for normal sealed-file ingestion. No session index observes a growing file.
+reader accepts EOF. The last file published is the receipt.
+[Live directory imports](docs/product/LIVE_IMPORT.md) verify its source
+and event chain before indexing a private copy. Ordinary file tools take
+a raw capture path and have no receipt requirement. Give them sealed files.
 
 ## Local investigation
 

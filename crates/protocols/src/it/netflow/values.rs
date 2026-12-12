@@ -1,6 +1,7 @@
 //! An allowlist from RFC 3954 §8 and the IANA IPFIX registry. Unknown and
 //! enterprise-specific fields retain only their descriptors and byte ranges.
 use super::{templates::Role, Version};
+use crate::report::uint;
 use std::net::{Ipv4Addr, Ipv6Addr};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -97,11 +98,7 @@ impl Format {
 
     pub(super) fn visible(self, b: &[u8]) -> Option<String> {
         match self {
-            Self::Number(_) => Some(
-                b.iter()
-                    .fold(0u64, |n, &x| (n << 8) | u64::from(x))
-                    .to_string(),
-            ),
+            Self::Number(_) => Some(uint(b, 0, b.len(), false).to_string()),
             Self::Address(_) => documentation_address(b),
             _ => None,
         }

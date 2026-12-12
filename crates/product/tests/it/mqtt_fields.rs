@@ -162,3 +162,25 @@ fn a_publish_crossing_the_probe_needs_both_topic_evidence_and_service_port() {
         }
     }
 }
+
+#[test]
+fn connect_report_is_independent_of_optional_values() {
+    let report = |marker: &[u8]| {
+        let mut wire = include_bytes!("../fixtures/mqtt.bin").to_vec();
+        wire[9] = 0xc6;
+        wire.extend(hex("0003 612f62"));
+        for _ in 0..3 {
+            wire.extend_from_slice(&(marker.len() as u16).to_be_bytes());
+            wire.extend_from_slice(marker);
+        }
+        wire[1] = (wire.len() - 2) as u8;
+        let decoded = Protocol::Mqtt.decode(&wire).unwrap();
+        assert_eq!(decoded.consumed, wire.len());
+        assert_eq!(decoded.json(), decoded.clone().into_json());
+        decoded.into_json().encode()
+    };
+    let view = report(b"opaque");
+    assert_eq!(view, report(b"second"));
+    assert!(!view.contains("opaque") && !view.contains("6f7061717565"));
+    assert_eq!(json::document(view).str_at("fields.will_present"), "1");
+}

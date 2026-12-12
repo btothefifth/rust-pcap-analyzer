@@ -73,16 +73,28 @@ impl From<&dns::Message<'_>> for DnsMessage {
     }
 }
 pub fn dns_key(d: &DnsMessage) -> String {
-    let mut out = d.id.to_string();
-    for q in &d.questions {
-        out.push_str(&format!(
-            "|{}:{}:{}",
-            q.name.to_ascii_lowercase(),
-            q.kind,
-            q.class
-        ));
+    dns_question_key(
+        d.id,
+        d.questions
+            .iter()
+            .map(|q| (q.name.as_str(), q.kind, q.class)),
+    )
+}
+
+pub(crate) fn dns_question_key<'a>(
+    id: u16,
+    questions: impl Iterator<Item = (&'a str, u16, u16)>,
+) -> String {
+    use std::fmt::Write;
+    let mut key = id.to_string();
+    for (name, kind, class) in questions {
+        key.push('|');
+        let start = key.len();
+        key.push_str(name);
+        key[start..].make_ascii_lowercase();
+        write!(key, ":{kind}:{class}").expect("writing to String");
     }
-    out
+    key
 }
 
 pub fn dhcp(b: &[u8]) -> Result<Json> {

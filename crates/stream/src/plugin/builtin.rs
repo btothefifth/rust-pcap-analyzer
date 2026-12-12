@@ -20,8 +20,7 @@ use pcap_evidence_protocols::{
     modbus::{self, mbap, pairing::ModbusPairing, ModbusMessage},
     tls,
     transaction::{self, Budget, Competitor, Input, Verdict},
-    Framer as WireFramer, Framing, ProbeInput, ProbeResult, ProbeStrength, ProbeTransport,
-    ProtocolId,
+    Framer as WireFramer, Framing, ProbeInput, ProbeResult, ProbeTransport, ProtocolId,
 };
 use std::collections::BTreeMap;
 
@@ -62,14 +61,6 @@ impl Kind {
         }
     }
 }
-fn matched(protocol: &'static str, examined_bytes: usize) -> ProbeResult {
-    ProbeResult::Match {
-        protocol,
-        strength: ProbeStrength::HeaderStructure,
-        examined_bytes,
-        reason: "bounded_structural_candidate_not_authenticated_identity",
-    }
-}
 impl ProtocolDetector for Builtin {
     fn protocol(&self) -> &'static str {
         self.name()
@@ -86,20 +77,14 @@ impl ProtocolDetector for Builtin {
             Kind::Http => http::probe(i),
             Kind::Tls => tls::probe(i),
             Kind::Quic => pcap_evidence_protocols::quic::probe(i),
-            Kind::Dhcp => {
-                if !tcp && pcap_evidence_protocols::dhcp::v4_header(b) {
-                    matched("dhcp", 240)
-                } else {
-                    ProbeResult::NoMatch
-                }
-            }
+            Kind::Dhcp => pcap_evidence_protocols::dhcp::probe_v4(i),
             Kind::Dhcpv6 => pcap_evidence_protocols::dhcp::probe_v6(i),
             Kind::Smb => {
                 if !tcp || b.len() < 8 || b[0] != 0 {
                     return ProbeResult::NoMatch;
                 }
                 if [0xfe, 0xfd, 0xfc].contains(&b[4]) && b[5..8] == *b"SMB" {
-                    matched("smb2", 8)
+                    ProbeResult::structural("smb2", 8)
                 } else {
                     ProbeResult::NoMatch
                 }
@@ -417,21 +402,24 @@ fn emit_dns(raw: &EvidenceBytes, range: Option<(i64, i64)>, out: &mut Output<'_>
         }
         Err(error) => return Err(error),
     };
-    let d = protocols::DnsMessage::from(&decoded);
-    let complete = !d.truncated && !decoded.invalid_question_count();
-    let hint = if d.truncated || d.questions.is_empty() || decoded.opcode() != 0 {
+    let complete = !decoded.truncated() && !decoded.invalid_question_count();
+    let hint = if decoded.truncated() || decoded.questions().is_empty() || decoded.opcode() != 0 {
         None
     } else {
-        let key = protocols::dns_key(&d);
-        // Preserve the plugin's fixed key bound even for malformed
-        // multi-question queries, scoped to this frame's evidence.
+        let key = protocols::dns_question_key(
+            decoded.id(),
+            decoded
+                .questions()
+                .iter()
+                .map(|q| (q.name.text(), q.kind, q.class)),
+        );
         if key.len() > super::MAX_HINT_BYTES {
             let error = malformed("correlation_hint", "DNS key exceeds plugin limit");
             return out.error_issue("dns", &error, raw);
         }
         complete.then_some(CorrelationHint {
             key,
-            role: if d.response {
+            role: if decoded.response() {
                 Role::Response
             } else {
                 Role::Request
@@ -439,7 +427,7 @@ fn emit_dns(raw: &EvidenceBytes, range: Option<(i64, i64)>, out: &mut Output<'_>
             compatibility: String::new(),
         })
     };
-    out.message("dns", raw, range, d.metadata, hint, complete)?;
+    out.message("dns", raw, range, decoded.json(), hint, complete)?;
     Ok(())
 }
 
@@ -639,6 +627,7 @@ impl Framer {
         let mut p = 0usize;
         while p < self.buffer.len() {
             let b = &self.buffer.data()[p..];
+            let mut tls_header = None;
             let (header, n): (usize, usize) = match self.kind {
                 Kind::Dns => match dns::TcpFramer.frame(b) {
                     Framing::NeedMore { .. } if b.len() < dns::TCP_PREFIX => break,
@@ -673,7 +662,10 @@ impl Framer {
                         break;
                     }
                     match tls::RecordHeader::read(b) {
-                        Ok(record) => (0, record.wire_size()),
+                        Ok(record) => {
+                            tls_header = Some(record);
+                            (0, record.wire_size())
+                        }
                         Err(error) => {
                             let tail = self.buffer.slice(p..self.buffer.len())?;
                             out.error_issue("tls", &error, &tail)?;
@@ -719,9 +711,9 @@ impl Framer {
                 .checked_add((p + header) as i64)
                 .ok_or_else(|| Error::limit("stream_offset"))?;
             let range = Some((at, at + raw.len() as i64));
-            match self.kind {
-                Kind::Dns => emit_dns(&raw, range, out)?,
-                Kind::Modbus => {
+            match (self.kind, tls_header) {
+                (Kind::Dns, _) => emit_dns(&raw, range, out)?,
+                (Kind::Modbus, _) => {
                     if raw.len() > out.native().max_application_bytes {
                         out.issue("modbus", "modbus_application_bytes", &raw)?;
                     } else if out.deferring() {
@@ -734,14 +726,14 @@ impl Framer {
                         emit_modbus(&raw, at, self.boundary, out, &self.limits)?;
                     }
                 }
-                Kind::Iec104 => {
+                (Kind::Iec104, _) => {
                     if raw.len() > out.native().max_application_bytes {
                         out.issue("iec104", "iec104_application_bytes", &raw)?;
                     } else {
                         emit_iec104(&raw, at, self.boundary, out, &self.limits)?;
                     }
                 }
-                Kind::Smb => {
+                (Kind::Smb, _) => {
                     out.message(
                         "smb2",
                         &raw,
@@ -751,8 +743,7 @@ impl Framer {
                         true,
                     )?;
                 }
-                Kind::Tls => {
-                    let record = tls::RecordHeader::read(raw.data())?;
+                (Kind::Tls, Some(record)) => {
                     out.message(
                         "tls",
                         &raw,

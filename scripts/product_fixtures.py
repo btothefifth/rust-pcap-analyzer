@@ -20,6 +20,7 @@ __all__ = ["checksum", "crc", "examples", "generated", "links", "packet", "pcap"
 
 DIRECTORY = ROOT / "crates" / "product" / "tests" / "fixtures"
 DONT_FRAGMENT = 0x4000
+NTP_REQUEST = bytes.fromhex("23 00 06 ec") + bytes(36) + bytes.fromhex("e9621a11 45670001")
 
 
 def packet(

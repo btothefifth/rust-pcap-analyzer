@@ -17,7 +17,7 @@ import struct
 
 from scripts import fixture_builder as build
 from scripts.fixture_builder import ROOT
-from scripts.product_fixtures import examples, links, packet, pcap, tcp_capture
+from scripts.product_fixtures import NTP_REQUEST, examples, links, packet, pcap, tcp_capture
 
 RESEARCH = "crates/product/research"
 
@@ -543,7 +543,7 @@ def generated():
         "quic": bytes.fromhex("c0 00000001 08 0001020304050607 00 00 14") + bytes(20),
         "dhcp": bytes(dhcp),
         "dhcpv6": bytes.fromhex("01010203 0008 0002 0000"),
-        "ntp": bytes.fromhex("230006ec") + bytes(36) + bytes.fromhex("e9621a11 45670001"),
+        "ntp": NTP_REQUEST,
         "smb2": smb,
         "dnp3": dnp,
         "modbus": bytes.fromhex("000100000006010300000001"),

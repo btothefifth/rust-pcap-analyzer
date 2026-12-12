@@ -71,6 +71,9 @@ fn fixed(r: &mut Reader<'_>) -> Result<(u8, usize)> {
 
 /// Outside the cleartext service port only a named CONNECT can select MQTT.
 pub fn connect_prefix(bytes: &[u8]) -> bool {
+    if bytes.first() != Some(&0x10) {
+        return false;
+    }
     let mut r = Reader::new(bytes);
     let Ok((0x10, end)) = fixed(&mut r) else {
         return false;
@@ -146,8 +149,6 @@ fn connect(r: &mut Reader<'_>, mut d: Frame) -> Result<(Frame, u8)> {
         topic(r, false)?;
         string(r)?;
     }
-    // The two optional trailing fields are length-delimited and deliberately
-    // kept out of the report and all retained stream state.
     for bit in [128, 64] {
         if flags & bit != 0 {
             string(r)?;

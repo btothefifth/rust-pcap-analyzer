@@ -72,22 +72,15 @@ impl Channels {
     }
     /// One OPN or CLO chunk.
     pub(crate) fn control(&mut self, raw: &EvidenceBytes, l: &Limits) -> Result<Option<Report>> {
-        self.control_in(LOCAL, raw, l)
+        self.control_in(LOCAL, raw, l).map(Some)
     }
-    fn control_in(
-        &mut self,
-        stream: Stream,
-        raw: &EvidenceBytes,
-        l: &Limits,
-    ) -> Result<Option<Report>> {
+    fn control_in(&mut self, stream: Stream, raw: &EvidenceBytes, l: &Limits) -> Result<Report> {
         let b = raw.data();
         let (report, sequence_at) = super::depth::decode_chunk(raw, true, l)?;
         if let Some(at) = sequence_at {
             self.advance((stream, le32(b, 8)?), b, at, l)?;
         }
-        // Channel chronology is shared; MSG body assembly remains
-        // keyed separately by channel/request and is not changed here.
-        Ok(Some(report))
+        Ok(report)
     }
     /// Part 6 section 6.7.2.4 assigns one sequence to every MessageChunk,
     /// including OPN renewal and CLO; a new TokenId does not reset it.
@@ -172,6 +165,7 @@ impl Session {
         l: &Limits,
     ) -> Result<Report> {
         use crate::{Framer, Framing};
+        l.validate()?;
         let b = raw.data();
         let stream = (session, direction);
         if direction > 1
@@ -222,11 +216,7 @@ impl Session {
                     return Ok(r);
                 }
             }
-            b"OPN" | b"CLO" => {
-                if let Some(r) = self.channels.control_in(stream, raw, l)? {
-                    return Ok(r);
-                }
-            }
+            b"OPN" | b"CLO" => return self.channels.control_in(stream, raw, l),
             _ => {}
         }
         super::depth::decode(raw, true, l)

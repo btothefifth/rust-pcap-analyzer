@@ -3,10 +3,14 @@ use super::{transport, ChunkDefect, ChunkFramer};
 use crate::framing::*;
 use crate::{Framer, Framing};
 use pcap_evidence_core::Result;
+
+pub fn message_prefix(b: &[u8]) -> bool {
+    b.get(..3).is_some_and(transport::known)
+}
 pub fn opc(b: &[u8]) -> Result<Frame> {
     crate::framing::admit(b)?;
     need(b, 8, "opcua_tcp")?;
-    if !transport::known(&b[..3]) {
+    if !message_prefix(b) {
         return Err(bad("opcua_tcp", "message type outside subset"));
     }
     let n = match ChunkFramer.frame(b) {

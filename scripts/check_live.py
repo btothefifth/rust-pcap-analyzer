@@ -13,9 +13,23 @@ from contextlib import contextmanager, suppress
 from pathlib import Path
 
 from scripts.demo import require
+from scripts.fixture_builder import modbus_adu
+from tools.product.live import verify
 
 QUERY = bytes.fromhex("5123 0100 0001 0000 0000 0000 046c697665 0474657374 00 0001 0001")
-LIMITS = "--max-source-bytes 65536 --max-output-bytes 1048576 --max-packets 3".split()
+SOURCE_BYTES = 65536
+OUTPUT_BYTES = 1048576
+
+
+def limits(packets):
+    return [
+        "--max-source-bytes",
+        str(SOURCE_BYTES),
+        "--max-output-bytes",
+        str(OUTPUT_BYTES),
+        "--max-packets",
+        str(packets),
+    ]
 
 
 @contextmanager
@@ -26,19 +40,45 @@ def provider(command):
         try:
             yield proc
         except BaseException:
-            # A failed assertion may leave both the product and dumpcap running.
             with suppress(ProcessLookupError):
                 os.killpg(proc.pid, signal.SIGKILL)
             raise
 
 
-def wait_for(proc, predicate, deadline):
-    while not predicate():
+@contextmanager
+def live_events(proc, directory):
+    path = directory / "events.ndjson.partial"
+    deadline = time.monotonic() + 3
+
+    def check_running(until):
         if proc.poll() is not None:
             raise RuntimeError(f"live capture stopped early: {proc.stderr.read().decode()}")
-        if time.monotonic() >= deadline:
+        if time.monotonic() >= until:
             raise TimeoutError("no live event before provider deadline")
         time.sleep(0.01)
+
+    while True:
+        try:
+            stream = path.open("rb")
+            break
+        except FileNotFoundError:
+            check_running(deadline)
+    with stream:
+
+        def wait_for(predicate, seconds, count=1):
+            until = time.monotonic() + seconds
+            line = bytearray()
+            while count:
+                line.extend(stream.readline())
+                if not line.endswith(b"\n"):
+                    check_running(until)
+                    continue
+                if predicate(json.loads(line)["event"]):
+                    count -= 1
+                line.clear()
+
+        wait_for(lambda e: e["kind"] == "capture.metadata", deadline - time.monotonic(), 2)
+        yield wait_for
 
 
 def check(binary, directory):
@@ -63,20 +103,13 @@ def check(binary, directory):
             capture_filter,
             "--duration",
             "6",
-            *LIMITS,
+            *limits(3),
         ]
-        with provider(command) as proc:
-            events = directory / "events.ndjson.partial"
+        with provider(command) as proc, live_events(proc, directory) as wait_for:
             marker = directory / "receipt.json"
-            deadline = time.monotonic() + 5
-            wait_for(
-                proc,
-                lambda: events.exists() and events.read_bytes().count(b"capture.metadata") >= 2,
-                deadline,
-            )
             sent = time.monotonic()
             tx.send(QUERY)
-            wait_for(proc, lambda: b'"kind":"protocol.message"' in events.read_bytes(), deadline)
+            wait_for(lambda e: e["kind"] == "protocol.message" and e["protocol"] == "dns", 2)
             latency = time.monotonic() - sent
             require(proc.poll() is None and not marker.exists(), "live", "premature commit")
             with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as excluded:
@@ -87,11 +120,19 @@ def check(binary, directory):
         require(proc.returncode == 0, "live", err.decode())
         require(marker.read_bytes() == result, "live", "receipt bytes")
         receipt = json.loads(result)
+    require(
+        verify(
+            directory, max_source_bytes=SOURCE_BYTES, max_output_bytes=OUTPUT_BYTES, max_packets=3
+        )
+        == receipt,
+        "live",
+        "invalid recording",
+    )
     source = directory / "capture.pcapng"
     data = source.read_bytes()
     require(data.count(QUERY) == 3 and b"outside-filter" not in data, "live", "capture filter")
     require(receipt["source_sha256"] == hashlib.sha256(data).hexdigest(), "live", "source digest")
-    replay = subprocess.check_output([binary, "analyze", source, *LIMITS], timeout=10)
+    replay = subprocess.check_output([binary, "analyze", source, *limits(3)], timeout=10)
     require(replay == (directory / "events.ndjson").read_bytes(), "live", "different replay")
     rows = [json.loads(line) for line in replay.splitlines()]
     require(len(rows) == int(receipt["events"]) and int(receipt["packets"]) == 3, "live", "counts")
@@ -109,8 +150,8 @@ def check(binary, directory):
 
 
 def check_tcp(binary, directory):
-    request = bytes.fromhex("002a 0000 0006 01 03 abcd 0002")
-    response = bytes.fromhex("002a 0000 0007 01 03 04 1234 5678")
+    request = modbus_adu(bytes.fromhex("03 abcd 0002"))
+    response = modbus_adu(bytes.fromhex("03 04 1234 5678"))
     with (
         socket.socket(socket.AF_INET, socket.SOCK_STREAM) as server,
         socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as clock,
@@ -120,7 +161,7 @@ def check_tcp(binary, directory):
         server.listen(1)
         server.settimeout(3)
         port = str(server.getsockname()[1])
-        limits = [*LIMITS[:-1], "24", "--modbus-port", port, "--idle-frames", "2"]
+        tcp_limits = [*limits(24), "--modbus-port", port, "--idle-frames", "2"]
         capture_filter = (
             "ip and src host 127.0.0.1 and dst host 127.0.0.1 "
             f"and (tcp port {port} or udp dst port {clock.getsockname()[1]})"
@@ -136,15 +177,9 @@ def check_tcp(binary, directory):
             "5",
             "--filter",
             capture_filter,
-            *limits,
+            *tcp_limits,
         ]
-        with provider(cmd) as proc:
-            events = directory / "events.ndjson.partial"
-            wait_for(
-                proc,
-                lambda: events.exists() and events.read_bytes().count(b"capture.metadata") >= 2,
-                time.monotonic() + 2,
-            )
+        with provider(cmd) as proc, live_events(proc, directory) as wait_for:
             with (
                 socket.create_connection(server.getsockname(), timeout=2) as client,
                 server.accept()[0] as peer,
@@ -168,7 +203,7 @@ def check_tcp(binary, directory):
                 require(peer.recv(1) == b"", "live", "client half-close")
             for _ in range(3):
                 clock.sendto(QUERY, clock.getsockname())
-            wait_for(proc, lambda: b'"read_mapping":' in events.read_bytes(), time.monotonic() + 3)
+            wait_for(lambda e: "read_mapping" in e["data"], 3)
             require(
                 proc.poll() is None and not (directory / "receipt.json").exists(),
                 "live",
@@ -177,8 +212,16 @@ def check_tcp(binary, directory):
             result, err = proc.communicate(timeout=8)
         require(proc.returncode == 0, "live", err.decode())
     receipt = json.loads(result)
+    require(
+        verify(
+            directory, max_source_bytes=SOURCE_BYTES, max_output_bytes=OUTPUT_BYTES, max_packets=24
+        )
+        == receipt,
+        "live",
+        "invalid recording",
+    )
     source = directory / "capture.pcapng"
-    replay = subprocess.check_output([binary, "analyze", source, *limits], timeout=10)
+    replay = subprocess.check_output([binary, "analyze", source, *tcp_limits], timeout=10)
     require(replay == (directory / "events.ndjson").read_bytes(), "live", "TCP replay differs")
     rows = [json.loads(line)["event"] for line in replay.splitlines()]
     reads = [r["data"]["read_mapping"] for r in rows if "read_mapping" in r["data"]]
@@ -199,7 +242,7 @@ def check_tcp(binary, directory):
         "--object-version",
         "1",
         "--source-bytes",
-        "65536",
+        str(SOURCE_BYTES),
         "--max-sessions",
         "32",
         "--sort-memory",

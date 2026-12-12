@@ -3,19 +3,13 @@
 use crate::{
     framing::{admit, bad, be16, be32, over_bound, service::add, short, Frame},
     json::Json,
-    sha256, Result,
+    report::{digest, text_or_hex},
+    Result,
 };
 use pcap_evidence_core::hex;
 use std::net::{Ipv4Addr, Ipv6Addr};
 
 const MAX_TLVS: usize = 128;
-
-fn display(b: &[u8]) -> Json {
-    match std::str::from_utf8(b) {
-        Ok(text) if !text.chars().any(char::is_control) => Json::object([("text", text.into())]),
-        _ => Json::object([("hex", hex::encode(b).into())]),
-    }
-}
 
 fn network(data: &[u8]) -> Result<Json> {
     let (&family, bytes) = data
@@ -59,7 +53,7 @@ fn identifier(kind: u8, b: &[u8]) -> Result<Json> {
         }
         (1, 5) | (2, 4) => network(data)?,
         (1, 2) | (2, 2 | 6) => Json::object([("hex", hex::encode(data).into())]),
-        _ => display(data),
+        _ => text_or_hex(data),
     };
     Ok(Json::object([
         ("subtype", b[0].into()),
@@ -93,7 +87,7 @@ fn management(b: &[u8]) -> Result<Json> {
 
 fn optional(kind: u8, b: &[u8]) -> Result<Json> {
     match kind {
-        4..=6 if b.len() <= 255 => Ok(display(b)),
+        4..=6 if b.len() <= 255 => Ok(text_or_hex(b)),
         7 if b.len() == 4 => {
             let supported = be16(b, 0);
             let enabled = be16(b, 2);
@@ -107,16 +101,10 @@ fn optional(kind: u8, b: &[u8]) -> Result<Json> {
         127 if b.len() >= 4 => Ok(Json::object([
             ("oui_hex", hex::encode(&b[..3]).into()),
             ("subtype", b[3].into()),
-            (
-                "payload_sha256",
-                sha256::hex(&sha256::digest(&b[4..])).into(),
-            ),
+            ("payload_sha256", digest(&b[4..])),
         ])),
         4..=7 | 127 => Err(bad("lldp_tlv", "invalid defined TLV length")),
-        _ => Ok(Json::object([(
-            "sha256",
-            sha256::hex(&sha256::digest(b)).into(),
-        )])),
+        _ => Ok(Json::object([("sha256", digest(b))])),
     }
 }
 

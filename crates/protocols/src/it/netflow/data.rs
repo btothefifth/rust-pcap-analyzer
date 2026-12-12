@@ -1,6 +1,6 @@
 //! Data Sets use only unique, earlier templates from this same datagram.
 use super::{
-    templates::{Catalog, Spec, Template},
+    templates::{Catalog, Spec, Template, TemplateError},
     Set, Version,
 };
 use crate::{
@@ -34,9 +34,9 @@ impl Data {
         let t = match catalog.lookup(s) {
             Ok(t) => t,
             Err(reason) => {
-                self.missing_template |= reason != "duplicate_template";
+                self.missing_template |= reason != TemplateError::Duplicate;
                 self.opaque += 1;
-                fields.push(("status", reason.into()));
+                fields.push(("status", reason.as_str().into()));
                 return Ok(());
             }
         };
@@ -126,7 +126,8 @@ fn value(b: &[u8], spec: &Spec, p: &mut usize) -> Result<Json> {
         .get(value_start..end)
         .ok_or_else(|| bad("flow_data_field", value_start, "field exceeds its Set"))?;
     *p = end;
-    let mut fields = vec![
+    let mut fields = Vec::with_capacity(8 + usize::from(spec.enterprise.is_some()));
+    fields.extend([
         ("id", spec.id.into()),
         ("name", spec.format.name().into()),
         ("role", spec.role.name().into()),
@@ -134,7 +135,7 @@ fn value(b: &[u8], spec: &Spec, p: &mut usize) -> Result<Json> {
         ("start", Json::int(start)),
         ("value_start", Json::int(value_start)),
         ("end", Json::int(end)),
-    ];
+    ]);
     if let Some(number) = spec.enterprise {
         fields.push(("enterprise", number.into()))
     }

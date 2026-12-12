@@ -1,20 +1,11 @@
-use super::{Hello, HelloKind, HANDSHAKE_HEADER};
-use crate::json::Json;
-use pcap_evidence_core::hex;
-
-fn text(bytes: &[u8]) -> Json {
-    match std::str::from_utf8(bytes) {
-        Ok(s) if !s.chars().any(char::is_control) => Json::object([("text", s.into())]),
-        _ => Json::object([("hex", hex::encode(bytes).into())]),
-    }
-}
+use super::{Hello, HelloKind, HANDSHAKE_HEADER, TLS13};
+use crate::{
+    json::Json,
+    report::{range_json as span, text_or_hex},
+};
 
 fn numbers<T: Copy + Into<Json>>(values: &[T]) -> Json {
     Json::array(values.iter().copied().map(Into::into))
-}
-
-fn span(start: usize, end: usize) -> Json {
-    Json::object([("start", Json::int(start)), ("end", Json::int(end))])
 }
 
 impl Hello<'_> {
@@ -36,7 +27,7 @@ impl Hello<'_> {
             ("legacy_version", self.legacy_version.into()),
         ];
         let suite_at = base + 35 + usize::from(self.session_id_length);
-        let alpn = Json::array(ext.alpn.iter().map(|name| text(name)));
+        let alpn = Json::array(ext.alpn.iter().copied().map(text_or_hex));
         if let Some(selected) = self.selected_version() {
             let version_source = if ext.supported_versions.is_empty() {
                 "legacy_version"
@@ -47,11 +38,11 @@ impl Hello<'_> {
                 ("selected_version", selected.into()),
                 ("selected_version_source", version_source.into()),
                 ("cipher_suite", self.suites[0].into()),
-                ("cipher_suite_range", span(suite_at, suite_at + 2)),
+                ("cipher_suite_range", span(&(suite_at..suite_at + 2))),
                 ("compression_method", self.compression[0].into()),
                 (
                     "server_name_acknowledged",
-                    if selected >= 0x0304 || self.kind == HelloKind::Retry {
+                    if selected >= TLS13 || self.kind == HelloKind::Retry {
                         Json::Null
                     } else {
                         ext.items.iter().any(|e| e.kind == 0).into()
@@ -71,7 +62,7 @@ impl Hello<'_> {
             let start = suite_at + 2;
             fields.extend([
                 ("cipher_suites", numbers(&self.suites)),
-                ("sni", Json::array(ext.sni.into_iter().map(text))),
+                ("sni", Json::array(ext.sni.into_iter().map(text_or_hex))),
                 ("alpn", alpn),
                 ("supported_versions", numbers(&ext.supported_versions)),
                 ("supported_groups", numbers(&ext.supported_groups)),
@@ -84,7 +75,7 @@ impl Hello<'_> {
                 ("compression_methods", numbers(self.compression)),
                 (
                     "cipher_suites_range",
-                    span(start, start + 2 * self.suites.len()),
+                    span(&(start..start + 2 * self.suites.len())),
                 ),
             ]);
         }
@@ -102,14 +93,14 @@ impl Hello<'_> {
                         ("grease", (high == low && low & 15 == 10).into()),
                         (
                             "wire_range",
-                            span(base + e.body_range.start, base + e.body_range.end),
+                            span(&(base + e.body_range.start..base + e.body_range.end)),
                         ),
                     ])
                 })),
             ),
             ("ec_point_formats", numbers(ext.ec_point_formats)),
             ("session_id_length", self.session_id_length.into()),
-            ("legacy_version_range", span(base, base + 2)),
+            ("legacy_version_range", span(&(base..base + 2))),
             ("decrypted", false.into()),
         ]);
         Json::Object(fields)

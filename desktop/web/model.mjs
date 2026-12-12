@@ -78,3 +78,80 @@ export function bytes(hex) {
 export function overlaps(a, b, c, d) {
   return BigInt(a) < BigInt(d) && BigInt(c) < BigInt(b);
 }
+
+// Only bounded message and packet offsets become numbers. Leave identities and
+// field values (including 64-bit decimal strings) exactly as the engine sent them.
+function wireOffset(value) {
+  if (typeof value === 'string' && /^[0-9]{1,16}$/.test(value)) value = Number(value);
+  return Number.isSafeInteger(value) && value >= 0 ? value : NaN;
+}
+
+// Product ranges refer to the reconstructed message. The indexer checks that
+// evidence.spans partitions it in message order, which may differ from frame order.
+export function productFields(event, frame, capturedLength) {
+  const data = event?.data;
+  if (!['product-framing/2', 'product-framing/3'].includes(data?.decoder_version)) return null;
+  const {fields, field_ranges: entries} = data;
+  const {byte_length, spans} = event.evidence ?? {};
+  const length = wireOffset(byte_length);
+  const captured = wireOffset(capturedLength);
+  const unavailable = reason => ({whole: [], fields: [], warnings: [reason]});
+  if (!Array.isArray(spans) || length !== wireOffset(data.consumed) ||
+      !Array.isArray(entries) || !fields || typeof fields !== 'object' || Array.isArray(fields))
+    return unavailable('Cannot map the reported fields to message bytes.');
+
+  const local = [];
+  let cursor = 0;
+  for (const span of spans) {
+    const start = wireOffset(span?.start);
+    const end = wireOffset(span?.end);
+    if (start !== cursor || !(start < end && end <= length))
+      return unavailable('Message spans do not cover the reported bytes.');
+    cursor = end;
+    if (span.frame !== frame) continue;
+    const offset = wireOffset(span.packet_start);
+    if (!(offset + (end - start) <= captured))
+      return unavailable('A span falls outside the captured frame.');
+    if (local.length === 1024)
+      return unavailable('Byte selection is limited to 1,024 spans per frame.');
+    local.push({start, end, offset});
+  }
+  if (cursor !== length) return unavailable('Message spans do not cover the reported bytes.');
+
+  const whole = local.map(s => [s.offset, s.offset + (s.end - s.start)]);
+  const visible = [];
+  const warnings = [];
+  let remaining = 2048;
+  let invalid = 0;
+  for (let i = 0; i < entries.length; i++) {
+    if (i === 512 || visible.length === 128) {
+      warnings.push('Preview limited to 512 reported ranges and 128 fields in this frame.');
+      break;
+    }
+    const entry = entries[i];
+    const name = entry?.name;
+    const a = wireOffset(entry?.start);
+    const b = wireOffset(entry?.end);
+    if (typeof name !== 'string' || !Object.hasOwn(fields, name) || !(a <= b && b <= length)) {
+      invalid++;
+      continue;
+    }
+    if (a === b) continue;
+    const ranges = [];
+    for (const {start, end, offset} of local) {
+      if (start >= b) break;
+      if (end <= a) continue;
+      ranges.push([offset + (Math.max(a, start) - start), offset + (Math.min(b, end) - start)]);
+    }
+    if (!ranges.length) continue;
+    // Omit a field in full if we cannot show every local contribution.
+    if (ranges.length > remaining) {
+      warnings.push('Preview limited to 2,048 field byte ranges in this frame.');
+      break;
+    }
+    remaining -= ranges.length;
+    visible.push({name, value: fields[name], ranges});
+  }
+  if (invalid) warnings.push('Skipped invalid field ranges or missing values (' + invalid + ').');
+  return {whole, fields: visible, warnings};
+}

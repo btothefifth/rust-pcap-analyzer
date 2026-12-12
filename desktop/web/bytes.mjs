@@ -1,4 +1,4 @@
-import {bytes, count, timestamp} from './model.mjs';
+import {bytes, count, productFields, shortValue, timestamp} from './model.mjs';
 import {jobApi} from './api.mjs';
 import {S, beginInspection, jobBinding, requireBinding, StaleResponse} from './state.mjs';
 import {button, el, facts, jsonPreview, safe} from './ui.mjs';
@@ -6,6 +6,10 @@ import {icon} from './icons.mjs';
 
 const BYTE_PAGE = 256;
 const hexAt = n => n.toString(16).toUpperCase().padStart(4, '0');
+// ProductSink emits its link decodings as network.observed, without a message.
+const PRODUCT_LINKS = new Set([
+  'lldp', 'bacnet_mstp', 'goose', 'sampled_values', 'ethercat', 'profinet_rt', 'powerlink', 'stp'
+]);
 
 function localSpans(item, frame) {
   return (item?.evidence?.spans ?? []).filter(s => s.frame === frame).map(s => {
@@ -41,7 +45,27 @@ function wireGrid(page, ranges, choose) {
   return grid;
 }
 
-function wireFields(event, frame, select, items) {
+function wireFields(event, frame, select, items, product) {
+  function fieldButton(field, ranges) {
+    const label = shortValue(field.name).replaceAll('_', ' ');
+    const item = {ranges, label};
+    item.node = button([el('span', {}, label), el('b', {}, shortValue(field.value))], () => select(item), {
+      class: 'wire-field', title: 'Show contributing bytes in frame ' + frame
+    });
+    items.push(item);
+    return item.node;
+  }
+  if (product) {
+    const {fields, warnings} = product;
+    const {support, issues} = event.data;
+    const notes = Array.isArray(issues) ? issues.slice(0, 8).map(issue =>
+      el('p', {class: 'wire-note'}, 'Decoder note · ', shortValue(issue).replaceAll('_', ' '))) : [];
+    if (issues?.length > 8) notes.push(el('p', {}, 'Showing the first 8 decoder notes.'));
+    const title = 'Decoded fields · ' + fields.length + ' in frame';
+    return [wireSection(title, support, true, notes,
+      fields.map(field => fieldButton(field, field.ranges)),
+      warnings.map(warning => el('p', {class: 'wire-note'}, warning)))];
+  }
   const {semantic_subset, object_fields, object_semantic_subset, object_semantic_subsets} = event.data;
   const subset = semantic_subset ?? object_fields ?? object_semantic_subset;
   const reports = subset ? (subset.interpretations ?? [subset]) :
@@ -53,14 +77,7 @@ function wireFields(event, frame, select, items) {
       for (const field of record.fields ?? []) {
         const ranges = localSpans(field, frame);
         if (!ranges.length) continue;
-        const label = field.name.replaceAll('_', ' ');
-        const value = typeof field.value === 'object' ? JSON.stringify(field.value) : String(field.value);
-        const item = {ranges, label};
-        item.node = button([el('span', {}, label), el('b', {}, value)], () => select(item), {
-          class: 'wire-field', title: 'Show contributing bytes in frame ' + frame
-        });
-        fields.push(item.node);
-        items.push(item);
+        fields.push(fieldButton(field, ranges));
         if (items.length === 128) break;
       }
       if (fields.length) {
@@ -79,9 +96,10 @@ export async function frameDetails(dock, row, origin, follow, related, message =
   const binding = jobBinding(S.inspection, origin.render);
   dock.replaceChildren(el('p', {class: 'empty'}, 'Checking frame ' + row.frame + '…'));
   const net = row.network;
+  const observation = message ?? (PRODUCT_LINKS.has(net?.protocol) ? net : null);
   const [packet, detail] = await Promise.all([
     jobApi(binding, 'packet', {frame: row.frame, start: 0, count: BYTE_PAGE}),
-    message ? jobApi(binding, 'event', {sequence: message.seq}) : null
+    observation ? jobApi(binding, 'event', {sequence: observation.seq}) : null
   ]);
   requireBinding(binding);
   const event = detail?.event;
@@ -90,8 +108,9 @@ export async function frameDetails(dock, row, origin, follow, related, message =
   const label = el('small', {role: 'status'});
   let active = null;
   let page = packet;
-  let ranges = localSpans(event, row.frame);
-  const whole = ranges;
+  const product = productFields(event, row.frame, packet.captured_length);
+  const whole = product?.whole ?? localSpans(event, row.frame);
+  let ranges = whole;
   function draw() {
     const offset = Number(page.packet_start);
     const stop = offset + page.hex.length / 2;
@@ -100,12 +119,13 @@ export async function frameDetails(dock, row, origin, follow, related, message =
     label.textContent = mark ? (active?.label ?? 'Selection') + ' · ' + mark : 'Hex / ASCII';
     for (const item of items) item.node.setAttribute('aria-pressed', String(item === active));
     const grid = wireGrid(page, ranges, pos => {
-      const hit = items.find(item => item.ranges.some(([a, b]) => pos >= a && pos < b));
+      const contains = item => item.ranges.some(([a, b]) => pos >= a && pos < b);
+      const hit = active?.node && contains(active) ? active : items.find(contains);
       if (hit) {
         hit.node.closest('details').open = true;
         hit.node.scrollIntoView({block: 'nearest'});
       }
-      safe(() => select(hit ?? {ranges: [[pos, pos + 1]], label: 'Byte ' + pos}));
+      return safe(() => select(hit ?? {ranges: [[pos, pos + 1]], label: 'Byte ' + pos}, pos));
     });
     data.replaceChildren(grid,
       el('div', {class: 'byte-foot'}, icon('check', 14), 'Hash checked', el('span', {}, label),
@@ -127,10 +147,10 @@ export async function frameDetails(dock, row, origin, follow, related, message =
     }
     draw();
   }
-  async function select(item) {
+  async function select(item, position) {
     active = item;
     ranges = item?.ranges ?? whole;
-    await load(Math.floor((ranges[0]?.[0] ?? 0) / BYTE_PAGE) * BYTE_PAGE);
+    await load(Math.floor((position ?? ranges[0]?.[0] ?? 0) / BYTE_PAGE) * BYTE_PAGE);
     data.querySelector('.hit')?.scrollIntoView({block: 'nearest', inline: 'nearest'});
   }
   const info = el('div', {class: 'wire-tree'},
@@ -138,7 +158,7 @@ export async function frameDetails(dock, row, origin, follow, related, message =
       facts({'Time (s)': timestamp(row.ns), 'Wire length': row.original, 'Link type': row.link,
         'Section / interface': row.section + ' / ' + row.interface, 'Source offset': packet.source_start,
         'Packet SHA-256': packet.packet_sha256})));
-  if (net) info.append(wireSection((net.transport ?? net.protocol ?? 'Network').toUpperCase(),
+  if (net && net !== observation) info.append(wireSection((net.transport ?? net.protocol ?? 'Network').toUpperCase(),
     net.source_port == null ? '' : [net.source_port, net.destination_port].join(' → '), !message,
     facts({'Source': net.source_ip, 'Destination': net.destination_ip,
       'Source port': net.source_port, 'Destination port': net.destination_port,
@@ -152,9 +172,9 @@ export async function frameDetails(dock, row, origin, follow, related, message =
         frameDetails(dock, row, origin, follow, related, row.messages.find(m => m.seq === switcher.value))));
       info.append(switcher);
     }
-    info.append(button([icon('packets', 15), event.protocol, el('small', {}, event.status + ' · #' + message.seq)],
+    info.append(button([icon('packets', 15), event.protocol, el('small', {}, event.status + ' · #' + observation.seq)],
       () => select(null), {class: 'wire-message'}),
-      ...wireFields(event, row.frame, select, items),
+      ...wireFields(event, row.frame, select, items, product),
       wireSection('Structured event', 'JSON', false, jsonPreview(event)));
   }
   if (row.message_count > row.messages.length || row.network_count > 1)

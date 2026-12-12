@@ -2,11 +2,8 @@
 //! the common range depend on the addressed object. A reply carries no path.
 use super::frame::body_start;
 use crate::depth::model::{bad, le16, le32, need, uint, Limits};
-use pcap_evidence_core::{json::Json, sha256, Error, Result};
-
-pub(super) fn digest(b: &[u8]) -> Json {
-    sha256::hex(&sha256::digest(b)).into()
-}
+use crate::report::digest;
+use pcap_evidence_core::{json::Json, Error, Result};
 
 pub(super) struct Decoder {
     remaining: usize,

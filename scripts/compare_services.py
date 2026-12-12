@@ -9,9 +9,9 @@ from pathlib import Path
 
 from scripts import fixture_builder as build
 from scripts.demo import require
+from scripts.product_fixtures import NTP_REQUEST as REQUEST
 from scripts.product_fixtures import packet, pcap
 
-REQUEST = bytes.fromhex("23 00 06 ec") + bytes(36) + bytes.fromhex("e9621a11 45670001")
 ANSWER = (
     bytes.fromhex("24 02 06 ea 00010000 00000080 c0000201 e9621a00 00000000")
     + REQUEST[-8:]

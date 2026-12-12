@@ -1,14 +1,12 @@
 //! Encapsulation commands and CPF data shared by the framing and depth readers.
 //! A handle or command describes the captured unit only.
-use super::{
-    frame,
-    message::{digest, Decoder},
-};
+use super::{frame, message::Decoder};
 use crate::depth::model::{bad, be16, le16, le32, Limits};
 use crate::framing::{
     service::{add, n, take},
     Frame,
 };
+use crate::report::digest;
 use pcap_evidence_core::{json::Json, ErrorCode, Result};
 use std::ops::Range;
 

@@ -31,6 +31,11 @@ inside the configured probe budget, 4,096 bytes by default. Some protocols
 identify a longer first unit by a structured prefix. Otherwise a unit must
 fit the probe for selection. The separate frame cap is 65,536 bytes.
 
+A datagram can match several protocols. For example, a DNS query with
+transaction ID 3 can also satisfy the TFTP DATA header format. The stream
+emits both candidates with `ambiguous` status. Match the protocol and
+status together before using a field.
+
 The [protocol matrix](../PROTOCOL_MATRIX.md) records decoder availability.
 Neither a registry entry nor a successful regression fixture certifies
 a protocol edition. Connected CIP still needs a binding, and BACnet segment

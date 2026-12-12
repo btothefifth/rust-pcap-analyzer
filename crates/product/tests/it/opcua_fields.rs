@@ -695,3 +695,25 @@ fn explicit_none_cannot_promote_a_browse_body_in_a_close_message() {
     assert!(!nested.any_member("value", "BrowseRequest"));
     assert!(!nested.any_member("name", "browse[0]"));
 }
+
+#[test]
+fn invalid_limits_leave_the_chunk_available_for_retry() {
+    let mut session = opcua::Session::default();
+    let input = evidence(&hello(URL), 1);
+    let bad = Limits {
+        fields: 0,
+        ..Limits::default()
+    };
+    let failed = session.observe_plaintext(1, 0, 0, &input, &bad);
+    assert_eq!(failed.err().unwrap().field, "depth_configuration");
+    let retried = session
+        .observe_plaintext(1, 0, 0, &input, &Limits::default())
+        .unwrap();
+    assert!(retried.notes.is_empty());
+    assert_eq!(
+        retried.json(),
+        depth(input.data(), true, &Limits::default())
+            .unwrap()
+            .json()
+    );
+}

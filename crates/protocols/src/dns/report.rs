@@ -1,18 +1,12 @@
 //! Projection of validated DNS wire fields into the stream plugin's data object.
 use super::{Message, Name, Question, Rdata, Record, HEADER};
-use crate::{json::Json, sha256};
-use std::ops::Range;
-
-fn span(r: Range<usize>) -> Json {
-    Json::object([("start", Json::int(r.start)), ("end", Json::int(r.end))])
-}
+use crate::{
+    json::Json,
+    report::{digest, range_json as span, text_or_hex_field},
+};
 
 fn ranges(name: &Name) -> Json {
-    Json::array(name.ranges().iter().cloned().map(span))
-}
-
-fn digest(data: &[u8]) -> Json {
-    sha256::hex(&sha256::digest(data)).into()
+    Json::array(name.ranges().iter().map(span))
 }
 
 impl Message<'_> {
@@ -32,7 +26,7 @@ impl Message<'_> {
                 Json::array(self.records.iter().map(Record::json)),
             ),
             ("dnssec_validation", "not_performed".into()),
-            ("header_range", span(0..HEADER)),
+            ("header_range", span(&(0..HEADER))),
             ("flags", self.flags.into()),
             ("authoritative_answer", (self.flags & 0x0400 != 0).into()),
             ("recursion_desired", (self.flags & 0x0100 != 0).into()),
@@ -59,7 +53,7 @@ impl Question {
             ("name", self.name.text().into()),
             ("type", self.kind.into()),
             ("class", self.class.into()),
-            ("wire_range", span(wire.start..wire.end + 4)),
+            ("wire_range", span(&(wire.start..wire.end + 4))),
             ("name_ranges", ranges(&self.name)),
         ])
     }
@@ -75,9 +69,12 @@ impl Record<'_> {
             ("ttl", self.ttl.into()),
             ("value", self.value_json()),
             ("rdlength", (self.raw.len() as u16).into()),
-            ("wire_range", span(self.owner.wire().start..self.rdata.end)),
+            (
+                "wire_range",
+                span(&(self.owner.wire().start..self.rdata.end)),
+            ),
             ("name_ranges", ranges(&self.owner)),
-            ("rdata_range", span(self.rdata.clone())),
+            ("rdata_range", span(&self.rdata)),
         ])
     }
 
@@ -122,11 +119,7 @@ impl Record<'_> {
                 let strings = Json::array(strings.iter().map(|value| {
                     let start = p;
                     p += 1 + value.len();
-                    let field = match std::str::from_utf8(value) {
-                        Ok(s) if !s.chars().any(char::is_control) => ("text", s.into()),
-                        _ => ("hex", sha256::hex(value).into()),
-                    };
-                    Json::object([field, ("wire_range", span(start..p))])
+                    Json::object([text_or_hex_field(value), ("wire_range", span(&(start..p)))])
                 }));
                 vec![("strings", strings)]
             }
@@ -158,7 +151,7 @@ impl Record<'_> {
                             ("code", option.code.into()),
                             ("length", (option.data.len() as u16).into()),
                             ("opaque_sha256", digest(option.data)),
-                            ("wire_range", span(start..p)),
+                            ("wire_range", span(&(start..p))),
                         ])
                     }))
                 });
@@ -173,7 +166,7 @@ impl Record<'_> {
             }
             Rdata::Opaque(_) => Vec::new(),
         };
-        // Preserve the old summary for every type formerly emitted as opaque.
+        // These record types retain their opaque summary alongside decoded fields.
         fields.push(("opaque_sha256", digest(self.raw)));
         fields.push(("length", (self.raw.len() as u16).into()));
         Json::Object(fields)

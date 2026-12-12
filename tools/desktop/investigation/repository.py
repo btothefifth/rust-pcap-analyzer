@@ -5,12 +5,15 @@ import os
 import shutil
 from pathlib import Path
 
+from tools.evidence.common import InvalidEvidence
+
 from ..resources import publish_state
 from ..storage import StorageDenied, census
 from . import snapshots
 from .common import (
     MAX_BYTES,
     MAX_DATASETS,
+    MAX_DOC,
     MAX_MEMBERS,
     Problem,
     check_cancel,
@@ -166,13 +169,37 @@ def inspect_file(path, flag, destination=None):
     return length, sha.hexdigest()
 
 
+def _live_receipt(directory, flag):
+    from tools.product import live
+
+    for artifact in ("receipt.json", "capture.pcapng", "events.ndjson"):
+        path = confined(directory, artifact)
+        if not path.is_file():
+            raise Problem("incomplete_live_recording", artifact, "supply_recording")
+        if artifact == "capture.pcapng" and path.stat().st_size > MAX_BYTES:
+            raise Problem("import_bytes", "source", "reduce_input", limit=MAX_BYTES)
+        if artifact == "events.ndjson" and path.stat().st_size > MAX_DOC:
+            raise Problem("document_bytes", artifact, "reduce_input", limit=MAX_DOC)
+    try:
+        return live.verify(
+            directory,
+            max_source_bytes=MAX_BYTES,
+            max_output_bytes=MAX_DOC,
+            check_cancel=lambda: check_cancel(flag),
+        )
+    except InvalidEvidence as exc:
+        raise Problem("invalid_live_recording", "recording", "check_recording") from exc
+
+
 def collect(root, request, flag):
     name = request.get("path")
     path = confined(root, name)
-    if not path.is_file():
+    recording = path.is_dir()
+    if not recording and not path.is_file():
         raise Problem("capture_missing", "source", "supply_member")
-    declared = path.suffix.lower() == ".json"
+    declared = not recording and path.suffix.lower() == ".json"
     declaration = read(path, 1 << 20) if declared else None
+    receipt = None
     point = request.get("capture_point")
     gaps = request.get("gaps", [])
     if not isinstance(gaps, list) or any(type(i) is not int for i in gaps):
@@ -188,6 +215,11 @@ def collect(root, request, flag):
     else:
         if gaps or (point is not None and (not isinstance(point, str) or not point)):
             raise Problem("invalid_request", "capture_point", "check_request")
+        if recording:
+            receipt = _live_receipt(path, flag)
+            # Use the same immutable object as an explicit import of the sealed file.
+            name += "/capture.pcapng"
+            path = confined(root, name)
         obj = dict(store="local", key=name, version="v1")
         key = digest([obj, point])
         members = [dict(sequence=0, object=obj)]
@@ -207,7 +239,11 @@ def collect(root, request, flag):
                 raise Problem(
                     "chain_member_missing", "member", "supply_member", member=n, chain=key
                 )
-            length, sha = inspect_file(src, flag)
+            if receipt is None:
+                length, sha = inspect_file(src, flag)
+            else:
+                # Staging hashes the bytes as it copies them and compares both fields.
+                length, sha = int(receipt["source_bytes"]), receipt["source_sha256"]
             total += length
             if total > MAX_BYTES:
                 raise Problem("import_bytes", "source", "reduce_input", limit=MAX_BYTES)

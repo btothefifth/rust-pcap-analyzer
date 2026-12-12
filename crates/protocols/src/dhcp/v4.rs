@@ -1,13 +1,25 @@
-use super::{charge, hash, location, MAX_OPTIONS};
+use super::{charge, MAX_OPTIONS};
 use crate::{
     framing::{admit, bad, be16, be32, need, over_bound},
     json::Json,
+    report::{digest, range_json as location, text_or_hex},
     Result,
 };
 use std::{net::Ipv4Addr, ops::Range};
 
+const HEADER: usize = 240;
+
+pub fn probe(input: &crate::ProbeInput<'_>) -> crate::ProbeResult {
+    use crate::{ProbeResult, ProbeTransport};
+    if input.transport == ProbeTransport::Udp && header(input.prefix) {
+        ProbeResult::structural("dhcp", HEADER)
+    } else {
+        ProbeResult::NoMatch
+    }
+}
+
 pub fn header(b: &[u8]) -> bool {
-    b.len() >= 240 && matches!(b[0], 1 | 2) && b[2] <= 16 && b[236..240] == [99, 130, 83, 99]
+    b.len() >= HEADER && matches!(b[0], 1 | 2) && b[2] <= 16 && b[236..HEADER] == [99, 130, 83, 99]
 }
 
 pub struct Message<'a> {
@@ -37,7 +49,7 @@ impl Options {
             match code {
                 0 => continue,
                 255 => return Ok(true),
-                52 if start != 240 => {
+                52 if start != HEADER => {
                     return Err(bad(
                         "dhcp_overload",
                         "overload option outside the options area",
@@ -70,7 +82,7 @@ impl Options {
 
 pub fn decode(b: &[u8]) -> Result<Message<'_>> {
     admit(b)?;
-    need(b, 240, "dhcp")?;
+    need(b, HEADER, "dhcp")?;
     if !header(b) {
         return Err(bad("dhcp", "invalid BOOTP/DHCP header"));
     }
@@ -79,7 +91,7 @@ pub fn decode(b: &[u8]) -> Result<Message<'_>> {
         by_code: [None; 256],
         left: MAX_OPTIONS,
     };
-    let ended = opts.add_area(b, 240, b.len())?;
+    let ended = opts.add_area(b, HEADER, b.len())?;
     // RFC 3396: concatenate fragments in options, file, sname order, even
     // though the two overloaded fields precede the cookie in the packet.
     if let Some(index) = opts.by_code[52] {
@@ -132,10 +144,7 @@ impl OptionValue {
         match self.code {
             1 | 28 | 50 | 54 => Json::object([("address", ip(v))]),
             3 | 6 | 42 => Json::object([("addresses", Json::array(v.chunks_exact(4).map(ip)))]),
-            12 | 60 if v.len() <= 255 => match std::str::from_utf8(v) {
-                Ok(s) if !s.chars().any(char::is_control) => Json::object([("text", s.into())]),
-                _ => Json::object([("hex", pcap_evidence_core::hex::encode(v).into())]),
-            },
+            12 | 60 if v.len() <= 255 => text_or_hex(v),
             51 => Json::object([("lease_seconds", be32(v, 0).into())]),
             52 => Json::object([("overload", v[0].into())]),
             53 => Json::object([
@@ -149,17 +158,14 @@ impl OptionValue {
             57 => Json::object([("maximum_message_size", be16(v, 0).into())]),
             58 => Json::object([("renewal_seconds", be32(v, 0).into())]),
             59 => Json::object([("rebinding_seconds", be32(v, 0).into())]),
-            _ => Json::object([("length", Json::int(v.len())), ("sha256", hash(v))]),
+            _ => Json::object([("length", Json::int(v.len())), ("sha256", digest(v))]),
         }
     }
     fn json(&self) -> Json {
         Json::object([
             ("code", self.code.into()),
             ("value", self.value()),
-            (
-                "value_ranges",
-                Json::array(self.parts.iter().map(|p| location(p.start, p.end))),
-            ),
+            ("value_ranges", Json::array(self.parts.iter().map(location))),
         ])
     }
 }

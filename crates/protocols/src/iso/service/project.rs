@@ -5,6 +5,7 @@ use crate::{
     depth::{Report, Status},
     framing::{service::add, Frame},
     iso::S7Header,
+    report::digest,
 };
 use pcap_evidence_core::{json::Json, sha256, Result};
 
@@ -45,17 +46,13 @@ impl Data<'_> {
             ("value_start", Json::int(at + 4)),
             ("value_end", Json::int(end)),
             ("value_bytes", Json::int(self.bytes.len())),
-            (
-                "value_sha256",
-                sha256::hex(&sha256::digest(self.bytes)).into(),
-            ),
+            ("value_sha256", digest(self.bytes)),
         ];
         if let Some(pad) = self.pad {
             fields.push(("alignment_byte", pad.into()));
             fields.push(("alignment_offset", Json::int(end)));
         }
         if include_raw {
-            // Preserve the pre-existing opt-in depth field only.
             fields.push(("raw", sha256::hex(self.bytes).into()));
         }
         Json::Object(fields)

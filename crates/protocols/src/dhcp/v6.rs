@@ -1,8 +1,9 @@
-use super::{charge, hash, location, MAX_OPTIONS};
+use super::{charge, MAX_OPTIONS};
 use crate::{
     framing::{admit, bad, be16, be32, need, over_bound, MAX_FRAME},
     json::Json,
-    ProbeInput, ProbeResult, ProbeStrength, ProbeTransport, Result,
+    report::{digest, range_json as location},
+    ProbeInput, ProbeResult, ProbeTransport, Result,
 };
 use std::net::Ipv6Addr;
 
@@ -70,12 +71,7 @@ pub fn probe(input: &ProbeInput<'_>) -> ProbeResult {
     if input.transport != ProbeTransport::Udp || !candidate_prefix(input.prefix, service_port) {
         return ProbeResult::NoMatch;
     }
-    ProbeResult::Match {
-        protocol: "dhcpv6",
-        strength: ProbeStrength::HeaderStructure,
-        examined_bytes: input.prefix.len(),
-        reason: "bounded_structural_candidate_not_authenticated_identity",
-    }
+    ProbeResult::structural("dhcpv6", input.prefix.len())
 }
 
 // A four-byte transaction header alone commonly matches unrelated datagrams.
@@ -299,8 +295,11 @@ impl OptionValue<'_> {
         Json::object([
             ("code", self.code.into()),
             ("length", Json::int(b.len() as u16)),
-            ("value_range", location(self.offset, self.offset + b.len())),
-            ("opaque_sha256", hash(b)),
+            (
+                "value_range",
+                location(&(self.offset..self.offset + b.len())),
+            ),
+            ("opaque_sha256", digest(b)),
             ("value", value),
         ])
     }

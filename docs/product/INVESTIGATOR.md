@@ -5,6 +5,9 @@ The [Modbus](../../fixtures/rotated/modbus/expected.json) and
 between two files. Use the [workbench](GUI.md) to find each connection and
 see the original bytes in both members.
 
+For a completed live capture, [import the recording directory](LIVE_IMPORT.md)
+to check the receipt and event chain before indexing.
+
 ## Create the offline workspace
 
 Start in the checkout root with Bash, Python 3 and the Rust toolchain. The

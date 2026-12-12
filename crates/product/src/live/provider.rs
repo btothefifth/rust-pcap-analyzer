@@ -41,15 +41,25 @@ struct Provider(Child);
 
 impl Drop for Provider {
     fn drop(&mut self) {
-        // Also runs if starting the supervisor fails, or the consumer stops early.
         let _ = self.0.kill();
         let _ = self.0.wait();
     }
 }
 
+enum Signal {
+    Eof,
+    Cancel,
+}
+
 impl Provider {
-    fn supervise(mut self, lifetime: Duration, cancel: Receiver<()>) -> io::Result<()> {
+    fn supervise(mut self, lifetime: Duration, reader: Receiver<Signal>) -> io::Result<()> {
         let deadline = Instant::now() + lifetime;
+        match reader.recv_timeout(lifetime) {
+            Ok(Signal::Eof) | Err(RecvTimeoutError::Timeout) => (),
+            Ok(Signal::Cancel) | Err(RecvTimeoutError::Disconnected) => {
+                return Err(io::Error::other("capture stopped by consumer"))
+            }
+        }
         loop {
             if let Some(status) = self.0.try_wait()? {
                 return if status.success() {
@@ -67,17 +77,14 @@ impl Provider {
                     "dumpcap deadline exceeded",
                 ));
             }
-            match cancel.recv_timeout(left.min(Duration::from_millis(25))) {
-                Err(RecvTimeoutError::Timeout) => continue,
-                _ => return Err(io::Error::other("capture stopped by consumer")),
-            }
+            thread::sleep(left.min(Duration::from_millis(25)));
         }
     }
 }
 
 pub(super) struct Source {
     pipe: ChildStdout,
-    cancel: Sender<()>,
+    signal: Sender<Signal>,
     worker: Option<JoinHandle<io::Result<()>>>,
 }
 
@@ -91,19 +98,20 @@ impl Source {
                 .spawn()?,
         );
         let pipe = provider.0.stdout.take().expect("piped stdout");
-        let (cancel, rx) = mpsc::channel();
+        let (signal, rx) = mpsc::channel();
         let worker = thread::Builder::new()
             .name("capture-provider".into())
             .spawn(move || provider.supervise(lifetime, rx))?;
         Ok(Self {
             pipe,
-            cancel,
+            signal,
             worker: Some(worker),
         })
     }
 
-    fn finish(&mut self) -> io::Result<()> {
+    fn finish(&mut self, signal: Signal) -> io::Result<()> {
         if let Some(worker) = self.worker.take() {
+            let _ = self.signal.send(signal);
             worker
                 .join()
                 .map_err(|_| io::Error::other("capture supervisor stopped"))??;
@@ -116,7 +124,7 @@ impl Read for Source {
     fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
         let n = self.pipe.read(bytes)?;
         if n == 0 && !bytes.is_empty() {
-            self.finish()?;
+            self.finish(Signal::Eof)?;
         }
         Ok(n)
     }
@@ -124,8 +132,7 @@ impl Read for Source {
 
 impl Drop for Source {
     fn drop(&mut self) {
-        let _ = self.cancel.send(());
-        let _ = self.finish();
+        let _ = self.finish(Signal::Cancel);
     }
 }
 

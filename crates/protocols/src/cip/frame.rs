@@ -33,13 +33,17 @@ pub(super) fn items(b: &[u8], count_at: usize) -> Result<Vec<CpfItem>> {
     Ok(items)
 }
 
+pub fn command_prefix(b: &[u8]) -> bool {
+    b.len() >= 2 && matches!(le16(b, 0), 0x04 | 0x63..=0x66 | 0x6f | 0x70 | 0x72 | 0x73)
+}
+
 pub fn enip(b: &[u8]) -> Result<Frame> {
     crate::framing::admit(b)?;
     need(b, 24, "enip_header")?;
-    let cmd = le16(b, 0);
-    if ![0x04, 0x63, 0x64, 0x65, 0x66, 0x6f, 0x70, 0x72, 0x73].contains(&cmd) {
+    if !command_prefix(b) {
         return Err(bad("enip_command", "outside supported envelope commands"));
     }
+    let cmd = le16(b, 0);
     if le32(b, 20) != 0 {
         return Err(bad("enip_options", "reserved options set"));
     }

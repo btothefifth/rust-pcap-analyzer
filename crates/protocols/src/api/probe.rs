@@ -38,6 +38,17 @@ pub enum ProbeResult {
         reason: &'static str,
     },
 }
+impl ProbeResult {
+    pub fn structural(protocol: &'static str, examined_bytes: usize) -> Self {
+        Self::Match {
+            protocol,
+            examined_bytes,
+            strength: ProbeStrength::HeaderStructure,
+            reason: "bounded_structural_candidate_not_authenticated_identity",
+        }
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ProbeObservation {
     pub probe: &'static str,

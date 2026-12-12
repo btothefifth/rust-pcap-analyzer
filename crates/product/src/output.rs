@@ -107,8 +107,9 @@ impl ProductSink<'_> {
         match layer::decode(packet.link_type(), bytes) {
             Ok(Some((at, d))) => {
                 let raw = EvidenceBytes::from_packet(&bytes[at..at + d.consumed], packet.id(), at);
-                let mut ev = Event::new(EvidenceStatus::Candidate, Network::Link(d.json()));
-                ev.protocol = Some(d.protocol.name().into());
+                let name = d.protocol.name();
+                let mut ev = Event::new(EvidenceStatus::Candidate, Network::Link(d.into_json()));
+                ev.protocol = Some(name.into());
                 ev.related_events.push(id);
                 ev.evidence = Evidence::bytes(&raw);
                 self.send(&ev)?;

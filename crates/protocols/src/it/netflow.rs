@@ -151,7 +151,7 @@ fn header(b: &[u8], v: Version) -> Result<Frame> {
             .num("source_id", be32(b, 16), 16, 20),
         Version::Ipfix => {
             let declared = usize::from(word);
-            if declared < v.header() || declared < b.len() {
+            if declared < b.len() {
                 return Err(bad(
                     "ipfix_length",
                     "message length disagrees with datagram",

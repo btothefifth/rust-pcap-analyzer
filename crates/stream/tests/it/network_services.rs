@@ -330,3 +330,34 @@ fn quic_probe_checks_the_whole_version_list() {
         );
     }
 }
+
+#[test]
+fn dhcpv6_off_port_requires_an_option_boundary_or_the_complete_relay_option() {
+    let answer = hex::decode("07 010203 0008 0002 0000 0017 0010 20010db8000000000000000000000001");
+    for (msg, boundaries) in [
+        (&answer[..], &[10usize, 30][..]),
+        (&relay(13, &answer)[..], &[68usize][..]),
+    ] {
+        for cut in 0..=msg.len() {
+            let input = ProbeInput {
+                transport: ProbeTransport::Udp,
+                source_port: 40000,
+                destination_port: 41000,
+                prefix: &msg[..cut],
+            };
+            let expected = boundaries.contains(&cut);
+            assert_eq!(
+                dhcp::v6_candidate(input.prefix),
+                expected,
+                "{} bytes, cut {cut}",
+                msg.len()
+            );
+            assert_eq!(
+                matches!(dhcp::probe_v6(&input), ProbeResult::Match { .. }),
+                expected,
+                "{} bytes, cut {cut}",
+                msg.len()
+            );
+        }
+    }
+}

@@ -5,7 +5,7 @@ use crate::{
     depth::model::uint,
 };
 use pcap_evidence_core::{depth::bad, Result};
-use std::net::Ipv4Addr;
+use std::{fmt::Write, net::Ipv4Addr};
 
 pub(super) fn expect(e: &Element, tag: u8, field: &'static str) -> Result<()> {
     if e.identifier != tag {
@@ -103,10 +103,12 @@ pub(super) fn oid(b: &[u8], e: &Element) -> Result<Option<String>> {
     ) {
         return Ok(None);
     }
-    Ok(Some(
-        arcs.iter()
-            .map(u64::to_string)
-            .collect::<Vec<_>>()
-            .join("."),
-    ))
+    let mut name = String::new();
+    for arc in arcs {
+        if !name.is_empty() {
+            name.push('.');
+        }
+        let _ = write!(name, "{arc}");
+    }
+    Ok(Some(name))
 }

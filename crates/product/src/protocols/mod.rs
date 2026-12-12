@@ -1,10 +1,10 @@
 //! Bounded independently implemented framing subsets; no endpoint simulation.
 //! Per-field offsets describe the current message, never an invented packet.
 use pcap_evidence_core::{json::Json, Error, ErrorCode, Result};
-use pcap_evidence_protocols::framing as common;
 pub use pcap_evidence_protocols::framing::{Field, Frame, MAX_FRAME};
 use pcap_evidence_protocols::it::{self, TextProtocol};
 use pcap_evidence_protocols::{bacnet, cip, fieldbus, iec61850, industrial, iso, opcua, stp};
+use pcap_evidence_protocols::{framing as common, ProbeTransport};
 
 /// The claims of a product framing object: a frame is
 /// what the wire carried, not the endpoint's behavior or the payload's meaning.
@@ -74,29 +74,29 @@ impl Decoded {
         }
     }
     pub fn json(&self) -> Json {
+        self.clone().into_json()
+    }
+
+    pub fn into_json(self) -> Json {
+        let ranges = Json::array(self.fields.iter().map(|f| {
+            Json::object([
+                ("name", f.name.into()),
+                ("start", Json::int(f.start)),
+                ("end", Json::int(f.end)),
+            ])
+        }));
+        let values = Json::object(self.fields.into_iter().map(|f| (f.name, f.value)));
         Json::object(
             [
                 ("protocol", self.protocol.name().into()),
                 ("decoder_version", self.protocol.decoder_version().into()),
                 ("support", self.support.into()),
                 ("consumed", self.consumed.to_string().into()),
-                (
-                    "fields",
-                    Json::object(self.fields.iter().map(|f| (f.name, f.value.clone()))),
-                ),
-                (
-                    "field_ranges",
-                    Json::array(self.fields.iter().map(|f| {
-                        Json::object([
-                            ("name", f.name.into()),
-                            ("start", f.start.to_string().into()),
-                            ("end", f.end.to_string().into()),
-                        ])
-                    })),
-                ),
+                ("fields", values),
+                ("field_ranges", ranges),
                 (
                     "issues",
-                    Json::array(self.issues.iter().copied().map(Json::from)),
+                    Json::array(self.issues.into_iter().map(Json::from)),
                 ),
             ]
             .into_iter()
@@ -242,15 +242,25 @@ impl Protocol {
         }
     }
     pub fn transport(self) -> &'static str {
+        use ProbeTransport::*;
+        match self.transports() {
+            [] => "link",
+            [Tcp] => "tcp",
+            [Udp] => "udp",
+            _ => "tcp, udp",
+        }
+    }
+    pub(crate) fn transports(self) -> &'static [ProbeTransport] {
+        use ProbeTransport::*;
         match self {
-            Self::Enip => "tcp, udp",
+            Self::Enip => &[Tcp, Udp],
             Self::Netflow9
             | Self::Ipfix
             | Self::Snmp
             | Self::Tftp
             | Self::Rtp
             | Self::BacnetIp
-            | Self::FinsUdp => "udp",
+            | Self::FinsUdp => &[Udp],
             Self::BacnetMstp
             | Self::Goose
             | Self::SampledValues
@@ -258,8 +268,8 @@ impl Protocol {
             | Self::Profinet
             | Self::Powerlink
             | Self::Stp
-            | Self::Lldp => "link",
-            _ => "tcp",
+            | Self::Lldp => &[],
+            _ => &[Tcp],
         }
     }
     pub fn decode(self, bytes: &[u8]) -> Result<Decoded> {

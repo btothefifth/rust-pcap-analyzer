@@ -8,6 +8,7 @@ import tempfile
 import threading
 from pathlib import Path
 
+from scripts.product_fixtures import conversation
 from scripts.timeline_fixture import model
 from tools.desktop.server import Manager, Server
 from tools.tests.test_baseline import capture
@@ -19,6 +20,12 @@ def run(binary, root):
     split = Path(__file__).resolve().parents[1] / "fixtures/semantics/modbus_fc23_split.pcap"
     for capture_file in (split, split.with_name("dnp3_split_valid.pcap")):
         (sources / capture_file.name).write_bytes(capture_file.read_bytes())
+    fixtures = Path(__file__).resolve().parents[1] / "crates/product/tests/fixtures"
+    (sources / "lldp.pcap").write_bytes((fixtures / "lldp.pcap").read_bytes())
+    connect = (fixtures / "mqtt.bin").read_bytes()
+    (sources / "split.pcap").write_bytes(
+        conversation([(True, connect[:11]), (True, connect[11:])], 1883)
+    )
     (sources / "sample.pcapng").write_bytes(capture())
     (sources / "map.json").write_text(json.dumps(model()), encoding="utf-8")
     (sources / "saved.ndjson").write_text(

@@ -140,7 +140,9 @@ session across native exports and a local Arkime Viewer. A larger mixed
 replay covered 200,266 packets, 961 native sessions and 1,019 Viewer
 documents. The [rotating-file rehearsal](product/ROTATION_REHEARSAL.md)
 measured seal-to-search delay and backlog recovery through a restart.
-The [live recorder](product/LIVE_CAPTURE.md) passed an isolated Linux loopback
+The [live recorder](product/LIVE_CAPTURE.md) and the
+[recording importer](product/LIVE_IMPORT.md) check the source and event chain.
+The recorder passed an isolated Linux loopback
 check. DNS and a Modbus read mapping were visible before the receipt. Saved
 events matched offline replay byte for byte and the session index reopened.
 This is separate from the standalone C helper's denial test and from a

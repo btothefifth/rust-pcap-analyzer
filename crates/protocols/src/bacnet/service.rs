@@ -7,7 +7,8 @@ use crate::framing::{
     service::{number as unsigned, take},
     Field, Frame,
 };
-use pcap_evidence_core::{json::Json, sha256, Error, ErrorCode, Result};
+use crate::report::{digest, range_json as span};
+use pcap_evidence_core::{json::Json, Error, ErrorCode, Result};
 use std::ops::Range;
 
 #[derive(Clone, Copy)]
@@ -262,33 +263,27 @@ fn single(c: &mut Cursor<'_>, out: &mut Observation, kind: u8, service: Service)
         );
         out.add(
             "property_value_sha256",
-            sha256::hex(&sha256::digest(&c.b[range.clone()])).into(),
+            digest(&c.b[range.clone()]),
             range.clone(),
             "sha256",
         );
         let value = out.value(c.b, container, id.value)?;
         out.add("property_value", value, range, "bacnet_application_value");
-        if service == Service::Write {
-            if let Some(priority) = c.optional(4)? {
-                if !(1..=16).contains(&priority.value) {
-                    return Err(bad(
-                        "write_priority",
-                        priority.range.start,
-                        "priority outside 1..16",
-                    ));
-                }
-                out.number("write_priority", priority.value, priority.range);
-            }
+    }
+    if service == Service::Write {
+        let Some(priority) = c.optional(4)? else {
+            return Ok(());
+        };
+        if !(1..=16).contains(&priority.value) {
+            return Err(bad(
+                "write_priority",
+                priority.range.start,
+                "priority outside 1..16",
+            ));
         }
+        out.number("write_priority", priority.value, priority.range);
     }
     Ok(())
-}
-
-fn span(range: Range<usize>) -> Json {
-    Json::object([
-        ("start", range.start.to_string().into()),
-        ("end", range.end.to_string().into()),
-    ])
 }
 
 fn reference(c: &mut Cursor<'_>, out: &mut Observation, ack: bool) -> Result<Json> {
@@ -297,14 +292,14 @@ fn reference(c: &mut Cursor<'_>, out: &mut Observation, ack: bool) -> Result<Jso
     let id = c.number(Form::Context, base)?;
     let mut fields = vec![
         ("property_identifier", id.value.to_string().into()),
-        ("property_range", span(id.range)),
+        ("property_range", span(&id.range)),
     ];
     if let Some(name) = value::property_name(id.value) {
         fields.push(("property_name", name.into()));
     }
     if let Some(index) = c.optional(base + 1)? {
         fields.push(("array_index", index.value.to_string().into()));
-        fields.push(("index_range", span(index.range)));
+        fields.push(("index_range", span(&index.range)));
     }
     if ack {
         if c.next_is(5) {
@@ -318,17 +313,17 @@ fn reference(c: &mut Cursor<'_>, out: &mut Observation, ack: bool) -> Result<Jso
             }
             fields.extend([
                 ("error_class", class.value.to_string().into()),
-                ("error_class_range", span(class.range)),
+                ("error_class_range", span(&class.range)),
                 ("error_code", code.value.to_string().into()),
-                ("error_code_range", span(code.range)),
+                ("error_code_range", span(&code.range)),
             ]);
         } else {
             let container = c.expect(Form::Constructed, 4)?;
             fields.push(("property_value", out.value(c.b, container, id.value)?));
-            fields.push(("value_range", span(container.value.clone())));
+            fields.push(("value_range", span(&container.value)));
         }
     }
-    fields.push(("range", span(start..c.at())));
+    fields.push(("range", span(&(start..c.at()))));
     Ok(Json::object(fields))
 }
 
@@ -371,9 +366,9 @@ fn multiple(c: &mut Cursor<'_>, out: &mut Observation, ack: bool) -> Result<()> 
                 "object_type_name",
                 value::object_name(object.value >> 22).map_or(Json::Null, Json::from),
             ),
-            ("object_range", span(object.range)),
+            ("object_range", span(&object.range)),
             ("properties", Json::Array(entries)),
-            ("range", span(begin..c.at())),
+            ("range", span(&(begin..c.at()))),
         ]));
     }
     if groups.is_empty() {

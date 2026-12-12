@@ -683,3 +683,10 @@ fn fins_datagram_is_a_product_candidate_on_unrelated_ports() {
     assert_eq!(msg.dec_at("evidence.spans[0].packet_start"), 42);
     verify_event(&source, msg, FinsUdp, &data);
 }
+
+#[test]
+fn melsec_legacy_station_is_the_multidrop_address() {
+    let f = fields(Melsec, &melsec(false, "1000 0104 0000 563412 a8 0200"));
+    assert_eq!(f.dec_at("station"), f.dec_at("multidrop_station"));
+    assert_ne!(f.dec_at("station"), f.dec_at("station_number"));
+}

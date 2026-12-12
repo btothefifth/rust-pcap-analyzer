@@ -6,7 +6,7 @@ mod report;
 
 use crate::{
     framing::{bad, be16, be32, over_bound},
-    Framer, Framing, ProbeInput, ProbeResult, ProbeStrength, ProbeTransport, Reader, Result,
+    Framer, Framing, ProbeInput, ProbeResult, ProbeTransport, Reader, Result,
 };
 use name::Boundaries;
 pub use name::{decode_name, Name};
@@ -70,29 +70,27 @@ pub fn probe(input: &ProbeInput<'_>) -> ProbeResult {
         }
         ProbeTransport::Udp => (b, b.len(), None),
     };
-    let matches = |examined_bytes| ProbeResult::Match {
-        protocol: "dns",
-        strength: ProbeStrength::HeaderStructure,
-        examined_bytes,
-        reason: "bounded_structural_candidate_not_authenticated_identity",
-    };
+    let matches = |examined_bytes| ProbeResult::structural("dns", examined_bytes);
     if body[3] & 0x40 == 0 && body[2] & 0x78 <= 0x30 {
         if incomplete.is_none() && decode(body).is_ok() {
             return matches(examined);
         }
-        if body[2] & 0x78 == 0 && be16(body, 4) == 1 && body[6..12] != [0; 6] {
-            if let Ok(q) = question(&mut Boundaries::new(), body, HEADER) {
-                if q.name.text() != "." && q.kind != 0 && q.class == IN {
-                    let prefix = examined - body.len();
-                    return matches(prefix + q.name.wire().end + 4);
-                }
-            }
+        if let Some(end) = question_prefix(body) {
+            return matches(examined - body.len() + end);
         }
     }
     match incomplete {
         Some(minimum_total) => ProbeResult::NeedMore { minimum_total },
         None => ProbeResult::NoMatch,
     }
+}
+
+fn question_prefix(body: &[u8]) -> Option<usize> {
+    if body[2] & 0x78 != 0 || be16(body, 4) != 1 || body[6..HEADER] == [0; 6] {
+        return None;
+    }
+    let q = question(&mut Boundaries::new(), body, HEADER).ok()?;
+    (q.name.text() != "." && q.kind != 0 && q.class == IN).then_some(q.name.wire().end + 4)
 }
 
 #[derive(Debug)]

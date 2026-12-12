@@ -7,7 +7,7 @@ pub use extensions::{Extension, Extensions};
 
 use crate::{
     framing::{bad, be16},
-    ProbeInput, ProbeResult, ProbeStrength, ProbeTransport, Reader, Result,
+    ProbeInput, ProbeResult, ProbeTransport, Reader, Result,
 };
 
 pub const RECORD_HEADER: usize = 5;
@@ -87,13 +87,8 @@ pub fn probe(input: &ProbeInput<'_>) -> ProbeResult {
         ProbeResult::NeedMore {
             minimum_total: RECORD_HEADER,
         }
-    } else if RecordHeader::read(input.prefix).is_ok() {
-        ProbeResult::Match {
-            protocol: "tls",
-            strength: ProbeStrength::HeaderStructure,
-            examined_bytes: RECORD_HEADER,
-            reason: "bounded_structural_candidate_not_authenticated_identity",
-        }
+    } else if matches!(input.prefix[0], 20..=24) && RecordHeader::read(input.prefix).is_ok() {
+        ProbeResult::structural("tls", RECORD_HEADER)
     } else {
         ProbeResult::NoMatch
     }
