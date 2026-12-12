@@ -223,14 +223,22 @@ class ProtocolDelivery(unittest.TestCase):
         request = confirmed_mms()[0][1]
         bad = bytes.fromhex("a0 05 0201 02 a4 00")
         follow = confirmed_mms()[2][1]
-        frames = conversation_packets([(True, request + bad + follow)], 102, False)
-        stream = [row for row in self.synthetic(frames) if row["protocol"] == "mms"]
-        self.assertEqual(
-            [r["data"]["fields"]["invoke_id"] for r in stream if r["kind"] == "protocol.message"],
-            ["17", "18"],
-        )
-        (issue,) = [r for r in stream if "error" in r["data"]]
-        self.assertEqual(issue["evidence"]["reconstructed_sha256"], hashlib.sha256(bad).hexdigest())
+        for prefix, expected in [(b"", ["18"]), (request, ["17", "18"])]:
+            with self.subTest(prefix=prefix):
+                frames = conversation_packets([(True, prefix + bad + follow)], 102, False)
+                stream = [row for row in self.synthetic(frames) if row["protocol"] == "mms"]
+                self.assertEqual(
+                    [
+                        r["data"]["fields"]["invoke_id"]
+                        for r in stream
+                        if r["kind"] == "protocol.message"
+                    ],
+                    expected,
+                )
+                (issue,) = [r for r in stream if "error" in r["data"]]
+                self.assertEqual(
+                    issue["evidence"]["reconstructed_sha256"], hashlib.sha256(bad).hexdigest()
+                )
 
     def test_pdv_transfer_syntax_and_single_value_requirements(self):
         req = confirmed_mms()[0][1]

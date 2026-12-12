@@ -120,11 +120,16 @@ impl ProtocolDetector for FramingPlugin {
                 reason,
             };
         }
-        match self.0.decode(i.prefix) {
-            Ok(d) => ProbeResult::Match {
+        let extent = if self.0 == Protocol::Mms {
+            pcap_evidence_protocols::iso::frame::mms_prefix(i.prefix)
+        } else {
+            self.0.decode(i.prefix).map(|d| d.consumed)
+        };
+        match extent {
+            Ok(examined_bytes) => ProbeResult::Match {
                 protocol: self.0.name(),
                 strength: ProbeStrength::HeaderStructure,
-                examined_bytes: d.consumed,
+                examined_bytes,
                 reason: "validated_envelope_candidate_not_endpoint_or_full_semantic_proof",
             },
             Err(e) if e.code == ErrorCode::Truncated && i.prefix.len() < MAX_FRAME => {

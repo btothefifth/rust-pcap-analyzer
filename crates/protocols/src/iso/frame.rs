@@ -10,12 +10,27 @@ pub struct MmsUnit {
     pub interpretation: Result<Frame>,
 }
 
-pub fn mms_unit(b: &[u8]) -> Result<MmsUnit> {
+fn mms_envelope(b: &[u8]) -> Result<crate::ber::Element> {
     admit(b)?;
     let t = crate::ber::envelope(b)?;
     if !(0xa0..=0xad).contains(&t.identifier) {
         return Err(bad("mms_pdu", "MMS envelope tag outside subset"));
     }
+    Ok(t)
+}
+
+/// Selection checks the envelope and confirmed header. A service may still
+/// be rejected independently of the following BER unit.
+pub fn mms_prefix(b: &[u8]) -> Result<usize> {
+    let t = mms_envelope(b)?;
+    if matches!(t.tag, 0 | 1) {
+        super::mms::confirmed_header(b, &t)?;
+    }
+    Ok(t.end)
+}
+
+pub fn mms_unit(b: &[u8]) -> Result<MmsUnit> {
+    let t = mms_envelope(b)?;
     Ok(MmsUnit {
         consumed: t.end,
         interpretation: super::mms::project(Frame::new(t.end), b, &t, 0),

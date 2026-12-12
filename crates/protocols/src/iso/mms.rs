@@ -20,17 +20,25 @@ struct Confirmed<'a> {
     detail: Option<&'a Element>,
 }
 
+pub(super) fn confirmed_header<'a>(
+    b: &[u8],
+    root: &'a Element,
+) -> Result<(u32, &'a Element, &'a [Element])> {
+    let Some((invoke, tail)) = root.children.split_first() else {
+        return Err(bad("mms", root.content.start, "missing invoke ID"));
+    };
+    if invoke.identifier != 2 || invoke.content.len() > 5 {
+        return Err(bad("mms_invoke", invoke.header.start, "invalid invoke ID"));
+    }
+    integer_encoding(b, invoke)?;
+    let id = u32::try_from(invoke.integer(b)?)
+        .map_err(|_| bad("mms_invoke", invoke.content.start, "invoke range"))?;
+    Ok((id, invoke, tail))
+}
+
 impl<'a> Confirmed<'a> {
     fn parse(b: &[u8], root: &'a Element) -> Result<Self> {
-        let Some((invoke, tail)) = root.children.split_first() else {
-            return Err(bad("mms", root.content.start, "missing invoke ID"));
-        };
-        if invoke.identifier != 2 || invoke.content.len() > 5 {
-            return Err(bad("mms_invoke", invoke.header.start, "invalid invoke ID"));
-        }
-        integer_encoding(b, invoke)?;
-        let id = u32::try_from(invoke.integer(b)?)
-            .map_err(|_| bad("mms_invoke", invoke.content.start, "invoke range"))?;
+        let (id, invoke, tail) = confirmed_header(b, root)?;
         let (modifiers, tail) = match tail {
             [m, rest @ ..] if root.tag == 0 && m.identifier == 0x30 => (Some(m), rest),
             _ => (None, tail),
