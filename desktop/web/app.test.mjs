@@ -1,6 +1,7 @@
 // Exercise the actual app controller with a small DOM/transport double. This
 // proves request/render binding, not browser layout or live HTTP qualification.
 import nodeTest from 'node:test';
+import {workspaceMarks, workspaceOracle} from './workspace-dom.test.mjs';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {Element, harness, moduleGraph, page, status, transactionUI, walk} from './dom-harness.test.mjs';
@@ -289,7 +290,8 @@ test('the real module graph starts without a research catalog and draws every vi
   const requests = [];
   const event = detail('J').event;
   const replies = {
-    config: {engine_available: false, research_catalog_available: false},
+    config: {engine_available: false, research_catalog_available: false, workspace_available: true},
+    'workspace/status': {snapshot: null, inputs: []},
     captures: {files: [{path: 'a.pcap', bytes: '24'}]},
     jobs: {jobs: [{id: 'J', source_name: 'a.pcap', state: 'complete'}]},
     start: {id: 'J', mode: 'container'},
@@ -351,6 +353,7 @@ test('the real module graph starts without a research catalog and draws every vi
     assert.ok(requests.some(r => r[0] === 'POST' && r[1] === 'start'));
 
     const headings = {
+      'Investigator': /Local inputs.*Investigation snapshot/,
       'Overview': /Capture identity & coverage.*Evidence states/,
       'Packets & events': /KEYSET PAGINATION.*1 rows in this page/,
       'Flows & sessions': /KEYSET PAGINATION.*1 rows in this page/,
@@ -395,6 +398,7 @@ test('the real module graph starts without a research catalog and draws every vi
     assert.equal(intervals.length, 1);
     assert.equal(intervals[0](), undefined, 'a finished job is not followed');
     assert.match(roots.get('notice').textContent, started);
+    assert.ok(requests.some(r => r[0] === 'POST' && r[1] === 'workspace/status'));
     assert.ok(requests.every(r => r[2] === 'Bearer T'));
   } finally {
     for (const [name, descriptor] of saved) {
@@ -712,4 +716,214 @@ test('map values keep exact rational strings and register spaces without convert
   await ui.click(row);
   assert.ok(ui.roots.get('inspector').textContent.includes(exact));
   assert.match(ui.find('register_value').textContent, /4660 · 0x1234/);
+});
+
+// Read the two source packets from the rotated fixtures at independent oracle
+// offsets. The HTTP tests repeat the checks with the actual Rust bundle.
+function workspaceSample(mode, snapshot = 'a'.repeat(64)) {
+  const {root, target, field} = workspaceOracle(mode);
+  const link = {snapshot, input: 'b'.repeat(64), session: target.identity};
+  const packets = [];
+  const references = field.spans.map(span => {
+    const packet = target.packets.find(p => p.label === span.label);
+    const {object, member, frame, record_offset, data_offset} = packet;
+    const start = Number(record_offset) + data_offset;
+    const source = readFileSync(new URL(member + '.pcap', root));
+    packets.push({member, frame, hex: source.subarray(start, start + packet.captured_length).toString('hex')});
+    return {type: 'span', sha256: span.bytes_sha256, object, member, frame, record_offset,
+      length: span.length, packet_offset: span.packet_offset};
+  });
+  const witnesses = references.map(r => r.sha256);
+  const reference = 'c'.repeat(64);
+  references.push({type: 'derived', kind: 'field', sha256: reference, inputs: witnesses});
+  const bundle = {
+    bundle_sha256: 'd'.repeat(64), snapshot_sha256: snapshot, protocol: mode,
+    flow: '1', transaction: '1', payload_bytes_omitted: false,
+    references, packets, fields: [{...field, reference, witnesses, status: 'observed'}],
+    observations: witnesses.map((id, offset) => ({direction: 0, offset, length: 1,
+      status: 'observed', witnesses: [id]})),
+    pairing: {status: 'paired', reason: 'correlation_key', boundaries: []},
+    interpretations: [], undecoded: []
+  };
+  return {snapshot, link, verification: 'record_verified', bundles: [bundle], boundaries: []};
+}
+
+test('investigation marks exactly the rotated FC23 address and DNP3 IIN bytes', async () => {
+  for (const mode of ['modbus', 'dnp3']) await workspaceMarks(mode, workspaceSample(mode));
+});
+
+function workspacePage(data) {
+  const {snapshot, link} = data;
+  return {snapshot, next_cursor: null, pending: [], sessions: [
+    {identity: link.session, input: link.input, link, members: [1, 2], frame_count: '7'}
+  ]};
+}
+
+async function workspaceUI(data, hook = () => undefined) {
+  const calls = [];
+  const ui = harness(async (route, body, post) => {
+    assert.equal(post, true);
+    assert.ok(route.startsWith('workspace/'));
+    const op = route.split('/')[1];
+    const args = JSON.parse(JSON.stringify(body));
+    calls.push([op, args]);
+    const reply = hook(op, args);
+    if (reply !== undefined) return reply;
+    if (op === 'status') return {snapshot: data.snapshot, inputs: []};
+    if (op === 'query') return workspacePage(data);
+    if (op === 'unassigned') return {snapshot: data.snapshot, rows: []};
+    if (op === 'open') return data;
+    throw Error('Unexpected operation ' + op);
+  });
+  ui.calls = calls;
+  ui.action = name => ui.click(ui.button('main', name));
+  ui.fill = (key, value) => {
+    const input = walk(ui.roots.get('main')).find(n => n.attrs.id === 'ws-' + key);
+    assert.ok(input, 'Missing control ' + key);
+    input.value = value;
+  };
+  await ui.run("S.view='Investigator'; render()");
+  return ui;
+}
+
+test('import keeps the current page pinned until refresh and paging keeps all filters', async () => {
+  const data = workspaceSample('modbus');
+  const {snapshot} = data;
+  const later = 'e'.repeat(64);
+  const ui = await workspaceUI(data, (op, args) => {
+    if (op === 'query' && !args.cursor) return {...workspacePage(data), next_cursor: 'next'};
+    if (op === 'import') return {snapshot, inputs: [{}]};
+    if (op === 'refresh') {
+      Object.assign(data, workspaceSample('modbus', later));
+      return {snapshot: later};
+    }
+  });
+  const time_ns = ['1700000000000000000', '1700000001000000000'];
+  const tuple = ['192.0.2.1:41000', '192.0.2.2:502'];
+  for (const [key, value] of Object.entries({
+    interface: '7', transport: 'tcp', start: time_ns[0], end: time_ns[1], a: tuple[0], b: tuple[1]
+  })) ui.fill(key, value);
+  await ui.action('Search sessions');
+  const scope = {section: 0, interface: 7, link_interface: null, vlans: [], tunnel_path: []};
+  const query = {snapshot, time_ns, tuple, scope, transport: 'tcp'};
+  assert.deepEqual(ui.calls.at(-1), ['query', query]);
+  ui.fill('path', 'modbus/chain.json');
+  ui.fill('gaps', '1');
+  await ui.action('Import');
+  assert.deepEqual(ui.calls.slice(-2), [
+    ['import', {path: 'modbus/chain.json', gaps: [1]}], ['status', {}]
+  ]);
+  await ui.action('Next page');
+  assert.deepEqual(ui.calls.at(-1), ['query', {...query, cursor: 'next'}]);
+  await ui.action('Previous page');
+  assert.deepEqual(ui.calls.at(-1), ['query', query]);
+  const old = ui.button('main', 'Open session');
+  await ui.action('Refresh snapshot');
+  assert.deepEqual(ui.calls.slice(-3), [
+    ['refresh', {}], ['query', {...query, snapshot: later}], ['unassigned', {snapshot: later}]
+  ]);
+  const before = ui.calls.length;
+  await ui.click(old);
+  assert.equal(ui.calls.length, before);
+  assert.equal(ui.roots.get('notice').textContent, '');
+});
+
+test('workspace checks use the selected link and never a job or another snapshot', async () => {
+  const data = workspaceSample('dnp3');
+  const {snapshot, link, bundles} = data;
+  const ref = bundles[0].fields[0].reference;
+  let wrong = false;
+  const ui = await workspaceUI(data, op => {
+    if (op === 'evidence') return {snapshot: wrong ? 'e'.repeat(64) : snapshot,
+      results: [{reference: ref, basis: 'stored_bundle', outcome: 'verified', reason: 'same_bytes'}]};
+  });
+  await ui.action('Open session');
+  assert.deepEqual(ui.calls.at(-1), ['open', {snapshot, link}]);
+  const check = ui.button('inspector', 'Check references');
+  await ui.click(check);
+  assert.deepEqual(ui.calls.at(-1), ['evidence', {
+    snapshot, link, bundle_sha256: bundles[0].bundle_sha256, references: [ref], bases: ['stored_bundle']
+  }]);
+  const inspector = ui.roots.get('inspector');
+  assert.match(inspector.textContent, /stored_bundleverified.*same_bytes/);
+  wrong = true;
+  await ui.click(check);
+  assert.match(inspector.textContent, /snapshot_mismatch/);
+  assert.doesNotMatch(inspector.textContent, /same_bytes/);
+});
+
+test('incomplete coverage shows pending inputs, unassigned frames and undecoded bytes', async () => {
+  const data = workspaceSample('modbus');
+  const bundle = data.bundles[0];
+  bundle.fields = [];
+  bundle.undecoded = [{direction: 0, reason: 'chain_gap', ranges: [0]}];
+  data.boundaries = [{reason: 'chain_gap', missing_length: 'unknown'}];
+  const ui = await workspaceUI(data, op => {
+    if (op === 'query') return {...workspacePage(data), pending: ['other input']};
+    if (op === 'unassigned') return {snapshot: data.snapshot, rows: [
+      {member: 2, frame: '18', reason: 'fragment_set_open_at_member_end'}
+    ]};
+  });
+  await ui.action('Open session');
+  const text = ui.roots.get('main').textContent;
+  assert.match(text, /Pending projections.*other input/s);
+  assert.match(text, /Undecoded.*chain_gap.*No decoded fields/s);
+  assert.match(text, /Member 2 · Frame 18 · fragment_set_open_at_member_end/);
+  assert.doesNotMatch(text, /read_start_zero_based/);
+});
+
+test('an import can be cancelled and its typed recovery action stays visible', async () => {
+  const cut = barrier();
+  const ui = await workspaceUI({snapshot: null}, op => {
+    if (op === 'import') return cut.wait();
+    if (op === 'cancel') return {};
+  });
+  ui.fill('path', 'captures/chain.json');
+  const pending = ui.action('Import');
+  await cut.entered;
+  await ui.action('Cancel import');
+  assert.deepEqual(ui.calls.at(-1), ['cancel', {}]);
+  cut.reject(Object.assign(Error('import_cancelled'), {artifact: 'member 1', action: 'retry_import'}));
+  await pending;
+  assert.match(ui.roots.get('main').textContent, /import_cancelled · member 1 · retry_import/);
+  assert.equal(ui.button('main', 'Search sessions').disabled, true);
+});
+
+test('a superseded workspace session cannot repaint the inspector or leak stale errors', async () => {
+  for (const outcome of ['success', 'failure']) {
+    const data = workspaceSample('modbus');
+    const cut = barrier();
+    const ui = await workspaceUI(data, op => op === 'open' ? cut.wait() : undefined);
+    const pending = ui.action('Open session');
+    await cut.entered;
+    const replacement = ui.action('Search sessions');
+    if (outcome === 'success') cut.resolve(data);
+    else cut.reject(Error('stale operation'));
+    await Promise.all([pending, replacement]);
+    assert.doesNotMatch(ui.roots.get('main').textContent, /stale operation|Decoded values/);
+    assert.equal(walk(ui.roots.get('inspector')).filter(n => n.tag === 'mark').length, 0);
+    assert.equal(ui.roots.get('notice').textContent, '');
+  }
+});
+
+test('mixed snapshot links and bundle digests are refused before showing evidence', async () => {
+  const wrong = 'f'.repeat(64);
+  for (const part of ['row', 'reply', 'bundle']) {
+    const data = workspaceSample('dnp3');
+    const ui = await workspaceUI(data, op => {
+      if (part === 'row' && op === 'query') {
+        const page = workspacePage(data);
+        page.sessions[0].link = {...data.link, snapshot: wrong};
+        return page;
+      }
+      if (part === 'reply' && op === 'open') return {...data, snapshot: wrong};
+      if (part === 'bundle' && op === 'open') {
+        data.bundles[0].snapshot_sha256 = wrong;
+        return data;
+      }
+    });
+    if (part !== 'row') await ui.action('Open session');
+    assert.match(ui.roots.get('main').textContent, /snapshot_mismatch/);
+    assert.equal(walk(ui.roots.get('inspector')).filter(n => n.tag === 'mark').length, 0);
+  }
 });

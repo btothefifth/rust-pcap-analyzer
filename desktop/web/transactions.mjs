@@ -84,8 +84,8 @@ function mapSelection(item) {
   return el('section', {class: 'block'}, el('h3', {}, 'Register map selection'), facts(details));
 }
 
-function transactionDetail(bundle, binding, selected, settings) {
-  const {resolve, witnesses} = witnessIndex(bundle);
+function transactionDetail(bundle, binding, selected, settings, workspace) {
+  const {resolve, witnesses} = witnessIndex(bundle, workspace?.verification);
   const inspector = $('#inspector');
   const byReference = new Map(bundle.fields.map(field => [field.reference, field]));
   const obs = bundle.observations;
@@ -132,7 +132,7 @@ function transactionDetail(bundle, binding, selected, settings) {
       detail.append(el('details', {class: 'block'}, el('summary', {}, 'Reference & inputs'),
         inputs, jsonPreview(ref)));
     }
-    if (cited.length) detail.append(referenceChecks(bundle, cited, current, settings));
+    if (cited.length) detail.append(referenceChecks(bundle, cited, current, settings, workspace?.check));
     inspector.scrollTop = 0;
     if (scroll && globalThis.matchMedia?.('(max-width: 900px)').matches) {
       inspector.setAttribute('tabindex', '-1');
@@ -193,7 +193,9 @@ function transactionDetail(bundle, binding, selected, settings) {
   const pairing = pick([el('span', {}, pair.reason), evidenceState(pair.status)], {
     title: 'Transaction pairing', status: pair.status, note: pair.reason, reference: pair.reference
   }, 'tx-pair');
-  const overlay = layer('04', 'Interpretations', registerOverlay(bundle, byReference, pick, settings));
+  const overlay = layer('04', 'Interpretations', workspace && !bundle.interpretations.length
+    ? el('small', {}, 'No register interpretations in this snapshot.')
+    : registerOverlay(bundle, byReference, pick, settings));
   const items = bundle.interpretations;
   const interpreted = items.filter(item => item.status === 'interpreted').length;
   const jump = settings.register_map_sha256 && items.length
@@ -210,7 +212,8 @@ function transactionDetail(bundle, binding, selected, settings) {
         bundle.payload_bytes_omitted ? 'Payload bytes omitted' : 'Packet bytes included'),
       facts({'Bundle SHA-256': bundle.bundle_sha256,
         'Snapshot SHA-256': bundle.snapshot_sha256 ?? 'No investigation snapshot',
-        'Run': binding.job, 'Capture': S.status.source_name})),
+        ...(workspace ? {'Session': workspace.link.session, 'Input': workspace.link.input}
+          : {'Run': binding.job, 'Capture': S.status.source_name})})),
     layer('01', 'Observed bytes', observations),
     layer('02', 'Decoded values', undecoded, fields,
       !bundle.fields.length ? el('small', {}, 'No decoded fields in this transaction.') : null),
@@ -266,9 +269,15 @@ export async function transactions(main, binding, tools, redraw) {
     return;
   }
   pending.remove();
+  transactionList(main, binding, bundles, settings);
+}
+
+// Both a single-capture job and a pinned workspace session supply the same
+// transaction bundles. Each owns its selection and reference-check route.
+export function transactionList(main, binding, bundles, settings, workspace = null) {
   const options = el('select', {'aria-label': 'Transaction'});
   for (const [i, b] of bundles.entries()) {
-    if (b.payload_bytes_omitted !== omitted) throw Error('Unexpected payload mode');
+    if (b.payload_bytes_omitted !== settings.payload_bytes_omitted) throw Error('Unexpected payload mode');
     options.append(el('option', {value: i}, transactionLabel(b) + ' · ' + b.pairing.status));
   }
   const body = el('div');
@@ -276,19 +285,23 @@ export async function transactions(main, binding, tools, redraw) {
   let selection = 0;
   function select(index) {
     requireBinding(binding);
+    workspace?.guard();
     const revision = ++selection;
-    S.transactionIndex = index;
+    if (!workspace) S.transactionIndex = index;
     options.selectedIndex = index;
     position.textContent = `${index + 1} of ${bundles.length}`;
     prev.disabled = index === 0;
     next.disabled = index === bundles.length - 1;
     body.replaceChildren();
     $('#inspector').replaceChildren();
-    body.append(transactionDetail(bundles[index], binding, () => selection === revision, settings));
+    body.append(transactionDetail(bundles[index], binding, () => {
+      workspace?.guard();
+      return selection === revision;
+    }, settings, workspace));
   }
   const prev = button('←', () => select(options.selectedIndex - 1), {'aria-label': 'Previous transaction'});
   const next = button('→', () => select(options.selectedIndex + 1), {'aria-label': 'Next transaction'});
   options.addEventListener('change', () => safe(() => select(options.selectedIndex)));
   main.append(el('div', {class: 'tx-select'}, options, prev, position, next), body);
-  select(Math.min(S.transactionIndex, bundles.length - 1));
+  select(workspace ? 0 : Math.min(S.transactionIndex, bundles.length - 1));
 }

@@ -2,6 +2,9 @@
 
 ## Unreleased — workspace refactor and cleanup
 
+- Added an [offline workspace](docs/product/INVESTIGATOR.md). A search
+  stays on the same receipts and executable versions across imports. Refresh
+  explicitly to include new data.
 - Added [a rotated-capture walkthrough](docs/product/ROTATED_SESSION.md) with
   exact scope, time, tuple and transport filters. Rust search summaries now
   include the session key and midstream flag. Exports preserve leading gaps.

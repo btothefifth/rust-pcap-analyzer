@@ -34,7 +34,7 @@ export function transactionPages(entries, draw, size = 8, initial = 0) {
 }
 
 // A check is all or nothing. Never keep a previous result next to new check settings.
-export function referenceChecks(bundle, references, binding, settings) {
+export function referenceChecks(bundle, references, binding, settings, workspaceCheck) {
   const output = el('div', {'aria-live': 'polite'});
   let generation = 0;
   const choices = CHECK_BASES.map(([basis, label, hint], i) => {
@@ -59,11 +59,10 @@ export function referenceChecks(bundle, references, binding, settings) {
     }
     output.textContent = 'Checking references…';
     try {
-      const {results} = await jobApi(binding, 'bundles/check', {
-        bundle_sha256: bundle.bundle_sha256,
-        ...settings,
-        references, bases
-      }, true, false, guard);
+      const request = {bundle_sha256: bundle.bundle_sha256, references, bases};
+      const {results} = workspaceCheck
+        ? await workspaceCheck(binding, request, guard)
+        : await jobApi(binding, 'bundles/check', {...request, ...settings}, true, false, guard);
       const expected = new Set(references.flatMap(id => bases.map(b => id + '/' + b)));
       const rows = results.map(r => {
         if (!expected.delete(r.reference + '/' + r.basis) ||
@@ -113,7 +112,7 @@ function packetLines(hex, spans) {
   });
 }
 
-export function witnessIndex(bundle) {
+export function witnessIndex(bundle, verification) {
   const refs = new Map(bundle.references.map(r => [r.sha256, r]));
   const packets = new Map(bundle.packets.map(p => [packetKey(p), p]));
   function resolve(id) {
@@ -156,6 +155,9 @@ export function witnessIndex(bundle) {
         : packetLines(packets.get(key)?.hex, spans);
       return el('section', {class: 'tx-witness', 'data-frame': frame, 'data-member': member},
         el('div', {class: 'tx-top'}, el('strong', {}, heading), el('small', {}, label)),
+        verification ? el('small', {class: 'ws-record'}, spans[0].object.store, '/',
+          spans[0].object.key, ' · Version ', spans[0].object.version,
+          ' · Record offset ', spans[0].record_offset, ' · ', verification) : null,
         el('small', {}, offsets.length > 1 ? 'Packet offsets ' : 'Packet offset ', offsets.join(', ')), excerpt,
         el('details', {}, el('summary', {}, 'Spans & hashes'), jsonPreview(spans)));
     });

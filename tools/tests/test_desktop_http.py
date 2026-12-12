@@ -661,7 +661,9 @@ class HttpTests(unittest.TestCase):
     def test_every_file_the_page_refers_to_is_served(self):
         page = (WEB / "index.html").read_text(encoding="utf-8")
         referenced = set(re.findall(r'(?:src|href)="([^"]+)"', page))
-        self.assertEqual(referenced, {"/app.js", "/style.css", "/transactions.css"})
+        self.assertEqual(
+            referenced, {"/app.js", "/style.css", "/transactions.css", "/investigator.css"}
+        )
         for name in STATIC.values():
             if name.endswith((".js", ".mjs")):
                 source = (WEB / name).read_text(encoding="utf-8")

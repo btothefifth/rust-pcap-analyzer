@@ -23,6 +23,7 @@ async function init() {
   S.registerMap = c.register_map ?? null;
   $('#mode').value = c.engine_available ? 'rust' : 'container';
   $('#mode option[value="rust"]').disabled = !c.engine_available;
+  if (c.workspace_available !== true) hideView('Investigator');
   if (c.research_catalog_available === false) hideView('Case catalog');
   const captures = await api('captures');
   for (const f of captures.files) {
@@ -65,11 +66,11 @@ async function startJob() {
 
 // While the selected job is queued or running, read its status and redraw when it changes.
 function followRunningJob() {
-  if (S.job && ['running', 'queued'].includes(S.status?.state)) {
+  if (S.view !== 'Investigator' && S.job && ['running', 'queued'].includes(S.status?.state)) {
     return safe(async () => {
       const before = S.status.state;
       await poll();
-      if (before !== S.status.state) await render();
+      if (S.view !== 'Investigator' && before !== S.status.state) await render();
     });
   }
 }

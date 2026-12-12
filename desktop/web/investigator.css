@@ -1,0 +1,117 @@
+/* The job toolbar and counts belong to one run. The investigator view has
+   its own input controls and labels its evidence with the snapshot instead. */
+.shell:has(#investigator) :is(.toolbar, .stats, .identity, #footer-source),
+.shell:has(#investigator) #notice:not(.error) {
+  display: none;
+}
+
+.shell:has(#investigator) .workbench {
+  padding-top: 18px;
+}
+
+#investigator,
+.ws-record {
+  overflow-wrap: anywhere;
+  font-size: 12px;
+}
+
+.ws-section,
+.ws-pin,
+.ws-selection {
+  padding: 12px 18px;
+  border-bottom: 1px solid var(--line);
+}
+
+.ws-pin {
+  color: #c8d4ee;
+  background: var(--panel2);
+  font-size: 11px;
+}
+
+.ws-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr));
+  gap: 10px;
+  margin: 5px 0 10px;
+}
+
+.ws-grid input,
+.ws-grid select {
+  color: var(--text);
+  width: 100%;
+  font-size: 13px;
+}
+
+.ws-grid input::placeholder {
+  color: var(--muted);
+}
+
+.ws-actions,
+.ws-result {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.ws-actions:not(:empty) {
+  margin: 12px 0;
+}
+
+.ws-actions {
+  padding-inline: 0;
+  justify-content: flex-start;
+}
+
+#investigator > div > .ws-actions {
+  padding-inline: 18px;
+}
+
+.ws-actions button,
+.ws-result button {
+  padding: 6px 10px;
+  font-size: 12px;
+}
+
+.ws-actions .primary {
+  margin-left: auto;
+}
+
+.ws-message {
+  margin: 0 0 8px;
+  color: var(--green);
+}
+
+.ws-error {
+  display: block;
+  padding: 10px 12px;
+  border-left: 3px solid #ffa2a2;
+  background: #351e25;
+  color: #ffc4c4;
+}
+
+#investigator summary {
+  cursor: pointer;
+  color: var(--accent);
+}
+
+.ws-result {
+  padding: 10px 18px;
+  border-bottom: 1px solid var(--line);
+}
+
+.ws-result small {
+  display: block;
+}
+
+.ws-result code,
+.ws-record {
+  color: #c8d4ee;
+}
+
+@media (min-width: 901px) {
+  .rail {
+    overflow-y: auto;
+  }
+}

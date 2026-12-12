@@ -8,10 +8,12 @@ import {timeline} from './timeline.mjs';
 import {research} from './research.mjs';
 import {catalog} from './catalog.mjs';
 import {transactions} from './transactions.mjs';
+import {investigator} from './investigator.mjs';
 
 // Views in rail order, each with its icon. A view that `render` does not name is an event
 // table; see events.mjs.
 const VIEWS = [
+  ['Investigator', '⌕'],
   ['Overview', '◈'],
   ['Packets & events', '▤'],
   ['Flows & sessions', '⇄'],
@@ -56,9 +58,13 @@ export async function render() {
   $('#title').textContent = S.view;
   const main = $('#main');
   main.replaceChildren();
-  if ($('#transaction-inspection')) {
+  if ($('#transaction-inspection') || $('#investigator-inspector')) {
     beginInspection();
     $('#inspector').replaceChildren();
+  }
+  if (S.view === 'Investigator') {
+    await investigator(main, binding);
+    return;
   }
   if (S.view === 'Case catalog') {
     await catalog(main, binding);
