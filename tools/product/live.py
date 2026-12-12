@@ -1,4 +1,4 @@
-"""Check a committed live recording for local byte consistency, without running a provider."""
+"""Watch or verify an existing local recording without running a provider."""
 
 from __future__ import annotations
 
@@ -261,8 +261,33 @@ def _events(
         yield event
 
 
-def _streams(source: BinaryIO, events: BinaryIO, receipt: dict, check_cancel) -> None:
-    chain = ChainReader(events)
+class _EventReader:
+    """Hash the exact lines consumed by ChainReader in this pass."""
+
+    def __init__(self, file: BinaryIO):
+        self.file = file
+        self.sha256 = hashlib.sha256()
+        self.position = 0
+
+    def tell(self) -> int:
+        return self.position
+
+    def readline(self, size: int) -> bytes:
+        piece = self.file.readline(size)
+        self.sha256.update(piece)
+        self.position += len(piece)
+        return piece
+
+
+def _streams(
+    source: BinaryIO,
+    events: BinaryIO,
+    receipt: dict,
+    check_cancel,
+    expected_events_sha256: str | None,
+) -> None:
+    hashed = _EventReader(events) if expected_events_sha256 is not None else None
+    chain = ChainReader(hashed or events)
     rows = _events(chain, unsigned(receipt["events_bytes"]), check_cancel)
     start = next(rows)
     _match(
@@ -324,6 +349,8 @@ def _streams(source: BinaryIO, events: BinaryIO, receipt: dict, check_cancel) ->
         events_bytes=str(events.tell()),
         last_event_sha256=chain.previous.hex(),
     )
+    if hashed is not None and hashed.sha256.hexdigest() != expected_events_sha256:
+        raise InvalidEvidence("watched event bytes disagree with committed events")
 
 
 def verify(
@@ -333,6 +360,7 @@ def verify(
     max_output_bytes: int = _MAX_BYTES,
     max_packets: int = _MAX_PACKETS,
     check_cancel: Callable[[], None] | None = None,
+    expected_events_sha256: str | None = None,
 ) -> dict:
     """Return the checked receipt or raise InvalidEvidence. Requires stable local files.
 
@@ -350,7 +378,7 @@ def verify(
             _member(directory / "capture.pcapng", unsigned(receipt["source_bytes"])) as source,
             _member(directory / "events.ndjson", unsigned(receipt["events_bytes"])) as events,
         ):
-            _streams(source, events, receipt, check_cancel)
+            _streams(source, events, receipt, check_cancel, expected_events_sha256)
         return receipt
     except OSError as error:
         raise InvalidEvidence(f"invalid live recording: {error}") from error
@@ -358,12 +386,24 @@ def verify(
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=["verify"])
+    parser.add_argument("command", choices=["verify", "watch"])
     parser.add_argument("directory", type=Path)
     parser.add_argument("--max-source-bytes", type=int, default=_MAX_BYTES)
     parser.add_argument("--max-output-bytes", type=int, default=_MAX_BYTES)
     parser.add_argument("--max-packets", type=int, default=_MAX_PACKETS)
+    parser.add_argument("--timeout-seconds", type=int, help="watch deadline, 1..86400 (default 60)")
+    parser.add_argument("--max-view-bytes", type=int, help="watch stdout cap (default 64 MiB)")
     args = parser.parse_args(argv)
+    if args.command == "watch":
+        from tools.product.live_watch import watch_cli
+
+        if args.timeout_seconds is None:
+            args.timeout_seconds = 60
+        if args.max_view_bytes is None:
+            args.max_view_bytes = 64 << 20
+        return watch_cli(args)
+    if args.timeout_seconds is not None or args.max_view_bytes is not None:
+        parser.error("--timeout-seconds and --max-view-bytes require watch")
     try:
         receipt = verify(
             args.directory,

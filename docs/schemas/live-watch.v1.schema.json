@@ -1,0 +1,107 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:pcap-evidence.live-watch.v1",
+  "title": "One summary or verification line from tools.product.live watch",
+  "oneOf": [
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema", "kind", "provisional", "sequence", "event_kind", "status",
+        "protocol", "session", "direction", "first_frame", "packet_references",
+        "timestamp_ns", "event_sha256"
+      ],
+      "properties": {
+        "schema": {"const": "pcap-evidence.live-watch.v1"},
+        "kind": {"const": "watch.event"},
+        "provisional": {"const": true},
+        "sequence": {"$ref": "#/$defs/positive"},
+        "event_kind": {
+          "enum": [
+            "capture.start", "capture.complete", "capture.metadata", "packet.observed",
+            "network.observed", "network.reassembled", "flow.start", "flow.end",
+            "stream.chunk", "stream.gap", "stream.conflict", "protocol.detection",
+            "protocol.message", "protocol.issue", "transaction.candidate",
+            "dnp3.confirmation_candidate", "diagnostic", "coverage.boundary"
+          ]
+        },
+        "status": {"enum": ["observed", "candidate", "ambiguous", "incomplete", "unsupported", "rejected"]},
+        "protocol": {
+          "enum": [
+            null, "802.11", "arp", "ethernet", "mpls", "icmp", "icmpv6", "sctp", "tcp", "udp",
+            "dnp3", "modbus", "iec104", "dns", "http1", "tls", "quic", "dhcp", "dhcpv6",
+            "smb2", "ntp", "netflow9", "ipfix", "bgp", "snmp", "mqtt", "ftp", "tftp", "pop3",
+            "imap", "telnet", "sip", "rtp", "pptp", "bacnet_ip", "bacnet_mstp", "enip_cip",
+            "goose", "sampled_values", "mms", "s7", "hart_ip", "fins_udp", "fins_tcp", "ads",
+            "opcua_tcp", "melsec_3e", "c37118", "ethercat", "profinet_rt", "powerlink",
+            "stp", "lldp", "ieee802154", "ptp", "smtp", "socketcan"
+          ]
+        },
+        "session": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/decimal"}]},
+        "direction": {"type": ["null", "integer"], "minimum": 0, "maximum": 255},
+        "first_frame": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/decimal"}]},
+        "packet_references": {"$ref": "#/$defs/decimal"},
+        "timestamp_ns": {"type": ["null", "string"], "pattern": "^(0|-?[1-9][0-9]{0,38})$"},
+        "event_sha256": {"$ref": "#/$defs/sha256"}
+      },
+      "allOf": [
+        {
+          "if": {"properties": {"packet_references": {"const": "0"}}},
+          "then": {"properties": {"first_frame": {"type": "null"}}},
+          "else": {"properties": {"first_frame": {"type": "string"}}}
+        },
+        {
+          "if": {"properties": {"event_kind": {"const": "packet.observed"}}},
+          "else": {"properties": {"timestamp_ns": {"type": "null"}}}
+        }
+      ]
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema", "kind", "provisional", "local_bytes_verified", "source_sha256",
+        "source_bytes", "packets", "events", "events_bytes", "last_event_sha256", "events_sha256", "statistics"
+      ],
+      "properties": {
+        "schema": {"const": "pcap-evidence.live-watch.v1"},
+        "kind": {"const": "watch.verified"},
+        "provisional": {"const": false},
+        "local_bytes_verified": {"const": true},
+        "source_sha256": {"$ref": "#/$defs/sha256"},
+        "source_bytes": {"$ref": "#/$defs/positive"},
+        "packets": {"$ref": "#/$defs/decimal"},
+        "events": {"$ref": "#/$defs/positive"},
+        "events_bytes": {"$ref": "#/$defs/positive"},
+        "last_event_sha256": {"$ref": "#/$defs/sha256"},
+        "events_sha256": {"$ref": "#/$defs/sha256"},
+        "statistics": {"$ref": "#/$defs/statistics"}
+      }
+    }
+  ],
+  "$defs": {
+    "counter": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/decimal"}]},
+    "statistics": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "link_type", "snaplen", "truncated_packets", "statistics_record_offset",
+        "isb_ifrecv", "isb_ifdrop", "isb_filteraccept", "isb_osdrop", "isb_usrdeliv"
+      ],
+      "properties": {
+        "link_type": {"type": "integer", "minimum": 0, "maximum": 65535},
+        "snaplen": {"type": "integer", "minimum": 0, "maximum": 4294967295},
+        "truncated_packets": {"$ref": "#/$defs/decimal"},
+        "statistics_record_offset": {"$ref": "#/$defs/counter"},
+        "isb_ifrecv": {"$ref": "#/$defs/counter"},
+        "isb_ifdrop": {"$ref": "#/$defs/counter"},
+        "isb_filteraccept": {"$ref": "#/$defs/counter"},
+        "isb_osdrop": {"$ref": "#/$defs/counter"},
+        "isb_usrdeliv": {"$ref": "#/$defs/counter"}
+      }
+    },
+    "decimal": {"type": "string", "pattern": "^(0|[1-9][0-9]{0,19})$"},
+    "positive": {"type": "string", "pattern": "^[1-9][0-9]{0,19}$"},
+    "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$", "maxLength": 64}
+  }
+}

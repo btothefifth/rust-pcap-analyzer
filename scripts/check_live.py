@@ -7,6 +7,7 @@ import os
 import signal
 import socket
 import subprocess
+import sys
 import tempfile
 import time
 from contextlib import contextmanager, suppress
@@ -33,9 +34,9 @@ def limits(packets):
 
 
 @contextmanager
-def provider(command):
+def provider(command, stdout=subprocess.PIPE):
     with subprocess.Popen(
-        command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True
+        command, stdout=stdout, stderr=subprocess.PIPE, start_new_session=True
     ) as proc:
         try:
             yield proc
@@ -46,8 +47,7 @@ def provider(command):
 
 
 @contextmanager
-def live_events(proc, directory):
-    path = directory / "events.ndjson.partial"
+def following(proc, path, *, wrapped):
     deadline = time.monotonic() + 3
 
     def check_running(until):
@@ -73,12 +73,42 @@ def live_events(proc, directory):
                 if not line.endswith(b"\n"):
                     check_running(until)
                     continue
-                if predicate(json.loads(line)["event"]):
+                row = json.loads(line)
+                if predicate(row["event"] if wrapped else row):
                     count -= 1
                 line.clear()
 
-        wait_for(lambda e: e["kind"] == "capture.metadata", deadline - time.monotonic(), 2)
         yield wait_for
+
+
+@contextmanager
+def live_events(proc, directory):
+    with following(proc, directory / "events.ndjson.partial", wrapped=True) as wait_for:
+        wait_for(lambda e: e["kind"] == "capture.metadata", 3, 2)
+        yield wait_for
+
+
+@contextmanager
+def watched(directory, log, packets, timeout=9):
+    command = [
+        sys.executable,
+        "-B",
+        "-m",
+        "tools.product.live",
+        "watch",
+        directory,
+        "--max-view-bytes",
+        str(OUTPUT_BYTES),
+        "--timeout-seconds",
+        str(timeout),
+        *limits(packets),
+    ]
+    with (
+        log.open("xb") as output,
+        provider(command, output) as proc,
+        following(proc, log, wrapped=False) as wait_for,
+    ):
+        yield proc, wait_for
 
 
 def check(binary, directory):
@@ -105,18 +135,34 @@ def check(binary, directory):
             "6",
             *limits(3),
         ]
-        with provider(command) as proc, live_events(proc, directory) as wait_for:
+        log = directory.parent / "watched.ndjson"
+        with (
+            provider(command) as proc,
+            live_events(proc, directory) as wait_for,
+            watched(directory, log, 3) as (monitor, observe),
+        ):
             marker = directory / "receipt.json"
             sent = time.monotonic()
             tx.send(QUERY)
             wait_for(lambda e: e["kind"] == "protocol.message" and e["protocol"] == "dns", 2)
             latency = time.monotonic() - sent
+            observe(
+                lambda r: (
+                    r["provisional"]
+                    and r["event_kind"] == "protocol.message"
+                    and r["protocol"] == "dns"
+                ),
+                2,
+            )
+            projected = time.monotonic() - sent
             require(proc.poll() is None and not marker.exists(), "live", "premature commit")
             with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as excluded:
                 excluded.sendto(b"outside-filter", rx.getsockname())
             tx.send(QUERY)
             tx.send(QUERY)
             result, err = proc.communicate(timeout=9)
+            _, diagnostic = monitor.communicate(timeout=5)
+            require(monitor.returncode == 0, "watch", diagnostic.decode())
         require(proc.returncode == 0, "live", err.decode())
         require(marker.read_bytes() == result, "live", "receipt bytes")
         receipt = json.loads(result)
@@ -146,7 +192,38 @@ def check(binary, directory):
         "live",
         "DNS observations",
     )
-    return {"receipt": receipt, "first_dns_seconds": latency, "identical_replay": True}
+    *observations, terminal = [json.loads(line) for line in log.read_bytes().splitlines()]
+    require(
+        terminal["kind"] == "watch.verified"
+        and terminal["last_event_sha256"] == receipt["last_event_sha256"]
+        and len(observations) == int(receipt["events"])
+        and all(r["provisional"] for r in observations),
+        "watch",
+        "terminal and provisional count",
+    )
+    require(
+        terminal["statistics"] == receipt["statistics"], "watch", "verified provider statistics"
+    )
+    require(
+        terminal["events_sha256"] == hashlib.sha256(replay).hexdigest(),
+        "watch",
+        "verified event stream digest",
+    )
+    for summary, row in zip(observations, rows, strict=True):
+        require(
+            summary["sequence"] == row["event"]["sequence"]
+            and summary["event_kind"] == row["event"]["kind"]
+            and summary["event_sha256"] == row["event_sha256"],
+            "watch",
+            "mapped event",
+        )
+    return {
+        "receipt": receipt,
+        "first_dns_seconds": latency,
+        "both_views_visible_seconds": projected,
+        "verified_view": True,
+        "identical_replay": True,
+    }
 
 
 def check_tcp(binary, directory):

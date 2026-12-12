@@ -101,6 +101,23 @@ function qualityDiagnosis(item, inspectLinked, members, fetchLinks) {
     evidence);
 }
 
+function providerStatistics(live) {
+  if (!live) return el('p', {class: 'quality-note'}, 'Provider drop counters are unavailable.');
+  const stats = live.statistics;
+  return el('div', {class: 'quality-member'},
+    el('strong', {}, 'Provider counters · ', live.provider, ' · Section ', live.section,
+      ' · Interface ', live.interface, ' · ', live.counter_status),
+    el('span', {}, 'Interface drops · ', stats.isb_ifdrop ?? 'Unknown',
+      ' · OS drops · ', stats.isb_osdrop ?? 'Unknown'),
+    el('details', {}, el('summary', {}, 'Last interface statistics and import evidence'),
+      facts({'Statistics block offset': stats.statistics_record_offset,
+        Received: stats.isb_ifrecv, 'Accepted by filter': stats.isb_filteraccept,
+        Delivered: stats.isb_usrdeliv, 'Canonical live receipt SHA-256': live.receipt_sha256,
+        'Last event SHA-256': live.last_event_sha256})),
+    el('p', {class: 'quality-note'}, 'Cumulative provider counts can overlap. ',
+      'Do not add them to each other or to inferred loss. Zero drops cannot prove complete capture.'));
+}
+
 function qualityOverview(data) {
   const {entry, receipt, replay} = data;
   const {totals, members, pass_cost} = receipt;
@@ -114,6 +131,7 @@ function qualityOverview(data) {
       stat('Replayed sessions', replay.replayed, replay.not_replayed + ' not replayed')),
     gaps.length ? el('p', {class: 'quality-missing'},
       'Missing members · ', gaps.join(', '), ' · Packet counts unknown') : null,
+    providerStatistics(members.find(m => m.member === 0)?.live),
     el('details', {}, el('summary', {}, 'Members and provenance · ', members.length),
       transactionPages(members, m => el('div', {class: 'quality-member'},
         el('strong', {}, qualityMember(m.member)),
@@ -127,7 +145,7 @@ function qualityOverview(data) {
         'Header pass': pass_cost.records_visited + ' records · ' + pass_cost.bytes_read + ' bytes read',
         'Bin width': receipt.bin_ns + ' ns', 'Scopes': receipt.scopes})),
     el('p', {class: 'quality-note'}, 'Only frame dispositions add up within one scope. ',
-      'Diagnostics overlap. Unknown extent has no measured length. Provider drop counters are unavailable.'));
+      'Diagnostics overlap. Unknown extent has no measured length.'));
 }
 
 export function qualityPanel({current, request, openSession}) {

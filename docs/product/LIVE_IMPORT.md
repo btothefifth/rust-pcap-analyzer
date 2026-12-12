@@ -31,15 +31,33 @@ when imported as a file.
 
 The workspace copies the PCAPNG, checks its byte length and SHA-256 against
 the verified receipt, then indexes the private copy. The object key in this
-example is `station/morning/capture.pcapng`. Retrying with the same capture
-point and unchanged bytes checks the stored copy and keeps the current
-revision. Use a new directory for a new recording. Replacing the source at
-an existing object key is refused even if the capture point changes.
+example is `station/morning/capture.pcapng`. The immutable input descriptor
+keeps the verified statistics, the SHA-256 of the canonical receipt and
+the final event digest. After refresh, [Capture quality](QUALITY.md)
+shows the provider's last interface readings even if the original directory
+has moved. Each Quality build reads the complete private capture again to
+verify its hash. This costs up to 16 MiB per verified live member in
+addition to the packet header reads, including on each page request.
 
-Keep the original directory to retain the live receipt, provider statistics
-and event archive. Snapshots and portable cases use the ordinary standalone
-capture identity and index receipt. Passing the PCAPNG file path directly
-selects that same identity and skips the live recording checks. Directory
+Retrying with the same capture point, source and receipt checks the stored
+copy and keeps the current revision. Use a new directory for a new recording.
+The importer refuses a different source or a different verified receipt for
+an existing object version, even if the capture point changes. To keep two
+recordings with identical capture bytes in one snapshot, use distinct
+capture points or omit both names so the directory paths identify them.
+
+Importing the PCAPNG file directly skips live verification. A later directory
+import with the same capture point can add the verified statistics without
+copying the capture again. A file retry cannot erase a verified binding.
+The native standalone capture identity and index receipt stay the same.
+
+If the workspace predates support for provider counters, re-import the
+original recording directory and refresh to pin the added evidence.
+Earlier snapshots keep their original coverage. If an older snapshot uses
+a different Quality projection, refresh and open Quality on the new snapshot.
+
+Keep the original directory for the full live receipt, event archive and
+independent verification. The workspace retains a summary. Directory
 verification establishes local consistency only. It cannot establish who
 produced the recording, whether any packets were missed or what an endpoint
 did.

@@ -1,0 +1,72 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:pcap-evidence.live-preview.v1",
+  "title": "One provisional line from pcap-product preview",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "provisional", "kind", "data"],
+  "properties": {
+    "schema": {"const": "pcap-evidence.live-preview.v1"},
+    "provisional": {"const": true},
+    "kind": {"enum": ["preview.event", "preview.end"]},
+    "data": {"type": "object"}
+  },
+  "if": {"properties": {"kind": {"const": "preview.event"}}},
+  "then": {"properties": {"data": {"$ref": "#/$defs/event"}}},
+  "else": {"properties": {"data": {"$ref": "#/$defs/end"}}},
+  "$defs": {
+    "decimal": {"type": "string", "pattern": "^(0|[1-9][0-9]*)$"},
+    "positive": {"type": "string", "pattern": "^[1-9][0-9]*$"},
+    "counter": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/decimal"}]},
+    "event": {
+      "$comment": "The schema gate validates the nested event against event.v2. A preview omits capture.complete and capture.aborted.",
+      "type": "object",
+      "required": ["schema", "kind", "source_binding", "sequence"],
+      "properties": {
+        "schema": {"const": "pcap-evidence.event.v2"},
+        "source_binding": {"const": "requires_capture_complete"},
+        "sequence": {"$ref": "#/$defs/positive"},
+        "kind": {
+          "enum": [
+            "capture.start", "capture.metadata", "packet.observed",
+            "network.observed", "network.reassembled", "flow.start", "flow.end",
+            "stream.chunk", "stream.gap", "stream.conflict", "protocol.detection",
+            "protocol.message", "protocol.issue", "transaction.candidate",
+            "dnp3.confirmation_candidate", "diagnostic", "coverage.boundary"
+          ]
+        }
+      }
+    },
+    "end": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["source_bytes", "source_sha256", "packets", "events", "statistics"],
+      "properties": {
+        "source_bytes": {"$ref": "#/$defs/positive"},
+        "source_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "packets": {"$ref": "#/$defs/decimal"},
+        "events": {"$ref": "#/$defs/positive"},
+        "statistics": {"$ref": "#/$defs/statistics"}
+      }
+    },
+    "statistics": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "link_type", "snaplen", "truncated_packets", "statistics_record_offset",
+        "isb_ifrecv", "isb_ifdrop", "isb_filteraccept", "isb_osdrop", "isb_usrdeliv"
+      ],
+      "properties": {
+        "link_type": {"type": "integer", "minimum": 0, "maximum": 65535},
+        "snaplen": {"type": "integer", "minimum": 0, "maximum": 4294967295},
+        "truncated_packets": {"$ref": "#/$defs/decimal"},
+        "statistics_record_offset": {"$ref": "#/$defs/counter"},
+        "isb_ifrecv": {"$ref": "#/$defs/counter"},
+        "isb_ifdrop": {"$ref": "#/$defs/counter"},
+        "isb_filteraccept": {"$ref": "#/$defs/counter"},
+        "isb_osdrop": {"$ref": "#/$defs/counter"},
+        "isb_usrdeliv": {"$ref": "#/$defs/counter"}
+      }
+    }
+  }
+}

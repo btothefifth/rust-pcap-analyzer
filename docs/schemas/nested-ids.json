@@ -307,6 +307,10 @@
     "pcap-evidence.investigation-snapshot.v1"
   ],
   "pcap-evidence.investigation-snapshot.v1": [],
+  "pcap-evidence.live-preview.v1": [
+    "pcap-evidence.event.v2"
+  ],
+  "pcap-evidence.live-watch.v1": [],
   "pcap-evidence.live.v1": [],
   "pcap-evidence.locator-mapping.v1": [],
   "pcap-evidence.member-index.v1": [],

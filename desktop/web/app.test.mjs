@@ -1015,6 +1015,25 @@ test('quality is opt-in, keeps unknown extents separate and pages exact evidence
   assert.deepEqual(ui.calls.at(-1), ['quality', {...args, bin_ns: 1000000, active_flows: 1}]);
 });
 
+test('live member counters distinguish zero, unknown and large decimal values', async () => {
+  const data = workspaceSample('modbus');
+  const ui = await qualityUI(data, args => {
+    const page = qualitySample(data, args);
+    page.entry.header_sha256 = null;
+    const live = {provider: 'dumpcap', section: 0, interface: 0, counter_status: 'reported',
+      receipt_sha256: 'a'.repeat(64), last_event_sha256: 'b'.repeat(64),
+      statistics: {statistics_record_offset: '268', isb_ifrecv: '18446744073709551615',
+        isb_ifdrop: '0', isb_osdrop: null, isb_filteraccept: null, isb_usrdeliv: null}};
+    page.receipt.members = [{...page.receipt.members[0], member: 0, live}];
+    return page;
+  });
+  await ui.action('Show quality');
+  for (const label of ['Provider counters · dumpcap · Section 0 · Interface 0 · reported',
+    'Interface drops · 0 · OS drops · Unknown', '18446744073709551615', 'a'.repeat(64),
+    'b'.repeat(64), 'Zero drops cannot prove complete capture']) assert.ok(ui.quality().includes(label), label);
+  assert.doesNotMatch(ui.quality(), /Provider drop counters are unavailable/);
+});
+
 test('dense quality rows page once per click and recover from a failed read', async () => {
   const data = workspaceSample('modbus');
   let wait;

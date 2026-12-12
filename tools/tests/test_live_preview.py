@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from scripts.check_live import limits, live_events
+from scripts.check_live import limits, live_events, watched
 from scripts.fixture_builder import modbus_adu
 from scripts.make_fixtures import epb, idb, shb
 from scripts.product_fixtures import conversation_packets
@@ -94,8 +94,10 @@ class Preview(unittest.TestCase):
                 *limits(8),
             ]
             env = {**os.environ, "PROVIDER_EXIT": str(code), "PATH": str(self.root)}
+            log = self.root / f"watch-{code}.ndjson"
             with (
                 self.subTest(provider_exit=code),
+                watched(self.directory, log, 8, timeout=3 if code else 8) as (monitor, observe),
                 subprocess.Popen(
                     command, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE
                 ) as proc,
@@ -103,6 +105,11 @@ class Preview(unittest.TestCase):
                 try:
                     with live_events(proc, self.directory) as wait:
                         wait(lambda e: e["kind"] == "packet.observed", 3, 5)
+                        observe(
+                            lambda r: r["provisional"] and r["event_kind"] == "packet.observed",
+                            2,
+                            5,
+                        )
                         previous = (self.directory / "events.ndjson.partial").read_bytes()
                         self.assertNotIn(b"read_mapping", previous)
                         _, rows = self.preview()
@@ -133,6 +140,15 @@ class Preview(unittest.TestCase):
                     release.touch()
                 output, err = proc.communicate(timeout=4)
                 self.assertEqual(proc.returncode == 0, code == 0, err)
+                _, detail = monitor.communicate(timeout=5)
+                self.assertEqual(monitor.returncode, 1 if code else 0, detail)
+                if code:
+                    self.assertEqual(
+                        detail, b"live watch failed: invalid recording or I/O failure\n"
+                    )
+                shown = [json.loads(line) for line in log.read_bytes().splitlines()]
+                self.assertEqual(sum(r["kind"] == "watch.verified" for r in shown), int(code == 0))
+                self.assertEqual(shown[-1]["provisional"], bool(code))
             self.assertEqual((self.directory / "receipt.json").exists(), code == 0)
             self.preview(success=False)
             if code:

@@ -2,19 +2,104 @@
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from threading import Event
 from unittest.mock import patch
 
+from scripts.make_fixtures import epb, eth, idb, ipv4, shb, udp
 from tools.desktop.investigation import repository
-from tools.desktop.investigation.common import Problem
+from tools.desktop.investigation.common import Problem, digest
 from tools.desktop.workspace import Workspace
 from tools.product import live
+from tools.schemas import Validator
 from tools.tests import ROOT, test_live
 from tools.tests.native import require_binary
+
+
+class DescriptorPublication(unittest.TestCase):
+    def setUp(self):
+        root = self.enterContext(tempfile.TemporaryDirectory())
+        self.repo = repository.Repository(root)
+        self.repo.prepare()
+        self.repo.commit(repository.initial())
+        self.generation = digest("generation")
+        self.staged = self.repo.path / "work" / self.generation
+        self.staged.mkdir()
+        self.receipt = json.loads(
+            (ROOT / "tools/tests/fixtures/schema_samples/live.v1.json").read_bytes()
+        )
+
+    def publish(self, manifest, receipt=None):
+        return repository._publish(
+            self.repo,
+            manifest,
+            "input",
+            dict(generation=self.generation),
+            receipt,
+            Event(),
+            self.staged if receipt is None else None,
+        )
+
+    def test_readback_failure_after_commit_keeps_the_published_artifacts(self):
+        for receipt in (None, self.receipt):
+            manifest = self.repo.load()
+            with (
+                patch.object(self.repo, "load", side_effect=OSError("readback")),
+                self.assertRaisesRegex(OSError, "readback"),
+            ):
+                self.publish(manifest, receipt)
+            current = self.repo.dataset(self.repo.load()["inputs"]["input"])
+            self.assertTrue(current["directory"].is_dir())
+            self.assertEqual("live" in current, receipt is not None)
+
+    def test_interrupted_upgrade_reuses_only_an_identical_sealed_descriptor(self):
+        self.publish(self.repo.load())
+        before = self.repo.load()
+        attempt = self.repo.load()
+        with (
+            patch.object(self.repo, "before_publish", side_effect=OSError("interrupted")),
+            patch.object(self.repo, "load", side_effect=OSError("readback")),
+            self.assertRaisesRegex(OSError, "readback"),
+        ):
+            self.publish(attempt, self.receipt)
+        orphan = self.repo.path / "datasets" / attempt["inputs"]["input"] / "descriptor.json"
+        original = orphan.read_bytes()
+        orphan.write_bytes(b"{}")
+        with self.assertRaisesRegex(Problem, "identity_mismatch"):
+            self.publish(self.repo.load(), self.receipt)
+        self.assertEqual(orphan.read_bytes(), b"{}")
+        orphan.write_bytes(original)
+
+        sync = os.fsync
+
+        def interrupted(fd):
+            if os.path.samestat(os.fstat(fd), orphan.stat()):
+                raise OSError("descriptor sync")
+            sync(fd)
+
+        with (
+            patch("os.fsync", side_effect=interrupted),
+            self.assertRaisesRegex(OSError, "descriptor sync"),
+        ):
+            self.publish(self.repo.load(), self.receipt)
+        self.assertEqual(self.repo.load(), before)
+        self.assertEqual(orphan.read_bytes(), original)
+        with (
+            patch.object(self.repo, "before_publish", side_effect=OSError("interrupted")),
+            self.assertRaisesRegex(OSError, "interrupted"),
+        ):
+            self.publish(self.repo.load(), self.receipt)
+        self.assertEqual(orphan.read_bytes(), original)
+        self.assertEqual(self.repo.load(), before)
+        self.assertTrue(self.publish(self.repo.load(), self.receipt)["changed"])
+        self.assertEqual(self.repo.load(), attempt)
+        self.assertNotIn("live", self.repo.dataset(before["inputs"]["input"]))
+        self.assertTrue(self.staged.is_dir())
 
 
 @unittest.skipUnless(os.name == "posix", "private executable provider fixture")
@@ -109,6 +194,101 @@ class WorkspaceLive(unittest.TestCase):
         result = self.cli("query", dict(snapshot=snapshot["snapshot"], transport="udp"))
         (session,) = result["sessions"]
         self.assertEqual(session["frame_count"], "2")
+        view = self.cli("quality", dict(snapshot=snapshot["snapshot"]))
+        spec = ROOT / "docs/schemas/quality-view.v1.schema.json"
+        self.assertEqual(Validator(json.loads(spec.read_bytes())).errors(view), [])
+        self.assertEqual(view["provider_counters"], "unavailable")
+        (member,) = view["receipt"]["members"]
+        observed = member["live"]
+        self.assertEqual(observed["receipt_sha256"], digest(self.receipt))
+        self.assertEqual(observed["last_event_sha256"], self.receipt["last_event_sha256"])
+        self.assertEqual((observed["section"], observed["interface"]), (0, 0))
+        self.assertEqual(observed["counter_status"], "reported")
+        self.assertFalse(observed["lossless_capture_established"])
+        self.assertEqual(observed["statistics"], self.receipt["statistics"])
+        self.assertEqual(observed["statistics"]["isb_ifdrop"], "3")
+        self.assertIsNone(observed["statistics"]["isb_osdrop"])
+
+    def test_file_first_then_verified_directory_keeps_both_snapshot_bindings(self):
+        source = self.request["path"] + "/capture.pcapng"
+        first = self.cli("import", dict(path=source))
+        before = dict(snapshot=self.cli("refresh")["snapshot"])
+        raw = self.cli("quality", before)
+        self.assertNotIn("live", raw["receipt"]["members"][0])
+        again = self.cli("import", self.request)
+        self.assertTrue(again["changed"])
+        self.assertEqual(first["input"], again["input"])
+        after = dict(snapshot=self.cli("refresh")["snapshot"])
+        self.assertNotEqual(before, after)
+        self.assertEqual(len(list(self.ws.glob("investigation/work/*/sources/0.pcap"))), 1)
+        self.assertEqual(self.cli("quality", before), raw)
+        view = self.cli("quality", after)
+        self.assertEqual(view["entry"], raw["entry"])
+        self.assertEqual(view["rows"], raw["rows"])
+        self.assertNotEqual(view["receipt"]["key"], raw["receipt"]["key"])
+        self.assertIn("live", view["receipt"]["members"][0])
+        repo = repository.Repository(self.ws)
+        manifest = repo.load()
+        manifest["snapshots"][after["snapshot"]] = manifest["snapshots"][before["snapshot"]]
+        with self.assertRaisesRegex(Problem, "snapshot_mismatch"):
+            repo.open_snapshot(manifest, after["snapshot"])
+
+    def test_same_source_different_live_receipts_are_scoped_to_object_versions(self):
+        first = self.cli("import", self.request)
+        before = self.pointer.read_bytes()
+        marker = self.directory / "receipt.json"
+        changed = dict(self.receipt, interface="test1")
+        marker.write_text(json.dumps(changed))
+        for request in (self.request, dict(self.request, capture_point="other")):
+            issue = self.cli("import", request, error="source_mismatch")
+            self.assertEqual(issue["field"], "live_receipt")
+            self.assertEqual(self.pointer.read_bytes(), before)
+        shutil.copytree(self.directory, self.directory.with_name("noon"))
+        second = self.cli("import", dict(path="station/noon"))
+        pin = self.cli("refresh")["snapshot"]
+        for result, receipt in ((first, self.receipt), (second, changed)):
+            view = self.cli("quality", dict(snapshot=pin, input=result["input"]))
+            self.assertEqual(
+                view["receipt"]["members"][0]["live"]["receipt_sha256"], digest(receipt)
+            )
+
+    def test_no_statistics_block_keeps_offset_and_counters_unknown(self):
+        self.directory = self.captures / "no-stats"
+        packet = eth(ipv4(udp(b"offline capture"), 17))
+        self.record(shb() + idb(1, 1024) + epb(0, 1, packet))
+        self.cli("import", dict(path="no-stats"))
+        view = self.cli("quality", dict(snapshot=self.cli("refresh")["snapshot"]))
+        observed = view["receipt"]["members"][0]["live"]
+        self.assertEqual(observed["counter_status"], "unavailable")
+        stats = observed["statistics"]
+        self.assertIsNone(stats["statistics_record_offset"])
+        for key in ("isb_ifrecv", "isb_ifdrop", "isb_filteraccept", "isb_osdrop", "isb_usrdeliv"):
+            self.assertIsNone(stats[key])
+
+    def test_missing_counters_zero_and_u64_survive_without_adding_statistics_blocks(self):
+        for name, counters, expected in (
+            ("empty", (), (None, None, "unavailable")),
+            ("zero", ((5, 0), (7, 2**64 - 1)), ("0", str(2**64 - 1), "reported")),
+        ):
+            self.directory = self.captures / name
+            self.record(test_live.fixture(counters=counters))
+            result = self.cli("import", dict(path=name))
+            request = dict(snapshot=self.cli("refresh")["snapshot"], input=result["input"])
+            observed = self.cli("quality", request)["receipt"]["members"][0]["live"]
+            stats = observed["statistics"]
+            self.assertEqual(
+                (stats["isb_ifdrop"], stats["isb_osdrop"], observed["counter_status"]), expected
+            )
+
+    def test_changed_stored_statistics_are_rejected_on_quality_reopen(self):
+        self.cli("import", self.request)
+        request = dict(snapshot=self.cli("refresh")["snapshot"])
+        (stored,) = self.ws.glob("investigation/work/*/sources/0.pcap")
+        raw = bytearray(stored.read_bytes())
+        raw[int(self.receipt["statistics"]["statistics_record_offset"]) + 24] ^= 1
+        stored.write_bytes(raw)
+        error = self.cli("quality", request, error="source_mismatch")
+        self.assertEqual(error["artifact"], "stored_source")
 
     def test_retry_checks_all_three_files_and_stored_source(self):
         self.cli("import", self.request)

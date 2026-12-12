@@ -31,6 +31,9 @@ measurements. The next pilot compares a setpoint investigation and a
 second-person case check with the team's existing Arkime, Zeek and Wireshark
 workflow. Feed capacity and deployed parity still need operator measurements.
 For an authorized interface, [record and analyze a finite live capture](docs/product/LIVE_CAPTURE.md).
+[Follow its events](docs/product/LIVE_CAPTURE.md#watch-events-in-another-terminal)
+from another terminal with `python3 -B -m tools.product.live watch DIRECTORY`.
+Wait for `watch.verified` before treating the recording as complete.
 Long-running feeds still use a rotating recorder and sealed-file ingestion.
 
 ## Included tools
