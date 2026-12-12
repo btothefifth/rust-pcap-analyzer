@@ -1,0 +1,255 @@
+"""Assemble a case from native exports under one immutable investigation snapshot."""
+
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from . import archive, casefile, closure, drilldown, records, snapshots, views
+from .casefile import checksum
+from .common import Problem, canonical, checked, confined, digest
+
+INDEX_LIMIT = 64 << 20
+
+
+def _file(path, limit=archive.MAX_MEMBER):
+    with path.open("rb") as src:
+        data = src.read(limit + 1)
+    if len(data) > limit:
+        raise Problem("archive_member_bytes", path.name, "reduce_input")
+    return data
+
+
+def replay(call, out, pin):
+    return call("pcap-session", "replay-session", out, "--snapshot", pin, *drilldown.LIMITS)
+
+
+def build(call, out, pin, indexes, model=None, omit=False, point="local"):
+    flags = []
+    for n, path in sorted(indexes.items()):
+        flags.extend(("--index", str(n), path))
+    if model:
+        flags.extend(
+            (
+                "--register-map",
+                model,
+                "--capture-point",
+                point,
+                "--register-map-sha256",
+                checksum(_file(model)),
+            )
+        )
+    if omit:
+        flags.append("--omit-payload")
+    return call("pcap-bundle", "build", out, "--export", "--snapshot", pin, *flags)["bundles"]
+
+
+def _finding(workspace, snapshot, data, choice, request, folder):
+    pin = digest(snapshot)
+    mode = request.get("mode", "self_contained")
+    link = choice["link"]
+    if not views.matches_projection(workspace.native, snapshot, data):
+        raise Problem("projection_pending", "session_search", "rebuild")
+    out = folder / "export"
+    out.mkdir()
+    manifest = drilldown.export(workspace.native, data, checked(link["session"]), pin, out)
+    files = {"manifest.json": _file(out / "manifest.json")}
+    if data["projection"] is None:
+        committed = [
+            dict(
+                member=0,
+                status="committed",
+                receipt_sha256=manifest["pins"]["receipts"][0]["receipt_sha256"],
+            )
+        ]
+    else:
+        committed = [
+            {key: r[key] for key in ("member", "status", "receipt_sha256")}
+            for r in data["projection"]["members"]
+        ]
+    files["receipts.json"] = canonical(committed)
+    indexes = {}
+    included = set()
+    for receipt in manifest["pins"]["receipts"]:
+        n = receipt["member"]
+        run = data["directory"] / data["runs"][str(n)]
+        files[f"receipts/{n}"] = _file(run / ("member.json" if n else "receipt.json"))
+        if receipt["source_sha256"] is None:
+            continue
+        index = run / "range-index.bin"
+        indexes[n] = index
+        if mode != "references_only" and index.stat().st_size <= request.get(
+            "index_limit", INDEX_LIMIT
+        ):
+            if sum(map(len, files.values())) + index.stat().st_size > archive.MAX_PACKAGE:
+                raise Problem("case_limit", "indexes", "reduce_input")
+            included.add(n)
+            files[f"indexes/{n}"] = _file(index)
+        if request.get("full_sources"):
+            files[f"sources/{n}"] = _file(data["directory"] / "sources" / f"{n}.pcap")
+    model = None
+    map_hash = None
+    if "register_map" in choice:
+        model = folder / "model.json"
+        files["model.json"] = _file(
+            confined(workspace.capture_root, choice["register_map"]), 1 << 20
+        )
+        map_hash = checksum(files["model.json"])
+        model.write_bytes(files["model.json"])
+    point = manifest["pins"]["capture_point"]
+    bundles = build(
+        workspace.native,
+        out,
+        pin,
+        indexes,
+        model,
+        mode != "self_contained",
+        point if isinstance(point, str) else "local",
+    )
+    if "bundle_sha256" in choice:
+        displayed = (
+            build(workspace.native, out, pin, indexes)
+            if model or mode != "self_contained"
+            else bundles
+        )
+        bundles = [
+            b
+            for shown, b in zip(displayed, bundles, strict=True)
+            if shown["bundle_sha256"] == choice["bundle_sha256"]
+        ]
+    if len(bundles) != 1:
+        raise Problem("case_selection", "bundle", "select_one_transaction")
+    bundle = bundles[0]
+    files["bundle.json"] = canonical(bundle)
+    ids = choice.get("citations")
+    chosen = closure.cited_records(bundle, ids) if mode == "selected_records" else None
+    originals = {} if mode == "references_only" else records.collect(data, manifest, chosen)
+    for (member, frame), raw in originals.items():
+        files[f"records/{member}/{frame}"] = raw
+    if mode == "self_contained":
+        files["session.pcapng"] = _file(out / "session.pcapng")
+        files["replay.json"] = canonical(replay(workspace.native, out, pin))
+    extensions = {}
+    attachments = choice.get("attachments", {})
+    if (
+        not isinstance(attachments, dict)
+        or not attachments.keys() <= closure.EXTENSIONS
+        or (mode != "self_contained" and attachments)
+    ):
+        raise Problem("invalid_request", "attachments", "check_request")
+    for kind, paths in attachments.items():
+        if not isinstance(paths, list) or not 1 <= len(paths) <= 32:
+            raise Problem("invalid_request", "attachments", "check_request")
+        for path in paths:
+            raw = _file(confined(workspace.capture_root, path), 1 << 20)
+            sha = checksum(raw)
+            extensions.setdefault(kind, []).append(sha)
+            files["attachments/" + sha] = raw
+    claim = closure.build(
+        bundle,
+        manifest,
+        snapshot,
+        mode=mode,
+        records=originals,
+        indexes=included,
+        citations=ids,
+        maps=[map_hash] if map_hash else [],
+        extensions=extensions,
+        members=[sha for group in extensions.values() for sha in group],
+    )
+    query = choice.get("query", dict(snapshot=pin, input=link["input"]))
+    snapshots.require_snapshot(pin, query["snapshot"], "query")
+    if not any(
+        row["link"] == link
+        for row in views.query(workspace.native, snapshot, {link["input"]: data}, query)["sessions"]
+    ):
+        raise Problem("case_selection", "query", "repeat_query")
+    claim.update(
+        link=link,
+        query=query,
+        query_sha256=digest(query),
+        result_sha256=digest(link),
+        input_entry=data["entry"],
+        manifest_sha256=checksum(files["manifest.json"]),
+        bundle_sha256=bundle["bundle_sha256"],
+        bundle_document_sha256=checksum(files["bundle.json"]),
+        references=[r["sha256"] for r in bundle["references"]],
+        replay_sha256=checksum(files["replay.json"]) if "replay.json" in files else None,
+        map_sha256=map_hash,
+    )
+    return claim, files
+
+
+def create(workspace, snapshot, inputs, request):
+    if request.keys() - {
+        "snapshot",
+        "selections",
+        "mode",
+        "full_sources",
+        "include_raw_bytes",
+        "index_limit",
+        "external",
+        "acknowledge_sharing",
+        "note",
+    }:
+        raise Problem("invalid_request", "case", "check_request")
+    for key in ("full_sources", "include_raw_bytes", "external", "acknowledge_sharing"):
+        if key in request and type(request[key]) is not bool:
+            raise Problem("invalid_request", key, "check_request")
+    selections = request["selections"]
+    mode = request.get("mode", "self_contained")
+    if not isinstance(selections, list) or not 1 <= len(selections) <= casefile.MAX_FINDINGS:
+        raise Problem("case_selection", "selections", "reduce_input")
+    if (
+        mode not in casefile.MODES
+        or request.get("full_sources", False)
+        and mode != "self_contained"
+    ):
+        raise Problem("invalid_request", "mode", "check_request")
+    if mode != "references_only" and request.get("include_raw_bytes") is not True:
+        raise Problem("raw_bytes_acknowledgement", "records", "acknowledge_sensitive_data")
+    if request.get("external") and request.get("acknowledge_sharing") is not True:
+        raise Problem("sharing_acknowledgement", "case", "acknowledge_sensitive_data")
+    limit = request.get("index_limit", INDEX_LIMIT)
+    if type(limit) is not int or not 0 <= limit <= INDEX_LIMIT:
+        raise Problem("invalid_request", "index_limit", "check_request")
+    pin = digest(snapshot)
+    for item in selections:
+        if item.keys() - {
+            "link",
+            "query",
+            "bundle_sha256",
+            "register_map",
+            "citations",
+            "attachments",
+        }:
+            raise Problem("invalid_request", "selection", "check_request")
+        link = item["link"]
+        snapshots.require_snapshot(pin, link["snapshot"], "link")
+        snapshots.require_snapshot(pin, item.get("query", link)["snapshot"], "query")
+        if link.keys() != {"snapshot", "session", "input"} or checked(link["input"]) not in inputs:
+            raise Problem("snapshot_mismatch", "input", "reopen_under_snapshot")
+    notes = casefile.note_bytes(request.get("note", ""))
+    files = {"snapshot.json": canonical(snapshot), "note.txt": notes}
+    claims = []
+    for i, item in enumerate(selections):
+        with TemporaryDirectory(dir=workspace.repo.path) as tmp:
+            claim, parts = _finding(
+                workspace, snapshot, inputs[item["link"]["input"]], item, request, Path(tmp)
+            )
+        claims.append(claim)
+        files.update({f"findings/{i}/{key}": raw for key, raw in parts.items()})
+        if len(files) >= archive.MAX_MEMBERS or sum(map(len, files.values())) > archive.MAX_PACKAGE:
+            raise Problem("case_limit", "case", "reduce_input")
+    return casefile.encode(
+        dict(
+            schema=casefile.SCHEMA,
+            workspace=digest(workspace.repo.load()),
+            snapshot=pin,
+            mode=mode,
+            previous=None,
+            note_sha256=checksum(notes),
+            payload_bytes_omitted=mode == "references_only",
+            warning=casefile.WARNING,
+            findings=claims,
+        ),
+        files,
+    )

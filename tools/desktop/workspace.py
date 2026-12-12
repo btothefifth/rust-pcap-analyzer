@@ -10,7 +10,7 @@ from pathlib import Path
 
 from tools.research.contract import decode_json
 
-from .investigation import drilldown, repository, snapshots, views
+from .investigation import case_operations, drilldown, repository, snapshots, views
 from .investigation.common import (
     MAX_BYTES,
     MAX_DOC,
@@ -130,7 +130,10 @@ class Workspace:
         if op == "refresh":
             with self.reserve(2 * MAX_DOC):
                 return repo.refresh(manifest, self.native, PROFILE)
-        if op not in ("query", "unassigned", "open", "evidence", "replay"):
+        if op in case_operations.OPERATIONS - {"case-export", "pin"}:
+            with self.reserve(case_operations.PEAK):
+                return case_operations.operate(self, op, request)
+        if op not in ("query", "unassigned", "open", "evidence", "replay", "case-export", "pin"):
             raise Problem("invalid_operation", "request", "check_request")
         snapshot, inputs = repo.open_snapshot(manifest, request["snapshot"])
         current = snapshots.analysis(
@@ -147,6 +150,9 @@ class Workspace:
                     if snapshot["analysis"]["executables"].get(k) != v
                 ],
             )
+        if op in ("case-export", "pin"):
+            with self.reserve(case_operations.PEAK):
+                return case_operations.operate(self, op, request, (snapshot, inputs))
         if op in ("query", "unassigned"):
             return views.query(self.native, snapshot, inputs, request, op == "unassigned")
         with self.reserve(EXPORT_PEAK):

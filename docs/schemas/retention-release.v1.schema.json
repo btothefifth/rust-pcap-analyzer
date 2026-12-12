@@ -1,0 +1,123 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:pcap-evidence.retention-release.v1",
+  "title": "Evidence retention release, v1",
+  "$comment": "The release names the original pin and its entire dependency set. Only dependencies with no remaining holders belong in unpinned. Journal links are SHA-256 digests of sorted compact UTF-8 JSON without a final newline.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "previous_sha256",
+    "holder",
+    "dependencies",
+    "pin_sha256",
+    "outcome",
+    "unpinned"
+  ],
+  "properties": {
+    "schema": {
+      "const": "pcap-evidence.retention-release.v1"
+    },
+    "previous_sha256": {
+      "$ref": "#/$defs/hash"
+    },
+    "holder": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "sha256"
+      ],
+      "properties": {
+        "kind": {
+          "enum": [
+            "case_revision",
+            "snapshot"
+          ]
+        },
+        "sha256": {
+          "$ref": "#/$defs/hash"
+        }
+      }
+    },
+    "dependencies": {
+      "minItems": 1,
+      "type": "array",
+      "maxItems": 10000,
+      "uniqueItems": true,
+      "items": {
+        "$ref": "#/$defs/dependency"
+      }
+    },
+    "pin_sha256": {
+      "$ref": "#/$defs/hash"
+    },
+    "outcome": {
+      "const": "released_by_policy"
+    },
+    "unpinned": {
+      "type": "array",
+      "maxItems": 10000,
+      "uniqueItems": true,
+      "items": {
+        "$ref": "#/$defs/dependency"
+      }
+    }
+  },
+  "$defs": {
+    "hash": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "dependency": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "key",
+        "sha256"
+      ],
+      "properties": {
+        "kind": {
+          "enum": [
+            "analysis_profile",
+            "annotation_revision",
+            "anomaly_run",
+            "bundle",
+            "case_revision",
+            "checkpoint",
+            "clock_model",
+            "correlation_profile",
+            "correlation_result",
+            "declaration",
+            "executable",
+            "export",
+            "export_manifest",
+            "history_page",
+            "map",
+            "object_version",
+            "range_index",
+            "receipt",
+            "replay_result",
+            "revision",
+            "rule_set",
+            "scope_map",
+            "session_frames",
+            "sessions",
+            "snapshot",
+            "unassigned",
+            "version_binding"
+          ]
+        },
+        "key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        "sha256": {
+          "$ref": "#/$defs/hash"
+        }
+      }
+    }
+  }
+}

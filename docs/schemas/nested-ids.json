@@ -253,6 +253,7 @@
   "pcap-evidence.bgp.source-journal.v1": [],
   "pcap-evidence.bgp.source-sequence.v1": [],
   "pcap-evidence.capture-chain.v1": [],
+  "pcap-evidence.case-manifest.v1": [],
   "pcap-evidence.chain-checkpoint.v1": [],
   "pcap-evidence.chain-cursor.v1": [],
   "pcap-evidence.chain-receipt.v1": [
@@ -292,6 +293,8 @@
   "pcap-evidence.range-index.v1": [],
   "pcap-evidence.register-model.v1": [],
   "pcap-evidence.register-model.v2": [],
+  "pcap-evidence.retention-pin.v1": [],
+  "pcap-evidence.retention-release.v1": [],
   "pcap-evidence.semantic-subset.v2": [],
   "pcap-evidence.session-closure.v1": [],
   "pcap-evidence.session-export-manifest.v1": [],
