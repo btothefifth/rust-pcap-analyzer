@@ -49,10 +49,10 @@ impl Member {
     /// source digest alone cannot identify a range index's per-record hashes.
     pub fn range_index(&self, limits: &Limits) -> Result<RangeIndex> {
         let path = self.directory.join(RANGE_INDEX);
-        let index = RangeIndex::open(&path, limits.max_metadata_records)?;
+        let (index, actual) = RangeIndex::open_hashed(&path, limits.max_metadata_records)?;
         if index.object() != &self.object
             || index.source_sha256() != self.source_sha256
-            || digest(&path)?.1 != self.range_sha256
+            || actual != self.range_sha256
         {
             return Err(bad("export_range_index"));
         }
@@ -70,7 +70,8 @@ pub(super) struct Input {
 
 impl Input {
     pub(super) fn single(dir: &Path, limits: &Limits) -> Result<(Self, String)> {
-        let index = RangeIndex::open(&dir.join(RANGE_INDEX), limits.max_metadata_records)?;
+        let (index, actual) =
+            RangeIndex::open_hashed(&dir.join(RANGE_INDEX), limits.max_metadata_records)?;
         let text = read(&dir.join(RECEIPT), limits)?;
         let r = receipt(&text)?;
         let run = r.string("run")?;
@@ -88,7 +89,7 @@ impl Input {
         };
         let mut artifacts = Vec::new();
         let mut input = Self::new(0, dir.into(), index.object().clone(), 0);
-        input.member.range_sha256 = verify(dir, &index, &r, &mut artifacts, true)?;
+        input.member.range_sha256 = verify(dir, &index, &r, &mut artifacts, Some(actual))?;
         input.member.source_sha256 = index.source_sha256();
         input.count = index.packets();
         input.pin = input.pin_json(
@@ -132,7 +133,7 @@ impl Input {
                     return Err(bad("export_source"));
                 }
                 // Chain::resolve already verified every file against the committed receipt.
-                input.member.range_sha256 = verify(dir, &index, &r, &mut artifacts, false)?;
+                input.member.range_sha256 = verify(dir, &index, &r, &mut artifacts, None)?;
                 artifacts.push(artifact(RECEIPT, sha256::digest(ingest.as_bytes())));
                 input.member.source_sha256 = index.source_sha256();
                 input.count = index.packets();
@@ -193,7 +194,7 @@ fn verify(
     index: &RangeIndex,
     r: &Receipt<'_>,
     artifacts: &mut Vec<Json>,
-    standalone: bool,
+    standalone_range: Option<[u8; 32]>,
 ) -> Result<[u8; 32]> {
     if r.raw("object")? != index.object().json().encode()
         || r.raw("format_revision")? != FORMAT_REVISION.to_string()
@@ -233,9 +234,18 @@ fn verify(
         let path = dir.join(name);
         if r.string(&format!("outputs.{i}.name"))? != name
             || !path.symlink_metadata()?.file_type().is_file()
-            || (standalone && digest(&path)? != (length, hash))
         {
             return Err(bad("export_artifact"));
+        }
+        if let Some(actual) = standalone_range {
+            let observed = if name == RANGE_INDEX {
+                (path.metadata()?.len(), actual)
+            } else {
+                digest(&path)?
+            };
+            if observed != (length, hash) {
+                return Err(bad("export_artifact"));
+            }
         }
         if name == RANGE_INDEX {
             range_hash = Some(hash);

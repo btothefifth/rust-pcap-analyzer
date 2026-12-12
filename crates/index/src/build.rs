@@ -23,12 +23,12 @@
 pub(crate) mod member;
 use crate::chain::declaration::InterfaceMap;
 use crate::community_id::{icmp_ports, Ports};
-use crate::config::{IndexCodec, IndexConfig, IndexEncoder};
+use crate::config::{IndexCodec, IndexConfig, IndexEncoder, TcpPolicy};
 use crate::ledger::{End, Ledger, Outcome, Session, Unit};
 use crate::partition::Partition;
 use crate::range::{RangeIndex, RangeWriter};
 use crate::receipt::Receipt;
-use crate::sort::{Charged, DiskBudget, ExternalSort};
+use crate::sort::{Charged, DiskBudget, ExternalSort, KeySort};
 use member::Rotation;
 use pcap_evidence_core::capture::{CaptureReader, HashReader};
 use pcap_evidence_core::codec::Decoder;
@@ -101,16 +101,31 @@ const SESSION_COUNTS: [&str; 5] = [
 
 /// The longest reason or detail an unassigned frame carries.
 const MAX_REASON: usize = 4096;
-/// Known limits of what the index decides, carried by every receipt.
-const LIMITATIONS: [&str; 7] = [
-    "tcp_late_syn_after_data_not_rechecked",
-    "tcp_segments_beyond_the_span_of_the_extent_unassigned",
-    "tcp_reuse_within_an_extent_ambiguous",
-    "tcp_clock_reversal_not_reconciled",
-    "tcp_tuples_also_end_after_idle_frames",
-    "ip_protocols_without_ports_unassigned",
-    "application_probe_is_advisory",
-];
+fn limitations(config: &IndexConfig) -> Json {
+    let tcp: &[&str] = match config.tcp_policy {
+        TcpPolicy::Tracker => &[
+            "tcp_tracker_fixed_span",
+            "tcp_generations_retained_until_boundary",
+            "tcp_late_syn_displacement_refuses_run",
+        ],
+        TcpPolicy::Frontier => &[
+            "tcp_late_syn_after_data_not_rechecked",
+            "tcp_segments_beyond_the_span_of_the_extent_unassigned",
+            "tcp_reuse_within_an_extent_ambiguous",
+            "tcp_clock_reversal_not_reconciled",
+            "tcp_tuples_also_end_after_idle_frames",
+        ],
+    };
+    Json::array(
+        tcp.iter()
+            .copied()
+            .chain([
+                "ip_protocols_without_ports_unassigned",
+                "application_probe_is_advisory",
+            ])
+            .map(Json::from),
+    )
+}
 
 /// What a build published, or found already published.
 #[derive(Debug)]
@@ -393,7 +408,7 @@ fn verify_run(directory: &Path, source: &Path, root: &Path, config: &IndexConfig
     expect("object", config.object.json())?;
     expect("capture_point", capture_point_json(config)?)?;
     expect("profile", config.profile_json()?)?;
-    expect("limitations", Json::array(LIMITATIONS.map(Json::from)))?;
+    expect("limitations", limitations(config))?;
 
     let (bytes, digest) = hash_source(source, config.max_source_bytes)?;
     check_binding(root, config, bytes, &digest)?;
@@ -793,7 +808,7 @@ fn pass(
             || Ledger::new(config),
             |c| std::mem::replace(&mut c.ledger, Ledger::new(config)),
         ),
-        rows: ExternalSort::new(&sort, "rows", memory, &budget),
+        rows: KeySort::new(&sort, "rows", memory, &budget),
         unassigned: ExternalSort::new(&sort, "unassigned", memory, &budget),
         sessions: ExternalSort::new(&sort, "sessions", memory, &budget),
         policy: config.checksum_policy,
@@ -901,7 +916,7 @@ fn pass(
     }
     // The assigned frames in frame order, for the partition check. The
     // session sorts are done, so this sort has their memory.
-    let mut check = ExternalSort::new(&sort, "check", 2 * memory, &budget);
+    let mut check = KeySort::new(&sort, "check", 2 * memory, &budget);
     let frames = File::open(out.join(SESSION_FRAMES))?;
     if Some(frames.metadata()?.len()) != assigned.checked_mul(8) {
         return Err(Error::new(
@@ -915,7 +930,7 @@ fn pass(
     let mut frame = [0u8; 8];
     for _ in 0..assigned {
         frames.read_exact(&mut frame)?;
-        check.push(u128::from(u64::from_le_bytes(frame)), Vec::new())?;
+        check.push(u128::from(u64::from_le_bytes(frame)))?;
     }
     let mut check = check.finish()?;
     let mut index = RangeIndex::open(&out.join(RANGE_INDEX), config.max_metadata_records)?;
@@ -980,7 +995,7 @@ fn pass(
             ),
         ),
         ("frames", frames_json(assigned, unassigned)),
-        ("limitations", Json::array(LIMITATIONS.map(Json::from))),
+        ("limitations", limitations(config)),
     ]);
     let mut file = Charged::create(&out.join(RECEIPT), &budget)?;
     file.write_all(receipt.encode().as_bytes())?;
@@ -1165,7 +1180,7 @@ fn write_sessions(
     out: &Path,
     budget: &DiskBudget,
     sessions: ExternalSort,
-    rows: ExternalSort,
+    rows: KeySort,
     identity: &Identity,
 ) -> Result<(u64, u64)> {
     let mut sessions = sessions.finish()?;
@@ -1335,7 +1350,7 @@ struct Pass {
     interfaces: Option<InterfaceMap>,
     ledger: Ledger,
     /// `birth << 64 | frame`, one per assigned packet.
-    rows: ExternalSort,
+    rows: KeySort,
     /// `frame`, with the reason, the detail and any candidate sessions.
     unassigned: ExternalSort,
     /// `birth`, with the scope key, the predecessor and the record body.
@@ -1426,8 +1441,7 @@ impl Pass {
         match decide(&mut self.ledger, &unit)? {
             Outcome::Assigned(birth) => {
                 for (f, _) in members {
-                    self.rows
-                        .push((u128::from(birth) << 64) | u128::from(f), Vec::new())?;
+                    self.rows.push((u128::from(birth) << 64) | u128::from(f))?;
                 }
             }
             Outcome::Unassigned(reason) => {

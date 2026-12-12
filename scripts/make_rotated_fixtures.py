@@ -50,6 +50,10 @@ def sized(data):
 
 def declaration(name, files, *, apart=False):
     """Seal one chain using the little-endian capture-chain.v1 encoding."""
+    return sealed_declaration(name, (sha256(data).digest() for data in files), apart=apart)
+
+
+def sealed_declaration(name, digests, *, apart=False):
     epoch = sha256(f"rotated/{name}/{'apart' if apart else 'joined'}".encode()).digest()
     ids = [7, 8, 9] if apart else [7, 8]
     header = b"pcap-evidence.capture-chain.header.v1\0" + sized(CAPTURE_POINT.encode()) + epoch
@@ -64,12 +68,12 @@ def declaration(name, files, *, apart=False):
         ),
         members=[],
     )
-    for member, data in enumerate(files, 1):
+    for member, checksum in enumerate(digests, 1):
         targets = [7] if member == 1 else [8, 9 if apart else 7]
         obj = dict(store="local", key=f"{name}.pcap", version=f"v{member}")
         raw = b"pcap-evidence.capture-chain.member.v1\0" + pack("<I", member)
         raw += b"".join(sized(v.encode()) for v in (obj["store"], obj["key"], obj["version"]))
-        raw += b"\1" + sha256(data).digest() + pack("<I", len(targets))
+        raw += b"\1" + checksum + pack("<I", len(targets))
         mappings = []
         for i, logical in enumerate(targets):
             raw += pack("<III", 0, i, logical)
@@ -78,7 +82,7 @@ def declaration(name, files, *, apart=False):
             dict(
                 sequence=member,
                 object=obj,
-                expected_sha256=digest(data),
+                expected_sha256=checksum.hex(),
                 mappings=mappings,
                 sha256=digest(raw),
             )

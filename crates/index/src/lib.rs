@@ -21,5 +21,5 @@ pub mod receipt;
 pub mod sort;
 
 pub use build::{build, Built};
-pub use config::{IndexConfig, LedgerFull, ObjectIdentity};
+pub use config::{IndexConfig, LedgerFull, ObjectIdentity, TcpPolicy};
 pub use pcap_evidence_core::{Error, ErrorCode, Result};

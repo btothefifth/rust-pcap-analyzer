@@ -163,3 +163,33 @@ fn inspect_prints_at_most_the_packet_entries_it_is_given() {
     let error = String::from_utf8(refused.stderr).unwrap();
     assert!(error.contains("range_index_packet_entries"), "{error}");
 }
+
+#[test]
+fn tracker_option_rejects_unrecoverable_ledger_cuts_and_unknown_values() {
+    let root = scratch!("cli-tracker");
+    let source = root.join("one.pcap");
+    fs::write(&source, pcap(&connection((A, 40000), (B, 80), 7, 1))).unwrap();
+    let index = root.join("index");
+    let build = |mode, full| {
+        pcap_index(&[
+            "build",
+            text(&source),
+            text(&index),
+            "--object-key",
+            "k",
+            "--object-version",
+            "v",
+            "--tcp-policy",
+            mode,
+            "--ledger-full",
+            full,
+        ])
+    };
+    assert_eq!(build("tracker", "cut").status.code(), Some(2));
+    assert_eq!(build("typo", "fail").status.code(), Some(2));
+    let outcome = build("tracker", "fail");
+    assert!(outcome.status.success(), "{outcome:?}");
+    let receipt = String::from_utf8(outcome.stdout).unwrap();
+    assert!(receipt.contains("tcp_tracker_fixed_span"));
+    assert!(!receipt.contains("tcp_clock_reversal_not_reconciled"));
+}

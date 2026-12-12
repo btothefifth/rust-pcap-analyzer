@@ -7,16 +7,14 @@
 //! [`GenerationState`]s, so they follow the same rules as the stream and
 //! history engines. Any other tuple holds one session at a time.
 //!
-//! A tuple ends as a whole, never one generation at a time, when every
-//! session in it is idle: by packet time (where both times exist) or by
-//! frames. The tracker ignores generations past the idle horizon, so ending
-//! the whole tuple leaves every later decision unchanged; ending only some of
-//! its generations would not.
+//! Idle sweeps retire whole tuples. In tracker mode TCP generations stay
+//! available for ownership decisions if the packet clock later regresses.
+//! The generation classifier applies its idle rule at each arrival.
 mod checkpoint;
 
 use crate::build::scope_key;
 use crate::community_id::{community_id, icmp_ports, Ports};
-use crate::config::{IndexConfig, LedgerFull};
+use crate::config::{IndexConfig, LedgerFull, TcpPolicy};
 use crate::probe::ProbeState;
 use pcap_evidence_core::tcp::{
     decide, Decision, FlowKey, GenerationState, OwnershipRules, SequenceWindow,
@@ -86,10 +84,9 @@ pub struct Session {
     pub ambiguous_first_frame: Option<u64>,
     pub tcp: Option<GenerationState>,
     pub(crate) probe: ProbeState,
-    /// A SYN arrived after data in its direction. The tracker would then
-    /// re-check that data against the SYN; the ledger keeps no data and
-    /// cannot, so decisions for this session may differ from the tracker's.
+    /// A SYN arrived after data or a FIN in its direction.
     pub late_syn_after_data: bool,
+    provisional_starts: [Option<Starts>; 2],
     /// The first stream extent in this member started beyond the carried
     /// frontier in at least one direction.
     pub rotation_gap: bool,
@@ -97,6 +94,35 @@ pub struct Session {
     /// The session that a ledger cut or chain boundary ended on this tuple.
     pub predecessor: Option<u64>,
     pub end: End,
+}
+
+/// Extremes of pre-SYN extent starts in wrapping order. The fixed window
+/// keeps every start within a span of one anchor. Two spans are strictly
+/// less than half a turn, so both the order and a late SYN check are exact.
+#[derive(Clone, Copy, Debug)]
+struct Starts {
+    earliest: u32,
+    latest: u32,
+}
+
+impl Starts {
+    fn record(range: &mut Option<Self>, seq: u32) {
+        let ends = range.get_or_insert(Self {
+            earliest: seq,
+            latest: seq,
+        });
+        if (seq.wrapping_sub(ends.earliest) as i32) < 0 {
+            ends.earliest = seq;
+        } else if (seq.wrapping_sub(ends.latest) as i32) > 0 {
+            ends.latest = seq;
+        }
+    }
+
+    fn fits(self, origin: u32, span: i64) -> bool {
+        [self.earliest, self.latest]
+            .into_iter()
+            .all(|seq| i64::from(seq.wrapping_sub(origin)) <= span)
+    }
 }
 
 /// Where a transport unit went.
@@ -175,9 +201,10 @@ impl Ledger {
             rules: OwnershipRules {
                 idle_ns: c.idle_timeout_ns,
                 max_stream_span: c.max_stream_span as i64,
-                // The ledger reconstructs no stream. A session follows its
-                // connection's progress rather than a reconstruction span.
-                window: SequenceWindow::Frontier,
+                window: match c.tcp_policy {
+                    TcpPolicy::Frontier => SequenceWindow::Frontier,
+                    TcpPolicy::Tracker => SequenceWindow::Anchor,
+                },
             },
             idle_frames: c.idle_frames,
             max_sessions: c.max_sessions,
@@ -353,9 +380,11 @@ impl Ledger {
             (Some(a), Some(b)) => Some(a.max(b)),
             (a, b) => a.or(b),
         };
-        self.by_frame.insert((tuple.last_frame, id));
-        if let Some(last) = tuple.last_ns {
-            self.by_time.insert((last, id));
+        if tuple.protocol != 6 || self.rules.window == SequenceWindow::Frontier {
+            self.by_frame.insert((tuple.last_frame, id));
+            if let Some(last) = tuple.last_ns {
+                self.by_time.insert((last, id));
+            }
         }
         Ok(())
     }
@@ -401,6 +430,7 @@ impl Ledger {
                 ambiguous_first_frame: None,
                 tcp,
                 late_syn_after_data: false,
+                provisional_starts: [None; 2],
                 rotation_pending: [false; 2],
                 rotation_gap: false,
                 probe: ProbeState::default(),
@@ -429,7 +459,6 @@ impl Ledger {
                         last_ns: None,
                     },
                 );
-                self.by_frame.insert((birth, id));
                 id
             }
         };
@@ -544,8 +573,26 @@ impl Ledger {
             .tcp
             .as_mut()
             .ok_or_else(|| invariant("tcp_generation"))?;
-        if segment.syn() && !state.syn_observed()[direction] && state.extent_observed()[direction] {
-            session.late_syn_after_data = true;
+        if !state.syn_observed()[direction] {
+            let range = &mut session.provisional_starts[direction];
+            if segment.syn() {
+                if range
+                    .is_some_and(|r| !r.fits(segment.data_sequence(), self.rules.max_stream_span))
+                {
+                    return Err(Error::new(
+                        ErrorCode::SequenceAmbiguous,
+                        unit.frame,
+                        "index_tcp_late_syn_displacement",
+                        "a late SYN would displace an earlier assigned payload or FIN",
+                    ));
+                }
+                *range = None;
+                session.late_syn_after_data |= state.extent_observed()[direction];
+            } else if self.rules.window == SequenceWindow::Anchor
+                && segment.contributes_stream_extent()
+            {
+                Starts::record(range, segment.data_sequence());
+            }
         }
         if session.rotation_pending[direction] && segment.contributes_stream_extent() {
             session.rotation_pending[direction] = false;

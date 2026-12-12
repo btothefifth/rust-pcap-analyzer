@@ -1,5 +1,5 @@
 //! Common index profile options for index creation and pinned readers.
-use crate::{IndexConfig, LedgerFull, Result};
+use crate::{IndexConfig, LedgerFull, Result, TcpPolicy};
 use pcap_evidence_core::{
     capture::ParseMode,
     cli::{usage, ArgCursor},
@@ -19,6 +19,13 @@ pub fn option(c: &mut IndexConfig, cursor: &mut ArgCursor, flag: &str) -> Result
                 "fail" => LedgerFull::Fail,
                 "cut" => LedgerFull::Cut,
                 _ => return Err(usage("--ledger-full takes fail or cut")),
+            }
+        }
+        "--tcp-policy" => {
+            c.tcp_policy = match cursor.text("value for --tcp-policy")?.as_str() {
+                "frontier" => TcpPolicy::Frontier,
+                "tracker" => TcpPolicy::Tracker,
+                _ => return Err(usage("--tcp-policy takes frontier or tracker")),
             }
         }
         "--idle-ns" => c.idle_timeout_ns = number(cursor, flag)?,

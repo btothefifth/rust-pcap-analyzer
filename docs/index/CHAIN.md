@@ -100,7 +100,13 @@ Decided probes retain their verdict only. Streams, fragment payloads and
 application decoder state do not cross a rotation. To decode across files,
 a reader needs the original records. The profile includes all settings
 that can change assignments, including the ledger policy and maximum open
-sessions. Completion budgets such as sort memory can change on retry.
+sessions. Under [tracker mode](CONTRACT.md#tcp-policy), each TCP direction
+with payload or a FIN and no SYN carries two additional little-endian
+`u32` sequence positions after the generation state, in direction order.
+These range endpoints allow a first SYN in a later member to check the
+earlier assignments. A declared gap or reversal at a member boundary
+still closes the prior identity. Completion budgets such as sort memory
+can change on retry.
 A checkpoint body is limited to 256 MiB and a receipt to 256 KiB. Each
 member has a separate work budget. Total retained output grows with members,
 revisions and interrupted work.

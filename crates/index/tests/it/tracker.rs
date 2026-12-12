@@ -6,8 +6,10 @@ use pcap_evidence_core::pipeline::{
     Arrival, Contexts, Decoder, Diagnostic, LayerWalk, Layered, LinkFrame, NeverEvict, OnError,
     Overflow, Packet, PacketObserver, PacketStart, TcpOutcome, Transports, WalkConfig,
 };
-use pcap_evidence_core::tcp::{Assignment, OverlapPolicy};
+use pcap_evidence_core::tcp::{Assignment, FlowResult, OverlapPolicy};
 use pcap_evidence_core::{Limits, Result};
+use pcap_evidence_index::TcpPolicy;
+use pcap_evidence_testkit::capture::Pcap;
 use pcap_evidence_testkit::scratch;
 use std::collections::BTreeMap;
 
@@ -28,19 +30,26 @@ impl PacketObserver for Owners {
         Ok(())
     }
     fn tcp_segment(&mut self, arrival: Arrival<'_>, segment: TcpOutcome) -> Result<()> {
-        match segment.assignment {
-            Some(Assignment::Assigned { flow_id, .. }) => {
-                self.flows.entry(flow_id).or_default().push(arrival.frame)
-            }
-            _ => self.unassigned.push(arrival.frame),
+        if !matches!(segment.assignment, Some(Assignment::Assigned { .. })) {
+            self.unassigned.push(arrival.frame);
         }
+        Ok(())
+    }
+    fn flow_result(&mut self, result: FlowResult) -> Result<()> {
+        self.flows
+            .insert(result.id, result.packets.iter().map(|p| p.frame).collect());
+        self.unassigned
+            .extend(result.outside_syn_span.iter().map(|p| p.frame));
         Ok(())
     }
 }
 
 /// The tracker's partition of `capture`'s TCP frames, by flow, in birth order.
 fn tracker(capture: &[u8], idle_ns: i128) -> (Vec<Vec<u64>>, Vec<u64>) {
-    let limits = Limits::default();
+    tracker_with_limits(capture, idle_ns, Limits::default())
+}
+
+fn tracker_with_limits(capture: &[u8], idle_ns: i128, limits: Limits) -> (Vec<Vec<u64>>, Vec<u64>) {
     let mut walk = LayerWalk::new(WalkConfig {
         capture: [0; 32],
         checksum_policy: pcap_evidence_core::wire::ChecksumPolicy::Observe,
@@ -69,6 +78,10 @@ fn tracker(capture: &[u8], idle_ns: i128) -> (Vec<Vec<u64>>, Vec<u64>) {
             walk.packet(&packet, &mut owners, &mut policy).unwrap();
         }
     }
+    policy
+        .finish_observing(&mut owners, |_, _, _, _| Ok(()))
+        .unwrap();
+    owners.unassigned.sort_unstable();
     let mut flows: Vec<Vec<u64>> = owners.flows.into_values().collect();
     flows.sort();
     (flows, owners.unassigned)
@@ -218,4 +231,173 @@ fn a_delayed_syn_ack_after_provisional_fins_follows_the_tracker() {
         frames.push(tcp(C, S, 1_001, data, ACK, b""));
         same_as_tracker(label, frames);
     }
+}
+
+#[test]
+fn retained_tcp_generations_obey_the_clock_at_each_arrival() {
+    let root = scratch!("tracker-idle");
+    let other = (A, 40_001);
+    let frames = [
+        tcp(C, S, 1000, 0, SYN, b""),
+        tcp(other, S, 500, 0, SYN, b""),
+        tcp(other, S, 501, 0, ACK, b""),
+        tcp(C, S, 1001, 0, PSH_ACK, b"a"),
+    ];
+    let mut cfg = config("v1");
+    cfg.idle_timeout_ns = 10_000_000_000;
+    for (label, times, expected) in [
+        ("only-frames", [1, 2, 3, 4], vec![vec![1, 4], vec![2, 3]]),
+        ("reverse", [1, 20, 21, 11], vec![vec![1, 4], vec![2, 3]]),
+        (
+            "expired",
+            [1, 20, 21, 12],
+            vec![vec![1], vec![2, 3], vec![4]],
+        ),
+    ] {
+        cfg.idle_frames = if label == "only-frames" { 1 } else { 100 };
+        let capture = Pcap::new(1).packets(&frames, |i| (times[i], 0)).bytes();
+        let (owners, rejected) = tracker(&capture, cfg.idle_timeout_ns);
+        assert_eq!(owners, expected);
+        assert!(rejected.is_empty());
+        cfg.tcp_policy = TcpPolicy::Frontier;
+        let legacy = run(&root, label, &capture, &cfg).unwrap();
+        assert_eq!(legacy.partition(), [vec![1], vec![2, 3], vec![4]]);
+        cfg.tcp_policy = TcpPolicy::Tracker;
+        let indexed = run(&root, label, &capture, &cfg).unwrap();
+        assert_ne!(legacy.built.directory, indexed.built.directory);
+        assert_eq!(indexed.partition(), owners);
+        assert!(indexed.reasons().is_empty());
+        let reused = run(&root, label, &capture, &cfg).unwrap();
+        assert_eq!(reused.built.receipt, indexed.built.receipt);
+    }
+}
+
+#[test]
+fn late_syn_displacement_refuses_publication_in_tracker_mode() {
+    let root = scratch!("late-syn");
+    let mut cfg = config("v1");
+    cfg.tcp_policy = TcpPolicy::Tracker;
+    let span = cfg.max_stream_span as u32;
+    for (label, start, bad, flags) in [
+        ("before", 10_000, 9_999, PSH_ACK),
+        ("before-fin", 10_000, 9_999, FIN_ACK),
+        ("past", 10_000, 10_001 + span, PSH_ACK),
+        ("wrap", 0, u32::MAX, PSH_ACK),
+    ] {
+        let capture = pcap(&[
+            tcp(C, S, 100, 0, SYN, b""),
+            tcp(S, C, start + 1, 101, PSH_ACK, b"r"),
+            tcp(
+                S,
+                C,
+                bad,
+                101,
+                flags,
+                if flags == FIN_ACK { b"" } else { b"x" },
+            ),
+            tcp(S, C, start.wrapping_sub(1), 101, SYN_ACK, b""),
+        ]);
+        let (flows, excluded) = tracker(&capture, cfg.idle_timeout_ns);
+        assert_eq!(flows, [vec![1, 2, 4]], "{label}");
+        assert_eq!(excluded, [3]);
+        let error = run(&root, label, &capture, &cfg).err().unwrap();
+        assert_eq!(
+            (error.field, error.offset),
+            ("index_tcp_late_syn_displacement", 4)
+        );
+        assert_nothing_published(&root.join(label));
+    }
+}
+
+#[test]
+fn a_late_syn_accepts_inclusive_wrapped_extremes_in_either_order() {
+    let root = scratch!("late-syn-edges");
+    let mut cfg = config("v1");
+    cfg.tcp_policy = TcpPolicy::Tracker;
+    let start = u32::MAX - 8;
+    let end = start.wrapping_add(cfg.max_stream_span as u32);
+    for (label, seq) in [
+        ("earliest-first", [start, end]),
+        ("latest-first", [end, start]),
+    ] {
+        let capture = pcap(&[
+            tcp(C, S, 100, 0, SYN, b""),
+            tcp(S, C, seq[0], 101, PSH_ACK, b"x"),
+            tcp(S, C, seq[1], 101, PSH_ACK, b"y"),
+            tcp(S, C, start - 1, 101, SYN_ACK, b""),
+        ]);
+        let (owners, rejected) = tracker(&capture, cfg.idle_timeout_ns);
+        assert_eq!(owners, [vec![1, 2, 3, 4]]);
+        assert!(rejected.is_empty());
+        let indexed = run(&root, label, &capture, &cfg).unwrap();
+        assert_eq!(indexed.partition(), owners);
+        assert_eq!(
+            indexed.receipt.dec_at("sessions.tcp_late_syn_after_data"),
+            1
+        );
+    }
+}
+
+#[test]
+fn fixed_span_and_rolling_frontier_are_distinct_profiles() {
+    let root = scratch!("window-policy");
+    let bytes = pcap(&[
+        tcp(C, S, 100, 0, SYN, b""),
+        tcp(C, S, 101, 0, PSH_ACK, b"abcdefgh"),
+        tcp(C, S, 109, 0, PSH_ACK, b"a"),
+        tcp(C, S, 110, 0, PSH_ACK, b"b"),
+    ]);
+    let mut cfg = config("v1");
+    cfg.max_stream_span = 8;
+    let (owners, rejected) = tracker_with_limits(
+        &bytes,
+        cfg.idle_timeout_ns,
+        Limits {
+            max_stream_span: cfg.max_stream_span,
+            ..Limits::default()
+        },
+    );
+    let frontier = run(&root, "index", &bytes, &cfg).unwrap();
+    assert_eq!(frontier.partition(), [vec![1, 2, 3, 4]]);
+    cfg.tcp_policy = TcpPolicy::Tracker;
+    let tracked = run(&root, "index", &bytes, &cfg).unwrap();
+    assert_ne!(frontier.partition(), tracked.partition());
+    assert_eq!(tracked.partition(), owners);
+    assert_eq!(
+        tracked
+            .reasons()
+            .into_iter()
+            .map(|(n, _)| n)
+            .collect::<Vec<_>>(),
+        rejected
+    );
+}
+
+#[test]
+fn tracker_retention_is_charged_and_other_protocols_still_expire() {
+    let root = scratch!("tracker-budget");
+    let mut cfg = config("v1");
+    cfg.idle_frames = 1;
+    cfg.tcp_policy = TcpPolicy::Tracker;
+    cfg.max_sessions = 2;
+    let frames = pcap(&[
+        tcp(C, S, 100, 0, SYN, b""),
+        udp(C, S, b"x"),
+        tcp(C, S, 101, 0, ACK, b""),
+        udp(C, S, b"y"),
+        tcp(C, S, 101, 0, ACK, b""),
+    ]);
+    let indexed = run(&root, "mixed", &frames, &cfg).unwrap();
+    assert_eq!(indexed.partition(), [vec![1, 3, 5], vec![2], vec![4]]);
+    assert_eq!(indexed.sessions[1].str_at("end.reason"), "idle_frames");
+    let over = pcap(&[
+        tcp(C, S, 100, 0, SYN, b""),
+        tcp((A, 40001), S, 100, 0, SYN, b""),
+        tcp((A, 40002), S, 100, 0, SYN, b""),
+    ]);
+    assert_eq!(
+        run(&root, "over", &over, &cfg).err().unwrap().field,
+        "index_sessions"
+    );
+    assert_nothing_published(&root.join("over"));
 }

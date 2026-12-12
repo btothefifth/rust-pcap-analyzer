@@ -44,6 +44,9 @@ non-packet records (default 65536), and prints the packet entries of the
   --max-sessions N          Sessions held open at once (default 262144).
   --ledger-full fail|cut    A full ledger fails the run (default) or ends the
                             least recently seen session, marked ledger_cut.
+  --tcp-policy POLICY       frontier (default) or tracker. Tracker keeps TCP
+                            generations across idle sweeps, uses a fixed span
+                            and requires --ledger-full fail.
   --idle-ns N               Packet-time idle limit (default 120000000000).
   --idle-frames N           Frame idle limit (default 100000).
   --stream-span N           Bytes a TCP segment may sit outside the sequence

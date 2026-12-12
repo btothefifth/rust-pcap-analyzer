@@ -9,6 +9,25 @@ use std::fs::File;
 use std::io::{Cursor, Read, Seek, SeekFrom};
 
 #[test]
+fn whole_index_digest_includes_header_multiple_buffers_and_terminal_seal() {
+    let root = scratch!("whole-index");
+    let capture = pcap(&vec![connection((A, 1), (B, 2), 7, 2)[0].clone(); 2051]);
+    let indexed = run(&root, "r", &capture, &config("v1")).unwrap();
+    let path = indexed.built.directory.join(RANGE_INDEX);
+    let mut bytes = std::fs::read(&path).unwrap();
+    let (index, hash) = RangeIndex::open_hashed(&path, 16).unwrap();
+    assert_eq!(index.packets(), 2051);
+    assert_eq!(hash, pcap_evidence_core::sha256::digest(&bytes));
+    *bytes.last_mut().unwrap() ^= 1;
+    let copy = root.join("bad-index");
+    std::fs::write(&copy, bytes).unwrap();
+    assert_eq!(
+        RangeIndex::open_hashed(&copy, 16).err().unwrap().field,
+        "range_index_seal"
+    );
+}
+
+#[test]
 fn every_packet_record_verifies_against_the_source_and_tampering_is_found() {
     let root = scratch!("range");
     let frames = connection((A, 1), (B, 2), 7, 2);
