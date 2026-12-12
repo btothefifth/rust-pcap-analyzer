@@ -13,7 +13,7 @@ its `decoder_version`. An object around an event (an `event` member whose id has
 schema file) is validated against that schema's `$defs/line` where it has one;
 without one, the object must carry an id of its own.
 
-The samples Rust tests pin under crates/*/tests/fixtures/schema_samples are
+The samples Rust and Python tests pin under tests/fixtures/schema_samples are
 checked the same way. Coverage is per id: every id a schema file holds must have
 at least one golden instance. The ids of SAMPLE_ONLY files (library outputs no
 CLI writes) and the ids in SAMPLE_ONLY_IDS (outputs no golden case reaches) need
@@ -44,10 +44,15 @@ ROOT = Path(__file__).resolve().parents[1]
 
 SCHEMAS = ROOT / "docs" / "schemas"
 NESTED = SCHEMAS / "nested-ids.json"
-SAMPLES = sorted(ROOT.glob("crates/*/tests/fixtures/schema_samples"))
+SAMPLES = [
+    *sorted(ROOT.glob("crates/*/tests/fixtures/schema_samples")),
+    ROOT / "tools/tests/fixtures/schema_samples",
+]
 
 # Schema id -> schema file. An object carrying the id validates against the file.
 BY_ID = {
+    "pcap-evidence.workspace-manifest.v1": "workspace-manifest.v1.schema.json",
+    "pcap-evidence.investigation-snapshot.v1": "investigation-snapshot.v1.schema.json",
     "pcap-evidence.transaction-evidence.v2": "transaction-evidence.v2.schema.json",
     "pcap-evidence.register-model.v2": "register-model.v2.schema.json",
     "pcap-evidence.evidence-ref.v1": "evidence-ref.v1.schema.json",
@@ -157,6 +162,8 @@ BY_ID = {
 }
 # Library outputs no CLI writes -> the test that pins their samples.
 SAMPLE_ONLY = {
+    "workspace-manifest.v1.schema.json": "tools/tests/test_workspace.py",
+    "investigation-snapshot.v1.schema.json": "tools/tests/test_investigation_snapshots.py",
     "capture-chain.v1.schema.json": "crates/index/src/chain/declaration/tests.rs",
     "bgp.candidate-boundary.v1.schema.json": "crates/product/tests/it/bgp_replay.rs",
     "bgp.replay-association.v2.schema.json": "crates/product/tests/it/bgp_replay.rs",
@@ -408,7 +415,7 @@ def main() -> int:
                 )
             for document in values:
                 visit(document, f"{case_name} {field}")
-    # The samples Rust tests pin are checked too; they count only for SAMPLE_ONLY.
+    # The samples that unit tests pin are checked too; they count only for SAMPLE_ONLY.
     pinned = (path for root in SAMPLES for path in sorted(root.rglob("*")))
     for path in (path for path in pinned if path.suffix in (".json", ".ndjson")):
         values, broken = documents(path.read_text())

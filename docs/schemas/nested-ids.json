@@ -279,6 +279,7 @@
   "pcap-evidence.ingest-receipt.v1": [],
   "pcap-evidence.inspect.v2": [],
   "pcap-evidence.interpretation.v1": [],
+  "pcap-evidence.investigation-snapshot.v1": [],
   "pcap-evidence.locator-mapping.v1": [],
   "pcap-evidence.member-index.v1": [],
   "pcap-evidence.modbus-alternatives.v2": [
@@ -304,5 +305,6 @@
   "pcap-evidence.transaction-evidence.v2": [
     "pcap-evidence.evidence-ref.v1"
   ],
-  "pcap-evidence.unassigned-frame.v1": []
+  "pcap-evidence.unassigned-frame.v1": [],
+  "pcap-evidence.workspace-manifest.v1": []
 }

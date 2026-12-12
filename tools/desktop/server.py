@@ -33,6 +33,9 @@ from tools.research.contract import (
 )
 
 from . import store, transactions
+from .investigation.common import Problem
+from .investigation.http import PREFIX as WORKSPACE_PREFIX
+from .investigation.http import Endpoint
 from .storage import (
     MAX_EXPORTS,
     MAX_JOBS,
@@ -50,6 +53,8 @@ WEB = ROOT / "desktop/web"
 PAGE_FILES = (
     "style.css",
     "transactions.css",
+    "investigator.css",
+    "investigator.mjs",
     "transactions.mjs",
     "witnesses.mjs",
     "app.js",
@@ -131,6 +136,7 @@ class Manager:
         self.lock = threading.RLock()
         self.research_lock = threading.Lock()
         self.budget = WorkspaceBudget(self.workspace, disk_budget)
+        self.investigation = Endpoint(self)
         self.owner = self.workspace / ".owner.lock"
         if self.owner.exists():
             raise FileExistsError("workspace owner marker exists; explicit recovery required")
@@ -437,6 +443,7 @@ class Manager:
     def close(self):
         with self.lock:
             self.closing = True
+        self.investigation.close()
         for job in list(self.children):
             self.cancel(job)
         self._reap()
@@ -671,6 +678,8 @@ class Server(ThreadingHTTPServer):
     allow_reuse_address = False
 
     def __init__(self, address, manager, research_root=ROOT):
+        if address[0] != "127.0.0.1":
+            raise ValueError("desktop server requires IPv4 loopback")
         self.manager = manager
         self.research_root = Path(research_root)
         self.token = secrets.token_urlsafe(32)
@@ -700,6 +709,8 @@ class Handler(BaseHTTPRequestHandler):
     def output(self, value, code=200, ctype="application/json"):
         raw = canonical(value) if ctype == "application/json" else value
         if len(raw) > 8 * 1024 * 1024 and ctype != "application/zip":
+            if self.path.startswith(WORKSPACE_PREFIX):
+                raise Problem("response_too_large", "response", "narrow_selection")
             raise ValueError("response byte budget")
         self.send_response(code)
         self.send_header("Content-Type", ctype)
@@ -723,16 +734,22 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         self.handle_request(True)
 
+    def refuse(self, status, message, code, action):
+        if self.path.startswith(WORKSPACE_PREFIX):
+            self.output(Problem(code, "request", action).as_dict(), status)
+        else:
+            self.output({"error": message}, status)
+
     def handle_request(self, post):
         if not self.server.requests_gate.acquire(blocking=False):
-            self.output({"error": "request concurrency budget"}, 429)
+            self.refuse(429, "request concurrency budget", "request_concurrency_limit", "retry")
             return
         try:
             expected = "127.0.0.1:" + str(self.server.server_address[1])
-            if self.headers.get("Host") != expected:
+            if self.headers.get_all("Host", []) != [expected]:
                 raise RequestDenied("invalid loopback Host")
-            origin = self.headers.get("Origin")
-            if origin and origin != self.server.origin:
+            origins = self.headers.get_all("Origin", [])
+            if origins and origins != [self.server.origin]:
                 raise RequestDenied("cross-origin request rejected")
             path = urllib.parse.urlsplit(self.path).path
             if not path.startswith("/api/"):
@@ -744,22 +761,39 @@ class Handler(BaseHTTPRequestHandler):
                 self.output((WEB / name).read_bytes(), ctype=CONTENT_TYPES[Path(name).suffix])
                 return
             supplied = self.headers.get("Authorization", "")
-            if not supplied.isascii() or not secrets.compare_digest(
-                supplied, "Bearer " + self.server.token
+            if (
+                len(self.headers.get_all("Authorization", [])) != 1
+                or not supplied.isascii()
+                or not secrets.compare_digest(supplied, "Bearer " + self.server.token)
             ):
                 raise RequestDenied("session authorization required")
+            if path.startswith(WORKSPACE_PREFIX) and (not post or self.path != path):
+                raise Problem("invalid_request", "request", "check_request")
             if post:
                 if self.headers.get("Content-Type", "").split(";")[0] != "application/json":
                     raise ValueError("JSON request required")
-                n = int(self.headers.get("Content-Length", "0"))
+                lengths = self.headers.get_all("Content-Length", [])
+                if (
+                    len(lengths) != 1
+                    or not lengths[0].isascii()
+                    or not lengths[0].isdecimal()
+                    or "Transfer-Encoding" in self.headers
+                ):
+                    raise ValueError("request body budget")
+                n = int(lengths[0])
                 limit = (
                     transactions.REQUEST_BYTES
                     if path in (transactions.BUILD, transactions.CHECK)
                     else 8 * 1024 * 1024
                 )
                 if not 0 < n <= limit:
+                    if path.startswith(WORKSPACE_PREFIX) and n > limit:
+                        raise Problem("request_too_large", "request", "reduce_request")
                     raise ValueError("request body budget")
-                data = decode_json(self.rfile.read(n))
+                raw = self.rfile.read(n)
+                if len(raw) != n:
+                    raise ValueError("incomplete request body")
+                data = decode_json(raw)
                 if not isinstance(data, dict):
                     raise ValueError("object request required")
             else:
@@ -773,20 +807,27 @@ class Handler(BaseHTTPRequestHandler):
             if value is not None:
                 self.output(value)
         except RequestDenied as e:
-            self.output({"error": str(e)}, 403)
+            self.refuse(403, str(e), "access_denied", "reopen_workbench")
+        except Problem as e:
+            self.output(e.as_dict(), 400)
         except WorkspaceStateUnavailable:
             self.output({"error": "workspace state temporarily unavailable"}, 503)
         except PermissionError:
-            self.output({"error": "local resource access temporarily unavailable"}, 503)
+            self.refuse(
+                503, "local resource access temporarily unavailable", "access_unavailable", "retry"
+            )
         except (ValueError, OSError, KeyError, sqlite3.Error) as e:
-            self.output({"error": str(e)[:320]}, 400)
+            self.refuse(400, str(e)[:320], "invalid_request", "check_request")
         finally:
             self.server.requests_gate.release()
 
     def route(self, path, d, post):
         m = self.server.manager
+        if path.startswith(WORKSPACE_PREFIX) and post:
+            return m.investigation.call(path.removeprefix(WORKSPACE_PREFIX), d)
         if path == "/api/config":
             return {
+                "workspace_available": m.investigation.bin_dir is not None,
                 "engine_available": m.engine is not None,
                 "bundle_available": m.bundle_engine is not None,
                 "register_map": m.register_map.public() if m.register_map else None,

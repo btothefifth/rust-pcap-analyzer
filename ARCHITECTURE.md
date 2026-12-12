@@ -8,6 +8,16 @@ Sinks and command-line tools sit on top. Cargo's dependency graph enforces the
 layers, and the `deps` gate of `scripts/check.py` holds the graph to the table
 below.
 
+## Local investigation
+
+The CLI and loopback server both call `tools/desktop/workspace.py`. The
+[workspace](docs/product/INVESTIGATOR.md) keeps a manifest pointer, immutable
+input generations and snapshots. The modules in `tools/desktop/investigation`
+coordinate native commands. Ingest stages a new ledger and search projection,
+views check the projection against the snapshot, and drill-down exports the
+session before running the evidence builder. The web client receives
+original packet coordinates and field values from those native reports.
+
 ## Crates
 
 ```mermaid

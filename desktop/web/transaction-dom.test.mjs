@@ -1,7 +1,7 @@
 // The desktop HTTP integration test pipes a real /api/bundles JSON response to
 // this process. Drive the same view, pagination and field clicks as app.test.mjs.
 import assert from 'node:assert/strict';
-import {transactionUI, walk} from './dom-harness.test.mjs';
+import {selectField, transactionUI, walk} from './dom-harness.test.mjs';
 
 async function response() {
   let length = 0;
@@ -12,25 +12,6 @@ async function response() {
     chunks.push(chunk);
   }
   return JSON.parse(Buffer.concat(chunks).toString('utf8'));
-}
-
-// A request and response can both contain registers. Follow the actual pager
-// until the requested role, field name and value are visible in one row.
-async function selectField(ui, role, name, value) {
-  const layer = walk(ui.roots.get('main')).find(n =>
-    n.tag === 'section' && n.textContent.includes('Decoded values'));
-  assert.ok(layer, 'missing decoded values layer');
-  for (;;) {
-    const controls = walk(layer).filter(n => n.tag === 'button');
-    const field = controls.find(n => n.className === 'tx-field' &&
-      n.textContent.startsWith(role + name) && n.textContent.includes(value));
-    if (field) return ui.click(field);
-    const next = controls.find(n => n.textContent === 'Next →');
-    assert.ok(next && !('disabled' in next.attrs), 'missing field ' + name);
-    const previous = layer.textContent;
-    await ui.click(next);
-    assert.notEqual(layer.textContent, previous, 'field pager did not advance');
-  }
 }
 
 async function checkOverlay({register_map, plain, mapped}) {
