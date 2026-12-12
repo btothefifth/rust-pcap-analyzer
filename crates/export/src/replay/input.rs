@@ -5,8 +5,8 @@ use crate::manifest::{self, kind};
 use pcap_evidence_core::{hex, publish};
 use pcap_evidence_index::{receipt::Receipt, ObjectIdentity};
 
-pub(super) type Position = (u32, u64);
-pub(super) struct Frame {
+pub type Position = (u32, u64);
+pub struct Frame {
     pub origin: J,
     pub at: Position,
     pub scope: Digest,
@@ -14,14 +14,14 @@ pub(super) struct Frame {
     pub physical: u32,
     pub replay: ReplayFrame,
 }
-pub(super) struct Boundary {
+pub struct Boundary {
     pub at: Position,
     pub scope: Digest,
     pub reason: String,
     pub row: J,
 }
 
-pub(super) struct Input {
+pub struct Input {
     pub bytes: Vec<u8>,
     pub frames: Vec<Frame>,
     pub boundaries: Vec<Boundary>,
@@ -128,7 +128,7 @@ fn boundary(r: &Receipt<'_>) -> Result<Boundary> {
     })
 }
 
-pub(super) fn read(dir: &Path, snapshot: Option<Digest>, limits: &Limits) -> Result<Input> {
+pub fn read(dir: &Path, snapshot: Option<Digest>, limits: &Limits) -> Result<Input> {
     let marker = dir.join(manifest::MARKER);
     if !marker.try_exists()? {
         return Err(bad("export_not_committed"));

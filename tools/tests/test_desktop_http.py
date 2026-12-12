@@ -1,10 +1,13 @@
-"""Real local HTTP and process integration tests (independent container mode)."""
+"""Local HTTP, container worker and native transaction-to-DOM integration tests."""
 
 import copy
+import hashlib
 import http.client
 import json
 import os
 import re
+import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -13,6 +16,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from scripts.product_fixtures import packet, pcap
+from tools.desktop import transactions
 from tools.desktop.server import (
     STATIC,
     WEB,
@@ -21,9 +25,42 @@ from tools.desktop.server import (
     WorkspaceStateUnavailable,
     read_workspace_state,
 )
-from tools.research.adapters import container_normalize
+from tools.evidence import citations
+from tools.research.adapters import container_normalize, execute
 from tools.research.bundle import verify
 from tools.research.contract import read_json
+from tools.tests import ROOT
+from tools.tests.native import require_binary
+
+# Only replace the binary launch prefix. Exercise the owned-process cap and the
+# actual temporary request file on all platforms.
+BUNDLE_STUB = """
+import hashlib, json, pathlib, sys
+args = sys.argv[1:]
+def fail(code, field):
+    print(json.dumps({"error":{"code":code,"field":field,"detail":args[1]}}), file=sys.stderr)
+    sys.exit(2)
+actual = hashlib.sha256(pathlib.Path(args[1]).read_bytes()).hexdigest()
+if actual != args[args.index("--source-sha256")+1]:
+    fail("source_mismatch","source_sha256")
+if args[0] == "build":
+    print(json.dumps({"bundles":[{
+        "schema":"pcap-evidence.transaction-evidence.v1", "bundle_sha256":"a"*64,
+        "payload_bytes_omitted":"--omit-payload" in args, "packets":[]
+    }]}))
+else:
+    row = json.loads(pathlib.Path(args[args.index("--request")+1]).read_bytes())
+    assert set(row) == {"bundle_sha256","bases","references","claims"}
+    claim = row["claims"][0]
+    assert claim["asserted_value"] == 0xabcd
+    assert row["references"] == [claim["reference"]]
+    print(json.dumps({"results":[{
+        "reference":claim["reference"], "basis":row["bases"][0],
+        "outcome":"verified", "reason":"match"
+    }]}))
+    if row["bundle_sha256"] == "f"*64:
+        fail("limit_exceeded","references_per_request")
+"""
 
 
 class HttpTests(unittest.TestCase):
@@ -66,9 +103,9 @@ class HttpTests(unittest.TestCase):
         conn.close()
         return result
 
-    def job(self):
+    def job(self, capture="test.pcap"):
         status, data = self.request(
-            "/api/start", dict(capture="test.pcap", mode="container", profile="ics-full")
+            "/api/start", dict(capture=capture, mode="container", profile="ics-full")
         )
         self.assertEqual(status, 200)
         job = data["id"]
@@ -86,6 +123,240 @@ class HttpTests(unittest.TestCase):
             time.sleep(0.02)
         self.assertEqual(data["state"], "complete")
         return job
+
+    def test_bundle_engine_uses_explicit_path_or_sibling_only(self):
+        engine = self.root / "pcap-evidence"
+        self.assertIsNone(transactions.configure(None, None))
+        self.assertIsNone(transactions.configure(engine, None))
+        sibling = engine.with_name("pcap-bundle.exe" if os.name == "nt" else "pcap-bundle")
+        sibling.touch(mode=0o700)
+        self.assertEqual(transactions.configure(engine, None), sibling)
+        self.assertEqual(
+            transactions.configure(engine, sys.executable), Path(sys.executable).resolve()
+        )
+
+    def bundle_job(self, capture="test.pcap", binary=None):
+        self.manager.disk_budget = 4 << 20
+        self.manager.budget.limit = self.manager.disk_budget
+        job = self.job(capture)
+        self.manager.bundle_engine = binary or Path(sys.executable)
+        return job
+
+    def test_bundle_native_split_fields_conflict_and_claim_verification(self):
+        engine = require_binary(self, "pcap-bundle.exe" if os.name == "nt" else "pcap-bundle")
+
+        def inspect(job, mode):
+            options = dict(job=job, payload_bytes_omitted=mode == "omitted")
+            status, reply = self.request("/api/bundles", options, raw=True)
+            self.assertEqual(status, 200, reply[:320])
+            # Feed the exact authenticated HTTP response into the workbench's
+            # DOM harness. No replacement field names or synthetic spans.
+            rendered = subprocess.run(
+                ["node", "desktop/web/transaction-dom.test.mjs", mode],
+                cwd=ROOT,
+                input=reply,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                timeout=15,
+                check=False,
+            )
+            self.assertEqual(rendered.returncode, 0, rendered.stdout[-2000:])
+            (bundle,) = json.loads(reply)["bundles"]
+            return bundle
+
+        def load(name, mode):
+            capture = name + ".pcap"
+            fixture = ROOT / "fixtures" / "semantics" / capture
+            (self.captures / capture).write_bytes(fixture.read_bytes())
+            job = self.bundle_job(capture, engine)
+            return job, inspect(job, mode)
+
+        def highlights(bundle, item):
+            spans = {ref["sha256"]: ref for ref in bundle["references"]}
+            packets = {p["frame"]: bytes.fromhex(p["hex"]) for p in bundle["packets"]}
+            selected = []
+            for digest in item["witnesses"]:
+                ref = spans[digest]
+                self.assertEqual((ref["type"], ref["member"]), ("span", 0))
+                frame, start = ref["frame"], ref["packet_offset"]
+                selected.append((frame, start, packets[frame][start : start + ref["length"]].hex()))
+            return selected
+
+        job, bundle = load("modbus_fc23_split", "modbus")
+        omitted = inspect(job, "omitted")
+        self.assertTrue(all(p["hex"] is None for p in omitted["packets"]))
+        fields = {f["value"]: f for f in bundle["fields"]}
+        self.assertEqual(highlights(bundle, fields[0xABCD]), [("4", 62, "ab"), ("5", 54, "cd")])
+        self.assertEqual(highlights(bundle, fields[0x1234]), [("6", 63, "12"), ("7", 54, "34")])
+        summary = {
+            "claims": [
+                {"text": "The start address is zero.", "references": [fields[0xABCD]["reference"]]}
+            ]
+        }
+        cited = citations.resolve(bundle, summary)
+        self.assertTrue(cited["citations_resolved"])
+        self.assertNotIn("verified", json.dumps(cited))
+        # Packet bytes are absent but a complete two-byte field remains invertible.
+        for captured in bundle["packets"]:
+            self.assertNotIn(captured["hex"][108:], json.dumps(omitted))
+        (span_id,) = fields[0x5678]["witnesses"]
+        span = next(r for r in omitted["references"] if r["sha256"] == span_id)
+        matches = [
+            n
+            for n in range(65536)
+            if hashlib.sha256(n.to_bytes(2, "big")).hexdigest() == span["bytes_sha256"]
+        ]
+        self.assertEqual(matches, [0x5678])
+        bases = ["stored_bundle", "source_records", "reproduced_derivation"]
+        claim = dict(reference=fields[0xABCD]["reference"], asserted_status="observed")
+        for value, expected in [(0xABCD, "verified"), (0xABCE, "contradicted")]:
+            check = dict(
+                job=job,
+                bundle_sha256=bundle["bundle_sha256"],
+                bases=bases,
+                claims=[dict(claim, asserted_value=value)],
+            )
+            status, answer = self.request("/api/bundles/check", check)
+            self.assertEqual(status, 200, answer)
+            self.assertCountEqual(
+                [(row["basis"], row["outcome"]) for row in answer["results"]],
+                [(basis, expected) for basis in bases],
+            )
+
+        _, conflict = load("dnp3_split_conflict", "conflict")
+        (region,) = [r for r in conflict["observations"] if r["status"] == "conflicting"]
+        self.assertEqual(highlights(conflict, region), [("6", 62, "b7"), ("7", 62, "b6")])
+        self.assertFalse(any(f["role"] == "response" for f in conflict["fields"]))
+        self.assertEqual(conflict["undecoded"][0]["reason"], "conflicting_capture_bytes")
+        load("dnp3_split_gap", "gap")
+        job, duplicate = load("dnp3_split_valid", "duplicate")
+        check = dict(
+            job=job,
+            bundle_sha256=duplicate["bundle_sha256"],
+            bases=bases,
+            references=[duplicate["pairing"]["reference"]],
+        )
+        status, answer = self.request("/api/bundles/check", check)
+        self.assertEqual(status, 200, answer)
+        self.assertCountEqual(
+            [(row["basis"], row["outcome"]) for row in answer["results"]],
+            [(basis, "verified") for basis in bases],
+        )
+        check["references"].append("e" * 64)
+        status, answer = self.request("/api/bundles/check", check)
+        self.assertEqual(status, 400)
+        self.assertEqual(set(answer), {"error"})
+
+    def test_bundle_and_typed_check_use_the_completed_jobs_bound_source(self):
+        job = self.bundle_job()
+        self.assertTrue(self.request("/api/config")[1]["bundle_available"])
+        stub = self.root / "stub.py"
+        stub.write_text(BUNDLE_STUB, encoding="utf-8")
+        commands = []
+
+        def launch(command, **kwargs):
+            commands.append(command)
+            return execute([command[0], "-B", str(stub), *command[1:]], **kwargs)
+
+        claim = {"reference": "c" * 64, "asserted_value": 0xABCD, "asserted_status": "observed"}
+        with patch("tools.desktop.transactions.execute", side_effect=launch):
+            for omit in (True, False):
+                data = {"job": job, "payload_bytes_omitted": omit}
+                status, result = self.request("/api/bundles", data)
+                self.assertEqual(status, 200, result)
+                row = result["bundles"][0]
+                self.assertIs(row["payload_bytes_omitted"], omit)
+                self.assertEqual(commands[-1][2], str(self.source.resolve()))
+                self.assertEqual("--omit-payload" in commands[-1], omit)
+                checks = dict(
+                    data,
+                    bundle_sha256=row["bundle_sha256"],
+                    bases=["source_records"],
+                    claims=[claim],
+                    references=[claim["reference"]],
+                )
+                status, result = self.request("/api/bundles/check", checks)
+                self.assertEqual(status, 200, result)
+                self.assertEqual(result["results"][0]["outcome"], "verified")
+                self.assertEqual("--omit-payload" in commands[-1], omit)
+                request_path = Path(commands[-1][-1])
+                self.assertEqual(request_path.parent, self.manager.path(job))
+                self.assertFalse(request_path.exists())
+            # A failed verifier might have emitted a prefix. Never send it to the caller.
+            checks["bundle_sha256"] = "f" * 64
+            self.assertEqual(
+                self.request("/api/bundles/check", checks),
+                (400, {"error": "limit_exceeded (references_per_request)"}),
+            )
+            self.assertFalse(Path(commands[-1][-1]).exists())
+            self.assertFalse(self.manager.budget.reservations)
+            with patch("tools.desktop.transactions.OUTPUT_BYTES", 32):
+                self.assertEqual(
+                    self.request("/api/bundles", data),
+                    (400, {"error": "bundle engine output_limit"}),
+                )
+            # Same length, different bytes. The producer receives the job's original hash.
+            changed = bytearray(self.source.read_bytes())
+            changed[-1] ^= 1
+            self.source.write_bytes(changed)
+            self.assertEqual(
+                self.request("/api/bundles", data),
+                (400, {"error": "source_mismatch (source_sha256)"}),
+            )
+
+    def test_bundle_rejects_unbound_jobs_and_untyped_or_oversized_requests(self):
+        job = self.bundle_job()
+        build = "/api/bundles"
+        check = build + "/check"
+        data = {"job": job}
+        claims = dict(data, bundle_sha256="a" * 64)
+        with patch("tools.desktop.transactions.execute") as launch:
+            self.assertEqual(self.request(build, data, auth=False)[0], 403)
+            self.assertEqual(
+                self.request(build, data, headers={"Origin": "https://other.invalid"})[0], 403
+            )
+            self.assertEqual(self.request(build + "?job=" + job)[0], 400)
+            for path, body in [
+                (build, dict(data, capture="test.pcap")),
+                (build, dict(data, payload_bytes_omitted=1)),
+                (check, dict(claims, request="../file")),
+                (check, dict(claims, bases=["other"])),
+                (check, dict(claims, references=["invalid"])),
+                (check, dict(claims, claims=["free text"])),
+                (
+                    check,
+                    dict(
+                        claims,
+                        claims=[
+                            {
+                                "reference": "c" * 64,
+                                "asserted_value": [],
+                                "asserted_status": "observed",
+                            }
+                        ],
+                    ),
+                ),
+            ]:
+                self.assertEqual(self.request(path, body)[0], 400, body)
+            self.assertEqual(
+                self.request(check, claims, headers={"Content-Length": str((1 << 20) + 1)}),
+                (400, {"error": "request body budget"}),
+            )
+            with patch.object(self.manager, "status", return_value={"state": "running"}):
+                self.assertEqual(self.request(build, data)[0], 400)
+            with patch("tools.desktop.transactions.SOURCE_BYTES", 1):
+                self.assertEqual(
+                    self.request(build, data), (400, {"error": "bundle source byte budget"})
+                )
+            with self.manager.research_lock:
+                self.assertEqual(self.request(build, data)[0], 400)
+            with patch.object(self.manager.budget, "limit", 1):
+                self.assertEqual(self.request(check, claims)[0], 400)
+            self.assertFalse(list(self.manager.path(job).glob("check-*.json")))
+            self.manager.bundle_engine = None
+            self.assertEqual(self.request(build, data)[0], 400)
+            launch.assert_not_called()
+        self.assertFalse(self.manager.budget.reservations)
 
     def test_missing_token_denied(self):
         self.assertEqual(self.request("/api/config", auth=False)[0], 403)
@@ -120,6 +391,7 @@ class HttpTests(unittest.TestCase):
         status, v = self.request("/api/config")
         self.assertEqual(status, 200)
         self.assertFalse(v["engine_available"])
+        self.assertFalse(v["bundle_available"])
 
     def test_traversal_rejected(self):
         self.assertEqual(
@@ -273,7 +545,7 @@ class HttpTests(unittest.TestCase):
     def test_every_file_the_page_refers_to_is_served(self):
         page = (WEB / "index.html").read_text(encoding="utf-8")
         referenced = set(re.findall(r'(?:src|href)="([^"]+)"', page))
-        self.assertEqual(referenced, {"/app.js", "/style.css"})
+        self.assertEqual(referenced, {"/app.js", "/style.css", "/transactions.css"})
         for name in STATIC.values():
             if name.endswith((".js", ".mjs")):
                 source = (WEB / name).read_text(encoding="utf-8")

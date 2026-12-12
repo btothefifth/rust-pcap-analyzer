@@ -1,0 +1,103 @@
+# Transaction evidence
+
+Build the native engine with `cargo build -p pcap-evidence-bundle --locked --offline`.
+The desktop looks for `pcap-bundle` beside the packet engine. Set
+`--bundle-engine PATH` to select another trusted executable. Open **Transactions**
+on a completed local job. Select a field to see its contributing packets,
+including duplicates, and check the selection against the source or decoder.
+
+## Reproduce a field
+
+```sh
+pcap-bundle build fixtures/semantics/modbus_fc23_split.pcap > result.json
+python3 - <<'PY'
+import json
+b = json.load(open("result.json"))["bundles"][0]
+f = next(row for row in b["fields"] if row["name"] == "read_start_zero_based")
+with open("request.json", "w") as out:
+    json.dump(dict(bundle_sha256=b["bundle_sha256"],
+                   bases=["stored_bundle", "source_records", "reproduced_derivation"],
+                   claims=[dict(reference=f["reference"], asserted_value=43981,
+                                asserted_status="observed")]), out)
+PY
+pcap-bundle check fixtures/semantics/modbus_fc23_split.pcap --request request.json
+```
+
+Both commands accept `--source-sha256 HEX` for a pinned local source,
+`--snapshot HEX` for the investigation selection and `--omit-payload`.
+Use identical settings when checking. The CLI reconstructs the stored selection
+from its immutable input. To compare a different copy of the source, supply
+`--source 0 FILE` to check. A library caller can retain the immutable
+`Bundle` returned by `capture` or `replay` and call `verify::check` even
+after a source disappears.
+
+For a [committed export](../export/CONTRACT.md), replace the input path with the
+export directory, add `--export` and repeat `--index MEMBER RANGE_INDEX` for
+each original member. Supply `--source MEMBER FILE` for each original file
+to check. The original indexes provide record lengths and interpreting blocks.
+The export manifest pins their identities. Replay uses logical interfaces,
+cuts and pairing epochs before decoding. A snapshot-bound export requires the
+same snapshot digest.
+
+## Reading a bundle
+
+The [transaction schema](../schemas/transaction-evidence.v1.schema.json) and
+[reference schema](../schemas/evidence-ref.v1.schema.json) describe four layers.
+
+1. Observations cover the candidate's TCP generation in each direction.
+   The builder compares bytes at every overlap and splits at changes of
+   agreement. Each alternative retains a packet reference. Gaps contain
+   no invented bytes. Adjacent sequence observations support the gap's
+   derivation. A snapped record attributed to the generation can mark a
+   truncated unit. Its reference locates the retained packet, and its
+   declared extent describes possible loss.
+2. Modbus and DNP3 reports supply the field ranges. The builder projects
+   those ranges through their packet spans, with exact subranges even for
+   retransmissions. Undecoded ranges have a reason instead of a value.
+3. Pairing is a candidate association. Read addresses depend on both the
+   paired request and the register ordinal. Write addresses depend on the
+   request alone. An unverified boundary remains conditional. The presence
+   of a write or an acknowledgment cannot establish a device effect.
+4. Interpretations are empty without a separate operator model.
+
+Reference IDs hash the domain-separated binary format in
+`crates/bundle/src/reference/codec.rs`. A span binds the original object or
+local capture, record, frame, packet range and bytes. A derivation binds
+the ordered inputs, parameters, producer, profile and output digest.
+The selection digest also binds the snapshot and omission mode.
+
+## What each check establishes
+
+The request can name `references` by digest, supply typed `claims`, or
+omit both to select all references. Each result names one basis.
+
+- `stored_bundle` (default) checks membership, reference integrity and
+  equality of any asserted value and status.
+- `source_records` verifies the entire original record, its interpreting
+  blocks and the selected bytes. A different timestamp alone contradicts
+  the record hash. An absent object or failed read is unavailable. An
+  unexpectedly short source contradicts the recorded extent.
+- `reproduced_derivation` runs a fresh snapshot and compares the named
+  recipe's output. A standalone span has no derivation. A missing producer
+  or model is unavailable.
+
+Resolution is atomic on malformed references and limit errors. Each check
+allows depth 32, 4,096 references, 16,384 input edges, 16 simultaneous
+witnesses per range, 256 distinct derivations, 64 MiB of source reads and
+64 MiB of producer input. Shared dependencies are checked once. The builder
+accepts up to 65,536 packets in 64 MiB, the request up to 1 MiB and the
+rendered CLI output up to 16 MiB. Desktop responses have an 8 MiB ceiling.
+The HTTP integration tests require Node and the debug native executable.
+
+## Disclosure and citations
+
+The omission setting removes packet hex. Decoded values, register addresses,
+timing, lengths, packet coordinates and hashes remain. A short field can be
+recovered by hashing every possible value. Decide locally whether an output
+may leave the machine.
+
+For optional summaries, `tools.evidence.citations.resolve(bundle, summary)`
+checks references against a trusted bundle. Pass claims with `text` and
+`references` or a Bedrock response with `evidence://` digest locations.
+The result identifies the selected bundle, missing references and uncovered
+text spans. Resolving citations says nothing about the truth of a summary.

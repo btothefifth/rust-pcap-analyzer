@@ -16,6 +16,8 @@ results can be checked against the source capture.
 - **`pcap-index`** indexes a capture or declared rotation. **`pcap-session`**
   [exports and replays selected sessions](docs/export/CONTRACT.md), preserving
   each field’s original packet locations.
+- **`pcap-bundle`** [traces transaction fields](docs/bundle/CONTRACT.md) to
+  their original bytes and checks typed claims against selected evidence.
 - **`pcap-search`** [searches committed sessions](docs/search/CONTRACT.md)
   across files and exports the matching records from a pinned revision.
 - **`pcap-depth`**, in `crates/product`, adds bounded offline

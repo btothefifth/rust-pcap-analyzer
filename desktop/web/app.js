@@ -19,6 +19,7 @@ async function init() {
     return;
   }
   const c = await api('config');
+  S.bundleAvailable = c.bundle_available === true;
   $('#mode').value = c.engine_available ? 'rust' : 'container';
   $('#mode option[value="rust"]').disabled = !c.engine_available;
   if (c.research_catalog_available === false) hideView('Case catalog');

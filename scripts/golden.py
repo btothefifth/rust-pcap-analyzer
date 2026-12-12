@@ -458,6 +458,34 @@ def collect() -> dict[str, dict]:
         )
         cases["product/registry"] = run("pcap-product", ["registry"], scrub)
 
+        for label in (
+            "modbus_fc23_split",
+            "dnp3_split_valid",
+            "dnp3_split_conflict",
+            "dnp3_split_gap",
+        ):
+            source = f"fixtures/semantics/{label}.pcap"
+            entry = run("pcap-bundle", ["build", source], scrub)
+            cases["bundle/" + label] = entry
+            if label == "modbus_fc23_split":
+                cases["bundle/omitted"] = run(
+                    "pcap-bundle", ["build", source, "--omit-payload"], scrub
+                )
+                request = scratch / "request.json"
+                request.write_text(
+                    json.dumps(
+                        {
+                            "bundle_sha256": json.loads(entry["stdout"])["bundles"][0][
+                                "bundle_sha256"
+                            ],
+                            "bases": ["stored_bundle", "source_records", "reproduced_derivation"],
+                        }
+                    )
+                )
+                cases["bundle/check"] = run(
+                    "pcap-bundle", ["check", source, "--request", str(request)], scrub
+                )
+
         for capture in core + history:
             name = case_name(capture)
             root = scratch / "index" / name

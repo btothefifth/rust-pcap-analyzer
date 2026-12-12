@@ -47,4 +47,4 @@ pub mod selection;
 mod manifest;
 pub use manifest::{export_session, retrieval_plan};
 mod replay;
-pub use replay::replay_session;
+pub use replay::{input as replay_input, replay_session};

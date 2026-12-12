@@ -34,7 +34,7 @@ impl<'a> Receipt<'a> {
         Self::parse_object(text, None)
     }
 
-    pub(crate) fn declaration(text: &'a str, max_values: usize) -> Result<Self> {
+    pub fn declaration(text: &'a str, max_values: usize) -> Result<Self> {
         Self::parse_object(text, Some(max_values))
     }
 
