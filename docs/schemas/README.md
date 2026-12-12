@@ -20,6 +20,10 @@ around the event (`event`, `previous_sha256`, `event_sha256`).
 | `history-summary.v2.schema.json` | `pcap-evidence.history-summary.v2` | `pcap-history build`, `recover`, `verify` |
 | `history-generations.v2.schema.json` | `pcap-evidence.history-generations.v2` | `pcap-history generations` |
 | `history-range.v2.schema.json` | `pcap-evidence.history-range.v2` | `pcap-history range` |
+| `ingest-receipt.v1.schema.json` | `pcap-evidence.ingest-receipt.v1` | `pcap-index build` receipt |
+| `session-record.v1.schema.json` | `pcap-evidence.session-record.v1` | `pcap-index build` `sessions.ndjson` lines |
+| `unassigned-frame.v1.schema.json` | `pcap-evidence.unassigned-frame.v1` | `pcap-index build` `unassigned-frames.ndjson` lines |
+| `range-index.v1.schema.json` | `pcap-evidence.range-index.v1` | `pcap-index inspect` |
 | `product-framing.v2.schema.json` | `decoder_version` `product-framing/2` (no `schema` member) | product framing in `network.observed` data |
 | `bgp.association.schema.json` | `pcap-evidence.bgp.association.v5`, `.v6` | BGP association reports (v5: no route-evidence internal input; v6: route evidence on both sides) |
 | `bgp.association.v7.schema.json` | `pcap-evidence.bgp.association.v7` | BGP association evidence reports |

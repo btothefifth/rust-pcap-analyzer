@@ -1,0 +1,218 @@
+/* The job toolbar and counts belong to one run. The investigator view has
+   its own input controls and labels its evidence with the snapshot instead. */
+.shell:has(#investigator) :is(.toolbar, .stats, .identity, #footer-source),
+.shell:has(#investigator) #notice:not(.error) {
+  display: none;
+}
+
+.shell:has(#investigator) .workbench {
+  padding-top: 18px;
+}
+
+#investigator,
+.ws-record {
+  overflow-wrap: anywhere;
+  font-size: 12px;
+}
+
+.ws-section,
+.ws-pin,
+.ws-selection {
+  padding: 12px 18px;
+  border-bottom: 1px solid var(--line);
+}
+
+.ws-pin {
+  color: #c8d4ee;
+  background: var(--panel2);
+  font-size: 11px;
+}
+
+.ws-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr));
+  gap: 10px;
+  margin: 5px 0 10px;
+}
+
+.ws-grid input,
+.ws-grid select {
+  color: var(--text);
+  width: 100%;
+  font-size: 13px;
+}
+
+.ws-grid input::placeholder {
+  color: var(--muted);
+}
+
+.ws-actions,
+.ws-result {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.ws-actions:not(:empty) {
+  margin: 12px 0;
+}
+
+.ws-actions {
+  padding-inline: 0;
+  justify-content: flex-start;
+}
+
+#investigator > div > .ws-actions {
+  padding-inline: 18px;
+}
+
+.ws-actions button,
+.ws-result button {
+  padding: 6px 10px;
+  font-size: 12px;
+}
+
+.ws-actions .primary {
+  margin-left: auto;
+}
+
+.ws-message {
+  margin: 0 0 8px;
+  color: var(--green);
+}
+
+.ws-error {
+  display: block;
+  padding: 10px 12px;
+  border-left: 3px solid #ffa2a2;
+  background: #351e25;
+  color: #ffc4c4;
+}
+
+#investigator summary {
+  cursor: pointer;
+  color: var(--accent);
+}
+
+.ws-result {
+  padding: 10px 18px;
+  border-bottom: 1px solid var(--line);
+}
+
+.ws-result small {
+  display: block;
+}
+
+.ws-result code,
+.ws-record {
+  color: #c8d4ee;
+}
+
+@media (min-width: 901px) {
+  .rail {
+    overflow-y: auto;
+  }
+}
+
+/* Quality rows show occurrence counts separately from sequence or record bytes. */
+.quality-stats {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 152px), 1fr));
+  gap: 8px;
+  margin: 10px 0;
+}
+
+.quality-stats .stat {
+  padding: 10px 12px;
+}
+
+.quality-stats strong,
+.quality-count {
+  font-variant-numeric: tabular-nums;
+}
+
+.quality-overview > .ws-result {
+  background: var(--panel2);
+  border-radius: 6px;
+  padding: 8px 12px;
+}
+
+.quality-note,
+#ws-quality [role=status] {
+  color: var(--muted);
+}
+
+.quality-member,
+.quality-link {
+  padding: 9px 12px;
+  background: var(--panel2);
+  margin: 6px 0;
+  border-radius: 5px;
+}
+
+.quality-member span {
+  margin-inline-start: 10px;
+}
+
+.quality-member code,
+.quality-link code,
+.quality-line small {
+  display: block;
+}
+
+.quality-member code {
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.quality-link button {
+  padding: 5px 9px;
+  margin-top: 4px;
+}
+
+.quality-row {
+  border-top: 1px solid var(--line);
+}
+
+.quality-row > summary {
+  padding: 10px 0;
+}
+
+.quality-row > summary:hover {
+  background: var(--panel2);
+}
+
+.quality-line {
+  display: inline-grid;
+  vertical-align: middle;
+  width: calc(100% - 22px);
+  grid-template-columns: 5.2em minmax(0, 1fr) max-content;
+  align-items: center;
+  gap: 8px;
+}
+
+.quality-line code {
+  color: var(--text);
+}
+
+.quality-count {
+  color: var(--green);
+  text-align: center;
+}
+
+.quality-missing,
+.quality-row:is([data-quantity="extent_unknown"], [data-quantity="inferred"]) .quality-count {
+  color: var(--amber);
+}
+
+@media (max-width: 520px) {
+  .quality-line {
+    grid-template-columns: 5.2em minmax(0, 1fr);
+  }
+
+  .quality-line > :last-child {
+    grid-column: 2;
+  }
+}

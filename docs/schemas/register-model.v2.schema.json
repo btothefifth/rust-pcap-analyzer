@@ -1,0 +1,176 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:pcap-evidence.register-model.v2",
+  "$comment": "Operator input. The loader also checks UTF-8 byte limits, IP literals, decimal widths, field extents, word permutations, scope histories and half-open intervals.",
+  "type": "object",
+  "required": ["schema", "maps"],
+  "properties": {
+    "schema": {"const": "pcap-evidence.register-model.v2"},
+    "maps": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 256,
+      "items": {"$ref": "#/$defs/version"}
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "u32": {"type": "integer", "minimum": 0, "maximum": 4294967295},
+    "u16": {"type": "integer", "minimum": 0, "maximum": 65535},
+    "dec": {"type": "string", "pattern": "^(0|-?[1-9][0-9]*)$"},
+    "positive": {"type": "string", "pattern": "^[1-9][0-9]*$"},
+    "label": {"type": "string", "minLength": 1, "maxLength": 128},
+    "address": {"type": "string", "minLength": 2, "maxLength": 45, "pattern": "^[0-9A-Fa-f:.]+$"},
+    "outer": {
+      "type": "array", "minItems": 2, "maxItems": 2,
+      "items": {"$ref": "#/$defs/address"}
+    },
+    "hop": {
+      "oneOf": [
+        {
+          "type": "object", "required": ["kind", "bssid"],
+          "properties": {
+            "kind": {"const": "wlan"},
+            "bssid": {"type": "string", "pattern": "^[a-f0-9]{12}$"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object", "required": ["kind", "labels"],
+          "properties": {
+            "kind": {"const": "mpls"},
+            "labels": {
+              "type": "array", "minItems": 1, "maxItems": 16,
+              "items": {"type": "integer", "minimum": 0, "maximum": 1048575}
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object", "required": ["kind", "key", "outer"],
+          "properties": {
+            "kind": {"const": "gre"},
+            "key": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/u32"}]},
+            "outer": {"$ref": "#/$defs/outer"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object", "required": ["kind", "vni", "outer"],
+          "properties": {
+            "kind": {"enum": ["vxlan", "geneve"]},
+            "vni": {"type": "integer", "minimum": 0, "maximum": 16777215},
+            "outer": {"$ref": "#/$defs/outer"}
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "scope": {
+      "type": "object",
+      "description": "Each open component must be declared with *. An empty VLAN or tunnel stack matches only an empty stack.",
+      "required": ["capture_point", "interface", "vlans", "tunnel_path"],
+      "properties": {
+        "capture_point": {"type": "string", "minLength": 1, "maxLength": 4096},
+        "interface": {
+          "oneOf": [
+            {"const": "*"},
+            {
+              "type": "object", "required": ["section", "interface", "link_interface"],
+              "properties": {
+                "section": {"$ref": "#/$defs/u32"},
+                "interface": {"$ref": "#/$defs/u32"},
+                "link_interface": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/u32"}]}
+              },
+              "additionalProperties": false
+            }
+          ]
+        },
+        "vlans": {
+          "oneOf": [
+            {"const": "*"},
+            {"type": "array", "maxItems": 8, "items": {"type": "integer", "minimum": 0, "maximum": 4095}}
+          ]
+        },
+        "tunnel_path": {
+          "oneOf": [
+            {"const": "*"},
+            {"type": "array", "maxItems": 16, "items": {"$ref": "#/$defs/hop"}}
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "validity": {
+      "oneOf": [
+        {"const": "all_time"},
+        {
+          "type": "object", "required": ["start_unix_ns", "end_unix_ns"],
+          "properties": {
+            "start_unix_ns": {"$ref": "#/$defs/dec"},
+            "end_unix_ns": {"$ref": "#/$defs/dec"}
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "field": {
+      "type": "object",
+      "required": [
+        "name", "address", "type", "swap_bytes_in_word",
+        "scale_numerator", "scale_denominator", "offset_numerator", "offset_denominator", "unit"
+      ],
+      "properties": {
+        "name": {"$ref": "#/$defs/label"},
+        "address": {"$ref": "#/$defs/u16"},
+        "type": {"enum": ["u16", "i16", "u32", "i32", "u64", "i64", "ieee754_binary32", "ieee754_binary64"]},
+        "word_order": {
+          "type": "array", "minItems": 1, "maxItems": 4, "uniqueItems": true,
+          "items": {"enum": ["0", "1", "2", "3"]}
+        },
+        "swap_bytes_in_word": {"type": "boolean"},
+        "scale_numerator": {"$ref": "#/$defs/dec"},
+        "scale_denominator": {"$ref": "#/$defs/positive"},
+        "offset_numerator": {"$ref": "#/$defs/dec"},
+        "offset_denominator": {"$ref": "#/$defs/positive"},
+        "unit": {"type": "string", "maxLength": 64}
+      },
+      "if": {"properties": {"type": {"enum": ["u16", "i16"]}}},
+      "then": {"properties": {"word_order": {"const": ["0"]}}},
+      "else": {
+        "required": ["word_order"],
+        "if": {"properties": {"type": {"enum": ["u32", "i32", "ieee754_binary32"]}}},
+        "then": {"properties": {"word_order": {"minItems": 2, "maxItems": 2, "items": {"enum": ["0","1"]}}}},
+        "else": {"properties": {"word_order": {"minItems": 4}}}
+      },
+      "additionalProperties": false
+    },
+    "space": {"type": "array", "maxItems": 1024, "items": {"$ref": "#/$defs/field"}},
+    "version": {
+      "type": "object",
+      "required": ["identifier", "version", "server", "unit_id", "scope", "validity", "holding", "input"],
+      "properties": {
+        "identifier": {"$ref": "#/$defs/label"},
+        "version": {"$ref": "#/$defs/label"},
+        "server": {
+          "type": "object", "required": ["address", "port"],
+          "properties": {
+            "address": {"$ref": "#/$defs/address"},
+            "port": {"$ref": "#/$defs/u16"}
+          },
+          "additionalProperties": false
+        },
+        "unit_id": {"type": "integer", "minimum": 0, "maximum": 255},
+        "scope": {"$ref": "#/$defs/scope"},
+        "validity": {"$ref": "#/$defs/validity"},
+        "holding": {"$ref": "#/$defs/space"},
+        "input": {"$ref": "#/$defs/space"}
+      },
+      "anyOf": [
+        {"properties": {"holding": {"minItems": 1}}},
+        {"properties": {"input": {"minItems": 1}}}
+      ],
+      "additionalProperties": false
+    }
+  }
+}

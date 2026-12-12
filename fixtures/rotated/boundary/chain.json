@@ -1,0 +1,83 @@
+{
+  "schema": "pcap-evidence.capture-chain.v1",
+  "header": {
+    "capture_point": "local",
+    "epoch": "57b9381e6ed927c46dea8a899ccf7beac45c2b98ed74c36f90135a4810313744",
+    "interfaces": [
+      {
+        "id": 7,
+        "link_type": 1,
+        "name": null
+      },
+      {
+        "id": 8,
+        "link_type": 1,
+        "name": null
+      }
+    ],
+    "sha256": "fdd72ef36631777d064b51ae16fd40b1f0951e1344b9690813993ba9bc778af8"
+  },
+  "members": [
+    {
+      "sequence": 1,
+      "object": {
+        "store": "local",
+        "key": "boundary.pcap",
+        "version": "v1"
+      },
+      "expected_sha256": "b21427f1618d213753ad1ae977d2dd8c5f3a9a31719850b1d3ad6e3cafde50b3",
+      "mappings": [
+        {
+          "section": 0,
+          "interface": 0,
+          "logical": 7
+        }
+      ],
+      "sha256": "fd08c1a3735faf5a8592f774dcddf7ddc8c09f7ecb7758cafc07a6d25c782f1d"
+    },
+    {
+      "sequence": 2,
+      "object": {
+        "store": "local",
+        "key": "boundary.pcap",
+        "version": "v2"
+      },
+      "expected_sha256": "703169d179c79a35c1a9895dc8670d66e57a5dbaaafd7e28cb77a40c4f54f6d6",
+      "mappings": [
+        {
+          "section": 0,
+          "interface": 0,
+          "logical": 8
+        },
+        {
+          "section": 0,
+          "interface": 1,
+          "logical": 7
+        }
+      ],
+      "sha256": "eaa4524fdbda6698f19280edabd0e5e8f52a48a5664d6c655fd12fb3ef15e207"
+    },
+    {
+      "sequence": 3,
+      "object": {
+        "store": "local",
+        "key": "boundary.pcap",
+        "version": "v3"
+      },
+      "expected_sha256": "97f930e192ec156156c64787a41d5c50e6eb8a8bff7859af71f392158d9abeeb",
+      "mappings": [
+        {
+          "section": 0,
+          "interface": 0,
+          "logical": 8
+        },
+        {
+          "section": 0,
+          "interface": 1,
+          "logical": 7
+        }
+      ],
+      "sha256": "52ee0e2f48878b3f4c30f3dfb1cfc9c34228baf64b5df26601af31f279c563ae"
+    }
+  ]
+}

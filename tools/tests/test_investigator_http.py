@@ -1,0 +1,226 @@
+"""Loopback workspace requests, shared ownership, bounded inputs and native pagination."""
+
+import http.client
+import io
+import json
+import os
+import socket
+import tempfile
+import threading
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack, redirect_stderr, redirect_stdout
+from pathlib import Path
+from unittest.mock import patch
+
+from scripts.product_fixtures import packet, pcap
+from tools.desktop.investigation import http as routes
+from tools.desktop.server import Manager, Server
+from tools.research.contract import canonical
+from tools.tests.native import require_binary
+
+
+class WorkspaceHttpTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.captures = self.root / "captures"
+        self.captures.mkdir()
+        self.engine = require_binary(
+            self, "pcap-product.exe" if os.name == "nt" else "pcap-product"
+        )
+        self.manager = Manager(self.captures, self.root / "workspace", engine=self.engine)
+        self.addCleanup(self.manager.close)
+        self.server = Server(("127.0.0.1", 0), self.manager)
+        self.addCleanup(self.server.server_close)
+        connect = socket.socket.connect
+        denied = []
+
+        def local_only(client, address):
+            if address != self.server.server_address:
+                denied.append(address)
+                raise PermissionError("unexpected connection")
+            return connect(client, address)
+
+        self.addCleanup(self.assertEqual, denied, [])
+        self.enterContext(patch.object(socket.socket, "connect", local_only))
+        thread = threading.Thread(target=self.server.serve_forever, args=(0.01,), daemon=True)
+        thread.start()
+        self.addCleanup(thread.join, 5)
+        self.addCleanup(self.server.shutdown)
+
+    def request(self, operation, body=None, *, headers=None, auth=True, method="POST"):
+        target = operation if operation.startswith("/") else routes.PREFIX + operation
+        data = body if isinstance(body, bytes) else json.dumps(body or {}).encode()
+        h = {"Origin": self.server.origin, "Content-Type": "application/json"}
+        if auth:
+            h["Authorization"] = "Bearer " + self.server.token
+        h.update(headers or {})
+        conn = http.client.HTTPConnection(*self.server.server_address, timeout=20)
+        try:
+            conn.request(method, target, data if method == "POST" else None, h)
+            reply = conn.getresponse()
+            self.assertEqual(reply.getheader("Cache-Control"), "no-store")
+            self.assertEqual(reply.getheader("Content-Type"), "application/json")
+            return reply.status, json.loads(reply.read())
+        finally:
+            conn.close()
+
+    def ok(self, operation, body=None, **kwargs):
+        code, result = self.request(operation, body, **kwargs)
+        self.assertEqual(code, 200, result)
+        return result
+
+    def refused(self, operation, body=None, *, status=400, error=None, **kwargs):
+        code, result = self.request(operation, body, **kwargs)
+        self.assertEqual(code, status)
+        self.assertTrue(result["error"])
+        self.assertTrue(result["artifact"])
+        self.assertTrue(result["action"])
+        if error is not None:
+            self.assertEqual(result["error"], error)
+        return result
+
+    def test_only_an_operator_configured_engine_directory_enables_workspace(self):
+        self.assertEqual(self.server.server_address[0], "127.0.0.1")
+        with self.assertRaisesRegex(ValueError, "loopback"):
+            Server(("0.0.0.0", 0), self.manager)
+        self.assertTrue(self.ok("/api/config", method="GET")["workspace_available"])
+        legacy = Manager(self.captures, self.root / "legacy")
+        self.addCleanup(legacy.close)
+        with patch.object(self.server, "manager", legacy):
+            self.assertFalse(self.ok("/api/config", method="GET")["workspace_available"])
+            self.refused(
+                "init", {"bin_dir": str(self.engine.parent)}, error="workspace_unavailable"
+            )
+        with patch.object(routes, "Workspace") as service:
+            service.return_value.call.return_value = {}
+            self.ok("init")
+            self.ok("status")
+            service.assert_called_once_with(
+                self.manager.workspace,
+                self.captures,
+                self.engine.parent,
+                max_bytes=1 << 30,
+                budget=self.manager.budget,
+            )
+
+    def test_token_host_origin_and_json_guards_precede_dispatch_without_logging_inputs(self):
+        private = "private-capture-marker"
+        output = io.StringIO()
+        with (
+            redirect_stderr(output),
+            redirect_stdout(output),
+            patch.object(routes, "Workspace") as service,
+        ):
+            for options in (
+                {"auth": False},
+                {"headers": {"Authorization": "Bearer " + private}},
+                {"headers": {"Host": "outside.invalid"}},
+                {"headers": {"Origin": "https://outside.invalid"}},
+                {"headers": {"Origin": "null"}},
+            ):
+                self.refused(
+                    "import", {"path": private}, status=403, error="access_denied", **options
+                )
+            self.refused("status", method="GET")
+            self.refused("status?path=" + private)
+            self.refused("import", headers={"Content-Type": "text/plain"})
+            self.refused("unknown", error="invalid_operation")
+            for raw in (b"[]", b'{"path":"a","path":"b"}', b"{" + private.encode(), b"[" * 100):
+                self.refused("import", raw, error="invalid_request")
+            service.assert_not_called()
+        self.assertNotIn(private, output.getvalue())
+        self.assertNotIn(self.server.token, output.getvalue())
+
+    def test_request_and_response_byte_limits_are_inclusive(self):
+        limit = 8 << 20
+        # Whitespace exercises the HTTP byte limit without hitting a JSON string limit.
+        with patch.object(routes, "Workspace") as service:
+            call = service.return_value.call
+            call.return_value = {"inputs": []}
+            self.ok("status", b"{}".ljust(limit))
+            # Declare the oversized body without requiring the server to drain it.
+            self.refused(
+                "status", b"", headers={"Content-Length": str(limit + 1)}, error="request_too_large"
+            )
+            call.assert_called_once_with("status", {})
+            # Respect the independent per-string cap while filling a whole reply.
+            rows = ["x" * 65536] * 127 + [""]
+            call.return_value = {"rows": rows}
+            rows[-1] = "x" * (limit - len(canonical(call.return_value)))
+            self.assertEqual(len(canonical(self.ok("status"))), limit)
+            rows[-1] += "x"
+            self.refused("status", error="response_too_large")
+
+    def test_requests_share_the_twelve_slot_gate_with_legacy_routes(self):
+        with patch.object(routes, "Workspace") as service, ExitStack() as slots:
+            service.return_value.call.return_value = {}
+            for _ in range(11):
+                slots.enter_context(self.server.requests_gate)
+            self.ok("status")
+            slots.enter_context(self.server.requests_gate)
+            self.refused("status", status=429, error="request_concurrency_limit")
+            service.return_value.call.assert_called_once_with("status", {})
+        self.ok("/api/config", method="GET")
+
+    def test_cancellation_reaches_the_active_service_before_owner_release(self):
+        started = threading.Event()
+        cancelled = threading.Event()
+
+        def operation(name, _):
+            if name == "import":
+                started.set()
+                if not cancelled.wait(5):
+                    raise TimeoutError("cancel did not reach active call")
+                return {"cancelled": True}
+            if name == "cancel":
+                self.assertTrue(self.manager.owner.exists())
+                cancelled.set()
+                return {"requested": True}
+            raise AssertionError(name)
+
+        with patch.object(routes, "Workspace") as service, ThreadPoolExecutor(1) as caller:
+            service.return_value.call.side_effect = operation
+            for closing in (False, True):
+                started.clear()
+                cancelled.clear()
+                pending = caller.submit(self.ok, "import", {"path": "capture.pcap"})
+                self.assertTrue(started.wait(5))
+                if closing:
+                    self.manager.close()
+                    self.assertFalse(self.manager.owner.exists())
+                    self.refused("status", error="workspace_closing")
+                else:
+                    self.assertTrue(self.ok("cancel")["requested"])
+                self.assertTrue(pending.result(timeout=5)["cancelled"])
+            service.assert_called_once()
+
+    def test_capture_root_rejects_absolute_parent_and_symlink_paths(self):
+        self.ok("init")
+        outside = self.root / "private.pcap"
+        outside.write_bytes(pcap([packet(b"control", "udp")]))
+        (self.captures / "alias.pcap").symlink_to(outside)
+        before = self.ok("status")
+        for path in (str(outside), "../private.pcap", "alias.pcap"):
+            problem = self.refused("import", {"path": path}, error="path_outside_root")
+            self.assertEqual(problem["action"], "choose_path_inside_root")
+            self.assertEqual(self.ok("status"), before)
+
+    def test_native_query_accepts_one_hundred_continues_and_rejects_one_more(self):
+        source = self.captures / "small.pcap"
+        source.write_bytes(pcap([packet(b"test", "udp", src_port=40000 + i) for i in range(101)]))
+        self.ok("init")
+        self.ok("import", {"path": source.name})
+        snap = self.ok("refresh")["snapshot"]
+        query = {"snapshot": snap, "limit": 100, "transport": "udp"}
+        first = self.ok("query", query)
+        self.assertEqual(len(first["sessions"]), 100)
+        self.assertTrue(first["next_cursor"])
+        self.refused("query", {**query, "limit": 101})
+        second = self.ok("query", {**query, "cursor": first["next_cursor"]})
+        self.assertEqual(len(second["sessions"]), 1)
+        self.assertIsNone(second["next_cursor"])
+        rows = first["sessions"] + second["sessions"]
+        self.assertEqual(len({row["identity"] for row in rows}), 101)
+        self.assertEqual({row["link"]["snapshot"] for row in rows}, {snap})
+        self.assertFalse(self.manager.budget.reservations)

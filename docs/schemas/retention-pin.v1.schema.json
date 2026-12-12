@@ -1,0 +1,117 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:pcap-evidence.retention-pin.v1",
+  "title": "Evidence retention pin, v1",
+  "$comment": "One immutable pin per active holder. Dependencies include the snapshot and, for cases, the case revision. List unique logical items by kind and key, including referenced dependencies. Journal links are SHA-256 digests of sorted compact UTF-8 JSON without a final newline.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "previous_sha256",
+    "holder",
+    "dependencies",
+    "snapshot_sha256"
+  ],
+  "properties": {
+    "schema": {
+      "const": "pcap-evidence.retention-pin.v1"
+    },
+    "previous_sha256": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/hash"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "holder": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "sha256"
+      ],
+      "properties": {
+        "kind": {
+          "enum": [
+            "case_revision",
+            "snapshot"
+          ]
+        },
+        "sha256": {
+          "$ref": "#/$defs/hash"
+        }
+      }
+    },
+    "dependencies": {
+      "minItems": 1,
+      "type": "array",
+      "maxItems": 10000,
+      "uniqueItems": true,
+      "items": {
+        "$ref": "#/$defs/dependency"
+      }
+    },
+    "snapshot_sha256": {
+      "$ref": "#/$defs/hash"
+    }
+  },
+  "$defs": {
+    "hash": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "dependency": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "key",
+        "sha256"
+      ],
+      "properties": {
+        "kind": {
+          "enum": [
+            "analysis_profile",
+            "annotation_revision",
+            "anomaly_run",
+            "bundle",
+            "case_revision",
+            "checkpoint",
+            "clock_model",
+            "correlation_profile",
+            "correlation_result",
+            "declaration",
+            "executable",
+            "export",
+            "export_manifest",
+            "history_page",
+            "map",
+            "object_version",
+            "range_index",
+            "receipt",
+            "replay_result",
+            "revision",
+            "rule_set",
+            "scope_map",
+            "session_frames",
+            "sessions",
+            "snapshot",
+            "unassigned",
+            "version_binding"
+          ]
+        },
+        "key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        "sha256": {
+          "$ref": "#/$defs/hash"
+        }
+      }
+    }
+  }
+}

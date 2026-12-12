@@ -13,6 +13,7 @@ import struct
 from pathlib import Path
 
 from scripts import fixture_builder as build
+from scripts import transaction_search_fixture as search
 from scripts.fixture_builder import ROOT
 from scripts.fixture_builder import modbus_adu as adu
 
@@ -155,6 +156,27 @@ def fixtures():
             bad[8] ^= 1
             packets.append(tcp(bytes(bad), 5001, 1001 + len(req), 0x18, reverse=True, port=20000))
         result["dnp3_split_" + mode + ".pcap"] = pcap(packets)
+    # An in-order DNP3 read and response whose response link frame is split
+    # between the two octets of the internal indications (IIN1 0x90, IIN2 0x08):
+    # link octets 0-13 end with IIN1, link octets 14.. start with IIN2. A
+    # rotation between the two response segments puts one IIN octet in each file.
+    iin = link(bytes.fromhex("c0c081900801010000094d03"), True)
+    iin_split = 14
+    result["dnp3_iin_split.pcap"] = pcap(
+        handshake(20000)
+        + [
+            tcp(req, 1001, 5001, 0x18, port=20000),
+            tcp(iin[:iin_split], 5001, 1001 + len(req), 0x18, reverse=True, port=20000),
+            tcp(
+                iin[iin_split:],
+                5001 + iin_split,
+                1001 + len(req),
+                0x18,
+                reverse=True,
+                port=20000,
+            ),
+        ]
+    )
     # Multi-frame IEC 104 session on port 2404: STARTDT act/con, C_IC_NA_1
     # interrogation act/actcon/response/actterm, C_SC_NA_1 command act/actcon,
     # M_ST_NA_1 step position, M_BO_NA_1 bitstring, M_ME_TF_1 float32+CP56,
@@ -388,6 +410,9 @@ def cases():
 def generated():
     """Every generated file by name, and the manifest that describes them."""
     values = fixtures()
+    capture, answers = search.generate()
+    values[search.NAME + ".pcap"] = capture
+    values[search.NAME + ".expected.json"] = (json.dumps(answers, indent=2) + "\n").encode()
     cases_list = cases()
     for case in cases_list:
         values[case["path"]] = bytes.fromhex(case["hex"])

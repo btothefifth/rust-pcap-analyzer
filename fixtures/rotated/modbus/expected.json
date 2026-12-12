@@ -1,0 +1,1036 @@
+{
+  "sessions": {
+    "target": {
+      "transport": "tcp",
+      "protocol": 6,
+      "scope": {
+        "section": 0,
+        "interface": 7,
+        "link_interface": null,
+        "vlans": [],
+        "tunnel_path": []
+      },
+      "initiator": {
+        "address": "192.0.2.1",
+        "port": 41000
+      },
+      "responder": {
+        "address": "192.0.2.2",
+        "port": 502
+      },
+      "packets": [
+        {
+          "label": "F1",
+          "member": 1,
+          "frame": "1",
+          "record_offset": "60",
+          "record_length": 88,
+          "record_sha256": "321d1b970d83f27f9f1da8f4cc9580474110232761de83ec788fa83f3ad30cbe",
+          "data_offset": 28,
+          "packet_sha256": "467bd4efc1544ecfde22fe1f020069957ff8408ef3a08a3d6c95f74306892bb0",
+          "captured_length": 54,
+          "original_length": 54,
+          "section": 0,
+          "interface": 0,
+          "link_type": 1,
+          "timestamp_ns": "1700000000000000000",
+          "ticks": "1700000000000000",
+          "resolution": 6,
+          "offset_seconds": "0",
+          "object": {
+            "store": "local",
+            "key": "modbus.pcap",
+            "version": "v1"
+          },
+          "source_sha256": "31d5702a69b87f5c5299a6e758a4dca459fb163744a9f7e399bd126a075614ce"
+        },
+        {
+          "label": "F2",
+          "member": 1,
+          "frame": "4",
+          "record_offset": "328",
+          "record_length": 88,
+          "record_sha256": "9677decfe61186702868f796b55d83c92e89ad2e7d7ca783137e8e7abdd2507b",
+          "data_offset": 28,
+          "packet_sha256": "dd0906025e80f660077787e46a0f660bbfb7d934e34c409b3d4964b6576c99c4",
+          "captured_length": 54,
+          "original_length": 54,
+          "section": 0,
+          "interface": 0,
+          "link_type": 1,
+          "timestamp_ns": "1700000000003000000",
+          "ticks": "1700000000003000",
+          "resolution": 6,
+          "offset_seconds": "0",
+          "object": {
+            "store": "local",
+            "key": "modbus.pcap",
+            "version": "v1"
+          },
+          "source_sha256": "31d5702a69b87f5c5299a6e758a4dca459fb163744a9f7e399bd126a075614ce"
+        },
+        {
+          "label": "F3",
+          "member": 1,
+          "frame": "6",
+          "record_offset": "508",
+          "record_length": 88,
+          "record_sha256": "58488a5a046601767e03a21b8102cd56269ad0f7c6ba385c0528827ea33f41b1",
+          "data_offset": 28,
+          "packet_sha256": "0c59d2c4e69b2842ee9ae38b94fab7e1f82b1ef4d3195e653a10bb9f83439e16",
+          "captured_length": 54,
+          "original_length": 54,
+          "section": 0,
+          "interface": 0,
+          "link_type": 1,
+          "timestamp_ns": "1700000000005000000",
+          "ticks": "1700000000005000",
+          "resolution": 6,
+          "offset_seconds": "0",
+          "object": {
+            "store": "local",
+            "key": "modbus.pcap",
+            "version": "v1"
+          },
+          "source_sha256": "31d5702a69b87f5c5299a6e758a4dca459fb163744a9f7e399bd126a075614ce"
+        },
+        {
+          "label": "F4",
+          "member": 1,
+          "frame": "8",
+          "record_offset": "684",
+          "record_length": 96,
+          "record_sha256": "152815a51666ce9009004d7e3e20b9093c55adec60e561fa1bc23b1cd7798b88",
+          "data_offset": 28,
+          "packet_sha256": "3782e56afe5bfef7f00959a9f84e7c17e7dccbecab8ef6b14c0815542dedeaa6",
+          "captured_length": 63,
+          "original_length": 63,
+          "section": 0,
+          "interface": 0,
+          "link_type": 1,
+          "timestamp_ns": "1700000000007000000",
+          "ticks": "1700000000007000",
+          "resolution": 6,
+          "offset_seconds": "0",
+          "object": {
+            "store": "local",
+            "key": "modbus.pcap",
+            "version": "v1"
+          },
+          "source_sha256": "31d5702a69b87f5c5299a6e758a4dca459fb163744a9f7e399bd126a075614ce"
+        },
+        {
+          "label": "F5",
+          "member": 2,
+          "frame": "2",
+          "record_offset": "180",
+          "record_length": 96,
+          "record_sha256": "98d55429755e41555fa759368af0770e47bfa101d667de278814f9c47079756a",
+          "data_offset": 28,
+          "packet_sha256": "cd10e7db2ab8a73d95638e8c1e7146368954f22a6193d194b15430ed11da9f67",
+          "captured_length": 64,
+          "original_length": 64,
+          "section": 0,
+          "interface": 1,
+          "link_type": 1,
+          "timestamp_ns": "1700000000009000123",
+          "ticks": "1700000000009000123",
+          "resolution": 9,
+          "offset_seconds": "0",
+          "object": {
+            "store": "local",
+            "key": "modbus.pcap",
+            "version": "v2"
+          },
+          "source_sha256": "2f3a6ae7405c87da42360b5718a91c505a1e1ce9e6bb3c73a2ac222e4255854f"
+        },
+        {
+          "label": "F6",
+          "member": 2,
+          "frame": "5",
+          "record_offset": "448",
+          "record_length": 96,
+          "record_sha256": "c8de25891d861f514cf2aa445c5f5c3a4469fdd2ca69b7bf5af8cc1bf51d1ae4",
+          "data_offset": 28,
+          "packet_sha256": "21d61606c4990dd6a5d2e3e23a95c2fb4b6760cbd598955789c32d1922d28802",
+          "captured_length": 64,
+          "original_length": 64,
+          "section": 0,
+          "interface": 1,
+          "link_type": 1,
+          "timestamp_ns": "1700000000012000123",
+          "ticks": "1700000000012000123",
+          "resolution": 9,
+          "offset_seconds": "0",
+          "object": {
+            "store": "local",
+            "key": "modbus.pcap",
+            "version": "v2"
+          },
+          "source_sha256": "2f3a6ae7405c87da42360b5718a91c505a1e1ce9e6bb3c73a2ac222e4255854f"
+        },
+        {
+          "label": "F7",
+          "member": 2,
+          "frame": "8",
+          "record_offset": "744",
+          "record_length": 92,
+          "record_sha256": "6ca48b2c7252f903e5173bc4030f8ddb0f53a50cbfc6e55e67c3b14ea719ece1",
+          "data_offset": 28,
+          "packet_sha256": "ce57e15eb60c36d64cac69dacf1fd956926692b9486234870487591b293ca3b9",
+          "captured_length": 57,
+          "original_length": 57,
+          "section": 0,
+          "interface": 1,
+          "link_type": 1,
+          "timestamp_ns": "1700000000015000123",
+          "ticks": "1700000000015000123",
+          "resolution": 9,
+          "offset_seconds": "0",
+          "object": {
+            "store": "local",
+            "key": "modbus.pcap",
+            "version": "v2"
+          },
+          "source_sha256": "2f3a6ae7405c87da42360b5718a91c505a1e1ce9e6bb3c73a2ac222e4255854f"
+        },
+        {
+          "label": "FIN1",
+          "member": 2,
+          "frame": "9",
+          "record_offset": "836",
+          "record_length": 88,
+          "record_sha256": "db3fff57596d7b3528b842ab98674ad2de2decfa538b929b8b6874778637aa7f",
+          "data_offset": 28,
+          "packet_sha256": "0b323c0077ce16b99e92e65e05ee9e5da8fe5e19cf30e23d01d83392c39ee7e3",
+          "captured_length": 54,
+          "original_length": 54,
+          "section": 0,
+          "interface": 1,
+          "link_type": 1,
+          "timestamp_ns": "1700000000016000123",
+          "ticks": "1700000000016000123",
+          "resolution": 9,
+          "offset_seconds": "0",
+          "object": {
+            "store": "local",
+            "key": "modbus.pcap",
+            "version": "v2"
+          },
+          "source_sha256": "2f3a6ae7405c87da42360b5718a91c505a1e1ce9e6bb3c73a2ac222e4255854f"
+        },
+        {
+          "label": "FIN2",
+          "member": 2,
+          "frame": "10",
+          "record_offset": "924",
+          "record_length": 88,
+          "record_sha256": "120fe40cf5e3688d35d75fa4f17210a4763a3f44ac30929929f75d8216c34f71",
+          "data_offset": 28,
+          "packet_sha256": "c2c745a02d8cf65bdfde90acfa57e9096c75856ce4026519ac30cdadbd9a8d00",
+          "captured_length": 54,
+          "original_length": 54,
+          "section": 0,
+          "interface": 1,
+          "link_type": 1,
+          "timestamp_ns": "1700000000017000123",
+          "ticks": "1700000000017000123",
+          "resolution": 9,
+          "offset_seconds": "0",
+          "object": {
+            "store": "local",
+            "key": "modbus.pcap",
+            "version": "v2"
+          },
+          "source_sha256": "2f3a6ae7405c87da42360b5718a91c505a1e1ce9e6bb3c73a2ac222e4255854f"
+        },
+        {
+          "label": "ACK",
+          "member": 2,
+          "frame": "11",
+          "record_offset": "1012",
+          "record_length": 88,
+          "record_sha256": "1ecabef04329e3348d743c999b037ab85b1516606e79faac34bfabfc56fb6538",
+          "data_offset": 28,
+          "packet_sha256": "6a3e740b47b3462b4d608dcfe373820f1c948feded41820bd0188091b53a82c8",
+          "captured_length": 54,
+          "original_length": 54,
+          "section": 0,
+          "interface": 1,
+          "link_type": 1,
+          "timestamp_ns": "1700000000018000123",
+          "ticks": "1700000000018000123",
+          "resolution": 9,
+          "offset_seconds": "0",
+          "object": {
+            "store": "local",
+            "key": "modbus.pcap",
+            "version": "v2"
+          },
+          "source_sha256": "2f3a6ae7405c87da42360b5718a91c505a1e1ce9e6bb3c73a2ac222e4255854f"
+        }
+      ],
+      "fields": [
+        {
+          "name": "transaction_id",
+          "role": "request",
+          "transaction": 42,
+          "value": 42,
+          "spans": [
+            {
+              "label": "F4",
+              "member": 1,
+              "frame": "8",
+              "packet_offset": 54,
+              "length": 2,
+              "hex": "002a",
+              "bytes_sha256": "587bae728805519c3542d21766295396bd01087b6c47765ae3cadbf679813bbe"
+            }
+          ]
+        },
+        {
+          "name": "protocol_id",
+          "role": "request",
+          "transaction": 42,
+          "value": 0,
+          "spans": [
+            {
+              "label": "F4",
+              "member": 1,
+              "frame": "8",
+              "packet_offset": 56,
+              "length": 2,
+              "hex": "0000",
+              "bytes_sha256": "96a296d224f285c67bee93c30f8a309157f0daa35dc5b87e410b78630a09cfc7"
+            }
+          ]
+        },
+        {
+          "name": "length",
+          "role": "request",
+          "transaction": 42,
+          "value": 13,
+          "spans": [
+            {
+              "label": "F4",
+              "member": 1,
+              "frame": "8",
+              "packet_offset": 58,
+              "length": 2,
+              "hex": "000d",
+              "bytes_sha256": "a1f386a0ecb061b3c46a038616212779858ba7258b2eccb818a64986c97282da"
+            }
+          ]
+        },
+        {
+          "name": "unit_id",
+          "role": "request",
+          "transaction": 42,
+          "value": 1,
+          "spans": [
+            {
+              "label": "F4",
+              "member": 1,
+              "frame": "8",
+              "packet_offset": 60,
+              "length": 1,
+              "hex": "01",
+              "bytes_sha256": "4bf5122f344554c53bde2ebb8cd2b7e3d1600ad631c385a5d7cce23c7785459a"
+            }
+          ]
+        },
+        {
+          "name": "function",
+          "role": "request",
+          "transaction": 42,
+          "value": 23,
+          "spans": [
+            {
+              "label": "F4",
+              "member": 1,
+              "frame": "8",
+              "packet_offset": 61,
+              "length": 1,
+              "hex": "17",
+              "bytes_sha256": "8f11b05da785e43e713d03774c6bd3405d99cd3024af334ffd68db663aa37034"
+            }
+          ]
+        },
+        {
+          "name": "read_start_zero_based",
+          "role": "request",
+          "transaction": 42,
+          "value": 43981,
+          "spans": [
+            {
+              "label": "F4",
+              "member": 1,
+              "frame": "8",
+              "packet_offset": 62,
+              "length": 1,
+              "hex": "ab",
+              "bytes_sha256": "087d80f7f182dd44f184aa86ca34488853ebcc04f0c60d5294919a466b463831"
+            },
+            {
+              "label": "F5",
+              "member": 2,
+              "frame": "2",
+              "packet_offset": 54,
+              "length": 1,
+              "hex": "cd",
+              "bytes_sha256": "9a7b7b3a5d50781b4f4768cd7ce223168f6b449b78ad6ac594db5788c3b805d1"
+            }
+          ]
+        },
+        {
+          "name": "read_quantity",
+          "role": "request",
+          "transaction": 42,
+          "value": 2,
+          "spans": [
+            {
+              "label": "F5",
+              "member": 2,
+              "frame": "2",
+              "packet_offset": 55,
+              "length": 2,
+              "hex": "0002",
+              "bytes_sha256": "fcf0a6c700dd13e274b6fba8deea8dd9b26e4eedde3495717cac8408c9c5177f"
+            }
+          ]
+        },
+        {
+          "name": "write_start_zero_based",
+          "role": "request",
+          "transaction": 42,
+          "value": 7,
+          "spans": [
+            {
+              "label": "F5",
+              "member": 2,
+              "frame": "2",
+              "packet_offset": 57,
+              "length": 2,
+              "hex": "0007",
+              "bytes_sha256": "2ecd8a6b7d2845546659ad4cf443533cf921b19dc81fa83934e83821b4dfdcb7"
+            }
+          ]
+        },
+        {
+          "name": "write_quantity",
+          "role": "request",
+          "transaction": 42,
+          "value": 1,
+          "spans": [
+            {
+              "label": "F5",
+              "member": 2,
+              "frame": "2",
+              "packet_offset": 59,
+              "length": 2,
+              "hex": "0001",
+              "bytes_sha256": "b413f47d13ee2fe6c845b2ee141af81de858df4ec549a58b7970bb96645bc8d2"
+            }
+          ]
+        },
+        {
+          "name": "byte_count",
+          "role": "request",
+          "transaction": 42,
+          "value": 2,
+          "spans": [
+            {
+              "label": "F5",
+              "member": 2,
+              "frame": "2",
+              "packet_offset": 61,
+              "length": 1,
+              "hex": "02",
+              "bytes_sha256": "dbc1b4c900ffe48d575b5da5c638040125f65db0fe3e24494b76ea986457d986"
+            }
+          ]
+        },
+        {
+          "name": "register_u16",
+          "role": "request",
+          "transaction": 42,
+          "value": 39612,
+          "spans": [
+            {
+              "label": "F5",
+              "member": 2,
+              "frame": "2",
+              "packet_offset": 62,
+              "length": 2,
+              "hex": "9abc",
+              "bytes_sha256": "4c2dec414d7a1b665913222a453d046cd653d28a1ed2751c940bb1fc4c0dbbd9"
+            }
+          ]
+        },
+        {
+          "name": "transaction_id",
+          "role": "response",
+          "transaction": 42,
+          "value": 42,
+          "spans": [
+            {
+              "label": "F6",
+              "member": 2,
+              "frame": "5",
+              "packet_offset": 54,
+              "length": 2,
+              "hex": "002a",
+              "bytes_sha256": "587bae728805519c3542d21766295396bd01087b6c47765ae3cadbf679813bbe"
+            }
+          ]
+        },
+        {
+          "name": "protocol_id",
+          "role": "response",
+          "transaction": 42,
+          "value": 0,
+          "spans": [
+            {
+              "label": "F6",
+              "member": 2,
+              "frame": "5",
+              "packet_offset": 56,
+              "length": 2,
+              "hex": "0000",
+              "bytes_sha256": "96a296d224f285c67bee93c30f8a309157f0daa35dc5b87e410b78630a09cfc7"
+            }
+          ]
+        },
+        {
+          "name": "length",
+          "role": "response",
+          "transaction": 42,
+          "value": 7,
+          "spans": [
+            {
+              "label": "F6",
+              "member": 2,
+              "frame": "5",
+              "packet_offset": 58,
+              "length": 2,
+              "hex": "0007",
+              "bytes_sha256": "2ecd8a6b7d2845546659ad4cf443533cf921b19dc81fa83934e83821b4dfdcb7"
+            }
+          ]
+        },
+        {
+          "name": "unit_id",
+          "role": "response",
+          "transaction": 42,
+          "value": 1,
+          "spans": [
+            {
+              "label": "F6",
+              "member": 2,
+              "frame": "5",
+              "packet_offset": 60,
+              "length": 1,
+              "hex": "01",
+              "bytes_sha256": "4bf5122f344554c53bde2ebb8cd2b7e3d1600ad631c385a5d7cce23c7785459a"
+            }
+          ]
+        },
+        {
+          "name": "function",
+          "role": "response",
+          "transaction": 42,
+          "value": 23,
+          "spans": [
+            {
+              "label": "F6",
+              "member": 2,
+              "frame": "5",
+              "packet_offset": 61,
+              "length": 1,
+              "hex": "17",
+              "bytes_sha256": "8f11b05da785e43e713d03774c6bd3405d99cd3024af334ffd68db663aa37034"
+            }
+          ]
+        },
+        {
+          "name": "byte_count",
+          "role": "response",
+          "transaction": 42,
+          "value": 4,
+          "spans": [
+            {
+              "label": "F6",
+              "member": 2,
+              "frame": "5",
+              "packet_offset": 62,
+              "length": 1,
+              "hex": "04",
+              "bytes_sha256": "e52d9c508c502347344d8c07ad91cbd6068afc75ff6292f062a09ca381c89e71"
+            }
+          ]
+        },
+        {
+          "name": "register_u16",
+          "role": "response",
+          "transaction": 42,
+          "value": 4660,
+          "spans": [
+            {
+              "label": "F6",
+              "member": 2,
+              "frame": "5",
+              "packet_offset": 63,
+              "length": 1,
+              "hex": "12",
+              "bytes_sha256": "f299791cddd3d6664f6670842812ef6053eb6501bd6282a476bbbf3ee91e750c"
+            },
+            {
+              "label": "F7",
+              "member": 2,
+              "frame": "8",
+              "packet_offset": 54,
+              "length": 1,
+              "hex": "34",
+              "bytes_sha256": "4b227777d4dd1fc61c6f884f48641d02b4d121d3fd328cb08b5531fcacdabf8a"
+            }
+          ]
+        },
+        {
+          "name": "register_u16",
+          "role": "response",
+          "transaction": 42,
+          "value": 22136,
+          "spans": [
+            {
+              "label": "F7",
+              "member": 2,
+              "frame": "8",
+              "packet_offset": 55,
+              "length": 2,
+              "hex": "5678",
+              "bytes_sha256": "0bb404b255c8235d6d5113cc3e49262a99c374b16f16cd6bf2380052b091c876"
+            }
+          ]
+        }
+      ],
+      "birth_member": 1,
+      "birth_frame": "1",
+      "identity": "55aaeae0d8bc983d534789fa09ec28ceb59b50731358e3337f13157b2916a5e5",
+      "first_timestamp_ns": "1700000000000000000",
+      "last_timestamp_ns": "1700000000018000123",
+      "resume_identity": "ef5dd142cc3f107a4c0f5b58b3efadcedc14e2b4192d7e1bfe6c9614c95809af",
+      "apart_identities": [
+        "4f4a3477cfc8b3823b29cdec6c439e8f3bbee07cf6a67ef030ed49322c8c6073",
+        "b10069d14f91f44946c7a67ea922c098f52513b71a62109fe0eca0db481e2909"
+      ]
+    },
+    "vlan": {
+      "transport": "tcp",
+      "protocol": 6,
+      "scope": {
+        "section": 0,
+        "interface": 7,
+        "link_interface": null,
+        "vlans": [
+          42
+        ],
+        "tunnel_path": []
+      },
+      "initiator": {
+        "address": "192.0.2.1",
+        "port": 41000
+      },
+      "responder": {
+        "address": "192.0.2.2",
+        "port": 502
+      },
+      "packets": [
+        {
+          "label": "V1",
+          "member": 1,
+          "frame": "2",
+          "record_offset": "148",
+          "record_length": 92,
+          "record_sha256": "e43bd0ec4249526e4b3aba64b14a193c3d9d3e88493efb763d14752ea23431b0",
+          "data_offset": 28,
+          "packet_sha256": "98cd3e01cb40b8e96a634d000f3baeeae0d6abd28f4cd9e2dfc85e4c9dfd6a8a",
+          "captured_length": 58,
+          "original_length": 58,
+          "section": 0,
+          "interface": 0,
+          "link_type": 1,
+          "timestamp_ns": "1700000000001000000",
+          "ticks": "1700000000001000",
+          "resolution": 6,
+          "offset_seconds": "0",
+          "object": {
+            "store": "local",
+            "key": "modbus.pcap",
+            "version": "v1"
+          },
+          "source_sha256": "31d5702a69b87f5c5299a6e758a4dca459fb163744a9f7e399bd126a075614ce"
+        },
+        {
+          "label": "V2",
+          "member": 1,
+          "frame": "5",
+          "record_offset": "416",
+          "record_length": 92,
+          "record_sha256": "f3bbf344aee3d5ae89a2d7faf5361e740e3e91c5cfcba35d2fe05a2ba0812ea8",
+          "data_offset": 28,
+          "packet_sha256": "649ed0aea81a9dceece5a6ce56a2d3049754344f249ffc5de710f673ea3bd334",
+          "captured_length": 58,
+          "original_length": 58,
+          "section": 0,
+          "interface": 0,
+          "link_type": 1,
+          "timestamp_ns": "1700000000004000000",
+          "ticks": "1700000000004000",
+          "resolution": 6,
+          "offset_seconds": "0",
+          "object": {
+            "store": "local",
+            "key": "modbus.pcap",
+            "version": "v1"
+          },
+          "source_sha256": "31d5702a69b87f5c5299a6e758a4dca459fb163744a9f7e399bd126a075614ce"
+        },
+        {
+          "label": "V3",
+          "member": 2,
+          "frame": "4",
+          "record_offset": "356",
+          "record_length": 92,
+          "record_sha256": "b3b6062fbb4fffbbe58eb1a5085af7bb43c452372e09856ea647502f8b83127b",
+          "data_offset": 28,
+          "packet_sha256": "45918fb4a1b6499c7342a74e4dc882a9020de0f2cf419f1874c6350bb9f2034f",
+          "captured_length": 58,
+          "original_length": 58,
+          "section": 0,
+          "interface": 1,
+          "link_type": 1,
+          "timestamp_ns": "1700000000011000123",
+          "ticks": "1700000000011000123",
+          "resolution": 9,
+          "offset_seconds": "0",
+          "object": {
+            "store": "local",
+            "key": "modbus.pcap",
+            "version": "v2"
+          },
+          "source_sha256": "2f3a6ae7405c87da42360b5718a91c505a1e1ce9e6bb3c73a2ac222e4255854f"
+        }
+      ],
+      "birth_member": 1,
+      "birth_frame": "2",
+      "identity": "aa75f39f5bf9064bb025500d166a28d0830a71701e75b89c5968e068f254b5a5",
+      "first_timestamp_ns": "1700000000001000000",
+      "last_timestamp_ns": "1700000000011000123"
+    },
+    "udp": {
+      "transport": "udp",
+      "protocol": 17,
+      "scope": {
+        "section": 0,
+        "interface": 7,
+        "link_interface": null,
+        "vlans": [],
+        "tunnel_path": []
+      },
+      "initiator": {
+        "address": "192.0.2.1",
+        "port": 41000
+      },
+      "responder": {
+        "address": "192.0.2.2",
+        "port": 502
+      },
+      "packets": [
+        {
+          "label": "D1",
+          "member": 2,
+          "frame": "3",
+          "record_offset": "276",
+          "record_length": 80,
+          "record_sha256": "fdec1a8402afdadbbedc366da4040ef649ab208a1564498dbf695f257e41723c",
+          "data_offset": 28,
+          "packet_sha256": "593cbe2a126e8852307a93a1cbad23808ab99f59c8653c102ec748019cb48f33",
+          "captured_length": 46,
+          "original_length": 46,
+          "section": 0,
+          "interface": 1,
+          "link_type": 1,
+          "timestamp_ns": "1700000000010000123",
+          "ticks": "1700000000010000123",
+          "resolution": 9,
+          "offset_seconds": "0",
+          "object": {
+            "store": "local",
+            "key": "modbus.pcap",
+            "version": "v2"
+          },
+          "source_sha256": "2f3a6ae7405c87da42360b5718a91c505a1e1ce9e6bb3c73a2ac222e4255854f"
+        }
+      ],
+      "birth_member": 2,
+      "birth_frame": "3",
+      "identity": "864bd9b1a6fe443d29fbd4c2db46ea5e78326a5b406e2eac167bf5913d7a387d",
+      "first_timestamp_ns": "1700000000010000123",
+      "last_timestamp_ns": "1700000000010000123"
+    },
+    "unrelated": {
+      "transport": "tcp",
+      "protocol": 6,
+      "scope": {
+        "section": 0,
+        "interface": 7,
+        "link_interface": null,
+        "vlans": [],
+        "tunnel_path": []
+      },
+      "initiator": {
+        "address": "192.0.2.1",
+        "port": 41001
+      },
+      "responder": {
+        "address": "192.0.2.2",
+        "port": 502
+      },
+      "packets": [
+        {
+          "label": "U1",
+          "member": 1,
+          "frame": "3",
+          "record_offset": "240",
+          "record_length": 88,
+          "record_sha256": "2d0a695c49458a08274b1ef0621f851341502a234afeb0bb3a54b598925d937d",
+          "data_offset": 28,
+          "packet_sha256": "ad575bcc0726beb5e682fe5543c6198a429b3f090174b560ac65154be9dcb3ae",
+          "captured_length": 54,
+          "original_length": 54,
+          "section": 0,
+          "interface": 0,
+          "link_type": 1,
+          "timestamp_ns": "1700000000002000000",
+          "ticks": "1700000000002000",
+          "resolution": 6,
+          "offset_seconds": "0",
+          "object": {
+            "store": "local",
+            "key": "modbus.pcap",
+            "version": "v1"
+          },
+          "source_sha256": "31d5702a69b87f5c5299a6e758a4dca459fb163744a9f7e399bd126a075614ce"
+        },
+        {
+          "label": "U2",
+          "member": 1,
+          "frame": "7",
+          "record_offset": "596",
+          "record_length": 88,
+          "record_sha256": "450c0e1b284cabb01bb92e86cd73dd5055b269ad9c9f01e1bca27fcaabde231d",
+          "data_offset": 28,
+          "packet_sha256": "5b8e15d92cf05cd83b7a30e93fd3dcf14b5d3a282f6ac39f0e3ab5a84733aca3",
+          "captured_length": 54,
+          "original_length": 54,
+          "section": 0,
+          "interface": 0,
+          "link_type": 1,
+          "timestamp_ns": "1700000000006000000",
+          "ticks": "1700000000006000",
+          "resolution": 6,
+          "offset_seconds": "0",
+          "object": {
+            "store": "local",
+            "key": "modbus.pcap",
+            "version": "v1"
+          },
+          "source_sha256": "31d5702a69b87f5c5299a6e758a4dca459fb163744a9f7e399bd126a075614ce"
+        },
+        {
+          "label": "U3",
+          "member": 2,
+          "frame": "1",
+          "record_offset": "92",
+          "record_length": 88,
+          "record_sha256": "cb6d7ff4b9d72a455867492635937c8fecb9bb59b4063040d745f80915efe067",
+          "data_offset": 28,
+          "packet_sha256": "d87255686116ecfc978de8b6e0a39fbb4c0d2332908376cf2d3b7bf6ce2cd2b1",
+          "captured_length": 54,
+          "original_length": 54,
+          "section": 0,
+          "interface": 1,
+          "link_type": 1,
+          "timestamp_ns": "1700000000008000123",
+          "ticks": "1700000000008000123",
+          "resolution": 9,
+          "offset_seconds": "0",
+          "object": {
+            "store": "local",
+            "key": "modbus.pcap",
+            "version": "v2"
+          },
+          "source_sha256": "2f3a6ae7405c87da42360b5718a91c505a1e1ce9e6bb3c73a2ac222e4255854f"
+        },
+        {
+          "label": "U4",
+          "member": 2,
+          "frame": "6",
+          "record_offset": "544",
+          "record_length": 100,
+          "record_sha256": "8e5e7a9504ea992b993c099aa1e563213ddbf401a6de0602e1bb6eb7cf39168e",
+          "data_offset": 28,
+          "packet_sha256": "5341195b6801ae048b4e878fa77c2748a0e1d224cc18410196a878a831f39dea",
+          "captured_length": 66,
+          "original_length": 66,
+          "section": 0,
+          "interface": 1,
+          "link_type": 1,
+          "timestamp_ns": "1700000000013000123",
+          "ticks": "1700000000013000123",
+          "resolution": 9,
+          "offset_seconds": "0",
+          "object": {
+            "store": "local",
+            "key": "modbus.pcap",
+            "version": "v2"
+          },
+          "source_sha256": "2f3a6ae7405c87da42360b5718a91c505a1e1ce9e6bb3c73a2ac222e4255854f"
+        },
+        {
+          "label": "U5",
+          "member": 2,
+          "frame": "7",
+          "record_offset": "644",
+          "record_length": 100,
+          "record_sha256": "d9e1c96a5901cec12e0d1a824470e29d67c0ee9dab785931911c5229a8979209",
+          "data_offset": 28,
+          "packet_sha256": "bbf5afd990142c92e1c6d4eb409d18b5cc9d179b9d00daff4d60ac84fcffc3c1",
+          "captured_length": 65,
+          "original_length": 65,
+          "section": 0,
+          "interface": 1,
+          "link_type": 1,
+          "timestamp_ns": "1700000000014000123",
+          "ticks": "1700000000014000123",
+          "resolution": 9,
+          "offset_seconds": "0",
+          "object": {
+            "store": "local",
+            "key": "modbus.pcap",
+            "version": "v2"
+          },
+          "source_sha256": "2f3a6ae7405c87da42360b5718a91c505a1e1ce9e6bb3c73a2ac222e4255854f"
+        }
+      ],
+      "birth_member": 1,
+      "birth_frame": "3",
+      "identity": "178017ccb4d69709e1d90af9d9618c421ec6397210985b2f2825f6bc2b7f7ec7",
+      "first_timestamp_ns": "1700000000002000000",
+      "last_timestamp_ns": "1700000000014000123"
+    },
+    "reused": {
+      "transport": "tcp",
+      "protocol": 6,
+      "scope": {
+        "section": 0,
+        "interface": 7,
+        "link_interface": null,
+        "vlans": [],
+        "tunnel_path": []
+      },
+      "initiator": {
+        "address": "192.0.2.1",
+        "port": 41000
+      },
+      "responder": {
+        "address": "192.0.2.2",
+        "port": 502
+      },
+      "packets": [
+        {
+          "label": "R1",
+          "member": 2,
+          "frame": "12",
+          "record_offset": "1100",
+          "record_length": 88,
+          "record_sha256": "542a1d51b2030035ef0804708de8a9714536e5487e49c25e5da52334f8ea1762",
+          "data_offset": 28,
+          "packet_sha256": "92cefd0116fb3b8bbd0ba6f1cde1f3e8891ad86451919cba75af130a3969c0e0",
+          "captured_length": 54,
+          "original_length": 54,
+          "section": 0,
+          "interface": 1,
+          "link_type": 1,
+          "timestamp_ns": "1700000001019000123",
+          "ticks": "1700000001019000123",
+          "resolution": 9,
+          "offset_seconds": "0",
+          "object": {
+            "store": "local",
+            "key": "modbus.pcap",
+            "version": "v2"
+          },
+          "source_sha256": "2f3a6ae7405c87da42360b5718a91c505a1e1ce9e6bb3c73a2ac222e4255854f"
+        },
+        {
+          "label": "R2",
+          "member": 2,
+          "frame": "13",
+          "record_offset": "1188",
+          "record_length": 88,
+          "record_sha256": "d77e6268896bc8a8a1d1709d3bfb9ab2e8c9f858f4c76ec9ea7e1e7f93cf6bdc",
+          "data_offset": 28,
+          "packet_sha256": "d643109918b6a324ed54d17e6c02114bd955d3d1aca40a447d432e04f42698da",
+          "captured_length": 54,
+          "original_length": 54,
+          "section": 0,
+          "interface": 1,
+          "link_type": 1,
+          "timestamp_ns": "1700000001020000123",
+          "ticks": "1700000001020000123",
+          "resolution": 9,
+          "offset_seconds": "0",
+          "object": {
+            "store": "local",
+            "key": "modbus.pcap",
+            "version": "v2"
+          },
+          "source_sha256": "2f3a6ae7405c87da42360b5718a91c505a1e1ce9e6bb3c73a2ac222e4255854f"
+        },
+        {
+          "label": "R3",
+          "member": 2,
+          "frame": "14",
+          "record_offset": "1276",
+          "record_length": 88,
+          "record_sha256": "bc5cb99decd825f5299f123d547096699164d88f5af837091dc1e00cdc1a4aa6",
+          "data_offset": 28,
+          "packet_sha256": "27e8bd9d713335f58e2b072ceb813e1123b5576e86f8bbb995be48d8bcd5a7e9",
+          "captured_length": 54,
+          "original_length": 54,
+          "section": 0,
+          "interface": 1,
+          "link_type": 1,
+          "timestamp_ns": "1700000001021000123",
+          "ticks": "1700000001021000123",
+          "resolution": 9,
+          "offset_seconds": "0",
+          "object": {
+            "store": "local",
+            "key": "modbus.pcap",
+            "version": "v2"
+          },
+          "source_sha256": "2f3a6ae7405c87da42360b5718a91c505a1e1ce9e6bb3c73a2ac222e4255854f"
+        }
+      ],
+      "birth_member": 2,
+      "birth_frame": "12",
+      "identity": "3c6f7c20a935be7e4df73b6a41060b5e7cb6af3bfc75b81a3fd54c5f6d849a3e",
+      "first_timestamp_ns": "1700000001019000123",
+      "last_timestamp_ns": "1700000001021000123"
+    }
+  },
+  "capture_point": "local",
+  "epoch": "a1e4e0d487cf0906f02984a86ca5de1b09f1db5ff392d971d07140c2e07fcda0"
+}

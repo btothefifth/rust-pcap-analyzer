@@ -206,3 +206,43 @@ fn register_model_matches_its_pinned_sample() {
         path.display()
     );
 }
+
+#[test]
+fn scalar_conversion_preserves_exact_bit_and_arithmetic_evidence() {
+    use pcap_evidence_protocols::modbus::registers::{convert, Conversion};
+    let mut sensor = field("temp", 100, Scalar::I32, vec![0, 1]);
+    sensor.offset_numerator = -40;
+    assert_eq!(
+        convert(&sensor, &(-15i32).to_be_bytes()).unwrap().1,
+        Conversion::Rational {
+            raw: -15,
+            numerator: -83,
+            denominator: 2
+        }
+    );
+    let mut meter = field("meter", 20, Scalar::U32, vec![1, 0]);
+    meter.swap_bytes_in_word = true;
+    assert_eq!(convert(&meter, &[4, 3, 2, 1]).unwrap().0, 0x01020304);
+    let mut wide = field("total", 100, Scalar::U64, vec![0, 1, 2, 3]);
+    wide.scale_numerator = i64::MAX;
+    wide.offset_denominator = 3;
+    let e = convert(&wide, &u64::MAX.to_be_bytes()).unwrap_err();
+    assert_eq!(
+        (e.code, e.field),
+        (ErrorCode::LimitExceeded, "model_rational")
+    );
+    let mut float = field("volts", 12, Scalar::F32, vec![0, 1]);
+    float.scale_denominator = 1;
+    float.offset_numerator = 0;
+    for bits in [0x7fc0_0042u32, f32::INFINITY.to_bits()] {
+        let (raw, val) = convert(&float, &bits.to_be_bytes()).unwrap();
+        assert_eq!(raw, u64::from(bits));
+        assert!(matches!(val, Conversion::Float { scaled: None, .. }));
+    }
+    let (_, val) = convert(&float, &0.1f32.to_be_bytes()).unwrap();
+    let Conversion::Float { raw, scaled } = val else {
+        panic!()
+    };
+    assert_eq!(raw.to_string(), "0.10000000149011612");
+    assert_eq!(scaled, Some(f64::from(0.1f32)));
+}

@@ -1,0 +1,298 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:pcap-evidence.session-replay.v1",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "const": "pcap-evidence.session-replay.v1"
+    },
+    "analysis_scope": {
+      "const": "session_replay"
+    },
+    "manifest_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "engine_version": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 4096
+    },
+    "format_revision": {
+      "const": 1
+    },
+    "profile_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "scope_map_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "boundaries_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "candidate_only_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "applied_boundaries": {
+      "type": "array",
+      "items": {
+        "anyOf": [
+          {
+            "type": "object",
+            "properties": {
+              "member": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 4294967295
+              },
+              "frame": {
+                "type": "string",
+                "pattern": "^(0|[1-9][0-9]*)$"
+              },
+              "session": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              "scope_sha256": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              "reason": {
+                "enum": [
+                  "sequence_gap",
+                  "member_boundary"
+                ]
+              },
+              "kind": {
+                "const": "informational"
+              },
+              "missing_bytes": {
+                "const": null
+              }
+            },
+            "required": [
+              "member",
+              "frame",
+              "session",
+              "scope_sha256",
+              "reason",
+              "kind",
+              "missing_bytes"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "member": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 4294967295
+              },
+              "frame": {
+                "type": "string",
+                "pattern": "^(0|[1-9][0-9]*)$"
+              },
+              "session": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              "scope_sha256": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              "reason": {
+                "enum": [
+                  "midstream_start"
+                ]
+              },
+              "kind": {
+                "const": "pairing-limiting"
+              },
+              "missing_bytes": {
+                "const": null
+              }
+            },
+            "required": [
+              "member",
+              "frame",
+              "session",
+              "scope_sha256",
+              "reason",
+              "kind",
+              "missing_bytes"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "member": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 4294967295
+              },
+              "frame": {
+                "type": "string",
+                "pattern": "^(0|[1-9][0-9]*)$"
+              },
+              "session": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              "scope_sha256": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              "reason": {
+                "enum": [
+                  "chain_gap",
+                  "time_reversal",
+                  "cut_by_budget",
+                  "session_link",
+                  "fragment_unassigned",
+                  "ambiguous_excluded"
+                ]
+              },
+              "kind": {
+                "const": "reconstruction-limiting"
+              },
+              "missing_bytes": {
+                "const": "unknown"
+              }
+            },
+            "required": [
+              "member",
+              "frame",
+              "session",
+              "scope_sha256",
+              "reason",
+              "kind",
+              "missing_bytes"
+            ],
+            "additionalProperties": false
+          }
+        ]
+      }
+    },
+    "analysis": {
+      "type": "object",
+      "properties": {
+        "projected_from": {
+          "type": "string",
+          "pattern": "^pcap-evidence[.]analysis[.]v2$"
+        },
+        "implementation_version": {},
+        "capture_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "capture_bytes": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$"
+        },
+        "labels_sha256": {},
+        "status": {},
+        "attack_verdict": {},
+        "config": {
+          "type": "object"
+        },
+        "records": {},
+        "metadata_records": {},
+        "secret_blocks_redacted": {},
+        "packets": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "flows": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "applications": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "udp_applications": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "fragment_notices": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "transaction_candidates": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "correlation_error": {},
+        "dnp3_confirmation_candidates": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "dnp3_confirmation_error": {},
+        "attempt_label_matches": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        }
+      },
+      "required": [
+        "projected_from",
+        "implementation_version",
+        "capture_sha256",
+        "capture_bytes",
+        "labels_sha256",
+        "status",
+        "attack_verdict",
+        "config",
+        "records",
+        "metadata_records",
+        "secret_blocks_redacted",
+        "packets",
+        "flows",
+        "applications",
+        "udp_applications",
+        "fragment_notices",
+        "transaction_candidates",
+        "correlation_error",
+        "dnp3_confirmation_candidates",
+        "dnp3_confirmation_error",
+        "attempt_label_matches"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "required": [
+    "schema",
+    "analysis_scope",
+    "manifest_sha256",
+    "engine_version",
+    "format_revision",
+    "profile_sha256",
+    "scope_map_sha256",
+    "boundaries_sha256",
+    "candidate_only_sha256",
+    "applied_boundaries",
+    "analysis"
+  ],
+  "additionalProperties": false
+}

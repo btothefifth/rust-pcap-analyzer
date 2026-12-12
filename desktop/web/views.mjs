@@ -1,5 +1,5 @@
 // The navigation rail, and the dispatch from the selected view to the module that draws it.
-import {S, jobBinding} from './state.mjs';
+import {S, beginInspection, jobBinding, requireBinding} from './state.mjs';
 import {$, button, el, panel} from './ui.mjs';
 import {poll} from './jobs.mjs';
 import {overview} from './overview.mjs';
@@ -7,10 +7,13 @@ import {eventTable} from './events.mjs';
 import {timeline} from './timeline.mjs';
 import {research} from './research.mjs';
 import {catalog} from './catalog.mjs';
+import {transactions} from './transactions.mjs';
+import {investigator} from './investigator.mjs';
 
 // Views in rail order, each with its icon. A view that `render` does not name is an event
 // table; see events.mjs.
 const VIEWS = [
+  ['Investigator', '⌕'],
   ['Overview', '◈'],
   ['Packets & events', '▤'],
   ['Flows & sessions', '⇄'],
@@ -55,6 +58,14 @@ export async function render() {
   $('#title').textContent = S.view;
   const main = $('#main');
   main.replaceChildren();
+  if ($('#transaction-inspection') || $('#investigator-inspector')) {
+    beginInspection();
+    $('#inspector').replaceChildren();
+  }
+  if (S.view === 'Investigator') {
+    await investigator(main, binding);
+    return;
+  }
   if (S.view === 'Case catalog') {
     await catalog(main, binding);
     return;
@@ -97,6 +108,26 @@ export async function render() {
   if (S.view === 'Timeline') {
     await timeline(main, binding);
     return;
+  }
+  if (S.view === 'Transactions' && S.bundleAvailable && S.status.state === 'complete') {
+    const fields = (S.transactionMode ?? (S.status.mode === 'rust' ? 'fields' : 'events')) === 'fields';
+    const change = () => {
+      requireBinding(binding);
+      S.transactionMode = fields ? 'events' : 'fields';
+      S.after = '0';
+      S.history = [];
+      return render();
+    };
+    const tools = el('div', {class: 'tx-tools'}, el('h2', {}, fields ? 'Field evidence' : 'Indexed events'),
+      button(fields ? 'Indexed events' : 'Open field evidence', change));
+    main.append(tools);
+    if (fields) {
+      await transactions(main, binding, tools, render);
+      return;
+    }
+    if (S.status.mode === 'container') {
+      main.append(el('p', {class: 'tx-note'}, 'Opening field evidence runs the separate bundle analyzer on this capture.'));
+    }
   }
   await eventTable(main, binding);
 }
