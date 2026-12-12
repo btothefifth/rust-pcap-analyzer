@@ -11,6 +11,7 @@ from tools.research.contract import decode_json
 from . import job_key, quality, question_claims, replay, semantic_search, topology, topology_graph
 from .common import MAX_DOC, Problem, canonical, check_cancel, checked, digest, read
 from .common import need as _need
+from .question_provider import ProviderUnavailable
 
 OPERATIONS = {"question", "question-preview"}
 SCHEMA = "pcap-evidence.investigation-answer.v1"
@@ -155,7 +156,13 @@ class Session:
         self.start = monotonic_ns()
         if request.get("provider", "none") == "none":
             raise Problem("provider_disabled", "provider", "select_fake")
-        if request["provider"] != "fake":
+        if request["provider"] == "fake":
+            self.provider = Fake
+        elif (
+            workspace.question_provider and request["provider"] == workspace.question_provider.name
+        ):
+            self.provider = workspace.question_provider
+        else:
             raise Problem("provider_not_enabled", "provider", "select_fake")
         _need(
             request.keys() - {"limits", "unit_id"}
@@ -190,10 +197,9 @@ class Session:
             rows=self.limits["rows"],
         )
         self.answer = dict(
-            schema=SCHEMA,
             snapshot=self.pin,
             investigation=self.snapshot,
-            provider="fake",
+            provider=request["provider"],
             mode=MODE,
             warning=WARNING,
             question=text,
@@ -209,6 +215,8 @@ class Session:
             partial=False,
             evidence=[],
         )
+        if self.provider is Fake:
+            self.answer["schema"] = SCHEMA
         self.context = None
         self.device = None
         self.rows = None
@@ -343,10 +351,11 @@ class Session:
         else:
             entry.update(status="ok", result_sha256=digest(result))
 
-    def _run(self, provider, preview):
+    def _run(self, preview):
         self.checkpoint()
         prompt = canonical(self.prompt)
-        plan = provider.plan(prompt)
+        plan = self.provider.plan(prompt)
+        self.checkpoint()
         calls = _model(plan, self.limits["output_bytes"])
         if not isinstance(calls, list):
             raise _Stop("invalid_model_output")
@@ -373,18 +382,22 @@ class Session:
         self.context = context
         out["context_sha256"] = hashlib.sha256(context).hexdigest()
         if not preview:
-            completion = _model(provider.complete(context), self.limits["output_bytes"] - len(plan))
+            raw = self.provider.complete(context)
+            self.checkpoint()
+            completion = _model(raw, self.limits["output_bytes"] - len(plan))
             verify = question_claims.verifier(
                 self.workspace, self.snapshot, self.inputs, self.checkpoint
             )
             out["claims"] = question_claims.check(out, completion, verify)
         self.checkpoint()
 
-    def run(self, *, provider=Fake, preview=False):
+    def run(self, *, preview=False):
         if preview:
             self.jobs = 0
         try:
-            self._run(provider, preview)
+            self._run(preview)
+        except ProviderUnavailable:
+            self.answer["reasons"].append("provider_unavailable")
         except (_Stop, Problem) as exc:
             if isinstance(exc, Problem) and exc.code != "invalid_model_output":
                 raise

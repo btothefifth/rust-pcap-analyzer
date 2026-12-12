@@ -23,6 +23,7 @@ from .investigation.common import (
     digest,
 )
 from .investigation.ingest import SEARCH_FLAGS
+from .investigation.question_provider import QuestionProvider
 from .storage import StorageDenied, WorkspaceBudget, census
 
 PROFILE = dict(name="offline", search=SEARCH_FLAGS, export=drilldown.LIMITS)
@@ -38,9 +39,19 @@ def _denied():
 class Workspace:
     """The caller owns the workspace lock. Cancellation uses a separate control path."""
 
-    def __init__(self, root, capture_root, bin_dir, *, max_bytes=1 << 30, budget=None):
+    def __init__(
+        self,
+        root,
+        capture_root,
+        bin_dir,
+        *,
+        max_bytes=1 << 30,
+        budget=None,
+        question_provider: QuestionProvider | None = None,
+    ):
         root = Path(root).resolve()
         root.mkdir(parents=True, exist_ok=True)
+        self.question_provider = question_provider
         self.capture_root = Path(capture_root).resolve(strict=True)
         self.repo = repository.Repository(root)
         self.budget = budget or WorkspaceBudget(root, max_bytes)
