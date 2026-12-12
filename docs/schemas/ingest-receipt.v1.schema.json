@@ -1,0 +1,317 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:pcap-evidence.ingest-receipt.v1",
+  "title": "Ingest receipt, v1",
+  "$comment": "receipt.json in a `pcap-index build` run directory, also printed by the command. It binds every output by length and SHA-256 to the source bytes and the profile that shaped them. Deterministic: two runs over the same bytes with the same profile write the same receipt. `limitations` lists what the index does not decide. A reuse verifies every output against this receipt; the receipt itself is trusted as written.",
+  "type": "object",
+  "required": [
+    "schema",
+    "format_revision",
+    "implementation",
+    "run",
+    "object",
+    "source",
+    "capture_point",
+    "profile",
+    "outputs",
+    "sessions",
+    "frames",
+    "limitations"
+  ],
+  "properties": {
+    "schema": {
+      "const": "pcap-evidence.ingest-receipt.v1"
+    },
+    "format_revision": {
+      "$comment": "The revision of what the outputs mean and how they are written; the run key carries it, so a run is reused only by the same revision. implementation names the build that wrote the run, for provenance only.",
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 4294967295
+    },
+    "implementation": {
+      "type": "string"
+    },
+    "run": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "object": {
+      "type": "object",
+      "required": [
+        "store",
+        "key",
+        "version"
+      ],
+      "properties": {
+        "store": {
+          "type": "string",
+          "minLength": 1
+        },
+        "key": {
+          "type": "string",
+          "minLength": 1
+        },
+        "version": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "additionalProperties": false
+    },
+    "source": {
+      "type": "object",
+      "required": [
+        "bytes",
+        "sha256",
+        "records",
+        "packets"
+      ],
+      "properties": {
+        "bytes": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$"
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "records": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$"
+        },
+        "packets": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$"
+        }
+      },
+      "additionalProperties": false
+    },
+    "capture_point": {
+      "type": "object",
+      "required": [
+        "declared",
+        "sha256"
+      ],
+      "properties": {
+        "declared": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string",
+              "minLength": 1
+            }
+          ]
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      },
+      "additionalProperties": false
+    },
+    "profile": {
+      "type": "object",
+      "required": [
+        "digest",
+        "capture_point",
+        "max_sessions",
+        "ledger_full",
+        "idle_timeout_ns",
+        "idle_frames",
+        "max_stream_span",
+        "max_probe_bytes",
+        "max_tunnel_depth",
+        "max_fragment_contexts",
+        "max_fragment_sets",
+        "max_fragments_per_set",
+        "max_fragment_bytes",
+        "fragment_frame_lifetime",
+        "checksum_policy",
+        "community_id_seed",
+        "parse_mode"
+      ],
+      "properties": {
+        "digest": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "capture_point": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string"
+            }
+          ]
+        },
+        "max_sessions": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$"
+        },
+        "ledger_full": {
+          "enum": [
+            "fail",
+            "cut"
+          ]
+        },
+        "idle_timeout_ns": {
+          "type": "string",
+          "pattern": "^(0|-?[1-9][0-9]*)$"
+        },
+        "idle_frames": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$"
+        },
+        "max_stream_span": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$"
+        },
+        "max_probe_bytes": {
+          "type": "string",
+          "pattern": "^([1-9]|[1-9][0-9]|1[0-9]{2}|2[0-8][0-9]|29[0-2])$"
+        },
+        "max_tunnel_depth": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$"
+        },
+        "max_fragment_contexts": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$"
+        },
+        "max_fragment_sets": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$"
+        },
+        "max_fragments_per_set": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$"
+        },
+        "max_fragment_bytes": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$"
+        },
+        "fragment_frame_lifetime": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$"
+        },
+        "checksum_policy": {
+          "enum": [
+            "observe",
+            "require_valid"
+          ]
+        },
+        "community_id_seed": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 65535
+        },
+        "parse_mode": {
+          "enum": [
+            "strict",
+            "evidence"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "outputs": {
+      "type": "array",
+      "minItems": 4,
+      "maxItems": 4,
+      "items": {
+        "type": "object",
+        "required": [
+          "name",
+          "format",
+          "bytes",
+          "sha256"
+        ],
+        "properties": {
+          "name": {
+            "enum": [
+              "range-index.bin",
+              "sessions.ndjson",
+              "session-frames.bin",
+              "unassigned-frames.ndjson"
+            ]
+          },
+          "format": {
+            "type": "string",
+            "pattern": "^pcap-evidence\\.[a-z-]+\\.v[0-9]+$"
+          },
+          "bytes": {
+            "type": "string",
+            "pattern": "^(0|[1-9][0-9]*)$"
+          },
+          "sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "sessions": {
+      "type": "object",
+      "required": [
+        "records",
+        "peak_open",
+        "ledger_cuts",
+        "predecessor_links_forgotten",
+        "tcp_late_syn_after_data"
+      ],
+      "properties": {
+        "records": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$"
+        },
+        "peak_open": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$"
+        },
+        "ledger_cuts": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$"
+        },
+        "predecessor_links_forgotten": {
+          "$comment": "Cut tuples whose last session was forgotten to keep the predecessor links bounded (--max-sessions): a later session on such a tuple names no possible_predecessor though a cut ended one.",
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$"
+        },
+        "tcp_late_syn_after_data": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$"
+        }
+      },
+      "additionalProperties": false
+    },
+    "frames": {
+      "type": "object",
+      "required": [
+        "assigned",
+        "unassigned"
+      ],
+      "properties": {
+        "assigned": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$"
+        },
+        "unassigned": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$"
+        }
+      },
+      "additionalProperties": false
+    },
+    "limitations": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  },
+  "additionalProperties": false
+}

@@ -1,0 +1,241 @@
+//! Bounded reads over immutable files. Local CRC-32/ISO-HDLC is a second
+//! check over the whole stream. It never substitutes for SHA-256.
+use super::*;
+use pcap_evidence_core::sha256::Sha256;
+use pcap_evidence_export::source::Response;
+use std::{
+    fs::File,
+    io::{Read, Seek, SeekFrom},
+    ops::Range,
+};
+
+fn open(path: &Path, max: u64) -> Result<(File, u64)> {
+    if !path.metadata()?.is_file() {
+        return Err(bad("source_file"));
+    }
+    let file = File::open(path)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() {
+        return Err(bad("source_file"));
+    }
+    if meta.len() > max {
+        return Err(Error::limit("source_bytes"));
+    }
+    Ok((file, meta.len()))
+}
+
+fn transfer(
+    path: &Path,
+    max: u64,
+    sink: &mut dyn Write,
+    composite: Option<&CompositeSha256>,
+) -> Result<(Binding, Checksum)> {
+    let (mut file, total) = open(path, max)?;
+    if let Some(parts) = composite {
+        parts.validate(total)?;
+    }
+    let mut lengths = composite
+        .into_iter()
+        .flat_map(|p| p.part_lengths.iter().copied());
+    let mut remaining = lengths.next();
+    let mut part = Sha256::new();
+    let mut aggregate = Sha256::new();
+    let mut sha = Sha256::new();
+    let mut crc = !0u32;
+    let mut bytes = 0u64;
+    let mut buf = [0u8; 32 << 10];
+    loop {
+        // Bound each read to one upload part. Short reads and buffer
+        // boundaries do not terminate a part.
+        let capacity = (max - bytes)
+            .saturating_add(1)
+            .min(buf.len() as u64)
+            .min(remaining.unwrap_or(u64::MAX)) as usize;
+        let n = file.read(&mut buf[..capacity])?;
+        if n == 0 {
+            break;
+        }
+        bytes = bytes
+            .checked_add(n as u64)
+            .filter(|&size| size <= max)
+            .ok_or_else(|| Error::limit("source_bytes"))?;
+        let block = &buf[..n];
+        sha.update(block);
+        if let Some(left) = &mut remaining {
+            part.update(block);
+            *left -= n as u64;
+            if *left == 0 {
+                aggregate.update(&std::mem::take(&mut part).finalize());
+                remaining = lengths.next();
+            }
+        }
+        for &b in block {
+            crc = (crc >> 8) ^ CRC[((crc as u8) ^ b) as usize];
+        }
+        sink.write_all(block)?;
+    }
+    if bytes != total {
+        return Err(Error::new(
+            ErrorCode::Io,
+            bytes,
+            "source_read_failed",
+            "file length changed during read",
+        ));
+    }
+    if composite.is_some_and(|expected| aggregate.finalize() != expected.sha256) {
+        return Err(Error::new(
+            ErrorCode::SourceMismatch,
+            0,
+            "composite_sha256",
+            "ordered part digests differ from the store checksum",
+        ));
+    }
+    Ok((
+        Binding {
+            bytes,
+            sha256: sha.finalize(),
+        },
+        Checksum {
+            kind: record::KIND,
+            value: format!("{:08x}", !crc),
+        },
+    ))
+}
+
+const CRC: [u32; 256] = {
+    let mut table = [0; 256];
+    let mut i = 0;
+    while i < 256 {
+        let mut value = i as u32;
+        let mut bit = 0;
+        while bit < 8 {
+            value = (value >> 1) ^ if value & 1 != 0 { 0xedb88320 } else { 0 };
+            bit += 1;
+        }
+        table[i] = value;
+        i += 1;
+    }
+    table
+};
+
+impl Objects {
+    fn mark(&self, original: &Digest, reason: &'static str, offset: u64) -> Result<()> {
+        let record = Json::object([("reason", reason.into()), ("offset", Json::int(offset))]);
+        let marker = format!("quarantine/{}", name(original));
+        match self.db.create(&marker, record.encode().as_bytes()) {
+            Err(e) if e.code == ErrorCode::OutputExists => Ok(()),
+            result => result,
+        }
+    }
+
+    pub(super) fn inspect(
+        &self,
+        object: &ObjectIdentity,
+        original: Digest,
+        path: &Path,
+        point: Option<&str>,
+        composite: Option<&CompositeSha256>,
+    ) -> Result<Version> {
+        let path = path.canonicalize()?;
+        let (binding, checksum) = transfer(
+            &path,
+            self.limits.max_source_bytes,
+            &mut io::sink(),
+            composite,
+        )?;
+        Ok(Version {
+            object: object.clone(),
+            original,
+            path,
+            point: point.map(str::to_owned),
+            binding,
+            checksum,
+            composite: composite.cloned(),
+        })
+    }
+
+    pub(super) fn verify(
+        &self,
+        original: &ObjectIdentity,
+        version: &Version,
+        sink: &mut dyn Write,
+    ) -> Result<()> {
+        let (binding, checksum) = match transfer(
+            &version.path,
+            self.limits.max_source_bytes,
+            sink,
+            version.composite.as_ref(),
+        ) {
+            Err(e) if e.code == ErrorCode::SourceMismatch => {
+                let error = mismatch();
+                self.quarantine(original, &error)?;
+                return Err(error);
+            }
+            other => other?,
+        };
+        if binding != version.binding {
+            let error = mismatch();
+            self.quarantine(original, &error)?;
+            return Err(error);
+        }
+        if checksum != version.checksum {
+            return Err(bad("object_checksum"));
+        }
+        Ok(())
+    }
+}
+
+impl Store for Objects {
+    fn locate(&self, original: &ObjectIdentity) -> Result<Location> {
+        self.resolve(original)?.location()
+    }
+
+    fn read(&self, location: &Location, range: Range<u64>) -> Result<Response> {
+        let version = self.version(&location.object)?;
+        let validator = version.location()?.validator;
+        if location.validator != validator {
+            return Err(bad("if_match"));
+        }
+        if range.start >= range.end || range.end > version.binding.bytes {
+            return Err(bad("source_range"));
+        }
+        let (mut file, total) = open(&version.path, self.limits.max_source_bytes)?;
+        if total != version.binding.bytes {
+            // A stat on this open file confirms a length contradiction even
+            // when EOF also makes the returned range shorter than requested.
+            self.mark(&version.original, "source_length_mismatch", range.start)?;
+        }
+        // A shorter file cannot satisfy a range crossing EOF. Return the
+        // actual extent, never a fabricated version or padded byte string.
+        let served = range.start.min(total)..range.end.min(total);
+        let n = usize::try_from(served.end - served.start)
+            .ok()
+            .filter(|&size| size <= self.limits.max_projection_bytes)
+            .ok_or_else(|| Error::limit("source_range_bytes"))?;
+        let mut bytes = Vec::new();
+        bytes
+            .try_reserve_exact(n)
+            .map_err(|_| Error::limit("source_range_bytes"))?;
+        bytes.resize(n, 0);
+        file.seek(SeekFrom::Start(served.start))?;
+        file.read_exact(&mut bytes)?;
+        Ok(Response {
+            version: version.object.version,
+            validator,
+            range: served,
+            total,
+            bytes,
+        })
+    }
+
+    fn quarantined(&self, original: &ObjectIdentity) -> Result<bool> {
+        Ok(self
+            .db
+            .read(&format!("quarantine/{}", name(&key(original)?)))?
+            .is_some())
+    }
+
+    fn quarantine(&self, original: &ObjectIdentity, cause: &Error) -> Result<()> {
+        self.mark(&key(original)?, cause.field, cause.offset)
+    }
+}

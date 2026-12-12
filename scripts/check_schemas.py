@@ -13,7 +13,7 @@ its `decoder_version`. An object around an event (an `event` member whose id has
 schema file) is validated against that schema's `$defs/line` where it has one;
 without one, the object must carry an id of its own.
 
-The samples Rust tests pin under crates/*/tests/fixtures/schema_samples are
+The samples Rust and Python tests pin under tests/fixtures/schema_samples are
 checked the same way. Coverage is per id: every id a schema file holds must have
 at least one golden instance. The ids of SAMPLE_ONLY files (library outputs no
 CLI writes) and the ids in SAMPLE_ONLY_IDS (outputs no golden case reaches) need
@@ -44,10 +44,49 @@ ROOT = Path(__file__).resolve().parents[1]
 
 SCHEMAS = ROOT / "docs" / "schemas"
 NESTED = SCHEMAS / "nested-ids.json"
-SAMPLES = sorted(ROOT.glob("crates/*/tests/fixtures/schema_samples"))
+SAMPLES = [
+    *sorted(ROOT.glob("crates/*/tests/fixtures/schema_samples")),
+    ROOT / "tools/tests/fixtures/schema_samples",
+]
 
 # Schema id -> schema file. An object carrying the id validates against the file.
 BY_ID = {
+    "pcap-evidence.topology-export.v1": "topology-export.v1.schema.json",
+    "pcap-evidence.asset-annotations.v1": "asset-annotations.v1.schema.json",
+    "pcap-evidence.history-opening.v1": "history-opening.v1.schema.json",
+    "pcap-evidence.search-result.v2": "search-result.v2.schema.json",
+    "pcap-evidence.quality-view.v1": "quality-view.v1.schema.json",
+    "pcap-evidence.search-result.v1": "search-result.v1.schema.json",
+    "pcap-evidence.transaction-row.v1": "transaction-row.v1.schema.json",
+    "pcap-evidence.search-coverage.v1": "search-coverage.v1.schema.json",
+    "pcap-evidence.transaction-projection-manifest.v1": (
+        "transaction-projection-manifest.v1.schema.json"
+    ),
+    "pcap-evidence.analysis-manifest.v1": "analysis-manifest.v1.schema.json",
+    "pcap-evidence.replay-job.v1": "replay-job.v1.schema.json",
+    "pcap-evidence.analysis-diff.v1": "analysis-diff.v1.schema.json",
+    "pcap-evidence.retention-release.v1": "retention-release.v1.schema.json",
+    "pcap-evidence.retention-pin.v1": "retention-pin.v1.schema.json",
+    "pcap-evidence.case-manifest.v1": "case-manifest.v1.schema.json",
+    "pcap-evidence.workspace-manifest.v1": "workspace-manifest.v1.schema.json",
+    "pcap-evidence.investigation-snapshot.v1": "investigation-snapshot.v1.schema.json",
+    "pcap-evidence.transaction-evidence.v2": "transaction-evidence.v2.schema.json",
+    "pcap-evidence.register-model.v2": "register-model.v2.schema.json",
+    "pcap-evidence.evidence-ref.v1": "evidence-ref.v1.schema.json",
+    "pcap-evidence.transaction-evidence.v1": "transaction-evidence.v1.schema.json",
+    "pcap-evidence.projection-manifest.v1": "projection-manifest.v1.schema.json",
+    "pcap-evidence.session-search.v1": "session-search.v1.schema.json",
+    "pcap-evidence.locator-mapping.v1": "locator-mapping.v1.schema.json",
+    "pcap-evidence.packet-retrieval-plan.v1": "packet-retrieval-plan.v1.schema.json",
+    "pcap-evidence.session-export-manifest.v1": "session-export-manifest.v1.schema.json",
+    "pcap-evidence.session-replay.v1": "session-replay.v1.schema.json",
+    "pcap-evidence.capture-chain.v1": "capture-chain.v1.schema.json",
+    "pcap-evidence.chain-cursor.v1": "chain-cursor.v1.schema.json",
+    "pcap-evidence.chain-checkpoint.v1": "chain-checkpoint.v1.schema.json",
+    "pcap-evidence.chain-receipt.v1": "chain-receipt.v1.schema.json",
+    "pcap-evidence.member-index.v1": "member-index.v1.schema.json",
+    "pcap-evidence.session-segment.v1": "session-segment.v1.schema.json",
+    "pcap-evidence.session-closure.v1": "session-closure.v1.schema.json",
     "pcap-evidence.analysis.v2": "analysis.v2.schema.json",
     "pcap-evidence.inspect.v2": "inspect.v2.schema.json",
     "pcap-evidence.packet.v2": "packet.v2.schema.json",
@@ -133,9 +172,31 @@ BY_ID = {
     "pcap-evidence.bgp.replay-feed.v2": "bgp.replay-feed.v2.schema.json",
     "pcap-evidence.bgp.replay-receipt.v2": "bgp.replay-receipt.v2.schema.json",
     "pcap-evidence.register-model.v1": "register-model.v1.schema.json",
+    "pcap-evidence.ingest-receipt.v1": "ingest-receipt.v1.schema.json",
+    "pcap-evidence.session-record.v1": "session-record.v1.schema.json",
+    "pcap-evidence.unassigned-frame.v1": "unassigned-frame.v1.schema.json",
+    "pcap-evidence.range-index.v1": "range-index.v1.schema.json",
 }
 # Library outputs no CLI writes -> the test that pins their samples.
 SAMPLE_ONLY = {
+    "topology-export.v1.schema.json": "tools/tests/test_topology.py",
+    "asset-annotations.v1.schema.json": "tools/tests/test_topology.py",
+    "history-opening.v1.schema.json": "tools/tests/test_topology_graph.py",
+    "search-result.v2.schema.json": "tools/tests/test_quality.py",
+    "quality-view.v1.schema.json": "tools/tests/test_quality.py",
+    "search-result.v1.schema.json": "tools/tests/test_semantic_search.py",
+    "transaction-row.v1.schema.json": "tools/tests/test_transaction_rows.py",
+    "search-coverage.v1.schema.json": "tools/tests/test_transaction_predicate.py",
+    "transaction-projection-manifest.v1.schema.json": "tools/tests/test_transaction_store.py",
+    "analysis-manifest.v1.schema.json": "tools/tests/test_replay_jobs.py",
+    "replay-job.v1.schema.json": "tools/tests/test_job_key.py",
+    "analysis-diff.v1.schema.json": "tools/tests/test_replay_diff.py",
+    "retention-release.v1.schema.json": "tools/tests/test_retention.py",
+    "retention-pin.v1.schema.json": "tools/tests/test_retention.py",
+    "case-manifest.v1.schema.json": "tools/tests/test_portable_cases.py",
+    "workspace-manifest.v1.schema.json": "tools/tests/test_workspace.py",
+    "investigation-snapshot.v1.schema.json": "tools/tests/test_investigation_snapshots.py",
+    "capture-chain.v1.schema.json": "crates/index/src/chain/declaration/tests.rs",
     "bgp.candidate-boundary.v1.schema.json": "crates/product/tests/it/bgp_replay.rs",
     "bgp.replay-association.v2.schema.json": "crates/product/tests/it/bgp_replay.rs",
     "bgp.replay-feed.v2.schema.json": "crates/product/tests/it/bgp_replay.rs",
@@ -386,7 +447,7 @@ def main() -> int:
                 )
             for document in values:
                 visit(document, f"{case_name} {field}")
-    # The samples Rust tests pin are checked too; they count only for SAMPLE_ONLY.
+    # The samples that unit tests pin are checked too; they count only for SAMPLE_ONLY.
     pinned = (path for root in SAMPLES for path in sorted(root.rglob("*")))
     for path in (path for path in pinned if path.suffix in (".json", ".ndjson")):
         values, broken = documents(path.read_text())

@@ -1,0 +1,222 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:pcap-evidence.case-manifest.v1",
+  "title": "Portable evidence case revision",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "workspace",
+    "snapshot",
+    "mode",
+    "warning",
+    "payload_bytes_omitted",
+    "previous",
+    "note_sha256",
+    "findings",
+    "inventory"
+  ],
+  "properties": {
+    "schema": {
+      "const": "pcap-evidence.case-manifest.v1"
+    },
+    "workspace": {
+      "$ref": "#/$defs/sha"
+    },
+    "snapshot": {
+      "$ref": "#/$defs/sha"
+    },
+    "mode": {
+      "enum": [
+        "self_contained",
+        "references_only",
+        "selected_records"
+      ]
+    },
+    "warning": {
+      "type": "string"
+    },
+    "payload_bytes_omitted": {
+      "type": "boolean"
+    },
+    "previous": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/sha"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "note_sha256": {
+      "$ref": "#/$defs/sha"
+    },
+    "findings": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/finding"
+      }
+    },
+    "inventory": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "path",
+          "bytes",
+          "sha256"
+        ],
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "bytes": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "sha256": {
+            "$ref": "#/$defs/sha"
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "sha": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "finding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "link",
+        "query",
+        "query_sha256",
+        "result_sha256",
+        "input_entry",
+        "manifest_sha256",
+        "bundle_sha256",
+        "bundle_document_sha256",
+        "replay_sha256",
+        "map_sha256",
+        "references",
+        "citations",
+        "extensions",
+        "closure",
+        "dependencies"
+      ],
+      "properties": {
+        "link": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "input",
+            "session",
+            "snapshot"
+          ],
+          "properties": {
+            "input": {
+              "$ref": "#/$defs/sha"
+            },
+            "session": {
+              "$ref": "#/$defs/sha"
+            },
+            "snapshot": {
+              "$ref": "#/$defs/sha"
+            }
+          }
+        },
+        "query": {
+          "type": "object"
+        },
+        "query_sha256": {
+          "$ref": "#/$defs/sha"
+        },
+        "result_sha256": {
+          "$ref": "#/$defs/sha"
+        },
+        "input_entry": {
+          "type": "object"
+        },
+        "manifest_sha256": {
+          "$ref": "#/$defs/sha"
+        },
+        "bundle_sha256": {
+          "$ref": "#/$defs/sha"
+        },
+        "bundle_document_sha256": {
+          "$ref": "#/$defs/sha"
+        },
+        "replay_sha256": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/sha"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "map_sha256": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/sha"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "references": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/sha"
+          }
+        },
+        "citations": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/sha"
+          }
+        },
+        "extensions": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/sha"
+            }
+          }
+        },
+        "closure": {
+          "enum": [
+            "reproducible_offline",
+            "reproducible_with_sources",
+            "selected_records"
+          ]
+        },
+        "dependencies": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "properties": {
+              "status": {
+                "enum": [
+                  "included",
+                  "referenced",
+                  "absent"
+                ]
+              }
+            },
+            "required": [
+              "status"
+            ]
+          }
+        }
+      }
+    }
+  }
+}

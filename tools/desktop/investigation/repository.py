@@ -1,0 +1,320 @@
+"""The current pointer is the only mutable record. Input generations are immutable."""
+
+import hashlib
+import os
+import shutil
+from pathlib import Path
+
+from ..resources import publish_state
+from ..storage import StorageDenied, census
+from . import snapshots
+from .common import (
+    MAX_BYTES,
+    MAX_DATASETS,
+    MAX_MEMBERS,
+    Problem,
+    check_cancel,
+    checked,
+    confined,
+    digest,
+    read,
+    seal,
+    sync,
+)
+from .ingest import index
+
+SCHEMA = "pcap-evidence.workspace-manifest.v1"
+
+
+def initial():
+    return dict(
+        schema=SCHEMA, profile="offline", revision=0, inputs={}, snapshots={}, current_snapshot=None
+    )
+
+
+class Repository:
+    def __init__(self, root):
+        self.path = Path(root) / "investigation"
+        self.pointer = self.path / "current"
+        self.before_publish = lambda: None
+
+    def prepare(self):
+        for name in ("manifests", "datasets", "snapshots", "work"):
+            (self.path / name).mkdir(parents=True, exist_ok=True)
+
+    def record(self, kind, key):
+        obj = read(self.path / kind / checked(key))
+        if digest(obj) != key:
+            raise Problem("identity_mismatch", kind, "restore_dependency")
+        return obj
+
+    def load(self):
+        if not self.pointer.exists():
+            return initial()
+        pointer = read(self.pointer, 65536)
+        return self.record("manifests", pointer["manifest"])
+
+    def commit(self, manifest):
+        manifest["revision"] += 1
+        key = digest(manifest)
+        seal(self.path / "manifests" / key, manifest)
+        self.before_publish()
+        publish_state(self.pointer, dict(manifest=key))
+
+    def dataset(self, version):
+        directory = self.path / "datasets" / checked(version)
+        data = read(directory / "descriptor.json")
+        if digest(data) != version:
+            raise Problem("identity_mismatch", "descriptor", "restore_dependency")
+        return dict(data, directory=self.path / "work" / checked(data["generation"]))
+
+    def open_snapshot(self, manifest, key):
+        if checked(key) not in manifest["snapshots"]:
+            raise Problem("snapshot_dependency_missing", "snapshot", "restore_dependency")
+        snapshot = self.record("snapshots", key)
+        datasets = {}
+        missing = []
+        for name, version in manifest["snapshots"][key].items():
+            data = self.dataset(version)
+            datasets[name] = data
+            for row in data["objects"]:
+                source = f"sources/{row['member']}.pcap"
+                if row["status"] == "committed" and not (data["directory"] / source).is_file():
+                    missing.append(f"{name}/{source}")
+            for path, expected in data["dependencies"].items():
+                file = confined(data["directory"], path)
+                if not file.is_file():
+                    missing.append(f"{name}/{path}")
+                elif file_hash(file) != expected:
+                    raise Problem("identity_mismatch", path, "restore_dependency", input=name)
+        if missing:
+            raise Problem(
+                "snapshot_dependency_missing", "receipts", "restore_dependency", missing=missing
+            )
+        if sorted(digest(d["entry"]) for d in datasets.values()) != sorted(
+            digest(entry) for entry in snapshot["inputs"]
+        ):
+            raise Problem("snapshot_mismatch", "inputs", "reopen_under_snapshot")
+        return snapshot, datasets
+
+    def refresh(self, manifest, native, profile, maps=()):
+        data = [self.dataset(v) for v in manifest["inputs"].values()]
+        if not data:
+            raise Problem("no_inputs", "workspace", "import_capture")
+        analysis = snapshots.analysis(
+            snapshots.executable_hashes(native.paths), digest(profile), maps
+        )
+        projections = [snapshots.search_identity(d["projection"]) for d in data if d["projection"]]
+        if any(p != projections[0] for p in projections):
+            raise Problem("projection_mismatch", "session_search", "rebuild")
+        from . import quality, topology_graph, transaction_rows
+
+        snapshot = snapshots.build(
+            [d["entry"] for d in data],
+            analysis,
+            projections[0] if projections else None,
+            derived={
+                "transaction": transaction_rows.identity(),
+                "quality": quality.identity(),
+                "topology": topology_graph.identity(),
+            },
+        )
+        key = digest(snapshot)
+        if manifest["current_snapshot"] != key:
+            seal(self.path / "snapshots" / key, snapshot)
+            manifest["snapshots"][key] = manifest["inputs"].copy()
+            manifest["current_snapshot"] = key
+            self.open_snapshot(manifest, key)
+            self.commit(manifest)
+        else:
+            self.open_snapshot(manifest, key)
+        return dict(snapshot=key, **snapshot)
+
+
+def file_hash(path):
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def inspect_file(path, flag, destination=None):
+    sha = hashlib.sha256()
+    length = 0
+    with path.open("rb") as src:
+        while chunk := src.read(65536):
+            check_cancel(flag)
+            length += len(chunk)
+            if length > MAX_BYTES:
+                raise Problem("import_bytes", "source", "reduce_input", limit=MAX_BYTES)
+            sha.update(chunk)
+            if destination:
+                destination.write(chunk)
+    return length, sha.hexdigest()
+
+
+def collect(root, request, flag):
+    name = request.get("path")
+    path = confined(root, name)
+    if not path.is_file():
+        raise Problem("capture_missing", "source", "supply_member")
+    declared = path.suffix.lower() == ".json"
+    declaration = read(path, 1 << 20) if declared else None
+    point = request.get("capture_point")
+    gaps = request.get("gaps", [])
+    if not isinstance(gaps, list) or any(type(i) is not int for i in gaps):
+        raise Problem("invalid_request", "gaps", "check_request")
+    if declared:
+        if point is not None or not isinstance(declaration, dict):
+            raise Problem("invalid_request", "declaration", "check_request")
+        header = declaration["header"]
+        key = digest([header["capture_point"], header["epoch"]])
+        members = declaration["members"]
+        if not 1 <= len(members) <= MAX_MEMBERS or set(gaps) - set(range(1, len(members) + 1)):
+            raise Problem("chain_members", "declaration", "check_request")
+    else:
+        if gaps or (point is not None and (not isinstance(point, str) or not point)):
+            raise Problem("invalid_request", "capture_point", "check_request")
+        obj = dict(store="local", key=name, version="v1")
+        key = digest([obj, point])
+        members = [dict(sequence=0, object=obj)]
+    files = {}
+    objects = []
+    total = 0
+    for n, m in enumerate(members, int(declared)):
+        if type(m["sequence"]) is not int or n != m["sequence"]:
+            raise Problem("chain_sequence", "member", "replace_member", member=n)
+        src = confined(path.parent, f"{n}.pcap") if declared else path
+        if n in gaps:
+            if src.exists():
+                raise Problem("member_present", "member", "check_request", member=n)
+            length, sha = 0, None
+        else:
+            if not src.is_file():
+                raise Problem(
+                    "chain_member_missing", "member", "supply_member", member=n, chain=key
+                )
+            length, sha = inspect_file(src, flag)
+            total += length
+            if total > MAX_BYTES:
+                raise Problem("import_bytes", "source", "reduce_input", limit=MAX_BYTES)
+            files[n] = src
+        objects.append(
+            dict(
+                member=n,
+                object=m["object"],
+                bytes=length,
+                sha256=sha,
+                status="committed" if sha else "gap",
+            )
+        )
+    return key, declaration, objects, files
+
+
+def ingest(repo, manifest, root, request, native):
+    key, decl, objects, files = collect(root, request, native.flag)
+    previous = None
+    for other, version in manifest["inputs"].items():
+        data = repo.dataset(version)
+        if key == other:
+            previous = data
+        established = {
+            digest(item["object"]): item["sha256"] for item in data["objects"] if item["sha256"]
+        }
+        for row in objects:
+            old = established.get(digest(row["object"]))
+            if old and old != row["sha256"]:
+                raise Problem(
+                    "source_mismatch",
+                    "member",
+                    "replace_member",
+                    field="object_version",
+                    member=row["member"],
+                )
+    if decl:
+        for m, row in zip(decl["members"], objects, strict=True):
+            if row["sha256"] and m.get("expected_sha256", row["sha256"]) not in (
+                None,
+                row["sha256"],
+            ):
+                raise Problem(
+                    "source_mismatch",
+                    "member",
+                    "replace_member",
+                    field="source_sha256",
+                    member=row["member"],
+                )
+    envelope = digest(decl)
+    if previous:
+        if previous["objects"] == objects and previous["declaration"] == envelope:
+            for row in objects:
+                if (
+                    row["sha256"]
+                    and file_hash(previous["directory"] / "sources" / f"{row['member']}.pcap")
+                    != row["sha256"]
+                ):
+                    raise Problem("source_mismatch", "stored_source", "restore_dependency")
+            return dict(input=key, changed=False, revision=manifest["revision"])
+        if len(previous["objects"]) > len(objects):
+            raise Problem("chain_sequence", "member", "replace_member")
+    elif len(manifest["inputs"]) >= MAX_DATASETS:
+        raise Problem("input_limit", "workspace", "reduce_input")
+    generation = digest([key, envelope, objects, manifest["inputs"].get(key)])
+    directory = repo.path / "work" / generation
+    if directory.exists():
+        raise Problem("interrupted_generation", "generation", "inspect_workspace")
+    directory.mkdir()
+    retained = False
+    location = None
+    try:
+        sources = directory / "sources"
+        sources.mkdir()
+        for n, path in files.items():
+            row = objects[n - int(bool(decl))]
+            with (sources / f"{n}.pcap").open("xb") as out:
+                if inspect_file(path, native.flag, out) != (row["bytes"], row["sha256"]):
+                    raise Problem("source_mismatch", "member", "replace_member", member=n)
+                out.flush()
+                os.fsync(out.fileno())
+        sync(sources)
+        if previous:
+            ledger = previous["directory"] / "ledger"
+            if census(ledger).bytes > 2 * MAX_BYTES:
+                raise StorageDenied("prior ledger exceeds the staging allowance")
+            shutil.copytree(ledger, directory / "ledger")
+            for folder, _, names in os.walk(directory / "ledger", topdown=False):
+                for filename in names:
+                    check_cancel(native.flag)
+                    with (Path(folder) / filename).open("rb") as f:
+                        os.fsync(f.fileno())
+                sync(folder)
+        native.check_space()
+        data = index(native, directory, decl, objects, previous, request.get("capture_point"))
+        # Include the cursor and its history pages as well as each active index.
+        # Search projections are disposable and checked separately at query time.
+        deps = {
+            p.relative_to(directory).as_posix(): file_hash(p)
+            for p in census(directory / "ledger").files
+        }
+        if decl:
+            deps["chain.json"] = file_hash(directory / "chain.json")
+        data.update(declaration=envelope, dependencies=deps, generation=generation)
+        version = digest(data)
+        target = repo.path / "datasets" / version
+        target.mkdir()
+        location = target
+        seal(location / "descriptor.json", data)
+        sync(directory)
+        sync(directory.parent)
+        sync(target.parent)
+        check_cancel(native.flag)
+        manifest["inputs"][key] = version
+        try:
+            repo.commit(manifest)
+        finally:
+            # After an indeterminate replacement, keep any generation the pointer names.
+            retained = repo.load()["inputs"].get(key) == version
+        return dict(input=key, changed=True, revision=manifest["revision"])
+    finally:
+        if not retained:
+            shutil.rmtree(directory)
+            if location is not None and location.exists():
+                shutil.rmtree(location)

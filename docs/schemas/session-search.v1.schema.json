@@ -1,0 +1,132 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:pcap-evidence.session-search.v1",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "const": "pcap-evidence.session-search.v1"
+    },
+    "visibility_sequence": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]*)$"
+    },
+    "projection_manifest_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "capture_point": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 4096
+    },
+    "epoch": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "revision": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]*)$"
+    },
+    "cursor_sequence": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]*)$"
+    },
+    "sessions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "identity": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "members": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "minItems": 0
+          },
+          "open": {
+            "type": "boolean"
+          },
+          "frame_count": {
+            "type": "string",
+            "pattern": "^(0|[1-9][0-9]*)$"
+          },
+          "payload_bytes": {
+            "type": "string",
+            "pattern": "^(0|[1-9][0-9]*)$"
+          },
+          "first_timestamp_ns": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^(0|-?[1-9][0-9]*)$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "last_timestamp_ns": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^(0|-?[1-9][0-9]*)$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "end_reason": {
+            "enum": [
+              "idle_time",
+              "idle_frames",
+              "ledger_cut",
+              "chain_boundary",
+              "chain_gap",
+              "member_end"
+            ]
+          },
+          "tcp_closed": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "identity",
+          "members",
+          "open",
+          "frame_count",
+          "payload_bytes",
+          "first_timestamp_ns",
+          "last_timestamp_ns",
+          "end_reason",
+          "tcp_closed"
+        ],
+        "additionalProperties": false
+      },
+      "minItems": 0
+    }
+  },
+  "required": [
+    "schema",
+    "visibility_sequence",
+    "projection_manifest_sha256",
+    "capture_point",
+    "epoch",
+    "revision",
+    "cursor_sequence",
+    "sessions"
+  ],
+  "additionalProperties": false
+}

@@ -6,6 +6,9 @@
 //! string rendering that output schemas print; ordering follows that rendering
 //! so map iteration, and therefore output order, is the same as when the path
 //! was a list of those strings.
+use crate::codec::{Dialect, Encoder};
+use crate::wire::encode_address;
+use crate::{Error, Result};
 use std::cmp::Ordering;
 use std::fmt::Write as _;
 use std::net::IpAddr;
@@ -60,7 +63,54 @@ pub enum TunnelHop {
     },
 }
 
+/// The most labels an MPLS hop holds in a persisted form.
+pub const MAX_MPLS_LABELS: usize = 16;
+
 impl TunnelHop {
+    /// The canonical form persisted formats share: kind `u8` (1 wlan, 2 mpls,
+    /// 3 gre, 4 vxlan, 5 geneve), then wlan: the six BSSID bytes; mpls: a `u8`
+    /// count and `u32` labels; gre: an optional `u32` key, then outer; vxlan
+    /// and geneve: a `u32` VNI, then outer. Outer is the low then the high
+    /// address.
+    pub fn encode<D: Dialect>(&self, e: &mut Encoder<D>) -> Result<()> {
+        let outer = |e: &mut Encoder<D>, o: &TunnelEndpoints| {
+            encode_address(e, o.low());
+            encode_address(e, o.high());
+        };
+        match self {
+            Self::Wlan { bssid } => {
+                e.u8(1);
+                e.0.extend_from_slice(bssid);
+            }
+            Self::Mpls { labels } => {
+                if labels.len() > MAX_MPLS_LABELS {
+                    return Err(Error::limit("mpls_labels"));
+                }
+                e.u8(2);
+                e.u8(labels.len() as u8);
+                for label in labels {
+                    e.u32(*label);
+                }
+            }
+            Self::Gre { key, outer: o } => {
+                e.u8(3);
+                e.option_u32(*key);
+                outer(e, o);
+            }
+            Self::Vxlan { vni, outer: o } => {
+                e.u8(4);
+                e.u32(*vni);
+                outer(e, o);
+            }
+            Self::Geneve { vni, outer: o } => {
+                e.u8(5);
+                e.u32(*vni);
+                outer(e, o);
+            }
+        }
+        Ok(())
+    }
+
     /// The version 1 rendering, for example `gre:Some(7)@192.0.2.1,192.0.2.2`,
     /// `vxlan:42@…`, `mpls:[16, 17]` or `wlan:<bssid hex>`.
     pub fn v1_label(&self) -> String {

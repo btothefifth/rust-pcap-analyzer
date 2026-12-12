@@ -1,0 +1,198 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:pcap-evidence.projection-manifest.v1",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "const": "pcap-evidence.projection-manifest.v1"
+    },
+    "capture_point": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 4096
+    },
+    "epoch": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "revision": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]*)$"
+    },
+    "cursor_sequence": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]*)$"
+    },
+    "last_page": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "number": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "sha256": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            }
+          },
+          "required": [
+            "number",
+            "sha256"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "members": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "member": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "revision": {
+            "type": "string",
+            "pattern": "^(0|[1-9][0-9]*)$"
+          },
+          "status": {
+            "enum": [
+              "gap",
+              "committed"
+            ]
+          },
+          "reason": {
+            "enum": [
+              "chain_gap",
+              null
+            ]
+          },
+          "receipt_sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "checkpoint_sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          }
+        },
+        "required": [
+          "member",
+          "revision",
+          "status",
+          "reason",
+          "receipt_sha256",
+          "checkpoint_sha256"
+        ],
+        "additionalProperties": false
+      },
+      "minItems": 1
+    },
+    "template_revision": {
+      "const": 1
+    },
+    "template_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "builder": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 4096
+    },
+    "index_format": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "indices": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "index": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "receipts": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            "minItems": 1
+          },
+          "documents": {
+            "type": "string",
+            "pattern": "^(0|[1-9][0-9]*)$"
+          },
+          "content_sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "merged_indices": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            "minItems": 0
+          },
+          "merged_from": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "index",
+          "receipts",
+          "documents",
+          "content_sha256",
+          "merged_indices",
+          "merged_from"
+        ],
+        "additionalProperties": false
+      },
+      "minItems": 1
+    },
+    "supersedes": {
+      "anyOf": [
+        {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "required": [
+    "schema",
+    "capture_point",
+    "epoch",
+    "revision",
+    "cursor_sequence",
+    "last_page",
+    "members",
+    "template_revision",
+    "template_sha256",
+    "builder",
+    "index_format",
+    "indices",
+    "supersedes"
+  ],
+  "additionalProperties": false
+}

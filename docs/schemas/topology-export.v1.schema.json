@@ -1,0 +1,437 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:pcap-evidence.topology-export.v1",
+  "title": "Scoped graph of observed communication",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "snapshot",
+    "projection",
+    "annotation_revision",
+    "annotation_sha256",
+    "quality",
+    "filters",
+    "max_nodes",
+    "max_edges",
+    "page_size",
+    "nodes",
+    "edges",
+    "overflow",
+    "unknown_time",
+    "sessions",
+    "rows",
+    "next_offset"
+  ],
+  "properties": {
+    "schema": {
+      "const": "pcap-evidence.topology-export.v1"
+    },
+    "snapshot": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "projection": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "builder_sha256"
+      ],
+      "properties": {
+        "schema_version": {
+          "const": 1
+        },
+        "builder_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    },
+    "annotation_revision": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]{0,19})$"
+    },
+    "annotation_sha256": {
+      "anyOf": [
+        {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "quality": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "string",
+        "pattern": "^[0-9a-f]{64}$"
+      }
+    },
+    "filters": {
+      "type": "object"
+    },
+    "max_nodes": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "max_edges": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "page_size": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "nodes": {
+      "type": "array",
+      "items": {
+        "anyOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "id",
+              "kind",
+              "coverage",
+              "label",
+              "address",
+              "capture_point",
+              "scope",
+              "services"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              "kind": {
+                "const": "observed_endpoint"
+              },
+              "coverage": {
+                "enum": [
+                  "observed",
+                  "not observed, coverage unknown"
+                ]
+              },
+              "label": {
+                "anyOf": [
+                  {
+                    "type": "object"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "address": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 200
+              },
+              "capture_point": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "object"
+                  }
+                ]
+              },
+              "scope": {
+                "type": "object"
+              },
+              "services": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "id",
+                    "transport",
+                    "port",
+                    "unit_id"
+                  ],
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "pattern": "^[0-9a-f]{64}$"
+                    },
+                    "transport": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 200
+                    },
+                    "port": {
+                      "anyOf": [
+                        {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "unit_id": {
+                      "anyOf": [
+                        {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    }
+                  }
+                },
+                "maxItems": 65536
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "kind",
+              "id",
+              "name",
+              "roles",
+              "aliases",
+              "endpoints",
+              "valid_from_ns",
+              "valid_until_ns"
+            ],
+            "properties": {
+              "kind": {
+                "const": "asset_candidate"
+              },
+              "id": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              "name": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 200
+              },
+              "roles": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                },
+                "maxItems": 32
+              },
+              "aliases": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                },
+                "maxItems": 32
+              },
+              "endpoints": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{64}$"
+                },
+                "maxItems": 128
+              },
+              "valid_from_ns": {
+                "type": "string",
+                "pattern": "^(0|-?[1-9][0-9]{0,38})$"
+              },
+              "valid_until_ns": {
+                "type": "string",
+                "pattern": "^(0|-?[1-9][0-9]{0,38})$"
+              }
+            }
+          }
+        ]
+      },
+      "maxItems": 500
+    },
+    "edges": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "a",
+          "b",
+          "input",
+          "initiator",
+          "initiator_basis",
+          "sessions",
+          "protocol",
+          "protocol_basis",
+          "transport",
+          "packets",
+          "link"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "a": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "b": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "input": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "initiator": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "initiator_basis": {
+            "enum": [
+              "first_observed_sender",
+              "opening_syn",
+              "unknown"
+            ]
+          },
+          "sessions": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "protocol": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "protocol_basis": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "transport": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "packets": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "a_to_b",
+              "b_to_a"
+            ],
+            "properties": {
+              "a_to_b": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "b_to_a": {
+                "type": "integer",
+                "minimum": 0
+              }
+            }
+          },
+          "link": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "snapshot",
+              "edge",
+              "filters",
+              "contributions_sha256"
+            ],
+            "properties": {
+              "snapshot": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              "edge": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              "filters": {
+                "type": "object"
+              },
+              "contributions_sha256": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              }
+            }
+          }
+        }
+      },
+      "maxItems": 500
+    },
+    "overflow": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "nodes",
+        "edges",
+        "sessions"
+      ],
+      "properties": {
+        "nodes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "edges": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "sessions": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "unknown_time": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "sessions": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      },
+      "maxItems": 200
+    },
+    "rows": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      },
+      "maxItems": 200
+    },
+    "next_offset": {
+      "anyOf": [
+        {
+          "type": "integer",
+          "minimum": 0
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  }
+}

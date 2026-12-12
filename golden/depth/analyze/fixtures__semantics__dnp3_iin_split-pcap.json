@@ -1,0 +1,20 @@
+{
+ "exit": 0,
+ "files": {
+  "bgp.journal": {
+   "bytes": 132,
+   "sha256": "98d2bd0aea0ac30dca54a659baeb4f17a1746b1622a243d2bfe2ecd713a59e4f"
+  },
+  "events.ndjson": {
+   "bytes": 91342,
+   "sha256": "1651ead188151117e7ff3cfe56a502b662768f95396c62a155c690366367bca4"
+  },
+  "packets.map": {
+   "bytes": 390,
+   "sha256": "eed8984fcfe5b84ca8676f2d9ea90a9253577d85851c680dcd2346f84002275f"
+  },
+  "receipt.json": "{\"schema\":\"pcap-evidence.depth-run.v1\",\"status\":\"complete_source_read\",\"all_protocol_gaps_closed\":false,\"source_binding\":\"requires_terminal_event_and_source_verification\",\"bgp_journal\":{\"schema\":\"pcap-evidence.bgp.source-journal.v1\",\"source_id\":\"depth\",\"capture_namespace_sha256\":\"3750cd0f0c6bf931f1a74ab27a138731d1cb85b1742279c6332d83ee5ef9df68\",\"records\":\"0\",\"terminal_sha256\":\"f47f9be29cbd3e4628e34de07457cfeab6584472bbf47ccbdd1ca0c9a09d8684\",\"sealed\":true,\"endpoint_state_claimed\":false}}"
+ },
+ "stderr": "",
+ "stdout": ""
+}

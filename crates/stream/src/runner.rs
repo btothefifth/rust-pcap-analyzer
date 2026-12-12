@@ -13,7 +13,7 @@ use crate::{
     Error, Result,
 };
 use pcap_evidence_core::{
-    capture::{CaptureReader, RecordKind},
+    capture::{CaptureReader, HashReader, RecordKind},
     layers::TcpWitness,
     pipeline::{
         Arrival, Contexts, Decoder, Diagnostic, DiagnosticKind, EvictionPolicy, LayerWalk, Layered,
@@ -22,7 +22,7 @@ use pcap_evidence_core::{
     },
     provenance::PacketId,
     reassembly::ReassemblyEvent,
-    sha256::{self, Sha256},
+    sha256,
     tcp::{Assignment, FlowResult, HeaderDisposition, TcpTracker},
     tunnel::TunnelHop,
     wire::{self, ChecksumPolicy, Scope, Transport},
@@ -42,47 +42,6 @@ pub struct Summary {
     pub windows: u64,
     pub peak_active_keys: usize,
     pub peak_retained_tcp_payload: usize,
-}
-/// Reads at most `max` source bytes. One byte past them is the budget
-/// failure: it is read (to tell a source of exactly `max` bytes from a longer
-/// one) but neither counted nor hashed, and `exceeded` records it, because the
-/// capture reader sees only an I/O error.
-struct HashReader<R> {
-    inner: R,
-    hash: Sha256,
-    bytes: u64,
-    max: u64,
-    exceeded: bool,
-}
-impl<R: Read> Read for HashReader<R> {
-    fn read(&mut self, b: &mut [u8]) -> std::io::Result<usize> {
-        if b.is_empty() {
-            return Ok(0);
-        }
-        let room = self.max - self.bytes;
-        if room == 0 {
-            if self.inner.read(&mut [0u8; 1])? == 0 {
-                return Ok(0);
-            }
-            self.exceeded = true;
-            return Err(std::io::Error::other("source byte limit exceeded"));
-        }
-        let take = b.len().min(usize::try_from(room).unwrap_or(usize::MAX));
-        let n = self.inner.read(&mut b[..take])?;
-        self.bytes += n as u64;
-        self.hash.update(&b[..n]);
-        Ok(n)
-    }
-}
-impl<R> HashReader<R> {
-    /// `error`, or the source budget failure when that caused it.
-    fn cause(&self, error: Error) -> Error {
-        if self.exceeded {
-            Error::limit("source_bytes")
-        } else {
-            error
-        }
-    }
 }
 struct Meter<'a> {
     inner: &'a mut dyn EventSink,
@@ -1239,13 +1198,7 @@ pub fn analyze_reader<R: Read>(
             plugins: registry.names(),
         },
     ))?;
-    let hash_reader = HashReader {
-        inner: input,
-        hash: Sha256::new(),
-        bytes: 0,
-        max: config.max_source_bytes,
-        exceeded: false,
-    };
+    let hash_reader = HashReader::new(input, config.max_source_bytes);
     let mut reader =
         CaptureReader::new(hash_reader, config.reader_limits(), config.base.parse_mode)?;
     let mut walk = LayerWalk::new(walk_config(&config, namespace));
@@ -1288,8 +1241,8 @@ pub fn analyze_reader<R: Read>(
     summary.peak_retained_tcp_payload = windows.peak_retained_tcp_payload;
     let read = reader.into_inner();
     let result = result.map_err(|error| read.cause(error));
-    summary.source_bytes = read.bytes;
-    summary.source_sha256 = read.hash.finalize();
+    summary.source_bytes = read.bytes_read();
+    summary.source_sha256 = read.finalize();
     if let Err(error) = result {
         let _ = meter.emit(&Event::new(
             EvidenceStatus::Rejected,

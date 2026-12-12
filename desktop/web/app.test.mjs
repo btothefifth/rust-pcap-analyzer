@@ -1,109 +1,13 @@
+import './topology.test.mjs';
 // Exercise the actual app controller with a small DOM/transport double. This
 // proves request/render binding, not browser layout or live HTTP qualification.
 import nodeTest from 'node:test';
+import {workspaceMarks, workspaceOracle} from './workspace-dom.test.mjs';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import vm from 'node:vm';
-import * as model from './model.mjs';
+import {Element, harness, moduleGraph, page, status, transactionUI, walk} from './dom-harness.test.mjs';
 const test=(name,fn)=>nodeTest(name,{timeout:3000},fn);
 
-class Element {
-  constructor(tag='div',text=''){this.tag=tag;this.children=[];this.events=new Map();this.attrs={};this.style={};this.dataset={};this._text=text;this._value='';this.classList={toggle(){},add(){}};}
-  append(...nodes){for(const n of nodes){n.parent=this;this.children.push(n);}}
-  replaceChildren(...nodes){this.children=[];this._text='';this._value='';this.append(...nodes);}
-  setAttribute(k,v){this.attrs[k]=String(v);if(k==='value')this._value=String(v);if(k==='data-seq')this.dataset.seq=v;}
-  addEventListener(k,fn){const handlers=this.events.get(k)??[];handlers.push(fn);this.events.set(k,handlers);}
-  get textContent(){return this._text+this.children.map(n=>n.textContent).join('');}
-  set textContent(v){this.children=[];this._text=String(v);}
-  get options(){return this.children.filter(n=>n.tag==='option');}
-  get value(){return this._value||(this.tag==='select'?this.options[0]?.value??'':'');}
-  set value(v){this._value=String(v);}
-  get selectedIndex(){return this.options.findIndex(n=>n.value===this.value);}
-  set selectedIndex(i){this.value=this.options[i]?.value??'';}
-  remove(){if(this.parent)this.parent.children=this.parent.children.filter(n=>n!==this);}
-}
-function walk(n){return [n,...n.children.flatMap(walk)];}
-function page(){
-  const roots=new Map();for(const id of ['nav','notice','inspector','stats','footer-source','binding','run-label','cancel','jobs','start','capture','mode','profile','main','title'])roots.set(id,new Element());
-  const document={createElement:t=>new Element(t),createTextNode:t=>new Element('#text',String(t)),querySelector(selector){const id=selector.slice(1);return [...roots.values()].flatMap(walk).find(n=>n.attrs.id===id)??roots.get(id)??null;},querySelectorAll(){return [];}};
-  return {roots,document};
-}
-
-// The application is ES modules served without a build step. Each test wants an instance of
-// its own, so the harness links the modules into one script and runs it in a fresh context:
-// it follows the imports from app.js, checks each imported name against the exports of the
-// module it names, and drops the import statements and the `export` keywords. model.mjs is
-// not linked; the context provides its exports as globals, as it always has. Linking into one
-// scope hides a missing import, so a test near the end of this file checks the import lists,
-// and the last test loads the real module graph.
-const IMPORT = /^import \{([^}]+)\} from '\.\/([\w.-]+)';\n/gm;
-const DECLARATION = /^(export )?(?:async )?(?:function|class|const|let) ([\w$]+)/gm;
-function readModule(name) {
-  const source = readFileSync(new URL('./' + name, import.meta.url), 'utf8');
-  const imports = [...source.matchAll(IMPORT)].map(m => ({
-    from: m[2],
-    names: m[1].split(',').map(s => s.trim()).filter(Boolean)
-  }));
-  const declarations = [...source.matchAll(DECLARATION)];
-  const body = source.replace(IMPORT, '').replace(/^export /gm, '');
-  assert.doesNotMatch(body, /^\s*(import|export)\b/m, name + ': unsupported import or export');
-  return {
-    name,
-    imports,
-    body,
-    declared: declarations.map(m => m[2]),
-    exported: declarations.filter(m => m[1]).map(m => m[2])
-  };
-}
-// Every module app.js reaches: a module comes after the modules it imports, app.js last.
-function moduleGraph() {
-  const seen = new Set();
-  const ordered = [];
-  const visit = name => {
-    if (seen.has(name)) return;
-    seen.add(name);
-    const module = readModule(name);
-    for (const i of module.imports) visit(i.from);
-    ordered.push(module);
-  };
-  visit('app.js');
-  return ordered;
-}
-let linked;
-function appScript() {
-  if (linked) return linked;
-  const modules = moduleGraph();
-  const byName = new Map(modules.map(m => [m.name, m]));
-  const owner = new Map();
-  for (const m of modules) {
-    for (const i of m.imports) {
-      for (const n of i.names) {
-        const message = `${m.name} imports ${n}, which ${i.from} does not export`;
-        assert.ok(byName.get(i.from).exported.includes(n), message);
-      }
-    }
-    for (const n of m.declared) {
-      assert.ok(!owner.has(n), `${n} is declared by both ${owner.get(n)} and ${m.name}`);
-      owner.set(n, m.name);
-    }
-  }
-  // The tests start from an idle page: everything app.js wires up, without its first load.
-  const entry = byName.get('app.js');
-  assert.ok(entry.body.includes('\nsafe(init);\n'), 'app.js no longer runs safe(init)');
-  linked = modules
-    .filter(m => m.name !== 'model.mjs')
-    .map(m => (m === entry ? m.body.replace('\nsafe(init);\n', '\n') : m.body))
-    .join('\n');
-  return linked;
-}
-
-function harness(reply){
-  const intervals=[];
-  const {roots,document}=page();
-  const context=vm.createContext({...model,document,Node:Element,URLSearchParams,location:{hash:'',pathname:'/'},sessionStorage:{getItem(){return null;}},history:{replaceState(){}},reply,requestAnimationFrame:fn=>fn(),setInterval:fn=>intervals.push(fn)});
-  vm.runInContext(appScript()+'\napi=reply;',context);
-  return {roots,run:code=>vm.runInContext(code,context),interval:()=>intervals[0](),button(root,name){const b=walk(roots.get(root)).find(n=>n.tag==='button'&&n.textContent===name);assert.ok(b,'Missing button '+name);return b;},click:b=>b.events.get('click')[0]()};
-}
 function detail(job){return {event:{sequence:'1',kind:'packet.observed',status:'observed',evidence:{packets:[{frame:'1'}],spans:[],reconstructed_sha256:job}},parents:[],children:[],spans:[],truncated:false};}
 function packet(job){return {hex:job==='A'?'41':'42',source_start:'0',captured_length:'1'};}
 function deferred(){let resolve,reject;const promise=new Promise((yes,no)=>{resolve=yes;reject=no;});return {promise,resolve,reject};}
@@ -115,7 +19,7 @@ function pairControls(ui){const nodes=walk(ui.roots.get('main'));return {left:no
 function choosePair(ui,left,right){const controls=pairControls(ui);controls.left.value=left;controls.right.value=right;for(const n of [controls.left,controls.right])for(const handler of n.events.get('change')??[])handler();}
 function researchReply(path){if(path==='research/list')return {interpretations:['a','b','c','d'].map(id=>({id,producer:{id:'parser-'+id,version:'1'}})),errors:[],examined:4,next:'d',has_more:false};}
 function report(pair){return {rows:[{layer:'packet',key:pair,field:'pair',result:'equal',left:pair,right:pair}],first_semantic_divergence:null};}
-function status(state='running'){return {state,mode:'rust',source_name:'fixture',source_binding:'bytes_and_spans_checked',packets:'1',events:'1',source_bytes:'1'};}
+
 
 test('same-job status callers share one pending read and later complete status remains current',async()=>{
   const cut=barrier();let calls=0;
@@ -387,7 +291,8 @@ test('the real module graph starts without a research catalog and draws every vi
   const requests = [];
   const event = detail('J').event;
   const replies = {
-    config: {engine_available: false, research_catalog_available: false},
+    config: {engine_available: false, research_catalog_available: false, workspace_available: true},
+    'workspace/status': {snapshot: null, inputs: []},
     captures: {files: [{path: 'a.pcap', bytes: '24'}]},
     jobs: {jobs: [{id: 'J', source_name: 'a.pcap', state: 'complete'}]},
     start: {id: 'J', mode: 'container'},
@@ -449,6 +354,7 @@ test('the real module graph starts without a research catalog and draws every vi
     assert.ok(requests.some(r => r[0] === 'POST' && r[1] === 'start'));
 
     const headings = {
+      'Investigator': /Local inputs.*Investigation snapshot/,
       'Overview': /Capture identity & coverage.*Evidence states/,
       'Packets & events': /KEYSET PAGINATION.*1 rows in this page/,
       'Flows & sessions': /KEYSET PAGINATION.*1 rows in this page/,
@@ -493,6 +399,7 @@ test('the real module graph starts without a research catalog and draws every vi
     assert.equal(intervals.length, 1);
     assert.equal(intervals[0](), undefined, 'a finished job is not followed');
     assert.match(roots.get('notice').textContent, started);
+    assert.ok(requests.some(r => r[0] === 'POST' && r[1] === 'workspace/status'));
     assert.ok(requests.every(r => r[2] === 'Bearer T'));
   } finally {
     for (const [name, descriptor] of saved) {
@@ -500,4 +407,658 @@ test('the real module graph starts without a research catalog and draws every vi
       else delete globalThis[name];
     }
   }
+});
+
+// The transport double supplies the field references. The packet data is read
+// independently from the little-endian PCAP fixtures, including all headers.
+function fixturePackets(name, omitted) {
+  const src = readFileSync(new URL('../../fixtures/semantics/' + name + '.pcap', import.meta.url));
+  const packets = [];
+  for (let pos = 24; pos < src.length;) {
+    const end = pos + 16 + src.readUInt32LE(pos + 8);
+    const hex = omitted ? null : src.subarray(pos + 16, end).toString('hex');
+    packets.push({member: 0, frame: String(packets.length + 1), hex});
+    pos = end;
+  }
+  return packets;
+}
+
+function sampleBundle(name, omitted = false, transaction = '0') {
+  const modbus = name.startsWith('modbus');
+  const conflict = name.endsWith('conflict');
+  const gap = name.endsWith('gap');
+  const references = [];
+  function reference(data) {
+    const sha256 = (references.length + 1).toString(16).padStart(64, '0');
+    references.push({...data, sha256});
+    return sha256;
+  }
+  const span = (frame, packet_offset) => reference({
+    type: 'span', member: 0, frame: String(frame), packet_offset, length: 1
+  });
+  const derived = (kind, inputs) => reference({type: 'derived', kind, inputs});
+  const fields = [];
+  const observations = [];
+  const undecoded = [];
+  if (modbus) {
+    for (const [role, key, value, witnesses] of [
+      ['request', 'read_start_address', 43981, [span(4, 62), span(5, 54)]],
+      ['response', 'register_value', 4660, [span(6, 63), span(7, 54)]]
+    ]) {
+      fields.push({role, name: key, value, witnesses, status: 'observed',
+        reference: derived('field', witnesses)});
+      for (const id of witnesses) {
+        observations.push({direction: role === 'request' ? 0 : 1,
+          offset: String(observations.length), length: '1', status: 'observed', witnesses: [id]});
+      }
+    }
+  } else {
+    const witnesses = gap ? [] : [span(6, 62), span(7, 62)];
+    observations.push({direction: 1, offset: '9007199254740993', length: '1',
+      status: gap ? 'missing' : conflict ? 'conflicting' : 'observed', witnesses});
+    if (conflict || gap) {
+      undecoded.push({direction: 1, ranges: [0],
+        reason: gap ? 'missing_capture_bytes' : 'conflicting_capture_bytes'});
+    } else {
+      fields.push({name: 'link_crc_byte', role: 'response', value: 183, status: 'observed',
+        witnesses, reference: derived('field', witnesses)});
+    }
+  }
+  const pairing = {
+    status: undecoded.length ? 'unpaired' : 'paired',
+    reason: undecoded.length ? 'response_may_lie_in_transport_loss' : 'correlation_key',
+    boundaries: [], reference: derived('pairing', fields.map(f => f.reference))
+  };
+  return {
+    bundle_sha256: (omitted ? 'a' : 'b').repeat(64), snapshot_sha256: 'c'.repeat(64),
+    payload_bytes_omitted: omitted, flow: '2', protocol: modbus ? 'modbus' : 'dnp3',
+    transaction, fields, observations, undecoded, references, pairing, interpretations: [],
+    packets: fixturePackets(name, omitted)
+  };
+}
+
+test('FC23 field selection highlights each exact split byte and omission clears every hex view', async () => {
+  const ui = await transactionUI(omit => [sampleBundle('modbus_fc23_split', omit)]);
+  const main = ui.roots.get('main');
+  assert.match(main.textContent, /Observed bytes.*Decoded values.*Transaction pairing.*Interpretations/);
+  assert.match(main.textContent, /Packet bytes included/);
+  assert.match(main.textContent, /c{64}/);
+  await ui.click(ui.find('read_start_address'));
+  assert.deepEqual(ui.marks(), [['4', 'ab'], ['5', 'cd']]);
+  await ui.click(ui.find('register_value'));
+  assert.deepEqual(ui.marks(), [['6', '12'], ['7', '34']]);
+  await ui.click(ui.button('inspector', 'Input 2 · Frame 7'));
+  assert.deepEqual(ui.marks(), [['7', '34']]);
+  await ui.click(ui.find('Omit payload bytes'));
+  assert.match(main.textContent, /Payload bytes omitted.*Decoded values, addresses/);
+  assert.match(main.textContent, /43981 · 0xabcd/);
+  assert.deepEqual(ui.marks(), [['4'], ['5']]);
+  await ui.click(ui.find('register_value'));
+  assert.deepEqual(ui.marks(), [['6'], ['7']]);
+  await ui.click(ui.find('Include packet bytes'));
+  assert.deepEqual(ui.marks(), [['4', 'ab'], ['5', 'cd']]);
+});
+
+test('DNP3 duplicate witnesses, conflicting alternatives and a sequence gap remain distinct', async () => {
+  const ui = await transactionUI(() => ['valid', 'conflict', 'gap']
+    .map((kind, i) => sampleBundle('dnp3_split_' + kind, false, String(i))));
+  const inspector = ui.roots.get('inspector');
+  const main = ui.roots.get('main');
+  await ui.click(ui.find('link_crc_byte'));
+  assert.deepEqual(ui.marks(), [['6', 'b7'], ['7', 'b7']]);
+  assert.match(inspector.textContent, /Duplicate witness/);
+  await ui.click(ui.find('→'));
+  assert.match(main.textContent, /conflicting_capture_bytes.*response_may_lie_in_transport_loss/);
+  assert.doesNotMatch(main.textContent, /link_crc_byte|Limiting boundaries/);
+  assert.deepEqual(ui.marks(), [['6', 'b7'], ['7', 'b6']]);
+  assert.match(inspector.textContent, /Alternative 1.*Alternative 2/s);
+  await ui.click(ui.find('→'));
+  assert.match(main.textContent, /missing_capture_bytes/);
+  assert.match(inspector.textContent, /9007199254740993, 9007199254740994.*Sequence gap/);
+  assert.deepEqual(ui.marks(), []);
+  await ui.click(ui.find('response_may_lie_in_transport_loss'));
+  assert.match(inspector.textContent, /Transaction pairingunpaired/);
+});
+
+test('the check names each basis, clears old results on failure and drops stale field replies', async () => {
+  const cut = barrier();
+  const calls = [];
+  const bundle = sampleBundle('modbus_fc23_split');
+  const ui = await transactionUI(() => [bundle], args => {
+    calls.push(args);
+    if (calls.length === 2) throw Error('limit_exceeded');
+    if (calls.length === 3) return cut.wait();
+    return {results: args.bases.map((basis, i) => ({
+      basis, reference: args.references[0],
+      outcome: ['verified', 'contradicted', 'unavailable'][i],
+      reason: ['stored_value', 'record_sha256', 'producer_version'][i]
+    }))};
+  });
+  const inspector = ui.roots.get('inspector');
+  const check = () => ui.click(ui.button('inspector', 'Check references'));
+  for (const input of walk(inspector).filter(n => n.tag === 'input')) input.checked = true;
+  await check();
+  assert.deepEqual(Array.from(calls[0].bases), ['stored_bundle', 'source_records', 'reproduced_derivation']);
+  assert.deepEqual(Array.from(calls[0].references), [bundle.fields[0].reference]);
+  assert.equal(calls[0].bundle_sha256, bundle.bundle_sha256);
+  assert.match(inspector.textContent, /stored_bundleverified.*source_recordscontradicted.*record_sha256.*reproduced_derivationunavailable/);
+  await check();
+  assert.match(inspector.textContent, /No results.*limit_exceeded/);
+  assert.doesNotMatch(inspector.textContent, /verified|contradicted/);
+  const pending = check();
+  await cut.entered;
+  await ui.click(ui.find('register_value'));
+  cut.reject(Error('obsolete failure'));
+  await pending;
+  assert.deepEqual(ui.marks(), [['6', '12'], ['7', '34']]);
+  assert.doesNotMatch(ui.roots.get('notice').textContent, /obsolete failure/);
+  await check();
+  assert.deepEqual(Array.from(calls.at(-1).bases), ['stored_bundle']);
+  assert.deepEqual(Array.from(calls.at(-1).references), [bundle.fields[1].reference]);
+});
+
+test('the inspector keeps member-local frame numbers distinct and refuses a stale field control', async () => {
+  const first = sampleBundle('modbus_fc23_split');
+  // Different members reuse the same local frame number.
+  for (const item of [...first.packets, ...first.references.filter(r => r.type === 'span')]) {
+    if (item.frame === '5') {
+      item.member = 2;
+      item.frame = '4';
+    } else {
+      item.member = 1;
+    }
+  }
+  const ui = await transactionUI(() => [first, sampleBundle('dnp3_split_gap', false, '1')]);
+  const retained = ui.find('read_start_address');
+  assert.deepEqual(ui.marks(), [['4', 'ab'], ['4', 'cd']]);
+  const inspector = ui.roots.get('inspector');
+  assert.match(inspector.textContent, /Member 1 · Frame 4.*Member 2 · Frame 4/s);
+  await ui.click(ui.find('→'));
+  await ui.click(retained);
+  assert.match(inspector.textContent, /Sequence gap/);
+  assert.deepEqual(ui.marks(), []);
+});
+
+test('a stale bundle cannot replace another run or its notice', async () => {
+  for (const failure of [false, true]) {
+    const cut = barrier();
+    const ui = harness(async path => path === 'status' ? status('complete') : cut.wait());
+    const pending = ui.run("selectJob('A'); S.bundleAvailable=true; S.view='Transactions'; safe(render)");
+    await cut.entered;
+    ui.run("selectJob('B'); notice('Current run')");
+    if (failure) cut.reject(Error('Previous job failed'));
+    else cut.resolve({bundles: [sampleBundle('modbus_fc23_split')]});
+    await pending;
+    assert.equal(ui.roots.get('notice').textContent, 'Current run');
+    assert.equal(ui.roots.get('inspector').textContent, '');
+    assert.doesNotMatch(ui.roots.get('main').textContent, /read_start_address/);
+  }
+});
+
+const configuredMap = {sha256: 'e'.repeat(64), capture_point: 'local'};
+
+function mappedBundle(omitted, changes = {}) {
+  const bundle = sampleBundle('modbus_fc23_split', omitted);
+  const input = bundle.fields[1].reference;
+  const reference = 'd'.repeat(64);
+  bundle.bundle_sha256 = 'f'.repeat(64);
+  bundle.references.push({
+    sha256: reference, type: 'derived', kind: 'interpretation',
+    inputs: [input, bundle.pairing.reference]
+  });
+  bundle.interpretations.push({
+    status: 'interpreted', reason: 'map_selected', field_references: [input],
+    reference, role: 'response', address: 43981, space: 'holding',
+    name: 'pump_speed', value: '4660', unit: 'rpm', raw_bits: '0x1234',
+    conversion: 'exact_rational', map_id: 'station', version: 'spring', response_version: null,
+    matched_scope: 'local · interface 4 · VLAN 7', map_sha256: '9'.repeat(64),
+    request_unix_ns: '1700000000003000001', response_unix_ns: '1700000000005000003',
+    ...changes
+  });
+  return bundle;
+}
+
+test('register map requires opt-in per run and checks pin the selected file separately from the version', async () => {
+  const requests = [];
+  const checks = [];
+  const ui = await transactionUI((omit, digest) => {
+    requests.push([omit, digest]);
+    return [digest ? mappedBundle(omit) : sampleBundle('modbus_fc23_split', omit)];
+  }, args => {
+    checks.push(args);
+    return {results: [{
+      reference: args.references[0], basis: 'stored_bundle', outcome: 'verified', reason: 'match'
+    }]};
+  }, false, configuredMap);
+  const main = ui.roots.get('main');
+  const inspector = ui.roots.get('inspector');
+  const fields = () => walk(main).filter(n => n.className === 'tx-field').map(n => n.textContent);
+  const wire = fields();
+  assert.match(main.textContent, /Modbus register map · Off · local/);
+  assert.doesNotMatch(main.textContent, /pump_speed/);
+  await ui.click(ui.button('inspector', 'Check references'));
+  assert.ok(!('register_map_sha256' in checks[0]));
+  await ui.click(ui.find('Apply register map'));
+  assert.deepEqual(fields(), wire);
+  assert.match(main.textContent, /response · holding · 43981.*pump_speed.*4660 rpm/);
+  await ui.click(ui.find('pump_speed'));
+  assert.deepEqual(ui.marks(), [['6', '12'], ['7', '34']]);
+  assert.match(inspector.textContent, /0x1234.*exact_rational.*station.*spring.*9{64}.*VLAN 7/);
+  assert.match(inspector.textContent, /1700000000003000001.*1700000000005000003/);
+  await ui.click(ui.button('inspector', 'Check references'));
+  assert.equal(checks[1].register_map_sha256, configuredMap.sha256);
+  assert.deepEqual(Array.from(checks[1].references), ['d'.repeat(64)]);
+  assert.equal(checks[1].bundle_sha256, 'f'.repeat(64));
+  await ui.click(ui.button('inspector', 'Input 1 · register_value'));
+  assert.match(inspector.textContent, /response · 4660 · 0x1234/);
+  assert.deepEqual(ui.marks(), [['6', '12'], ['7', '34']]);
+  await ui.click(ui.find('Omit payload bytes'));
+  await ui.click(ui.find('pump_speed'));
+  assert.deepEqual(ui.marks(), [['6'], ['7']]);
+  await ui.click(ui.find('Remove register map'));
+  assert.deepEqual(fields(), wire);
+  assert.doesNotMatch(main.textContent, /pump_speed/);
+  await ui.click(ui.find('Apply register map'));
+  await ui.run("selectJob('A'); render()");
+  assert.doesNotMatch(main.textContent, /pump_speed/);
+  assert.deepEqual(requests, [
+    [false, undefined], [false, configuredMap.sha256], [true, configuredMap.sha256],
+    [true, undefined], [true, configuredMap.sha256], [true, undefined]
+  ]);
+});
+
+test('unavailable readings retain both versions, reason and underlying bytes without a scaled value', async () => {
+  const ui = await transactionUI((omit, digest) => [digest ? mappedBundle(omit, {
+    status: 'unavailable', reason: 'map_version_changed_within_transaction',
+    value: null, conversion: null, response_version: 'summer'
+  }) : sampleBundle('modbus_fc23_split')], undefined, false, configuredMap);
+  await ui.click(ui.find('Apply register map'));
+  const reading = ui.find('pump_speed');
+  assert.match(reading.textContent, /map_version_changed_within_transaction.*unavailable/);
+  assert.doesNotMatch(reading.textContent, /rpm|4660/);
+  await ui.click(reading);
+  assert.match(ui.roots.get('inspector').textContent, /spring.*Response versionsummer/);
+  assert.deepEqual(ui.marks(), [['6', '12'], ['7', '34']]);
+});
+
+test('a stale map response or check cannot overwrite the unannotated run', async () => {
+  for (const delay of ['bundles', 'check']) {
+    const cut = barrier();
+    const ui = await transactionUI((omit, digest) => {
+      if (!digest) return [sampleBundle('modbus_fc23_split')];
+      return delay === 'bundles' ? cut.wait() : [mappedBundle(omit)];
+    }, () => cut.wait(), false, configuredMap);
+    let pending = ui.click(ui.find('Apply register map'));
+    if (delay === 'check') {
+      await pending;
+      await ui.click(ui.find('pump_speed'));
+      pending = ui.click(ui.button('inspector', 'Check references'));
+    }
+    await cut.entered;
+    await ui.click(ui.find('Remove register map'));
+    if (delay === 'bundles') cut.resolve([mappedBundle(false)]);
+    else cut.reject(Error('Old map'));
+    await pending;
+    assert.doesNotMatch(ui.roots.get('main').textContent, /pump_speed/);
+    assert.deepEqual(ui.marks(), [['4', 'ab'], ['5', 'cd']]);
+    assert.equal(ui.roots.get('notice').textContent, '');
+  }
+});
+
+test('map values keep exact rational strings and register spaces without converting wire values', async () => {
+  const exact = '18446744073709551615/7';
+  const ui = await transactionUI((omit, digest) => [digest ? mappedBundle(omit, {
+    value: exact, space: 'input', address: 0, raw_bits: 'ffffffffffffffff'
+  }) : sampleBundle('modbus_fc23_split')], undefined, false, configuredMap);
+  await ui.click(ui.find('Apply register map'));
+  const row = ui.find('pump_speed');
+  assert.match(row.textContent, /response · input · 0/);
+  assert.ok(row.textContent.includes(exact + ' rpm'));
+  await ui.click(row);
+  assert.ok(ui.roots.get('inspector').textContent.includes(exact));
+  assert.match(ui.find('register_value').textContent, /4660 · 0x1234/);
+});
+
+// Read the two source packets from the rotated fixtures at independent oracle
+// offsets. The HTTP tests repeat the checks with the actual Rust bundle.
+function workspaceSample(mode, snapshot = 'a'.repeat(64)) {
+  const {root, target, field} = workspaceOracle(mode);
+  const link = {snapshot, input: 'b'.repeat(64), session: target.identity};
+  const packets = [];
+  const references = field.spans.map(span => {
+    const packet = target.packets.find(p => p.label === span.label);
+    const {object, member, frame, record_offset, data_offset} = packet;
+    const start = Number(record_offset) + data_offset;
+    const source = readFileSync(new URL(member + '.pcap', root));
+    packets.push({member, frame, hex: source.subarray(start, start + packet.captured_length).toString('hex')});
+    return {type: 'span', sha256: span.bytes_sha256, object, member, frame, record_offset,
+      length: span.length, packet_offset: span.packet_offset};
+  });
+  const witnesses = references.map(r => r.sha256);
+  const reference = 'c'.repeat(64);
+  references.push({type: 'derived', kind: 'field', sha256: reference, inputs: witnesses});
+  const bundle = {
+    bundle_sha256: 'd'.repeat(64), snapshot_sha256: snapshot, protocol: mode,
+    flow: '1', transaction: '1', payload_bytes_omitted: false,
+    references, packets, fields: [{...field, reference, witnesses, status: 'observed'}],
+    observations: witnesses.map((id, offset) => ({direction: 0, offset, length: 1,
+      status: 'observed', witnesses: [id]})),
+    pairing: {status: 'paired', reason: 'correlation_key', boundaries: []},
+    interpretations: [], undecoded: []
+  };
+  return {snapshot, link, verification: 'record_verified', bundles: [bundle], boundaries: []};
+}
+
+test('investigation marks exactly the rotated FC23 address and DNP3 IIN bytes', async () => {
+  for (const mode of ['modbus', 'dnp3']) await workspaceMarks(mode, workspaceSample(mode));
+});
+
+function workspacePage(data) {
+  const {snapshot, link} = data;
+  return {snapshot, next_cursor: null, pending: [], sessions: [
+    {identity: link.session, input: link.input, link, members: [1, 2], frame_count: '7'}
+  ]};
+}
+
+async function workspaceUI(data, hook = () => undefined) {
+  const calls = [];
+  const ui = harness(async (route, body, post) => {
+    assert.equal(post, true);
+    assert.ok(route.startsWith('workspace/'));
+    const op = route.split('/')[1];
+    const args = JSON.parse(JSON.stringify(body));
+    calls.push([op, args]);
+    const reply = hook(op, args);
+    if (reply !== undefined) return reply;
+    if (op === 'status') return {snapshot: data.snapshot, inputs: []};
+    if (op === 'query') return workspacePage(data);
+    if (op === 'unassigned') return {snapshot: data.snapshot, rows: []};
+    if (op === 'open') return data;
+    throw Error('Unexpected operation ' + op);
+  });
+  ui.calls = calls;
+  ui.action = name => ui.click(ui.button('main', name));
+  ui.fill = (key, value) => {
+    const input = walk(ui.roots.get('main')).find(n => n.attrs.id === 'ws-' + key);
+    assert.ok(input, 'Missing control ' + key);
+    input.value = value;
+  };
+  await ui.run("S.view='Investigator'; render()");
+  return ui;
+}
+
+test('import keeps the current page pinned until refresh and paging keeps all filters', async () => {
+  const data = workspaceSample('modbus');
+  const {snapshot} = data;
+  const later = 'e'.repeat(64);
+  const ui = await workspaceUI(data, (op, args) => {
+    if (op === 'query' && !args.cursor) return {...workspacePage(data), next_cursor: 'next'};
+    if (op === 'import') return {snapshot, inputs: [{}]};
+    if (op === 'refresh') {
+      Object.assign(data, workspaceSample('modbus', later));
+      return {snapshot: later};
+    }
+  });
+  const time_ns = ['1700000000000000000', '1700000001000000000'];
+  const tuple = ['192.0.2.1:41000', '192.0.2.2:502'];
+  for (const [key, value] of Object.entries({
+    interface: '7', transport: 'tcp', start: time_ns[0], end: time_ns[1], a: tuple[0], b: tuple[1]
+  })) ui.fill(key, value);
+  await ui.action('Search sessions');
+  const scope = {section: 0, interface: 7, link_interface: null, vlans: [], tunnel_path: []};
+  const query = {snapshot, time_ns, tuple, scope, transport: 'tcp'};
+  assert.deepEqual(ui.calls.at(-1), ['query', query]);
+  ui.fill('path', 'modbus/chain.json');
+  ui.fill('gaps', '1');
+  await ui.action('Import');
+  assert.deepEqual(ui.calls.slice(-2), [
+    ['import', {path: 'modbus/chain.json', gaps: [1]}], ['status', {}]
+  ]);
+  await ui.action('Next page');
+  assert.deepEqual(ui.calls.at(-1), ['query', {...query, cursor: 'next'}]);
+  await ui.action('Previous page');
+  assert.deepEqual(ui.calls.at(-1), ['query', query]);
+  const old = ui.button('main', 'Open session');
+  await ui.action('Refresh snapshot');
+  assert.deepEqual(ui.calls.slice(-3), [
+    ['refresh', {}], ['query', {...query, snapshot: later}], ['unassigned', {snapshot: later}]
+  ]);
+  const before = ui.calls.length;
+  await ui.click(old);
+  assert.equal(ui.calls.length, before);
+  assert.equal(ui.roots.get('notice').textContent, '');
+});
+
+test('workspace checks use the selected link and never a job or another snapshot', async () => {
+  const data = workspaceSample('dnp3');
+  const {snapshot, link, bundles} = data;
+  const ref = bundles[0].fields[0].reference;
+  let wrong = false;
+  const ui = await workspaceUI(data, op => {
+    if (op === 'evidence') return {snapshot: wrong ? 'e'.repeat(64) : snapshot,
+      results: [{reference: ref, basis: 'stored_bundle', outcome: 'verified', reason: 'same_bytes'}]};
+  });
+  await ui.action('Open session');
+  assert.deepEqual(ui.calls.at(-1), ['open', {snapshot, link}]);
+  const check = ui.button('inspector', 'Check references');
+  await ui.click(check);
+  assert.deepEqual(ui.calls.at(-1), ['evidence', {
+    snapshot, link, bundle_sha256: bundles[0].bundle_sha256, references: [ref], bases: ['stored_bundle']
+  }]);
+  const inspector = ui.roots.get('inspector');
+  assert.match(inspector.textContent, /stored_bundleverified.*same_bytes/);
+  wrong = true;
+  await ui.click(check);
+  assert.match(inspector.textContent, /snapshot_mismatch/);
+  assert.doesNotMatch(inspector.textContent, /same_bytes/);
+});
+
+test('incomplete coverage shows pending inputs, unassigned frames and undecoded bytes', async () => {
+  const data = workspaceSample('modbus');
+  const bundle = data.bundles[0];
+  bundle.fields = [];
+  bundle.undecoded = [{direction: 0, reason: 'chain_gap', ranges: [0]}];
+  data.boundaries = [{reason: 'chain_gap', missing_length: 'unknown'}];
+  const ui = await workspaceUI(data, op => {
+    if (op === 'query') return {...workspacePage(data), pending: ['other input']};
+    if (op === 'unassigned') return {snapshot: data.snapshot, rows: [
+      {member: 2, frame: '18', reason: 'fragment_set_open_at_member_end'}
+    ]};
+  });
+  await ui.action('Open session');
+  const text = ui.roots.get('main').textContent;
+  assert.match(text, /Pending projections.*other input/s);
+  assert.match(text, /Undecoded.*chain_gap.*No decoded fields/s);
+  assert.match(text, /Member 2 · Frame 18 · fragment_set_open_at_member_end/);
+  assert.doesNotMatch(text, /read_start_zero_based/);
+});
+
+test('an import can be cancelled and its typed recovery action stays visible', async () => {
+  const cut = barrier();
+  const ui = await workspaceUI({snapshot: null}, op => {
+    if (op === 'import') return cut.wait();
+    if (op === 'cancel') return {};
+  });
+  ui.fill('path', 'captures/chain.json');
+  const pending = ui.action('Import');
+  await cut.entered;
+  await ui.action('Cancel import');
+  assert.deepEqual(ui.calls.at(-1), ['cancel', {}]);
+  cut.reject(Object.assign(Error('import_cancelled'), {artifact: 'member 1', action: 'retry_import'}));
+  await pending;
+  assert.match(ui.roots.get('main').textContent, /import_cancelled · member 1 · retry_import/);
+  assert.equal(ui.button('main', 'Search sessions').disabled, true);
+});
+
+test('a superseded workspace session cannot repaint the inspector or leak stale errors', async () => {
+  for (const outcome of ['success', 'failure']) {
+    const data = workspaceSample('modbus');
+    const cut = barrier();
+    const ui = await workspaceUI(data, op => op === 'open' ? cut.wait() : undefined);
+    const pending = ui.action('Open session');
+    await cut.entered;
+    const replacement = ui.action('Search sessions');
+    if (outcome === 'success') cut.resolve(data);
+    else cut.reject(Error('stale operation'));
+    await Promise.all([pending, replacement]);
+    assert.doesNotMatch(ui.roots.get('main').textContent, /stale operation|Decoded values/);
+    assert.equal(walk(ui.roots.get('inspector')).filter(n => n.tag === 'mark').length, 0);
+    assert.equal(ui.roots.get('notice').textContent, '');
+  }
+});
+
+test('mixed snapshot links and bundle digests are refused before showing evidence', async () => {
+  const wrong = 'f'.repeat(64);
+  for (const part of ['row', 'reply', 'bundle']) {
+    const data = workspaceSample('dnp3');
+    const ui = await workspaceUI(data, op => {
+      if (part === 'row' && op === 'query') {
+        const page = workspacePage(data);
+        page.sessions[0].link = {...data.link, snapshot: wrong};
+        return page;
+      }
+      if (part === 'reply' && op === 'open') return {...data, snapshot: wrong};
+      if (part === 'bundle' && op === 'open') {
+        data.bundles[0].snapshot_sha256 = wrong;
+        return data;
+      }
+    });
+    if (part !== 'row') await ui.action('Open session');
+    assert.match(ui.roots.get('main').textContent, /snapshot_mismatch/);
+    assert.equal(walk(ui.roots.get('inspector')).filter(n => n.tag === 'mark').length, 0);
+  }
+});
+
+// A quality cursor identifies the entry and exact set of committed replays.
+function qualitySample(data, args) {
+  const {snapshot, link: {input, session}} = data;
+  const member = {member: 1, receipt_sha256: '5'.repeat(64), status: 'committed',
+    source: {packets: 7, bytes: 524}};
+  const receipt = {
+    key: '6'.repeat(64), bin_ns: args.bin_ns, bins: 2, scopes: 6,
+    pass_cost: {records_visited: 7, bytes_read: 112},
+    totals: {packets: 7, assigned: 6, unassigned: 1, unknown_time: 1,
+      source_bytes: 524, packet_record_bytes: 500, non_packet_record_bytes: 24},
+    members: [member, {member: 2, status: 'gap', receipt_sha256: '7'.repeat(64)}]
+  };
+  const replay = {replayed: 1, not_replayed: 1, key: '8'.repeat(64), manifests_sha256: '9'.repeat(64)};
+  const first = {scope: 'session', session, metric: 'stream.conflict', reason: 'conflicting_capture_bytes',
+    count: 1, additive: false, quantity: 'exact', bin_start_ns: 'unknown_time',
+    links: [{member: 1, frame: '4', session, reference: 'c'.repeat(64), analysis_key: 'd'.repeat(64)}]};
+  const gap = {scope: 'member', member: 2, reason: 'chain_gap', metric: 'boundary', count: 1,
+    quantity: 'extent_unknown', kind: 'reconstruction-limiting', links: [{member: 2}], additive: false};
+  const assigned = {scope: 'capture_point', metric: 'disposition', reason: 'assigned',
+    count: 6, additive: true, quantity: 'exact', links: Array.from({length: 6}, (_, i) =>
+      ({member: 1, session, frame: String(i + 1)}))};
+  const last = {...first, reason: 'not_replayed', quantity: 'extent_unknown', count: 'unknown',
+    session: 'e'.repeat(64), links: [{session: 'e'.repeat(64)}]};
+  return {schema: 'pcap-evidence.quality-view.v1', snapshot, input, view_sha256: 'f'.repeat(64),
+    entry: {capture_point: 'Lab', header_sha256: '0'.repeat(64), revision: '2'},
+    receipt, replay, total_rows: 26, provider_counters: 'unavailable',
+    rows: args.cursor ? [last] : [first, gap, assigned, ...Array(22).fill(first)],
+    next_cursor: args.cursor ? null : {view: '1'.repeat(64), offset: 25}};
+}
+
+async function qualityUI(data, respond) {
+  const ui = await workspaceUI(data, (op, args) => {
+    if (op === 'status') return {snapshot: data.snapshot,
+      inputs: [{input: data.link.input, capture_point: 'Lab'}]};
+    if (op === 'quality') return respond(args);
+  });
+  ui.quality = () => walk(ui.roots.get('main')).find(n => n.attrs.id === 'ws-quality').textContent;
+  ui.choose = (key, value) => {
+    ui.fill('quality-' + key, value);
+    const control = walk(ui.roots.get('main')).find(n => n.attrs.id === 'ws-quality-' + key);
+    for (const change of control.events.get('change')) change();
+  };
+  return ui;
+}
+
+test('quality is opt-in, keeps unknown extents separate and pages exact evidence links', async () => {
+  const data = workspaceSample('modbus');
+  const ui = await qualityUI(data, args => qualitySample(data, args));
+  assert.ok(!ui.calls.some(([op]) => op === 'quality'));
+  await ui.action('Show quality');
+  const args = {snapshot: data.snapshot, input: data.link.input, bin_ns: 1000000000, page_size: 25};
+  assert.deepEqual(ui.calls.at(-1), ['quality', args]);
+  const text = ui.quality();
+  for (const label of ['Chain · Revision 2', 'Missing members · 2 · Packet counts unknown',
+    'Unknown time', 'Member 1 · Frame 4', 'chain_gap', 'Unknown extent', 'reconstruction-limiting',
+    'Additive within scope', 'Non-additive', 'Provider drop counters are unavailable',
+    'Rows 1–25 of 26', '7 records · 112 bytes read', 'c'.repeat(64)]) assert.ok(text.includes(label), label);
+  assert.ok(text.includes('Member 1 · Frame 5'));
+  assert.ok(!text.includes('Member 1 · Frame 6'));
+  await ui.action('Next →');
+  assert.match(ui.quality(), /Member 1 · Frame 6/);
+  await ui.action('Inspect session');
+  assert.deepEqual(ui.calls.at(-1), ['open', {snapshot: data.snapshot, link: data.link}]);
+  const previous = ui.button('main', 'Inspect session');
+  await ui.action('Next quality page');
+  assert.deepEqual(ui.calls.at(-1), ['quality', {...args, cursor: {view: '1'.repeat(64), offset: 25}}]);
+  assert.match(ui.quality(), /Rows 26–26 of 26.*Unknownnot_replayed/);
+  const before = ui.calls.length;
+  await ui.click(previous);
+  assert.equal(ui.calls.length, before);
+  await ui.action('Previous quality page');
+  assert.deepEqual(ui.calls.at(-1), ['quality', args]);
+  ui.choose('width', '1000000');
+  ui.choose('stream', '1');
+  assert.doesNotMatch(ui.quality(), /chain_gap/);
+  await ui.action('Show quality');
+  assert.deepEqual(ui.calls.at(-1), ['quality', {...args, bin_ns: 1000000, active_flows: 1}]);
+});
+
+test('quality rejects changed pages or input and drops stale responses and errors', async () => {
+  const data = workspaceSample('modbus');
+  let mode = 'normal';
+  let wait;
+  const ui = await qualityUI(data, args => {
+    if (wait) return wait.wait();
+    const page = qualitySample(data, args);
+    if (mode === 'wrong-input') page.input = '0'.repeat(64);
+    if (args.cursor) page.view_sha256 = '1'.repeat(64);
+    return page;
+  });
+  await ui.action('Show quality');
+  await ui.action('Next quality page');
+  assert.match(ui.quality(), /quality_view_changed/);
+  assert.doesNotMatch(ui.quality(), /not_replayed|chain_gap/);
+  mode = 'wrong-input';
+  await ui.action('Show quality');
+  assert.match(ui.quality(), /snapshot_mismatch/);
+  assert.doesNotMatch(ui.quality(), /chain_gap/);
+  for (const error of [false, true]) {
+    wait = barrier();
+    const pending = ui.action('Show quality');
+    await wait.entered;
+    ui.choose('stream', error ? '' : '1');
+    if (error) wait.reject(Error('Superseded quality failure'));
+    else wait.resolve(qualitySample(data, {bin_ns: 1000000000}));
+    await pending;
+    assert.doesNotMatch(ui.quality(), /chain_gap|Superseded|Checking capture coverage/);
+    assert.equal(ui.roots.get('notice').textContent, '');
+  }
+});
+
+test('quality labels standalone captures and keeps typed limits visible', async () => {
+  const data = workspaceSample('modbus');
+  const ui = await qualityUI(data, args => {
+    if (args.page_size > 1) throw Object.assign(Error('quality_limit'), {artifact: 'links', action: 'reduce_input'});
+    const page = qualitySample(data, args);
+    page.entry = {capture_point: {key: 'single.pcap', version: 'v1'}, header_sha256: null};
+    page.receipt.members = [{...page.receipt.members[0], member: 0}];
+    page.total_rows = 1;
+    page.next_cursor = null;
+    page.rows = [{scope: 'member', member: 0, metric: 'frame', reason: 'snaplen_truncated_packet',
+      count: 1, quantity: 'exact', additive: false, links: [{member: 0, frame: '1', cut_bytes: 8}]}];
+    return page;
+  });
+  await ui.action('Show quality');
+  assert.match(ui.quality(), /quality_limit · links · reduce_input/);
+  assert.doesNotMatch(ui.quality(), /Observed packets/);
+  ui.choose('size', '1');
+  await ui.action('Show quality');
+  assert.match(ui.quality(), /single.pcap · v1Single capture/);
+  assert.match(ui.quality(), /Single capture · Frame 1 · 8 bytes cut/);
+  assert.doesNotMatch(ui.quality(), /Member 0|quality_limit|Missing members/);
 });

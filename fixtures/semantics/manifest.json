@@ -517,6 +517,11 @@
       "sha256": "35e2c8a67aeb11af064c2d3ad659d5ff8a81f9a4400d04900dcf6c930e16544b"
     },
     {
+      "path": "dnp3_iin_split.pcap",
+      "bytes": 488,
+      "sha256": "3750cd0f0c6bf931f1a74ab27a138731d1cb85b1742279c6332d83ee5ef9df68"
+    },
+    {
       "path": "iec104_session.pcap",
       "bytes": 1405,
       "sha256": "4fd83f1d211ba59cff56a73d0cabb2996d4cead2eeb229086c849e830444c337"
@@ -525,6 +530,11 @@
       "path": "iec104_incomplete.pcap",
       "bytes": 631,
       "sha256": "a6a78b28e7526ec998ecbcf582e44f2f9eb8c234cd9907119aebee392476cc0f"
+    },
+    {
+      "path": "modbus_transaction_search.pcap",
+      "bytes": 8564,
+      "sha256": "39815378c32d4a84760fb3a2f10c2069d9e4bf9ff4088ef4e786e92a3380235e"
     }
   ],
   "rights": "original synthetic test bytes; MIT project license",

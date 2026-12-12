@@ -1,0 +1,131 @@
+{
+  "index_patterns": ["pcap-sessions-v1-*"],
+  "version": 1,
+  "template": {
+    "mappings": {
+      "dynamic": "strict",
+      "_meta": {
+        "document_revision": 1,
+        "timestamps": "Exact signed decimal nanoseconds remain in _source. UTC date companions are null outside the date_nanos range. Raw values outside signed long are not range indexed.",
+        "frame_count": "Assigned frames in this member only. Session counters are cumulative."
+      },
+      "properties": {
+        "document_revision": {"type": "integer"},
+        "identity": {"type": "keyword"},
+        "member": {"type": "long"},
+        "open": {"type": "boolean"},
+        "frame_count": {"type": "unsigned_long"},
+        "member_first_timestamp_ns": {"type": "long", "ignore_malformed": true},
+        "member_last_timestamp_ns": {"type": "long", "ignore_malformed": true},
+        "member_first_timestamp": {"type": "date_nanos", "format": "strict_date_optional_time_nanos"},
+        "member_last_timestamp": {"type": "date_nanos", "format": "strict_date_optional_time_nanos"},
+        "first_timestamp": {"type": "date_nanos", "format": "strict_date_optional_time_nanos"},
+        "last_timestamp": {"type": "date_nanos", "format": "strict_date_optional_time_nanos"},
+        "session": {
+          "properties": {
+            "schema": {"type": "keyword"},
+            "identity": {"type": "keyword"},
+            "possible_predecessor": {"type": "keyword"},
+            "birth_frame": {"type": "unsigned_long"},
+            "transport": {"type": "keyword"},
+            "protocol": {"type": "integer"},
+            "application_probe": {
+              "properties": {
+                "status": {"type": "keyword"},
+                "reason": {"type": "keyword"},
+                "candidates": {"type": "keyword"}
+              }
+            },
+            "community_id": {"type": "keyword"},
+            "scope": {
+              "properties": {
+                "section": {"type": "long"},
+                "interface": {"type": "long"},
+                "link_interface": {"type": "long"},
+                "vlans": {"type": "integer"},
+                "tunnel_path": {"type": "keyword"}
+              }
+            },
+            "initiator": {
+              "properties": {
+                "address": {"type": "ip"},
+                "port": {"type": "integer"}
+              }
+            },
+            "responder": {
+              "properties": {
+                "address": {"type": "ip"},
+                "port": {"type": "integer"}
+              }
+            },
+            "packets": {
+              "properties": {
+                "initiator": {"type": "unsigned_long"},
+                "responder": {"type": "unsigned_long"}
+              }
+            },
+            "payload_bytes": {
+              "properties": {
+                "initiator": {"type": "unsigned_long"},
+                "responder": {"type": "unsigned_long"}
+              }
+            },
+            "ambiguous_frames": {"type": "unsigned_long"},
+            "ambiguous_first_frame": {"type": "unsigned_long"},
+            "first_timestamp_ns": {"type": "long", "ignore_malformed": true},
+            "last_timestamp_ns": {"type": "long", "ignore_malformed": true},
+            "packets_without_timestamp": {"type": "unsigned_long"},
+            "first_frame": {"type": "unsigned_long"},
+            "last_frame": {"type": "unsigned_long"},
+            "end": {
+              "properties": {
+                "reason": {"type": "keyword"},
+                "frame": {"type": "unsigned_long"}
+              }
+            },
+            "tcp": {
+              "properties": {
+                "syn_observed": {
+                  "properties": {
+                    "initiator": {"type": "boolean"},
+                    "responder": {"type": "boolean"}
+                  }
+                },
+                "fin_observed": {
+                  "properties": {
+                    "initiator": {"type": "boolean"},
+                    "responder": {"type": "boolean"}
+                  }
+                },
+                "reset_observed": {"type": "boolean"},
+                "closed": {"type": "boolean"},
+                "midstream": {"type": "boolean"},
+                "late_syn_after_data": {"type": "boolean"},
+                "anomalies": {"type": "keyword"}
+              }
+            },
+            "frames": {
+              "properties": {
+                "offset": {"type": "unsigned_long"},
+                "count": {"type": "unsigned_long"}
+              }
+            },
+            "member": {"type": "long"},
+            "source_sha256": {"type": "keyword"},
+            "frame_base": {"type": "unsigned_long"},
+            "birth_member": {"type": "long"},
+            "birth_local_frame": {"type": "unsigned_long"},
+            "coverage": {"type": "keyword"},
+            "object": {
+              "properties": {
+                "store": {"type": "keyword"},
+                "key": {"type": "keyword"},
+                "version": {"type": "keyword"}
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

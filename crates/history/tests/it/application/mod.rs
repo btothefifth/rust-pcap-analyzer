@@ -3,6 +3,7 @@
 mod cli_generation;
 mod common;
 mod cotp;
+mod dnp3;
 mod event_output;
 mod modbus;
 mod opcua;

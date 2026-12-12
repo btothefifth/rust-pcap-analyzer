@@ -228,21 +228,8 @@ pub fn apply_register_map(
         }
         let at = (field.start - observed.start) * 2;
         let n = f.scalar.words() * 2;
-        let mut ordered = [0u8; 8];
-        for (i, &source) in f.word_order.iter().enumerate() {
-            let w = &bytes.data()[at + 2 * source..at + 2 * source + 2];
-            ordered[2 * i] = w[usize::from(f.swap_bytes_in_word)];
-            ordered[2 * i + 1] = w[usize::from(!f.swap_bytes_in_word)];
-        }
-        let bits = uint(&ordered[..n], false)?;
-        let value = match f.scalar {
-            Scalar::U16 | Scalar::U32 | Scalar::U64 => integer_value(i128::from(bits), f),
-            Scalar::I16 | Scalar::I32 | Scalar::I64 => {
-                integer_value(i128::from(signed(&ordered[..n], false)?), f)
-            }
-            Scalar::F32 => float_value(f64::from(f32::from_bits(bits as u32)), bits, f),
-            Scalar::F64 => float_value(f64::from_bits(bits), bits, f),
-        }?;
+        let (bits, converted) = convert(f, &bytes.data()[at..at + n])?;
+        let value = converted.json(bits);
         r.add(
             f.name.clone(),
             Json::object(
@@ -262,7 +249,89 @@ pub fn apply_register_map(
     }
     Ok(r)
 }
-fn integer_value(raw: i128, f: &RegisterField) -> Result<Json> {
+/// Interpret exactly one complete field, without deciding which device,
+/// address or map version the observation belongs to.
+pub fn convert(f: &RegisterField, wire: &[u8]) -> Result<(u64, Conversion)> {
+    f.validate()?;
+    let n = f.scalar.words() * 2;
+    if wire.len() != n {
+        return Err(bad(
+            "register_data",
+            0,
+            "expected one complete register field",
+        ));
+    }
+    let mut ordered = [0u8; 8];
+    for (i, &source) in f.word_order.iter().enumerate() {
+        let w = &wire[2 * source..2 * source + 2];
+        ordered[2 * i] = w[usize::from(f.swap_bytes_in_word)];
+        ordered[2 * i + 1] = w[usize::from(!f.swap_bytes_in_word)];
+    }
+    let bits = uint(&ordered[..n], false)?;
+    let value = match f.scalar {
+        Scalar::U16 | Scalar::U32 | Scalar::U64 => integer_value(i128::from(bits), f),
+        Scalar::I16 | Scalar::I32 | Scalar::I64 => {
+            integer_value(i128::from(signed(&ordered[..n], false)?), f)
+        }
+        Scalar::F32 => Ok(float_value(f64::from(f32::from_bits(bits as u32)), f)),
+        Scalar::F64 => Ok(float_value(f64::from_bits(bits), f)),
+    }?;
+
+    Ok((bits, value))
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Conversion {
+    Rational {
+        raw: i128,
+        numerator: i128,
+        denominator: i128,
+    },
+    Float {
+        raw: f64,
+        scaled: Option<f64>,
+    },
+}
+impl Conversion {
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::Rational { .. } => "exact_rational",
+            Self::Float { .. } => "binary_float_with_rounding",
+        }
+    }
+    fn json(&self, bits: u64) -> Json {
+        match self {
+            Self::Rational {
+                raw,
+                numerator,
+                denominator,
+            } => Json::object([
+                ("kind", self.label().into()),
+                ("raw", raw.to_string().into()),
+                ("numerator", numerator.to_string().into()),
+                ("denominator", denominator.to_string().into()),
+            ]),
+            Self::Float { raw, scaled } => Json::object([
+                ("kind", self.label().into()),
+                ("raw_bits", format!("{bits:016x}").into()),
+                (
+                    "raw_decimal",
+                    if raw.is_finite() {
+                        raw.to_string().into()
+                    } else {
+                        Json::Null
+                    },
+                ),
+                (
+                    "scaled_decimal",
+                    scaled.map_or(Json::Null, |n| n.to_string().into()),
+                ),
+                ("finite", raw.is_finite().into()),
+            ]),
+        }
+    }
+}
+fn integer_value(raw: i128, f: &RegisterField) -> Result<Conversion> {
     let den = i128::from(f.scale_denominator)
         .checked_mul(i128::from(f.offset_denominator))
         .ok_or_else(|| Error::limit("model_rational"))?;
@@ -276,12 +345,11 @@ fn integer_value(raw: i128, f: &RegisterField) -> Result<Json> {
         })
         .ok_or_else(|| Error::limit("model_rational"))?;
     let g = gcd(num.unsigned_abs(), den as u128) as i128;
-    Ok(Json::object([
-        ("kind", "exact_rational".into()),
-        ("raw", raw.to_string().into()),
-        ("numerator", (num / g).to_string().into()),
-        ("denominator", (den / g).to_string().into()),
-    ]))
+    Ok(Conversion::Rational {
+        raw,
+        numerator: num / g,
+        denominator: den / g,
+    })
 }
 fn gcd(mut a: u128, mut b: u128) -> u128 {
     while b != 0 {
@@ -291,28 +359,11 @@ fn gcd(mut a: u128, mut b: u128) -> u128 {
     }
     a.max(1)
 }
-fn float_value(raw: f64, bits: u64, f: &RegisterField) -> Result<Json> {
+fn float_value(raw: f64, f: &RegisterField) -> Conversion {
     let computed = raw * (f.scale_numerator as f64 / f.scale_denominator as f64)
         + f.offset_numerator as f64 / f.offset_denominator as f64;
-    Ok(Json::object([
-        ("kind", "binary_float_with_rounding".into()),
-        ("raw_bits", format!("{bits:016x}").into()),
-        (
-            "raw_decimal",
-            if raw.is_finite() {
-                raw.to_string().into()
-            } else {
-                Json::Null
-            },
-        ),
-        (
-            "scaled_decimal",
-            if computed.is_finite() {
-                computed.to_string().into()
-            } else {
-                Json::Null
-            },
-        ),
-        ("finite", raw.is_finite().into()),
-    ]))
+    Conversion::Float {
+        raw,
+        scaled: computed.is_finite().then_some(computed),
+    }
 }

@@ -1,0 +1,361 @@
+"""Typed predicates and coverage for one bounded transaction search."""
+
+import copy
+import math
+import operator
+import re
+from fractions import Fraction
+from ipaddress import ip_address
+
+from .common import HEX, Problem, canonical
+
+SCHEMA = "pcap-evidence.search-coverage.v1"
+_OPS = {
+    "eq": operator.eq,
+    "ne": operator.ne,
+    "lt": operator.lt,
+    "le": operator.le,
+    "gt": operator.gt,
+    "ge": operator.ge,
+}
+_ENUM = {
+    "operation": ("read", "write"),
+    "space": ("holding_register", "input_register"),
+    "address_basis": (
+        "direct_wire_field",
+        "starting_address_plus_record_ordinal",
+        "pairing_read_mapping",
+    ),
+    "pairing_status": ("paired", "unpaired", "ambiguous"),
+    "map_conversion": ("exact_rational", "binary_float_with_rounding"),
+    "map_status": ("interpreted", "unavailable"),
+}
+_LIMIT = {
+    "value": 65535,
+    "address": 65535,
+    "starting_address": 65535,
+    "flow": 2**32 - 1,
+    "transaction": 2**32 - 1,
+    "unit_id": 255,
+    "source_function": 255,
+    "transaction_id": 65535,
+    "server_port": 65535,
+    "section": 2**32 - 1,
+    "interface": 2**32 - 1,
+    "link_interface": 2**32 - 1,
+    "member": 2**32 - 1,
+    "ordinal": 2**32 - 1,
+}
+_DECIMAL = {"request_time_ns", "response_time_ns", "revision", "frame", "first_frame"}
+_NUMERIC = _LIMIT.keys() | _DECIMAL | {"map_value"}
+_TEXT = {"pairing_reason", "map_id", "map_version", "map_name", "map_unit", "map_reason"}
+_DIGEST = {"epoch", "session", "analysis_key", "map_sha256"}
+_SCOPE = {"section", "interface", "link_interface", "vlans", "tunnel_path"}
+_UNAVAILABLE = {"source_quarantined", "member_missing", "replay_failed", "budget_exhausted"}
+_RANGE = "query_literal_out_of_range"
+
+
+def _need(ok, code="invalid_query"):
+    if not ok:
+        raise Problem(code, "predicate", "check_request")
+
+
+def _text(value):
+    _need(isinstance(value, str) and 1 <= len(value.encode()) <= 4096)
+
+
+def _integer(value, maximum):
+    _need(type(value) is int)
+    _need(0 <= value <= maximum, _RANGE)
+
+
+def _capture(value):
+    if isinstance(value, dict):
+        _need(value.keys() == {"store", "key", "version"})
+        for item in value.values():
+            _text(item)
+    else:
+        _text(value)
+
+
+def _server(value):
+    _need(isinstance(value, dict) and value.keys() == {"address", "port"})
+    _integer(value["port"], 65535)
+    return dict(value, address=_literal("server", value["address"]))
+
+
+def _scope(value):
+    _need(isinstance(value, dict) and value.keys() == _SCOPE)
+    for field, item in value.items():
+        if field != "link_interface" or item is not None:
+            _literal(field, item)
+
+
+def _amount(value):
+    # A decimal string is exact. Only the floating-point branch rounds it to binary64.
+    if type(value) is int:
+        _need(value.bit_length() <= 128, _RANGE)
+        return Fraction(value)
+    if type(value) is float:
+        _need(math.isfinite(value), _RANGE)
+        return Fraction(str(value))
+    _need(isinstance(value, str) and len(value) <= 384)
+    _need(re.fullmatch(r"-?(0|[1-9][0-9]*)(/[1-9][0-9]*|\.[0-9]+)?", value))
+    return Fraction(value)
+
+
+def _literal(field, value):
+    if field in _LIMIT:
+        _integer(value, _LIMIT[field])
+    elif field in _DECIMAL:
+        _need(isinstance(value, str) and re.fullmatch("-?(0|[1-9][0-9]{0,38})", value))
+        n = int(value)
+        _need(str(n) == value)
+        if field.endswith("_ns"):
+            _need(-(2**127) <= n < 2**127, _RANGE)
+        else:
+            _need(0 < n < 2**64, _RANGE)
+        return n
+    elif field in _ENUM:
+        _need(value in _ENUM[field])
+    elif field in _TEXT:
+        _text(value)
+    elif field in _DIGEST:
+        _need(isinstance(value, str) and HEX.fullmatch(value))
+    elif field == "map_value":
+        exact = _amount(value)
+        try:
+            rounded = float(exact)
+        except OverflowError:
+            raise Problem(_RANGE, "predicate", "check_request") from None
+        return exact, rounded
+    elif field == "server":
+        _need(isinstance(value, str) and "%" not in value)
+        return str(ip_address(value))
+    elif field == "capture_point":
+        _capture(value)
+    elif field == "vlan":
+        _integer(value, 4095)
+        return [value]
+    elif field in ("vlans", "tunnel_path"):
+        _need(isinstance(value, list) and len(value) <= (8 if field == "vlans" else 16))
+        for item in value:
+            if field == "vlans":
+                _integer(item, 4095)
+            else:
+                _text(item)
+    elif field == "scope":
+        _scope(value)
+    elif field == "device":
+        _need(
+            isinstance(value, dict)
+            and value.keys() == {"capture_point", "scope", "server", "unit_id"}
+        )
+        _capture(value["capture_point"])
+        _scope(value["scope"])
+        value = dict(value, server=_server(value["server"]))
+        _integer(value["unit_id"], 255)
+    else:
+        _need(False)
+    return value
+
+
+def _compare(field, op, literal):
+    _need(field in _NUMERIC or op in ("eq", "ne"))
+    target = _literal(field, literal)
+    comparison = _OPS[op]
+
+    def evaluate(row, model):
+        expected = target
+        if field == "map_value":
+            if model is None or model["value"] is None:
+                return None
+            if model["conversion"] == "exact_rational":
+                expected = target[0]
+                # Bound the spelling before Fraction can expand an exponent.
+                raw = model["value"]
+                if not isinstance(raw, str) or not re.fullmatch(
+                    r"-?[0-9]{1,39}(/[1-9][0-9]{0,38})?", raw
+                ):
+                    raise Problem("invalid_projection", "map_value", "rebuild")
+                value = Fraction(raw)
+            elif model["conversion"] == "binary_float_with_rounding":
+                expected = target[1]
+                try:
+                    value = float(model["value"])
+                except (ValueError, TypeError, OverflowError) as exc:
+                    raise Problem("invalid_projection", "map_value", "rebuild") from exc
+                if not math.isfinite(value):
+                    return None
+            else:
+                raise Problem("invalid_projection", "conversion", "rebuild")
+        elif field.startswith("map_"):
+            if model is None:
+                return None
+            value = model[field if field in ("map_id", "map_sha256") else field[4:]]
+        elif field == "device":
+            value = {k: row[k] for k in target}
+        elif field in _SCOPE or field == "vlan":
+            value = row["scope"]["vlans" if field == "vlan" else field]
+        elif field in ("server", "server_port"):
+            value = row["server"]["address" if field == "server" else "port"]
+        else:
+            value = row[field]
+        if value is None:
+            return None
+        if field in _DECIMAL:
+            value = int(value)
+        return comparison(value, expected)
+
+    return evaluate
+
+
+def _combine(children, *, either):
+    """A true disjunct or false conjunct decides even when another term is unknown."""
+
+    def evaluate(row, model):
+        unknown = False
+        for child in children:
+            result = child(row, model)
+            if result is either:
+                return either
+            unknown |= result is None
+        return None if unknown else not either
+
+    return evaluate
+
+
+def _negate(child):
+    def evaluate(row, model):
+        result = child(row, model)
+        return None if result is None else not result
+
+    return evaluate
+
+
+def compile_query(filters):
+    """Compile before planning, including branches that can never match this data."""
+    remaining = 64
+
+    def parse(node, depth):
+        nonlocal remaining
+        _need(depth <= 8 and isinstance(node, dict))
+        remaining -= max(len(node), 1)
+        _need(remaining >= 0)
+        children = []
+        for name, value in node.items():
+            _need(isinstance(name, str))
+            if name in ("and", "or"):
+                _need(isinstance(value, list) and 1 <= len(value) <= 64)
+                children.append(
+                    _combine([parse(term, depth + 1) for term in value], either=name == "or")
+                )
+            elif name == "not":
+                children.append(_negate(parse(value, depth + 1)))
+            else:
+                field, _, op = name.rpartition("_")
+                if op not in _OPS or not field:
+                    field, op = name, "eq"
+                children.append(_compare(field, op, value))
+        return _combine(children, either=False)
+
+    try:
+        _need(len(canonical(filters)) <= 16384)
+        expression = parse(copy.deepcopy(filters), 0)
+    except Problem:
+        raise
+    except (TypeError, ValueError, RecursionError) as exc:
+        raise Problem("invalid_query", "predicate", "check_request") from exc
+
+    def match(row, maps=()):
+        if isinstance(maps, dict):
+            maps = [maps]
+        if maps and (len(maps) != 1 or maps[0]["row_id"] != row["id"]):
+            raise Problem("invalid_projection", "map_join", "rebuild")
+        return expression(row, maps[0] if maps else None)
+
+    return match
+
+
+def coverage(
+    job,
+    status,
+    *,
+    epoch,
+    reason=None,
+    undecoded=(),
+    time_unknown=False,
+    matched=0,
+    unknown_predicate=0,
+):
+    """One candidate in this query, retaining receipt pins and every region reason."""
+    if (
+        status not in ("projected", "pending", "stale", "unavailable")
+        or (reason not in _UNAVAILABLE if status == "unavailable" else reason is not None)
+        or type(time_unknown) is not bool
+        or any(type(n) is not int or n < 0 for n in (matched, unknown_predicate))
+        or not isinstance(undecoded, (list, tuple))
+        or any(not isinstance(s, str) or not s for s in undecoded)
+        or status != "projected"
+        and (undecoded or matched or unknown_predicate)
+    ):
+        raise Problem("invalid_projection", "coverage", "rebuild")
+    inputs = job["inputs"]
+    return dict(
+        schema=SCHEMA,
+        session=inputs["session"],
+        epoch=epoch,
+        revision=inputs["revision"],
+        analysis_key=job["key"],
+        receipts=inputs["receipts"],
+        gaps=inputs["gaps"],
+        status=status,
+        reason=reason,
+        undecoded_count=len(undecoded),
+        undecoded=list(undecoded),
+        time_unknown=time_unknown,
+        matched=matched,
+        unknown_predicate=unknown_predicate,
+    )
+
+
+def summary(records, *, exhausted=False):
+    """Count sessions once. Matched and unknown predicate counts refer to wire items."""
+    counts = dict(
+        candidates=0,
+        evaluated=0,
+        matched=0,
+        pending=0,
+        unavailable=0,
+        stale_excluded=0,
+        time_unknown=0,
+        evaluated_with_undecoded_regions=0,
+        unknown_predicate=0,
+    )
+    seen = set()
+    reasons = {"budget_exhausted"} if exhausted else set()
+    for record in records:
+        identity = tuple(record[k] for k in ("session", "epoch", "revision", "analysis_key"))
+        if identity in seen:
+            raise Problem("invalid_projection", "duplicate_coverage", "rebuild")
+        seen.add(identity)
+        counts["candidates"] += 1
+        counts["time_unknown"] += record["time_unknown"]
+        status = record["status"]
+        if status == "projected":
+            counts["evaluated"] += 1
+            counts["matched"] += record["matched"]
+            counts["unknown_predicate"] += record["unknown_predicate"]
+            if record["undecoded"]:
+                counts["evaluated_with_undecoded_regions"] += 1
+                reasons.update(record["undecoded"])
+        elif status == "unavailable":
+            counts["unavailable"] += 1
+            reasons.add(record["reason"])
+        else:
+            label = "stale_excluded" if status == "stale" else "pending"
+            counts[label] += 1
+            reasons.add(label)
+    return dict(
+        counts=counts, coverage="incomplete" if reasons else "complete", reasons=sorted(reasons)
+    )

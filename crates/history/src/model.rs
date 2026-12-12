@@ -6,7 +6,7 @@ use crate::{
 use pcap_evidence_core::{
     sha256,
     tcp::ownership::Control,
-    tunnel::{TunnelEndpoints, TunnelHop, TunnelPath},
+    tunnel::{TunnelEndpoints, TunnelHop, TunnelPath, MAX_MPLS_LABELS},
     wire::Endpoint,
 };
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
@@ -301,71 +301,13 @@ pub struct Key {
 /// The most VLAN tags and tunnel hops a key holds.
 pub const MAX_VLANS: usize = 8;
 pub const MAX_TUNNELS: usize = 16;
-/// The most labels an MPLS hop holds.
-pub const MAX_MPLS_LABELS: usize = 16;
-fn address(e: &mut Encoder, a: IpAddr) {
-    match a {
-        IpAddr::V4(a) => {
-            e.u8(4);
-            e.0.extend_from_slice(&a.octets());
-        }
-        IpAddr::V6(a) => {
-            e.u8(6);
-            e.0.extend_from_slice(&a.octets());
-        }
-    }
-}
-fn endpoint(e: &mut Encoder, p: Endpoint) {
-    address(e, p.address);
-    e.u16(p.port);
-}
 fn read_endpoint(d: &mut Decoder<'_>) -> Result<Endpoint> {
     Ok(Endpoint {
         address: read_address(d)?,
         port: d.u16()?,
     })
 }
-/// Hop layout: kind u8 (1 wlan, 2 mpls, 3 gre, 4 vxlan, 5 geneve), then
-/// wlan: bssid[6]; mpls: u8 count, u32 labels; gre: option u32 key, outer;
-/// vxlan and geneve: u32 vni, outer. Outer is the low then the high address.
-fn tunnel_hop(e: &mut Encoder, hop: &TunnelHop) -> Result<()> {
-    let outer = |e: &mut Encoder, o: &TunnelEndpoints| {
-        address(e, o.low());
-        address(e, o.high());
-    };
-    match hop {
-        TunnelHop::Wlan { bssid } => {
-            e.u8(1);
-            e.0.extend_from_slice(bssid);
-        }
-        TunnelHop::Mpls { labels } => {
-            if labels.len() > MAX_MPLS_LABELS {
-                return Err(Error::limit("mpls_labels"));
-            }
-            e.u8(2);
-            e.u8(labels.len() as u8);
-            for label in labels {
-                e.u32(*label);
-            }
-        }
-        TunnelHop::Gre { key, outer: o } => {
-            e.u8(3);
-            e.option_u32(*key);
-            outer(e, o);
-        }
-        TunnelHop::Vxlan { vni, outer: o } => {
-            e.u8(4);
-            e.u32(*vni);
-            outer(e, o);
-        }
-        TunnelHop::Geneve { vni, outer: o } => {
-            e.u8(5);
-            e.u32(*vni);
-            outer(e, o);
-        }
-    }
-    Ok(())
-}
+/// Reads the hop layout [`TunnelHop::encode`] writes.
 fn read_tunnel_hop(d: &mut Decoder<'_>) -> Result<TunnelHop> {
     let outer = |d: &mut Decoder<'_>| -> Result<TunnelEndpoints> {
         let (low, high) = (read_address(d)?, read_address(d)?);
@@ -443,10 +385,10 @@ impl Key {
         }
         e.u8(self.tunnels.len() as u8);
         for hop in self.tunnels.hops() {
-            tunnel_hop(&mut e, hop)?;
+            hop.encode(&mut e)?;
         }
-        endpoint(&mut e, self.a);
-        endpoint(&mut e, self.b);
+        self.a.encode(&mut e);
+        self.b.encode(&mut e);
         Ok(e.0)
     }
     pub fn decode(b: &[u8]) -> Result<Self> {

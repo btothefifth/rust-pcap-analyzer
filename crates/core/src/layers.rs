@@ -381,7 +381,24 @@ pub fn udp_tunnel_hinted(d: &Datagram) -> bool {
 }
 pub fn peel(d: &Datagram) -> Result<Option<(Decoded, TunnelHop)>> {
     d.require_complete()?;
-    peel_extent(d, TunnelExtent::Complete)
+    peel_extent(d, TunnelExtent::Complete, |_| {})
+}
+
+/// Inspect a captured prefix for fragment membership checks only. A known
+/// tunnel hop can rule out a candidate even when the child header is missing.
+/// Neither the hop nor a partial child establishes a reassembled datagram.
+pub fn peel_prefix(d: &Datagram) -> Result<Option<(TunnelHop, Option<Decoded>)>> {
+    if d.fragment.as_ref().is_some_and(|f| f.offset != 0) {
+        return Err(malformed("tunnel_prefix", "missing initial fragment"));
+    }
+    let extent = TunnelExtent::Prefix {
+        ip_length_known: d.fragment.is_none(),
+    };
+    let mut observed = None;
+    match peel_extent(d, extent, |hop| observed = Some(hop.clone())) {
+        Ok(result) => Ok(result.map(|(inner, hop)| (hop, Some(inner)))),
+        Err(error) => observed.map(|hop| Some((hop, None))).ok_or(error),
+    }
 }
 #[derive(Clone, Copy)]
 enum TunnelExtent {
@@ -391,7 +408,11 @@ enum TunnelExtent {
     Resolve,
 }
 
-fn peel_extent(d: &Datagram, extent: TunnelExtent) -> Result<Option<(Decoded, TunnelHop)>> {
+fn peel_extent(
+    d: &Datagram,
+    extent: TunnelExtent,
+    observe: impl FnOnce(&TunnelHop),
+) -> Result<Option<(Decoded, TunnelHop)>> {
     let partial = !matches!(extent, TunnelExtent::Complete);
     let ip_end = match extent {
         TunnelExtent::Complete
@@ -402,6 +423,7 @@ fn peel_extent(d: &Datagram, extent: TunnelExtent) -> Result<Option<(Decoded, Tu
     };
     let outer = TunnelEndpoints::canonical(d.source, d.destination);
     let decode_child = |ty, start, captured_end, declared_end: Option<usize>, hop: TunnelHop| {
+        observe(&hop);
         let payload = d.payload.slice(start..captured_end)?;
         let mut scope = d.scope.clone();
         scope.tunnel.push(hop.clone());
@@ -868,7 +890,7 @@ pub fn inspect_scheduled_tcp_path(
                     .saturating_sub(outer.payload.len()),
             );
         }
-        let Some((Decoded::Ip(inner), _)) = peel_extent(outer, extent)? else {
+        let Some((Decoded::Ip(inner), _)) = peel_extent(outer, extent, |_| {})? else {
             return Ok(None);
         };
         next = inner;

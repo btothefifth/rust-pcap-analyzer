@@ -1,0 +1,209 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:pcap-evidence.analysis-manifest.v1",
+  "title": "Verified local replay cache entry, v1",
+  "$comment": "Files sort uniquely by path. All lengths and hashes cover the stored bytes, including line terminators. The analysis manifest itself is sealed separately. Boundary order and coordinates are the ones applied by session replay.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "key",
+    "export_manifest_sha256",
+    "boundaries",
+    "files"
+  ],
+  "properties": {
+    "schema": {
+      "const": "pcap-evidence.analysis-manifest.v1"
+    },
+    "key": {
+      "$ref": "#/$defs/hash"
+    },
+    "export_manifest_sha256": {
+      "$ref": "#/$defs/hash"
+    },
+    "boundaries": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/boundary"
+      },
+      "maxItems": 10000
+    },
+    "files": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/file"
+      },
+      "minItems": 4,
+      "maxItems": 5,
+      "uniqueItems": true,
+      "allOf": [
+        {
+          "contains": {
+            "properties": {
+              "path": {
+                "const": "bundles.json"
+              }
+            }
+          }
+        },
+        {
+          "contains": {
+            "properties": {
+              "path": {
+                "const": "export/manifest.json"
+              }
+            }
+          }
+        },
+        {
+          "contains": {
+            "properties": {
+              "path": {
+                "const": "export/session.pcapng"
+              }
+            }
+          }
+        },
+        {
+          "contains": {
+            "properties": {
+              "path": {
+                "const": "replay.json"
+              }
+            }
+          }
+        }
+      ]
+    }
+  },
+  "$defs": {
+    "hash": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "file": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "path",
+        "bytes",
+        "sha256"
+      ],
+      "properties": {
+        "path": {
+          "enum": [
+            "bundles.json",
+            "export/manifest.json",
+            "export/session.pcapng",
+            "map.json",
+            "replay.json"
+          ]
+        },
+        "bytes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 16777216
+        },
+        "sha256": {
+          "$ref": "#/$defs/hash"
+        }
+      }
+    },
+    "boundary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "member",
+        "frame",
+        "session",
+        "scope_sha256",
+        "reason",
+        "kind",
+        "missing_bytes"
+      ],
+      "properties": {
+        "member": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "frame": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]{0,19})$"
+        },
+        "session": {
+          "$ref": "#/$defs/hash"
+        },
+        "scope_sha256": {
+          "$ref": "#/$defs/hash"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "missing_bytes": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "oneOf": [
+        {
+          "properties": {
+            "reason": {
+              "enum": [
+                "member_boundary",
+                "sequence_gap"
+              ]
+            },
+            "kind": {
+              "const": "informational"
+            },
+            "missing_bytes": {
+              "const": null
+            }
+          }
+        },
+        {
+          "properties": {
+            "reason": {
+              "enum": [
+                "midstream_start"
+              ]
+            },
+            "kind": {
+              "const": "pairing-limiting"
+            },
+            "missing_bytes": {
+              "const": null
+            }
+          }
+        },
+        {
+          "properties": {
+            "reason": {
+              "enum": [
+                "chain_gap",
+                "time_reversal",
+                "cut_by_budget",
+                "session_link",
+                "fragment_unassigned",
+                "ambiguous_excluded"
+              ]
+            },
+            "kind": {
+              "const": "reconstruction-limiting"
+            },
+            "missing_bytes": {
+              "const": "unknown"
+            }
+          }
+        }
+      ]
+    }
+  }
+}

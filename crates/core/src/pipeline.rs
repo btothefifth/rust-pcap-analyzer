@@ -319,6 +319,21 @@ pub struct NeverEvict {
 }
 
 impl NeverEvict {
+    /// Finish as usual with an additional view of the original TCP payloads.
+    pub fn finish_observing<O: PacketObserver + ?Sized>(
+        &mut self,
+        observer: &mut O,
+        observe: impl FnMut(usize, usize, u32, &EvidenceBytes) -> Result<()>,
+    ) -> Result<()> {
+        let tracker = self
+            .tracker
+            .take()
+            .ok_or_else(|| Error::new(ErrorCode::Invariant, 0, "tcp_tracker", "finished"))?;
+        for flow in tracker.finish_observing(self.overlap, observe)? {
+            observer.flow_result(flow)?;
+        }
+        Ok(())
+    }
     pub fn new(limits: Limits, idle_timeout_ns: i128, overlap: OverlapPolicy) -> Result<Self> {
         Ok(Self {
             tracker: Some(TcpTracker::new(limits, idle_timeout_ns)?),
@@ -374,14 +389,7 @@ impl<O: PacketObserver + ?Sized> EvictionPolicy<O> for NeverEvict {
         observer.datagram(arrival, datagram)
     }
     fn finish(&mut self, observer: &mut O) -> Result<()> {
-        let tracker = self
-            .tracker
-            .take()
-            .ok_or_else(|| Error::new(ErrorCode::Invariant, 0, "tcp_tracker", "finished"))?;
-        for flow in tracker.finish(self.overlap)? {
-            observer.flow_result(flow)?;
-        }
-        Ok(())
+        self.finish_observing(observer, |_, _, _, _| Ok(()))
     }
 }
 
@@ -555,6 +563,32 @@ impl LayerWalk {
         O: PacketObserver + ?Sized,
         P: EvictionPolicy<O> + ?Sized,
     {
+        self.packet_in_scope(
+            packet,
+            packet.meta.section,
+            packet.meta.interface,
+            observer,
+            policy,
+        )
+    }
+
+    /// Walk a packet in a caller-supplied observation scope. This replaces
+    /// only the container coordinates used for reconstruction. The observer
+    /// sees the original record, and all identifiers and byte offsets still
+    /// refer to that record. Link interfaces, VLANs and tunnels are decoded
+    /// from the bytes as usual, including for loss witnesses.
+    pub fn packet_in_scope<O, P>(
+        &mut self,
+        packet: &Packet<'_>,
+        section: u32,
+        interface: u32,
+        observer: &mut O,
+        policy: &mut P,
+    ) -> Result<()>
+    where
+        O: PacketObserver + ?Sized,
+        P: EvictionPolicy<O> + ?Sized,
+    {
         let meta = packet.meta;
         self.expire(meta.frame, observer, policy)?;
         let at = At {
@@ -572,8 +606,8 @@ impl LayerWalk {
             time: at.time,
         })?;
         let scope = Scope {
-            section: meta.section,
-            interface: meta.interface,
+            section,
+            interface,
             link_interface: None,
             vlans: Vec::new(),
             tunnel: TunnelPath::default(),

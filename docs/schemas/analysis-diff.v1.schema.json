@@ -1,0 +1,106 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:pcap-evidence.analysis-diff.v1",
+  "title": "Typed comparison of two pinned replay results",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "old", "new", "changed_inputs", "rows"],
+  "properties": {
+    "schema": {"const": "pcap-evidence.analysis-diff.v1"},
+    "old": {"$ref": "#/$defs/result"},
+    "new": {"$ref": "#/$defs/result"},
+    "changed_inputs": {"$ref": "#/$defs/inputs"},
+    "rows": {"type": "array", "items": {"$ref": "#/$defs/row"}, "maxItems": 16384}
+  },
+  "$defs": {
+    "hash": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "text": {"type": "string", "minLength": 1},
+    "inputs": {
+      "type": "array",
+      "items": {"enum": [
+        "session", "revision", "header_sha256", "cursor_sequence", "receipts", "gaps",
+        "executables", "profile_sha256", "maps", "with_predecessors", "include_ambiguous",
+        "payload_bytes_omitted"
+      ]},
+      "uniqueItems": true
+    },
+    "result": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["key", "snapshot", "session"],
+      "properties": {
+        "key": {"$ref": "#/$defs/hash"},
+        "snapshot": {"$ref": "#/$defs/hash"},
+        "session": {"$ref": "#/$defs/hash"}
+      }
+    },
+    "identity": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["session", "side", "object", "source_sha256", "record_offset", "packet_offset", "path"],
+      "properties": {
+        "session": {"$ref": "#/$defs/hash"},
+        "side": {"enum": ["request", "response", "unknown"]},
+        "object": {
+          "oneOf": [
+            {"type": "null"},
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["store", "key", "version"],
+              "properties": {
+                "store": {"$ref": "#/$defs/text"},
+                "key": {"$ref": "#/$defs/text"},
+                "version": {"$ref": "#/$defs/text"}
+              }
+            }
+          ]
+        },
+        "source_sha256": {"$ref": "#/$defs/hash"},
+        "record_offset": {"type": "string", "pattern": "^(0|[1-9][0-9]*)$"},
+        "packet_offset": {"type": "integer", "minimum": 0},
+        "path": {"$ref": "#/$defs/text"}
+      }
+    },
+    "evidence": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["reference", "type", "value"],
+      "properties": {
+        "reference": {"$ref": "#/$defs/hash"},
+        "type": {"$ref": "#/$defs/text"},
+        "value": {"type": ["object", "string", "integer", "boolean", "null"]}
+      }
+    },
+    "row": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["identity", "outcome", "old", "new", "reason", "changed_inputs"],
+      "properties": {
+        "identity": {"$ref": "#/$defs/identity"},
+        "outcome": {"enum": ["unchanged", "changed", "added", "removed", "newly_decoded", "no_longer_decoded"]},
+        "old": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/evidence"}]},
+        "new": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/evidence"}]},
+        "reason": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/text"}]},
+        "changed_inputs": {"$ref": "#/$defs/inputs"}
+      },
+      "allOf": [
+        {
+          "if": {"properties": {"outcome": {"const": "added"}}},
+          "then": {"properties": {"old": {"type": "null"}}},
+          "else": {"properties": {"old": {"$ref": "#/$defs/evidence"}}}
+        },
+        {
+          "if": {"properties": {"outcome": {"const": "removed"}}},
+          "then": {"properties": {"new": {"type": "null"}}},
+          "else": {"properties": {"new": {"$ref": "#/$defs/evidence"}}}
+        },
+        {
+          "if": {"properties": {"outcome": {"enum": ["newly_decoded", "no_longer_decoded"]}}},
+          "then": {"properties": {"reason": {"$ref": "#/$defs/text"}}},
+          "else": {"properties": {"reason": {"type": "null"}}}
+        }
+      ]
+    }
+  }
+}
