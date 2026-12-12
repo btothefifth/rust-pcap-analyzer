@@ -5,7 +5,8 @@ bounded session searches on one host. Keep the chain root, catalog and evidence
 on trusted local storage. Use immutable, versioned originals and keep their
 paths stable until a verified migration. No command reads service credentials,
 downloads files or uploads data. [ADR 0004](../adr/0004-local-projection.md)
-describes the service boundary.
+describes the service boundary. For typed filters, counts and paging across
+inputs, use the [workspace session guide](SESSION_QUERIES.md).
 
 ## From a rotation to the original packets
 
@@ -28,6 +29,22 @@ sessions. The [result](../schemas/session-search.v1.schema.json) lists the
 member positions containing assigned frames. An empty catalog returns `null`.
 An indexed session remains open until it leaves the ledger. A TCP close and
 the last observation in a ledger can occur at different times.
+
+For repeated reads, separate up to 64 filters with `--next-query`. Supply
+profile flags, limits and the optional pin once. Empty filters select all
+sessions. This command emits two ordered lines of JSON.
+
+```sh
+pcap-search query chain.json ledger catalog --pin "$sequence" "$digest" \
+  --transport tcp --member 2 --next-query --session "$session"
+```
+
+`Catalog::prepare` verifies the full projection once, including sessions that
+no filter selects. Its detached immutable view indexes session ID, endpoint
+pair, transport and member. Each lookup checks all filters on the candidates.
+Open a new view to recheck the files or observe a new publication. The CLI
+checks the combined output against `--projection-bytes`, including newlines,
+before writing. Single queries retain the selective reader.
 
 ### Filter whole sessions
 
@@ -73,6 +90,13 @@ supported date range. Missing timestamps stay unknown.
 - `ingest` registers present files and follows the next declared member until
   the first missing position. Repeated and out-of-order notifications can run
   it again. Register a new rotation by extending the declaration.
+- Use `ingest chain.json ledger catalog members --batch-members 4` for a
+  bounded spool drain. Start at the committed cursor, import at most four
+  consecutive files, then reconcile. The producer must rename complete
+  immutable files into place. A missing position ends the batch without
+  registering later files or declaring a gap. Retain older files for replay.
+  The batch limit covers new members. Reconciliation and query verification
+  still cover the published history.
 - To record an expired gap or repair a late file, use the
   [chain commands](../index/CHAIN.md) and then
   `pcap-search sync chain.json ledger catalog members`. Sync also projects
@@ -185,6 +209,17 @@ the 2,443-session query measured 79.4 MB of cumulative heap requests
 before and 36.0 MB after. Peak requested heap stayed near 8.54 MB.
 This reduces allocation churn. Large catalogs still need room for their
 encoded documents and parsed rows.
+
+### Repeated query cost
+
+Add `--batch-size 8` to the [search benchmark](../../scripts/bench_search.py)
+to repeat the same one-hit filter eight times in one process after the fresh
+query. Across eight runs at each of four session counts, every line matched
+the individual result. At 2,443 sessions the median logical reads were
+4,622,416 bytes for either command. The fresh command took 109 ms and the
+eight-query command took 91 ms in this run. The batch runs second with
+warm host caches. These timings cannot establish a faster first lookup.
+Preparation also retains the complete view and its indexes in memory.
 
 ## Qualification
 

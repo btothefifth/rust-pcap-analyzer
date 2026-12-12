@@ -39,6 +39,7 @@ OPERATIONS = frozenset(
         "annotations",
         "quality-diff",
         "search-transactions",
+        "search-sessions",
         "open-job",
         "open",
         "evidence",

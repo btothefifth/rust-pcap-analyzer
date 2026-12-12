@@ -76,9 +76,16 @@ Checked by `python3 scripts/check.py full` on the current tree (see
 - **Rotated session walkthrough** ([commands and expected bytes](product/ROTATED_SESSION.md)).
   The offline examples cover two protocols, remapped interfaces, a missing
   member and replay across a ledger cut.
+- **Workspace session queries** ([guide and measurements](search/SESSION_QUERIES.md)).
+  Filter, sort, group and page sessions across pinned inputs using SQLite.
+  The same small workload matched DuckDB/Parquet, ClickHouse and OpenSearch
+  after reopening. These adapters are experiments. [ADR 0005](adr/0005-query-storage.md)
+  keeps the desktop independent of a server.
 - **Local session search** ([`pcap-search`](search/CONTRACT.md)). The native
   catalog publishes atomic views of committed rotations, verifies source
   migrations and keeps historical packet exports available after compaction.
+  Bound a spool drain with `--batch-members` and share verification across
+  queries at one pin with `--next-query`.
   The [loopback service rehearsal](product/SERVICES.md) verified 45 search
   documents and restored 147 objects with OpenSearch 2.19.3 and SeaweedFS
   4.57, including recovery in replacement containers. Operator deployment
