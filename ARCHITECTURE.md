@@ -13,6 +13,10 @@ describes the investigation workflow. The boundaries below describe the implemen
 
 ## Local investigation
 
+The [storage and query decision](docs/adr/0005-query-storage.md) separates
+immutable captures, native indexes and replaceable search views. It also
+sets the criteria for optional database backends.
+
 The CLI and loopback server both call `tools/desktop/workspace.py`. The
 [workspace](docs/product/INVESTIGATOR.md) keeps a manifest pointer, immutable
 input generations and snapshots. The modules in `tools/desktop/investigation`
