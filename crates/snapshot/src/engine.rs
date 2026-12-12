@@ -4,8 +4,8 @@ use crate::protocol::{Direction, ProbeRegistry};
 use pcap_evidence_core::capture::{CaptureIter, PacketMeta, ParseMode, RecordKind};
 use pcap_evidence_core::fragment::FragmentNotice;
 use pcap_evidence_core::pipeline::{
-    Contexts, Decoder, EvictionPolicy, LayerWalk, Layered, NeverEvict, OnError, Overflow, Packet,
-    Transports, WalkConfig,
+    Contexts, Decoder, LayerWalk, Layered, NeverEvict, OnError, Overflow, Packet, Transports,
+    WalkConfig,
 };
 use pcap_evidence_core::provenance::PacketId;
 use pcap_evidence_core::sha256;
@@ -427,7 +427,7 @@ fn walk_config(config: &Config, capture: [u8; 32]) -> WalkConfig {
 }
 
 pub fn analyze(input: &[u8], config: Config) -> Result<Analysis> {
-    analyze_capture(input, config, None)
+    analyze_observing(input, config, None, |_, _, _, _| Ok(()))
 }
 
 /// Analyze a verified export in capture order. The caller supplies one
@@ -437,8 +437,22 @@ pub fn analyze(input: &[u8], config: Config) -> Result<Analysis> {
 /// receive fresh section numbers in flow and datagram keys, so use the
 /// packet's mapping to report its original logical section.
 pub fn analyze_replay(input: &[u8], config: Config, frames: &[ReplayFrame]) -> Result<Analysis> {
-    let mut analysis = analyze_capture(input, config, Some(frames))?;
-    replay::finish_pairs(&mut analysis, frames);
+    analyze_observing(input, config, Some(frames), |_, _, _, _| Ok(()))
+}
+
+/// Include original, duplicate and conflicting TCP observations from the
+/// same generation decisions as the returned analysis. Discard callbacks
+/// if analysis fails. Replay cuts apply before transaction selection.
+pub fn analyze_observing(
+    input: &[u8],
+    config: Config,
+    frames: Option<&[ReplayFrame]>,
+    observe: impl FnMut(usize, usize, u32, &pcap_evidence_core::provenance::EvidenceBytes) -> Result<()>,
+) -> Result<Analysis> {
+    let mut analysis = analyze_capture(input, config, frames, observe)?;
+    if let Some(frames) = frames {
+        replay::finish_pairs(&mut analysis, frames)
+    }
     Ok(analysis)
 }
 
@@ -446,6 +460,7 @@ fn analyze_capture(
     input: &[u8],
     config: Config,
     frames: Option<&[ReplayFrame]>,
+    observe: impl FnMut(usize, usize, u32, &pcap_evidence_core::provenance::EvidenceBytes) -> Result<()>,
 ) -> Result<Analysis> {
     config.validate()?;
     if input.len() > config.limits.max_input_bytes {
@@ -500,7 +515,7 @@ fn analyze_capture(
             "nonterminal packet disposition remains at EOF",
         ));
     }
-    policy.finish(&mut ledger)?;
+    policy.finish_observing(&mut ledger, observe)?;
     let ledger::Ledger {
         mut packets,
         notices,

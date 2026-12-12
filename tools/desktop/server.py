@@ -32,7 +32,7 @@ from tools.research.contract import (
     safe_file,
 )
 
-from . import store
+from . import store, transactions
 from .storage import (
     MAX_EXPORTS,
     MAX_JOBS,
@@ -49,6 +49,9 @@ WEB = ROOT / "desktop/web"
 # no build step. Every file a browser may fetch is named here; nothing else is served.
 PAGE_FILES = (
     "style.css",
+    "transactions.css",
+    "transactions.mjs",
+    "witnesses.mjs",
     "app.js",
     "model.mjs",
     "state.mjs",
@@ -97,7 +100,16 @@ def read_workspace_state(path, *, attempts=25, retry_delay=0.004):
 
 
 class Manager:
-    def __init__(self, capture_root, workspace, engine=None, tshark=None, disk_budget=10 * 1024**3):
+    def __init__(
+        self,
+        capture_root,
+        workspace,
+        engine=None,
+        tshark=None,
+        disk_budget=10 * 1024**3,
+        *,
+        bundle_engine=None,
+    ):
         self.capture_root = Path(capture_root).resolve(strict=True)
         self.workspace = Path(workspace).resolve()
         if self.workspace == self.capture_root:
@@ -106,6 +118,7 @@ class Manager:
         (self.workspace / "runs").mkdir(exist_ok=True)
         self.engine = Path(engine).resolve(strict=True) if engine else None
         self.tshark = Path(tshark).resolve(strict=True) if tshark else None
+        self.bundle_engine = transactions.configure(self.engine, bundle_engine)
         self.disk_budget = disk_budget
         self.children = {}
         self.claims = {}
@@ -491,6 +504,36 @@ class Manager:
             if _claim is None:
                 claim.release()
 
+    def transactions(self, job, data, *, check):
+        if self.bundle_engine is None:
+            raise ValueError("bundle engine not configured")
+        omitted, request = transactions.request(data, check=check)
+        self._await_terminal_exit(job)
+        if not self.research_lock.acquire(blocking=False):
+            raise ValueError("research job already running")
+        try:
+            status = self.status(job)
+            source = self.source(job)
+            with self.lock:
+                if self.closing:
+                    raise StorageDenied("workspace manager is closing")
+                path = self.path(job) / ("check-" + uuid.uuid4().hex + ".json")
+                claim = self.budget.reserve(path, len(request or b""), entries=int(check))
+            try:
+                if not check:
+                    return transactions.run(self.bundle_engine, source, status, omitted, None)
+                fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                try:
+                    with os.fdopen(fd, "wb") as out:
+                        out.write(request)
+                    return transactions.run(self.bundle_engine, source, status, omitted, path)
+                finally:
+                    path.unlink(missing_ok=True)
+            finally:
+                claim.release()
+        finally:
+            self.research_lock.release()
+
     def run_research(self, job, adapter):
         if adapter not in {"container", "product", "tshark"}:
             raise ValueError("adapter not allowed")
@@ -700,7 +743,12 @@ class Handler(BaseHTTPRequestHandler):
                 if self.headers.get("Content-Type", "").split(";")[0] != "application/json":
                     raise ValueError("JSON request required")
                 n = int(self.headers.get("Content-Length", "0"))
-                if not 0 < n <= 8 * 1024 * 1024:
+                limit = (
+                    transactions.REQUEST_BYTES
+                    if path in (transactions.BUILD, transactions.CHECK)
+                    else 8 * 1024 * 1024
+                )
+                if not 0 < n <= limit:
                     raise ValueError("request body budget")
                 data = decode_json(self.rfile.read(n))
                 if not isinstance(data, dict):
@@ -731,6 +779,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/config":
             return {
                 "engine_available": m.engine is not None,
+                "bundle_available": m.bundle_engine is not None,
                 "tshark_available": m.tshark is not None,
                 "modes": ["container", "rust"],
                 "root_label": m.capture_root.name,
@@ -754,6 +803,8 @@ class Handler(BaseHTTPRequestHandler):
             return cases.audit(self.server.research_root)
         job = d.get("job")
         folder = m.path(job)
+        if path in (transactions.BUILD, transactions.CHECK) and post:
+            return m.transactions(job, d, check=path == transactions.CHECK)
         if path == "/api/status" and not post:
             return m.status(job)
         if path == "/api/cancel" and post:
@@ -810,13 +861,23 @@ def main():
     p.add_argument("--capture-root", type=Path, required=True)
     p.add_argument("--workspace", type=Path, required=True)
     p.add_argument("--engine", type=Path)
+    p.add_argument(
+        "--bundle-engine", type=Path, help="pcap-bundle executable (default beside --engine)"
+    )
     p.add_argument("--tshark", type=Path)
     p.add_argument("--port", type=int, default=0)
     p.add_argument("--disk-budget", type=int, default=10 * 1024**3)
     a = p.parse_args()
     if not 0 <= a.port <= 65535 or a.disk_budget < 1024 * 1024:
         raise ValueError("invalid port/budget")
-    m = Manager(a.capture_root, a.workspace, a.engine, a.tshark, a.disk_budget)
+    m = Manager(
+        a.capture_root,
+        a.workspace,
+        a.engine,
+        a.tshark,
+        a.disk_budget,
+        bundle_engine=a.bundle_engine,
+    )
     server = Server(("127.0.0.1", a.port), m)
     print(server.origin + "/#token=" + server.token, flush=True)
     try:

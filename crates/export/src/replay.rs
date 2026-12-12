@@ -1,6 +1,6 @@
 //! Replay is a fresh snapshot over the selected packets. Admission uses
 //! logical interfaces and epochs. Only the projection uses origin offsets.
-mod input;
+pub mod input;
 mod translate;
 use crate::{bad, writer::Format, Digest, Limits};
 use pcap_evidence::{

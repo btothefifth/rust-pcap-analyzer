@@ -13,6 +13,8 @@ export function selectJob(job) {
   S.history = [];
   S.status = null;
   S.report = null;
+  S.transactionIndex = 0;
+  S.transactionMode = null;
   S.rows = [];
   $('#inspector').replaceChildren();
   $('#stats').replaceChildren();

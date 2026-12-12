@@ -268,6 +268,7 @@
   ],
   "pcap-evidence.dnp3-file-reconciliation.v1": [],
   "pcap-evidence.event.v2": [],
+  "pcap-evidence.evidence-ref.v1": [],
   "pcap-evidence.history-app.v2": [
     "pcap-evidence.depth.v2"
   ],
@@ -296,5 +297,8 @@
   "pcap-evidence.session-replay.v1": [],
   "pcap-evidence.session-search.v1": [],
   "pcap-evidence.session-segment.v1": [],
+  "pcap-evidence.transaction-evidence.v1": [
+    "pcap-evidence.evidence-ref.v1"
+  ],
   "pcap-evidence.unassigned-frame.v1": []
 }

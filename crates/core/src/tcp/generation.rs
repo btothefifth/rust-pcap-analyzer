@@ -794,7 +794,18 @@ impl TcpTracker {
             direction,
         }))
     }
-    pub fn finish(mut self, policy: OverlapPolicy) -> Result<Vec<FlowResult>> {
+    pub fn finish(self, policy: OverlapPolicy) -> Result<Vec<FlowResult>> {
+        self.finish_observing(policy, |_, _, _, _| Ok(()))
+    }
+
+    /// Visit each retained payload in its final generation, before stream
+    /// assembly selects witnesses or rejects an overlap. Coordinates are
+    /// (flow ID, direction, sequence of first data byte, captured bytes).
+    pub fn finish_observing(
+        mut self,
+        policy: OverlapPolicy,
+        mut observe: impl FnMut(usize, usize, u32, &crate::provenance::EvidenceBytes) -> Result<()>,
+    ) -> Result<Vec<FlowResult>> {
         let max_span = self.limits.max_stream_span as i64;
         for (key, headers) in self.unretained {
             let Some(ids) = self.keys.get(&key) else {
@@ -837,6 +848,14 @@ impl TcpTracker {
             let mut packets = Vec::new();
             for input in flow.inputs {
                 packets.extend(input.packets);
+                if !input.segment.payload.is_empty() {
+                    observe(
+                        flow.id,
+                        input.direction,
+                        input.segment.data_sequence(),
+                        &input.segment.payload,
+                    )?;
+                }
                 if invalid[input.direction] {
                     continue;
                 }

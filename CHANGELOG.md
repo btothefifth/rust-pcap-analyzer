@@ -2,6 +2,8 @@
 
 ## Unreleased — workspace refactor and cleanup
 
+- Added [transaction evidence](docs/bundle/CONTRACT.md) and multi-packet
+  field highlighting to the desktop, with independent record and replay checks.
 - `pcap-search` [searches local capture chains](docs/search/CONTRACT.md).
   Pin a result to export the same records after repair or compaction.
 - `pcap-session` [exports sessions and replays them](docs/export/CONTRACT.md)

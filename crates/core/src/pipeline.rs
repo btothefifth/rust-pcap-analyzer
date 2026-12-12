@@ -319,6 +319,21 @@ pub struct NeverEvict {
 }
 
 impl NeverEvict {
+    /// Finish as usual with an additional view of the original TCP payloads.
+    pub fn finish_observing<O: PacketObserver + ?Sized>(
+        &mut self,
+        observer: &mut O,
+        observe: impl FnMut(usize, usize, u32, &EvidenceBytes) -> Result<()>,
+    ) -> Result<()> {
+        let tracker = self
+            .tracker
+            .take()
+            .ok_or_else(|| Error::new(ErrorCode::Invariant, 0, "tcp_tracker", "finished"))?;
+        for flow in tracker.finish_observing(self.overlap, observe)? {
+            observer.flow_result(flow)?;
+        }
+        Ok(())
+    }
     pub fn new(limits: Limits, idle_timeout_ns: i128, overlap: OverlapPolicy) -> Result<Self> {
         Ok(Self {
             tracker: Some(TcpTracker::new(limits, idle_timeout_ns)?),
@@ -374,14 +389,7 @@ impl<O: PacketObserver + ?Sized> EvictionPolicy<O> for NeverEvict {
         observer.datagram(arrival, datagram)
     }
     fn finish(&mut self, observer: &mut O) -> Result<()> {
-        let tracker = self
-            .tracker
-            .take()
-            .ok_or_else(|| Error::new(ErrorCode::Invariant, 0, "tcp_tracker", "finished"))?;
-        for flow in tracker.finish(self.overlap)? {
-            observer.flow_result(flow)?;
-        }
-        Ok(())
+        self.finish_observing(observer, |_, _, _, _| Ok(()))
     }
 }
 

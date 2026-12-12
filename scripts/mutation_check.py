@@ -226,6 +226,38 @@ MUTANTS = [
         "rotation",
         "three_rotations_survive_compaction_restart_and_migration",
     ),
+    (
+        "crates/bundle/src/fields.rs",
+        "inputs.push(id);",
+        "let _=id;",
+        "pcap-evidence-bundle",
+        "capture",
+        "request_writes_have_their_own_address_while_response_words_depend_on_the_pair",
+    ),
+    (
+        "crates/bundle/src/build.rs",
+        "if packet.truncated == 0 {",
+        "if true {",
+        "pcap-evidence-bundle",
+        "capture",
+        "a_snapped_tail_is_neither_a_decoded_response_nor_a_missing_tcp_interval",
+    ),
+    (
+        "crates/bundle/src/verify.rs",
+        "if reader.selected.finalize() != span.bytes_sha256 {",
+        "if false {",
+        "pcap-evidence-bundle",
+        "verify::tests",
+        "selected_hash_is_checked_even_when_record_matches",
+    ),
+    (
+        "crates/bundle/src/source.rs",
+        "frame,\n                member,",
+        "frame:meta.frame,\n                member,",
+        "pcap-evidence-bundle",
+        "replay",
+        "rotated_field_witnesses_are_original_records_and_bases_are_independent",
+    ),
 ]
 
 
