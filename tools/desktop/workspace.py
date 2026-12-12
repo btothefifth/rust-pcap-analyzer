@@ -158,6 +158,12 @@ class Workspace:
                 return repo.refresh(
                     manifest, self.native, PROFILE, replay.select_maps(self, request)
                 )
+        if op == "search-transactions":
+            from .investigation import semantic_search
+
+            with self.reserve(13 * MAX_BYTES):
+                repo.prepare()
+                return semantic_search.search(self, request)
         if op in replay.OPERATIONS:
             with self.reserve(5 * MAX_BYTES):
                 repo.prepare()

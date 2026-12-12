@@ -149,3 +149,8 @@ process interruption, competing commits, repair, compaction and a pinned
 export after cleanup. No network filesystem, OpenSearch alias, remote object
 store, deployed service, power-loss durability or representative throughput
 is qualified by these tests. External service qualification remains separate.
+
+## Register search
+
+The [register search guide](TRANSACTIONS.md) covers the offline command,
+the desktop API, evidence links and incomplete results.

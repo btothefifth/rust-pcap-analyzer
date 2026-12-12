@@ -51,6 +51,12 @@ SAMPLES = [
 
 # Schema id -> schema file. An object carrying the id validates against the file.
 BY_ID = {
+    "pcap-evidence.search-result.v1": "search-result.v1.schema.json",
+    "pcap-evidence.transaction-row.v1": "transaction-row.v1.schema.json",
+    "pcap-evidence.search-coverage.v1": "search-coverage.v1.schema.json",
+    "pcap-evidence.transaction-projection-manifest.v1": (
+        "transaction-projection-manifest.v1.schema.json"
+    ),
     "pcap-evidence.analysis-manifest.v1": "analysis-manifest.v1.schema.json",
     "pcap-evidence.replay-job.v1": "replay-job.v1.schema.json",
     "pcap-evidence.analysis-diff.v1": "analysis-diff.v1.schema.json",
@@ -168,6 +174,10 @@ BY_ID = {
 }
 # Library outputs no CLI writes -> the test that pins their samples.
 SAMPLE_ONLY = {
+    "search-result.v1.schema.json": "tools/tests/test_semantic_search.py",
+    "transaction-row.v1.schema.json": "tools/tests/test_transaction_rows.py",
+    "search-coverage.v1.schema.json": "tools/tests/test_transaction_predicate.py",
+    "transaction-projection-manifest.v1.schema.json": "tools/tests/test_transaction_store.py",
     "analysis-manifest.v1.schema.json": "tools/tests/test_replay_jobs.py",
     "replay-job.v1.schema.json": "tools/tests/test_job_key.py",
     "analysis-diff.v1.schema.json": "tools/tests/test_replay_diff.py",

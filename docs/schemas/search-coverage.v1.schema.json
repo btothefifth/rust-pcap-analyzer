@@ -1,0 +1,68 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:pcap-evidence.search-coverage.v1",
+  "title": "Transaction search coverage for one candidate session, v1",
+  "$comment": "The coverage identity is session, epoch, revision and analysis_key. Each distinct undecoded region contributes one reason, including repeated reasons. Matched and unknown_predicate count wire items before pagination.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema", "session", "epoch", "revision", "analysis_key", "receipts", "gaps",
+    "status", "reason", "undecoded_count", "undecoded", "time_unknown", "matched", "unknown_predicate"
+  ],
+  "properties": {
+    "schema": {"const": "pcap-evidence.search-coverage.v1"},
+    "session": {"$ref": "#/$defs/hash"},
+    "epoch": {"$ref": "#/$defs/hash"},
+    "revision": {"type": "string", "pattern": "^[1-9][0-9]{0,19}$"},
+    "analysis_key": {"$ref": "#/$defs/hash"},
+    "receipts": {
+      "type": "array", "minItems": 1, "maxItems": 64, "uniqueItems": true,
+      "items": {"$ref": "#/$defs/pin"}
+    },
+    "gaps": {
+      "type": "array", "maxItems": 64, "uniqueItems": true,
+      "items": {"$ref": "#/$defs/pin"}
+    },
+    "status": {"enum": ["projected","pending","stale","unavailable"]},
+    "reason": {"type": ["string","null"]},
+    "undecoded_count": {"$ref": "#/$defs/count"},
+    "undecoded": {
+      "type": "array",
+      "items": {"type": "string", "minLength": 1}
+    },
+    "time_unknown": {"type": "boolean"},
+    "matched": {"$ref": "#/$defs/count"},
+    "unknown_predicate": {"$ref": "#/$defs/count"}
+  },
+  "allOf": [
+    {
+      "if": {"properties": {"status": {"const": "unavailable"}}},
+      "then": {"properties": {"reason": {"enum": ["source_quarantined", "member_missing", "replay_failed", "budget_exhausted"]}}},
+      "else": {"properties": {"reason": {"const": null}}}
+    },
+    {
+      "if": {"properties": {"status": {"enum": ["pending","stale","unavailable"]}}},
+      "then": {"properties": {
+        "matched": {"const": 0}, "unknown_predicate": {"const": 0}, "undecoded_count": {"const": 0}
+      }}
+    },
+    {
+      "if": {"properties": {"undecoded_count": {"const": 0}}},
+      "then": {"properties": {"undecoded": {"maxItems": 0}}},
+      "else": {"properties": {"undecoded": {"minItems": 1}}}
+    }
+  ],
+  "$defs": {
+    "count": {"type": "integer", "minimum": 0},
+    "hash": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "pin": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["member","sha256"],
+      "properties": {
+        "member": {"type": "integer", "minimum": 0, "maximum": 64},
+        "sha256": {"$ref": "#/$defs/hash"}
+      }
+    }
+  }
+}

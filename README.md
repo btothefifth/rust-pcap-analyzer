@@ -71,6 +71,7 @@ member of one Cargo workspace with no external dependencies, so the tools
 build and run offline. Python is used for the local gate
 (`python3 scripts/check.py`) and fixture tooling, not by the Rust applications.
 
+- [Search decoded register items and inspect coverage](docs/search/TRANSACTIONS.md)
 - [Run and compare pinned replay jobs](docs/product/replay-jobs.md)
 - [Export a portable case and check it offline](docs/cases/PACKAGES.md)
 - [Open a local investigation workspace](docs/product/INVESTIGATOR.md)

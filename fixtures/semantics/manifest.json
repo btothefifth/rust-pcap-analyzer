@@ -530,6 +530,11 @@
       "path": "iec104_incomplete.pcap",
       "bytes": 631,
       "sha256": "a6a78b28e7526ec998ecbcf582e44f2f9eb8c234cd9907119aebee392476cc0f"
+    },
+    {
+      "path": "modbus_transaction_search.pcap",
+      "bytes": 8564,
+      "sha256": "39815378c32d4a84760fb3a2f10c2069d9e4bf9ff4088ef4e786e92a3380235e"
     }
   ],
   "rights": "original synthetic test bytes; MIT project license",

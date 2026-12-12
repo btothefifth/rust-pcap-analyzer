@@ -1,0 +1,276 @@
+"""Search committed register items under one investigation snapshot."""
+
+import time
+
+from . import job_key, predicate, replay, transaction_rows, transaction_store, views
+from .common import MAX_DOC, Problem, canonical, check_cancel, checked, digest
+
+DEFAULTS = dict(candidates=512, rows=4096, replay_jobs=64, replay_bytes=64 << 20, time_ms=60000)
+MAXIMUM = dict(candidates=4096, rows=16384, replay_jobs=512, replay_bytes=256 << 20, time_ms=120000)
+OPTIONS = dict.fromkeys(job_key.FLAGS, False)
+
+
+def _need(condition, field):
+    if not condition:
+        raise Problem("invalid_request", field, "check_request")
+
+
+def sessions(data):
+    """The last segment carries cumulative counters. A gap can only close a session."""
+    result = {}
+    chain = data["entry"]["header_sha256"] is not None
+    schema = "pcap-evidence.session-segment.v1" if chain else "pcap-evidence.session-record.v1"
+    for member in sorted(map(int, data["runs"])):
+        if chain and data["projection"]["members"][member - 1]["status"] == "gap":
+            continue
+        for row in views._read_rows(data, member, "sessions", schema):
+            result[row["identity"]] = row
+            if len(result) > views.MAX_ROWS:
+                raise Problem("view_limit", "sessions", "reduce_input")
+    return result
+
+
+def candidates(inputs, selector):
+    _need(
+        isinstance(selector, dict)
+        and not selector.keys() - {"input", "sessions", "port", "time_ns", "scope", "tuple"},
+        "selector",
+    )
+    keys = sorted(inputs)
+    if "input" in selector:
+        key = checked(selector["input"])
+        if key not in inputs:
+            raise Problem("snapshot_mismatch", "input", "reopen_under_snapshot")
+        keys = [key]
+    chosen = None
+    if "sessions" in selector:
+        _need(isinstance(selector["sessions"], list), "sessions")
+        chosen = {checked(s) for s in selector["sessions"]}
+    port = selector.get("port")
+    if "port" in selector:
+        _need(type(port) is int and 0 <= port <= 65535, "port")
+    timed = views.Filters(dict(selector, transport="tcp"))
+    untimed = views.Filters(
+        {**{k: v for k, v in selector.items() if k != "time_ns"}, "transport": "tcp"}
+    )
+    result = []
+    for key in keys:
+        data = inputs[key]
+        for session, row in sessions(data).items():
+            if chosen is not None and session not in chosen:
+                continue
+            if port is not None and port not in (
+                row["initiator"]["port"],
+                row["responder"]["port"],
+            ):
+                continue
+            unknown = (
+                bool(int(row["packets_without_timestamp"]))
+                or row["first_timestamp_ns"] is None
+                or row["last_timestamp_ns"] is None
+            )
+            if (untimed if unknown else timed).matches(row):
+                result.append((session, key, unknown))
+                if len(result) > views.MAX_ROWS:
+                    raise Problem("view_limit", "candidates", "reduce_input")
+    return sorted(result)
+
+
+class Budget:
+    def __init__(self, limits):
+        _need(isinstance(limits, dict) and not limits.keys() - DEFAULTS.keys(), "limits")
+        self.left = DEFAULTS | limits
+        for name, n in self.left.items():
+            _need(type(n) is int and 0 <= n <= MAXIMUM[name], name)
+        self.deadline = time.monotonic_ns() + 1_000_000 * self.left["time_ms"]
+        self.exhausted = set()
+
+    def within_time(self):
+        if time.monotonic_ns() > self.deadline:
+            self.exhausted.add("time_ms")
+            return False
+        return True
+
+    def charge(self, name, n=1):
+        if n > self.left[name]:
+            self.exhausted.add(name)
+            return False
+        self.left[name] -= n
+        return True
+
+
+def project(service, tx, job, data, budget, complete):
+    key = job["key"]
+    cached = tx.get(key)
+    current = (service.jobs.results / key).is_dir()
+    if current:
+        # Verify a committed hit and bind its envelope to this snapshot before
+        # exposing a direct open-job link, including after an unrelated import.
+        try:
+            service.jobs.load(job)
+        except Problem as exc:
+            if exc.code != "cache_entry_corrupt":
+                raise
+            current = False
+        else:
+            service.jobs.submit(job)
+            if cached is not None:
+                return "projected", cached, None
+    if not current:
+        if not complete:
+            stale = tx.stale(data, job["inputs"]["session"], key)
+            return ("stale" if stale else "pending"), None, None
+        if not budget.charge("replay_jobs"):
+            return "pending", None, None
+        if not budget.left["replay_bytes"]:
+            budget.exhausted.add("replay_bytes")
+            return "pending", None, None
+        job["limits"]["max_bytes"] = min(budget.left["replay_bytes"], job["limits"]["max_bytes"])
+        remaining_ms = max(1, (budget.deadline - time.monotonic_ns() + 999999) // 1000000)
+        job["limits"]["timeout_ms"] = min(job["limits"]["timeout_ms"], remaining_ms)
+        result = service.jobs.run(job)
+        if result["state"] != "complete":
+            reason = result.get("error")
+            if reason == "job_time_budget" and not budget.within_time():
+                return "pending", None, None
+            if reason == "job_byte_budget":
+                budget.exhausted.add("replay_bytes")
+                return "pending", None, None
+            if reason not in ("source_quarantined", "member_missing"):
+                reason = "replay_failed"
+            return "unavailable", None, reason
+        manifest = service.jobs.load(job)
+        size = len(canonical(manifest)) + sum(x["bytes"] for x in manifest["files"])
+        if not budget.charge("replay_bytes", size):
+            return "pending", None, None
+    projection = transaction_rows.build(service.read_result(job), data)
+    coverage = predicate.coverage(
+        job, "projected", epoch=data["entry"]["epoch"], undecoded=projection["undecoded"]
+    )
+    tx.put(job, data, projection, coverage)
+    return "projected", projection, None
+
+
+def _match(projection, match):
+    models = {item["row_id"]: item for item in projection["maps"]}
+    hits = []
+    unknown = 0
+    for row in projection["rows"]:
+        interpretation = models.get(row["id"])
+        outcome = match(row, interpretation)
+        if outcome is True:
+            hits.append((row, interpretation))
+        elif outcome is None:
+            unknown += 1
+    return hits, unknown
+
+
+def _page(hits, limit, pin, manifest, query, cursor):
+    hits.sort(key=lambda item: transaction_rows.order(item[0]))
+    start = 0
+    if cursor is not None:
+        _need(isinstance(cursor, dict), "cursor")
+        if cursor.get("snapshot") != pin:
+            raise Problem("snapshot_mismatch", "cursor", "restart_query")
+        if cursor.get("manifest") != manifest:
+            raise Problem("cursor_projection_changed", "cursor", "restart_query")
+        _need(cursor.get("query") == query, "cursor")
+        for position, (row, _) in enumerate(hits, 1):
+            if canonical(transaction_rows.order(row)) == canonical(cursor.get("after")):
+                start = position
+                break
+        else:
+            raise Problem("invalid_cursor", "cursor", "restart_query")
+    page = hits[start : start + limit]
+    next_cursor = None
+    if start + limit < len(hits):
+        import json
+
+        next_cursor = dict(
+            snapshot=pin,
+            manifest=manifest,
+            query=query,
+            after=json.loads(canonical(transaction_rows.order(page[-1][0]))),
+        )
+    return dict(
+        rows=[r for r, _ in page],
+        maps=[m for _, m in page if m is not None],
+        next_cursor=next_cursor,
+    )
+
+
+def search(workspace, request):
+    _need(
+        not request.keys()
+        - {"snapshot", "selector", "where", "mode", "limits", "page_size", "cursor"},
+        "query",
+    )
+    budget = Budget(request.get("limits", {}))
+    mode = request.get("mode", "available")
+    _need(mode in ("available", "complete"), "mode")
+    limit = request.get("page_size", 100)
+    _need(type(limit) is int and 1 <= limit <= 200, "page_size")
+    pin = checked(request["snapshot"])
+    selector = request.get("selector", {})
+    where = request.get("where", {})
+    match = predicate.compile_query(where)
+    query = digest(dict(selector=selector, where=where, mode=mode, limits=budget.left))
+    repo = workspace.repo
+    snapshot, inputs = repo.open_snapshot(repo.load(), pin)
+    if snapshot["projections"]["derived"].get("transaction") != transaction_rows.identity():
+        raise Problem("projection_mismatch", "transaction", "refresh")
+    selected = candidates(inputs, selector)
+    if workspace.replays is None:
+        workspace.replays = replay.Replay(workspace)
+    store = transaction_store.Store(repo.path, snapshot, OPTIONS)
+    details = []
+    detail_bytes = 0
+    hits = []
+    with store.batch() as tx:
+        for session, key, unknown_time in selected:
+            check_cancel(workspace.native.flag)
+            data = inputs[key]
+            job = job_key.envelope(snapshot, data, session)
+            status, projection, reason = "pending", None, None
+            if budget.charge("candidates") and budget.within_time():
+                status, projection, reason = project(
+                    workspace.replays, tx, job, data, budget, mode == "complete"
+                )
+            found, unknown = _match(projection, match) if projection is not None else ([], 0)
+            for hit in found:
+                if budget.charge("rows"):
+                    hits.append(hit)
+            details.append(
+                predicate.coverage(
+                    job,
+                    status,
+                    epoch=data["entry"]["epoch"],
+                    reason=reason,
+                    undecoded=projection["undecoded"] if projection else (),
+                    time_unknown=unknown_time,
+                    matched=len(found),
+                    unknown_predicate=unknown,
+                )
+            )
+            detail_bytes += len(canonical(details[-1]))
+            if detail_bytes > MAX_DOC:
+                raise Problem("view_limit", "coverage", "reduce_input")
+        budget.within_time()
+        manifest = digest(tx.manifest())
+        result = dict(
+            schema="pcap-evidence.search-result.v1",
+            snapshot=pin,
+            manifest=manifest,
+            query=query,
+            mode=mode,
+            narrowed_by_port_rule="port" in selector,
+            sessions=details,
+            exhausted=sorted(budget.exhausted),
+            **predicate.summary(details, exhausted=bool(budget.exhausted)),
+            **_page(hits, limit, pin, manifest, query, request.get("cursor")),
+        )
+        if len(canonical(result)) > MAX_DOC:
+            raise Problem("view_limit", "search-result", "reduce_input")
+        workspace.native.check_space()
+        check_cancel(workspace.native.flag)
+    return result
