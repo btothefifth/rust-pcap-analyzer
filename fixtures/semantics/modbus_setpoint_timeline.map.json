@@ -1,0 +1,630 @@
+{
+  "schema": "pcap-evidence.register-model.v2",
+  "maps": [
+    {
+      "identifier": "pump",
+      "version": "1",
+      "server": {
+        "address": "192.0.2.2",
+        "port": 502
+      },
+      "unit_id": 1,
+      "scope": {
+        "capture_point": "*",
+        "interface": "*",
+        "vlans": "*",
+        "tunnel_path": "*"
+      },
+      "validity": {
+        "start_unix_ns": "1700000000000000000",
+        "end_unix_ns": "1700000015000000000"
+      },
+      "holding": [
+        {
+          "name": "setpoint",
+          "address": 100,
+          "type": "u16",
+          "word_order": [
+            "0"
+          ],
+          "swap_bytes_in_word": false,
+          "scale_numerator": "1",
+          "scale_denominator": "100",
+          "offset_numerator": "0",
+          "offset_denominator": "1",
+          "unit": "psi"
+        },
+        {
+          "name": "command",
+          "address": 7,
+          "type": "u16",
+          "word_order": [
+            "0"
+          ],
+          "swap_bytes_in_word": false,
+          "scale_numerator": "1",
+          "scale_denominator": "100",
+          "offset_numerator": "0",
+          "offset_denominator": "1",
+          "unit": "psi"
+        },
+        {
+          "name": "counter",
+          "address": 110,
+          "type": "u32",
+          "word_order": [
+            "1",
+            "0"
+          ],
+          "swap_bytes_in_word": false,
+          "scale_numerator": "1",
+          "scale_denominator": "1",
+          "offset_numerator": "0",
+          "offset_denominator": "1",
+          "unit": "cycles"
+        }
+      ],
+      "input": [
+        {
+          "name": "pressure",
+          "address": 200,
+          "type": "u16",
+          "word_order": [
+            "0"
+          ],
+          "swap_bytes_in_word": false,
+          "scale_numerator": "1",
+          "scale_denominator": "100",
+          "offset_numerator": "0",
+          "offset_denominator": "1",
+          "unit": "psi"
+        }
+      ]
+    },
+    {
+      "identifier": "pump",
+      "version": "2",
+      "server": {
+        "address": "192.0.2.2",
+        "port": 502
+      },
+      "unit_id": 1,
+      "scope": {
+        "capture_point": "*",
+        "interface": "*",
+        "vlans": "*",
+        "tunnel_path": "*"
+      },
+      "validity": {
+        "start_unix_ns": "1700000015000000000",
+        "end_unix_ns": "1700000115000000000"
+      },
+      "holding": [
+        {
+          "name": "setpoint",
+          "address": 100,
+          "type": "u16",
+          "word_order": [
+            "0"
+          ],
+          "swap_bytes_in_word": false,
+          "scale_numerator": "1",
+          "scale_denominator": "100",
+          "offset_numerator": "0",
+          "offset_denominator": "1",
+          "unit": "psi"
+        },
+        {
+          "name": "command",
+          "address": 7,
+          "type": "u16",
+          "word_order": [
+            "0"
+          ],
+          "swap_bytes_in_word": false,
+          "scale_numerator": "1",
+          "scale_denominator": "100",
+          "offset_numerator": "0",
+          "offset_denominator": "1",
+          "unit": "psi"
+        },
+        {
+          "name": "counter",
+          "address": 110,
+          "type": "u32",
+          "word_order": [
+            "1",
+            "0"
+          ],
+          "swap_bytes_in_word": false,
+          "scale_numerator": "1",
+          "scale_denominator": "1",
+          "offset_numerator": "0",
+          "offset_denominator": "1",
+          "unit": "cycles"
+        }
+      ],
+      "input": [
+        {
+          "name": "pressure",
+          "address": 200,
+          "type": "u16",
+          "word_order": [
+            "0"
+          ],
+          "swap_bytes_in_word": false,
+          "scale_numerator": "1",
+          "scale_denominator": "100",
+          "offset_numerator": "0",
+          "offset_denominator": "1",
+          "unit": "psi"
+        }
+      ]
+    },
+    {
+      "identifier": "fallback",
+      "version": "1",
+      "server": {
+        "address": "192.0.2.2",
+        "port": 502
+      },
+      "unit_id": 2,
+      "scope": {
+        "capture_point": "*",
+        "interface": "*",
+        "vlans": "*",
+        "tunnel_path": "*"
+      },
+      "validity": "all_time",
+      "holding": [
+        {
+          "name": "setpoint",
+          "address": 100,
+          "type": "u16",
+          "word_order": [
+            "0"
+          ],
+          "swap_bytes_in_word": false,
+          "scale_numerator": "1",
+          "scale_denominator": "100",
+          "offset_numerator": "0",
+          "offset_denominator": "1",
+          "unit": "psi"
+        },
+        {
+          "name": "command",
+          "address": 7,
+          "type": "u16",
+          "word_order": [
+            "0"
+          ],
+          "swap_bytes_in_word": false,
+          "scale_numerator": "1",
+          "scale_denominator": "100",
+          "offset_numerator": "0",
+          "offset_denominator": "1",
+          "unit": "psi"
+        },
+        {
+          "name": "counter",
+          "address": 110,
+          "type": "u32",
+          "word_order": [
+            "1",
+            "0"
+          ],
+          "swap_bytes_in_word": false,
+          "scale_numerator": "1",
+          "scale_denominator": "1",
+          "offset_numerator": "0",
+          "offset_denominator": "1",
+          "unit": "cycles"
+        }
+      ],
+      "input": [
+        {
+          "name": "pressure",
+          "address": 200,
+          "type": "u16",
+          "word_order": [
+            "0"
+          ],
+          "swap_bytes_in_word": false,
+          "scale_numerator": "1",
+          "scale_denominator": "100",
+          "offset_numerator": "0",
+          "offset_denominator": "1",
+          "unit": "psi"
+        }
+      ]
+    },
+    {
+      "identifier": "expired",
+      "version": "1",
+      "server": {
+        "address": "192.0.2.2",
+        "port": 502
+      },
+      "unit_id": 2,
+      "scope": {
+        "capture_point": "local",
+        "interface": "*",
+        "vlans": "*",
+        "tunnel_path": "*"
+      },
+      "validity": {
+        "start_unix_ns": "1699999999000000000",
+        "end_unix_ns": "1700000000000000000"
+      },
+      "holding": [
+        {
+          "name": "setpoint",
+          "address": 100,
+          "type": "u16",
+          "word_order": [
+            "0"
+          ],
+          "swap_bytes_in_word": false,
+          "scale_numerator": "1",
+          "scale_denominator": "100",
+          "offset_numerator": "0",
+          "offset_denominator": "1",
+          "unit": "psi"
+        },
+        {
+          "name": "command",
+          "address": 7,
+          "type": "u16",
+          "word_order": [
+            "0"
+          ],
+          "swap_bytes_in_word": false,
+          "scale_numerator": "1",
+          "scale_denominator": "100",
+          "offset_numerator": "0",
+          "offset_denominator": "1",
+          "unit": "psi"
+        },
+        {
+          "name": "counter",
+          "address": 110,
+          "type": "u32",
+          "word_order": [
+            "1",
+            "0"
+          ],
+          "swap_bytes_in_word": false,
+          "scale_numerator": "1",
+          "scale_denominator": "1",
+          "offset_numerator": "0",
+          "offset_denominator": "1",
+          "unit": "cycles"
+        }
+      ],
+      "input": [
+        {
+          "name": "pressure",
+          "address": 200,
+          "type": "u16",
+          "word_order": [
+            "0"
+          ],
+          "swap_bytes_in_word": false,
+          "scale_numerator": "1",
+          "scale_denominator": "100",
+          "offset_numerator": "0",
+          "offset_denominator": "1",
+          "unit": "psi"
+        }
+      ]
+    },
+    {
+      "identifier": "ambiguous-point",
+      "version": "1",
+      "server": {
+        "address": "192.0.2.2",
+        "port": 502
+      },
+      "unit_id": 3,
+      "scope": {
+        "capture_point": "local",
+        "interface": "*",
+        "vlans": "*",
+        "tunnel_path": "*"
+      },
+      "validity": "all_time",
+      "holding": [
+        {
+          "name": "setpoint",
+          "address": 100,
+          "type": "u16",
+          "word_order": [
+            "0"
+          ],
+          "swap_bytes_in_word": false,
+          "scale_numerator": "1",
+          "scale_denominator": "100",
+          "offset_numerator": "0",
+          "offset_denominator": "1",
+          "unit": "psi"
+        },
+        {
+          "name": "command",
+          "address": 7,
+          "type": "u16",
+          "word_order": [
+            "0"
+          ],
+          "swap_bytes_in_word": false,
+          "scale_numerator": "1",
+          "scale_denominator": "100",
+          "offset_numerator": "0",
+          "offset_denominator": "1",
+          "unit": "psi"
+        },
+        {
+          "name": "counter",
+          "address": 110,
+          "type": "u32",
+          "word_order": [
+            "1",
+            "0"
+          ],
+          "swap_bytes_in_word": false,
+          "scale_numerator": "1",
+          "scale_denominator": "1",
+          "offset_numerator": "0",
+          "offset_denominator": "1",
+          "unit": "cycles"
+        }
+      ],
+      "input": [
+        {
+          "name": "pressure",
+          "address": 200,
+          "type": "u16",
+          "word_order": [
+            "0"
+          ],
+          "swap_bytes_in_word": false,
+          "scale_numerator": "1",
+          "scale_denominator": "100",
+          "offset_numerator": "0",
+          "offset_denominator": "1",
+          "unit": "psi"
+        }
+      ]
+    },
+    {
+      "identifier": "ambiguous-vlan",
+      "version": "1",
+      "server": {
+        "address": "192.0.2.2",
+        "port": 502
+      },
+      "unit_id": 3,
+      "scope": {
+        "capture_point": "*",
+        "interface": "*",
+        "vlans": [],
+        "tunnel_path": "*"
+      },
+      "validity": "all_time",
+      "holding": [
+        {
+          "name": "setpoint",
+          "address": 100,
+          "type": "u16",
+          "word_order": [
+            "0"
+          ],
+          "swap_bytes_in_word": false,
+          "scale_numerator": "1",
+          "scale_denominator": "100",
+          "offset_numerator": "0",
+          "offset_denominator": "1",
+          "unit": "psi"
+        },
+        {
+          "name": "command",
+          "address": 7,
+          "type": "u16",
+          "word_order": [
+            "0"
+          ],
+          "swap_bytes_in_word": false,
+          "scale_numerator": "1",
+          "scale_denominator": "100",
+          "offset_numerator": "0",
+          "offset_denominator": "1",
+          "unit": "psi"
+        },
+        {
+          "name": "counter",
+          "address": 110,
+          "type": "u32",
+          "word_order": [
+            "1",
+            "0"
+          ],
+          "swap_bytes_in_word": false,
+          "scale_numerator": "1",
+          "scale_denominator": "1",
+          "offset_numerator": "0",
+          "offset_denominator": "1",
+          "unit": "cycles"
+        }
+      ],
+      "input": [
+        {
+          "name": "pressure",
+          "address": 200,
+          "type": "u16",
+          "word_order": [
+            "0"
+          ],
+          "swap_bytes_in_word": false,
+          "scale_numerator": "1",
+          "scale_denominator": "100",
+          "offset_numerator": "0",
+          "offset_denominator": "1",
+          "unit": "psi"
+        }
+      ]
+    },
+    {
+      "identifier": "partial",
+      "version": "1",
+      "server": {
+        "address": "192.0.2.2",
+        "port": 502
+      },
+      "unit_id": 4,
+      "scope": {
+        "capture_point": "*",
+        "interface": "*",
+        "vlans": "*",
+        "tunnel_path": "*"
+      },
+      "validity": "all_time",
+      "holding": [
+        {
+          "name": "wide",
+          "address": 100,
+          "type": "ieee754_binary32",
+          "word_order": [
+            "1",
+            "0"
+          ],
+          "swap_bytes_in_word": false,
+          "scale_numerator": "1",
+          "scale_denominator": "1",
+          "offset_numerator": "0",
+          "offset_denominator": "1",
+          "unit": "rpm"
+        },
+        {
+          "name": "head",
+          "address": 102,
+          "type": "u16",
+          "word_order": [
+            "0"
+          ],
+          "swap_bytes_in_word": false,
+          "scale_numerator": "1",
+          "scale_denominator": "100",
+          "offset_numerator": "0",
+          "offset_denominator": "1",
+          "unit": "psi"
+        },
+        {
+          "name": "temperature",
+          "address": 103,
+          "type": "u16",
+          "word_order": [
+            "0"
+          ],
+          "swap_bytes_in_word": false,
+          "scale_numerator": "1",
+          "scale_denominator": "10",
+          "offset_numerator": "0",
+          "offset_denominator": "1",
+          "unit": "degC"
+        }
+      ],
+      "input": [
+        {
+          "name": "pressure",
+          "address": 200,
+          "type": "u16",
+          "word_order": [
+            "0"
+          ],
+          "swap_bytes_in_word": false,
+          "scale_numerator": "1",
+          "scale_denominator": "100",
+          "offset_numerator": "0",
+          "offset_denominator": "1",
+          "unit": "psi"
+        }
+      ]
+    },
+    {
+      "identifier": "permanent",
+      "version": "1",
+      "server": {
+        "address": "192.0.2.2",
+        "port": 502
+      },
+      "unit_id": 5,
+      "scope": {
+        "capture_point": "*",
+        "interface": "*",
+        "vlans": "*",
+        "tunnel_path": "*"
+      },
+      "validity": "all_time",
+      "holding": [
+        {
+          "name": "setpoint",
+          "address": 100,
+          "type": "u16",
+          "word_order": [
+            "0"
+          ],
+          "swap_bytes_in_word": false,
+          "scale_numerator": "1",
+          "scale_denominator": "100",
+          "offset_numerator": "0",
+          "offset_denominator": "1",
+          "unit": "psi"
+        },
+        {
+          "name": "command",
+          "address": 7,
+          "type": "u16",
+          "word_order": [
+            "0"
+          ],
+          "swap_bytes_in_word": false,
+          "scale_numerator": "1",
+          "scale_denominator": "100",
+          "offset_numerator": "0",
+          "offset_denominator": "1",
+          "unit": "psi"
+        },
+        {
+          "name": "counter",
+          "address": 110,
+          "type": "u32",
+          "word_order": [
+            "1",
+            "0"
+          ],
+          "swap_bytes_in_word": false,
+          "scale_numerator": "1",
+          "scale_denominator": "1",
+          "offset_numerator": "0",
+          "offset_denominator": "1",
+          "unit": "cycles"
+        }
+      ],
+      "input": [
+        {
+          "name": "pressure",
+          "address": 200,
+          "type": "u16",
+          "word_order": [
+            "0"
+          ],
+          "swap_bytes_in_word": false,
+          "scale_numerator": "1",
+          "scale_denominator": "100",
+          "offset_numerator": "0",
+          "offset_denominator": "1",
+          "unit": "psi"
+        }
+      ]
+    }
+  ]
+}

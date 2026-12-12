@@ -1,0 +1,78 @@
+# Process values and configuration history
+
+A change in a reported value establishes what the capture shows. It
+cannot establish who changed a setting, whether a device applied a write,
+or whether a physical process changed. A request, acknowledgement and
+subsequent readback have separate observations and times. A readback can
+differ. A response to a combined read/write reports the response and its
+read values. It does not independently echo the written value.
+
+## Reproduce a setpoint change
+
+Run in Bash from the checkout root. The synthetic capture contains a
+register map in a companion file. The example uses a fresh workspace.
+
+```bash
+cargo build --locked --offline --workspace --bins
+demo=$(mktemp -d)
+ws=(python3 -B -m tools.desktop.workspace --workspace "$demo/workspace"
+    --capture-root fixtures/semantics --bin-dir "${CARGO_TARGET_DIR:-target}/debug")
+"${ws[@]}" import '{"path":"modbus_setpoint_timeline.pcap","capture_point":"local"}'
+"${ws[@]}" refresh '{"register_map":"modbus_setpoint_timeline.map.json"}' > "$demo/snapshot.json"
+pin=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["snapshot"])' "$demo/snapshot.json")
+query="{\"snapshot\":\"$pin\"}"
+"${ws[@]}" timeline "$query" > "$demo/timeline.json"
+"${ws[@]}" timeline-case "$query" > "$demo/package.json"
+```
+
+Inspect holding register 100. The capture shows a reading of 20 psi,
+a write requesting 25 psi, an echo and a later report of 25 psi. Only
+the two reported values establish a change. Compare the input register
+200 pressure series across the intervening gap. The chart draws no
+connectors and fills in no missing observations.
+
+Open this workspace with the [desktop server](INVESTIGATOR.md) using the
+same capture root and binaries. Select **Show timeline**. A point leads to
+the replayed register bytes, the session and its [graph edge](TOPOLOGY.md).
+The authenticated route `/api/workspace/timeline` accepts the CLI request.
+A [timeline case](../cases/PACKAGES.md) carries the unpaged result and its
+dependencies for verification on another machine. Live graph links are
+workspace navigation and are omitted from that portable result. The case
+command refuses a selection that cannot supply its complete dependencies.
+
+## Select and interpret observations
+
+Use an explicit snapshot. Each request runs or reuses verified default
+jobs for up to 64 TCP sessions, selected by optional `selector.input`.
+Replay admission allows 60 seconds and 128 MiB of combined result files
+and manifests. A failed replay stops the request. Other selectors narrow
+observations after replay. They include scope, server, unit ID, space,
+address and a half-open `time_ns` range of decimal strings. Use
+`filters.functions` and `filters.kinds` to refine the visible rows.
+The [report](../schemas/process-timeline.v1.schema.json) binds the
+selection, bin width, job keys, quality inputs and builder to a snapshot.
+
+- **Wire values** retain register words, source references and pairing
+  status. Unpaired read values have no established address. Conflicting
+  bytes produce an undecoded observation.
+- **Interpretations** use the [versioned map](MODBUS_TCP.md) and keep
+  its identity and selection status. Check the mapping and unit before
+  comparing values. A version change within a transaction can prevent
+  interpretation. Each series has its own device, field and map context.
+- **Time** retains the original clock. Only exact Unix nanoseconds enter
+  the time axis. The example uses PCAPNG under a `.pcap` filename to
+  represent fractions of a nanosecond. The companion untimed capture
+  exercises Simple Packet Blocks through direct bundle analysis. Session
+  export cannot reproduce these blocks.
+- **Continuity** comes from [quality rows](QUALITY.md). Changes and readbacks
+  name intervening unknown intervals. A member boundary alone does not
+  break continuity. One-second bins by default retain counts, extrema,
+  first and last observations and links. Set `bin_ns` to change the width.
+
+Use `timeline-page` with `page_size` from 1 through 200 and repeat the
+request with the returned `next_cursor` as `cursor`. Pass a link from
+`points` as `point` to `timeline-point` with the same query. Links and
+cursors cannot cross snapshots. A changed selection or result requires
+a new query. Defaults for `limits` are 4,096 rows, 512 series and
+4,096 bins. A refusal names the exceeded limit. Paging bounds the reply
+and does not enlarge the underlying observation budget.

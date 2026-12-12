@@ -117,3 +117,9 @@ page through diagnoses and follow links to the associated sessions.
 
 The [graph view](TOPOLOGY.md) lists the sessions behind each visible edge.
 A DOM harness checks selection and display limits. No real-browser test exists for the graph view.
+
+## Process observations
+
+The [process timeline](PROCESS_TIMELINE.md) links each plotted value to the
+reported bytes and graph edge. A DOM harness exercises the controls.
+No real-browser test exists for the chart.

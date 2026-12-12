@@ -45,6 +45,9 @@ Checked by `python3 scripts/check.py full` on the current tree (see
   and DNP3 fields, conflicts and pairing decisions in the desktop or CLI.
   Optional [Modbus register maps](product/MODBUS_TCP.md#operator-register-maps)
   add readings with explicit device scope, validity and source references.
+- **Process timeline** ([guide](product/PROCESS_TIMELINE.md)). Compare
+  mapped Modbus values, acknowledgements and later reports. Physical
+  effects remain unverified.
 - **Communication topology** ([guide](product/TOPOLOGY.md)). Inspect
   observed endpoints and contributing sessions. Asset associations are
   versioned operator assertions. Physical wiring remains unknown.

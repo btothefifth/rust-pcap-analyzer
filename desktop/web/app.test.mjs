@@ -1062,3 +1062,4 @@ test('quality labels standalone captures and keeps typed limits visible', async 
   assert.match(ui.quality(), /Single capture · Frame 1 · 8 bytes cut/);
   assert.doesNotMatch(ui.quality(), /Member 0|quality_limit|Missing members/);
 });
+import './timeline.test.mjs';

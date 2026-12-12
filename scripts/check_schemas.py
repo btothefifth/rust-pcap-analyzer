@@ -51,6 +51,7 @@ SAMPLES = [
 
 # Schema id -> schema file. An object carrying the id validates against the file.
 BY_ID = {
+    "pcap-evidence.process-timeline.v1": "process-timeline.v1.schema.json",
     "pcap-evidence.topology-export.v1": "topology-export.v1.schema.json",
     "pcap-evidence.asset-annotations.v1": "asset-annotations.v1.schema.json",
     "pcap-evidence.history-opening.v1": "history-opening.v1.schema.json",
@@ -179,6 +180,7 @@ BY_ID = {
 }
 # Library outputs no CLI writes -> the test that pins their samples.
 SAMPLE_ONLY = {
+    "process-timeline.v1.schema.json": "tools/tests/test_timeline.py",
     "topology-export.v1.schema.json": "tools/tests/test_topology.py",
     "asset-annotations.v1.schema.json": "tools/tests/test_topology.py",
     "history-opening.v1.schema.json": "tools/tests/test_topology_graph.py",

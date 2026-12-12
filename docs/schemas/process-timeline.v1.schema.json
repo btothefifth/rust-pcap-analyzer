@@ -1,0 +1,295 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:pcap-evidence.process-timeline.v1",
+  "title": "Process and configuration timeline, v1",
+  "$comment": "The wire comparison excludes map and job pins. Changes cite two reports. Bin extrema and endpoints always identify observed rows.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "snapshot", "key", "projection", "inputs", "jobs", "request", "rows", "wire", "interpretations", "history", "series", "bands", "unknown_time"],
+  "properties": {
+    "schema": {"const": "pcap-evidence.process-timeline.v1"},
+    "snapshot": {"$ref": "#/$defs/hash"},
+    "key": {"$ref": "#/$defs/hash"},
+    "edges": {"type": "object", "additionalProperties": {"type": "object", "required": ["snapshot", "edge", "filters", "contributions_sha256"]}},
+    "projection": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schema_version", "builder_sha256"],
+      "properties": {"schema_version": {"const": 1}, "builder_sha256": {"$ref": "#/$defs/hash"}}
+    },
+    "inputs": {"type": "array", "items": {"$ref": "#/$defs/input"}},
+    "jobs": {"type": "array", "items": {"$ref": "#/$defs/hash"}},
+    "request": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["selector", "filters", "bin_ns"],
+      "properties": {
+        "selector": {"type": "object"},
+        "filters": {"type": "object"},
+        "bin_ns": {"type": "integer", "minimum": 1}
+      }
+    },
+    "rows": {"type": "array", "items": {"$ref": "#/$defs/row"}, "maxItems": 16384},
+    "wire": {"type": "array", "items": {"$ref": "#/$defs/wire"}},
+    "interpretations": {"type": "array", "items": {"$ref": "#/$defs/model"}},
+    "history": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["write", "events"],
+        "properties": {
+          "write": {"$ref": "#/$defs/hash"},
+          "events": {"type": "array", "items": {"$ref": "#/$defs/event"}, "minItems": 1}
+        }
+      }
+    },
+    "series": {"type": "array", "items": {"$ref": "#/$defs/series"}},
+    "bands": {"type": "array", "items": {"$ref": "#/$defs/band"}},
+    "unknown_time": {"type": "array", "items": {"$ref": "#/$defs/hash"}}
+  },
+  "$defs": {
+    "hash": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
+    "optionalHash": {"anyOf": [{"$ref": "#/$defs/hash"}, {"type": "null"}]},
+    "u16": {"type": "integer", "minimum": 0, "maximum": 65535},
+    "u32": {"type": "integer", "minimum": 0, "maximum": 4294967295},
+    "positive": {"type": "string", "pattern": "^[1-9][0-9]{0,19}$"},
+    "decimal": {"type": "string", "pattern": "^(0|[1-9][0-9]{0,19})$"},
+    "time": {"anyOf": [{"type": "string", "pattern": "^(0|-?[1-9][0-9]{0,38})$"}, {"type": "null"}]},
+    "clock": {
+      "anyOf": [{"type": "null"}, {"type": "object", "additionalProperties": false, "required": ["ticks", "resolution_code", "offset_seconds"], "properties": {"ticks": {"$ref": "#/$defs/decimal"}, "resolution_code": {"type": "integer", "minimum": 0, "maximum": 255}, "offset_seconds": {"type": "string", "pattern": "^(0|-?[1-9][0-9]{0,19})$"}}}]
+    },
+    "scope": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["section", "interface", "link_interface", "vlans", "tunnel_path"],
+      "properties": {
+        "section": {"$ref": "#/$defs/u32"},
+        "interface": {"$ref": "#/$defs/u32"},
+        "link_interface": {"anyOf": [{"$ref": "#/$defs/u32"}, {"type": "null"}]},
+        "vlans": {"type": "array", "items": {"$ref": "#/$defs/u16"}},
+        "tunnel_path": {"type": "array", "items": {"type": "string", "minLength": 1}}
+      }
+    },
+    "object": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["store", "key", "version"],
+      "properties": {
+        "store": {"type": "string", "minLength": 1},
+        "key": {"type": "string", "minLength": 1},
+        "version": {"type": "string", "minLength": 1}
+      }
+    },
+    "device": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["input", "capture_point", "scope", "server", "unit_id"],
+      "properties": {
+        "input": {"$ref": "#/$defs/hash"},
+        "capture_point": {"anyOf": [{"type": "string"}, {"$ref": "#/$defs/object"}]},
+        "scope": {"$ref": "#/$defs/scope"},
+        "server": {
+          "anyOf": [{"type": "object", "additionalProperties": false, "required": ["address", "port"], "properties": {"address": {"type": "string"}, "port": {"$ref": "#/$defs/u16"}}}, {"type": "null"}]
+        },
+        "unit_id": {"anyOf": [{"type": "integer", "minimum": 0, "maximum": 255}, {"type": "null"}]}
+      }
+    },
+    "timestamp": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["basis", "unix_ns", "raw"],
+      "properties": {
+        "basis": {"enum": ["request_first_packet", "response_first_packet", "first_witness_packet"]},
+        "unix_ns": {"$ref": "#/$defs/time"},
+        "raw": {"$ref": "#/$defs/clock"}
+      }
+    },
+    "kind": {
+      "enum": ["value_reported", "write_requested", "write_acknowledged", "write_response_observed", "write_rejected", "write_unconfirmed", "raw_value", "undecoded", "change_observed"]
+    },
+    "model": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["row_id", "reference", "address", "conversion", "field_references", "map_id", "map_sha256", "matched_scope", "name", "physical_effect_verified", "raw_bits", "raw_decimal", "raw_words", "reason", "request_unix_ns", "response_unix_ns", "response_version", "role", "space", "status", "unit", "value", "version"],
+      "properties": {
+        "row_id": {"$ref": "#/$defs/hash"},
+        "reference": {"$ref": "#/$defs/hash"},
+        "address": {"anyOf": [{"$ref": "#/$defs/u16"}, {"type": "null"}]},
+        "conversion": {"anyOf": [{"type": "string"}, {"type": "null"}]},
+        "field_references": {"type": "array", "items": {"$ref": "#/$defs/hash"}, "minItems": 1},
+        "map_id": {"anyOf": [{"type": "string"}, {"type": "null"}]},
+        "map_sha256": {"$ref": "#/$defs/optionalHash"},
+        "matched_scope": {"anyOf": [{"type": "string"}, {"type": "null"}]},
+        "name": {"anyOf": [{"type": "string"}, {"type": "null"}]},
+        "physical_effect_verified": {"const": false},
+        "raw_bits": {"anyOf": [{"type": "string"}, {"type": "null"}]},
+        "raw_decimal": {"anyOf": [{"type": "string"}, {"type": "null"}]},
+        "raw_words": {"type": "array", "items": {"$ref": "#/$defs/u16"}, "minItems": 1},
+        "reason": {"anyOf": [{"type": "string"}, {"type": "null"}]},
+        "request_unix_ns": {"$ref": "#/$defs/time"},
+        "response_unix_ns": {"$ref": "#/$defs/time"},
+        "response_version": {"anyOf": [{"type": "string"}, {"type": "null"}]},
+        "role": {"enum": ["request", "response"]},
+        "space": {"enum": ["holding", "input"]},
+        "status": {"enum": ["interpreted", "unavailable"]},
+        "unit": {"anyOf": [{"type": "string"}, {"type": "null"}]},
+        "value": {"anyOf": [{"type": "string"}, {"type": "null"}]},
+        "version": {"anyOf": [{"type": "string"}, {"type": "null"}]}
+      }
+    },
+    "wire": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["device", "flow", "transaction", "space", "address", "transaction_id", "source_function", "session", "kind", "raw_words", "time", "pairing_status", "pairing_reason", "reason"],
+      "properties": {
+        "device": {"$ref": "#/$defs/device"},
+        "flow": {"$ref": "#/$defs/u32"},
+        "transaction": {"anyOf": [{"$ref": "#/$defs/u32"}, {"type": "null"}]},
+        "space": {"anyOf": [{"enum": ["holding_register", "input_register"]}, {"type": "null"}]},
+        "address": {"anyOf": [{"$ref": "#/$defs/u16"}, {"type": "null"}]},
+        "transaction_id": {"anyOf": [{"$ref": "#/$defs/u16"}, {"type": "null"}]},
+        "source_function": {"anyOf": [{"enum": [3, 4, 6, 16, 23]}, {"type": "null"}]},
+        "session": {"$ref": "#/$defs/hash"},
+        "kind": {"$ref": "#/$defs/kind"},
+        "raw_words": {"type": "array", "items": {"$ref": "#/$defs/u16"}, "maxItems": 1},
+        "time": {"$ref": "#/$defs/timestamp"},
+        "pairing_status": {"type": "string"},
+        "pairing_reason": {"type": "string"},
+        "reason": {"anyOf": [{"type": "string"}, {"type": "null"}]}
+      }
+    },
+    "row": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["device", "flow", "transaction", "space", "address", "transaction_id", "source_function", "session", "kind", "raw_words", "time", "pairing_status", "pairing_reason", "reason", "id", "input", "analysis_key", "bundle_sha256", "scope", "transaction_row_id", "coverage", "physical_effect_verified", "status", "references", "previous", "intervals"],
+      "properties": {
+        "device": {"$ref": "#/$defs/device"},
+        "flow": {"$ref": "#/$defs/u32"},
+        "transaction": {"anyOf": [{"$ref": "#/$defs/u32"}, {"type": "null"}]},
+        "space": {"anyOf": [{"enum": ["holding_register", "input_register"]}, {"type": "null"}]},
+        "address": {"anyOf": [{"$ref": "#/$defs/u16"}, {"type": "null"}]},
+        "transaction_id": {"anyOf": [{"$ref": "#/$defs/u16"}, {"type": "null"}]},
+        "source_function": {"anyOf": [{"enum": [3, 4, 6, 16, 23]}, {"type": "null"}]},
+        "session": {"$ref": "#/$defs/hash"},
+        "kind": {"$ref": "#/$defs/kind"},
+        "raw_words": {"type": "array", "items": {"$ref": "#/$defs/u16"}, "maxItems": 1},
+        "time": {"$ref": "#/$defs/timestamp"},
+        "pairing_status": {"type": "string"},
+        "pairing_reason": {"type": "string"},
+        "reason": {"anyOf": [{"type": "string"}, {"type": "null"}]},
+        "id": {"$ref": "#/$defs/hash"},
+        "input": {"$ref": "#/$defs/hash"},
+        "analysis_key": {"$ref": "#/$defs/hash"},
+        "bundle_sha256": {"$ref": "#/$defs/hash"},
+        "scope": {"$ref": "#/$defs/scope"},
+        "transaction_row_id": {"$ref": "#/$defs/optionalHash"},
+        "coverage": {"type": "array"},
+        "physical_effect_verified": {"const": false},
+        "status": {"$ref": "#/$defs/kind"},
+        "references": {"type": "array", "items": {"$ref": "#/$defs/hash"}, "minItems": 1},
+        "previous": {"$ref": "#/$defs/optionalHash"},
+        "intervals": {"type": "array", "items": {"$ref": "#/$defs/hash"}},
+        "basis": {"type": "string"},
+        "exception_code": {"anyOf": [{"type": "integer", "minimum": 0, "maximum": 255}, {"type": "null"}]},
+        "before": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["row", "interpretation"],
+          "properties": {
+            "row": {"$ref": "#/$defs/row"},
+            "interpretation": {"anyOf": [{"$ref": "#/$defs/model"}, {"type": "null"}]}
+          }
+        }
+      }
+    },
+    "bin": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["start_ns", "count", "min", "max", "first", "last", "rows"],
+      "properties": {
+        "start_ns": {"type": "string", "pattern": "^-?[0-9]+$"},
+        "count": {"type": "integer", "minimum": 1},
+        "min": {"$ref": "#/$defs/hash"},
+        "max": {"$ref": "#/$defs/hash"},
+        "first": {"$ref": "#/$defs/hash"},
+        "last": {"$ref": "#/$defs/hash"},
+        "rows": {"type": "array", "items": {"$ref": "#/$defs/hash"}, "minItems": 1}
+      }
+    },
+    "series": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["address", "bins", "connectors", "device", "id", "map_id", "map_sha256", "operation", "points", "space", "unit", "version"],
+      "properties": {
+        "address": {"$ref": "#/$defs/u16"},
+        "bins": {"type": "array", "items": {"$ref": "#/$defs/bin"}},
+        "connectors": {"type": "array", "maxItems": 0},
+        "device": {"$ref": "#/$defs/device"},
+        "id": {"$ref": "#/$defs/hash"},
+        "map_id": {"type": "string"},
+        "map_sha256": {"$ref": "#/$defs/hash"},
+        "operation": {"enum": ["read", "write"]},
+        "points": {"type": "array", "items": {"$ref": "#/$defs/hash"}, "minItems": 1},
+        "space": {"enum": ["holding_register", "input_register"]},
+        "unit": {"type": "string"},
+        "version": {"type": "string"}
+      }
+    },
+    "band": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["breaks_series", "from_ns", "id", "input", "kind", "quality_row_sha256", "reason", "row_id", "scope", "session", "to_ns"],
+      "properties": {
+        "breaks_series": {"type": "boolean"},
+        "from_ns": {"$ref": "#/$defs/time"},
+        "id": {"$ref": "#/$defs/hash"},
+        "input": {"$ref": "#/$defs/hash"},
+        "kind": {
+          "anyOf": [{"enum": ["informational", "pairing-limiting", "reconstruction-limiting"]}, {"type": "null"}]
+        },
+        "quality_row_sha256": {"$ref": "#/$defs/optionalHash"},
+        "reason": {"type": "string"},
+        "row_id": {"$ref": "#/$defs/optionalHash"},
+        "scope": {"anyOf": [{"$ref": "#/$defs/scope"}, {"type": "null"}]},
+        "session": {"$ref": "#/$defs/optionalHash"},
+        "to_ns": {"$ref": "#/$defs/time"}
+      }
+    },
+    "event": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["elapsed_ns", "intervals", "row", "status"],
+      "properties": {
+        "elapsed_ns": {"$ref": "#/$defs/time"},
+        "intervals": {"type": "array", "items": {"$ref": "#/$defs/hash"}},
+        "row": {"$ref": "#/$defs/hash"},
+        "status": {
+          "enum": ["requested", "acknowledged", "rejected", "response_observed", "unconfirmed", "read_back", "read_back_different"]
+        }
+      }
+    },
+    "input": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["input", "view_sha256", "entry"],
+      "properties": {
+        "input": {"$ref": "#/$defs/hash"},
+        "view_sha256": {"$ref": "#/$defs/hash"},
+        "entry": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["capture_point", "epoch", "head", "header_sha256", "receipts_sha256", "revision"],
+          "properties": {
+            "capture_point": {"anyOf": [{"type": "string"}, {"$ref": "#/$defs/object"}]},
+            "epoch": {"$ref": "#/$defs/hash"},
+            "head": {"$ref": "#/$defs/u32"},
+            "header_sha256": {"$ref": "#/$defs/optionalHash"},
+            "receipts_sha256": {"$ref": "#/$defs/hash"},
+            "revision": {"$ref": "#/$defs/positive"}
+          }
+        }
+      }
+    }
+  }
+}

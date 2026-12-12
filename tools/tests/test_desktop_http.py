@@ -109,6 +109,41 @@ class HttpTests(unittest.TestCase):
         conn.close()
         return result
 
+    def test_timeline_matches_local_export(self):
+        self.manager.investigation.bin_dir = require_binary(
+            self, "pcap-history.exe" if os.name == "nt" else "pcap-history"
+        ).parent
+        path = "/api/workspace/timeline"
+        for kwargs in (
+            {"auth": False},
+            {"headers": {"Host": "other.example"}},
+            {"headers": {"Origin": "https://other.example"}},
+        ):
+            self.assertEqual(self.request(path, {}, **kwargs)[0], 403)
+        stem = "modbus_setpoint_timeline"
+        for name in (stem + ".pcap", stem + ".map.json"):
+            (self.captures / name).write_bytes((ROOT / "fixtures/semantics" / name).read_bytes())
+        self.assertEqual(
+            self.request("/api/workspace/import", dict(path=stem + ".pcap", capture_point="local"))[
+                0
+            ],
+            200,
+        )
+        pin = self.request("/api/workspace/refresh", dict(register_map=stem + ".map.json"))[1][
+            "snapshot"
+        ]
+        req = dict(snapshot=pin)
+        status, report = self.request(path, req)
+        self.assertEqual(status, 200, report)
+        self.assertEqual(len(report["rows"]), 56)
+        self.assertEqual(report, self.manager.investigation.service.call("timeline", req))
+        status, page = self.request(path + "-page", dict(req, page_size=1))
+        self.assertEqual(status, 200, page)
+        self.assertEqual(
+            self.request(path + "-point", dict(req, point=page["points"][0]))[1]["row"],
+            report["rows"][0],
+        )
+
     def test_topology_requires_local_authorization_and_matches_export(self):
         import shutil
 
