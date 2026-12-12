@@ -84,7 +84,7 @@ and normative all-variation conformance are not claimed.
 | [snmp](SNMP_FIELDS.md) | UDP | Versions 1, 2c and 3, PDUs, OIDs and variable bindings | Encrypted data opaque, no MIB inference |
 | [mqtt](MQTT_LLDP.md) | TCP | CONNECT, PUBLISH, control types and subscription filters | Cleartext, no broker state |
 | ftp | TCP | Bounded command/status line metadata | No credentials, transferred file reconstruction or full multiline state |
-| tftp | UDP | RRQ/WRQ/DATA/ACK/ERROR/OACK framing | No negotiated transfer/session reconstruction |
+| [tftp](TFTP.md) | UDP | Requests, data, acknowledgements, errors and size, timeout and window options | No negotiated transfer/session reconstruction |
 | pop3 | TCP | Command and status line metadata | No authentication/body export or multiline download state |
 | imap | TCP | Tagged/untagged line metadata | No literal body or complete IMAP state machine |
 | telnet | TCP | IAC command/option envelope | No NVT terminal/session simulation or plaintext export |
@@ -105,7 +105,7 @@ and normative all-variation conformance are not claimed.
 | [ads](INDUSTRIAL_FIELDS.md) | TCP | Commands 1–9, statuses and lengths | No symbol table |
 | [opcua_tcp](OPCUA_FIELDS.md) | TCP | Transport, channel and selected unsecured services at depth | Explicit context required for services |
 | [melsec_3e](INDUSTRIAL_FIELDS.md) | TCP | Binary 3E batch and random access | No ASCII or 4E |
-| c37118 | TCP | Synchrophasor frame envelope, version and CRC | No complete configuration/data phasor interpretation |
+| [c37118](INDUSTRIAL_FIELDS.md) | TCP, UDP | Synchrophasor time quality, CRC, commands, header digests and CFG-1/2 device layouts | Measurement scaling and CFG-3 content remain open |
 | [ethercat](FIELDBUS_FIELDS.md) | EtherType 0x88a4 | Ordered commands, addressing, flags, IRQ and working counters | No process image or device state |
 | [profinet_rt](FIELDBUS_FIELDS.md) | EtherType 0x8892 | Cyclic status, DCP discovery, selectors, parameters and control responses | No complete IRT, configuration or device model |
 | powerlink | EtherType 0x88ab | Minimal message-type/node envelope | Metadata only; no complete cyclic/control payload validation |

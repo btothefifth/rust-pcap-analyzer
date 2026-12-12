@@ -63,8 +63,8 @@ events and their original records. It checks the record and reconstructed
 message hashes and binds each field range to a span reference. An empty range
 such as a count of zero options uses the enclosing message. The adapter
 accepts only messages with one contributing span. The profile test compares
-`it-light` and `it-full` on two synthetic datagrams. All seven NetFlow v9
-fields agree and the three TFTP fields appear only in the full profile.
+`it-light` and `it-full` on two synthetic datagrams. All 13 NetFlow v9
+fields agree and the six TFTP fields appear only in the full profile.
 
 A comparison stops with `diff_limit` above 16,384 fields per input or output,
 16 MiB of encoded identities per input, 16 MiB of canonical output, or

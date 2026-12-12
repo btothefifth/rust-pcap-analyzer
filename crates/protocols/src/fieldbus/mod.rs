@@ -4,7 +4,7 @@
 mod dcp;
 pub mod depth;
 pub mod frame;
-mod item;
+use crate::framing::item;
 
 use std::ops::Range;
 

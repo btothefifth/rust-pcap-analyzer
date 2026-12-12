@@ -8,9 +8,11 @@ decoding and the standard port retain unknown command observations.
 The `ics-full` profile in `pcap-product` includes these decoders when built
 with `industrial-full`. In a `protocol.message` event, read `data.fields`
 together with `data.field_ranges`, `data.support` and `data.issues`. Fields
-use the existing `product-framing/2` scalar format. Numbers are decimal
-strings, including one-bit flags. The command IDs below use hexadecimal
-except for HART and ADS.
+for FINS, ADS, MELSEC and HART use `product-framing/2`. Synchrophasors
+use [product-framing/3](SERVICE_FIELDS.md) for their per-device array.
+Top-level numbers are decimal strings. Nested device records use numeric
+counts and Boolean flags. The command IDs below use hexadecimal except
+for HART and ADS.
 
 A range starts at zero in the reconstructed message and excludes its end.
 Intersect it with `evidence.spans` to find the source packets. A field ending
@@ -26,7 +28,8 @@ request can remain `metadata-only`. An explicit issue records a missing
 FINS client-node body, FINS memory request body or MELSEC batch body when
 only the corresponding command header is present. This retains the framing
 fixtures in the research catalog. Once an outer TCP frame is complete,
-a known body with inconsistent internal extents fails framing. A later
+FINS, ADS, HART and MELSEC reject inconsistent body extents. Synchrophasor
+configuration errors retain the CRC-checked header and identify the issue. A later
 message cannot supply the missing bytes.
 
 ## Omron FINS
@@ -119,6 +122,40 @@ byte, consistent with [FieldComm client examples](https://github.com/FieldCommGr
 and the [Siemens telegram description](https://docs.tia.siemens.cloud/r/simatic_et_200sp_manual_collection_zhcn_20/device-specific-information/i/o-modules/et-200sp-ha-ex-module/ex-aq-2xi-hart/hart-function/application/hart-protocol?contentId=~8KIBRAQ27_on7z8QawE6Q).
 Other references include [TI's HART guide](https://www.ti.com/lit/an/slaaeh0/slaaeh0.pdf)
 and a [public copy of the Universal Command Specification, revision 7.1, sections 6.1–6.4](https://studylib.net/doc/27835810/hcf-spec-127-7.1).
+
+## IEEE C37.118 synchrophasor frames
+
+The `c37118` product reader accepts framed TCP and UDP input. A
+[common header](https://www.kth.se/social/files/54731346f276547b7696a428/Wide%2BArea%2BMonitoring%2C%2BControl%2Band%2BProtection.pdf)
+observation requires the declared extent, a supported sync pattern and
+the frame CRC. The reader retains the stream ID, frame type and version,
+timestamp word and check word. For versions 1 and 2, it distinguishes
+data, header, configuration and command frames. Unknown layouts keep
+their envelope with an issue. Header text and opaque extensions are
+represented by digests.
+
+When a CFG-1 or CFG-2 frame is larger than the detection budget, the
+probe checks the time base, device count, available device headers and
+declared extent. Selection is provisional. The full reader checks the CRC
+before it emits any configuration, including when TCP splits the frame.
+
+For CFG-1 and CFG-2 the reader checks all device blocks against the
+declared end before publishing the configuration. The `phasor_units`
+array records station-name digests, device IDs, format flags, channel
+counts, nominal frequency and configuration change counts. Each group of
+16 digital channel labels shares one digital unit word. Each device has
+ranges relative to byte zero of the frame. Resolve them using the message
+evidence. The event also carries the time base and signed data rate.
+An invalid extent or more than 64 devices leaves an envelope and an
+issue. The reader does not partially apply a configuration.
+
+The fraction count is in ticks. The time base is required to interpret
+the interval. The decoder preserves leap-second flags and time quality.
+It keeps data frames opaque because correct sample widths and scaling
+depend on a matching configuration. CFG-3 content, cross-frame device
+state and measurement accuracy are outside this profile. See the
+[Wireshark protocol notes](https://wiki.wireshark.org/ieee-c37.118)
+for reference reader scope.
 
 ## Verification scope
 

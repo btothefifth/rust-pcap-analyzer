@@ -76,3 +76,6 @@ mod sip_fields;
 #[cfg(feature = "extensions")]
 mod snmp_fields;
 mod source_budget;
+
+#[cfg(any(feature = "industrial-full", feature = "extensions"))]
+mod wire_profiles;

@@ -187,6 +187,7 @@ impl Protocol {
             | Self::Snmp
             | Self::Mqtt
             | Self::Sip
+            | Self::Synchrophasor
             | Self::Rtp
             | Self::Ethercat
             | Self::Profinet
@@ -205,6 +206,7 @@ impl Protocol {
             | Self::Snmp
             | Self::Mqtt
             | Self::Sip
+            | Self::Synchrophasor
             | Self::Rtp
             | Self::OpcUa
             | Self::Netflow9
@@ -218,6 +220,7 @@ impl Protocol {
             | Self::FinsUdp
             | Self::FinsTcp
             | Self::Ads
+            | Self::Tftp
             | Self::Melsec => "implemented-partial",
             _ => "metadata-only",
         }
@@ -265,7 +268,7 @@ impl Protocol {
     pub(crate) fn transports(self) -> &'static [ProbeTransport] {
         use ProbeTransport::*;
         match self {
-            Self::Enip | Self::Sip => &[Tcp, Udp],
+            Self::Enip | Self::Sip | Self::Synchrophasor => &[Tcp, Udp],
             Self::Netflow9
             | Self::Ipfix
             | Self::Snmp

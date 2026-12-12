@@ -8,8 +8,9 @@ import unittest
 from pathlib import Path
 
 from scripts.check_schemas import BY_DECODER, SCHEMAS
+from scripts.compare_instruments import configuration_frame, unit
 from scripts.compare_protocols import CASES
-from scripts.product_fixtures import packet, pcap
+from scripts.product_fixtures import conversation_packets, packet, pcap
 from scripts.wire_comparison import compare_field
 from tools.desktop.investigation.common import Problem
 from tools.evidence.containers import Reader
@@ -144,6 +145,14 @@ class ProtocolDelivery(unittest.TestCase):
 
     def test_reference_capture_projections(self):
         expected = {
+            "tftp": (1, "tftp.option.value", [1024, 3, 0, 12]),
+            "c37118": (1, "synphasor.idcode_data_source", [37, 22]),
+            "dns": (2, "dns.resp.ttl", [30, 60]),
+            "http1": (5, "http.response.code", 200),
+            "tls": (4, "tls.handshake.extensions.supported_version", [772, 771]),
+            "modbus": (5, "modbus.regval_uint16", [0x1234, 0x5678]),
+            "iec104": (5, "iec60870_104.utype", 2),
+            "dnp3": (4, "dnp3.src", 2),
             "goose": (1, "goose.timeAllowedtoLive", 1000),
             "sampled_values": (1, "sv.confRev", 1),
             "ethercat": (1, "ecat.idx", 53),
@@ -170,6 +179,89 @@ class ProtocolDelivery(unittest.TestCase):
                 rows = case.project_events(self.synthetic(case.packets()), name)
                 frame, key, value = expected[name]
                 self.assertEqual(rows[frame][key], value)
+
+    def test_configuration_over_tcp_keeps_the_same_fields_and_original_device_spans(self):
+        frame = configuration_frame()
+        tcp = conversation_packets(
+            [(True, frame[:37]), (True, frame[37:99]), (True, frame[99:] + frame)], 4713, False
+        )
+
+        def messages(frames):
+            return [
+                event
+                for event in self.synthetic(frames)
+                if event["kind"] == "protocol.message" and event["protocol"] == "c37118"
+            ]
+
+        first, second = messages(tcp)
+        (datagram,) = messages([packet(frame, "udp", dst_port=4713)])
+        for event, expected in [(first, [4, 5, 6]), (second, [6]), (datagram, [1])]:
+            self.assertEqual(event["data"], datagram["data"])
+            self.assertEqual([int(s["frame"]) for s in event["evidence"]["spans"]], expected)
+            self.assertEqual(
+                event["evidence"]["reconstructed_sha256"], hashlib.sha256(frame).hexdigest()
+            )
+        one, two = first["data"]["fields"]["phasor_units"]
+        self.assertEqual([one["nominal_frequency_hz"], two["nominal_frequency_hz"]], [60, 50])
+        for key, value in [
+            ("nominal_frequency_hz", 59),
+            ("id_code", 65536),
+            ("station_sha256", "wrong"),
+            ("phasors_float", 1),
+            ("field_ranges", "wrong"),
+        ]:
+            with self.subTest(key=key):
+                changed = json.loads(json.dumps(first["data"]))
+                changed["fields"]["phasor_units"][0][key] = value
+                self.assertTrue(self.validators[changed["decoder_version"]].errors(changed))
+
+        self.assertEqual(
+            [one["station_sha256"], two["station_sha256"]],
+            [hashlib.sha256(name.ljust(16)).hexdigest() for name in (b"Unit A", b"Unit B")],
+        )
+        self.assertEqual(
+            (int(one["start"]), int(one["end"]), int(two["start"]), int(two["end"])),
+            (20, 70, 70, 380),
+        )
+
+    def test_configuration_larger_than_probe_budget_survives_udp_and_split_tcp(self):
+        large = configuration_frame([unit(b"Unit", i + 1, 3, 2, 0, 0, 0, i) for i in range(64)])
+        self.assertEqual(len(large), 4504)
+        small = configuration_frame()
+        for wire, n in [(large, 64), (small, 2)]:
+            corrupt = wire[:-1] + bytes([wire[-1] ^ 1])
+            for frames, counts in [
+                ([packet(wire, "udp", dst_port=4713)], [n]),
+                (
+                    conversation_packets(
+                        [(True, wire[:3072]), (True, wire[3072:] + small)], 4713, False
+                    ),
+                    [n, 2],
+                ),
+                ([packet(corrupt, "udp", dst_port=4713)], []),
+            ]:
+                with self.subTest(units=n, expected=counts):
+                    result = self.synthetic(frames)
+                    values = [
+                        r["data"]["fields"]
+                        for r in result
+                        if r["kind"] == "protocol.message" and r["protocol"] == "c37118"
+                    ]
+                    self.assertEqual([len(d["phasor_units"]) for d in values], counts)
+
+    def test_tftp_oack_ranges_are_exact_and_unknown_option_is_private(self):
+        payload = b"\x00\x06timeout\x0003\x00Unknown\x00private\x00BLKSIZE\x00512\x00"
+        events = self.synthetic([packet(payload, "udp", src_port=39940, dst_port=40010)])
+        (message,) = [
+            e for e in events if e["kind"] == "protocol.message" and e["protocol"] == "tftp"
+        ]
+        data = message["data"]
+        self.assertEqual(data["fields"]["packet_kind"], "oack")
+        self.assertEqual(data["fields"]["unknown_option_count"], "1")
+        self.assertNotIn("private", json.dumps(data))
+        ranges = {r["name"]: payload[int(r["start"]) : int(r["end"])] for r in data["field_ranges"]}
+        self.assertEqual(ranges["timeout_seconds"], b"03")
+        self.assertEqual(ranges["block_size"], b"512")
 
     def test_dns_same_answer_over_udp_and_reordered_tcp(self):
         answer = bytes.fromhex(

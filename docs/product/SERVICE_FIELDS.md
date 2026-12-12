@@ -11,6 +11,7 @@ treat an object as a scalar.
   structured fields for [BACnet](BACNET_FIELDS.md),
   [EtherNet/IP and CIP](CIP_FIELDS.md), [S7](S7_FIELDS.md),
   [SNMP](SNMP_FIELDS.md), [NetFlow v9 and IPFIX](FLOW_FIELDS.md),
+  [synchrophasors](INDUSTRIAL_FIELDS.md),
   [EtherCAT and PROFINET](FIELDBUS_FIELDS.md), [GOOSE and sampled values](IEC61850_FIELDS.md),
   [MQTT and LLDP](MQTT_LLDP.md), [SIP](SIP.md), and [RTP and RTCP](RTP_FIELDS.md). For example, current CIP symbolic
   segments report their lengths and digests. A reader expecting symbol
@@ -66,6 +67,9 @@ leaving automatic detection in the reference reader untested.
 | Profile group | Compared frame and field pairs |
 | --- | ---: |
 | NTP, DHCPv4, DHCPv6, QUIC | 26 |
+| DNS, HTTP/1, TLS ClientHello | 28 |
+| Modbus, DNP3 link, IEC 104 U format | 16 |
+| C37.118 configuration, TFTP request | 15 |
 | BACnet/IP, EtherNet/IP with CIP, OPC UA TCP | 174 |
 | SIP, MQTT, SMB2, RTP with RTCP, LLDP | 47 |
 | GOOSE, sampled values, PROFINET DCP, EtherCAT | 32 |
