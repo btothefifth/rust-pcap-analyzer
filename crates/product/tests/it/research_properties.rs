@@ -30,6 +30,8 @@ fn all_protocol_mutations_are_deterministic() {
             include_bytes!("../fixtures/netflow9.bin"),
         ),
         (Protocol::Bgp, include_bytes!("../fixtures/bgp.bin")),
+        (Protocol::Ipfix, include_bytes!("../fixtures/ipfix.bin")),
+        (Protocol::Mqtt, include_bytes!("../fixtures/mqtt.bin")),
         (Protocol::Snmp, include_bytes!("../fixtures/snmp.bin")),
         (Protocol::Ftp, include_bytes!("../fixtures/ftp.bin")),
         (Protocol::Tftp, include_bytes!("../fixtures/tftp.bin")),

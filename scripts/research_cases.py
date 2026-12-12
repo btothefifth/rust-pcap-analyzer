@@ -52,7 +52,9 @@ SPECS = {
     "tls": rfc(8446, "4.1.2; 5", "TLS ClientHello and record envelope"),
     "quic": rfc(9000, "17", "QUIC packet headers"),
     "dhcp": rfc(2131, "2", "DHCP message format"),
-    "dhcpv6": rfc(8415, "8–9", "DHCPv6 message format"),
+    "dhcpv6": rfc(9915, "8–9", "DHCPv6 message format"),
+    "ntp": rfc(5905, "7.3; 7.4", "NTP packet and timestamp format"),
+    "ipfix": rfc(7011, "3.1–3.4", "IPFIX message, sets and templates"),
     "netflow9": rfc(3954, "5–7", "NetFlow v9 packet and FlowSet format"),
     "snmp": rfc(3416, "4", "SNMP protocol data units"),
     "ftp": rfc(959, "4.1; 4.2", "FTP commands and replies"),
@@ -140,6 +142,13 @@ for name, title, section, url in [
         "Volume 2 encapsulation/CPF; edition review required",
         None,
     ),
+    (
+        "mqtt",
+        "OASIS MQTT 3.1.1",
+        "2–3 Control packets",
+        "https://docs.oasis-open.org/mqtt/mqtt/v3.1.1/mqtt-v3.1.1.html",
+    ),
+    ("lldp", "IEEE 802.1AB", "8.3–8.5 LLDPDU format and TLVs", None),
     ("goose", "IEC 61850-8-1", "GOOSE Ethernet/BER envelope; edition review required", None),
     ("sampled_values", "IEC 61850-9-2", "SV Ethernet/ASDU envelope; edition review required", None),
     (
@@ -237,6 +246,8 @@ SPECS["evidence-policy"] = {
 # One independently constructed scalar KAT for each new decoder where exposed.
 GOLDEN = {
     "netflow9": ("declared_record_count", "1"),
+    "ipfix": ("observation_domain_id", "1"),
+    "mqtt": ("keep_alive_seconds", "60"),
     "bgp": ("message_type", "4"),
     "snmp": ("version", "1"),
     "tftp": ("opcode", "1"),
@@ -529,17 +540,21 @@ def generated():
     inherited = {
         "http1": b"GET / HTTP/1.1\r\nHost: example.test\r\n\r\n",
         "tls": tls,
-        "quic": bytes.fromhex("c00000000108000102030405060700000100"),
+        "quic": bytes.fromhex("c0 00000001 08 0001020304050607 00 00 14") + bytes(20),
         "dhcp": bytes(dhcp),
-        "dhcpv6": bytes.fromhex("01010203"),
+        "dhcpv6": bytes.fromhex("01010203 0008 0002 0000"),
+        "ntp": bytes.fromhex("230006ec") + bytes(36) + bytes.fromhex("e9621a11 45670001"),
         "smb2": smb,
         "dnp3": dnp,
         "modbus": bytes.fromhex("000100000006010300000001"),
     }
     for name, body in inherited.items():
-        cap = (
-            pcap([packet(body, "udp")]) if name in {"quic", "dhcp", "dhcpv6"} else tcp_capture(body)
-        )
+        if name == "ntp":
+            cap = pcap([packet(body, "udp", dst_port=123)])
+        elif name in {"quic", "dhcp", "dhcpv6"}:
+            cap = pcap([packet(body, "udp")])
+        else:
+            cap = tcp_capture(body)
         add(name, "protocol_message", body, cap)
         if name == "modbus":
             families[-1]["properties"].append(

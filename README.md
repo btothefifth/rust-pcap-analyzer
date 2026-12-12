@@ -30,7 +30,8 @@ explains this direction. [Status](docs/STATUS.md) tracks implementation and
 measurements. The next pilot compares a setpoint investigation and a
 second-person case check with the team's existing Arkime, Zeek and Wireshark
 workflow. Feed capacity and deployed parity still need operator measurements.
-Live collection and live workers remain deferred.
+For an authorized interface, [record and analyze a finite live capture](docs/product/LIVE_CAPTURE.md).
+Long-running feeds still use a rotating recorder and sealed-file ingestion.
 
 ## Included tools
 
@@ -48,6 +49,9 @@ Live collection and live workers remain deferred.
   their original bytes and checks typed claims against selected evidence.
 - **`pcap-search`** [searches committed sessions](docs/search/CONTRACT.md)
   across files and exports the matching records from a pinned revision.
+- **`pcap-product`** uses the same [protocol registry](docs/product/PROTOCOLS.md)
+  for files and live sources. Live mode requires local dumpcap. It publishes
+  a PCAPNG recording, NDJSON events and a receipt for replay.
 - **`pcap-depth`**, in `crates/product`, adds bounded offline
   protocol analysis and source-bound BGP capture, MRT, and BMP stores. It can
   replay, query, export, and analyze persisted route evidence. See the

@@ -1,376 +1,58 @@
 //! EtherNet/IP envelopes, ordered CIP paths and explicit connected-I/O bindings.
-use super::{cpf_item, CpfDefect, EncapsulationFramer};
+use super::{cpf_item, frame, message::Decoder, service, CpfDefect};
 use crate::depth::model::*;
-use crate::{Framer, Framing};
 use pcap_evidence_core::{json::Json, provenance::EvidenceBytes, sha256, Error, Result};
 use std::collections::BTreeMap;
 
+/// Decode a complete padded path, with ranges relative to the enclosing unit.
 pub fn path(b: &[u8], base: usize, l: &Limits) -> Result<Json> {
-    let mut p = 0;
-    let mut out = Vec::new();
-    while p < b.len() {
-        if out.len() >= l.elements {
-            return Err(Error::limit("cip_path_segments"));
-        }
-        let start = p;
-        let tag = b[p];
-        p += 1;
-        let (kind, value) = if tag & 0xe0 == 0x20 {
-            let logical = (tag >> 2) & 7;
-            let format = tag & 3;
-            let width = match format {
-                0 => 1,
-                1 => 2,
-                2 => 4,
-                _ => return Err(bad("cip_path", base + start, "reserved logical format")),
-            };
-            if width > 1 {
-                need(b, p + 1, "cip_path_pad")?;
-                if b[p] != 0 {
-                    return Err(bad("cip_path", base + p, "nonzero logical reserved byte"));
-                }
-                p += 1;
-            }
-            need(b, p + width, "cip_logical")?;
-            let v = uint(&b[p..p + width], true)?;
-            p += width;
-            (
-                match logical {
-                    0 => "class",
-                    1 => "instance",
-                    2 => "member",
-                    3 => "connection_point",
-                    4 => "attribute",
-                    5 => "special",
-                    6 => "service",
-                    _ => "extended_logical",
-                },
-                v.to_string().into(),
-            )
-        } else if tag == 0x91 {
-            need(b, p + 1, "cip_symbol")?;
-            let n = usize::from(b[p]);
-            p += 1;
-            need(b, p + n, "cip_symbol")?;
-            let v = hex(&b[p..p + n]);
-            p += n;
-            if n % 2 == 1 {
-                need(b, p + 1, "cip_symbol_padding")?;
-                if b[p] != 0 {
-                    return Err(bad("cip_path", base + p, "nonzero symbol padding"));
-                }
-                p += 1;
-            }
-            ("ansi_symbol_bytes", v)
-        } else if tag & 0xe0 == 0 {
-            let extended_link = tag & 16 != 0;
-            let mut port = u64::from(tag & 15);
-            let n = if extended_link {
-                need(b, p + 1, "cip_port_link")?;
-                let n = usize::from(b[p]);
-                p += 1;
-                n
-            } else {
-                1
-            };
-            if port == 15 {
-                port = u64::from(le16(b, p)?);
-                p += 2;
-            }
-            need(b, p + n, "cip_port_link")?;
-            let link = hex(&b[p..p + n]);
-            p += n;
-            if (p - start) % 2 == 1 {
-                need(b, p + 1, "cip_port_padding")?;
-                p += 1;
-            }
-            (
-                "port",
-                Json::object([("port", port.to_string().into()), ("link", link)]),
-            )
-        } else {
-            out.push(Json::object([
-                ("kind", "unsupported_path_tail".into()),
-                ("start", (base + start).to_string().into()),
-                ("end", (base + b.len()).to_string().into()),
-                ("raw", hex(&b[start..])),
-            ]));
-            break;
-        };
-        out.push(Json::object([
-            ("kind", kind.into()),
-            ("value", value),
-            ("start", (base + start).to_string().into()),
-            ("end", (base + p).to_string().into()),
-        ]));
-    }
-    Ok(Json::Array(out))
-}
-/// Whether a request path is exactly the Connection Manager (class 0x06,
-/// instance 1) in 8-, 16- or 32-bit logical segments. Service 0x52 is
-/// Unconnected Send only there; on other objects it is object-specific (on a
-/// Logix tag, Read Tag Fragmented).
-fn connection_manager(path: &[u8]) -> bool {
-    let mut at = 0;
-    let mut logical = |segment: u8| -> Option<u32> {
-        let format = path.get(at)?.checked_sub(segment).filter(|f| *f < 3)?;
-        let (start, width) = match format {
-            0 => (at + 1, 1),
-            1 => (at + 2, 2),
-            _ => (at + 2, 4),
-        };
-        let bytes = path.get(start..start + width)?;
-        at = start + width;
-        Some(bytes.iter().rev().fold(0, |n, b| (n << 8) | u32::from(*b)))
-    };
-    logical(0x20) == Some(6) && logical(0x24) == Some(1) && at == path.len()
+    let path = Decoder::new(b, base, l)?.path(b, base)?.segments;
+    path.encoded_len_bounded(l.output_bytes)?;
+    Ok(path)
 }
 
+/// Decode one complete message-router request or response.
 pub fn message(b: &[u8], base: usize, l: &Limits) -> Result<Json> {
-    need(b, 2, "cip_message")?;
-    let response = b[0] & 128 != 0;
-    let service = b[0] & 127;
-    let mut fields = vec![("service", service.into()), ("response", response.into())];
-    let at = if response {
-        need(b, 4, "cip_response")?;
-        if b[1] != 0 {
-            return Err(bad("cip_response", base + 1, "reserved byte"));
-        }
-        let count = usize::from(b[3]);
-        if count > l.elements {
-            return Err(Error::limit("cip_status"));
-        }
-        need(b, 4 + 2 * count, "cip_additional_status")?;
-        fields.push(("general_status", b[2].into()));
-        fields.push((
-            "additional_status",
-            Json::array(
-                (0..count)
-                    .map(|i| le16(b, 4 + 2 * i).map(Json::from))
-                    .collect::<Result<Vec<_>>>()?,
-            ),
-        ));
-        4 + 2 * count
-    } else {
-        let n = usize::from(b[1]) * 2;
-        need(b, 2 + n, "cip_path")?;
-        fields.push(("path", path(&b[2..2 + n], base + 2, l)?));
-        2 + n
-    };
-    // Ordinary service rejections need no MSP body. Embedded-service errors
-    // still carry the offset table and individual responses.
-    if service == 0x0a && (!response || matches!(b[2], 0 | 0x1e)) {
-        let body = &b[at..];
-        let count = usize::from(le16(body, 0)?);
-        if count > l.elements {
-            return Err(Error::limit("cip_multi_service"));
-        }
-        need(body, 2 + count * 2, "cip_multi_offsets")?;
-        let mut offsets = Vec::new();
-        for i in 0..count {
-            let p = usize::from(le16(body, 2 + i * 2)?);
-            if p < 2 + count * 2 || p >= body.len() || offsets.last().is_some_and(|last| *last >= p)
-            {
-                return Err(bad(
-                    "cip_multi_offsets",
-                    base + at,
-                    "invalid ordered offset",
-                ));
-            }
-            offsets.push(p);
-        }
-        let mut items = Vec::new();
-        for (i, &p) in offsets.iter().enumerate() {
-            let end = offsets.get(i + 1).copied().unwrap_or(body.len());
-            let child = &body[p..end];
-            // Recursive multiple-service packets consume a reduced explicit depth.
-            if l.depth <= 1 {
-                return Err(Error::limit("cip_service_depth"));
-            }
-            let mut next = l.clone();
-            next.depth -= 1;
-            next.elements = l.elements.saturating_sub(count).max(1);
-            items.push(message(child, base + at + p, &next)?);
-        }
-        fields.push(("services", Json::Array(items)));
-    } else if !response && service == 0x52 && connection_manager(&b[2..at]) {
-        let body = &b[at..];
-        need(body, 6, "unconnected_send")?;
-        let msg_len = usize::from(le16(body, 2)?);
-        let pad = msg_len % 2;
-        let route_hdr = 4usize
-            .checked_add(msg_len)
-            .and_then(|v| v.checked_add(pad))
-            .ok_or_else(|| Error::limit("unconnected_send"))?;
-        need(body, route_hdr + 2, "unconnected_send_route")?;
-        let route_len = usize::from(body[route_hdr]) * 2;
-        need(body, route_hdr + 2 + route_len, "unconnected_send_route")?;
-        if l.depth <= 1 {
-            return Err(Error::limit("cip_service_depth"));
-        }
-        let mut next = l.clone();
-        next.depth -= 1;
-        let embedded = message(&body[4..4 + msg_len], base + at + 4, &next)?;
-        let route_path = path(
-            &body[route_hdr + 2..route_hdr + 2 + route_len],
-            base + at + route_hdr + 2,
-            &next,
-        )?;
-        fields.push((
-            "unconnected_send",
-            Json::object([
-                ("priority_time_tick", body[0].into()),
-                ("timeout_ticks", body[1].into()),
-                ("embedded_message", embedded),
-                ("route_path", route_path),
-            ]),
-        ));
-    } else if !response && matches!(service, 0x54 | 0x5b) {
-        let body = &b[at..];
-        let large = service == 0x5b;
-        let min = if large { 40 } else { 36 };
-        need(body, min, "forward_open")?;
-        let params = if large { 4 } else { 2 };
-        let ot = 26;
-        let to = ot + params + 4;
-        let tt = to + params;
-        let pathlen = usize::from(body[tt + 1]) * 2;
-        need(body, tt + 2 + pathlen, "forward_open_path")?;
-        fields.push((
-            "forward_open",
-            Json::object([
-                ("ot_connection_id", le32(body, 2)?.into()),
-                ("to_connection_id", le32(body, 6)?.into()),
-                ("connection_serial", le16(body, 10)?.into()),
-                ("originator_vendor", le16(body, 12)?.into()),
-                ("originator_serial", le32(body, 14)?.into()),
-                ("timeout_multiplier", body[18].into()),
-                ("ot_rpi_us", le32(body, 22)?.into()),
-                (
-                    "ot_parameters",
-                    uint(&body[ot..ot + params], true)?.to_string().into(),
-                ),
-                ("to_rpi_us", le32(body, ot + params)?.into()),
-                (
-                    "to_parameters",
-                    uint(&body[to..to + params], true)?.to_string().into(),
-                ),
-                ("transport_trigger", body[tt].into()),
-                (
-                    "connection_path",
-                    path(&body[tt + 2..tt + 2 + pathlen], base + at + tt + 2, l)?,
-                ),
-            ]),
-        ));
-    } else if response && matches!(service, 0x54 | 0x5b) && b[2] == 0 {
-        need(b, at + 26, "forward_open_reply")?;
-        fields.push((
-            "forward_open_reply",
-            Json::object([
-                ("ot_connection_id", le32(b, at)?.into()),
-                ("to_connection_id", le32(b, at + 4)?.into()),
-                ("connection_serial", le16(b, at + 8)?.into()),
-                ("originator_vendor", le16(b, at + 10)?.into()),
-                ("originator_serial", le32(b, at + 12)?.into()),
-                ("ot_api_us", le32(b, at + 16)?.into()),
-                ("to_api_us", le32(b, at + 20)?.into()),
-            ]),
-        ));
-    } else {
-        fields.push((
-            "service_body_sha256",
-            sha256::hex(&sha256::digest(&b[at..])).into(),
-        ));
-        fields.push(("service_body_complete_semantics", false.into()));
-    }
-    fields.push(("start", base.to_string().into()));
-    fields.push(("end", (base + b.len()).to_string().into()));
-    Ok(Json::Object(fields))
+    let message = Decoder::new(b, base, l)?.message(b, base, None, 0)?;
+    message.encoded_len_bounded(l.output_bytes)?;
+    Ok(message)
 }
+
 pub fn decode(bytes: &EvidenceBytes, l: &Limits) -> Result<Report> {
     let b = bytes.data();
-    need(b, 24, "enip")?;
-    if !matches!(EncapsulationFramer.frame(b), Framing::Unit { length } if length == b.len()) {
+    let mut r = Report::new("enip_cip", bytes, l)?;
+    let mut header = frame::enip(b)?;
+    if header.consumed != b.len() {
         return Err(bad("enip", 2, "length does not match framed unit"));
     }
-    if le32(b, 20)? != 0 {
-        return Err(bad("enip_options", 20, "nonzero reserved options"));
-    }
-    let cmd = le16(b, 0)?;
-    let mut r = Report::new("enip_cip", bytes, l)?;
-    r.u("command", u64::from(cmd), 0..2)?;
-    r.u("session_handle", u64::from(le32(b, 4)?), 4..8)?;
-    r.u("encapsulation_status", u64::from(le32(b, 8)?), 8..12)?;
-    r.add(
-        "sender_context",
-        hex(&b[12..20]),
-        12..20,
-        "encapsulation_context_not_authentication",
-    )?;
-    if cmd == 0x65 {
-        need(b, 28, "register_session")?;
-        r.u("protocol_version", u64::from(le16(b, 24)?), 24..26)?;
-        r.u("options", u64::from(le16(b, 26)?), 26..28)?;
-        return Ok(r);
-    }
-    if ![0x6f, 0x70].contains(&cmd) {
-        r.note(
-            Status::Unsupported,
-            "enip_management_command_body",
-            24,
-            b.len(),
-        )?;
-        return Ok(r);
-    }
-    need(b, 32, "enip_cpf")?;
-    let count = usize::from(le16(b, 30)?);
-    if count > l.elements {
-        return Err(Error::limit("cpf_items"));
-    }
-    let mut at = 32;
-    for i in 0..count {
-        let item = cpf_item(b, at).map_err(|defect| match defect {
-            CpfDefect::ShortHeader => truncated(b, "u16"),
-            CpfDefect::ShortData { .. } => truncated(b, "cpf_item"),
-        })?;
-        let (ty, n) = (item.type_id, item.data.len());
-        at = item.data.start;
-        let v = match ty {
-            0xa1 if n == 4 => Json::object([("connection_id", le32(b, at)?.into())]),
-            0x8002 if n == 8 => Json::object([
-                ("connection_id", le32(b, at)?.into()),
-                ("sequence", le32(b, at + 4)?.into()),
-            ]),
-            0xb2 => message(&b[at..at + n], at, l)?,
-            0xb1 => {
-                need(&b[..at + n], at + 2, "connected_sequence")?;
-                Json::object(
-                    [
-                        ("connected_sequence", le16(b, at)?.into()),
-                        ("message", message(&b[at + 2..at + n], at + 2, l)?),
-                    ]
-                    .into_iter()
-                    .chain(crate::claims::members(crate::claims::CONNECTION_CONTEXT)),
-                )
-            }
-            _ => Json::object([
-                ("opaque", true.into()),
-                (
-                    "raw_sha256",
-                    sha256::hex(&sha256::digest(&b[at..at + n])).into(),
-                ),
-            ]),
+    r.charge(b.len())?;
+    let table = service::observe(b, &mut header, l, false)?;
+    for field in header.fields {
+        let name = match field.name {
+            "status" => "encapsulation_status",
+            name => name,
         };
+        let basis = match name {
+            "sender_context_sha256" | "interface_data_sha256" | "error_data_sha256" => "sha256",
+            "command_name" | "encapsulation_status_name" | "session_role" | "discovery_role" => {
+                "encapsulation_header"
+            }
+            "encapsulation_items" => "encapsulation_item_order_preserved",
+            "cip_messages" => "cpf_message_count",
+            _ => "wire_unsigned",
+        };
+        r.add(name, field.value, field.start..field.end, basis)?;
+    }
+    for (i, item) in table.into_iter().enumerate() {
         r.add(
             format!("cpf[{i}]"),
-            Json::object([("type", ty.into()), ("data", v)]),
-            at - 4..at + n,
+            Json::object([("type", item.type_id.into()), ("data", item.data)]),
+            item.range,
             "cpf_item_order_preserved",
         )?;
-        at += n;
     }
-    if at != b.len() {
-        r.note(Status::Rejected, "cpf_trailing_bytes", at, b.len())?;
+    for issue in header.issues {
+        r.note(Status::Unsupported, issue, 24, b.len())?;
     }
     Ok(r)
 }

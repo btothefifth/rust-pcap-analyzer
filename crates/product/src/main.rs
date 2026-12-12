@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+mod live;
 use pcap_evidence::cli_options;
 use pcap_evidence_core::{
     cli::{self, usage},
@@ -18,9 +19,27 @@ use std::{
     path::{Path, PathBuf},
     process::ExitCode,
 };
-const HELP:&str="pcap-product 0.2.0\nUSAGE: pcap-product analyze CAPTURE [--profile it-light|it-full|ics-core|ics-full]\n [--format ndjson|tlv] [-o NEW_FILE] [--max-packets N] [--max-output-bytes N]\n [--max-source-bytes N] [--run-id ID] [--window-bytes N] [--include-payload] [--evidence]\n [--strict-checksums] [--overlap reject|first|last] [--allow-port-hints]\n [--dnp3-port N[,N...]] [--modbus-port N[,N...]] [--iec104-port N[,N...]]\n [--register-map FILE [--capture-point NAME] --interpretations NEW_FILE]\n pcap-product registry\n pcap-product --version\nOffline local files only. Full-history reconstruction is NOT claimed.\n";
+const HELP: &str = "pcap-product 0.2.0
+USAGE: pcap-product analyze CAPTURE [--profile it-light|it-full|ics-core|ics-full]
+ [--format ndjson|tlv] [-o NEW_FILE] [--max-packets N] [--max-output-bytes N]
+ [--max-source-bytes N] [--run-id ID]
+ [--window-packets N] [--window-bytes N] [--idle-frames N] [--idle-ns N]
+ [--include-payload] [--evidence]
+ [--strict-checksums] [--overlap reject|first|last] [--allow-port-hints]
+ [--dnp3-port N[,N...]] [--modbus-port N[,N...]] [--iec104-port N[,N...]]
+ [--register-map FILE [--capture-point NAME] --interpretations NEW_FILE]
+ pcap-product live NEW_DIR --allow-live-capture --interface NAME --duration SECONDS
+   (--filter BPF | --all-packets) [--snaplen BYTES] [--buffer-mib N]
+   [--profile PROFILE] [--max-packets N] [--max-source-bytes N] [--max-output-bytes N]
+   [--window-packets N] [--window-bytes N] [--idle-frames N] [--idle-ns N]
+   [--strict-checksums]
+ pcap-product registry
+ pcap-product --version
+Live mode requires a local dumpcap installation. Full-history reconstruction is NOT claimed.
+";
 struct Args {
-    input: PathBuf,
+    path: PathBuf,
+    live: Option<live::Options>,
     output: Option<PathBuf>,
     profile: String,
     format: EventFormat,
@@ -32,16 +51,19 @@ struct Args {
     interpretations: Option<PathBuf>,
 }
 fn args(v: &[String]) -> Result<Args> {
-    if v.len() < 2 || v[0] != "analyze" {
-        return Err(usage("expected analyze CAPTURE; see --help"));
+    if v.len() < 2 || !matches!(v[0].as_str(), "analyze" | "live") {
+        return Err(usage(
+            "expected analyze CAPTURE or live NEW_DIR; see --help",
+        ));
     }
     let mut a = Args {
-        input: PathBuf::from(&v[1]),
+        path: PathBuf::from(&v[1]),
+        live: (v[0] == "live").then(live::Options::default),
         output: None,
         profile: "ics-full".into(),
         format: EventFormat::Ndjson,
         run: "analysis".into(),
-        max_packets: u64::MAX,
+        max_packets: if v[0] == "live" { 100_000 } else { u64::MAX },
         // AD-9: no default above 1 GiB; `--max-output-bytes` raises it.
         max_output: 1024 * 1024 * 1024,
         c: StreamConfig::default(),
@@ -61,10 +83,11 @@ fn args(v: &[String]) -> Result<Args> {
         if !first && !cli_options::REPEATABLE.contains(&flag) {
             return Err(usage("duplicate option"));
         }
-        let switch = matches!(
-            flag,
-            "--include-payload" | "--evidence" | "--strict-checksums" | "--allow-port-hints"
-        );
+        let switch = (a.live.is_some() && matches!(flag, "--allow-live-capture" | "--all-packets"))
+            || matches!(
+                flag,
+                "--include-payload" | "--evidence" | "--strict-checksums" | "--allow-port-hints"
+            );
         let value = if switch {
             ""
         } else {
@@ -101,13 +124,34 @@ fn args(v: &[String]) -> Result<Args> {
             "--window-bytes" => {
                 a.c.window_payload = value.parse().map_err(|_| usage("invalid window budget"))?
             }
-            _ => return Err(usage("unknown option")),
+            "--window-packets" => {
+                a.c.window_packets = value
+                    .parse()
+                    .map_err(|_| usage("invalid window packet budget"))?
+            }
+            "--idle-frames" => {
+                a.c.idle_frames = value
+                    .parse()
+                    .map_err(|_| usage("invalid idle frame budget"))?
+            }
+            "--idle-ns" => {
+                a.c.base.idle_timeout_ns =
+                    value.parse().map_err(|_| usage("invalid idle timeout"))?
+            }
+            _ => a
+                .live
+                .as_mut()
+                .ok_or_else(|| usage("unknown option"))?
+                .set(flag, value)?,
         }
     }
     if a.max_packets == 0 || a.max_output == 0 {
         return Err(usage("invalid budget"));
     }
     a.c.validate()?;
+    if let Some(live) = &a.live {
+        live.validate(&a)?;
+    }
     if a.overlay.register_map.is_some() != a.interpretations.is_some() {
         return Err(usage(
             "--register-map and --interpretations must be used together",
@@ -117,7 +161,7 @@ fn args(v: &[String]) -> Result<Args> {
     Ok(a)
 }
 fn analyze(a: &Args, w: &mut dyn Write) -> Result<Option<String>> {
-    let input = File::open(&a.input)?;
+    let input = File::open(&a.path)?;
     if !input.metadata()?.is_file() {
         return Err(usage("capture must be a regular file"));
     }
@@ -218,13 +262,17 @@ fn main() -> ExitCode {
                 ("feature", p.feature().into()),
                 ("enabled", p.compiled().into()),
                 ("transport", p.transport().into()),
-                ("support", "metadata-only".into())
+                ("support", p.support().into()),
+                ("framing_version", p.decoder_version().into())
             ])))
             .encode()
         );
         return ExitCode::SUCCESS;
     }
-    let result = args(&v).and_then(|a| publish(&a));
+    let result = args(&v).and_then(|a| match &a.live {
+        Some(live) => live.capture(&a),
+        None => publish(&a),
+    });
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => cli::fail(&e),

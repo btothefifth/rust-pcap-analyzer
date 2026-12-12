@@ -1,4 +1,4 @@
-//! The built-in analyzers: DNP3, Modbus, DNS, HTTP/1, TLS, QUIC, DHCP, DHCPv6, SMB2.
+//! Adapters for the built-in stream and datagram analyzers.
 use super::{
     correlate::transaction_event, dnp_workflow, AnalyzerLimits, AnalyzerPlugin, Context,
     CorrelationHint, DatagramAnalyzer, DatagramInput, Deferred, IssueEvidence, Output,
@@ -10,14 +10,15 @@ use crate::{
     malformed, protocols, Error, Result,
 };
 use pcap_evidence_core::{
-    json::Json,
     provenance::EvidenceBytes,
     tcp::{StreamChunk, StreamResult},
     Limits,
 };
 use pcap_evidence_protocols::{
+    dns, http,
     iec104::{self, pairing::Iec104Pairing, ApduFramer, Control as Iec104Control, Iec104Message},
     modbus::{self, mbap, pairing::ModbusPairing, ModbusMessage},
+    tls,
     transaction::{self, Budget, Competitor, Input, Verdict},
     Framer as WireFramer, Framing, ProbeInput, ProbeResult, ProbeStrength, ProbeTransport,
     ProtocolId,
@@ -36,6 +37,7 @@ pub(super) enum Kind {
     Dhcp,
     Dhcpv6,
     Smb,
+    Ntp,
 }
 pub(super) struct Builtin(pub(super) Kind);
 impl Builtin {
@@ -56,6 +58,7 @@ impl Kind {
             Kind::Dhcp => "dhcp",
             Kind::Dhcpv6 => "dhcpv6",
             Kind::Smb => "smb2",
+            Kind::Ntp => "ntp",
         }
     }
 }
@@ -65,60 +68,6 @@ fn matched(protocol: &'static str, examined_bytes: usize) -> ProbeResult {
         strength: ProbeStrength::HeaderStructure,
         examined_bytes,
         reason: "bounded_structural_candidate_not_authenticated_identity",
-    }
-}
-/// An HTTP/1 status line, or a request line that ends in an HTTP/1 version: a
-/// SIP request (`OPTIONS sip:x SIP/2.0`) shares the method but not the version.
-fn http_probe(b: &[u8]) -> ProbeResult {
-    const METHODS: [&[u8]; 9] = [
-        b"GET ",
-        b"POST ",
-        b"HEAD ",
-        b"PUT ",
-        b"DELETE ",
-        b"OPTIONS ",
-        b"CONNECT ",
-        b"TRACE ",
-        b"PATCH ",
-    ];
-    if b.len() < 8 {
-        return ProbeResult::NeedMore { minimum_total: 8 };
-    }
-    if b.starts_with(b"HTTP/1.") {
-        if b.len() < 9 {
-            return ProbeResult::NeedMore { minimum_total: 9 };
-        }
-        return if b.starts_with(b"HTTP/1.0 ") || b.starts_with(b"HTTP/1.1 ") {
-            matched("http1", 9)
-        } else {
-            ProbeResult::NoMatch
-        };
-    }
-    if !METHODS.iter().any(|m| b.starts_with(m)) {
-        return ProbeResult::NoMatch;
-    }
-    // The request line is printable up to its CRLF.
-    let Some(end) = b
-        .iter()
-        .position(|&c| c == b'\r' || !(c == b' ' || c.is_ascii_graphic()))
-    else {
-        return ProbeResult::NeedMore {
-            minimum_total: b.len() + 1,
-        };
-    };
-    if b[end] != b'\r' {
-        return ProbeResult::NoMatch;
-    }
-    if b.len() < end + 2 {
-        return ProbeResult::NeedMore {
-            minimum_total: end + 2,
-        };
-    }
-    let line = &b[..end];
-    if b[end + 1] == b'\n' && (line.ends_with(b" HTTP/1.0") || line.ends_with(b" HTTP/1.1")) {
-        matched("http1", end + 2)
-    } else {
-        ProbeResult::NoMatch
     }
 }
 impl ProtocolDetector for Builtin {
@@ -132,81 +81,19 @@ impl ProtocolDetector for Builtin {
             Kind::Dnp3 => ProtocolId::Dnp3.detect(i),
             Kind::Modbus => ProtocolId::Modbus.detect(i),
             Kind::Iec104 => ProtocolId::Iec104.detect(i),
-            Kind::Dns => {
-                let (body, n) = if tcp {
-                    if b.len() < 2 {
-                        return ProbeResult::NeedMore { minimum_total: 2 };
-                    }
-                    let n = usize::from(protocols::be16(b, 0));
-                    if n < 12 {
-                        return ProbeResult::NoMatch;
-                    }
-                    if b.len() < n + 2 {
-                        return ProbeResult::NeedMore {
-                            minimum_total: n + 2,
-                        };
-                    }
-                    (&b[2..2 + n], n + 2)
-                } else {
-                    (b, b.len())
-                };
-                if body.len() < 12 {
-                    return ProbeResult::NeedMore {
-                        minimum_total: if tcp { 14 } else { 12 },
-                    };
-                }
-                if body[3] & 0x40 != 0 || (body[2] & 0x78) > 0x30 {
-                    return ProbeResult::NoMatch;
-                }
-                if protocols::dns(body).is_ok() {
-                    matched("dns", n)
-                } else {
-                    ProbeResult::NoMatch
-                }
-            }
-            Kind::Http => {
-                if !tcp {
-                    return ProbeResult::NoMatch;
-                }
-                http_probe(b)
-            }
-            Kind::Tls => {
-                if !tcp {
-                    return ProbeResult::NoMatch;
-                }
-                if b.len() < 5 {
-                    return ProbeResult::NeedMore { minimum_total: 5 };
-                }
-                let n = protocols::be16(b, 3);
-                if (20..=24).contains(&b[0]) && b[1] == 3 && b[2] <= 4 && n <= 18432 {
-                    matched("tls", 5)
-                } else {
-                    ProbeResult::NoMatch
-                }
-            }
-            Kind::Quic => {
-                if !tcp && protocols::quic(b).is_ok() {
-                    matched("quic", b.len().min(47))
-                } else {
-                    ProbeResult::NoMatch
-                }
-            }
+            Kind::Dns => dns::probe(i),
+            Kind::Ntp => pcap_evidence_protocols::ntp::probe(i),
+            Kind::Http => http::probe(i),
+            Kind::Tls => tls::probe(i),
+            Kind::Quic => pcap_evidence_protocols::quic::probe(i),
             Kind::Dhcp => {
-                if !tcp && b.len() >= 240 && protocols::dhcp(b).is_ok() {
-                    matched("dhcp", b.len())
+                if !tcp && pcap_evidence_protocols::dhcp::v4_header(b) {
+                    matched("dhcp", 240)
                 } else {
                     ProbeResult::NoMatch
                 }
             }
-            Kind::Dhcpv6 => {
-                // Require at least one option. Small type/transaction fields alone
-                // are far too weak a discriminator for arbitrary UDP payloads.
-                if !tcp && b.len() >= 8 && protocols::dhcpv6(b).is_ok() {
-                    matched("dhcpv6", b.len())
-                } else {
-                    ProbeResult::NoMatch
-                }
-            }
+            Kind::Dhcpv6 => pcap_evidence_protocols::dhcp::probe_v6(i),
             Kind::Smb => {
                 if !tcp || b.len() < 8 || b[0] != 0 {
                     return ProbeResult::NoMatch;
@@ -238,14 +125,15 @@ impl AnalyzerPlugin for Builtin {
                 limits,
                 work: 0,
                 http_done: false,
-                handshake: EvidenceBytes::default(),
+                http_response: None,
+                hellos: CleartextHellos::default(),
             })),
             _ => None,
         }
     }
     fn datagram(&self, limits: AnalyzerLimits) -> Option<Box<dyn DatagramAnalyzer>> {
         match self.0 {
-            Kind::Dnp3 | Kind::Dns | Kind::Quic | Kind::Dhcp | Kind::Dhcpv6 => {
+            Kind::Dnp3 | Kind::Dns | Kind::Quic | Kind::Dhcp | Kind::Dhcpv6 | Kind::Ntp => {
                 Some(Box::new(UdpBuiltin {
                     kind: self.0,
                     limits,
@@ -486,6 +374,20 @@ impl DatagramAnalyzer for UdpBuiltin {
         match self.kind {
             Kind::Dnp3 => decode_dnp(b, 0, false, out, &self.limits),
             Kind::Dns => emit_dns(b, None, out),
+            Kind::Ntp => {
+                let packet = pcap_evidence_protocols::ntp::decode(b.data())?;
+                let hint = packet.exchange_key().map(|key| CorrelationHint {
+                    key: format!("{key:016x}"),
+                    role: if packet.mode() == 3 {
+                        Role::Request
+                    } else {
+                        Role::Response
+                    },
+                    compatibility: String::new(),
+                });
+                out.message("ntp", b, None, packet.json(), hint, true)?;
+                Ok(())
+            }
             Kind::Quic => {
                 out.message("quic", b, None, protocols::quic(b.data())?, None, true)?;
                 Ok(())
@@ -506,12 +408,29 @@ impl DatagramAnalyzer for UdpBuiltin {
     }
 }
 fn emit_dns(raw: &EvidenceBytes, range: Option<(i64, i64)>, out: &mut Output<'_>) -> Result<()> {
-    let d = protocols::dns(raw.data())?;
-    let hint = if d.truncated || d.questions.is_empty() {
+    // Once the frame boundary is known a malformed body is local to that
+    // message. Its issue must neither absorb nor discard coalesced siblings.
+    let decoded = match dns::decode(raw.data()) {
+        Ok(message) => message,
+        Err(error) if error.code == crate::ErrorCode::ProtocolFraming => {
+            return out.error_issue("dns", &error, raw);
+        }
+        Err(error) => return Err(error),
+    };
+    let d = protocols::DnsMessage::from(&decoded);
+    let complete = !d.truncated && !decoded.invalid_question_count();
+    let hint = if d.truncated || d.questions.is_empty() || decoded.opcode() != 0 {
         None
     } else {
-        Some(CorrelationHint {
-            key: protocols::dns_key(&d),
+        let key = protocols::dns_key(&d);
+        // Preserve the plugin's fixed key bound even for malformed
+        // multi-question queries, scoped to this frame's evidence.
+        if key.len() > super::MAX_HINT_BYTES {
+            let error = malformed("correlation_hint", "DNS key exceeds plugin limit");
+            return out.error_issue("dns", &error, raw);
+        }
+        complete.then_some(CorrelationHint {
+            key,
             role: if d.response {
                 Role::Response
             } else {
@@ -520,9 +439,110 @@ fn emit_dns(raw: &EvidenceBytes, range: Option<(i64, i64)>, out: &mut Output<'_>
             compatibility: String::new(),
         })
     };
-    out.message("dns", raw, range, d.metadata, hint, !d.truncated)?;
+    out.message("dns", raw, range, d.metadata, hint, complete)?;
     Ok(())
 }
+
+/// One direction within one contiguous run. Retain handshake fragments with
+/// their source spans, leaving the intervening TLS record headers out.
+#[derive(Default)]
+struct CleartextHellos {
+    pending: EvidenceBytes,
+    opaque: bool,
+}
+
+impl CleartextHellos {
+    fn stop(&mut self) {
+        self.pending = EvidenceBytes::default();
+        self.opaque = true;
+    }
+
+    fn record(
+        &mut self,
+        record: tls::RecordHeader,
+        raw: &EvidenceBytes,
+        limit: usize,
+        out: &mut Output<'_>,
+    ) -> Result<()> {
+        if self.opaque {
+            return Ok(());
+        }
+        if record.kind != tls::RecordType::Handshake {
+            if !self.pending.is_empty() {
+                out.issue(
+                    "tls",
+                    "non_handshake_record_interrupts_incomplete_handshake",
+                    &self.pending,
+                )?;
+                self.stop();
+            }
+            // A TLS 1.2 protected record can still use type Handshake.
+            // With no association state, even a compatibility CCS is a cut.
+            if matches!(
+                record.kind,
+                tls::RecordType::ChangeCipherSpec | tls::RecordType::ApplicationData
+            ) {
+                self.stop();
+            }
+            return Ok(());
+        }
+        if let Err(error) = record.check_plaintext_handshake() {
+            out.error_issue("tls", &error, raw)?;
+            if !self.pending.is_empty() {
+                out.issue(
+                    "tls",
+                    "invalid_record_interrupts_incomplete_handshake",
+                    &self.pending,
+                )?;
+            }
+            self.stop();
+            return Ok(());
+        }
+
+        self.pending
+            .append(&raw.slice(tls::RECORD_HEADER..raw.len())?, limit)?;
+        let mut used = 0;
+        while let Some(size) = tls::handshake_size(&self.pending.data()[used..]) {
+            if size > limit {
+                let tail = self.pending.slice(used..self.pending.len())?;
+                out.issue("tls", "handshake_exceeds_plugin_bytes", &tail)?;
+                self.stop();
+                return Ok(());
+            }
+            if size > self.pending.len() - used {
+                break;
+            }
+            let end = used + size;
+            match tls::handshake_hello(&self.pending.data()[used..end]) {
+                Ok(None) => {}
+                Ok(Some(hello)) => {
+                    let bytes = self.pending.slice(used..end)?;
+                    let ends_cleartext = hello.ends_cleartext();
+                    let aligned = !ends_cleartext || end == self.pending.len();
+                    out.message("tls", &bytes, None, hello.handshake_json(), None, aligned)?;
+                    if ends_cleartext {
+                        if !aligned {
+                            let tail = self.pending.slice(end..self.pending.len())?;
+                            out.issue("tls", "tls13_server_hello_not_record_aligned", &tail)?;
+                        }
+                        self.stop();
+                        return Ok(());
+                    }
+                }
+                Err(error) if error.code == crate::ErrorCode::ProtocolFraming => {
+                    out.error_issue("tls", &error, &self.pending.slice(used..end)?)?;
+                }
+                Err(error) => return Err(error),
+            }
+            used = end;
+        }
+        if used != 0 {
+            self.pending = self.pending.slice(used..self.pending.len())?;
+        }
+        Ok(())
+    }
+}
+
 struct Framer {
     kind: Kind,
     buffer: EvidenceBytes,
@@ -533,7 +553,8 @@ struct Framer {
     limits: AnalyzerLimits,
     work: usize,
     http_done: bool,
-    handshake: EvidenceBytes,
+    http_response: Option<bool>,
+    hellos: CleartextHellos,
 }
 impl Framer {
     fn charge(&mut self, n: usize) -> Result<()> {
@@ -546,56 +567,92 @@ impl Framer {
         }
         Ok(())
     }
+    fn parse_http(&mut self, out: &mut Output<'_>, at_end: bool) -> Result<()> {
+        let mut p = 0;
+        while p < self.buffer.len() && !self.http_done {
+            // Directions are analyzed independently, so no request method can
+            // be assigned to a response from the other stream.
+            let tail = &self.buffer.data()[p..];
+            let message = match http::frame(tail, http::ResponseTo::Unknown) {
+                Ok(Some(message)) => message,
+                Ok(None) => break,
+                Err(error) if error.code == crate::ErrorCode::ProtocolFraming => {
+                    out.error_issue("http1", &error, &self.buffer.slice(p..self.buffer.len())?)?;
+                    self.http_done = true;
+                    break;
+                }
+                Err(error) => return Err(error),
+            };
+            let response = message.header().response();
+            if self
+                .http_response
+                .is_some_and(|previous| response != previous)
+            {
+                out.issue(
+                    "http1",
+                    "http_direction_changed",
+                    &self.buffer.slice(p..self.buffer.len())?,
+                )?;
+                self.http_done = true;
+                break;
+            }
+            self.http_response = Some(response);
+            if message.body() == http::Body::Incomplete && !at_end {
+                break;
+            }
+            let end = p + message.wire_size();
+            let raw = self.buffer.slice(p..end)?;
+            if let Some(issue) = message.issue() {
+                if message.body() == http::Body::Incomplete {
+                    out.issue("http1", issue, &self.buffer.slice(p..self.buffer.len())?)?;
+                } else {
+                    out.issue("http1", issue, &raw)?;
+                }
+            }
+            // push has already checked the input extent and contiguity.
+            out.message(
+                "http1",
+                &raw,
+                Some((self.offset + p as i64, self.offset + end as i64)),
+                message.json(),
+                None,
+                message.issue().is_none(),
+            )?;
+            p = end;
+            self.http_done = message.terminal();
+        }
+        if self.http_done {
+            self.buffer = EvidenceBytes::default();
+        } else if p != 0 {
+            self.buffer = self.buffer.slice(p..self.buffer.len())?;
+            self.offset += p as i64;
+        }
+        Ok(())
+    }
     fn parse(&mut self, out: &mut Output<'_>) -> Result<()> {
         if matches!(self.kind, Kind::Dnp3) {
             return Ok(());
         }
         if matches!(self.kind, Kind::Http) {
-            if self.http_done {
-                self.buffer = EvidenceBytes::default();
-                return Ok(());
-            }
-            if !self.buffer.data().windows(4).any(|w| w == b"\r\n\r\n") {
-                return Ok(());
-            }
-            let (metadata, n) = protocols::http_header(self.buffer.data())?;
-            let raw = self.buffer.slice(0..n)?;
-            let ambiguous = match &metadata {
-                Json::Object(fields) => fields
-                    .iter()
-                    .any(|(key, value)| *key == "framing_ambiguous" && *value == Json::Bool(true)),
-                _ => false,
-            };
-            if ambiguous {
-                out.issue("http1", "ambiguous_http_message_framing", &raw)?;
-            }
-            out.message(
-                "http1",
-                &raw,
-                Some((self.offset, self.offset + n as i64)),
-                metadata,
-                None,
-                !ambiguous,
-            )?;
-            // Deliberately do not mistake opaque/chunked body bytes for requests.
-            self.http_done = true;
-            self.buffer = EvidenceBytes::default();
-            return Ok(());
+            return self.parse_http(out, false);
         }
         let mut p = 0usize;
         while p < self.buffer.len() {
             let b = &self.buffer.data()[p..];
             let (header, n): (usize, usize) = match self.kind {
-                Kind::Dns => {
-                    if b.len() < 2 {
+                Kind::Dns => match dns::TcpFramer.frame(b) {
+                    Framing::NeedMore { .. } if b.len() < dns::TCP_PREFIX => break,
+                    Framing::Invalid(error) => {
+                        let tail = self.buffer.slice(p..self.buffer.len())?;
+                        out.error_issue("dns", &error, &tail)?;
+                        p = self.buffer.len();
                         break;
                     }
-                    let n = usize::from(protocols::be16(b, 0));
-                    if n < 12 {
-                        return Err(malformed("dns_tcp", "short message length"));
+                    Framing::NeedMore {
+                        minimum_total: length,
                     }
-                    (2, n)
-                }
+                    | Framing::Unit { length } => (dns::TCP_PREFIX, length - dns::TCP_PREFIX),
+                },
                 Kind::Modbus => match mbap::frame(b) {
                     Framing::NeedMore { .. } if b.len() < mbap::HEADER_LEN => break,
                     Framing::Invalid(_) => return Err(malformed("modbus", "invalid MBAP framing")),
@@ -612,14 +669,18 @@ impl Framer {
                     Framing::Unit { length: n } => (0, n),
                 },
                 Kind::Tls => {
-                    if b.len() < 5 {
+                    if b.len() < tls::RECORD_HEADER {
                         break;
                     }
-                    let n = usize::from(protocols::be16(b, 3));
-                    if !(20..=24).contains(&b[0]) || b[1] != 3 || b[2] > 4 || n > 18432 {
-                        return Err(malformed("tls", "invalid record header"));
+                    match tls::RecordHeader::read(b) {
+                        Ok(record) => (0, record.wire_size()),
+                        Err(error) => {
+                            let tail = self.buffer.slice(p..self.buffer.len())?;
+                            out.error_issue("tls", &error, &tail)?;
+                            p = self.buffer.len();
+                            break;
+                        }
                     }
-                    (0, 5 + n)
                 }
                 Kind::Smb => {
                     if b.len() < 4 {
@@ -691,65 +752,21 @@ impl Framer {
                     )?;
                 }
                 Kind::Tls => {
-                    let bytes = raw.data();
+                    let record = tls::RecordHeader::read(raw.data())?;
                     out.message(
                         "tls",
                         &raw,
                         range,
                         Message::TlsRecord(TlsRecord {
-                            record_type: bytes[0],
-                            legacy_record_version: protocols::be16(bytes, 1),
-                            record_length: protocols::be16(bytes, 3),
+                            record_type: record.kind as u8,
+                            legacy_record_version: record.legacy_version,
+                            record_length: record.length,
                         }),
                         None,
                         true,
                     )?;
-                    if bytes[0] == 22 {
-                        self.handshake
-                            .append(&raw.slice(5..raw.len())?, self.limits.max_buffer_bytes)?;
-                        let mut used = 0;
-                        while self.handshake.len() - used >= 4 {
-                            let h = &self.handshake.data()[used..];
-                            let length = (usize::from(h[1]) << 16)
-                                | (usize::from(h[2]) << 8)
-                                | usize::from(h[3]);
-                            if length + 4 > self.limits.max_buffer_bytes {
-                                out.issue(
-                                    "tls",
-                                    "handshake_exceeds_plugin_bytes",
-                                    &self.handshake,
-                                )?;
-                                self.handshake = EvidenceBytes::default();
-                                used = 0;
-                                break;
-                            }
-                            if h.len() < length + 4 {
-                                break;
-                            }
-                            if h[0] == 1 {
-                                let hello = self.handshake.slice(used..used + length + 4)?;
-                                out.message(
-                                    "tls",
-                                    &hello,
-                                    None,
-                                    protocols::tls_client_hello(&hello.data()[4..])?,
-                                    None,
-                                    true,
-                                )?;
-                            }
-                            used += length + 4;
-                        }
-                        if used > 0 {
-                            self.handshake = self.handshake.slice(used..self.handshake.len())?;
-                        }
-                    } else if !self.handshake.is_empty() {
-                        out.issue(
-                            "tls",
-                            "non_handshake_record_interrupts_incomplete_handshake",
-                            &self.handshake,
-                        )?;
-                        self.handshake = EvidenceBytes::default();
-                    }
+                    self.hellos
+                        .record(record, &raw, self.limits.max_buffer_bytes, out)?;
                 }
                 _ => {}
             }
@@ -777,6 +794,9 @@ impl StreamAnalyzer for Framer {
             return Ok(());
         }
         let new_run = self.next != Some(input.offset);
+        if new_run && self.buffer.is_empty() && !self.hellos.pending.is_empty() {
+            self.gap("noncontiguous_plugin_input", out)?;
+        }
         if self.buffer.is_empty() {
             self.offset = input.offset;
             if !matches!(self.kind, Kind::Modbus) {
@@ -804,11 +824,16 @@ impl StreamAnalyzer for Framer {
     fn gap(&mut self, reason: &str, out: &mut Output<'_>) -> Result<()> {
         self.finish(out)?;
         self.http_done = false;
+        self.http_response = None;
+        self.hellos = CleartextHellos::default();
         self.boundary = false;
         self.next = None;
         out.issue(Builtin(self.kind).name(), reason, &EvidenceBytes::default())
     }
     fn finish(&mut self, out: &mut Output<'_>) -> Result<()> {
+        if matches!(self.kind, Kind::Http) && !self.buffer.is_empty() {
+            self.parse_http(out, true)?;
+        }
         if matches!(self.kind, Kind::Dnp3) && !self.buffer.is_empty() {
             decode_dnp(&self.buffer, self.offset, self.boundary, out, &self.limits)?;
             self.buffer = EvidenceBytes::default();
@@ -845,18 +870,18 @@ impl StreamAnalyzer for Framer {
             )?;
             self.buffer = EvidenceBytes::default();
         }
-        if !self.handshake.is_empty() {
+        if !self.hellos.pending.is_empty() {
             out.issue(
                 "tls",
                 "incomplete_handshake_at_gap_or_window_end",
-                &self.handshake,
+                &self.hellos.pending,
             )?;
-            self.handshake = EvidenceBytes::default();
+            self.hellos.pending = EvidenceBytes::default();
         }
         Ok(())
     }
     fn retained_bytes(&self) -> usize {
-        self.buffer.len() + self.handshake.len()
+        self.buffer.len() + self.hellos.pending.len()
     }
 }
 /// The configured native limits, narrowed to the analyzer's byte and message
@@ -1125,7 +1150,12 @@ mod tests {
     use super::*;
 
     fn is_http(bytes: &[u8]) -> Option<bool> {
-        match http_probe(bytes) {
+        match http::probe(&ProbeInput {
+            transport: ProbeTransport::Tcp,
+            source_port: 8000,
+            destination_port: 8001,
+            prefix: bytes,
+        }) {
             ProbeResult::Match { .. } => Some(true),
             ProbeResult::NoMatch => Some(false),
             _ => None,

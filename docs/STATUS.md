@@ -7,6 +7,16 @@ and what is not done. Dated reviews and receipts from earlier work are in
 The [product roadmap](product/product-strategy-and-local-first-roadmap.pdf)
 sets out the intended workflow. This page records its current limits.
 
+## Capture and protocol scope
+
+[Live recording](product/LIVE_CAPTURE.md) uses an optional provider and
+the ordinary event stream. [Network services](streaming/NETWORK_SERVICES.md),
+[DNS](streaming/DNS.md), [HTTP/1](streaming/HTTP.md), [TLS](streaming/TLS.md)
+and the [product field profiles](product/PROTOCOLS.md) describe the wire
+subsets. A registry entry, a successful fixture or an external decoder
+comparison does not certify a complete standard. See the
+[protocol matrix](PROTOCOL_MATRIX.md) for which readers run on which path.
+
 ## What works
 
 Checked by `python3 scripts/check.py full` on the current tree (see
@@ -130,8 +140,11 @@ session across native exports and a local Arkime Viewer. A larger mixed
 replay covered 200,266 packets, 961 native sessions and 1,019 Viewer
 documents. The [rotating-file rehearsal](product/ROTATION_REHEARSAL.md)
 measured seal-to-search delay and backlog recovery through a restart.
-The Linux
-acquisition helper has a denial test. Live throughput remains unmeasured.
+The [live recorder](product/LIVE_CAPTURE.md) passed an isolated Linux loopback
+check. DNS and a Modbus read mapping were visible before the receipt. Saved
+events matched offline replay byte for byte and the session index reopened.
+This is separate from the standalone C helper's denial test and from a
+sustained capture rate measurement.
 
 **Fuzzing.** All 18 libFuzzer targets ran for one hour each with
 AddressSanitizer, debug assertions and overflow checks: 1.02 billion inputs,
@@ -395,8 +408,9 @@ arithmetic assumes independent chains and needs a parallel measurement.
   Larger captures need `pcap-stream` or `pcap-product`.
 - The gate has only been run on Linux x86-64. Windows and macOS are untested
   since the workspace change.
-- Live capture is limited to the Linux helper in `crates/product/live/`, and
-  only its denial path is tested.
+- Live input uses a single dumpcap source for a finite run. Production
+  interface loss, continuous rotation, worker distribution and operation
+  on macOS and Windows have not been qualified.
 - The [desktop workflow](product/INVESTIGATOR.md) passed a headed Chrome
   159 browser-to-server test on KDE Plasma with Wayland. Human usability, assistive technologies
   and other browsers still need evaluation.

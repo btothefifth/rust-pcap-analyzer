@@ -2,8 +2,12 @@
 
 mod contracts;
 mod decoder_bounds;
+mod dns_fields;
 mod event_payloads;
 mod exit_status;
+mod http_fields;
+mod network_services;
 mod parity;
 mod semantic_pipeline;
+mod tls_fields;
 mod wire_scopes;

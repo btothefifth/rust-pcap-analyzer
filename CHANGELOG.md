@@ -2,6 +2,12 @@
 
 ## Unreleased — workspace refactor and cleanup
 
+- Added [finite live capture](docs/product/LIVE_CAPTURE.md) through dumpcap,
+  retaining PCAPNG, provisional events and a final replay receipt.
+- Added NTP, LLDP, IPFIX and MQTT, expanded DNS, HTTP/1, TLS, DHCP and QUIC
+  and added typed industrial, SNMP and NetFlow fields. See the
+  [versioned field carriers](docs/product/SERVICE_FIELDS.md) and
+  [protocol profiles](docs/product/PROTOCOLS.md).
 - Combined range index verification during pinned selection and reduced
   resident sort slot sizes while retaining spill thresholds.
 - Added [host question adapters](docs/product/QUESTIONS.md), a

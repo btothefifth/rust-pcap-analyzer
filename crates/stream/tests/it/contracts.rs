@@ -511,7 +511,7 @@ fn dhcp_cookie_required() {
     assert!(protocols::dhcp(&vec![0; 240]).is_err());
 }
 #[test]
-fn dhcpv6_relay_is_explicitly_unsupported() {
+fn dhcpv6_short_relay_header_is_rejected() {
     assert!(protocols::dhcpv6(&[12, 0, 0, 0, 0, 0, 0, 0]).is_err());
 }
 #[test]

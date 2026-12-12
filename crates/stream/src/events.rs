@@ -446,21 +446,27 @@ pub struct NdjsonSink<W: Write> {
     failed: bool,
     scratch: String,
 }
+/// Check identity and framing constraints before allocating an output.
+pub fn validate_ndjson(run_id: &str, limit: usize) -> Result<()> {
+    if run_id.is_empty()
+        || run_id.len() > 128
+        || run_id.chars().any(char::is_control)
+        || limit < 1024
+    {
+        return Err(Error::new(
+            ErrorCode::Usage,
+            0,
+            "event_sink",
+            "invalid run ID or event budget",
+        ));
+    }
+    Ok(())
+}
+
 impl<W: Write> NdjsonSink<W> {
     pub fn new(writer: W, run_id: impl Into<String>, limit: usize) -> Result<Self> {
         let run_id = run_id.into();
-        if run_id.is_empty()
-            || run_id.len() > 128
-            || run_id.chars().any(char::is_control)
-            || limit < 1024
-        {
-            return Err(Error::new(
-                ErrorCode::Usage,
-                0,
-                "event_sink",
-                "invalid run ID or event budget",
-            ));
-        }
+        validate_ndjson(&run_id, limit)?;
         Ok(Self {
             writer,
             run_id,
@@ -470,6 +476,10 @@ impl<W: Write> NdjsonSink<W> {
             failed: false,
             scratch: String::new(),
         })
+    }
+    /// Digest of the last fully written event, or zeroes before the first event.
+    pub fn chain_tip(&self) -> [u8; 32] {
+        self.previous
     }
     pub fn finish(mut self) -> Result<W> {
         if self.failed {

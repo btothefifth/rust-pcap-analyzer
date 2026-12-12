@@ -1,0 +1,209 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:pcap-evidence.product-framing.v3",
+  "title": "Structured service fields, product-framing/3",
+  "$comment": "Message-relative ranges. Scalar framing fields remain strings. The new service carriers keep ordered observations and device effects remain unverified.",
+  "type": "object",
+  "required": [
+    "protocol",
+    "decoder_version",
+    "support",
+    "consumed",
+    "fields",
+    "field_ranges",
+    "issues",
+    "endpoint_behavior_established",
+    "payload_semantics_complete"
+  ],
+  "properties": {
+    "protocol": {
+      "enum": [
+        "bacnet_ip",
+        "enip_cip",
+        "s7",
+        "snmp",
+        "lldp",
+        "mqtt",
+        "ipfix",
+        "netflow9"
+      ]
+    },
+    "decoder_version": {
+      "const": "product-framing/3"
+    },
+    "support": {
+      "type": "string"
+    },
+    "consumed": {
+      "$ref": "#/$defs/dec"
+    },
+    "fields": {
+      "$comment": "Service records are nested under their field. Ranges remain relative to the beginning of the framed message.",
+      "type": "object",
+      "properties": {
+        "cip_service_observations": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "device_effect_established"
+            ],
+            "properties": {
+              "device_effect_established": {
+                "const": false
+              }
+            }
+          }
+        },
+        "property_value_tags": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "read_access_specifications": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "read_access_results": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "cpf_item_observations": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "encapsulation_items": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "s7_items": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "property_value": {
+          "type": "object"
+        },
+        "segment": {
+          "type": "object"
+        },
+        "segmented_response_accepted": {
+          "type": "boolean"
+        },
+        "negative_ack": {
+          "type": "boolean"
+        },
+        "server": {
+          "type": "boolean"
+        },
+        "snmp_varbinds": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "lldp_tlvs": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "type",
+              "start",
+              "end",
+              "value"
+            ]
+          }
+        },
+        "topic_filters": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "start",
+              "end",
+              "filter_sha256",
+              "options"
+            ]
+          }
+        },
+        "result_codes": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 255
+          },
+          "maxItems": 128
+        },
+        "flow_sets": {
+          "type": "array",
+          "maxItems": 256,
+          "items": {
+            "type": "object",
+            "required": [
+              "id",
+              "kind",
+              "start",
+              "end"
+            ]
+          }
+        }
+      },
+      "additionalProperties": {
+        "type": "string"
+      }
+    },
+    "field_ranges": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "name",
+          "start",
+          "end"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "start": {
+            "$ref": "#/$defs/dec"
+          },
+          "end": {
+            "$ref": "#/$defs/dec"
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "issues": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "endpoint_behavior_established": {
+      "const": false
+    },
+    "payload_semantics_complete": {
+      "const": false
+    }
+  },
+  "$defs": {
+    "dec": {
+      "$comment": "A 64-bit or wider integer (u64, i64, usize, i128): a decimal string.",
+      "type": "string",
+      "pattern": "^-?[0-9]+$"
+    }
+  }
+}

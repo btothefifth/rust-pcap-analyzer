@@ -1,5 +1,7 @@
 //! One integration-test binary for this crate; each file is a module.
 
+#[cfg(feature = "industrial")]
+mod bacnet_fields;
 mod bgp_association;
 mod bgp_attribute_context;
 mod bgp_bmp;
@@ -28,21 +30,41 @@ mod bgp_session_rib_policy;
 mod bgp_state;
 mod bgp_stream_cli;
 mod bgp_wire_grammar;
+mod bounded_events;
+#[cfg(feature = "industrial")]
+mod cip_fields;
 mod continuation_parser;
 mod deep_contracts;
 mod deep_sessions;
 mod depth_cli_arguments;
 mod dnp3_workflow;
+mod dns_fields;
 mod exit_status;
 mod extensions;
+#[cfg(feature = "standard")]
+mod flow_fields;
 mod framing;
 mod framing_stream;
+#[cfg(feature = "industrial-full")]
+mod industrial_fields;
 mod link_hook;
+#[cfg(feature = "standard")]
+mod lldp_fields;
+#[cfg(feature = "extensions")]
+mod mqtt_fields;
+#[cfg(feature = "industrial-full")]
+mod opcua_fields;
+#[cfg(feature = "industrial-full")]
+mod opcua_stream;
 mod overlay;
 mod pcap_depth_cli;
 mod protocol_matrix;
 mod refusal;
 mod rendered_claims;
 mod research_properties;
+#[cfg(feature = "industrial-full")]
+mod s7_fields;
 mod service_fields;
+#[cfg(feature = "extensions")]
+mod snmp_fields;
 mod source_budget;

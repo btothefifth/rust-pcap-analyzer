@@ -372,7 +372,12 @@ pub fn envelope_uint(b: &[u8], e: &Element) -> Result<u64> {
 }
 /// ASN.1 OBJECT IDENTIFIER, including a multi-octet first subidentifier.
 pub fn oid(b: &[u8]) -> Result<Vec<u64>> {
-    if b.is_empty() || b.len() > 128 {
+    oid_bounded(b, 128)
+}
+/// Decode an OID with the caller's protocol-specific encoded size bound.
+/// Some profiles separately limit the number and width of decoded arcs.
+pub(crate) fn oid_bounded(b: &[u8], byte_limit: usize) -> Result<Vec<u64>> {
+    if b.is_empty() || b.len() > byte_limit {
         return Err(bad("oid", 0, "invalid OID size"));
     }
     let mut values = Vec::new();

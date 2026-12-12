@@ -6,7 +6,7 @@ pub use pcap_evidence_protocols::framing::{Field, Frame, MAX_FRAME};
 use pcap_evidence_protocols::it::{self, TextProtocol};
 use pcap_evidence_protocols::{bacnet, cip, fieldbus, iec61850, industrial, iso, opcua, stp};
 
-/// The claims of a product framing object (`product-framing/2`): a frame is
+/// The claims of a product framing object: a frame is
 /// what the wire carried, not the endpoint's behavior or the payload's meaning.
 pub const FRAMING_CLAIMS: pcap_evidence_core::claims::Claims = &[
     ("endpoint_behavior_established", false),
@@ -16,8 +16,10 @@ pub const FRAMING_CLAIMS: pcap_evidence_core::claims::Claims = &[
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Protocol {
     Netflow9,
+    Ipfix,
     Bgp,
     Snmp,
+    Mqtt,
     Ftp,
     Tftp,
     Pop3,
@@ -44,6 +46,7 @@ pub enum Protocol {
     Profinet,
     Powerlink,
     Stp,
+    Lldp,
 }
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Decoded {
@@ -74,7 +77,7 @@ impl Decoded {
         Json::object(
             [
                 ("protocol", self.protocol.name().into()),
-                ("decoder_version", "product-framing/2".into()),
+                ("decoder_version", self.protocol.decoder_version().into()),
                 ("support", self.support.into()),
                 ("consumed", self.consumed.to_string().into()),
                 (
@@ -104,8 +107,10 @@ impl Decoded {
 impl Protocol {
     pub const ALL: &'static [Self] = &[
         Self::Netflow9,
+        Self::Ipfix,
         Self::Bgp,
         Self::Snmp,
+        Self::Mqtt,
         Self::Ftp,
         Self::Tftp,
         Self::Pop3,
@@ -132,12 +137,15 @@ impl Protocol {
         Self::Profinet,
         Self::Powerlink,
         Self::Stp,
+        Self::Lldp,
     ];
     pub fn name(self) -> &'static str {
         match self {
             Self::Netflow9 => "netflow9",
+            Self::Ipfix => "ipfix",
             Self::Bgp => "bgp",
             Self::Snmp => "snmp",
+            Self::Mqtt => "mqtt",
             Self::Ftp => "ftp",
             Self::Tftp => "tftp",
             Self::Pop3 => "pop3",
@@ -164,13 +172,50 @@ impl Protocol {
             Self::Profinet => "profinet_rt",
             Self::Powerlink => "powerlink",
             Self::Stp => "stp",
+            Self::Lldp => "lldp",
+        }
+    }
+    /// The structured field schema is selected by family, even when this
+    /// particular message exposes only the outer envelope.
+    pub fn decoder_version(self) -> &'static str {
+        match self {
+            Self::Netflow9
+            | Self::Ipfix
+            | Self::BacnetIp
+            | Self::Enip
+            | Self::S7
+            | Self::Snmp
+            | Self::Mqtt
+            | Self::Lldp => "product-framing/3",
+            _ => "product-framing/2",
+        }
+    }
+    /// Maximum implemented support. Each message reports what it decoded.
+    pub fn support(self) -> &'static str {
+        match self {
+            Self::BacnetIp
+            | Self::Enip
+            | Self::S7
+            | Self::Snmp
+            | Self::Mqtt
+            | Self::OpcUa
+            | Self::Netflow9
+            | Self::Ipfix
+            | Self::Lldp
+            | Self::HartIp
+            | Self::FinsUdp
+            | Self::FinsTcp
+            | Self::Ads
+            | Self::Melsec => "implemented-partial",
+            _ => "metadata-only",
         }
     }
     pub fn feature(self) -> &'static str {
         match self {
-            Self::Netflow9 | Self::Stp => "standard",
+            Self::Netflow9 | Self::Ipfix | Self::Stp | Self::Lldp => "standard",
             Self::Bgp
             | Self::Snmp
+            | Self::Mqtt
             | Self::Ftp
             | Self::Tftp
             | Self::Pop3
@@ -198,7 +243,9 @@ impl Protocol {
     }
     pub fn transport(self) -> &'static str {
         match self {
+            Self::Enip => "tcp, udp",
             Self::Netflow9
+            | Self::Ipfix
             | Self::Snmp
             | Self::Tftp
             | Self::Rtp
@@ -210,7 +257,8 @@ impl Protocol {
             | Self::Ethercat
             | Self::Profinet
             | Self::Powerlink
-            | Self::Stp => "link",
+            | Self::Stp
+            | Self::Lldp => "link",
             _ => "tcp",
         }
     }
@@ -226,8 +274,10 @@ impl Protocol {
         common::admit(bytes)?;
         let mut value = match self {
             Self::Netflow9 => it::netflow(bytes),
+            Self::Ipfix => it::ipfix(bytes),
             Self::Bgp => it::bgp(bytes),
             Self::Snmp => it::snmp(bytes),
+            Self::Mqtt => pcap_evidence_protocols::mqtt::Direction::default().decode(bytes),
             Self::Ftp => it::text_protocol(TextProtocol::Ftp, bytes),
             Self::Pop3 => it::text_protocol(TextProtocol::Pop3, bytes),
             Self::Imap => it::text_protocol(TextProtocol::Imap, bytes),
@@ -237,6 +287,7 @@ impl Protocol {
             Self::Rtp => it::rtp(bytes),
             Self::Pptp => it::pptp(bytes),
             Self::Stp => stp::frame::stp(bytes),
+            Self::Lldp => pcap_evidence_protocols::lldp::decode(bytes),
             Self::BacnetIp => bacnet::frame::bacnet_ip(bytes),
             Self::BacnetMstp => bacnet::frame::mstp(bytes),
             Self::Enip => cip::frame::enip(bytes),
@@ -260,6 +311,9 @@ impl Protocol {
             Self::Enip => cip::service::extend_enip(bytes, &mut value)?,
             _ => {}
         }
+        self.checked(bytes, value)
+    }
+    pub(crate) fn checked(self, bytes: &[u8], value: Frame) -> Result<Decoded> {
         if value.consumed == 0
             || value.consumed > bytes.len()
             || value

@@ -42,16 +42,15 @@ endpoint-authoritative cross-APDU file transfer, Group 70 authentication and
 secure file semantics, live, scale, fuzz, external-corpus and normative
 qualification are not claimed.
 
-Entries below are **metadata-only source implementations, not native-qualified
-full protocol implementations**. Each is independent of external parser
-libraries. The decoders are in `crates/protocols/src/`, dispatched from
-`crates/product/src/protocols/`; supplemental L2 admission is in
-`crates/product/src/layer.rs`. Runtime recognition can remain ambiguous. A separate,
-deeper observer is documented in
-[DEPTH_CONTRACT.md](DEPTH_CONTRACT.md) and is opt-in; it does not upgrade these
-rows to full protocol support.
+The table lists implemented wire subsets. [Service fields](SERVICE_FIELDS.md)
+defines versioned framing output and the distinction between metadata and
+partial service decoding. The readers live in `crates/protocols/src/` and
+the product dispatchers in `crates/product/src/`. The [depth observer](DEPTH_CONTRACT.md)
+is opt-in. Recognition can remain ambiguous.
 
-The inherited engine provides the [Modbus/TCP profile](MODBUS_TCP.md), DNP3 and IT/network decoding.
+The inherited engine provides [Modbus/TCP](MODBUS_TCP.md), DNP3,
+[DNS](../streaming/DNS.md), [HTTP/1](../streaming/HTTP.md),
+[TLS](../streaming/TLS.md) and [NTP, DHCP and QUIC](../streaming/NETWORK_SERVICES.md).
 
 The current DNP3 semantic subset covers CRC-validated framing, transport and
 application evidence plus direction/PRM/FCB/FCV/DFC link-control fields,
@@ -80,9 +79,10 @@ and normative all-variation conformance are not claimed.
 
 | Identifier | Entry surface | Implemented subset | Explicit boundary |
 |---|---|---|---|
-| netflow9 | UDP | FlowSet/template/options envelopes; template count | No exporter-session template history or full data record decoding |
+| [netflow9, ipfix](FLOW_FIELDS.md) | UDP | Data and Options Templates, typed records and ranges | Templates local to one datagram |
 | bgp | TCP | Common <=4096-byte message envelopes plus opt-in bounded route-evidence normalization for complete OPEN/UPDATE/KEEPALIVE/NOTIFICATION/ROUTE-REFRESH messages, supported prefixes, withdrawals, and path-attribute ranges | No extended-message negotiation, RIB/best-path state, endpoint effect, timing causality, or full path-attribute/conformance semantics |
-| snmp | UDP | Definite BER message/PDU/varbind framing; version/header metadata | Community/security content not exported; no MIB value interpretation or SNMPv3 decryption |
+| [snmp](SNMP_FIELDS.md) | UDP | Versions 1, 2c and 3, PDUs, OIDs and variable bindings | Encrypted data opaque, no MIB inference |
+| [mqtt](MQTT_LLDP.md) | TCP | CONNECT, PUBLISH, control types and subscription filters | Cleartext, no broker state |
 | ftp | TCP | Bounded command/status line metadata | No credentials, transferred file reconstruction or full multiline state |
 | tftp | UDP | RRQ/WRQ/DATA/ACK/ERROR/OACK framing | No negotiated transfer/session reconstruction |
 | pop3 | TCP | Command and status line metadata | No authentication/body export or multiline download state |
@@ -91,24 +91,25 @@ and normative all-variation conformance are not claimed.
 | sip | TCP | Start line, bounded headers, explicit Content-Length framing | Folded headers unsupported; no SIP dialog, media or authorization interpretation |
 | rtp | UDP | v2 header/CSRC/extension/padding metadata | Structural candidate, not authenticated media or payload decoding |
 | pptp | TCP | Control header, length, cookie and message type | Not every message body or GRE/PPP connection state |
-| bacnet_ip | UDP | BVLC, NPDU and APDU header envelopes | No complete BACnet services/object model |
+| [bacnet_ip](BACNET_FIELDS.md) | UDP | Discovery, property services and bounded tag values | Partial services and segmentation |
 | bacnet_mstp | Link type 165, offline | Legacy header/data CRC and frame envelope | No extended frame formats or live serial endpoint |
-| enip_cip | TCP | Encapsulation/CPF and common CIP envelope metadata | No CIP object/device semantics, implicit I/O session or full EPATH model |
+| [enip_cip](CIP_FIELDS.md) | TCP, UDP discovery | Encapsulation, CPF, selected services, paths and nested messages | Connected payloads require a binding |
 | goose | EtherType 0x88b8 | Application header and constrained definite-BER fields | Not full IEC 61850 data models or endpoint behavior |
 | sampled_values | EtherType 0x88ba | Application header and bounded BER ASDU envelope | Not every ASDU value/time/quality semantics |
 | mms | TCP, direct BER subset | MMS BER PDU envelope/invoke metadata | Not full ISO session/presentation/ACSE/COTP or MMS services |
 | iec104 | TCP (core: snapshot, stream, depth, history) | Full I/S/U APCI, 59 ASDU types with quality/CP24/CP56 semantic subset, U-frame and command activation/deactivation correlation (a repeated U-frame exchange in one flow is `identifier_reuse`: U-frames carry no identifier), stateful APCI depth session | Wire observations only; no controlled-station execution proof or TLS |
-| s7 | TCP | TPKT/COTP (CR/CC/DR/DC/DT/ED) and S7 header, parameter/data length bounds | No complete fragmented COTP or S7 device semantics |
-| hart_ip | TCP | v1 header/type/sequence/length metadata | No complete HART commands, extensions or device state |
-| fins_udp | UDP | FINS routing and command header | No full command bodies/device memory model |
-| fins_tcp | TCP | FINS TCP envelope and lengths | No full session/routing/device behavior |
-| ads | TCP | AMS/TCP and ADS headers | No symbol/object service semantics |
-| opcua_tcp | TCP | UA TCP message/chunk header and bounded HEL envelope | The opt-in depth observer adds selected SecurityPolicy#None and Read/Write structures; no secure-channel decryption, certificate trust, or complete service/object model |
-| melsec_3e | TCP | Binary 3E request/response header | No ASCII/4E/full PLC command semantics |
+| [s7](S7_FIELDS.md) | TCP | TPKT/COTP, setup and variable operations with item ranges | History continues segmented data |
+| [hart_ip](INDUSTRIAL_FIELDS.md) | TCP | Session and selected token messages | Partial command and response coverage |
+| [fins_udp](INDUSTRIAL_FIELDS.md) | UDP | Routing and memory operations | No device memory model |
+| [fins_tcp](INDUSTRIAL_FIELDS.md) | TCP | Envelope and embedded memory operations | No session simulation |
+| [ads](INDUSTRIAL_FIELDS.md) | TCP | Commands 1–9, statuses and lengths | No symbol table |
+| [opcua_tcp](OPCUA_FIELDS.md) | TCP | Transport, channel and selected unsecured services at depth | Explicit context required for services |
+| [melsec_3e](INDUSTRIAL_FIELDS.md) | TCP | Binary 3E batch and random access | No ASCII or 4E |
 | c37118 | TCP | Synchrophasor frame envelope, version and CRC | No complete configuration/data phasor interpretation |
 | ethercat | EtherType 0x88a4 | Datagram header/length and working-counter envelope | No process image/device state |
 | profinet_rt | EtherType 0x8892 | Constrained cyclic RT identifier/status metadata | No full DCP/acyclic/IRT/device model |
 | powerlink | EtherType 0x88ab | Minimal message-type/node envelope | Metadata only; no complete cyclic/control payload validation |
+| [lldp](MQTT_LLDP.md) | EtherType 0x88cc | Mandatory TLVs, names, capabilities and management addresses | No topology inference |
 | stp | 802.3 LLC | Config/TCN/RSTP bounded BPDU fields | No MSTP or bridge topology/state simulation |
 
 ## Specification references and test scope

@@ -235,14 +235,19 @@ to distribute flows among workers. Zeek's
 uses acknowledgements across gaps. A kernel socket drop counter measures
 something different.
 
-This project already has a [Linux AF_PACKET writer](FFI_LIVE.md) and a
-separate [sealed-file index](../index/CONTRACT.md). The writer requires
+For a bounded observation, [pcap-product live](LIVE_CAPTURE.md) reads one
+dumpcap source into the stream engine, writes a byte-identical recording,
+and publishes its receipt after analysis. It delegates capture to a
+local provider and uses compiled analyzers for the event handlers.
+Provisional events arrive while the file is open. Search uses the sealed file.
+
+The separate [Linux AF_PACKET writer](FFI_LIVE.md) requires
 explicit opt-in, captures on one Ethernet interface, uses kernel timestamps,
 enforces packet and file limits, and publishes one closed PCAP with a
 drop summary. The local gate exercises permission denial only. It has no
 continuous rotation, worker fanout or script runtime.
 
-**Recommended next step.** Keep capture independent of analysis. Accept
+**For sustained feeds**, accept
 closed files from an existing rotating recorder first. Bind each file to
 a capture point, sequence, source digest, original clock and interface
 metadata. Record filter, snap length and drop-counter availability with

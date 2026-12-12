@@ -337,3 +337,54 @@ fn a_text_line_that_never_ends_within_a_frame_is_an_issue() {
         "application_frame_exceeds_plugin_bytes"
     );
 }
+
+#[test]
+fn mqtt_frame_state_follows_connect_and_ranges_through_tcp_segmentation() {
+    let mut wire = include_bytes!("../fixtures/mqtt.bin").to_vec();
+    wire.extend(pcap_evidence_testkit::hex::decode(
+        "32 09 0003 612f62 0001 7a7a 82 0a 0002 0005 612f2b2f23 01 c000",
+    ));
+    for piece in 1..=wire.len() {
+        let events = run(&wire, piece, false, 65536, Protocol::Mqtt);
+        let messages: Vec<_> = events
+            .iter()
+            .filter(|e| e.kind() == EventKind::Message)
+            .collect();
+        assert_eq!(messages.len(), 4, "{piece}");
+        for (event, (start, end)) in messages.iter().zip([(0, 18), (18, 29), (29, 41), (41, 43)]) {
+            assert_eq!(event.stream_range, Some((start + 100, end + 100)));
+            let mut reconstructed = Vec::new();
+            for span in &event.evidence.spans {
+                let at = (span.packet.frame as usize - 1) * piece + span.packet_start - 54;
+                reconstructed.extend_from_slice(&wire[at..at + span.end - span.start]);
+            }
+            assert_eq!(&reconstructed, &wire[start as usize..end as usize]);
+        }
+        let publish = json::document(messages[1].data_json().encode());
+        assert_eq!(publish.str_at("fields.payload_bytes"), "2");
+        let sub = json::document(messages[2].data_json().encode());
+        assert_eq!(sub.u64_at("fields.topic_filters[0].options"), 1);
+    }
+    let mut malformed = wire.clone();
+    malformed[36] = b'+';
+    malformed[37] = b'+';
+    assert!(run(&malformed, 3, true, 65536, Protocol::Mqtt)
+        .iter()
+        .any(|e| e.kind() == EventKind::ProtocolIssue && e.protocol.as_deref() == Some("mqtt")));
+}
+
+#[test]
+#[cfg(feature = "industrial-full")]
+fn generic_routing_bits_do_not_turn_a_quic_initial_into_a_fins_observation() {
+    let wire = include_bytes!("../../research/fixtures/quic.valid.bin");
+    let detect = |port| {
+        FramingPlugin(Protocol::FinsUdp).detect(&ProbeInput {
+            prefix: wire,
+            source_port: 53324,
+            destination_port: port,
+            transport: ProbeTransport::Udp,
+        })
+    };
+    assert_eq!(detect(443), ProbeResult::NoMatch);
+    assert!(matches!(detect(9600), ProbeResult::Match { .. }));
+}

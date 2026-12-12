@@ -1,0 +1,205 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:pcap-evidence.live.v1",
+  "title": "Single-interface live capture receipt",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "const": "pcap-evidence.live.v1"
+    },
+    "provider": {
+      "const": "dumpcap"
+    },
+    "interface": {
+      "type": "string",
+      "minLength": 1
+    },
+    "promiscuous_requested": {
+      "const": false
+    },
+    "filter": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "string",
+          "minLength": 1
+        }
+      ]
+    },
+    "duration_limit_seconds": {
+      "$ref": "#/$defs/decimal"
+    },
+    "packet_limit": {
+      "$ref": "#/$defs/decimal"
+    },
+    "source_byte_limit": {
+      "$ref": "#/$defs/decimal"
+    },
+    "event_byte_limit": {
+      "$ref": "#/$defs/decimal"
+    },
+    "requested_snaplen": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "requested_buffer_mib": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "profile": {
+      "enum": [
+        "it-light",
+        "it-full",
+        "ics-core",
+        "ics-full"
+      ]
+    },
+    "run_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "source_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "source_bytes": {
+      "$ref": "#/$defs/decimal"
+    },
+    "packets": {
+      "$ref": "#/$defs/decimal"
+    },
+    "statistics": {
+      "type": "object",
+      "properties": {
+        "link_type": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "snaplen": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "truncated_packets": {
+          "$ref": "#/$defs/decimal"
+        },
+        "statistics_record_offset": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/decimal"
+            }
+          ]
+        },
+        "isb_ifrecv": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/decimal"
+            }
+          ]
+        },
+        "isb_ifdrop": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/decimal"
+            }
+          ]
+        },
+        "isb_filteraccept": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/decimal"
+            }
+          ]
+        },
+        "isb_osdrop": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/decimal"
+            }
+          ]
+        },
+        "isb_usrdeliv": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/decimal"
+            }
+          ]
+        }
+      },
+      "required": [
+        "link_type",
+        "snaplen",
+        "truncated_packets",
+        "statistics_record_offset",
+        "isb_ifrecv",
+        "isb_ifdrop",
+        "isb_filteraccept",
+        "isb_osdrop",
+        "isb_usrdeliv"
+      ],
+      "additionalProperties": false
+    },
+    "events": {
+      "$ref": "#/$defs/decimal"
+    },
+    "events_bytes": {
+      "$ref": "#/$defs/decimal"
+    },
+    "last_event_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "lossless_capture_established": {
+      "const": false
+    }
+  },
+  "required": [
+    "schema",
+    "provider",
+    "interface",
+    "promiscuous_requested",
+    "filter",
+    "duration_limit_seconds",
+    "packet_limit",
+    "source_byte_limit",
+    "event_byte_limit",
+    "requested_snaplen",
+    "requested_buffer_mib",
+    "profile",
+    "run_id",
+    "source_sha256",
+    "source_bytes",
+    "packets",
+    "statistics",
+    "events",
+    "events_bytes",
+    "last_event_sha256",
+    "lossless_capture_established"
+  ],
+  "additionalProperties": false,
+  "$defs": {
+    "decimal": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]*)$"
+    }
+  }
+}

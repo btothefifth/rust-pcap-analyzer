@@ -522,6 +522,7 @@ impl Registry {
             Kind::Dhcp,
             Kind::Dhcpv6,
             Kind::Smb,
+            Kind::Ntp,
         ] {
             r.register(Box::new(Builtin(k)))?;
         }

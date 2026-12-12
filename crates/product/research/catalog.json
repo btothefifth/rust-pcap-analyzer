@@ -117,10 +117,26 @@
       "review": "reference_identified_case_review_required"
     },
     "dhcpv6": {
-      "id": "RFC8415",
+      "id": "RFC9915",
       "section": "8\u20139",
       "title": "DHCPv6 message format",
-      "url": "https://www.rfc-editor.org/rfc/rfc8415.html",
+      "url": "https://www.rfc-editor.org/rfc/rfc9915.html",
+      "basis": "normative_specification",
+      "review": "reference_identified_case_review_required"
+    },
+    "ntp": {
+      "id": "RFC5905",
+      "section": "7.3; 7.4",
+      "title": "NTP packet and timestamp format",
+      "url": "https://www.rfc-editor.org/rfc/rfc5905.html",
+      "basis": "normative_specification",
+      "review": "reference_identified_case_review_required"
+    },
+    "ipfix": {
+      "id": "RFC7011",
+      "section": "3.1\u20133.4",
+      "title": "IPFIX message, sets and templates",
+      "url": "https://www.rfc-editor.org/rfc/rfc7011.html",
       "basis": "normative_specification",
       "review": "reference_identified_case_review_required"
     },
@@ -364,6 +380,22 @@
       "basis": "normative_specification",
       "review": "primary_edition_access_required"
     },
+    "mqtt": {
+      "id": "mqtt",
+      "section": "2\u20133 Control packets",
+      "title": "OASIS MQTT 3.1.1",
+      "url": "https://docs.oasis-open.org/mqtt/mqtt/v3.1.1/mqtt-v3.1.1.html",
+      "basis": "normative_specification",
+      "review": "reference_identified_case_review_required"
+    },
+    "lldp": {
+      "id": "lldp",
+      "section": "8.3\u20138.5 LLDPDU format and TLVs",
+      "title": "IEEE 802.1AB",
+      "url": null,
+      "basis": "normative_specification",
+      "review": "primary_edition_access_required"
+    },
     "goose": {
       "id": "goose",
       "section": "GOOSE Ethernet/BER envelope; edition review required",
@@ -535,6 +567,45 @@
       "support_depth": "see docs/PROTOCOL_MATRIX.md"
     },
     {
+      "id": "ipfix",
+      "layer": "protocol_message",
+      "conformance": [
+        "ipfix.framing-kat"
+      ],
+      "adversarial": [
+        "ipfix.short-header"
+      ],
+      "properties": [
+        {
+          "path": "crates/product/tests/it/research_properties.rs",
+          "selector": "all_protocol_mutations_are_deterministic"
+        }
+      ],
+      "fuzz": [
+        {
+          "path": "fuzz/fuzz_targets/research.rs",
+          "selector": "fuzz_target!"
+        }
+      ],
+      "differential": [
+        {
+          "adapter": "native-probe",
+          "status": "semantic_adapter_implemented"
+        },
+        {
+          "adapter": "tshark-fields",
+          "status": "capture_transport_fields_only"
+        },
+        {
+          "adapter": "attributed-normalized-import",
+          "status": "explicit_per_field_normalization_required"
+        }
+      ],
+      "normative_review": "pending",
+      "qualification_receipts": [],
+      "support_depth": "see docs/PROTOCOL_MATRIX.md"
+    },
+    {
       "id": "bgp",
       "layer": "protocol_message",
       "conformance": [
@@ -581,6 +652,45 @@
       ],
       "adversarial": [
         "snmp.short-header"
+      ],
+      "properties": [
+        {
+          "path": "crates/product/tests/it/research_properties.rs",
+          "selector": "all_protocol_mutations_are_deterministic"
+        }
+      ],
+      "fuzz": [
+        {
+          "path": "fuzz/fuzz_targets/research.rs",
+          "selector": "fuzz_target!"
+        }
+      ],
+      "differential": [
+        {
+          "adapter": "native-probe",
+          "status": "semantic_adapter_implemented"
+        },
+        {
+          "adapter": "tshark-fields",
+          "status": "capture_transport_fields_only"
+        },
+        {
+          "adapter": "attributed-normalized-import",
+          "status": "explicit_per_field_normalization_required"
+        }
+      ],
+      "normative_review": "pending",
+      "qualification_receipts": [],
+      "support_depth": "see docs/PROTOCOL_MATRIX.md"
+    },
+    {
+      "id": "mqtt",
+      "layer": "protocol_message",
+      "conformance": [
+        "mqtt.framing-kat"
+      ],
+      "adversarial": [
+        "mqtt.short-header"
       ],
       "properties": [
         {
@@ -1378,6 +1488,45 @@
         {
           "adapter": "native-probe",
           "status": "semantic_adapter_implemented"
+        },
+        {
+          "adapter": "tshark-fields",
+          "status": "capture_transport_fields_only"
+        },
+        {
+          "adapter": "attributed-normalized-import",
+          "status": "explicit_per_field_normalization_required"
+        }
+      ],
+      "normative_review": "pending",
+      "qualification_receipts": [],
+      "support_depth": "see docs/PROTOCOL_MATRIX.md"
+    },
+    {
+      "id": "lldp",
+      "layer": "link_layer",
+      "conformance": [
+        "lldp.framing-kat"
+      ],
+      "adversarial": [
+        "lldp.short-header"
+      ],
+      "properties": [
+        {
+          "path": "crates/product/tests/it/research_properties.rs",
+          "selector": "all_protocol_mutations_are_deterministic"
+        }
+      ],
+      "fuzz": [
+        {
+          "path": "fuzz/fuzz_targets/research.rs",
+          "selector": "fuzz_target!"
+        }
+      ],
+      "differential": [
+        {
+          "adapter": "product-events",
+          "status": "capture_fields_only"
         },
         {
           "adapter": "tshark-fields",
@@ -2875,6 +3024,45 @@
       "support_depth": "see docs/PROTOCOL_MATRIX.md"
     },
     {
+      "id": "ntp",
+      "layer": "protocol_message",
+      "conformance": [
+        "ntp.framing-kat"
+      ],
+      "adversarial": [
+        "ntp.short-header"
+      ],
+      "properties": [
+        {
+          "path": "crates/product/tests/it/research_properties.rs",
+          "selector": "all_protocol_mutations_are_deterministic"
+        }
+      ],
+      "fuzz": [
+        {
+          "path": "fuzz/fuzz_targets/research.rs",
+          "selector": "fuzz_target!"
+        }
+      ],
+      "differential": [
+        {
+          "adapter": "product-events",
+          "status": "capture_fields_only"
+        },
+        {
+          "adapter": "tshark-fields",
+          "status": "capture_transport_fields_only"
+        },
+        {
+          "adapter": "attributed-normalized-import",
+          "status": "explicit_per_field_normalization_required"
+        }
+      ],
+      "normative_review": "pending",
+      "qualification_receipts": [],
+      "support_depth": "see docs/PROTOCOL_MATRIX.md"
+    },
+    {
       "id": "smb2",
       "layer": "protocol_message",
       "conformance": [
@@ -3226,6 +3414,78 @@
       "rationale": "A one-octet prefix cannot establish this supported frame. Preserve the bytes and fail/incomplete explicitly; do not speculate about endpoint action."
     },
     {
+      "id": "ipfix.framing-kat",
+      "family": "ipfix",
+      "layer": "protocol_message",
+      "kind": "conformance",
+      "native_protocol": "ipfix",
+      "payload": {
+        "path": "crates/product/research/fixtures/ipfix.valid.bin",
+        "identity": {
+          "sha256": "dbaf0584a47758c974b130dcd2dacc11cd764e7f780b907e46306524bfe4e723",
+          "bytes": "28"
+        }
+      },
+      "capture": {
+        "path": "crates/product/research/fixtures/ipfix.valid.pcap",
+        "identity": {
+          "sha256": "d04214a75bd349a94f6f94e5a93f32befb82e75a1ca685af978ccac79482ff60",
+          "bytes": "110"
+        }
+      },
+      "specifications": [
+        "ipfix"
+      ],
+      "assertions": [
+        {
+          "path": "/observation/result",
+          "op": "equals",
+          "value": "decoded",
+          "basis": "normative_specification"
+        },
+        {
+          "path": "/observation/decoded/fields/observation_domain_id",
+          "op": "equals",
+          "value": "1",
+          "basis": "normative_specification"
+        }
+      ],
+      "rationale": "Independently constructed header/envelope, not copied from another parser. Scope is the named framing subset, not whole-protocol conformance.",
+      "state_witness": {
+        "capture_time_driven": true,
+        "port_is_not_identity": true,
+        "raw_payload_sha256": "dbaf0584a47758c974b130dcd2dacc11cd764e7f780b907e46306524bfe4e723"
+      }
+    },
+    {
+      "id": "ipfix.short-header",
+      "family": "ipfix",
+      "layer": "protocol_message",
+      "kind": "adversarial",
+      "native_protocol": "ipfix",
+      "payload": {
+        "path": "crates/product/research/fixtures/ipfix.short.bin",
+        "identity": {
+          "sha256": "6e340b9cffb37a989ca544e6bb780a2c78901d3fb33738768511a30617afa01d",
+          "bytes": "1"
+        }
+      },
+      "capture": null,
+      "specifications": [
+        "ipfix",
+        "evidence-policy"
+      ],
+      "assertions": [
+        {
+          "path": "/observation/result",
+          "op": "equals",
+          "value": "error",
+          "basis": "project_invariant"
+        }
+      ],
+      "rationale": "A one-octet prefix cannot establish this supported frame. Preserve the bytes and fail/incomplete explicitly; do not speculate about endpoint action."
+    },
+    {
       "id": "bgp.framing-kat",
       "family": "bgp",
       "layer": "protocol_message",
@@ -3357,6 +3617,78 @@
       "capture": null,
       "specifications": [
         "snmp",
+        "evidence-policy"
+      ],
+      "assertions": [
+        {
+          "path": "/observation/result",
+          "op": "equals",
+          "value": "error",
+          "basis": "project_invariant"
+        }
+      ],
+      "rationale": "A one-octet prefix cannot establish this supported frame. Preserve the bytes and fail/incomplete explicitly; do not speculate about endpoint action."
+    },
+    {
+      "id": "mqtt.framing-kat",
+      "family": "mqtt",
+      "layer": "protocol_message",
+      "kind": "conformance",
+      "native_protocol": "mqtt",
+      "payload": {
+        "path": "crates/product/research/fixtures/mqtt.valid.bin",
+        "identity": {
+          "sha256": "b57c8490136b4bf636e58735ef43085c18c9fe3f986510a27dd0204755554ce7",
+          "bytes": "18"
+        }
+      },
+      "capture": {
+        "path": "crates/product/research/fixtures/mqtt.valid.pcap",
+        "identity": {
+          "sha256": "8cad7a26f629bb4fd6f7f9f1b2bdcef3309e1d87def3ff138e3aed6ca5b3b8cf",
+          "bytes": "532"
+        }
+      },
+      "specifications": [
+        "mqtt"
+      ],
+      "assertions": [
+        {
+          "path": "/observation/result",
+          "op": "equals",
+          "value": "decoded",
+          "basis": "normative_specification"
+        },
+        {
+          "path": "/observation/decoded/fields/keep_alive_seconds",
+          "op": "equals",
+          "value": "60",
+          "basis": "normative_specification"
+        }
+      ],
+      "rationale": "Independently constructed header/envelope, not copied from another parser. Scope is the named framing subset, not whole-protocol conformance.",
+      "state_witness": {
+        "capture_time_driven": true,
+        "port_is_not_identity": true,
+        "raw_payload_sha256": "b57c8490136b4bf636e58735ef43085c18c9fe3f986510a27dd0204755554ce7"
+      }
+    },
+    {
+      "id": "mqtt.short-header",
+      "family": "mqtt",
+      "layer": "protocol_message",
+      "kind": "adversarial",
+      "native_protocol": "mqtt",
+      "payload": {
+        "path": "crates/product/research/fixtures/mqtt.short.bin",
+        "identity": {
+          "sha256": "c555eab45d08845ae9f10d452a99bfcb06f74a50b988fe7e48dd323789b88ee3",
+          "bytes": "1"
+        }
+      },
+      "capture": null,
+      "specifications": [
+        "mqtt",
         "evidence-policy"
       ],
       "assertions": [
@@ -4699,6 +5031,58 @@
           "basis": "project_invariant"
         }
       ],
+      "rationale": "A one-octet prefix cannot establish this supported frame. Preserve the bytes and fail/incomplete explicitly; do not speculate about endpoint action."
+    },
+    {
+      "id": "lldp.framing-kat",
+      "family": "lldp",
+      "layer": "link_layer",
+      "kind": "conformance",
+      "native_protocol": null,
+      "payload": {
+        "path": "crates/product/research/fixtures/lldp.valid.bin",
+        "identity": {
+          "sha256": "16747b8485438ee9cf175d0d635b2f7543b48752a22d085b831af3d8a2c4a217",
+          "bytes": "64"
+        }
+      },
+      "capture": {
+        "path": "crates/product/research/fixtures/lldp.valid.pcap",
+        "identity": {
+          "sha256": "bf523d6715f37ce999a84ce4d5a02a489e0f1939b70833ad0a307ed0eaaa114c",
+          "bytes": "104"
+        }
+      },
+      "specifications": [
+        "lldp"
+      ],
+      "assertions": [],
+      "rationale": "Independently constructed header/envelope, not copied from another parser. Scope is the named framing subset, not whole-protocol conformance.",
+      "state_witness": {
+        "capture_time_driven": true,
+        "port_is_not_identity": true,
+        "raw_payload_sha256": "16747b8485438ee9cf175d0d635b2f7543b48752a22d085b831af3d8a2c4a217"
+      }
+    },
+    {
+      "id": "lldp.short-header",
+      "family": "lldp",
+      "layer": "link_layer",
+      "kind": "adversarial",
+      "native_protocol": null,
+      "payload": {
+        "path": "crates/product/research/fixtures/lldp.short.bin",
+        "identity": {
+          "sha256": "4bf5122f344554c53bde2ebb8cd2b7e3d1600ad631c385a5d7cce23c7785459a",
+          "bytes": "1"
+        }
+      },
+      "capture": null,
+      "specifications": [
+        "lldp",
+        "evidence-policy"
+      ],
+      "assertions": [],
       "rationale": "A one-octet prefix cannot establish this supported frame. Preserve the bytes and fail/incomplete explicitly; do not speculate about endpoint action."
     },
     {
@@ -6498,15 +6882,15 @@
       "payload": {
         "path": "crates/product/research/fixtures/quic.valid.bin",
         "identity": {
-          "sha256": "dfd133890ae11e2b4539e899dfa92d64ed8df53a2ddf9f24491e77cc7e470371",
-          "bytes": "18"
+          "sha256": "9bbea06b05b1837066f9389a208071112d13f01ffa1831113484ec6fc15e3c6c",
+          "bytes": "37"
         }
       },
       "capture": {
         "path": "crates/product/research/fixtures/quic.valid.pcap",
         "identity": {
-          "sha256": "231b303ed1581b9deb232c8e991c85744ad306784cd4c096253ec6d55fb8c465",
-          "bytes": "100"
+          "sha256": "83161e869ae8a53b9cf066d62aa33c182df102507e85df361889480ef7e632cb",
+          "bytes": "119"
         }
       },
       "specifications": [
@@ -6517,7 +6901,7 @@
       "state_witness": {
         "capture_time_driven": true,
         "port_is_not_identity": true,
-        "raw_payload_sha256": "dfd133890ae11e2b4539e899dfa92d64ed8df53a2ddf9f24491e77cc7e470371"
+        "raw_payload_sha256": "9bbea06b05b1837066f9389a208071112d13f01ffa1831113484ec6fc15e3c6c"
       }
     },
     {
@@ -6602,15 +6986,15 @@
       "payload": {
         "path": "crates/product/research/fixtures/dhcpv6.valid.bin",
         "identity": {
-          "sha256": "9184abd2bb318731d717e972057240eae26cca202a8d35dbe9d2176f526886a0",
-          "bytes": "4"
+          "sha256": "46e579d0b58fbfee80e14881fc5eaff3be448ebb802126eb1626a1d014898e5c",
+          "bytes": "10"
         }
       },
       "capture": {
         "path": "crates/product/research/fixtures/dhcpv6.valid.pcap",
         "identity": {
-          "sha256": "15e24ae7b252d590ada77301bdb1060bd113939f5e78c74926bd5d69d22db7c6",
-          "bytes": "86"
+          "sha256": "4bd1b97238fcd32bfecbca32ea81ea39925961685686a8ebb5f41ad2ef7c3ec4",
+          "bytes": "92"
         }
       },
       "specifications": [
@@ -6621,7 +7005,7 @@
       "state_witness": {
         "capture_time_driven": true,
         "port_is_not_identity": true,
-        "raw_payload_sha256": "9184abd2bb318731d717e972057240eae26cca202a8d35dbe9d2176f526886a0"
+        "raw_payload_sha256": "46e579d0b58fbfee80e14881fc5eaff3be448ebb802126eb1626a1d014898e5c"
       }
     },
     {
@@ -6640,6 +7024,58 @@
       "capture": null,
       "specifications": [
         "dhcpv6",
+        "evidence-policy"
+      ],
+      "assertions": [],
+      "rationale": "A one-octet prefix cannot establish this supported frame. Preserve the bytes and fail/incomplete explicitly; do not speculate about endpoint action."
+    },
+    {
+      "id": "ntp.framing-kat",
+      "family": "ntp",
+      "layer": "protocol_message",
+      "kind": "conformance",
+      "native_protocol": null,
+      "payload": {
+        "path": "crates/product/research/fixtures/ntp.valid.bin",
+        "identity": {
+          "sha256": "618ec8f452444d8e7805b1656658b816f2cfb6b821826da8a1a6218bcc19398a",
+          "bytes": "48"
+        }
+      },
+      "capture": {
+        "path": "crates/product/research/fixtures/ntp.valid.pcap",
+        "identity": {
+          "sha256": "7d4c086273863fd0e058a347495963c1a33772364fc18b27e955f58155e7b3ea",
+          "bytes": "130"
+        }
+      },
+      "specifications": [
+        "ntp"
+      ],
+      "assertions": [],
+      "rationale": "Independently constructed header/envelope, not copied from another parser. Scope is the named framing subset, not whole-protocol conformance.",
+      "state_witness": {
+        "capture_time_driven": true,
+        "port_is_not_identity": true,
+        "raw_payload_sha256": "618ec8f452444d8e7805b1656658b816f2cfb6b821826da8a1a6218bcc19398a"
+      }
+    },
+    {
+      "id": "ntp.short-header",
+      "family": "ntp",
+      "layer": "protocol_message",
+      "kind": "adversarial",
+      "native_protocol": null,
+      "payload": {
+        "path": "crates/product/research/fixtures/ntp.short.bin",
+        "identity": {
+          "sha256": "334359b90efed75da5f0ada1d5e6b256f4a6bd0aee7eb39c0f90182a021ffc8b",
+          "bytes": "1"
+        }
+      },
+      "capture": null,
+      "specifications": [
+        "ntp",
         "evidence-policy"
       ],
       "assertions": [],

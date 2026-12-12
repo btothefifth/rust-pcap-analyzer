@@ -21,6 +21,11 @@ fn framers() -> Vec<(&'static str, Framer)> {
         ("phasor", industrial::phasor),
         ("bgp", it::bgp),
         ("netflow", it::netflow),
+        ("ipfix", it::ipfix),
+        ("mqtt", |b| {
+            pcap_evidence_protocols::mqtt::Direction::default().decode(b)
+        }),
+        ("lldp", pcap_evidence_protocols::lldp::decode),
         ("snmp", it::snmp),
         ("ftp", |b| it::text_protocol(TextProtocol::Ftp, b)),
         ("pop3", |b| it::text_protocol(TextProtocol::Pop3, b)),

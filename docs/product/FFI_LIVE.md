@@ -40,6 +40,9 @@ links `crates/ffi/tests/linked_contract.c` against the release library through
 `scripts/check_linked_abi.py`, which also accepts `--compiler cl.exe` for an
 MSVC link. Other targets need their own link and run.
 
+For capture with immediate event analysis see [pcap-product live](LIVE_CAPTURE.md).
+The C adapter below is a separate recorder.
+
 ## Linux AF_PACKET acquisition — opt-in standalone C adapter
 
 This implementation is deliberately isolated from the safe parser crate:

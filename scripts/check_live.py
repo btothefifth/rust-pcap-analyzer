@@ -1,0 +1,242 @@
+"""Opt-in local loopback check of the live provider, event timing and exact offline replay."""
+
+import argparse
+import hashlib
+import json
+import os
+import signal
+import socket
+import subprocess
+import tempfile
+import time
+from contextlib import contextmanager, suppress
+from pathlib import Path
+
+from scripts.demo import require
+
+QUERY = bytes.fromhex("5123 0100 0001 0000 0000 0000 046c697665 0474657374 00 0001 0001")
+LIMITS = "--max-source-bytes 65536 --max-output-bytes 1048576 --max-packets 3".split()
+
+
+@contextmanager
+def provider(command):
+    with subprocess.Popen(
+        command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True
+    ) as proc:
+        try:
+            yield proc
+        except BaseException:
+            # A failed assertion may leave both the product and dumpcap running.
+            with suppress(ProcessLookupError):
+                os.killpg(proc.pid, signal.SIGKILL)
+            raise
+
+
+def wait_for(proc, predicate, deadline):
+    while not predicate():
+        if proc.poll() is not None:
+            raise RuntimeError(f"live capture stopped early: {proc.stderr.read().decode()}")
+        if time.monotonic() >= deadline:
+            raise TimeoutError("no live event before provider deadline")
+        time.sleep(0.01)
+
+
+def check(binary, directory):
+    with (
+        socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as rx,
+        socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as tx,
+    ):
+        rx.bind(("127.0.0.1", 0))
+        tx.connect(rx.getsockname())
+        capture_filter = (
+            "ip and src host 127.0.0.1 and dst host 127.0.0.1 "
+            f"and udp src port {tx.getsockname()[1]} and udp dst port {rx.getsockname()[1]}"
+        )
+        command = [
+            binary,
+            "live",
+            directory,
+            "--allow-live-capture",
+            "--interface",
+            "lo",
+            "--filter",
+            capture_filter,
+            "--duration",
+            "6",
+            *LIMITS,
+        ]
+        with provider(command) as proc:
+            events = directory / "events.ndjson.partial"
+            marker = directory / "receipt.json"
+            deadline = time.monotonic() + 5
+            wait_for(
+                proc,
+                lambda: events.exists() and events.read_bytes().count(b"capture.metadata") >= 2,
+                deadline,
+            )
+            sent = time.monotonic()
+            tx.send(QUERY)
+            wait_for(proc, lambda: b'"kind":"protocol.message"' in events.read_bytes(), deadline)
+            latency = time.monotonic() - sent
+            require(proc.poll() is None and not marker.exists(), "live", "premature commit")
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as excluded:
+                excluded.sendto(b"outside-filter", rx.getsockname())
+            tx.send(QUERY)
+            tx.send(QUERY)
+            result, err = proc.communicate(timeout=9)
+        require(proc.returncode == 0, "live", err.decode())
+        require(marker.read_bytes() == result, "live", "receipt bytes")
+        receipt = json.loads(result)
+    source = directory / "capture.pcapng"
+    data = source.read_bytes()
+    require(data.count(QUERY) == 3 and b"outside-filter" not in data, "live", "capture filter")
+    require(receipt["source_sha256"] == hashlib.sha256(data).hexdigest(), "live", "source digest")
+    replay = subprocess.check_output([binary, "analyze", source, *LIMITS], timeout=10)
+    require(replay == (directory / "events.ndjson").read_bytes(), "live", "different replay")
+    rows = [json.loads(line) for line in replay.splitlines()]
+    require(len(rows) == int(receipt["events"]) and int(receipt["packets"]) == 3, "live", "counts")
+    require(rows[-1]["event_sha256"] == receipt["last_event_sha256"], "live", "final event")
+    require(
+        sum(
+            r["event"]["kind"] == "protocol.message" and r["event"]["protocol"] == "dns"
+            for r in rows
+        )
+        == 3,
+        "live",
+        "DNS observations",
+    )
+    return {"receipt": receipt, "first_dns_seconds": latency, "identical_replay": True}
+
+
+def check_tcp(binary, directory):
+    request = bytes.fromhex("002a 0000 0006 01 03 abcd 0002")
+    response = bytes.fromhex("002a 0000 0007 01 03 04 1234 5678")
+    with (
+        socket.socket(socket.AF_INET, socket.SOCK_STREAM) as server,
+        socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as clock,
+    ):
+        clock.bind(("127.0.0.1", 0))
+        server.bind(("127.0.0.1", 0))
+        server.listen(1)
+        server.settimeout(3)
+        port = str(server.getsockname()[1])
+        limits = [*LIMITS[:-1], "24", "--modbus-port", port, "--idle-frames", "2"]
+        capture_filter = (
+            "ip and src host 127.0.0.1 and dst host 127.0.0.1 "
+            f"and (tcp port {port} or udp dst port {clock.getsockname()[1]})"
+        )
+        cmd = [
+            binary,
+            "live",
+            directory,
+            "--allow-live-capture",
+            "--interface",
+            "lo",
+            "--duration",
+            "5",
+            "--filter",
+            capture_filter,
+            *limits,
+        ]
+        with provider(cmd) as proc:
+            events = directory / "events.ndjson.partial"
+            wait_for(
+                proc,
+                lambda: events.exists() and events.read_bytes().count(b"capture.metadata") >= 2,
+                time.monotonic() + 2,
+            )
+            with (
+                socket.create_connection(server.getsockname(), timeout=2) as client,
+                server.accept()[0] as peer,
+            ):
+                peer.settimeout(2)
+                client.sendall(request)
+                require(
+                    peer.recv(len(request), socket.MSG_WAITALL) == request,
+                    "live",
+                    "TCP request",
+                )
+                peer.sendall(response)
+                require(
+                    client.recv(len(response), socket.MSG_WAITALL) == response,
+                    "live",
+                    "TCP response",
+                )
+                peer.shutdown(socket.SHUT_WR)
+                require(client.recv(1) == b"", "live", "server half-close")
+                client.shutdown(socket.SHUT_WR)
+                require(peer.recv(1) == b"", "live", "client half-close")
+            for _ in range(3):
+                clock.sendto(QUERY, clock.getsockname())
+            wait_for(proc, lambda: b'"read_mapping":' in events.read_bytes(), time.monotonic() + 3)
+            require(
+                proc.poll() is None and not (directory / "receipt.json").exists(),
+                "live",
+                "TCP mapping only visible after capture",
+            )
+            result, err = proc.communicate(timeout=8)
+        require(proc.returncode == 0, "live", err.decode())
+    receipt = json.loads(result)
+    source = directory / "capture.pcapng"
+    replay = subprocess.check_output([binary, "analyze", source, *limits], timeout=10)
+    require(replay == (directory / "events.ndjson").read_bytes(), "live", "TCP replay differs")
+    rows = [json.loads(line)["event"] for line in replay.splitlines()]
+    reads = [r["data"]["read_mapping"] for r in rows if "read_mapping" in r["data"]]
+    require(
+        len(reads) == 1
+        and reads[0]["starting_address_zero_based"] == 0xABCD
+        and reads[0]["quantity"] == 2,
+        "live",
+        "Modbus transaction",
+    )
+    index = [
+        binary.with_name("pcap-index"),
+        "build",
+        source,
+        directory.parent / "index",
+        "--object-key",
+        "loopback",
+        "--object-version",
+        "1",
+        "--source-bytes",
+        "65536",
+        "--max-sessions",
+        "32",
+        "--sort-memory",
+        "1048576",
+        "--work-bytes",
+        "4194304",
+    ]
+    run = subprocess.check_output(index, timeout=10)
+    require(run == subprocess.check_output(index, timeout=10), "live", "reopened index differs")
+    indexed = json.loads(run)["source"]
+    require(
+        indexed["sha256"] == receipt["source_sha256"] and indexed["packets"] == receipt["packets"],
+        "live",
+        "index source",
+    )
+    return {
+        "receipt": receipt,
+        "read_mapping": reads[0],
+        "mapped_before_completion": True,
+        "identical_replay": True,
+        "index_verified": True,
+    }
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--allow-live-capture", action="store_true", required=True)
+    parser.add_argument("--bin", type=Path, required=True)
+    parser.add_argument("--scratch", type=Path, required=True)
+    args = parser.parse_args()
+    with tempfile.TemporaryDirectory(dir=args.scratch) as work:
+        binary = args.bin / "pcap-product"
+        print(
+            json.dumps(
+                {
+                    "udp": check(binary, Path(work) / "udp"),
+                    "tcp": check_tcp(binary, Path(work) / "tcp"),
+                }
+            )
+        )

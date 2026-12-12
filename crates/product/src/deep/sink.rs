@@ -407,8 +407,11 @@ impl Family for Zigbee {
     }
 }
 
-/// The stateless depth decoders.
-struct Units;
+/// Framed depth decoders. Only explicit UA plaintext carries state here.
+#[derive(Default)]
+struct Units {
+    ua: pcap_evidence_protocols::opcua::Session,
+}
 impl Units {
     const PROTOCOLS: [&'static str; 10] = [
         "enip_cip",
@@ -425,12 +428,38 @@ impl Units {
 }
 impl Family for Units {
     fn observe(&mut self, seen: &Observed<'_>, own: &mut Event, shared: &mut Shared) -> Result<()> {
+        if shared.context.ua_security_none {
+            if let Some(id) = seen.transport_boundary().or(seen.flow_end()) {
+                self.ua.forget(id);
+            }
+            match seen.window_closed() {
+                Some(Closed::All) => self.ua = Default::default(),
+                Some(Closed::Sessions { sessions, .. }) => {
+                    for session in sessions {
+                        self.ua.forget(*session);
+                    }
+                }
+                None => {}
+            }
+        }
         let protocol = seen.protocol();
         if Self::PROTOCOLS.contains(&protocol) && seen.spans_of(protocol) {
             let raw = shared
                 .map
                 .materialize(&seen.event.evidence, &shared.limits)?;
-            let result = super::decode(protocol, &raw, &shared.context, &shared.limits);
+            let e = seen.event;
+            let result = match (
+                protocol,
+                shared.context.ua_security_none,
+                e.session,
+                e.direction,
+                e.stream_range,
+            ) {
+                ("opcua_tcp", true, Some(session), Some(direction), Some((offset, _))) => self
+                    .ua
+                    .observe_plaintext(session, direction, offset, &raw, &shared.limits),
+                _ => super::decode(protocol, &raw, &shared.context, &shared.limits),
+            };
             set(own, "depth_observation", outcome(result))?;
         }
         Ok(())
@@ -654,7 +683,7 @@ impl<'a> DeepSink<'a> {
                 run_id,
             },
             zigbee: Zigbee,
-            units: Units,
+            units: Units::default(),
             iec104: Iec104::default(),
             bacnet,
             dnp3: Dnp3 {

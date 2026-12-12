@@ -1,0 +1,33 @@
+{
+  "schema": "pcap-evidence.live.v1",
+  "provider": "dumpcap",
+  "interface": "test0",
+  "promiscuous_requested": false,
+  "filter": null,
+  "duration_limit_seconds": "2",
+  "packet_limit": "3",
+  "source_byte_limit": "4096",
+  "event_byte_limit": "131072",
+  "requested_snaplen": 262144,
+  "requested_buffer_mib": 4,
+  "profile": "ics-full",
+  "run_id": "analysis",
+  "source_sha256": "e4bf57a11f7a419193bdba7b18f2356548cadc277d1a69debf886a7868c38470",
+  "source_bytes": "72",
+  "packets": "0",
+  "statistics": {
+    "link_type": 1,
+    "snaplen": 65535,
+    "truncated_packets": "0",
+    "statistics_record_offset": null,
+    "isb_ifrecv": null,
+    "isb_ifdrop": null,
+    "isb_filteraccept": null,
+    "isb_osdrop": null,
+    "isb_usrdeliv": null
+  },
+  "events": "4",
+  "events_bytes": "4395",
+  "last_event_sha256": "807c6ff33934b37dc5346ea6f27cc36ebb2b7055011f9d11c0713b9e8d40fb17",
+  "lossless_capture_established": false
+}
