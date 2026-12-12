@@ -13,6 +13,7 @@ from scripts import (
     compare_instruments,
     compare_iso,
     compare_links,
+    compare_serial,
     compare_services,
     compare_standard,
 )
@@ -24,6 +25,7 @@ CASES = (
     | compare_applications.CASES
     | compare_iso.CASES
     | compare_links.CASES
+    | compare_serial.CASES
     | compare_standard.CASES
     | compare_instruments.CASES
 )

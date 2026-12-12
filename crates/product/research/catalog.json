@@ -364,6 +364,14 @@
       "basis": "normative_specification",
       "review": "primary_edition_access_required"
     },
+    "ieee802154": {
+      "id": "ieee802154",
+      "section": "Clause 7.2 MAC frame formats and FCS; edition review required",
+      "title": "IEEE Std 802.15.4-2006",
+      "url": null,
+      "basis": "normative_specification",
+      "review": "primary_edition_access_required"
+    },
     "bacnet_mstp": {
       "id": "bacnet_mstp",
       "section": "Clause 9 MS/TP header and data CRC; edition review required",
@@ -1553,7 +1561,7 @@
       "properties": [
         {
           "path": "crates/product/tests/it/research_properties.rs",
-          "selector": "all_protocol_mutations_are_deterministic"
+          "selector": "all_layer_adversarial_inputs"
         }
       ],
       "fuzz": [
@@ -1788,6 +1796,45 @@
         {
           "path": "crates/product/tests/it/research_properties.rs",
           "selector": "all_protocol_mutations_are_deterministic"
+        }
+      ],
+      "fuzz": [
+        {
+          "path": "fuzz/fuzz_targets/research.rs",
+          "selector": "fuzz_target!"
+        }
+      ],
+      "differential": [
+        {
+          "adapter": "product-events",
+          "status": "capture_fields_only"
+        },
+        {
+          "adapter": "tshark-fields",
+          "status": "capture_transport_fields_only"
+        },
+        {
+          "adapter": "attributed-normalized-import",
+          "status": "explicit_per_field_normalization_required"
+        }
+      ],
+      "normative_review": "pending",
+      "qualification_receipts": [],
+      "support_depth": "see docs/PROTOCOL_MATRIX.md"
+    },
+    {
+      "id": "ieee802154",
+      "layer": "link_layer",
+      "conformance": [
+        "ieee802154.framing-kat"
+      ],
+      "adversarial": [
+        "ieee802154.short-header"
+      ],
+      "properties": [
+        {
+          "path": "crates/product/tests/it/research_properties.rs",
+          "selector": "all_layer_adversarial_inputs"
         }
       ],
       "fuzz": [
@@ -5444,6 +5491,58 @@
       "capture": null,
       "specifications": [
         "stp",
+        "evidence-policy"
+      ],
+      "assertions": [],
+      "rationale": "A one-octet prefix cannot establish this supported frame. Preserve the bytes and fail/incomplete explicitly; do not speculate about endpoint action."
+    },
+    {
+      "id": "ieee802154.framing-kat",
+      "family": "ieee802154",
+      "layer": "link_layer",
+      "kind": "conformance",
+      "native_protocol": null,
+      "payload": {
+        "path": "crates/product/research/fixtures/ieee802154.valid.bin",
+        "identity": {
+          "sha256": "657bf73c47b7f2e150bb8ccba7525a57d26f18bed3af9017d66b4e8a7e01d5c0",
+          "bytes": "11"
+        }
+      },
+      "capture": {
+        "path": "crates/product/research/fixtures/ieee802154.valid.pcap",
+        "identity": {
+          "sha256": "d1e0447513f98242c0a4a70dce9d61fe0233dc4939e245b3357b3faa844da706",
+          "bytes": "51"
+        }
+      },
+      "specifications": [
+        "ieee802154"
+      ],
+      "assertions": [],
+      "rationale": "Independently constructed header/envelope, not copied from another parser. Scope is the named framing subset, not whole-protocol conformance.",
+      "state_witness": {
+        "capture_time_driven": true,
+        "port_is_not_identity": true,
+        "raw_payload_sha256": "657bf73c47b7f2e150bb8ccba7525a57d26f18bed3af9017d66b4e8a7e01d5c0"
+      }
+    },
+    {
+      "id": "ieee802154.short-header",
+      "family": "ieee802154",
+      "layer": "link_layer",
+      "kind": "adversarial",
+      "native_protocol": null,
+      "payload": {
+        "path": "crates/product/research/fixtures/ieee802154.short.bin",
+        "identity": {
+          "sha256": "ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb",
+          "bytes": "1"
+        }
+      },
+      "capture": null,
+      "specifications": [
+        "ieee802154",
         "evidence-policy"
       ],
       "assertions": [],

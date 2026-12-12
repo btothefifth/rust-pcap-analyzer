@@ -47,6 +47,7 @@ pub enum Protocol {
     Powerlink,
     Stp,
     Lldp,
+    Ieee802154,
 }
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Decoded {
@@ -138,6 +139,7 @@ impl Protocol {
         Self::Powerlink,
         Self::Stp,
         Self::Lldp,
+        Self::Ieee802154,
     ];
     pub fn name(self) -> &'static str {
         match self {
@@ -173,6 +175,7 @@ impl Protocol {
             Self::Powerlink => "powerlink",
             Self::Stp => "stp",
             Self::Lldp => "lldp",
+            Self::Ieee802154 => "ieee802154",
         }
     }
     /// The structured field schema is selected by family, even when this
@@ -182,6 +185,8 @@ impl Protocol {
             Self::Netflow9
             | Self::Ipfix
             | Self::BacnetIp
+            | Self::BacnetMstp
+            | Self::Ieee802154
             | Self::Enip
             | Self::Mms
             | Self::S7
@@ -205,6 +210,8 @@ impl Protocol {
             Self::Stp
             | Self::Powerlink
             | Self::BacnetIp
+            | Self::BacnetMstp
+            | Self::Ieee802154
             | Self::Enip
             | Self::Mms
             | Self::S7
@@ -232,7 +239,7 @@ impl Protocol {
     }
     pub fn feature(self) -> &'static str {
         match self {
-            Self::Netflow9 | Self::Ipfix | Self::Stp | Self::Lldp => "standard",
+            Self::Netflow9 | Self::Ipfix | Self::Stp | Self::Lldp | Self::Ieee802154 => "standard",
             Self::Bgp
             | Self::Snmp
             | Self::Mqtt
@@ -288,7 +295,8 @@ impl Protocol {
             | Self::Profinet
             | Self::Powerlink
             | Self::Stp
-            | Self::Lldp => &[],
+            | Self::Lldp
+            | Self::Ieee802154 => &[],
             _ => &[Tcp],
         }
     }
@@ -333,6 +341,7 @@ impl Protocol {
             Self::Rtp => it::rtp(bytes),
             Self::Pptp => it::pptp(bytes),
             Self::Stp => stp::frame::stp(bytes),
+            Self::Ieee802154 => pcap_evidence_protocols::mac154::decode(bytes, false),
             Self::Lldp => pcap_evidence_protocols::lldp::decode(bytes),
             Self::BacnetIp => bacnet::frame::bacnet_ip(bytes),
             Self::BacnetMstp => bacnet::frame::mstp(bytes),

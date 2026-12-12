@@ -1,7 +1,7 @@
 //! BACnet/IP and MS/TP envelope framing. Recognition never establishes device semantics.
 use super::{apdu_header_len, npdu, NpduDefect, NpduPart};
 use crate::framing::*;
-use pcap_evidence_core::{Error, ErrorCode, Result};
+use pcap_evidence_core::Result;
 pub fn bacnet_ip(b: &[u8]) -> Result<Frame> {
     crate::framing::admit(b)?;
     need(b, 4, "bvlc")?;
@@ -59,55 +59,23 @@ pub fn bacnet_ip(b: &[u8]) -> Result<Frame> {
     }
     Ok(d)
 }
-fn header_crc(b: &[u8]) -> u8 {
-    let mut c = 0xffu8;
-    for &v in b {
-        c ^= v;
-        for _ in 0..8 {
-            c = if c & 1 != 0 { (c >> 1) ^ 0x81 } else { c >> 1 };
-        }
-    }
-    c ^ 0xff
-}
+
+/// Product projection of a complete captured legacy MS/TP unit.
 pub fn mstp(b: &[u8]) -> Result<Frame> {
-    crate::framing::admit(b)?;
-    need(b, 8, "mstp_header")?;
-    if b[..2] != [0x55, 0xff] {
-        return Err(bad("mstp", "bad preamble"));
+    let message = super::mstp::read(b)?;
+    let mut frame = Frame::new(b.len());
+    frame
+        .fields
+        .extend(message.fields.into_iter().map(Field::from));
+    frame
+        .issues
+        .extend(message.notes.into_iter().map(|note| note.code));
+    if let Some(a) = message.apdu {
+        frame = frame.num("apdu_type", a.kind, a.at, a.at + 1);
+        frame
+            .issues
+            .push("bacnet_service_and_object_semantics_opaque");
+        super::service::extend_service(&b[..a.payload.end], &a, &mut frame)?;
     }
-    if b[2] > 7 {
-        return Err(Error::new(
-            ErrorCode::UnsupportedTransport,
-            2,
-            "mstp_type",
-            "extended MS/TP outside legacy subset",
-        ));
-    }
-    if header_crc(&b[2..7]) != b[7] {
-        return Err(Error::new(
-            ErrorCode::Checksum,
-            7,
-            "mstp_header_crc",
-            "CRC mismatch",
-        ));
-    }
-    let len = usize::from(be16(b, 5));
-    if len > 501 {
-        return Err(bad("mstp_length", "legacy payload exceeds 501"));
-    }
-    let n = 8 + len + if len > 0 { 2 } else { 0 };
-    need(b, n, "mstp_data")?;
-    if len > 0 && crc16(&b[8..8 + len], 0x8408, 0xffff, true, 0xffff) != le16(b, 8 + len) {
-        return Err(Error::new(
-            ErrorCode::Checksum,
-            (8 + len) as u64,
-            "mstp_data_crc",
-            "CRC mismatch",
-        ));
-    }
-    Ok(Frame::new(n)
-        .num("frame_type", b[2], 2, 3)
-        .num("destination", b[3], 3, 4)
-        .num("source", b[4], 4, 5)
-        .num("data_length", len as u64, 5, 7))
+    Ok(frame)
 }

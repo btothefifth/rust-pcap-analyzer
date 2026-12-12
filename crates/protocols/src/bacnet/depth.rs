@@ -1,6 +1,6 @@
-//! BACnet/IP NPDU/APDU, service tags and bounded segmentation observations.
+//! BACnet/IP and MS/TP NPDU/APDU, service tags and bounded BACnet/IP segmentation.
 //! No serial acquisition, fabricated object catalog or unobserved property values.
-use super::{service, value, NpduDefect, NpduPart};
+use super::{service, value, Npdu, NpduDefect, NpduPart};
 use crate::depth::{
     model::*,
     reassembly::{Outcome, Segment, Segments},
@@ -223,13 +223,19 @@ pub(super) fn application(b: &[u8]) -> Result<Option<Apdu>> {
     if end != b.len() {
         return Err(bad("bvlc", 2, "datagram length mismatch"));
     }
-    let mut at = match b[1] {
+    let at = match b[1] {
         4 => 10,
         9..=11 => 4,
         0..=8 => return Ok(None),
         _ => return Err(bad("bvlc", 1, "unknown BVLC function")),
     };
-    let net = super::npdu(b, at).map_err(|defect| match defect {
+    let net = network(b, at)?;
+    let origin = (b[1] == 4).then(|| &b[4..10]);
+    application_from_npdu(b, &net, origin)
+}
+
+pub(super) fn network(b: &[u8], at: usize) -> Result<Npdu> {
+    super::npdu(b, at).map_err(|defect| match defect {
         NpduDefect::Short { part, .. } => truncated(
             b,
             match part {
@@ -242,7 +248,17 @@ pub(super) fn application(b: &[u8]) -> Result<Option<Apdu>> {
         NpduDefect::Version { at } => bad("npdu", at, "unsupported version"),
         NpduDefect::ReservedBits { at } => bad("npdu", at, "reserved control bits"),
         NpduDefect::EmptySource { at } => bad("npdu_source", at, "empty source address"),
-    })?;
+    })
+}
+
+/// Keep offsets relative to the original unit. Only BVLC forwarding carries
+/// an origin distinct from the addresses inside the NPDU.
+pub(super) fn application_from_npdu(
+    b: &[u8],
+    net: &Npdu,
+    origin: Option<&[u8]>,
+) -> Result<Option<Apdu>> {
+    let end = b.len();
     if net.network_message() {
         need(b, net.payload + 1, "npdu_payload")?;
         if b[net.payload] >= 0x80 {
@@ -250,9 +266,9 @@ pub(super) fn application(b: &[u8]) -> Result<Option<Apdu>> {
         }
         return Ok(None);
     }
-    let mut routing = vec![u8::from(b[1] == 4)];
-    if b[1] == 4 {
-        routing.extend_from_slice(&b[4..10]);
+    let mut routing = vec![u8::from(origin.is_some())];
+    if let Some(origin) = origin {
+        routing.extend_from_slice(origin);
     }
     for part in [&net.destination, &net.source] {
         routing.push(u8::from(part.is_some()));
@@ -260,7 +276,7 @@ pub(super) fn application(b: &[u8]) -> Result<Option<Apdu>> {
             routing.extend_from_slice(&b[range.clone()]);
         }
     }
-    at = net.payload;
+    let at = net.payload;
     need(b, at + 1, "apdu")?;
     let kind = b[at] >> 4;
     let segmented = b[at] & 8 != 0;
@@ -366,9 +382,32 @@ pub fn decode(bytes: &EvidenceBytes, l: &Limits) -> Result<Report> {
         )?;
         return Ok(r);
     };
+    report_service(&mut r, b, &a, l)?;
+    Ok(r)
+}
+
+/// A single legacy MS/TP frame. Do not feed segments into an IP session.
+pub fn mstp(bytes: &EvidenceBytes, l: &Limits) -> Result<Report> {
+    let mut r = Report::new("bacnet_mstp", bytes, l)?;
+    let b = bytes.data();
+    r.charge(b.len())?;
+    let message = super::mstp::read(b)?;
+    for f in message.fields {
+        r.add(f.name, f.value, f.range, f.basis)?;
+    }
+    for note in message.notes {
+        r.note(note.status, note.code, note.range.start, note.range.end)?;
+    }
+    if let Some(a) = message.apdu {
+        report_service(&mut r, &b[..a.payload.end], &a, l)?;
+    }
+    Ok(r)
+}
+
+fn report_service(r: &mut Report, b: &[u8], a: &Apdu, l: &Limits) -> Result<()> {
     r.u("apdu_type", u64::from(a.kind), a.at..a.at + 1)?;
     r.charge(a.payload.len())?;
-    let observation = service::observe(b, &a, l)?;
+    let observation = service::observe(b, a, l)?;
     for f in observation.fields {
         let name = match (a.kind, f.name) {
             (1, "object_instance") => "device_instance",
@@ -393,7 +432,7 @@ pub fn decode(bytes: &EvidenceBytes, l: &Limits) -> Result<Report> {
     if let Some(note) = observation.disposition.note() {
         r.note(note.0, note.1, a.payload.start, a.payload.end)?;
     }
-    Ok(r)
+    Ok(())
 }
 /// Bound to an explicit transport generation/direction. Does not join invoke IDs
 /// from unrelated clients, network numbers, or re-used transactions.

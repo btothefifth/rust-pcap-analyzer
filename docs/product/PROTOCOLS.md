@@ -92,7 +92,8 @@ and normative all-variation conformance are not claimed.
 | [rtp](RTP_FIELDS.md) | UDP | RTP v2 header, extensions and compound RTCP reports | Structural candidate only, no media content |
 | pptp | TCP | Control header, length, cookie and message type | Not every message body or GRE/PPP connection state |
 | [bacnet_ip](BACNET_FIELDS.md) | UDP | Discovery, property services and bounded tag values | Partial services and segmentation |
-| bacnet_mstp | Link type 165, offline | Legacy header/data CRC and frame envelope | No extended frame formats or live serial endpoint |
+| [bacnet_mstp](SERIAL_FIELDS.md) | Link type 165 | Legacy CRCs, routing, discovery and property services | No extended frames or cross-frame pairing |
+| [ieee802154](SERIAL_FIELDS.md) | Link types 195 and 230 | Classic MAC control, addresses, PAN and optional FCS | No radio input or protected payload interpretation |
 | [enip_cip](CIP_FIELDS.md) | TCP, UDP discovery | Encapsulation, CPF, selected services, paths and nested messages | Connected payloads require a binding |
 | [goose](IEC61850_FIELDS.md) | EtherType 0x88b8 | Control metadata, counters, time and bounded data summaries | Not full IEC 61850 data models or endpoint behavior |
 | [sampled_values](IEC61850_FIELDS.md) | EtherType 0x88ba | ASDU timing, sample counters and synchronization metadata | Not every ASDU value/time/quality semantics |

@@ -69,7 +69,8 @@ mean the protocol family is complete.
 | ISO/COTP, MMS, S7 | TPKT/COTP boundaries, bounded session/presentation BER, selected MMS data, and selected S7 variable operations | Full OSI session/ACSE/presentation state or complete MMS/S7 device semantics |
 | OPC UA TCP | HEL/ACK/ERR, OPN/MSG/CLO framing, explicit SecurityPolicy#None handling, and selected Read/Write service bodies | Secure-channel decryption, certificate trust, endpoint identity, complete service model, or inferred application state |
 | [EtherCAT and PROFINET RT/DCP](FIELDBUS_FIELDS.md), POWERLINK, STP | Bounded datagrams, DCP selectors and blocks, BPDU and control metadata | Process-image/device state, complete cyclic/acyclic models, or topology simulation |
-| IEEE 802.15.4/Zigbee | Optional FCS validation, MAC/NWK/APS framing, and selected ZCL foundation values | Security-header decryption, key discovery, plaintext recovery, or complete Zigbee application semantics |
+| [BACnet MS/TP](SERIAL_FIELDS.md) | Legacy MS/TP, NPDU and selected property services | Extended frames and joins across segments |
+| [IEEE 802.15.4/Zigbee](SERIAL_FIELDS.md) | Optional FCS validation, MAC/NWK/APS framing, and selected ZCL foundation values | Security-header decryption, key discovery, plaintext recovery, or complete Zigbee application semantics |
 
 Existing product framing rows in PROTOCOLS.md remain valid as a separate
 surface. This table describes the deeper observer and must not be read as a

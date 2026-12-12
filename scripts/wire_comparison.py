@@ -12,9 +12,9 @@ from scripts.product_fixtures import pcap
 from tools.evidence.index import ChainReader
 
 
-def analyze(binary, root, packets, profile=None):
+def analyze(binary, root, packets, profile=None, *, link=1):
     source = root / "comparison.pcap"
-    raw = pcap(packets)
+    raw = pcap(packets, link)
     source.write_bytes(raw)
     result = subprocess.check_output(
         [
@@ -72,6 +72,7 @@ class Profile:
     frames: Sequence[int]
     count: int
     dispatch: tuple[str, ...] = ()
+    link: int = 1
 
     def project_events(self, events, name):
         rows = {}
@@ -95,9 +96,11 @@ class Profile:
 
     def compare(self, binary, tshark, root, name):
         packets = self.packets()
-        rows = self.project_events(analyze(binary, root, packets, profile="ics-full"), name)
+        rows = self.project_events(
+            analyze(binary, root, packets, profile="ics-full", link=self.link), name
+        )
         names = sorted({k for row in rows.values() for k in row})
-        oracle = reference(tshark, pcap(packets), names, self.dispatch)
+        oracle = reference(tshark, pcap(packets, self.link), names, self.dispatch)
         check(name, "packet count", len(packets), len(oracle))
         for frame, row in rows.items():
             for key, v in row.items():
@@ -106,7 +109,7 @@ class Profile:
             "packets": len(packets),
             "messages": len(rows),
             "fields_matched": self.count,
-            "capture_sha256": hashlib.sha256(pcap(packets)).hexdigest(),
+            "capture_sha256": hashlib.sha256(pcap(packets, self.link)).hexdigest(),
             "dispatch": self.dispatch,
         }
 

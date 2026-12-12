@@ -521,6 +521,18 @@ def s7_setup_packets():
     )
 
 
+def mstp_services():
+    return [
+        bytes.fromhex("55ff 06 ff 02 0004 2a 0100 1008 bcf9"),
+        bytes.fromhex("55ff 05 01 02 000d 22 0104 0003070c 0c00000001 1955 3ec5"),
+        bytes.fromhex("55ff 06 01 02 0013 a1 0100 30070c 0c00000001 1955 3e 444239999a 3f 7574"),
+    ]
+
+
+def radio_packets():
+    return [bytes.fromhex("6198 2a 3412 cdab 7856 7181"), bytes.fromhex("0200 2a e03b")]
+
+
 def generated():
     """Every generated file by name, and the protocol inventory written beside them."""
     files = {}
@@ -537,6 +549,9 @@ def generated():
         files[name + ".pcap"] = pcap([body], link)
     files["mms_presentation.pcap"] = pcap(mms_packets())
     files["s7_setup.pcap"] = pcap(s7_setup_packets())
+    files["bacnet_mstp_services.pcap"] = pcap(mstp_services(), 165)
+    files["ieee802154.pcap"] = pcap(radio_packets(), 195)
+    files["ieee802154_nofcs.pcap"] = pcap([f[:-2] for f in radio_packets()], 230)
     files["stp_variants.pcap"] = pcap(spanning_tree())
     files["powerlink_control.pcap"] = pcap(powerlink())
     # A service-bearing EtherNet/IP frame (SendRRData; a null address item and

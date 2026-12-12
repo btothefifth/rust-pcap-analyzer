@@ -17,7 +17,15 @@ import struct
 
 from scripts import fixture_builder as build
 from scripts.fixture_builder import ROOT
-from scripts.product_fixtures import NTP_REQUEST, examples, links, packet, pcap, tcp_capture
+from scripts.product_fixtures import (
+    NTP_REQUEST,
+    examples,
+    links,
+    packet,
+    pcap,
+    radio_packets,
+    tcp_capture,
+)
 
 RESEARCH = "crates/product/research"
 
@@ -128,6 +136,12 @@ for name, title, section, url in [
         "bacnet_ip",
         "ANSI/ASHRAE 135 BACnet",
         "Annex J BVLC; NPDU/APDU; edition review required",
+        None,
+    ),
+    (
+        "ieee802154",
+        "IEEE Std 802.15.4-2006",
+        "Clause 7.2 MAC frame formats and FCS; edition review required",
         None,
     ),
     (
@@ -446,7 +460,10 @@ def generated():
                 ),
             }
         )
-        family(name, layer, [valid], [bad], semantic=protocol is not None)
+        if name in {"bacnet_mstp", "ieee802154"}:
+            family(name, layer, [valid], [bad], "all_layer_adversarial_inputs")
+        else:
+            family(name, layer, [valid], [bad], semantic=protocol is not None)
 
     for name, (_variant, transport, body, _feature) in examples().items():
         add(
@@ -458,6 +475,8 @@ def generated():
         )
     for name, (raw, link, _feature) in links().items():
         add(name, "link_layer", raw, pcap([raw], link))
+    mac = radio_packets()[0]
+    add("ieee802154", "link_layer", mac, pcap([mac], 195))
     for name, (raw, link) in core_vectors().items():
         add(
             name,

@@ -2,89 +2,20 @@
 //! data types. Security-enabled payloads are opaque, not guessed as plaintext.
 use crate::depth::model::*;
 use pcap_evidence_core::{json::Json, provenance::EvidenceBytes, Error, Result};
-/// CRC-16/KERMIT, the IEEE 802.15.4 frame check sequence.
-fn crc(b: &[u8]) -> u16 {
-    crate::framing::crc16(b, 0x8408, 0, true, 0)
-}
+
 pub fn decode(bytes: &EvidenceBytes, fcs_present: bool, l: &Limits) -> Result<Report> {
-    let full = bytes.data();
     let mut r = Report::new("zigbee", bytes, l)?;
-    let end = if fcs_present {
-        need(full, 4, "mac_fcs")?;
-        let e = full.len() - 2;
-        if crc(&full[..e]) != le16(full, e)? {
-            r.note(Status::Rejected, "ieee802154_fcs_mismatch", e, full.len())?;
-            return Ok(r);
-        }
-        e
-    } else {
-        full.len()
+    r.charge(bytes.len())?;
+    let Some(payload) = crate::mac154::zigbee_payload(&mut r, bytes.data(), fcs_present)? else {
+        return Ok(r);
     };
-    let b = &full[..end];
-    need(b, 3, "mac_header")?;
-    let fc = le16(b, 0)?;
-    let version = (fc >> 12) & 3;
-    r.u("mac_frame_control", u64::from(fc), 0..2)?;
-    r.u("mac_sequence", u64::from(b[2]), 2..3)?;
-    if version > 1 || fc & 0x0300 != 0 {
-        r.note(
-            Status::Unsupported,
-            "ieee802154_2015_or_ie_sequence_suppression",
-            0,
-            end,
-        )?;
+    let b = &bytes.data()[..payload.end];
+    let end = b.len();
+    let mut at = payload.start;
+    if end - at < 8 {
+        r.note(Status::Incomplete, "zigbee_nwk_incomplete", at, end)?;
         return Ok(r);
     }
-    let (dest, src) = ((fc >> 10) & 3, (fc >> 14) & 3);
-    if dest == 1 || src == 1 {
-        return Err(bad("mac_address_mode", 0, "reserved addressing mode"));
-    }
-    let mut at = 3;
-    if dest != 0 {
-        need(b, at + 2, "dest_pan")?;
-        r.u("destination_pan", u64::from(le16(b, at)?), at..at + 2)?;
-        at += 2;
-        let n = if dest == 2 { 2 } else { 8 };
-        need(b, at + n, "dest_address")?;
-        r.add(
-            "destination_mac",
-            hex(&b[at..at + n]),
-            at..at + n,
-            "little_endian_address_bytes",
-        )?;
-        at += n;
-    }
-    if src != 0 {
-        if fc & 64 == 0 {
-            need(b, at + 2, "source_pan")?;
-            r.u("source_pan", u64::from(le16(b, at)?), at..at + 2)?;
-            at += 2;
-        } else if dest == 0 {
-            return Err(bad(
-                "pan_compression",
-                0,
-                "compressed PAN without destination",
-            ));
-        }
-        let n = if src == 2 { 2 } else { 8 };
-        need(b, at + n, "source_address")?;
-        r.add(
-            "source_mac",
-            hex(&b[at..at + n]),
-            at..at + n,
-            "little_endian_address_bytes",
-        )?;
-        at += n;
-    }
-    if fc & 8 != 0 {
-        r.note(Status::Unsupported, "mac_security_payload_opaque", at, end)?;
-        return Ok(r);
-    }
-    if fc & 7 != 1 {
-        r.note(Status::Unsupported, "not_mac_data_frame", at, end)?;
-        return Ok(r);
-    }
-    need(b, at + 8, "zigbee_nwk")?;
     let nw = le16(b, at)?;
     r.u("nwk_frame_control", u64::from(nw), at..at + 2)?;
     if (nw >> 2) & 15 != 2 {

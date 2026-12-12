@@ -89,3 +89,8 @@ mod stp_fields;
 mod cotp_controls;
 #[cfg(feature = "industrial")]
 mod mms_services;
+
+#[cfg(feature = "industrial")]
+mod bacnet_mstp_fields;
+#[cfg(feature = "standard")]
+mod mac154_fields;

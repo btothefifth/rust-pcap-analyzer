@@ -30,6 +30,7 @@ pub mod industrial;
 pub mod iso;
 pub mod it;
 pub mod lldp;
+pub mod mac154;
 pub mod modbus;
 pub mod mqtt;
 pub mod ntp;
