@@ -225,7 +225,10 @@ rendered `transaction:unit:function` text.
   (`application_frame_exceeds_plugin_bytes`, after which that stream's framing stops).
   One message never aborts a capture.
 - Modbus on a flow with transport loss (a gap, a rejected overlap, uncertain payload or a
-  reconstruction error) never pairs; each message is `modbus_transport_discontinuity`.
+  reconstruction error) never pairs. The transaction reason is `transport_discontinuity`.
+  A message's `boundary_verified` flag describes the start of its contiguous run.
+  Alignment is verified for a run starting at the observed SYN's first payload byte.
+  A later gap leaves that alignment intact and starts a new, unverified run.
 - DNP3 pairs across transport loss, including uncertain payload ownership elsewhere in
   the flow. Such a pair has no verified boundary (`candidate_unverified_boundary`). An
   unmatched request or response on such a flow is `incomplete` with

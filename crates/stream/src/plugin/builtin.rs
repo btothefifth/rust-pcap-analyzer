@@ -777,19 +777,24 @@ impl StreamAnalyzer for Framer {
             return Ok(());
         }
         let new_run = self.next != Some(input.offset);
-        self.next = input.offset.checked_add(extent);
-        if new_run && matches!(self.kind, Kind::Modbus) && !input.start_anchored {
-            // The snapshot decoder's rule: a run that does not start at the
-            // SYN-anchored first byte may start inside an ADU.
-            out.issue("modbus", "modbus_start_boundary_unverified", input.bytes)?;
-        }
         if self.buffer.is_empty() {
             self.offset = input.offset;
-            self.boundary = input.boundary_verified;
+            if !matches!(self.kind, Kind::Modbus) {
+                self.boundary = input.boundary_verified;
+            }
         } else if self.offset.checked_add(self.buffer.len() as i64) != Some(input.offset) {
             self.gap("noncontiguous_plugin_input", out)?;
             self.offset = input.offset;
             self.boundary = false;
+        }
+        self.next = input.offset.checked_add(extent);
+        if new_run && matches!(self.kind, Kind::Modbus) {
+            // Alignment belongs to the contiguous run. A later gap still
+            // prevents pairing throughout the flow via Context::transport_loss.
+            self.boundary = input.start_anchored;
+            if !self.boundary {
+                out.issue("modbus", "modbus_start_boundary_unverified", input.bytes)?;
+            }
         }
         self.buffer
             .append(input.bytes, self.limits.max_buffer_bytes)?;

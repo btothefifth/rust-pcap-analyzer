@@ -215,6 +215,47 @@ fn streaming_window_cut_remains_explicit_no_cross_cut_semantic_values() {
 }
 
 #[test]
+fn modbus_gap_preserves_only_the_initial_run_alignment_and_blocks_pairing() {
+    let bytes = capture("modbus_setpoint_timeline.pcap");
+    let out = run(&bytes, StreamConfig::default());
+    // The pressure connection loses two exchanges after two complete ones.
+    let session = out
+        .events
+        .iter()
+        .find(|e| e.kind() == EventKind::StreamGap)
+        .unwrap()
+        .session
+        .unwrap();
+    let mut alignment = [Vec::new(), Vec::new()];
+    let mut unpaired = 0;
+    for event in out.events.iter().filter(|e| e.session == Some(session)) {
+        match event.kind() {
+            EventKind::Message => {
+                let data = json::document(event.data.encode());
+                let verified = data.member_is("boundary_verified", &true);
+                assert!(verified || data.member_is("boundary_verified", &false));
+                alignment[usize::from(event.direction.unwrap())].push(verified);
+            }
+            EventKind::Transaction => {
+                let data = json::document(event.data.encode());
+                assert!(
+                    data.member_is("reason", "transport_discontinuity"),
+                    "{}",
+                    event.data.encode()
+                );
+                assert!(data.find_all("read_mapping").is_empty());
+                unpaired += 1;
+            }
+            _ => {}
+        }
+    }
+    for direction in alignment {
+        assert_eq!(direction, [true, true, false, false]);
+    }
+    assert_eq!(unpaired, 8);
+}
+
+#[test]
 fn modbus_read_mapping_retains_conditional_boundary_and_both_witnesses() {
     let full = capture("modbus_bits_valid.pcap");
     // Omit the three handshake records and restore capture order by sequence
