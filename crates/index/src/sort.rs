@@ -8,18 +8,28 @@
 //! runs, or a write past the disk budget fails with a named limit; an output
 //! is never truncated.
 use pcap_evidence_core::{Error, ErrorCode, Result};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::cmp::Reverse;
+use std::collections::BTreeMap;
 use std::collections::BinaryHeap;
 use std::fs::{self, File};
 use std::io::{BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+/// Logical bytes charged during one build. Each completed run is read
+/// once by a successful merge, including intermediate merge runs.
+#[derive(Clone, Debug, Default)]
+pub struct DiskUsage {
+    pub peak_bytes: u64,
+    pub spill_bytes: BTreeMap<&'static str, u64>,
+}
+
 /// The bytes every index file may still use, shared by all writers of one run.
 #[derive(Clone, Debug)]
 pub struct DiskBudget {
     remaining: Rc<Cell<u64>>,
+    usage: Option<Rc<RefCell<DiskUsage>>>,
     limit: u64,
 }
 
@@ -27,9 +37,32 @@ impl DiskBudget {
     pub fn new(limit: u64) -> Self {
         Self {
             remaining: Rc::new(Cell::new(limit)),
+            usage: None,
             limit,
         }
     }
+    pub(crate) fn measured(limit: u64) -> Self {
+        Self {
+            usage: Some(Rc::default()),
+            ..Self::new(limit)
+        }
+    }
+
+    pub(crate) fn usage(&self) -> DiskUsage {
+        self.usage
+            .as_ref()
+            .map(|u| u.borrow().clone())
+            .unwrap_or_default()
+    }
+
+    fn spill(&self, label: &'static str, bytes: u64) {
+        if let Some(usage) = &self.usage {
+            let mut usage = usage.borrow_mut();
+            let total = usage.spill_bytes.entry(label).or_default();
+            *total = total.saturating_add(bytes);
+        }
+    }
+
     /// Charge `bytes`, or fail with `index_work_bytes` and charge nothing.
     pub fn charge(&self, bytes: u64) -> Result<()> {
         let left = self
@@ -38,6 +71,10 @@ impl DiskBudget {
             .checked_sub(bytes)
             .ok_or_else(|| Error::limit("index_work_bytes"))?;
         self.remaining.set(left);
+        if let Some(usage) = &self.usage {
+            let mut usage = usage.borrow_mut();
+            usage.peak_bytes = usage.peak_bytes.max(self.used());
+        }
         Ok(())
     }
     /// Return `bytes` charged for a file that was removed.
@@ -230,6 +267,7 @@ impl ExternalSort {
         }
         self.buffered = 0;
         let bytes = out.finish()?;
+        self.budget.spill(self.label, bytes);
         self.runs.push(Run {
             number,
             bytes,
@@ -299,6 +337,7 @@ impl ExternalSort {
             write_item(&mut out, key, &payload)?;
         }
         let bytes = out.finish()?;
+        self.budget.spill(self.label, bytes);
         drop(merge);
         self.runs.push(Run {
             number,

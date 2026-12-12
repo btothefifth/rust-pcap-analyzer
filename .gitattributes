@@ -12,3 +12,5 @@ history/fixtures/manifest.json text eol=lf
 tests/fixtures/dnp3_confirmations.hex text eol=lf
 tests/fixtures/dnp3_confirmations.json text eol=lf
 tests/fixtures/dnp3_confirmations_capture.hex text eol=lf
+
+*.pdf binary

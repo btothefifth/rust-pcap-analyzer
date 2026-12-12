@@ -46,6 +46,25 @@ def encode(fields, files):
     return checksum(raw), archive.encode({**files, MANIFEST: raw})
 
 
+def _inventory_mismatch(manifest, files, path):
+    from . import closure
+
+    if path.endswith("/model.json") and "timeline.json" in files:
+        closure._unsupported({"map"})
+    claims = manifest.get("findings")
+    if "/attachments/" in path and isinstance(claims, list) and len(claims) <= MAX_FINDINGS:
+        for i, item in enumerate(claims):
+            if not isinstance(item, dict) or not isinstance(item.get("extensions"), dict):
+                continue
+            for kind in ("correlation", "baseline"):
+                ids = item["extensions"].get(kind)
+                if isinstance(ids, list) and any(
+                    path == f"findings/{i}/attachments/{sha}" for sha in ids if isinstance(sha, str)
+                ):
+                    closure._unsupported({kind})
+    raise Problem("case_mismatch", path, "check_package", layer="inventory")
+
+
 def unpack(raw, expected=None):
     files = archive.decode(raw)
     manifest = document(files, MANIFEST)
@@ -59,12 +78,22 @@ def unpack(raw, expected=None):
     require(isinstance(claimed, list) and len(claimed) <= archive.MAX_MEMBERS, MANIFEST)
     actual = inventory(files)
     if canonical(claimed) != canonical(actual):
+        require(
+            all(isinstance(row, dict) and isinstance(row.get("path"), str) for row in claimed),
+            MANIFEST,
+            "inventory",
+        )
         expected_rows = {row["path"]: row for row in claimed}
         for row in actual:
-            require(expected_rows.pop(row["path"], None) == row, row["path"], "inventory")
-        require(False, next(iter(expected_rows), MANIFEST), "inventory")
+            if expected_rows.pop(row["path"], None) != row:
+                _inventory_mismatch(manifest, files, row["path"])
+        _inventory_mismatch(manifest, files, next(iter(expected_rows), MANIFEST))
+    if "notes" in manifest:
+        from .question_notes import verify
+
+        verify(manifest, files)
     require(
-        manifest.keys()
+        manifest.keys() - {"notes"}
         == {
             "schema",
             "snapshot",

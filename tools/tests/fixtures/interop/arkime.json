@@ -1,0 +1,1 @@
+{"data":[{"id":"saved/42","node":"tap","source.ip":"192.0.2.1","source.port":41000,"destination.ip":"192.0.2.2","destination.port":502,"ipProtocol":6,"firstPacket":1700000000000,"lastPacket":1700000000018,"network.community_id":"1:i88ZP160i1uvqEbwAT8dtL/2Eos=","network.packets":9,"vlans":[],"tunnel_path":[],"interface":"port7","vendor.note":"retained verbatim"}]}

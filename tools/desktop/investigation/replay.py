@@ -94,11 +94,11 @@ def _request(snapshot, datasets, request):
 
 
 class Replay:
-    def __init__(self, workspace):
+    def __init__(self, workspace, *, read_only=False):
         self.workspace = workspace
         self.opening_proofs = {}
         self.repo = workspace.repo
-        self.jobs = jobs.Jobs(self.repo.path, self._worker)
+        self.jobs = jobs.Jobs(self.repo.path, self._worker, read_only=read_only)
 
     def selection(self, job):
         job_key.validate(job)
@@ -151,11 +151,7 @@ class Replay:
             checkpoint("export")
             result = case_writer.replay(native, out, key)
             seal(stage / "replay.json", result)
-            indexes = {
-                r["member"]: data["directory"] / data["runs"][str(r["member"])] / "range-index.bin"
-                for r in export["pins"]["receipts"]
-                if r["source_sha256"]
-            }
+            indexes = case_writer.export_indexes(data, export)
             bundles = case_writer.build(
                 native,
                 out,

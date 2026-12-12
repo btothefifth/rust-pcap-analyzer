@@ -1,3 +1,4 @@
+import './questions.test.mjs';
 import './topology.test.mjs';
 // Exercise the actual app controller with a small DOM/transport double. This
 // proves request/render binding, not browser layout or live HTTP qualification.

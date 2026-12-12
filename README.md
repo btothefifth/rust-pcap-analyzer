@@ -1,8 +1,36 @@
 # rust-pcap-analyzer
 
-A Rust toolkit for offline PCAP and PCAPNG inspection and protocol evidence. The
-core library preserves packet locations and bounded parsing decisions so that
-results can be checked against the source capture.
+Investigate historical PCAP and PCAPNG captures and trace findings back to
+their original bytes. For example, find a requested setpoint, check whether
+a response acknowledged it and look for a later read of the same register.
+A write request alone cannot tell you what happened at the device.
+
+## Try a local investigation
+
+```sh
+cargo build --locked --offline --workspace --bins
+python3 -m scripts.demo
+```
+
+The [offline demo](docs/product/DEPLOYMENT.md) uses small, checked-in
+captures. It opens a rotation with a missing member, repeats the analysis
+with the member restored and verifies the exported case in a second
+workspace. See [setup](docs/product/DEPLOYMENT.md#prepare-a-machine) for
+the toolchain and dependency cache.
+
+## Product direction
+
+An investigator starts with the session index, searches decoded transactions
+where replay coverage permits and opens a field to inspect its source records.
+A gap or an unanalyzed candidate stays visible. Saved cases include the
+dependencies another investigator needs to check a finding offline.
+
+The [product strategy and local-first roadmap](docs/product/product-strategy-and-local-first-roadmap.pdf)
+explains this direction. [Status](docs/STATUS.md) tracks implementation and
+measurements. The next pilot compares a setpoint investigation and a
+second-person case check with the team's existing Arkime, Zeek and Wireshark
+workflow. Feed capacity and deployed parity still need operator measurements.
+Live collection and live workers remain deferred.
 
 ## Included tools
 
@@ -77,6 +105,10 @@ build and run offline. Python is used for the local gate
 - [Search decoded register items and inspect coverage](docs/search/TRANSACTIONS.md)
 - [Run and compare pinned replay jobs](docs/product/replay-jobs.md)
 - [Export a portable case and check it offline](docs/cases/PACKAGES.md)
+- [Compare saved Arkime queries](docs/product/ARKIME.md) and [Zeek logs](docs/product/ZEEK.md)
+- [Import and resolve observations](docs/product/INTEROP.md)
+- [Correlate capture points](docs/product/SENSORS.md) and [check baselines](docs/product/BASELINES.md)
+- [Ask a bounded offline question](docs/product/QUESTIONS.md)
 - [Open a local investigation workspace](docs/product/INVESTIGATOR.md)
 - [Trace a session across two rotations](docs/product/ROTATED_SESSION.md)
 - [Modbus/TCP parser and operator register maps](docs/product/MODBUS_TCP.md)

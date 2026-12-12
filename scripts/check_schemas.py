@@ -51,6 +51,21 @@ SAMPLES = [
 
 # Schema id -> schema file. An object carrying the id validates against the file.
 BY_ID = {
+    "pcap-evidence.arkime-comparison.v1": "arkime-comparison.v1.schema.json",
+    "pcap-evidence.evidence-export.v1": "evidence-export.v1.schema.json",
+    "pcap-evidence.sensor-map.v1": "sensor-map.v1.schema.json",
+    "pcap-evidence.evidence-link.v1": "evidence-link.v1.schema.json",
+    "pcap-evidence.external-observation.v1": "external-observation.v1.schema.json",
+    "pcap-evidence.zeek-comparison.v1": "zeek-comparison.v1.schema.json",
+    "pcap-evidence.zeek-projection.v1": "zeek-projection.v1.schema.json",
+    "pcap-evidence.zeek-contract.v1": "zeek-contract.v1.schema.json",
+    "pcap-evidence.anomaly-run.v1": "anomaly-run.v1.schema.json",
+    "pcap-evidence.baseline-rules.v1": "baseline-rules.v1.schema.json",
+    "pcap-evidence.correlation-profile.v1": "correlation-profile.v1.schema.json",
+    "pcap-evidence.clock-model.v1": "clock-model.v1.schema.json",
+    "pcap-evidence.sensor-correlation.v1": "sensor-correlation.v1.schema.json",
+    "pcap-evidence.investigation-answer.v1": "investigation-answer.v1.schema.json",
+    "pcap-evidence.migration-manifest.v1": "migration-manifest.v1.schema.json",
     "pcap-evidence.process-timeline.v1": "process-timeline.v1.schema.json",
     "pcap-evidence.topology-export.v1": "topology-export.v1.schema.json",
     "pcap-evidence.asset-annotations.v1": "asset-annotations.v1.schema.json",
@@ -180,6 +195,21 @@ BY_ID = {
 }
 # Library outputs no CLI writes -> the test that pins their samples.
 SAMPLE_ONLY = {
+    "arkime-comparison.v1.schema.json": "tools/tests/test_compare_arkime.py",
+    "evidence-export.v1.schema.json": "tools/tests/test_interop.py",
+    "sensor-map.v1.schema.json": "tools/tests/test_interop.py",
+    "evidence-link.v1.schema.json": "tools/tests/test_interop.py",
+    "external-observation.v1.schema.json": "tools/tests/test_interop.py",
+    "zeek-comparison.v1.schema.json": "tools/tests/test_zeek.py",
+    "zeek-projection.v1.schema.json": "tools/tests/test_zeek.py",
+    "zeek-contract.v1.schema.json": "tools/tests/test_zeek.py",
+    "anomaly-run.v1.schema.json": "tools/tests/test_baseline.py",
+    "baseline-rules.v1.schema.json": "tools/tests/test_baseline.py",
+    "correlation-profile.v1.schema.json": "tools/tests/test_sensors.py",
+    "clock-model.v1.schema.json": "tools/tests/test_sensors.py",
+    "sensor-correlation.v1.schema.json": "tools/tests/test_sensors.py",
+    "investigation-answer.v1.schema.json": "tools/tests/test_question.py",
+    "migration-manifest.v1.schema.json": "tools/tests/test_portable_migration.py",
     "process-timeline.v1.schema.json": "tools/tests/test_timeline.py",
     "topology-export.v1.schema.json": "tools/tests/test_topology.py",
     "asset-annotations.v1.schema.json": "tools/tests/test_topology.py",

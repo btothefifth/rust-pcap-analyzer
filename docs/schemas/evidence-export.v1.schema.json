@@ -1,0 +1,190 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:pcap-evidence.evidence-export.v1",
+  "type": "object",
+  "required": [
+    "schema",
+    "snapshot",
+    "profile_sha256",
+    "query",
+    "case_references",
+    "case_dependency_closure",
+    "third_party_equivalence",
+    "row_count",
+    "rows_sha256",
+    "rows"
+  ],
+  "properties": {
+    "schema": {
+      "const": "pcap-evidence.evidence-export.v1"
+    },
+    "snapshot": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "profile_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "query": {
+      "type": "object",
+      "required": [
+        "input",
+        "sessions",
+        "kinds",
+        "fields"
+      ],
+      "properties": {
+        "input": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            {
+              "const": null
+            }
+          ]
+        },
+        "sessions": {
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "kinds": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "session",
+              "transaction",
+              "coverage",
+              "quality"
+            ]
+          },
+          "minItems": 1,
+          "uniqueItems": true
+        },
+        "fields": {
+          "type": [
+            "array",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "case_references": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[0-9a-f]{64}$"
+      }
+    },
+    "case_dependency_closure": {
+      "const": false
+    },
+    "third_party_equivalence": {
+      "const": false
+    },
+    "row_count": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "rows_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "rows": {
+      "type": "array",
+      "items": {
+        "anyOf": [
+          {
+            "type": "object",
+            "required": [
+              "kind",
+              "input",
+              "record"
+            ],
+            "properties": {
+              "kind": {
+                "enum": [
+                  "session",
+                  "transaction",
+                  "coverage",
+                  "quality"
+                ]
+              },
+              "input": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              "record": {
+                "type": "object",
+                "required": [
+                  "schema"
+                ],
+                "properties": {
+                  "schema": {
+                    "enum": [
+                      "pcap-evidence.session-record.v1",
+                      "pcap-evidence.session-segment.v1",
+                      "pcap-evidence.transaction-row.v1",
+                      "pcap-evidence.search-coverage.v1",
+                      "pcap-evidence.quality-view.v1"
+                    ]
+                  }
+                }
+              },
+              "link": {
+                "type": "object",
+                "required": [
+                  "schema",
+                  "id"
+                ],
+                "properties": {
+                  "schema": {
+                    "const": "pcap-evidence.evidence-link.v1"
+                  },
+                  "id": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{64}$"
+                  }
+                }
+              },
+              "value_link": {
+                "type": "object",
+                "required": [
+                  "schema",
+                  "id"
+                ],
+                "properties": {
+                  "schema": {
+                    "const": "pcap-evidence.evidence-link.v1"
+                  },
+                  "id": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{64}$"
+                  }
+                }
+              }
+            },
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "additionalProperties": {
+              "type": [
+                "string",
+                "integer",
+                "boolean",
+                "null"
+              ]
+            }
+          }
+        ]
+      }
+    }
+  },
+  "additionalProperties": false
+}

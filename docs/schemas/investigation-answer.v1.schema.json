@@ -1,0 +1,101 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:pcap-evidence.investigation-answer.v1",
+  "title": "Offline investigation answer",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema","snapshot","investigation","provider","mode","warning","question","shutdown_ns","unit_id","query","coverage","calls","reasons","claims","result_sha256","context_sha256","partial","evidence"],
+  "properties": {
+    "schema": {"const":"pcap-evidence.investigation-answer.v1"},
+    "provider": {"const":"fake"},
+    "mode": {"const":"payload_bytes_omitted"},
+    "warning": {"type":"string","minLength":1},
+    "snapshot": {"$ref":"#/$defs/hash"},
+    "investigation": {"type":"object","required":["schema","inputs","analysis","projections"],"properties":{"schema":{"const":"pcap-evidence.investigation-snapshot.v1"}}},
+    "question": {"type":"string","minLength":1,"maxLength":512},
+    "shutdown_ns": {"type":"string","pattern":"^(0|-?[1-9][0-9]{0,38})$"},
+    "unit_id": {"anyOf":[{"type":"integer","minimum":0,"maximum":255},{"type":"null"}]},
+    "query": {"anyOf":[{"type":"object","required":["snapshot","mode","where","page_size","include_quality","limits"],"properties":{"mode":{"const":"available"},"where":{"type":"object","required":["operation","device","request_time_ns_lt"],"properties":{"operation":{"const":"write"}}}}},{"type":"null"}]},
+    "coverage": {"anyOf":[{"$ref":"#/$defs/coverage"},{"type":"null"}]},
+    "partial": {"type":"boolean"},
+    "reasons": {"$ref":"#/$defs/reasons"},
+    "result_sha256": {"$ref":"#/$defs/optionalHash"},
+    "context_sha256": {"$ref":"#/$defs/optionalHash"},
+    "calls": {"type":"array","maxItems":8,"items":{"$ref":"#/$defs/call"}},
+    "claims": {"type":"array","maxItems":512,"items":{"$ref":"#/$defs/claim"}},
+    "evidence": {"type":"array","maxItems":200,"items":{"$ref":"#/$defs/evidence"}}
+  },
+  "$defs": {
+    "hash":{"type":"string","pattern":"^[0-9a-f]{64}$"},
+    "optionalHash":{"anyOf":[{"$ref":"#/$defs/hash"},{"type":"null"}]},
+    "reasons":{"type":"array","items":{"type":"string"}},
+    "coverage":{
+      "type":"object","additionalProperties":false,
+      "required":["counts","coverage","reasons","exhausted"],
+      "properties":{
+        "counts":{"type":"object","required":["candidates","evaluated","matched","pending","unavailable","stale_excluded","time_unknown","evaluated_with_undecoded_regions","unknown_predicate"],"additionalProperties":{"type":"integer","minimum":0}},
+        "coverage":{"enum":["complete","incomplete"]},
+        "reasons":{"$ref":"#/$defs/reasons"},
+        "exhausted":{"$ref":"#/$defs/reasons"}
+      }
+    },
+    "call":{
+      "type":"object","additionalProperties":false,
+      "required":["tool","arguments_sha256","status"],
+      "properties":{
+        "tool":{"enum":[null,"resolve_device","query_transactions","get_evidence","quality_context","request_replay"]},
+        "arguments_sha256":{"$ref":"#/$defs/hash"},
+        "status":{"enum":["ok","refused"]},
+        "result_sha256":{"$ref":"#/$defs/hash"},
+        "reason":{"type":"string"}
+      },
+      "if":{"properties":{"status":{"const":"ok"}}},
+      "then":{"required":["result_sha256"]},
+      "else":{"required":["reason"]}
+    },
+    "claim":{
+      "type":"object","additionalProperties":false,
+      "required":["kind","text","label"],
+      "properties":{
+        "kind":{"enum":["prose","write","count","interpretation"]},
+        "text":{"type":"string","minLength":1,"maxLength":4096},
+        "label":{"type":"string","minLength":1},
+        "citation":true,
+        "asserted":{"anyOf":[{"type":"object"},{"type":"integer","minimum":0}]},
+        "basis":{"enum":["stored_bundle","source_records","reproduced_derivation"]},
+        "resolution":{"enum":["resolved","uncited","unresolvable","out_of_scope","revision_mismatch","profile_mismatch","source_unavailable"]},
+        "outcome":{"enum":["verified","contradicted","unavailable","not_typed"]},
+        "reason":{"anyOf":[{"type":"object"},{"type":"string"},{"type":"null"}]},
+        "failure":{"enum":["limit_exceeded","malformed_reference"]},
+        "limit":{"const":"reference_depth"}
+      },
+      "if":{"required":["failure"]},
+      "then":{"properties":{"resolution":false,"outcome":false}},
+      "else":{
+        "required":["resolution","outcome"],
+        "if":{"properties":{"kind":{"const":"prose"}}},
+        "then":{"properties":{"outcome":{"const":"not_typed"}}},
+        "else":{"required":["basis","asserted","citation"],"properties":{"outcome":{"enum":["verified","contradicted","unavailable"]}}}
+      }
+    },
+    "evidence":{
+      "type":"object","additionalProperties":false,
+      "required":["row","bundle_sha256","analysis_key","session","request_time_ns","ordinal","address_basis","starting_address","references","spans","write","interpretation","citation"],
+      "properties":{
+        "row":{"$ref":"#/$defs/hash"},
+        "bundle_sha256":{"$ref":"#/$defs/hash"},
+        "analysis_key":{"$ref":"#/$defs/hash"},
+        "session":{"$ref":"#/$defs/hash"},
+        "request_time_ns":{"type":"string","pattern":"^-?[0-9]+$"},
+        "ordinal":{"type":"integer","minimum":0},
+        "address_basis":{"enum":["direct_wire_field","starting_address_plus_record_ordinal"]},
+        "starting_address":{"type":"integer","minimum":0,"maximum":65535},
+        "references":{"type":"object","required":["address","value","pairing","request","function"],"additionalProperties":{"$ref":"#/$defs/hash"}},
+        "spans":{"type":"object","required":["address","value"],"additionalProperties":{"type":"array","minItems":1,"items":{"type":"object","required":["schema","sha256","record_sha256","packet_offset","length","frame","member"],"properties":{"type":{"const":"span"}}}}},
+        "write":{"type":"object","required":["transaction_id","source_function","address","value","pairing_status","pairing_reason"]},
+        "interpretation":{"anyOf":[{"type":"object","required":["reference","value","status","map_sha256","version"]},{"type":"null"}]},
+        "citation":{"type":"object","required":["snapshot","epoch","revision","profile_sha256","row","reference"]}
+      }
+    }
+  }
+}

@@ -1,0 +1,157 @@
+{
+  "json": "all_fields",
+  "ndjson": "all_fields",
+  "csv": "explicit_scalar_selection_only",
+  "third_party_equivalence": false,
+  "records": {
+    "pcap-evidence.session-record.v1": {
+      "csv_scalar_if_selected": [
+        "ambiguous_first_frame",
+        "ambiguous_frames",
+        "birth_frame",
+        "community_id",
+        "first_frame",
+        "first_timestamp_ns",
+        "identity",
+        "last_frame",
+        "last_timestamp_ns",
+        "packets_without_timestamp",
+        "possible_predecessor",
+        "protocol",
+        "schema",
+        "transport"
+      ],
+      "csv_omitted": [
+        "application_probe",
+        "end",
+        "frames",
+        "initiator",
+        "packets",
+        "payload_bytes",
+        "responder",
+        "scope",
+        "tcp"
+      ]
+    },
+    "pcap-evidence.session-segment.v1": {
+      "csv_scalar_if_selected": [
+        "ambiguous_first_frame",
+        "ambiguous_frames",
+        "birth_frame",
+        "birth_local_frame",
+        "birth_member",
+        "community_id",
+        "coverage",
+        "first_frame",
+        "first_timestamp_ns",
+        "frame_base",
+        "identity",
+        "last_frame",
+        "last_timestamp_ns",
+        "member",
+        "packets_without_timestamp",
+        "possible_predecessor",
+        "protocol",
+        "schema",
+        "source_sha256",
+        "transport"
+      ],
+      "csv_omitted": [
+        "application_probe",
+        "end",
+        "frames",
+        "initiator",
+        "object",
+        "packets",
+        "payload_bytes",
+        "responder",
+        "scope",
+        "tcp"
+      ]
+    },
+    "pcap-evidence.transaction-row.v1": {
+      "csv_scalar_if_selected": [
+        "address",
+        "address_basis",
+        "address_reference",
+        "analysis_key",
+        "bundle_sha256",
+        "capture_point",
+        "epoch",
+        "first_frame",
+        "flow",
+        "frame",
+        "function_reference",
+        "id",
+        "member",
+        "operation",
+        "ordinal",
+        "pairing_reason",
+        "pairing_reference",
+        "pairing_status",
+        "request_reference",
+        "request_time_ns",
+        "response_reference",
+        "response_time_ns",
+        "revision",
+        "schema",
+        "session",
+        "source_function",
+        "space",
+        "start_reference",
+        "starting_address",
+        "transaction",
+        "transaction_id",
+        "unit_id",
+        "unit_reference",
+        "value",
+        "value_reference"
+      ],
+      "csv_omitted": [
+        "message",
+        "request_clock",
+        "response_clock",
+        "scope",
+        "server"
+      ]
+    },
+    "pcap-evidence.search-coverage.v1": {
+      "csv_scalar_if_selected": [
+        "analysis_key",
+        "epoch",
+        "matched",
+        "reason",
+        "revision",
+        "schema",
+        "session",
+        "status",
+        "time_unknown",
+        "undecoded_count",
+        "unknown_predicate"
+      ],
+      "csv_omitted": [
+        "gaps",
+        "receipts",
+        "undecoded"
+      ]
+    },
+    "pcap-evidence.quality-view.v1": {
+      "csv_scalar_if_selected": [
+        "input",
+        "provider_counters",
+        "schema",
+        "snapshot",
+        "total_rows",
+        "view_sha256"
+      ],
+      "csv_omitted": [
+        "entry",
+        "next_cursor",
+        "projection",
+        "receipt",
+        "replay",
+        "rows"
+      ]
+    }
+  }
+}

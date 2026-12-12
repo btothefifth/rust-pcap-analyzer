@@ -158,6 +158,41 @@ class Workspace:
                 return repo.refresh(
                     manifest, self.native, PROFILE, replay.select_maps(self, request)
                 )
+        if op in (
+            "baseline-run",
+            "baseline-open",
+            "baseline-diff",
+            "baseline-evict",
+            "baseline-review",
+        ):
+            from .investigation import baseline
+
+            with self.reserve(case_operations.PEAK):
+                repo.prepare()
+                return baseline.operate(self, op, request)
+        if op in (
+            "import-observations",
+            "resolve-evidence-link",
+            "evidence-export",
+            "read-evidence-export",
+        ):
+            from .investigation import interop
+
+            with self.reserve(6 * MAX_BYTES):
+                repo.prepare()
+                return interop.operate(self, op, request)
+        if op in ("question", "question-preview"):
+            from .investigation import question
+
+            with self.reserve(13 * MAX_BYTES):
+                repo.prepare()
+                return question.operate(self, op, request)
+        if op in ("correlate-sensors", "sensor-correlation", "delete-sensor-correlation"):
+            from .investigation import sensors
+
+            with self.reserve(6 * MAX_BYTES):
+                repo.prepare()
+                return sensors.operate(self, op, request)
         if op in ("timeline", "timeline-page", "timeline-point", "timeline-case"):
             from .investigation import timeline_service
 

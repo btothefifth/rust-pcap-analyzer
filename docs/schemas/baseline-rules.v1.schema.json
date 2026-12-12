@@ -1,0 +1,194 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:pcap-evidence.baseline-rules.v1",
+  "$defs": {
+    "rule": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_.-]{1,64}$"
+        },
+        "version": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2147483647
+        },
+        "feature": {
+          "enum": [
+            "new_peer",
+            "new_function_code",
+            "write_rate",
+            "process_range"
+          ]
+        },
+        "scope": {
+          "type": "object",
+          "properties": {
+            "capture_point": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
+            "protocol": {
+              "const": "modbus"
+            }
+          },
+          "required": [
+            "capture_point",
+            "protocol"
+          ],
+          "additionalProperties": false
+        },
+        "baseline": {
+          "$ref": "#/$defs/window"
+        },
+        "held_out": {
+          "$ref": "#/$defs/window"
+        },
+        "bin_ns": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9223372036854775807
+        },
+        "denominator": {
+          "const": "covered_bins"
+        },
+        "threshold": {
+          "anyOf": [
+            {
+              "enum": [
+                "absent",
+                "outside_range"
+              ]
+            },
+            {
+              "$ref": "#/$defs/fraction"
+            }
+          ]
+        },
+        "exclusions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/exclusion"
+          },
+          "minItems": 0,
+          "maxItems": 32
+        },
+        "minimum_coverage": {
+          "$ref": "#/$defs/fraction"
+        }
+      },
+      "required": [
+        "id",
+        "version",
+        "feature",
+        "scope",
+        "baseline",
+        "held_out",
+        "bin_ns",
+        "denominator",
+        "threshold",
+        "exclusions"
+      ],
+      "additionalProperties": false
+    },
+    "window": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^(0|-?[1-9][0-9]{0,37})$"
+      },
+      "minItems": 2,
+      "maxItems": 2
+    },
+    "fraction": {
+      "type": "object",
+      "properties": {
+        "numerator": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2147483647
+        },
+        "denominator": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2147483647
+        }
+      },
+      "required": [
+        "numerator",
+        "denominator"
+      ],
+      "additionalProperties": false
+    },
+    "exclusion": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "peer": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            }
+          },
+          "required": [
+            "peer"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "function": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 127
+            }
+          },
+          "required": [
+            "function"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "interval": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^(0|-?[1-9][0-9]{0,37})$"
+              },
+              "minItems": 2,
+              "maxItems": 2
+            }
+          },
+          "required": [
+            "interval"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    }
+  },
+  "type": "object",
+  "properties": {
+    "schema": {
+      "const": "pcap-evidence.baseline-rules.v1"
+    },
+    "rules": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/rule"
+      },
+      "minItems": 1,
+      "maxItems": 16
+    }
+  },
+  "required": [
+    "schema",
+    "rules"
+  ],
+  "additionalProperties": false
+}

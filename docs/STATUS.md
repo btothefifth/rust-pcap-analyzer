@@ -4,6 +4,9 @@ This is the only status page. It says what works today, what is being changed,
 and what is not done. Dated reviews and receipts from earlier work are in
 [`archive/2026/`](archive/2026/); they describe past states of the code.
 
+The [product roadmap](product/product-strategy-and-local-first-roadmap.pdf)
+sets out the intended workflow. This page records its current limits.
+
 ## What works
 
 Checked by `python3 scripts/check.py full` on the current tree (see
@@ -76,6 +79,12 @@ Checked by `python3 scripts/check.py full` on the current tree (see
 - **Session export and replay** ([`pcap-session`](export/CONTRACT.md)).
   Extract verified records from one run or a declared rotation. Replay joins
   remapped interfaces and preserves original packet and field coordinates.
+- **Investigation extensions.** Compare [saved Arkime](product/ARKIME.md)
+  and [Zeek](product/ZEEK.md) data, [import observations](product/INTEROP.md),
+  compare [sensors](product/SENSORS.md) and [baselines](product/BASELINES.md),
+  or [ask a question](product/QUESTIONS.md) with a deterministic stub.
+  The [offline demo and migration rehearsal](product/DEPLOYMENT.md) use
+  synthetic workspaces.
 - **C ABI** (`pcap-evidence-ffi`) over snapshot analysis, with a linked C test.
 
 ## Open work
@@ -159,13 +168,82 @@ single-protocol captures DNP3 runs at 0.6 MiB/s and Modbus at 1.1 MiB/s, while
 traffic the stream engine only reassembles runs at 5 to 6 MiB/s. A 256 MiB
 `pcap-product` run stopped at the benchmark's 16 GiB output limit, at 41 MiB
 peak RSS, so it has no throughput figure.
-`bench.py check` (gate step `bench`) runs every capture command on one 4 MiB
-capture and fails if a command exits abnormally, uses more than about twice
-its memory on that capture, or writes less than it read. One capture size
-cannot show memory growing with the input; the table above does.
+The small benchmark checks memory, exit status and minimum output size
+for the full report paths. Session indexing has separate output limits.
 
 These figures decide against an on-disk BGP query index for now: the limits
 below bind long before query cost does.
+
+## Local sealed-file indexing and session replay
+
+On Linux x86-64, AMD Ryzen AI Max+ PRO 495, release binaries, GNU time
+measuring a fresh process for each phase, local files and warm filesystem
+cache. Two runs per input. This was a development machine with other work
+in progress. The mixed fixture interleaves industrial protocols, BGP and DNS.
+The small and large fixtures use UDP, with 60-byte or 1,442-byte Ethernet
+frames and some 60-byte unassigned frames. The sorter had 384 KiB, the
+ledger had 4,096 slots and the work limit was 512 MiB. Temporary runs were
+removed between measurements.
+
+| Input (MiB) | MiB/s | Thousands of packets/s | Peak RSS (KiB) | Published MiB | Spill MiB each way | Peak work MiB | B/packet | B/input B |
+|---|---|---|---|---|---|---|---|---|
+| Mixed 4 | 30.4–30.7 | 382–385 | 4232–4772 | 3.90 | 2.30 | 5.23 | 80.6 | 0.96 |
+| Small 1 | 29.0–29.3 | 400–405 | 3708–3736 | 1.26 | 0.60 | 1.63 | 94.7 | 1.25 |
+| Small 4 | 31.6–32.0 | 436–441 | 3988–4048 | 4.99 | 2.55 | 6.45 | 94.7 | 1.25 |
+| Small 64 | 29.5–30.1 | 407–415 | 4792–4796 | 79.89 | 72.50 | 103.26 | 94.9 | 1.25 |
+| Large 1 | 124–132 | 99–105 | 3012–3536 | 0.09 | 0 | 0.09 | 95.8 | 0.07 |
+| Large 4 | 142–149 | 115–121 | 3208–3536 | 0.32 | 0.06 | 0.32 | 94.9 | 0.07 |
+
+For context, the full stream event log above takes about 79 bytes per
+input byte. The session index omits that event detail. Index build
+`--measure-work` prints counters on stderr. The gate compares sealed files
+with and without measurement. Spill counts include intermediate merges.
+Each completed run is consumed once, so the read volume is inferred.
+Peak work counts charged file bytes, excluding the input, filesystem overhead
+and cache. The gate checks counts and a size bound for each generated index.
+Allow 256 bytes of framing, 71 for one metadata entry, 64 per packet, 8 per
+assigned frame, 512 per unassigned row, 1,536 per mixed session or 1,152
+per UDP session, and 4,096 for the receipt.
+
+| Source (4 MiB) | Session packets | Export ms | Analysis ms | Max RSS of either phase (KiB) |
+|---|---|---|---|---|
+| Mixed | 198 | 38.1–38.2 | 14.1–14.9 | 12764–13028 |
+| Small | 8 | 40.3–45.0 | 2.0–2.2 | 3876–3912 |
+| Small | 32 | 41.1–42.6 | 2.2–2.7 | 3932–4140 |
+| Small | 128 | 41.2–45.2 | 3.0–3.4 | 4644–4672 |
+| Large | 8 | 3.6–4.1 | 0.9–1.3 | 4036–4140 |
+| Large | 32 | 4.0–4.1 | 1.7–2.8 | 3828–3932 |
+| Large | 128 | 4.8–5.1 | 3.7 | 4900–4912 |
+
+To repeat the longer checks run the following with a new scratch directory.
+
+```sh
+python3 -m scripts.bench index-scale --bin target/release --scratch out/index-scale
+```
+
+With a 256-session ledger, explicit ledger cuts and 2 MiB sort budget,
+all three sorts spilled at 16, 32 and 64 MiB. Seven runs per size gave
+peak RSS ranges of 6936–7380, 7192–8080 and 7116–8164 KiB. Their maxima
+differ by 9.6%, above the 5% plateau target. A separate one-session check
+preserved every frame in order at 1, 2, 4 and 8 MiB (13,797 to 110,377
+packets) with zero cuts and peaks below 3,800 KiB. Empty input measured
+3,516 KiB. The [memory bounds](index/CONTRACT.md#memory) include counts
+whose byte sizes depend on scope. A full process ceiling remains open.
+
+GNU gprofng sampled six 16 MiB small index builds and fourteen long UDP
+replays. The top exclusive index samples were SHA-256 compression, a libc
+routine, ordered map removal, a second libc routine and heap removal.
+Replay samples led with libc, iterator advancement, allocation, packet
+references and integer formatting. Only 30 and 14 ms respectively were
+attributed. Treat these as leads for a longer profile.
+
+**Deployment decision.** No go for a live deployment. Seal-to-search p95
+and member backlog still need a representative writer and a lag target.
+At 29 MiB/s a 12 GB file would take about 395 seconds just to index.
+That fits a 1,800-second batch window on paper, before transfer and
+publication. At a hypothetical 1 Gbit/s peak with twofold headroom the
+planning estimate is nine cores. Each chain advances serially, so this
+arithmetic assumes independent chains and needs a parallel measurement.
 
 ## Not done
 
@@ -196,7 +274,7 @@ below bind long before query cost does.
   arrives after data, where packet time runs backwards, and where a TCP tuple
   idles past `--idle-frames` (listed in every receipt). Session indexing, export
   and replay have run only on the
-  checked-in fixtures and synthetic tests; no throughput figure exists.
+  checked-in fixtures and synthetic tests. Operator throughput remains open.
 - BGP output describes what a source recorded. It does not establish router
   state, route installation or reachability. See [LIMITATIONS](LIMITATIONS.md).
 

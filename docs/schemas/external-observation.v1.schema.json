@@ -1,0 +1,330 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:pcap-evidence.external-observation.v1",
+  "type": "object",
+  "required": [
+    "schema",
+    "origin",
+    "snapshot",
+    "fields",
+    "candidates",
+    "unscoped_suggestions",
+    "excluded",
+    "status",
+    "reason",
+    "claim",
+    "basis"
+  ],
+  "properties": {
+    "schema": {
+      "const": "pcap-evidence.external-observation.v1"
+    },
+    "origin": {
+      "type": "object",
+      "required": [
+        "sha256",
+        "system",
+        "version",
+        "log",
+        "position"
+      ],
+      "properties": {
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "system": {
+          "type": "string"
+        },
+        "version": {
+          "type": "string"
+        },
+        "log": {
+          "type": "string"
+        },
+        "position": {
+          "type": "integer",
+          "minimum": 1
+        }
+      },
+      "additionalProperties": false
+    },
+    "snapshot": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "fields": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "required": [
+          "status",
+          "value"
+        ],
+        "properties": {
+          "status": {
+            "enum": [
+              "mapped",
+              "unmapped",
+              "unsupported"
+            ]
+          },
+          "value": {}
+        },
+        "additionalProperties": false
+      }
+    },
+    "candidates": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "session",
+          "input",
+          "capture_point",
+          "scope",
+          "first_timestamp_ns",
+          "last_timestamp_ns",
+          "time",
+          "packets",
+          "count",
+          "link"
+        ],
+        "properties": {
+          "session": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "input": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "capture_point": {
+            "type": [
+              "object",
+              "string"
+            ]
+          },
+          "scope": {
+            "type": "object"
+          },
+          "first_timestamp_ns": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "last_timestamp_ns": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "time": {
+            "enum": [
+              "overlap",
+              "time_unresolved"
+            ]
+          },
+          "packets": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "count": {
+            "enum": [
+              "not_stated",
+              "count_differs",
+              "same_count"
+            ]
+          },
+          "link": {
+            "type": "object",
+            "required": [
+              "schema",
+              "id"
+            ],
+            "properties": {
+              "schema": {
+                "const": "pcap-evidence.evidence-link.v1"
+              },
+              "id": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              }
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "maxItems": 256
+    },
+    "unscoped_suggestions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "session",
+          "input",
+          "capture_point",
+          "scope",
+          "first_timestamp_ns",
+          "last_timestamp_ns",
+          "time",
+          "packets",
+          "count"
+        ],
+        "properties": {
+          "session": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "input": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "capture_point": {
+            "type": [
+              "object",
+              "string"
+            ]
+          },
+          "scope": {
+            "type": "object"
+          },
+          "first_timestamp_ns": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "last_timestamp_ns": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "time": {
+            "enum": [
+              "overlap",
+              "time_unresolved"
+            ]
+          },
+          "packets": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "count": {
+            "enum": [
+              "not_stated",
+              "count_differs",
+              "same_count"
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "maxItems": 256
+    },
+    "excluded": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "integer",
+        "minimum": 0
+      }
+    },
+    "status": {
+      "enum": [
+        "unsupported",
+        "no_candidate",
+        "linked",
+        "ambiguous"
+      ]
+    },
+    "reason": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "claim": {
+      "const": "external"
+    },
+    "basis": {
+      "type": [
+        "object",
+        "null"
+      ]
+    }
+  },
+  "additionalProperties": false,
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "status": {
+            "const": "unsupported"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "candidates": {
+            "minItems": 0,
+            "maxItems": 0
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "status": {
+            "const": "no_candidate"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "candidates": {
+            "minItems": 0,
+            "maxItems": 0
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "status": {
+            "const": "linked"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "candidates": {
+            "minItems": 1,
+            "maxItems": 1
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "status": {
+            "const": "ambiguous"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "candidates": {
+            "minItems": 2,
+            "maxItems": 256
+          }
+        }
+      }
+    }
+  ]
+}

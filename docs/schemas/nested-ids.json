@@ -5,6 +5,10 @@
     "pcap-evidence.modbus-alternatives.v2",
     "pcap-evidence.semantic-subset.v2"
   ],
+  "pcap-evidence.anomaly-run.v1": [
+    "pcap-evidence.baseline-rules.v1"
+  ],
+  "pcap-evidence.arkime-comparison.v1": [],
   "pcap-evidence.asset-annotations.v1": [],
   "pcap-evidence.association-input.v3": [
     "pcap-evidence.bgp.bmp-source-store.v2",
@@ -15,6 +19,7 @@
   "pcap-evidence.association-input.v4": [
     "pcap-evidence.bgp.route-evidence.v2"
   ],
+  "pcap-evidence.baseline-rules.v1": [],
   "pcap-evidence.bgp.adj-rib-in-candidate.v1": [],
   "pcap-evidence.bgp.association.v5": [
     "pcap-evidence.association-input.v4",
@@ -262,7 +267,9 @@
   "pcap-evidence.chain-receipt.v1": [
     "pcap-evidence.chain-checkpoint.v1"
   ],
+  "pcap-evidence.clock-model.v1": [],
   "pcap-evidence.container-inspection.v1": [],
+  "pcap-evidence.correlation-profile.v1": [],
   "pcap-evidence.depth-run.v1": [
     "pcap-evidence.bgp.source-journal.v1"
   ],
@@ -272,7 +279,19 @@
   ],
   "pcap-evidence.dnp3-file-reconciliation.v1": [],
   "pcap-evidence.event.v2": [],
+  "pcap-evidence.evidence-export.v1": [
+    "pcap-evidence.evidence-link.v1",
+    "pcap-evidence.quality-view.v1",
+    "pcap-evidence.search-coverage.v1",
+    "pcap-evidence.session-record.v1",
+    "pcap-evidence.session-segment.v1",
+    "pcap-evidence.transaction-row.v1"
+  ],
+  "pcap-evidence.evidence-link.v1": [],
   "pcap-evidence.evidence-ref.v1": [],
+  "pcap-evidence.external-observation.v1": [
+    "pcap-evidence.evidence-link.v1"
+  ],
   "pcap-evidence.history-app.v2": [
     "pcap-evidence.depth.v2"
   ],
@@ -284,9 +303,13 @@
   "pcap-evidence.ingest-receipt.v1": [],
   "pcap-evidence.inspect.v2": [],
   "pcap-evidence.interpretation.v1": [],
+  "pcap-evidence.investigation-answer.v1": [
+    "pcap-evidence.investigation-snapshot.v1"
+  ],
   "pcap-evidence.investigation-snapshot.v1": [],
   "pcap-evidence.locator-mapping.v1": [],
   "pcap-evidence.member-index.v1": [],
+  "pcap-evidence.migration-manifest.v1": [],
   "pcap-evidence.modbus-alternatives.v2": [
     "pcap-evidence.semantic-subset.v2"
   ],
@@ -312,6 +335,11 @@
     "pcap-evidence.transaction-row.v1"
   ],
   "pcap-evidence.semantic-subset.v2": [],
+  "pcap-evidence.sensor-correlation.v1": [
+    "pcap-evidence.clock-model.v1",
+    "pcap-evidence.correlation-profile.v1"
+  ],
+  "pcap-evidence.sensor-map.v1": [],
   "pcap-evidence.session-closure.v1": [],
   "pcap-evidence.session-export-manifest.v1": [],
   "pcap-evidence.session-record.v1": [],
@@ -328,5 +356,8 @@
   "pcap-evidence.transaction-projection-manifest.v1": [],
   "pcap-evidence.transaction-row.v1": [],
   "pcap-evidence.unassigned-frame.v1": [],
-  "pcap-evidence.workspace-manifest.v1": []
+  "pcap-evidence.workspace-manifest.v1": [],
+  "pcap-evidence.zeek-comparison.v1": [],
+  "pcap-evidence.zeek-contract.v1": [],
+  "pcap-evidence.zeek-projection.v1": []
 }

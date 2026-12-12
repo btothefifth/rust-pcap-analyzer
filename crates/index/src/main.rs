@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 use pcap_evidence_core::cli::{self, usage, ArgCursor};
+use pcap_evidence_core::json::Json;
 use pcap_evidence_index::cli_options::option;
 
 use pcap_evidence_index::chain::{
@@ -36,6 +37,7 @@ non-packet records (default 65536), and prints the packet entries of the
 --frames range; a range holding more than --packet-entries entries is refused
 (default 65536).
 
+  --measure-work            Print peak and per-sort spill bytes to stderr (build only).
   --object-store NAME       Store the object version belongs to (default local).
   --capture-point NAME      Capture point the sessions belong to (default: the object).
   --source-bytes N          Source bytes read at most (default 1073741824).
@@ -79,12 +81,14 @@ fn build_command(mut cursor: ArgCursor) -> Result<()> {
         key: String::new(),
         version: String::new(),
     });
+    let mut measured = false;
     let mut seen = BTreeSet::new();
     while let Some(flag) = cursor.next_text("option")? {
         if !seen.insert(flag.clone()) {
             return Err(usage(format!("{flag} given twice")));
         }
         match flag.as_str() {
+            "--measure-work" => measured = true,
             "--object-store" => store = cursor.text("value for --object-store")?,
             "--object-key" => key = Some(cursor.text("value for --object-key")?),
             "--object-version" => version = Some(cursor.text("value for --object-version")?),
@@ -97,7 +101,22 @@ fn build_command(mut cursor: ArgCursor) -> Result<()> {
         key: key.ok_or_else(|| usage("--object-key is required"))?,
         version: version.ok_or_else(|| usage("--object-version is required"))?,
     };
-    let built = build(&capture, &root, &c)?;
+    let built = if measured {
+        let (built, work) = build::measure(&capture, &root, &c)?;
+        let spills = Json::object(
+            work.spill_bytes
+                .into_iter()
+                .map(|(label, bytes)| (label, Json::int(bytes))),
+        );
+        let usage = Json::object([
+            ("peak_work_bytes", Json::int(work.peak_bytes)),
+            ("spill_bytes", spills),
+        ]);
+        eprintln!("{}", usage.encode());
+        built
+    } else {
+        build(&capture, &root, &c)?
+    };
     println!("{}", built.receipt);
     Ok(())
 }

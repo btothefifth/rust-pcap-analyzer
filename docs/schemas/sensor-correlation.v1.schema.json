@@ -1,0 +1,469 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:pcap-evidence.sensor-correlation.v1",
+  "type": "object",
+  "required": [
+    "schema",
+    "snapshot",
+    "builder_sha256",
+    "version",
+    "inputs",
+    "profile",
+    "clocks",
+    "groups",
+    "state_bytes",
+    "comparisons"
+  ],
+  "properties": {
+    "schema": {
+      "const": "pcap-evidence.sensor-correlation.v1"
+    },
+    "snapshot": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "builder_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "version": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "inputs": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "required": [
+          "entry",
+          "input",
+          "quality_sha256",
+          "excluded",
+          "observations"
+        ],
+        "properties": {
+          "entry": {
+            "type": "object"
+          },
+          "input": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "quality_sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "excluded": {
+            "type": "object"
+          },
+          "observations": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "profile": {
+      "type": "object",
+      "required": [
+        "schema"
+      ],
+      "properties": {
+        "schema": {
+          "const": "pcap-evidence.correlation-profile.v1"
+        }
+      },
+      "additionalProperties": true
+    },
+    "clocks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "schema"
+        ],
+        "properties": {
+          "schema": {
+            "const": "pcap-evidence.clock-model.v1"
+          }
+        },
+        "additionalProperties": true
+      }
+    },
+    "groups": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "basis",
+          "status",
+          "counts",
+          "members",
+          "order",
+          "more",
+          "comparisons",
+          "missing_at",
+          "visibility"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "basis": {
+            "enum": [
+              "session",
+              "ip_packet_exact",
+              "transport_segment",
+              "transaction"
+            ]
+          },
+          "status": {
+            "enum": [
+              "candidate",
+              "contradictory",
+              "ambiguous",
+              "candidates_exceed_budget",
+              "partial_visibility",
+              "no_candidate",
+              "clock_unknown",
+              "time_unresolved"
+            ]
+          },
+          "counts": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          "members": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "id",
+                "epoch",
+                "capture_point",
+                "revision",
+                "receipts_sha256",
+                "origin",
+                "link",
+                "conversation",
+                "scope",
+                "endpoints",
+                "transport",
+                "raw",
+                "normalized",
+                "time_status",
+                "session_interval",
+                "key",
+                "key_sha256",
+                "content_sha256"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{64}$"
+                },
+                "epoch": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{64}$"
+                },
+                "capture_point": {
+                  "type": "string"
+                },
+                "revision": {
+                  "type": "string",
+                  "pattern": "^(0|-?[1-9][0-9]{0,38})$"
+                },
+                "receipts_sha256": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{64}$"
+                },
+                "origin": {
+                  "type": "object",
+                  "required": [
+                    "member",
+                    "frame",
+                    "record_offset",
+                    "receipt_sha256",
+                    "source_sha256",
+                    "record_sha256"
+                  ],
+                  "properties": {
+                    "member": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "frame": {
+                      "type": "string",
+                      "pattern": "^(0|-?[1-9][0-9]{0,38})$"
+                    },
+                    "record_offset": {
+                      "type": "string",
+                      "pattern": "^(0|-?[1-9][0-9]{0,38})$"
+                    },
+                    "receipt_sha256": {
+                      "type": "string",
+                      "pattern": "^[0-9a-f]{64}$"
+                    },
+                    "source_sha256": {
+                      "type": "string",
+                      "pattern": "^[0-9a-f]{64}$"
+                    },
+                    "record_sha256": {
+                      "type": "string",
+                      "pattern": "^[0-9a-f]{64}$"
+                    }
+                  },
+                  "additionalProperties": false
+                },
+                "link": {
+                  "type": "object",
+                  "required": [
+                    "input",
+                    "session",
+                    "snapshot"
+                  ],
+                  "properties": {
+                    "input": {
+                      "type": "string",
+                      "pattern": "^[0-9a-f]{64}$"
+                    },
+                    "session": {
+                      "type": "string",
+                      "pattern": "^[0-9a-f]{64}$"
+                    },
+                    "snapshot": {
+                      "type": "string",
+                      "pattern": "^[0-9a-f]{64}$"
+                    }
+                  },
+                  "additionalProperties": false
+                },
+                "conversation": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{64}$"
+                },
+                "scope": {
+                  "type": "object"
+                },
+                "endpoints": {
+                  "type": "array",
+                  "items": {
+                    "type": "object"
+                  },
+                  "minItems": 2,
+                  "maxItems": 2
+                },
+                "transport": {
+                  "type": "string"
+                },
+                "raw": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "required": [
+                      "ticks",
+                      "resolution",
+                      "offset_seconds",
+                      "timestamp_ns"
+                    ],
+                    "properties": {
+                      "ticks": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "resolution": {
+                        "type": "integer",
+                        "minimum": 0
+                      },
+                      "offset_seconds": {
+                        "type": "string",
+                        "pattern": "^(0|-?[1-9][0-9]{0,38})$"
+                      },
+                      "timestamp_ns": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      }
+                    },
+                    "additionalProperties": false
+                  },
+                  "minItems": 1
+                },
+                "normalized": {
+                  "type": [
+                    "object",
+                    "null"
+                  ]
+                },
+                "time_status": {
+                  "enum": [
+                    null,
+                    "time_unresolved",
+                    "clock_unknown"
+                  ]
+                },
+                "session_interval": {
+                  "type": [
+                    "object",
+                    "null"
+                  ]
+                },
+                "key": {
+                  "type": "object"
+                },
+                "key_sha256": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{64}$"
+                },
+                "content_sha256": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{64}$"
+                },
+                "roles": {
+                  "type": "object"
+                },
+                "transaction": {
+                  "type": "string"
+                },
+                "flow": {
+                  "type": "string"
+                },
+                "bundle_sha256": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{64}$"
+                },
+                "pairing": {
+                  "type": "object"
+                },
+                "witnesses": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "required": [
+                      "member",
+                      "frame",
+                      "record_offset",
+                      "receipt_sha256",
+                      "source_sha256",
+                      "record_sha256"
+                    ],
+                    "properties": {
+                      "member": {
+                        "type": "integer",
+                        "minimum": 0
+                      },
+                      "frame": {
+                        "type": "string",
+                        "pattern": "^(0|-?[1-9][0-9]{0,38})$"
+                      },
+                      "record_offset": {
+                        "type": "string",
+                        "pattern": "^(0|-?[1-9][0-9]{0,38})$"
+                      },
+                      "receipt_sha256": {
+                        "type": "string",
+                        "pattern": "^[0-9a-f]{64}$"
+                      },
+                      "source_sha256": {
+                        "type": "string",
+                        "pattern": "^[0-9a-f]{64}$"
+                      },
+                      "record_sha256": {
+                        "type": "string",
+                        "pattern": "^[0-9a-f]{64}$"
+                      }
+                    },
+                    "additionalProperties": false
+                  }
+                },
+                "response_interval": {
+                  "type": [
+                    "object",
+                    "null"
+                  ]
+                }
+              },
+              "additionalProperties": false
+            },
+            "minItems": 1
+          },
+          "order": {
+            "type": [
+              "string",
+              "object"
+            ]
+          },
+          "more": {
+            "type": "boolean"
+          },
+          "comparisons": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "a",
+                "b",
+                "status"
+              ],
+              "properties": {
+                "a": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{64}$"
+                },
+                "b": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{64}$"
+                },
+                "status": {
+                  "enum": [
+                    "candidate",
+                    "contradictory",
+                    "ambiguous",
+                    "candidates_exceed_budget",
+                    "partial_visibility",
+                    "no_candidate",
+                    "clock_unknown",
+                    "time_unresolved"
+                  ]
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "missing_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "visibility": {
+            "enum": [
+              null,
+              "not_observed_in_covered_interval",
+              "interval_not_covered"
+            ]
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "state_bytes": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "comparisons": {
+      "type": "integer",
+      "minimum": 0
+    }
+  },
+  "additionalProperties": false
+}

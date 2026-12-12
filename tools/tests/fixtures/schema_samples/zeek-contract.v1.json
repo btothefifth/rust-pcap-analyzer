@@ -1,0 +1,151 @@
+{
+  "schema": "pcap-evidence.zeek-contract.v1",
+  "owner_reviewed": false,
+  "configuration": {
+    "source": "tools/tests/test_zeek.py",
+    "zeek_version": "synthetic",
+    "packages": [],
+    "scripts": [],
+    "filters": [],
+    "field_name_map": {},
+    "added_fields": [
+      "capture_point",
+      "scope"
+    ],
+    "drop_hooks": [],
+    "format": "json",
+    "checksum_mode": "ignore_-C"
+  },
+  "joins": [
+    {
+      "consumer": "example",
+      "left": "conn.uid",
+      "right": "modbus.uid",
+      "source": "tools/tests/test_zeek.py"
+    }
+  ],
+  "fields": {
+    "conn.community_id": {
+      "category": "different",
+      "decision": "join",
+      "note": "Synthetic comparison only",
+      "source": "tools/tests/test_zeek.py",
+      "consumer": "example",
+      "criticality": "test",
+      "type": "string",
+      "meaning": "Community ID v1"
+    },
+    "conn.conn_state": {
+      "category": "missing",
+      "decision": "omit",
+      "note": "Zeek state machine unavailable",
+      "source": "tools/tests/test_zeek.py",
+      "consumer": "example",
+      "criticality": "test",
+      "type": "string",
+      "meaning": "Zeek state"
+    },
+    "conn.history": {
+      "category": "missing",
+      "decision": "omit",
+      "note": "Zeek direction and repeat heuristics unavailable",
+      "source": "tools/tests/test_zeek.py",
+      "consumer": "example",
+      "criticality": "test",
+      "type": "string",
+      "meaning": "Zeek history"
+    },
+    "conn.missed_bytes": {
+      "category": "different",
+      "decision": "omit",
+      "note": "Checksum policy and gap inference differ",
+      "source": "tools/tests/test_zeek.py",
+      "consumer": "example",
+      "criticality": "test",
+      "type": "count",
+      "meaning": "Zeek content gaps"
+    },
+    "conn.orig_pkts": {
+      "category": "different",
+      "decision": "compare",
+      "note": "Synthetic comparison only",
+      "source": "tools/tests/test_zeek.py",
+      "consumer": "example",
+      "criticality": "test",
+      "type": "count",
+      "meaning": "Originator packet count"
+    },
+    "conn.proto": {
+      "category": "different",
+      "decision": "compare",
+      "note": "Synthetic comparison only",
+      "source": "tools/tests/test_zeek.py",
+      "consumer": "example",
+      "criticality": "test",
+      "type": "string",
+      "meaning": "Transport"
+    },
+    "conn.resp_pkts": {
+      "category": "different",
+      "decision": "compare",
+      "note": "Synthetic comparison only",
+      "source": "tools/tests/test_zeek.py",
+      "consumer": "example",
+      "criticality": "test",
+      "type": "count",
+      "meaning": "Responder packet count"
+    },
+    "conn.uid": {
+      "category": "different",
+      "decision": "join",
+      "note": "Local to one run",
+      "source": "tools/tests/test_zeek.py",
+      "consumer": "example",
+      "criticality": "test",
+      "type": "string",
+      "meaning": "Run-local join key"
+    },
+    "modbus.function": {
+      "category": "different",
+      "decision": "compare",
+      "note": "Synthetic comparison only",
+      "source": "tools/tests/test_zeek.py",
+      "consumer": "example",
+      "criticality": "test",
+      "type": "count",
+      "meaning": "Numeric function code"
+    },
+    "modbus.trans_id": {
+      "category": "different",
+      "decision": "join",
+      "note": "Synthetic comparison only",
+      "source": "tools/tests/test_zeek.py",
+      "consumer": "example",
+      "criticality": "test",
+      "type": "count",
+      "meaning": "Transaction identifier"
+    },
+    "modbus.uid": {
+      "category": "different",
+      "decision": "join",
+      "note": "Local to one run",
+      "source": "tools/tests/test_zeek.py",
+      "consumer": "example",
+      "criticality": "test",
+      "type": "string",
+      "meaning": "Run-local join key"
+    },
+    "modbus.unit_id": {
+      "category": "different",
+      "decision": "compare",
+      "note": "Synthetic comparison only",
+      "source": "tools/tests/test_zeek.py",
+      "consumer": "example",
+      "criticality": "test",
+      "type": "count",
+      "meaning": "Unit identifier"
+    }
+  },
+  "detections": [],
+  "window_ns": "0"
+}
