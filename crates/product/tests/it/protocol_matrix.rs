@@ -138,9 +138,11 @@ fn protocol_all_lists_every_variant() {
         Netflow9 | Ipfix | Bgp | Snmp | Mqtt | Lldp | Ftp | Tftp | Pop3 | Imap | Telnet | Sip
         | Rtp | Pptp | BacnetIp | BacnetMstp | Enip | Goose | SampledValues | Mms | S7 | HartIp
         | FinsUdp | FinsTcp | Ads | OpcUa | Melsec | Synchrophasor | Ethercat | Profinet
-        | Powerlink | Stp | Ieee802154 | Ptp => Protocol::ALL.contains(&protocol),
+        | Powerlink | Stp | Ieee802154 | Ptp | SocketCan | Smtp => {
+            Protocol::ALL.contains(&protocol)
+        }
     };
-    assert_eq!(Protocol::ALL.len(), 34);
+    assert_eq!(Protocol::ALL.len(), 36);
     assert!(Protocol::ALL.iter().all(|p| listed(*p)));
     let mut seen = std::collections::BTreeSet::new();
     assert!(Protocol::ALL.iter().all(|p| seen.insert(p.name())));

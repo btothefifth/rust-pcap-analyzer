@@ -7,7 +7,7 @@ use crate::{
 /// trailer or to distinguish a complete MAC frame from a captured prefix.
 pub(crate) fn incomplete_unit(event: &pcap_evidence_stream::Event) -> bool {
     matches!(&event.data, pcap_evidence_stream::events::Payload::Packet(p)
-        if matches!(p.link_type, 165 | 195 | 230)
+        if matches!(p.link_type, 165 | 195 | 227 | 230)
         && (p.snaplen_truncated || p.captured_length != p.original_length))
 }
 
@@ -18,6 +18,9 @@ pub fn decode(link: u32, b: &[u8]) -> Result<Option<(usize, Decoded)>> {
     }
     if link == 165 && Protocol::BacnetMstp.compiled() {
         return Ok(Some((0, Protocol::BacnetMstp.decode(b)?)));
+    }
+    if link == 227 && Protocol::SocketCan.compiled() {
+        return Ok(Some((0, Protocol::SocketCan.decode(b)?)));
     }
     if link != 1 {
         return Ok(None);

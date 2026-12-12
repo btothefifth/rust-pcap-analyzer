@@ -49,6 +49,8 @@ pub enum Protocol {
     Lldp,
     Ieee802154,
     Ptp,
+    SocketCan,
+    Smtp,
 }
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Decoded {
@@ -142,6 +144,8 @@ impl Protocol {
         Self::Lldp,
         Self::Ieee802154,
         Self::Ptp,
+        Self::SocketCan,
+        Self::Smtp,
     ];
     pub fn name(self) -> &'static str {
         match self {
@@ -179,6 +183,8 @@ impl Protocol {
             Self::Lldp => "lldp",
             Self::Ieee802154 => "ieee802154",
             Self::Ptp => "ptp",
+            Self::SocketCan => "socketcan",
+            Self::Smtp => "smtp",
         }
     }
     /// The structured field schema is selected by family, even when this
@@ -240,6 +246,7 @@ impl Protocol {
             | Self::Ads
             | Self::Tftp
             | Self::Ptp
+            | Self::SocketCan
             | Self::Melsec => "implemented-partial",
             _ => "metadata-only",
         }
@@ -251,6 +258,7 @@ impl Protocol {
             | Self::Stp
             | Self::Lldp
             | Self::Ptp
+            | Self::SocketCan
             | Self::Ieee802154 => "standard",
             Self::Bgp
             | Self::Snmp
@@ -262,6 +270,7 @@ impl Protocol {
             | Self::Telnet
             | Self::Sip
             | Self::Rtp
+            | Self::Smtp
             | Self::Pptp => "extensions",
             Self::BacnetIp
             | Self::BacnetMstp
@@ -310,6 +319,7 @@ impl Protocol {
             | Self::Powerlink
             | Self::Stp
             | Self::Lldp
+            | Self::SocketCan
             | Self::Ieee802154 => &[],
             _ => &[Tcp],
         }
@@ -368,6 +378,8 @@ impl Protocol {
             Self::Stp => stp::frame::stp(bytes),
             Self::Ieee802154 => pcap_evidence_protocols::mac154::decode(bytes, false),
             Self::Ptp => pcap_evidence_protocols::ptp::decode(bytes),
+            Self::SocketCan => pcap_evidence_protocols::socketcan::decode(bytes),
+            Self::Smtp => pcap_evidence_protocols::smtp::decode(bytes),
             Self::Lldp => pcap_evidence_protocols::lldp::decode(bytes),
             Self::BacnetIp => bacnet::frame::bacnet_ip(bytes),
             Self::BacnetMstp => bacnet::frame::mstp(bytes),

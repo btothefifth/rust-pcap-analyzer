@@ -84,13 +84,14 @@ impl ProtocolDetector for FramingPlugin {
         self.0.name()
     }
     fn detect(&self, i: &ProbeInput<'_>) -> ProbeResult {
-        use pcap_evidence_protocols::{cip, industrial, it, mqtt, opcua};
+        use pcap_evidence_protocols::{cip, industrial, it, mqtt, opcua, smtp};
         if !self.supports(i.transport) {
             return ProbeResult::NoMatch;
         }
         let ports = [i.source_port, i.destination_port];
         let b = i.prefix;
         let early = match self.0 {
+            Protocol::Smtp => return smtp::probe(i),
             Protocol::Ptp => return pcap_evidence_protocols::ptp::probe(i),
             Protocol::Snmp => return it::snmp_probe(i),
             Protocol::Sip => return it::sip_probe(i),
@@ -174,6 +175,7 @@ impl AnalyzerPlugin for FramingPlugin {
                 failed: false,
                 cotp: Default::default(),
                 mqtt: Default::default(),
+                smtp: Default::default(),
             }))
         }
     }
@@ -198,6 +200,7 @@ struct Stream {
     failed: bool,
     cotp: pcap_evidence_protocols::iso::frame::SegmentState,
     mqtt: pcap_evidence_protocols::mqtt::Direction,
+    smtp: pcap_evidence_protocols::smtp::Direction,
 }
 enum Unit {
     Message(Decoded),
@@ -226,6 +229,7 @@ impl Stream {
                 }
             }
             Protocol::Mqtt => self.p.checked(remaining, self.mqtt.decode(remaining)?)?,
+            Protocol::Smtp => self.p.checked(remaining, self.smtp.decode(remaining)?)?,
             _ => self.p.decode(remaining)?,
         };
         Ok((decoded.consumed, Unit::Message(decoded)))
@@ -311,6 +315,10 @@ impl StreamAnalyzer for Stream {
             }
         }
         if self.offset.is_none() {
+            if self.p == Protocol::Smtp && !i.start_anchored {
+                self.failed = true;
+                return out.issue(self.p.name(), "smtp_unanchored_direction_opaque", i.bytes);
+            }
             self.offset = Some(i.offset);
         }
         // Chunks are bounded by the engine. Process in smaller pieces to avoid retaining a whole stream.
@@ -349,6 +357,7 @@ impl StreamAnalyzer for Stream {
         self.failed = false;
         self.cotp = Default::default();
         self.mqtt = Default::default();
+        self.smtp = Default::default();
         Ok(())
     }
     fn finish(&mut self, out: &mut Output<'_>) -> Result<()> {

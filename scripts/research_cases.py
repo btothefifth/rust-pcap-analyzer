@@ -25,6 +25,7 @@ from scripts.product_fixtures import (
     packet,
     pcap,
     radio_packets,
+    socketcan_packets,
     tcp_capture,
 )
 
@@ -70,6 +71,7 @@ SPECS = {
     "tftp": rfc(1350, "5", "TFTP packet formats"),
     "pop3": rfc(1939, "3–5", "POP3 responses and commands"),
     "imap": rfc(9051, "2.2; 6", "IMAP commands and responses"),
+    "smtp": rfc(5321, "4.1.1.1", "SMTP client greeting"),
     "telnet": rfc(854, "TELNET Commands", "Telnet IAC commands"),
     "sip": rfc(3261, "7; 20", "SIP message framing"),
     "rtp": rfc(3550, "5.1", "RTP fixed header"),
@@ -138,6 +140,12 @@ for name, title, section, url in [
         "ANSI/ASHRAE 135 BACnet",
         "Annex J BVLC; NPDU/APDU; edition review required",
         None,
+    ),
+    (
+        "socketcan",
+        "libpcap LINKTYPE_CAN_SOCKETCAN",
+        "Classic CAN header, ID and length",
+        "https://www.tcpdump.org/linktypes/LINKTYPE_CAN_SOCKETCAN.html",
     ),
     (
         "ptp",
@@ -274,6 +282,7 @@ GOLDEN = {
     "snmp": ("version", "1"),
     "tftp": ("opcode", "1"),
     "rtp": ("version", "2"),
+    "smtp": ("command", "EHLO"),
     "ptp": ("timestamp_seconds", "4294967298"),
     "pptp": ("echo_identifier", "305441741"),
     "ftp": ("command", "NOOP"),
@@ -486,7 +495,7 @@ def generated():
                 ),
             }
         )
-        if name in {"bacnet_mstp", "ieee802154"}:
+        if name in {"bacnet_mstp", "ieee802154", "socketcan"}:
             family(name, layer, [valid], [bad], "all_layer_adversarial_inputs")
         else:
             family(name, layer, [valid], [bad], semantic=protocol is not None)
@@ -501,6 +510,8 @@ def generated():
         )
     for name, (raw, link, _feature) in links().items():
         add(name, "link_layer", raw, pcap([raw], link))
+    can = socketcan_packets()[0]
+    add("socketcan", "link_layer", can, pcap([can], 227))
     mac = radio_packets()[0]
     add("ieee802154", "link_layer", mac, pcap([mac], 195))
     for name, (raw, link) in core_vectors().items():

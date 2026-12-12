@@ -188,6 +188,14 @@
       "basis": "normative_specification",
       "review": "reference_identified_case_review_required"
     },
+    "smtp": {
+      "id": "RFC5321",
+      "section": "4.1.1.1",
+      "title": "SMTP client greeting",
+      "url": "https://www.rfc-editor.org/rfc/rfc5321.html",
+      "basis": "normative_specification",
+      "review": "reference_identified_case_review_required"
+    },
     "telnet": {
       "id": "RFC854",
       "section": "TELNET Commands",
@@ -363,6 +371,14 @@
       "url": null,
       "basis": "normative_specification",
       "review": "primary_edition_access_required"
+    },
+    "socketcan": {
+      "id": "socketcan",
+      "section": "Classic CAN header, ID and length",
+      "title": "libpcap LINKTYPE_CAN_SOCKETCAN",
+      "url": "https://www.tcpdump.org/linktypes/LINKTYPE_CAN_SOCKETCAN.html",
+      "basis": "normative_specification",
+      "review": "reference_identified_case_review_required"
     },
     "ptp": {
       "id": "ptp",
@@ -824,6 +840,45 @@
       ],
       "adversarial": [
         "imap.short-header"
+      ],
+      "properties": [
+        {
+          "path": "crates/product/tests/it/research_properties.rs",
+          "selector": "all_protocol_mutations_are_deterministic"
+        }
+      ],
+      "fuzz": [
+        {
+          "path": "fuzz/fuzz_targets/research.rs",
+          "selector": "fuzz_target!"
+        }
+      ],
+      "differential": [
+        {
+          "adapter": "native-probe",
+          "status": "semantic_adapter_implemented"
+        },
+        {
+          "adapter": "tshark-fields",
+          "status": "capture_transport_fields_only"
+        },
+        {
+          "adapter": "attributed-normalized-import",
+          "status": "explicit_per_field_normalization_required"
+        }
+      ],
+      "normative_review": "pending",
+      "qualification_receipts": [],
+      "support_depth": "see docs/PROTOCOL_MATRIX.md"
+    },
+    {
+      "id": "smtp",
+      "layer": "protocol_message",
+      "conformance": [
+        "smtp.framing-kat"
+      ],
+      "adversarial": [
+        "smtp.short-header"
       ],
       "properties": [
         {
@@ -1843,6 +1898,45 @@
         {
           "path": "crates/product/tests/it/research_properties.rs",
           "selector": "all_protocol_mutations_are_deterministic"
+        }
+      ],
+      "fuzz": [
+        {
+          "path": "fuzz/fuzz_targets/research.rs",
+          "selector": "fuzz_target!"
+        }
+      ],
+      "differential": [
+        {
+          "adapter": "product-events",
+          "status": "capture_fields_only"
+        },
+        {
+          "adapter": "tshark-fields",
+          "status": "capture_transport_fields_only"
+        },
+        {
+          "adapter": "attributed-normalized-import",
+          "status": "explicit_per_field_normalization_required"
+        }
+      ],
+      "normative_review": "pending",
+      "qualification_receipts": [],
+      "support_depth": "see docs/PROTOCOL_MATRIX.md"
+    },
+    {
+      "id": "socketcan",
+      "layer": "link_layer",
+      "conformance": [
+        "socketcan.framing-kat"
+      ],
+      "adversarial": [
+        "socketcan.short-header"
+      ],
+      "properties": [
+        {
+          "path": "crates/product/tests/it/research_properties.rs",
+          "selector": "all_layer_adversarial_inputs"
         }
       ],
       "fuzz": [
@@ -4012,6 +4106,78 @@
       "rationale": "A one-octet prefix cannot establish this supported frame. Preserve the bytes and fail/incomplete explicitly; do not speculate about endpoint action."
     },
     {
+      "id": "smtp.framing-kat",
+      "family": "smtp",
+      "layer": "protocol_message",
+      "kind": "conformance",
+      "native_protocol": "smtp",
+      "payload": {
+        "path": "crates/product/research/fixtures/smtp.valid.bin",
+        "identity": {
+          "sha256": "342cd6bb9c553eee6389e0ae09ced25469421ccef033907aad7d4b937d75679c",
+          "bytes": "21"
+        }
+      },
+      "capture": {
+        "path": "crates/product/research/fixtures/smtp.valid.pcap",
+        "identity": {
+          "sha256": "1ece3a3e516aa8f2c21d23ca29ebc722a805fa9b6af5a29c0aaa1371755ac959",
+          "bytes": "535"
+        }
+      },
+      "specifications": [
+        "smtp"
+      ],
+      "assertions": [
+        {
+          "path": "/observation/result",
+          "op": "equals",
+          "value": "decoded",
+          "basis": "normative_specification"
+        },
+        {
+          "path": "/observation/decoded/fields/command",
+          "op": "equals",
+          "value": "EHLO",
+          "basis": "normative_specification"
+        }
+      ],
+      "rationale": "Independently constructed header/envelope, not copied from another parser. Scope is the named framing subset, not whole-protocol conformance.",
+      "state_witness": {
+        "capture_time_driven": true,
+        "port_is_not_identity": true,
+        "raw_payload_sha256": "342cd6bb9c553eee6389e0ae09ced25469421ccef033907aad7d4b937d75679c"
+      }
+    },
+    {
+      "id": "smtp.short-header",
+      "family": "smtp",
+      "layer": "protocol_message",
+      "kind": "adversarial",
+      "native_protocol": "smtp",
+      "payload": {
+        "path": "crates/product/research/fixtures/smtp.short.bin",
+        "identity": {
+          "sha256": "a9f51566bd6705f7ea6ad54bb9deb449f795582d6529a0e22207b8981233ec58",
+          "bytes": "1"
+        }
+      },
+      "capture": null,
+      "specifications": [
+        "smtp",
+        "evidence-policy"
+      ],
+      "assertions": [
+        {
+          "path": "/observation/result",
+          "op": "equals",
+          "value": "error",
+          "basis": "project_invariant"
+        }
+      ],
+      "rationale": "A one-octet prefix cannot establish this supported frame. Preserve the bytes and fail/incomplete explicitly; do not speculate about endpoint action."
+    },
+    {
       "id": "telnet.framing-kat",
       "family": "telnet",
       "layer": "protocol_message",
@@ -5718,6 +5884,58 @@
       "capture": null,
       "specifications": [
         "stp",
+        "evidence-policy"
+      ],
+      "assertions": [],
+      "rationale": "A one-octet prefix cannot establish this supported frame. Preserve the bytes and fail/incomplete explicitly; do not speculate about endpoint action."
+    },
+    {
+      "id": "socketcan.framing-kat",
+      "family": "socketcan",
+      "layer": "link_layer",
+      "kind": "conformance",
+      "native_protocol": null,
+      "payload": {
+        "path": "crates/product/research/fixtures/socketcan.valid.bin",
+        "identity": {
+          "sha256": "059362a0f83640e93d3942c88881c58802e4cfcaa45dcbf91316dd2fc3b280fd",
+          "bytes": "16"
+        }
+      },
+      "capture": {
+        "path": "crates/product/research/fixtures/socketcan.valid.pcap",
+        "identity": {
+          "sha256": "c8ba5de07e0f8ba47bb7d2767ecd9b4685f4080d52522bdbd58713bea017f699",
+          "bytes": "56"
+        }
+      },
+      "specifications": [
+        "socketcan"
+      ],
+      "assertions": [],
+      "rationale": "Independently constructed header/envelope, not copied from another parser. Scope is the named framing subset, not whole-protocol conformance.",
+      "state_witness": {
+        "capture_time_driven": true,
+        "port_is_not_identity": true,
+        "raw_payload_sha256": "059362a0f83640e93d3942c88881c58802e4cfcaa45dcbf91316dd2fc3b280fd"
+      }
+    },
+    {
+      "id": "socketcan.short-header",
+      "family": "socketcan",
+      "layer": "link_layer",
+      "kind": "adversarial",
+      "native_protocol": null,
+      "payload": {
+        "path": "crates/product/research/fixtures/socketcan.short.bin",
+        "identity": {
+          "sha256": "6e340b9cffb37a989ca544e6bb780a2c78901d3fb33738768511a30617afa01d",
+          "bytes": "1"
+        }
+      },
+      "capture": null,
+      "specifications": [
+        "socketcan",
         "evidence-policy"
       ],
       "assertions": [],

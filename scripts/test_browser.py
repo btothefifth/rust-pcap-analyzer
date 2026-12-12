@@ -8,7 +8,8 @@ import tempfile
 import threading
 from pathlib import Path
 
-from scripts.product_fixtures import conversation
+from scripts.compare_neighbor import DISCOVERY
+from scripts.product_fixtures import conversation, pcap
 from scripts.timeline_fixture import model
 from tools.desktop.server import Manager, Server
 from tools.tests.test_baseline import capture
@@ -21,8 +22,15 @@ def run(binary, root):
     for capture_file in (split, split.with_name("dnp3_split_valid.pcap")):
         (sources / capture_file.name).write_bytes(capture_file.read_bytes())
     fixtures = Path(__file__).resolve().parents[1] / "crates/product/tests/fixtures"
-    for name in ("lldp.pcap", "ieee802154.pcap", "bacnet_mstp_services.pcap", "ptp_timing.pcap"):
+    for name in (
+        "lldp.pcap",
+        "ieee802154.pcap",
+        "bacnet_mstp_services.pcap",
+        "ptp_timing.pcap",
+        "socketcan.pcap",
+    ):
         (sources / name).write_bytes((fixtures / name).read_bytes())
+    (sources / "neighbor.pcap").write_bytes(pcap(DISCOVERY.packets()))
     connect = (fixtures / "mqtt.bin").read_bytes()
     (sources / "split.pcap").write_bytes(
         conversation([(True, connect[:11]), (True, connect[11:])], 1883)

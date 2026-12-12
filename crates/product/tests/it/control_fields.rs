@@ -63,6 +63,21 @@ fn echo_control_length_bounds_the_body_even_when_another_unit_follows() {
         if valid {
             scalar(Pptp, &b, "echo_identifier", 0x80000003, 12, 16);
         }
+        if ty == 6 {
+            if !valid {
+                assert_eq!(d.support, "metadata-only");
+                assert_eq!(d.issues, ["pptp_echo_reply_fields_inconsistent"]);
+            }
+            for (name, value, start, end) in [
+                ("result_code", b[16] as u16, 16, 17),
+                ("error_code", b[17] as u16, 17, 18),
+                ("echo_reserved", u16::from_be_bytes([b[18], b[19]]), 18, 20),
+            ] {
+                let field = d.fields.iter().find(|f| f.name == name).unwrap();
+                assert_eq!(field.value, value.to_string().into());
+                assert_eq!(field.start..field.end, start..end);
+            }
+        }
         for end in 0..n {
             assert!(Pptp.decode(&b[..end]).is_err());
         }

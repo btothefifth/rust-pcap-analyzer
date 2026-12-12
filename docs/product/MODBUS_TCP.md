@@ -129,7 +129,7 @@ edition-specific acceptance contract before promotion.
 | Modbus/RTU | Roadmap scope, outside current TCP parser | Serial framing, CRC, timing provenance and transport adapter |
 | DNP3 | Link/transport/application assembly, many objects, confirmations and Group 70 file candidates | Remaining object/qualifier coverage, secure semantics and independent qualification |
 | BGP, MRT, BMP | Substantial parsers, sessions, sealed stores, route candidates, query/policy/export and comparison | Public IPv6 RIB and missing-OPEN evidence, additional semantic parity and caller-clocked restart assessment |
-| BACnet/IP, MS/TP | BVLC/NPDU/APDU and MS/TP CRC framing, selected BACnet/IP deep services/values and segmentation | Declared confirmed-service/object-property coverage and transaction lifecycle |
+| BACnet/IP, MS/TP | BVLC, [MS/TP CRC and data frames](SERIAL_FIELDS.md), shared NPDU/APDU fields, selected BACnet/IP deep services and segmentation | Declared confirmed-service/object-property coverage and transaction lifecycle |
 | EtherNet/IP/CIP | Encapsulation/CPF, EPATH and selected services, attributed I/O bindings | Negotiated connection lifecycle and explicit object/service coverage |
 | MMS/ISO, S7 | BER, COTP continuation, constrained presentation/MMS and S7 fields | Association/context negotiation and specified application services |
 | IEC-104 | APCI, selected ASDUs and bounded session observations | Full declared information-object and sequence/session profile |
@@ -138,7 +138,7 @@ edition-specific acceptance contract before promotion.
 | HART-IP, FINS UDP/TCP, ADS, MELSEC | Headers, command envelopes and selected fields | Separate command schemas and response compatibility per family |
 | C37.118 synchrophasor | [TCP/UDP envelope, CRC, time quality and CFG-1/2 device layouts](INDUSTRIAL_FIELDS.md) | CFG-3 and measurement decoding bound to a configuration revision |
 | EtherCAT, PROFINET RT, POWERLINK | Link envelopes and bounded deep fields | Configuration-bound process data and acyclic services |
-| IEEE 802.15.4/Zigbee | Opt-in bounded MAC/NWK/APS/ZCL fields | Fragmentation, cluster coverage and security-context contracts |
+| IEEE 802.15.4/Zigbee | [Product MAC fields](SERIAL_FIELDS.md) and opt-in NWK, APS and ZCL interpretation | Fragmentation, cluster coverage and security-context contracts |
 | STP | Config/TCN/RSTP fields plus bounded MSTP configuration/CIST fields and MSTI records in the shared product and depth reader | Edition-specific qualification and topology evidence |
 | DNS, DHCP/DHCPv6 | Streaming message/header/options subsets | Record/option coverage and scoped transaction semantics |
 | HTTP/1, TLS, QUIC, SMB2 | HTTP headers, TLS hello/record metadata, QUIC public headers and SMB2 headers | Separate message/session profiles with encrypted content availability explicit |
@@ -146,8 +146,10 @@ edition-specific acceptance contract before promotion.
 | FTP, POP3, IMAP, Telnet | Bounded control/command envelopes | Multiline/literal/negotiation state with privacy-aware fields |
 | TFTP | Opcode/message framing | Negotiated transfer, block rollover and duplicate handling |
 | SIP, RTP, PPTP | Signaling/header/control subsets | Dialog, stream and control-session-specific semantics |
-| NetFlow v9 | Template/FlowSet envelopes | Exporter-generation template cache and typed records |
-| IPFIX | Roadmap scope adjacent to NetFlow | Its own framing, template and enterprise-field contract |
+| [NetFlow v9 and IPFIX](FLOW_FIELDS.md) | Per-datagram templates and selected typed records | Template lifetimes across datagrams and exporters |
+| [PTP](TIMING_FIELDS.md) | Eight timing layouts and TLV headers | Other message types, profiles and clock relationships |
+| [SocketCAN](SERIAL_FIELDS.md#socketcan) | Classic CAN and CAN FD metadata | Configuration-bound signal semantics |
+| [SMTP](SMTP.md) | Cleartext greeting and selected reply metadata | Broader command state within the privacy boundary |
 
 After Modbus, prioritize BACnet confirmed services, CIP connections and
 ISO association/application services, each as its own parser. Keep BGP and DNP3

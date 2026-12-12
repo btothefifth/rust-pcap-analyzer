@@ -80,13 +80,18 @@ leaving automatic detection in the reference reader untested.
 | MMS confirmed Read and Write over ISO presentation | 27 |
 | BACnet MS/TP | 39 |
 | IEEE 802.15.4 MAC with FCS (link 195) | 25 |
-| PTP timing messages over Ethernet and UDP | 45 |
+| [SocketCAN](SERIAL_FIELDS.md#socketcan) | 23 |
+| [SMTP opening and replies](SMTP.md) | 3 |
+| ICMPv6 Router and Neighbor Discovery, including Redirect | 32 |
+| All eight supported PTP layouts, including requester identities and correction | 149 |
+| IEEE 802.15.4 without a captured FCS | 23 |
 | NetFlow v9, IPFIX, SNMP and BGP | 96 |
 | HART-IP, FINS UDP, FINS TCP and ADS | 151 |
 | FTP, POP3, IMAP, Telnet and PPTP | 30 |
 
 The result includes `protocols_compared`, a sorted list of distinct
-[protocol matrix](../PROTOCOL_MATRIX.md) names. Multiple samples of NTP
+[protocol matrix](../PROTOCOL_MATRIX.md) names. The separate ICMPv6 transport
+metadata comparison contributes field checks outside this registry count. Multiple samples of NTP
 count once. RTCP is part of the RTP profile. The comparison tests selected
 fields on the named interpretation. It allows concurrent interpretations,
 such as command lines compatible with more than one text protocol.

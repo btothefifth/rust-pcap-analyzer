@@ -79,6 +79,8 @@ async function exercise(browser, {origin, token}) {
     for (const [capture, label, parts] of [
       ['split.pcap', 'keep alive seconds', [[4, ['00']], [5, ['3c']]]],
       ['lldp.pcap', 'ttl seconds', [[1, ['00', '78']]]],
+      ['neighbor.pcap', 'router lifetime seconds', [[2, ['07', '08']]]],
+      ['socketcan.pcap', 'can id flags', [[1, ['00', '00', '01', '23']], [2,['81', '23', '45', '67']]]],
       ['ptp_timing.pcap', 'sequence id', [[1, ['12', '34']], [2, ['12', '34']]]],
       ['ieee802154.pcap', 'destination pan', [[1, ['34', '12']]]],
       ['bacnet_mstp_services.pcap', 'header crc', [[1, ['2a']]]]
@@ -87,6 +89,10 @@ async function exercise(browser, {origin, token}) {
       for (const [frame, bytes] of parts) {
         await page.locator('tr[data-frame="' + frame + '"]').click();
         await contains(page.locator('.wire-tree'), 'Frame ' + frame);
+        if (capture === 'neighbor.pcap') {
+          await contains(page.locator('.wire-tree .facts').filter({hasText: 'Destination'}), 'fe80::1');
+          await contains(page.locator('.wire-tree .facts').filter({hasText: 'Destination'}), 'fe80::2');
+        }
         await page.locator('.wire-field').filter({hasText: label}).click();
         assert.deepEqual(await page.locator('.hex-words .hit').allTextContents(), bytes);
       }

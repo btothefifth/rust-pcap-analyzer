@@ -594,6 +594,9 @@ impl PacketObserver for Emitter<'_> {
         Ok(())
     }
 
+    fn neighbor_discovery_fields(&self) -> bool {
+        true
+    }
     fn transport_metadata(&mut self, metadata: TransportMetadata<'_>) -> Result<()> {
         let status = if metadata.unchecked {
             EvidenceStatus::Unsupported

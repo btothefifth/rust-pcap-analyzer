@@ -45,6 +45,7 @@ fn all_protocol_mutations_are_deterministic() {
         (Protocol::Sip, include_bytes!("../fixtures/sip.bin")),
         (Protocol::Rtp, include_bytes!("../fixtures/rtp.bin")),
         (Protocol::Ptp, include_bytes!("../fixtures/ptp.bin")),
+        (Protocol::Smtp, include_bytes!("../fixtures/smtp.bin")),
         (Protocol::Pptp, include_bytes!("../fixtures/pptp.bin")),
         (
             Protocol::BacnetIp,
@@ -113,7 +114,9 @@ fn all_layer_adversarial_inputs() {
         for (i, b) in bytes.iter_mut().enumerate() {
             *b = (i as u8).wrapping_mul(37).wrapping_add(length as u8);
         }
-        for link in [0u32, 1, 101, 108, 113, 127, 165, 195, 228, 229, 230, 276] {
+        for link in [
+            0u32, 1, 101, 108, 113, 127, 165, 195, 227, 228, 229, 230, 276,
+        ] {
             let input = EvidenceBytes::from_packet(&bytes, id, 0);
             let scope = Scope {
                 section: 0,
@@ -122,7 +125,7 @@ fn all_layer_adversarial_inputs() {
                 vlans: Vec::new(),
                 tunnel: Default::default(),
             };
-            if matches!(link, 1 | 165 | 195 | 230) {
+            if matches!(link, 1 | 165 | 195 | 227 | 230) {
                 let result = || {
                     pcap_evidence_product::layer::decode(link, &bytes).map_err(|e| e.to_string())
                 };

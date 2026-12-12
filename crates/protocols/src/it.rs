@@ -369,7 +369,8 @@ pub fn pptp(b: &[u8]) -> Result<Frame> {
             if ty == 6 {
                 d = d
                     .num("result_code", b[16], 16, 17)
-                    .num("error_code", b[17], 17, 18);
+                    .num("error_code", b[17], 17, 18)
+                    .num("echo_reserved", be16(b, 18), 18, 20);
                 if be16(b, 18) != 0 || !matches!((b[16], b[17]), (1, 0) | (2, 1..=6)) {
                     d.issues.push("pptp_echo_reply_fields_inconsistent");
                     return Ok(d);

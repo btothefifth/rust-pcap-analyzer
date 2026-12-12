@@ -79,11 +79,13 @@ and normative all-variation conformance are not claimed.
 
 | Identifier | Entry surface | Implemented subset | Explicit boundary |
 |---|---|---|---|
+| [socketcan](SERIAL_FIELDS.md#socketcan) | LINKTYPE 227 | Classic CAN and CAN FD identifier, flags, lengths and optional DLC | No CAN XL or signal decoding |
 | [ptp](TIMING_FIELDS.md) | UDP, EtherType 0x88f7 | Eight PTP v2 timing message layouts and bounded TLV headers | Zero SDO identifier, no clock selection or synchronization claims |
 | [netflow9, ipfix](FLOW_FIELDS.md) | UDP | Data and Options Templates, typed records and ranges | Templates local to one datagram |
 | bgp | TCP | Common <=4096-byte message envelopes plus opt-in bounded route-evidence normalization for complete OPEN/UPDATE/KEEPALIVE/NOTIFICATION/ROUTE-REFRESH messages, supported prefixes, withdrawals, and path-attribute ranges | No extended-message negotiation, RIB/best-path state, endpoint effect, timing causality, or full path-attribute/conformance semantics |
 | [snmp](SNMP_FIELDS.md) | UDP | Versions 1, 2c and 3, PDUs, OIDs and variable bindings | Encrypted data opaque, no MIB inference |
 | [mqtt](MQTT_LLDP.md) | TCP | CONNECT, PUBLISH, control types and subscription filters | Cleartext, no broker state |
+| [smtp](SMTP.md) | TCP | SYN-anchored HELO, EHLO, opening and reply fields | No message, address or authentication fields |
 | ftp | TCP | Bounded command/status line metadata | No credentials, transferred file reconstruction or full multiline state |
 | [tftp](TFTP.md) | UDP | Requests, data, acknowledgements, errors and size, timeout and window options | No negotiated transfer/session reconstruction |
 | pop3 | TCP | Command and status line metadata | No authentication/body export or multiline download state |

@@ -26,6 +26,8 @@ fn framers() -> Vec<(&'static str, Framer)> {
             pcap_evidence_protocols::mqtt::Direction::default().decode(b)
         }),
         ("ptp", pcap_evidence_protocols::ptp::decode),
+        ("smtp", pcap_evidence_protocols::smtp::decode),
+        ("socketcan", pcap_evidence_protocols::socketcan::decode),
         ("mac154", |b| mac154::decode(b, false)),
         ("mac154_fcs", |b| mac154::decode(b, true)),
         ("lldp", pcap_evidence_protocols::lldp::decode),

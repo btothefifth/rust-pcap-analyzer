@@ -6,9 +6,10 @@ import {icon} from './icons.mjs';
 
 const BYTE_PAGE = 256;
 const hexAt = n => n.toString(16).toUpperCase().padStart(4, '0');
-// ProductSink emits its link decodings as network.observed, without a message.
-const PRODUCT_LINKS = new Set([
-  'lldp', 'bacnet_mstp', 'ieee802154', 'ptp', 'goose', 'sampled_values', 'ethercat', 'profinet_rt', 'powerlink', 'stp'
+// Link and ICMPv6 observations carry their own ranges without an application message.
+const FIELD_OBSERVATIONS = new Set([
+  'icmpv6',
+  'lldp', 'bacnet_mstp', 'ieee802154', 'socketcan', 'ptp', 'goose', 'sampled_values', 'ethercat', 'profinet_rt', 'powerlink', 'stp'
 ]);
 
 function localSpans(item, frame) {
@@ -55,9 +56,14 @@ function wireFields(event, frame, select, items, product) {
     items.push(item);
     return item.node;
   }
+  const discovery = event.protocol === 'icmpv6' && event.data?.metadata?.neighbor_discovery;
+  if (discovery && discovery.status !== 'framed') {
+    return [wireSection('Neighbor Discovery', shortValue(discovery.kind).replaceAll('_', ' '), true,
+      el('p', {class: 'wire-note'}, 'Decoder note · ', shortValue(discovery.status).replaceAll('_', ' ')))];
+  }
   if (product) {
     const {fields, warnings} = product;
-    const {support, issues} = event.data;
+    const {support = event.data.metadata?.neighbor_discovery?.status, issues} = event.data;
     const notes = Array.isArray(issues) ? issues.slice(0, 8).map(issue =>
       el('p', {class: 'wire-note'}, 'Decoder note · ', shortValue(issue).replaceAll('_', ' '))) : [];
     if (issues?.length > 8) notes.push(el('p', {}, 'Showing the first 8 decoder notes.'));
@@ -96,7 +102,7 @@ export async function frameDetails(dock, row, origin, follow, related, message =
   const binding = jobBinding(S.inspection, origin.render);
   dock.replaceChildren(el('p', {class: 'empty'}, 'Checking frame ' + row.frame + '…'));
   const net = row.network;
-  const observation = message ?? (PRODUCT_LINKS.has(net?.protocol) ? net : null);
+  const observation = message ?? (FIELD_OBSERVATIONS.has(net?.protocol) ? net : null);
   const [packet, detail] = await Promise.all([
     jobApi(binding, 'packet', {frame: row.frame, start: 0, count: BYTE_PAGE}),
     observation ? jobApi(binding, 'event', {sequence: observation.seq}) : null
@@ -158,7 +164,7 @@ export async function frameDetails(dock, row, origin, follow, related, message =
       facts({'Time (s)': timestamp(row.ns), 'Wire length': row.original, 'Link type': row.link,
         'Section / interface': row.section + ' / ' + row.interface, 'Source offset': packet.source_start,
         'Packet SHA-256': packet.packet_sha256})));
-  if (net && net !== observation) info.append(wireSection((net.transport ?? net.protocol ?? 'Network').toUpperCase(),
+  if (net && (net !== observation || net.source_ip || net.destination_ip)) info.append(wireSection((net.transport ?? net.protocol ?? 'Network').toUpperCase(),
     net.source_port == null ? '' : [net.source_port, net.destination_port].join(' → '), !message,
     facts({'Source': net.source_ip, 'Destination': net.destination_ip,
       'Source port': net.source_port, 'Destination port': net.destination_port,

@@ -78,7 +78,11 @@ mod service_fields;
 #[cfg(feature = "extensions")]
 mod sip_fields;
 #[cfg(feature = "extensions")]
+mod smtp_fields;
+#[cfg(feature = "extensions")]
 mod snmp_fields;
+#[cfg(feature = "standard")]
+mod socketcan_fields;
 mod source_budget;
 
 #[cfg(any(feature = "industrial-full", feature = "extensions"))]
