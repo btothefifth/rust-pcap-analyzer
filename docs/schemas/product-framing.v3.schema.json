@@ -31,7 +31,8 @@
         "ethercat",
         "profinet_rt",
         "goose",
-        "sampled_values"
+        "sampled_values",
+        "c37118"
       ]
     },
     "decoder_version": {
@@ -421,6 +422,92 @@
             },
             "additionalProperties": true
           }
+        },
+        "phasor_units": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "type": "object",
+            "required": [
+              "start",
+              "end",
+              "field_ranges",
+              "station_sha256",
+              "id_code",
+              "format",
+              "phasor_count",
+              "analog_count",
+              "digital_word_count",
+              "configuration_change_count",
+              "polar",
+              "phasors_float",
+              "analog_float",
+              "frequency_float",
+              "nominal_frequency_hz",
+              "device_process_state_verified"
+            ],
+            "properties": {
+              "start": {
+                "$ref": "#/$defs/dec"
+              },
+              "end": {
+                "$ref": "#/$defs/dec"
+              },
+              "field_ranges": {
+                "$ref": "#/$defs/frame_ranges"
+              },
+              "station_sha256": {
+                "$ref": "#/$defs/digest"
+              },
+              "id_code": {
+                "$ref": "#/$defs/unsigned16"
+              },
+              "format": {
+                "$ref": "#/$defs/unsigned16"
+              },
+              "phasor_count": {
+                "$ref": "#/$defs/unsigned16"
+              },
+              "analog_count": {
+                "$ref": "#/$defs/unsigned16"
+              },
+              "digital_word_count": {
+                "$ref": "#/$defs/unsigned16"
+              },
+              "configuration_change_count": {
+                "$ref": "#/$defs/unsigned16"
+              },
+              "polar": {
+                "type": "boolean"
+              },
+              "phasors_float": {
+                "type": "boolean"
+              },
+              "analog_float": {
+                "type": "boolean"
+              },
+              "frequency_float": {
+                "type": "boolean"
+              },
+              "nominal_frequency_hz": {
+                "type": "integer",
+                "enum": [
+                  50,
+                  60
+                ]
+              },
+              "device_process_state_verified": {
+                "const": false
+              },
+              "channel_names_sha256": {
+                "$ref": "#/$defs/digest"
+              },
+              "channel_units_sha256": {
+                "$ref": "#/$defs/digest"
+              }
+            },
+            "additionalProperties": false
+          }
         }
       },
       "additionalProperties": {
@@ -428,27 +515,7 @@
       }
     },
     "field_ranges": {
-      "type": "array",
-      "items": {
-        "type": "object",
-        "required": [
-          "name",
-          "start",
-          "end"
-        ],
-        "properties": {
-          "name": {
-            "type": "string"
-          },
-          "start": {
-            "$ref": "#/$defs/dec"
-          },
-          "end": {
-            "$ref": "#/$defs/dec"
-          }
-        },
-        "additionalProperties": false
-      }
+      "$ref": "#/$defs/frame_ranges"
     },
     "issues": {
       "type": "array",
@@ -567,6 +634,15 @@
         },
         "additionalProperties": false
       }
+    },
+    "unsigned16": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 65535
+    },
+    "digest": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
     }
   }
 }

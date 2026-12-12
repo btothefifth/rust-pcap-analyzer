@@ -62,7 +62,7 @@ registries disagree, and rewrites it with `UPDATE_PROTOCOL_MATRIX=1`.
 | `ads` | product | tcp | no | no | `industrial-full` |
 | `opcua_tcp` | product | tcp | `opcua_tcp` | yes | `industrial-full` |
 | `melsec_3e` | product | tcp | no | no | `industrial-full` |
-| `c37118` | product | tcp | no | no | `industrial-full` |
+| `c37118` | product | tcp, udp | no | no | `industrial-full` |
 | `ethercat` | product | link | `ethercat` | no | `industrial-full` |
 | `profinet_rt` | product | link | `profinet_rt` | no | `industrial-full` |
 | `powerlink` | product | link | `powerlink` | no | `industrial-full` |

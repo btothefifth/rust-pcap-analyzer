@@ -14,6 +14,9 @@
   [SMB2](docs/streaming/SMB2.md), GOOSE, sampled values, EtherCAT and
   PROFINET. The [field guide](docs/product/SERVICE_FIELDS.md) explains
   the updated registry, nested schemas and offline TShark comparison.
+- Added [synchrophasor](docs/product/INDUSTRIAL_FIELDS.md) configuration
+  and time-quality fields on TCP and UDP, plus [TFTP](docs/product/TFTP.md)
+  option parsing. Extended the offline comparison to 25 profiles.
 - Combined range index verification during pinned selection and reduced
   resident sort slot sizes while retaining spill thresholds.
 - Added [host question adapters](docs/product/QUESTIONS.md), a

@@ -1,4 +1,5 @@
 //! The framing result model and the byte helpers shared by the framers.
+pub(crate) mod item;
 pub(crate) mod service;
 
 use pcap_evidence_core::{json::Json, Error, ErrorCode, Result};

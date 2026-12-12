@@ -7,11 +7,13 @@ mod ads;
 mod fins;
 mod hart;
 mod melsec;
+mod phasor;
 
 pub use ads::ads;
 pub use fins::{fins_command, fins_tcp, fins_udp};
 pub use hart::{hart, hart_signature};
 pub use melsec::melsec;
+pub use phasor::{phasor, phasor_probe};
 
 fn overflow(field: &'static str) -> Error {
     bad(field, "length overflows the address space")
@@ -46,31 +48,4 @@ fn opaque(mut d: Frame, issue: &'static str, bytes: &[u8], start: usize) -> Fram
 fn partial(mut d: Frame) -> Frame {
     d.support = "implemented-partial";
     d
-}
-
-pub fn phasor(b: &[u8]) -> Result<Frame> {
-    crate::framing::admit(b)?;
-    need(b, 16, "c37118")?;
-    if b[0] != 0xaa || b[1] & 0x80 != 0 || b[1] & 15 == 0 {
-        return Err(bad("c37118", "sync/version outside subset"));
-    }
-    let n = usize::from(be16(b, 2));
-    if n < 16 {
-        return Err(bad("c37118_length", "length below header and CRC"));
-    }
-    need(b, n, "c37118_frame")?;
-    if crc16(&b[..n - 2], 0x1021, 0xffff, false, 0) != be16(b, n - 2) {
-        return Err(Error::new(
-            ErrorCode::Checksum,
-            (n - 2) as u64,
-            "c37118_crc",
-            "CRC mismatch",
-        ));
-    }
-    Ok(Frame::new(n)
-        .num("frame_type", (b[1] >> 4) & 7, 1, 2)
-        .num("version", b[1] & 15, 1, 2)
-        .num("id_code", be16(b, 4), 4, 6)
-        .num("seconds", be32(b, 6), 6, 10)
-        .num("fraction_word", be32(b, 10), 10, 14))
 }

@@ -81,11 +81,14 @@ class Profile:
                 or event["protocol"] != name
             ):
                 continue
+            values = self.project(event["data"])
+            if values is None:
+                continue
             spans = event["evidence"]["spans"]
             require(len(spans) == 1, name, "message spans")
             frame = int(spans[0]["frame"])
             require(frame not in rows, name, "duplicate frame")
-            rows[frame] = self.project(event["data"])
+            rows[frame] = values
         check(name, "frames", sorted(rows), list(self.frames))
         check(name, "field count", sum(map(len, rows.values())), self.count)
         return rows

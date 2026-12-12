@@ -7,11 +7,24 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from scripts import compare_applications, compare_industrial, compare_links, compare_services
+from scripts import (
+    compare_applications,
+    compare_industrial,
+    compare_instruments,
+    compare_links,
+    compare_services,
+    compare_standard,
+)
 from scripts.check_linked_abi import sha
 from scripts.demo import require
 
-CASES = compare_industrial.CASES | compare_applications.CASES | compare_links.CASES
+CASES = (
+    compare_industrial.CASES
+    | compare_applications.CASES
+    | compare_links.CASES
+    | compare_standard.CASES
+    | compare_instruments.CASES
+)
 
 
 def run(product, tshark, directory):

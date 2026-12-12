@@ -223,15 +223,23 @@ class ReplayDiff(unittest.TestCase):
             return output
 
         light, full = profile("it-light"), profile("it-full")
+        request = {
+            "opcode",
+            "mode",
+            "option_count",
+            "filename_length",
+            "filename_sha256",
+            "packet_kind",
+        }
         for old, new, outcome in ((light, full, "added"), (full, light, "removed")):
             result = diff.compare(old, new)
             self.assertEqual(
                 Counter(r["outcome"] for r in result["rows"]),
-                Counter({"unchanged": 13, outcome: 3}),
+                Counter({"unchanged": 13, outcome: len(request)}),
             )
             self.assertEqual(
                 {r["identity"]["path"] for r in result["rows"] if r["outcome"] == outcome},
-                {f"tftp.message.{key}" for key in ("opcode", "mode", "option_count")},
+                {f"tftp.message.{key}" for key in request},
             )
 
     def repaired(self, fixture_name, missing, mapped=False):

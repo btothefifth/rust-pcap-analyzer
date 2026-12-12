@@ -136,7 +136,7 @@ edition-specific acceptance contract before promotion.
 | GOOSE, Sampled Values | BER/application fields and selected dataset/value observations | Configuration-bound dataset types, quality and sequence semantics |
 | OPC UA | TCP/chunks, selected SecurityPolicy None structures and Read/Write fields | Type/namespace/service coverage and secure-channel contracts |
 | HART-IP, FINS UDP/TCP, ADS, MELSEC | Headers, command envelopes and selected fields | Separate command schemas and response compatibility per family |
-| C37.118 synchrophasor | Framing/CRC and frame type, version, ID and timestamp header fields in `protocols::industrial::phasor` | Configuration and data decoding, configuration-version-bound values and timing/quality semantics |
+| C37.118 synchrophasor | [TCP/UDP envelope, CRC, time quality and CFG-1/2 device layouts](INDUSTRIAL_FIELDS.md) | CFG-3 and measurement decoding bound to a configuration revision |
 | EtherCAT, PROFINET RT, POWERLINK | Link envelopes and bounded deep fields | Configuration-bound process data and acyclic services |
 | IEEE 802.15.4/Zigbee | Opt-in bounded MAC/NWK/APS/ZCL fields | Fragmentation, cluster coverage and security-context contracts |
 | STP | Config/TCN/RSTP fields plus bounded MSTP configuration/CIST fields and MSTI records in `pcap_evidence_protocols::stp::depth` | Edition-specific qualification and topology evidence |

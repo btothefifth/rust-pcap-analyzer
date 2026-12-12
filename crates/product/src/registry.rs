@@ -85,6 +85,7 @@ impl ProtocolDetector for FramingPlugin {
         let early = match self.0 {
             Protocol::Snmp => return it::snmp_probe(i),
             Protocol::Sip => return it::sip_probe(i),
+            Protocol::Synchrophasor => return industrial::phasor_probe(b),
             Protocol::Rtp => return it::rtp_probe(i),
             Protocol::Netflow9 | Protocol::Ipfix => {
                 return it::flow_probe(i, self.0 == Protocol::Ipfix)
