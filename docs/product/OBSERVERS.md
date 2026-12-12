@@ -87,6 +87,47 @@ deployment throughput or retention cost from these different outputs.
   connection rows with no Modbus messages. Zeek warned about possible
   checksum offload. Capture provenance must settle that question.
 
+## Cross-check through Arkime Viewer and packet exports
+
+A separate run used an empty, disposable OpenSearch 2.19.3 instance
+and a loopback Arkime Viewer. Capture copied the mixed file into private
+storage. We requested all sessions covering its ten-second selection
+with a 1,000-row limit. The Viewer reported 196 total and 196 filtered
+documents. The [saved-query comparator](ARKIME.md) found 192 individual
+matches and one four-document split across 193 native sessions.
+
+We fetched all 196 packet exports and combined the four linked DNS parts
+in capture order. Native exports used the same source and a separate
+record-verified manifest per session. Four batches of at most 60 sessions
+kept repeated source verification within the comparator's input limit.
+The checks covered every one of the 13,152 frames.
+
+- All 193 packet multisets matched on content digest, original length and
+  timestamp without rounding. A separate ordered comparison also matched
+  all 193. The union with multiplicities matched the original input.
+- Replaying the 48 Modbus exports yielded 2,016 messages matching Zeek
+  on endpoints, role, transaction ID, unit and function with multiplicity.
+  Native produced 1,008 read mappings. Arkime reported unit 1 and function
+  3 on every one of these sessions.
+- Across the 48 DNP3 exports, 1,008 Zeek rows agreed with native counts
+  of 1,008 READ requests and 1,008 RESPONSE messages by endpoint and
+  function, including the response indication bits. Native correlation
+  retained 240 ambiguous groups due to sequence reuse. Field agreement
+  does not establish a unique pairing.
+
+To reproduce with a private test installation, use the mixed source
+digest in the CSV. Set the TCP idle and save timeouts to 480 seconds,
+UDP timeout to 60 seconds and maximum packets to 10,000. Use capture
+copy mode and preserve the query's node, ID, root ID, endpoints, protocol,
+Community ID, first and last times, and packet counts. Request the PCAP
+for each document and compare each complete linked set with native
+`pcap-session export-session` output. Keep a separate ordering check,
+since the standard packet comparator compares multiplicities.
+
+The sample exercises real storage and retrieval. It is too small for a
+cost or latency decision. The Viewer and CLI performed different work
+and the validation suite shared the host.
+
 ## Repeating the comparison
 
 Use the 16 capture files under `fixtures/semantics`, the topology fixture,
@@ -157,6 +198,11 @@ queue and a backlog metric. Retain packets for replay. Publish derived
 events to downstream consumers or correlate independent Zeek logs at
 the same observation point. Keep kernel drops, inferred transport gaps
 and missing files separate.
+
+Treat continuous recording and live analysis as separate decisions.
+Only take on rotation and outage spooling if an existing recorder cannot
+satisfy the retention and delivery requirements. Track unindexed files
+through restarts. A missing drop counter is unknown, never zero.
 
 Before adding live workers, rehearse restart, duplicate delivery, a
 missing rotation, clock reversal and a reader slower than the writer.

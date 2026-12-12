@@ -112,8 +112,9 @@ and the fixes made since are in the [CHANGELOG](../CHANGELOG.md).
 **Arkime and Zeek.** Offline runs on 22 local inputs and nine public
 Zeek traces agreed on packet totals for 301 of 307 transport tuples.
 See the [measurements, exceptions and capture design](product/OBSERVERS.md).
-The Linux acquisition helper has a denial test. Live throughput and
-hosted Viewer searches remain unmeasured.
+On the mixed file, all 13,152 packets matched in order within each
+session across native exports and a local Arkime Viewer. The Linux
+acquisition helper has a denial test. Live throughput remains unmeasured.
 
 **Fuzzing.** All 18 libFuzzer targets ran for one hour each with
 AddressSanitizer, debug assertions and overflow checks: 1.02 billion inputs,
@@ -315,9 +316,18 @@ It records child user and system CPU time separately from elapsed time.
 The previous 64 to 114 ms difference is not evidence of a corresponding
 search regression. A fresh query still reads and verifies the entire
 visible projection before applying the transport filter, about 4.16 MB
-and 119 reads here even for one result. Measure session cardinality
-before introducing a secondary lookup. Any lookup must preserve pin and
-integrity checks. The nearest-rank p95 of three trials is only the maximum.
+and 119 reads here even for one result. The nearest-rank p95 of three
+trials is only the maximum.
+
+**Session count changes search cost.** With 2,451 packets, 186,287
+source bytes and one TCP result held fixed, we changed only the UDP
+source distribution. Median first-query logical reads rose from 44,768
+bytes at two sessions to 502,731 at 246 and 4,622,418 at 2,443.
+Median wall time rose from 9.6 to 25.2 to 73.5 ms in three trials per
+shape on a shared host. This is a separate scaling cost from wait
+overhead. A secondary lookup would need to preserve pinned
+visibility and integrity checks. Compare it with full verification on
+these same inputs before changing the reader.
 
 Build the workspace binaries in release mode. Use Linux with procfs, GNU
 time, timeout, prlimit and over 6 GiB of free scratch. Set EXTERNAL_BYTES
