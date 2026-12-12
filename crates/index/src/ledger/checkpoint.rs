@@ -145,6 +145,10 @@ impl Session {
             e.u64(self.ambiguous_first_frame.unwrap_or(0));
             e.u8(u8::from(self.late_syn_after_data));
             tcp.encode_checkpoint(e)?;
+            for starts in self.provisional_starts.iter().flatten() {
+                e.u32(starts.earliest);
+                e.u32(starts.latest);
+            }
         }
         self.probe.encode(e)
     }
@@ -199,6 +203,29 @@ impl Session {
         } else {
             (0, None, false, None)
         };
+        let mut provisional_starts = [None; 2];
+        if let Some(state) = tcp
+            .as_ref()
+            .filter(|_| ledger.rules.window == SequenceWindow::Anchor)
+        {
+            for (i, slot) in provisional_starts.iter_mut().enumerate() {
+                if !state.syn_observed()[i] && state.extent_observed()[i] {
+                    let starts = Starts {
+                        earliest: d.u32()?,
+                        latest: d.u32()?,
+                    };
+                    if i64::from(starts.latest.wrapping_sub(starts.earliest))
+                        > 2 * ledger.rules.max_stream_span
+                    {
+                        return Err(invalid(
+                            d,
+                            "provisional TCP starts beyond both sides of the anchor",
+                        ));
+                    }
+                    *slot = Some(starts);
+                }
+            }
+        }
         let probe = ProbeState::decode(d, protocol, key, ledger.max_probe_bytes)?;
         Ok(Self {
             birth_frame,
@@ -219,6 +246,7 @@ impl Session {
             tcp,
             probe,
             late_syn_after_data,
+            provisional_starts,
             rotation_gap: false,
             rotation_pending: [false; 2],
             predecessor: (predecessor != 0).then_some(predecessor),

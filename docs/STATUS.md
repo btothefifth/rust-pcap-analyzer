@@ -75,7 +75,9 @@ Checked by `python3 scripts/check.py full` on the current tree (see
 - **Local session search** ([`pcap-search`](search/CONTRACT.md)). The native
   catalog publishes atomic views of committed rotations, verifies source
   migrations and keeps historical packet exports available after compaction.
-  Local-service and deployed-endpoint qualification have not run.
+  The [loopback service rehearsal](product/SERVICES.md) verified 45 search
+  documents and restored 147 objects with OpenSearch 2.19.3 and SeaweedFS
+  4.57. Operator deployment and authentication remain open.
 - **Session export and replay** ([`pcap-session`](export/CONTRACT.md)).
   Extract verified records from one run or a declared rotation. Replay joins
   remapped interfaces and preserves original packet and field coordinates.
@@ -93,16 +95,12 @@ The architecture refactor is complete; its plan is archived at
 [`archive/2026/implementation/ARCHITECTURE_PLAN.md`](archive/2026/implementation/ARCHITECTURE_PLAN.md),
 and the fixes made since are in the [CHANGELOG](../CHANGELOG.md).
 
-- Every output id has a schema file. A golden case produces each id except
-  `bgp.association.v5` (the flow report, which `bgp associate` writes only when
-  the other store yields no internal evidence) and the library-only ids; for
-  those, samples the tests pin are checked instead. Two ids no Rust output
-  produces, `container-inspection.v1` and `interpretation.v1`, are checked by
-  the vectors in `tools/tests/` rather than by a golden case. The 54 BGP,
-  association-input and DNP3 file reconciliation files were derived from
-  outputs (see [schemas/README](schemas/README.md)), so the variants of one id
-  share one object with optional members. Open protocol data is checked only
-  for the integer rule.
+- The schema gate now exercises the v5 BGP association report with a
+  store containing session events and no route updates. Library-only ids
+  use pinned samples and the two Python-only ids use test vectors. Most
+  [output-derived schemas](schemas/README.md) still make variant-specific
+  fields optional. BGP pipeline receipts and DNP3 file reconciliation now
+  distinguish their variants. Open protocol data gets the integer check.
 
 ## Measured
 
@@ -223,12 +221,41 @@ python3 -m scripts.bench index-scale --bin target/release --scratch out/index-sc
 
 With a 256-session ledger, explicit ledger cuts and 2 MiB sort budget,
 all three sorts spilled at 16, 32 and 64 MiB. Seven runs per size gave
-peak RSS ranges of 6936–7380, 7192–8080 and 7116–8164 KiB. Their maxima
-differ by 9.6%, above the 5% plateau target. A separate one-session check
-preserved every frame in order at 1, 2, 4 and 8 MiB (13,797 to 110,377
-packets) with zero cuts and peaks below 3,800 KiB. Empty input measured
-3,516 KiB. The [memory bounds](index/CONTRACT.md#memory) include counts
+peak RSS ranges of 4800–5620, 5288–5812 and 5332–6080 KiB with compact
+frame keys. At 64 MiB the prior build peaked at 7668 KiB. The spread
+between the new maxima is 7.6% of the highest, above the 5% plateau target.
+A separate one-session check preserved every frame in order at 1, 2, 4
+and 8 MiB (13,797 to 110,377 packets) with zero cuts and peaks at or below
+3572 KiB. The [memory bounds](index/CONTRACT.md#memory) include counts
 whose byte sizes depend on scope. A full process ceiling remains open.
+
+**Pinned search and replay at scale.** Three fresh Linux release runs
+per size used one synthetic capture containing one nine-frame Modbus
+exchange and UDP sessions of up to 4096 packets each. The OS cache was
+left alone. These are median wall times for the first operation on each
+new catalog. All trials and repeat reads produced matching output hashes.
+
+| Packets | Ingest | Search | Export nine frames | Replay | Peak child RSS (KiB) |
+|---|---|---|---|---|---|
+| 1 million | 3.62 s | 32 ms | 665 ms | 8.3 ms | 8116 |
+| 10 million | 35.08 s | 64 ms | 6.10 s | 8.3 ms | 20264 |
+
+At ten million packets, hashing the range index during verification saved
+about 640 MB of logical reads per export. The median fell from 6.18 to
+6.10 seconds. Full source and index verification still dominate this
+small selection. These samples do not establish a latency guarantee.
+The reported nearest-rank p95 is the largest of three trials.
+
+Build the workspace binaries in release mode. Use Linux with procfs, GNU
+time, timeout, prlimit and over 6 GiB of free scratch. Set EXTERNAL_BYTES
+to the measured project storage outside the checkout and binary tree.
+Each child has a 512 MiB address-space limit and a 235-second timeout.
+
+```sh
+scratch=$(mktemp -d)
+python3 -B -m scripts.bench_scale --bin target/release --scratch "$scratch" --external-bytes "$EXTERNAL_BYTES"
+rmdir "$scratch"
+```
 
 GNU gprofng sampled six 16 MiB small index builds and fourteen long UDP
 replays. The top exclusive index samples were SHA-256 compression, a libc
@@ -267,14 +294,13 @@ arithmetic assumes independent chains and needs a parallel measurement.
   since the workspace change.
 - Live capture is limited to the Linux helper in `crates/product/live/`, and
   only its denial path is tested.
-- The desktop web interface has unit tests for its model and view code but no
-  browser-to-server test.
-- The session index leaves IP protocols
-  without ports unassigned, and differs from the TCP tracker where a SYN
-  arrives after data, where packet time runs backwards, and where a TCP tuple
-  idles past `--idle-frames` (listed in every receipt). Session indexing, export
-  and replay have run only on the
-  checked-in fixtures and synthetic tests. Operator throughput remains open.
+- The [desktop workflow](product/INVESTIGATOR.md) passed a headless Chrome
+  159 browser-to-server test on Linux. Human usability, assistive technologies
+  and other browsers still need evaluation.
+- The session index leaves portless IP protocols unassigned. The default TCP
+  policy can differ from reconstruction across late SYNs and idle cuts.
+  [Tracker mode](index/CONTRACT.md) retains generations and refuses a late
+  SYN that would displace assigned frames. Operator workloads remain open.
 - BGP output describes what a source recorded. It does not establish router
   state, route installation or reachability. See [LIMITATIONS](LIMITATIONS.md).
 

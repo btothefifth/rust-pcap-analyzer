@@ -95,6 +95,7 @@ const LOCATIONS: &[(&str, &str, &[Alternative])] = &[
     ("pcap-evidence.bgp.changes.v3", ".store", &[&[&STORE_REFERENCE]]),
     ("pcap-evidence.bgp.replay-receipt.v2", "", &[&[&REPLAY_RECEIPT]]),
     ("pcap-evidence.bgp.replay-association.v2", "", &[&[&REPLAY_ASSOCIATION]]),
+    ("pcap-evidence.bgp.association.v5", "", &[&[&ASSOCIATION_REPORT]]),
     ("pcap-evidence.bgp.association.v6", "", &[&[&ASSOCIATION_REPORT]]),
     ("pcap-evidence.bgp.association.v7", "", &[&[&ASSOCIATION_REPORT]]),
     ("pcap-evidence.bgp.association.v7", ".selection_notes[].witness.source_store", &[&[&STORE_REFERENCE]]),

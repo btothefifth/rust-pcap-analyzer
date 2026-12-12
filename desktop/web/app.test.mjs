@@ -1103,3 +1103,80 @@ test('quality labels standalone captures and keeps typed limits visible', async 
   assert.doesNotMatch(ui.quality(), /Member 0|quality_limit|Missing members/);
 });
 import './timeline.test.mjs';
+
+test('a queued import cannot cancel a running export or receive its late cancellation', async () => {
+  const data = workspaceSample('modbus');
+  const writing = barrier();
+  const cancelling = barrier();
+  const ui = await workspaceUI(data, op => {
+    if (op === 'evidence-export') return writing.wait();
+    if (op === 'cancel') return cancelling.wait();
+    if (op === 'import') return {};
+  });
+  const main = ui.roots.get('main');
+  const writingRequest = ui.action('Export snapshot evidence');
+  await writing.entered;
+  ui.fill('path', 'sample.pcap');
+  ui.fill('point', 'relay');
+  const next = ui.action('Import');
+  await ui.action('Cancel import');
+  assert.equal(ui.calls.at(-1)[0], 'evidence-export');
+  const cancel = walk(main).find(n => n.tag === 'button' && n.textContent === 'Cancel task' && !n.hidden);
+  const interruption = ui.click(cancel);
+  await cancelling.entered;
+  writing.reject(Error('export_cancelled'));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(ui.calls.at(-1)[0], 'cancel');
+  cancelling.resolve({requested: true});
+  await Promise.all([writingRequest, interruption, next]);
+  assert.deepEqual(ui.calls.slice(-2), [
+    ['import', {path: 'sample.pcap', capture_point: 'relay'}], ['status', {}]
+  ]);
+  assert.match(main.textContent, /export_cancelled/);
+});
+
+test('saved observations require a validated local link before drill-down and expire with their snapshot', async () => {
+  const data = workspaceSample('modbus');
+  const {snapshot, link} = data;
+  const claim = {status: 'ambiguous', fields: {supplied: '<img>'}, origin: {position: 1},
+    candidates: [{input: link.input, session: link.session, link: {...link, id: 'a'.repeat(64)}}]};
+  const ui = await workspaceUI(data, (op, args) => {
+    if (op === 'import-observations') return {snapshot, observations: [claim]};
+    if (op === 'resolve-evidence-link') return {snapshot, link: {...args.link, id: 'b'.repeat(64)}};
+    if (op === 'refresh') {
+      Object.assign(data, workspaceSample('modbus', 'f'.repeat(64)));
+      return {snapshot: data.snapshot};
+    }
+  });
+  await ui.action('Import observations');
+  const main = ui.roots.get('main');
+  assert.match(main.textContent, /ambiguous/);
+  assert.ok(!walk(main).some(n => n.tag === 'img'));
+  const prior = ui.button('main', 'Check candidate');
+  await ui.click(prior);
+  assert.match(main.textContent, /Evidence link mismatch/);
+  assert.doesNotMatch(main.textContent, /Open local session/);
+  ui.fill('map', 'models/sample.json');
+  await ui.action('Refresh snapshot');
+  assert.deepEqual(ui.calls.at(-3), ['refresh', {register_map: 'models/sample.json'}]);
+  const count = ui.calls.length;
+  await ui.click(prior);
+  assert.equal(ui.calls.length, count);
+  assert.doesNotMatch(main.textContent, /Check candidate|Evidence link mismatch/);
+});
+
+test('a baseline report under another snapshot is never displayed', async () => {
+  const data = workspaceSample('modbus');
+  const ui = await workspaceUI(data, op => {
+    if (op === 'baseline-run') return {basis: {snapshot: '0'.repeat(64)}, run: 'wrong-version', results: []};
+  });
+  ui.fill('rules', '{"rules":[{"bin_ns":9007199254740993}]}');
+  await ui.action('Run baseline');
+  assert.match(ui.roots.get('main').textContent, /safe integers/);
+  assert.equal(ui.calls.at(-1)[0], 'unassigned');
+  ui.fill('rules', '{"rules":[]}');
+  await ui.action('Run baseline');
+  assert.equal(ui.calls.at(-1)[0], 'baseline-run');
+  assert.match(ui.roots.get('main').textContent, /snapshot_mismatch/);
+  assert.doesNotMatch(ui.roots.get('main').textContent, /wrong-version/);
+});

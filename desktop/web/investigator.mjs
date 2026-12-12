@@ -1,3 +1,4 @@
+import {observationPanel, sensorPanel, baselinePanel} from './investigation-tools.mjs';
 import {questionPanel} from './questions.mjs';
 import {timelinePanel} from './timeline.mjs';
 // A workspace query and all of its continuations use one explicit snapshot.
@@ -91,11 +92,19 @@ function verifyWorkspaceLink(link, snapshot, input, session) {
 // During a request, the job, render, snapshot or selected session can change.
 // Refuse stale errors as well as stale successes, including reference checks.
 let workspaceTail = Promise.resolve();
-function workspaceRequest(binding, operation, args, guard) {
-  const send = () => workspaceResponse(binding, operation, args, guard);
-  // The local service admits one operation at a time. Only cancellation
-  // must reach it before the current operation settles.
-  if (operation === 'cancel') return send();
+function workspaceRequest(binding, operation, args, guard, onActive) {
+  const send = async () => {
+    guard?.();
+    let cancellation;
+    onActive?.(() => cancellation ??= workspaceResponse(binding, 'cancel', {}, guard));
+    try {
+      return await workspaceResponse(binding, operation, args, guard);
+    } finally {
+      onActive?.(null);
+      // Cancellation is global to the local service. Finish it before admitting another task.
+      if (cancellation) await cancellation.catch(() => {});
+    }
+  };
   const next = workspaceTail.then(send);
   workspaceTail = next.catch(() => {});
   return next;
@@ -110,7 +119,8 @@ async function workspaceResponse(binding, operation, args, guard) {
     const artifact = typeof error.artifact === 'string' ? error.artifact : JSON.stringify(error.artifact);
     throw Error([error.message, artifact, error.action].filter(Boolean).join(' · '));
   }
-  if (args.snapshot && result.snapshot !== args.snapshot) throw Error('snapshot_mismatch');
+  const responsePin = operation === 'baseline-run' ? result.basis.snapshot : result.snapshot;
+  if (args.snapshot && responsePin !== args.snapshot) throw Error('snapshot_mismatch');
   return result;
 }
 
@@ -119,6 +129,8 @@ export async function investigator(main, binding) {
   main.append(workspace);
   const inspector = $('#inspector');
   const source = investigationInput('path', 'Capture or chain declaration', 'folder/chain.json', {list: 'captures'});
+  const point = investigationInput('point', 'Capture point · single file', 'Optional name');
+  const map = investigationInput('map', 'Register map · on refresh', 'Keep current map');
   const gaps = investigationInput('gaps', 'Commit gaps · member numbers', 'None');
   const inputs = el('div');
   const message = el('p', {class: 'ws-message', role: 'status'});
@@ -131,14 +143,14 @@ export async function investigator(main, binding) {
   let catalogInputs = [];
   let page = 0;
   let subject = 0;
-  let importing = false;
+  let cancelImport;
   const current = () => requireBinding(binding);
 
   // Snapshot panels share the workspace queue and evidence inspector. Rebind
   // them only when adopting a snapshot, never on import or session paging.
-  const snapshotPanels = [qualityPanel, topologyPanel, timelinePanel, questionPanel].map(create => create({
+  const snapshotPanels = [qualityPanel, topologyPanel, timelinePanel, observationPanel, sensorPanel, baselinePanel, questionPanel].map(create => create({
     current,
-    request: (op, args, guard) => workspaceRequest(binding, op, args, guard),
+    request: (op, args, guard, active) => workspaceRequest(binding, op, args, guard, active),
     openSession(link) {
       current();
       verifyWorkspaceLink(link, snapshot, link.input, link.session);
@@ -311,24 +323,30 @@ export async function investigator(main, binding) {
     current();
     if (ingest.disabled) return;
     ingest.disabled = refresh.disabled = true;
-    importing = op === 'import';
-    cancel.disabled = !importing;
+    const importing = op === 'import';
     message.textContent = importing ? 'Importing and indexing…' : 'Creating snapshot…';
     try {
       const args = {};
       if (importing) {
         args.path = source.input.value;
         if (!args.path.trim()) throw Error('Enter a path relative to the capture directory.');
+        if (point.input.value.trim()) args.capture_point = point.input.value.trim();
         if (gaps.input.value.trim()) args.gaps = gaps.input.value.split(',').map(v => investigationNumber(v.trim()));
+      } else if (map.input.value.trim()) {
+        args.register_map = map.input.value.trim();
       }
-      const data = await workspaceRequest(binding, op, args);
+      const data = await workspaceRequest(binding, op, args, current, active => {
+        cancelImport = importing && active;
+        cancel.disabled = !cancelImport;
+      });
       current();
       if (importing) {
         cancel.disabled = true;
-        gaps.input.value = '';
+        gaps.input.value = point.input.value = '';
         message.textContent = 'Import verified. Refresh to include committed changes in a snapshot.';
         showCatalog(await workspaceRequest(binding, 'status', {}));
       } else {
+        map.input.value = '';
         message.textContent = 'Snapshot ready.';
         await adopt(data.snapshot);
       }
@@ -336,7 +354,7 @@ export async function investigator(main, binding) {
       current();
       message.replaceChildren(workspaceFailure(error));
     } finally {
-      importing = false;
+      cancelImport = null;
       cancel.disabled = true;
       ingest.disabled = refresh.disabled = false;
     }
@@ -346,13 +364,13 @@ export async function investigator(main, binding) {
   const refresh = button('Refresh snapshot', () => change('refresh'), {class: 'primary'});
   const cancel = button('Cancel import', async () => {
     current();
-    if (!importing || cancel.disabled) return;
+    if (!cancelImport || cancel.disabled) return;
     cancel.disabled = true;
     try {
-      await workspaceRequest(binding, 'cancel', {});
+      await cancelImport();
     } catch (error) {
       current();
-      if (importing) message.replaceChildren(workspaceFailure(error));
+      if (cancelImport) message.replaceChildren(workspaceFailure(error));
     }
   });
   const submit = button('Search sessions', submitQuery, {class: 'primary'});
@@ -362,7 +380,7 @@ export async function investigator(main, binding) {
   ingest.disabled = refresh.disabled = submit.disabled = cancel.disabled = true;
   workspace.append(panel('Local inputs', 'OFFLINE'),
     el('section', {class: 'ws-section'},
-      el('div', {class: 'ws-grid'}, source.control, gaps.control),
+      el('div', {class: 'ws-grid'}, source.control, point.control, gaps.control, map.control),
       el('div', {class: 'ws-actions'}, ingest, cancel, refresh), message, inputs),
     panel('Investigation snapshot', 'SHA-256'), pin,
     ...snapshotPanels.map(view => view.root),

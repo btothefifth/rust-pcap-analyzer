@@ -33,7 +33,7 @@ def offline(event, args):
         raise PermissionError("offline profile")
 
 
-def options(description, qualification=False):
+def common_parser(description):
     parser = argparse.ArgumentParser(description=description)
     default = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")) / "debug"
     parser.add_argument("--bin", type=Path, default=default)
@@ -43,13 +43,18 @@ def options(description, qualification=False):
         default=0,
         help="Other project storage outside checkout and binary tree",
     )
+    return parser
+
+
+def options(description, qualification=False):
+    parser = common_parser(description)
     if qualification:
         parser.add_argument("--native-tests", type=Path)
         parser.add_argument("--bench-jsonl", type=Path)
     return parser.parse_args()
 
 
-def preflight(binary, temporary, external):
+def preflight(binary, temporary, external, *, reserve=MIGRATION_SCRATCH_RESERVE):
     require(external >= 0, "invalid_budget", "external-bytes")
     roots = [ROOT]
     target = binary.resolve(strict=True).parent
@@ -59,10 +64,8 @@ def preflight(binary, temporary, external):
     for flags in ("-sb", "-sB1"):
         output = subprocess.check_output(["du", flags, *roots], timeout=60)
         used = max(used, external + sum(int(row.split()[0]) for row in output.splitlines()))
-    require(used + MIGRATION_SCRATCH_RESERVE < DISK_CEILING, "disk_budget", "project")
-    require(
-        shutil.disk_usage(temporary).free > MIGRATION_SCRATCH_RESERVE, "disk_budget", "temporary"
-    )
+    require(used + reserve < DISK_CEILING, "disk_budget", "project")
+    require(shutil.disk_usage(temporary).free > reserve, "disk_budget", "temporary")
     return used
 
 

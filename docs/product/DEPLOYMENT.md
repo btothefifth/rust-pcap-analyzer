@@ -108,8 +108,8 @@ workspace as input. It exercises the following sequence on synthetic data.
 This single-owner exercise assumes trusted, quiescent fixture directories.
 Its file generation check precedes the native reads. It does not protect
 against racing writers or establish HTTP conditional read semantics.
-The selector is local to the rehearsal. It provides no general migration
-or recovery command for user workspaces, released pins or concurrent users.
+The selector is local to the rehearsal. Use the offline copy command below
+for a quiescent investigation.
 
 For additional capability and failure probes, build the search library
 tests with `cargo test --offline --locked -p pcap-evidence-search --lib --no-run`.
@@ -129,7 +129,41 @@ The report retains numeric fields and a digest of the supplied file.
 Those samples have separate provenance. The rehearsal runs no scale
 benchmark. See [measured results](../STATUS.md#measured) for local limits.
 
-Profile B requires real local services and recorded image digests. Profile C
-requires a deployed endpoint. Both remain unqualified. A native fixture
-pass establishes neither service behavior nor capacity, third-party parity
-or physical endpoint state.
+The separate [profile B rehearsal](SERVICES.md) runs digest-pinned
+OpenSearch and S3-compatible services on loopback. Profile C still requires
+a deployed endpoint. The native and service exercises establish no remote
+capacity, third-party parity or physical endpoint state.
+
+
+## Back up or restore an offline investigation
+
+Stop the workspace CLI and server. Use trusted, private paths with an
+existing parent and a **new** destination directory name each time. Follow
+the native setup above and set EXTERNAL_BYTES to include any project
+storage outside the checkout and binary tree. Keep the reported
+`inventory_sha256` separately from the backup. Set INVENTORY to that
+digest when restoring.
+
+```sh
+python3 -B -m scripts.backup_workspace /data/workspace /backup/copy --external-bytes "$EXTERNAL_BYTES"
+python3 -B -m scripts.backup_workspace /backup/copy /data/restored --expected-sha256 "$INVENTORY" --external-bytes "$EXTERNAL_BYTES"
+```
+
+The command takes the workspace owner marker and copies only the
+`investigation/` tree, including original workspace capture copies, maps,
+journal, snapshots, jobs and cases. It verifies committed source bytes
+and snapshot dependencies, rebuilds path-dependent search catalogs at
+the new location, checks pinned projections and compares the remaining
+files byte for byte by SHA-256. The current pointer is linked last.
+Keep the backup at its original path and unused until restore. Running
+jobs or editing the copy changes its inventory.
+
+The limit is 4096 entries and 256 MiB per investigation, including catalogs.
+The preflight reserves 2 GiB. Filesystems must support hard links.
+No live writers, symlinks within the tree or missing historical inputs
+are supported. The operation excludes the external capture root and other
+desktop state. It does not authenticate a source, migrate a live service
+or guarantee durability across a power failure. On error leave any
+partial destination unused. Verify the original and retry under a fresh
+name. Before retiring the source, open pinned cases and check reproduction
+from the restored path.

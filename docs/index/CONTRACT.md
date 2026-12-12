@@ -38,10 +38,15 @@ What a run holds at once, each bounded by a setting:
 | predecessor links kept after a ledger cut | `--max-sessions`; an older link is forgotten and counted in the receipt |
 | IP fragment payload the core holds for reassembly | `--fragment-bytes` across all contexts (each of the `--tunnel-contexts` gets an equal share), with the core's set and per-set limits |
 | the frame number and time of each fragment held, one map entry each | the same fragment limits: a held fragment carries at least one payload byte |
-| sort items while they are pushed (session frames, unassigned frames, ended sessions) | `--sort-memory`, a third to each of the three sorts. A share is charged every payload byte and every 48-byte slot its buffer has allocated, used or not, plus room for one more item as large as any so far (the one being pushed when the buffer spills); the buffer grows only within that and is released when it spills a run to disk |
-| sort merges | the same share: each run a merge reads is charged a read buffer (512 bytes to 64 KiB), the largest item sorted and a 256-byte slot, and the merge two more largest items (the one in flight while the next is read, and the one being pushed or last returned), so a merge takes as many runs as the share allows, at most 64. Runs of one level are merged into one run of the next as soon as there are that many, so the runs held at once grow with the logarithm of the items. A sort that spills without room to merge two runs fails with `index_sort_memory` |
+| sort items while they are pushed (session frames, unassigned frames, ended sessions) | `--sort-memory`, a third to each of the three sorts. A share is charged every payload byte and 48 bytes per allocated slot, used or not, plus room for one more item as large as any so far (the one being pushed when the buffer spills); the buffer grows only within that and is released when it spills a run to disk |
+| sort merges | the same share: each run a merge reads is charged a read buffer (512 bytes to 8 KiB), the largest item sorted and a 256-byte slot, and the merge two more largest items (the one in flight while the next is read, and the one being pushed or last returned), so a merge takes as many runs as the share allows, at most 64. Runs of one level are merged into one run of the next as soon as there are that many, so the runs held at once grow with the logarithm of the items. A sort that spills without room to merge two runs fails with `index_sort_memory` |
 | the frame-partition check | two thirds of `--sort-memory` for a sort of the assigned frames, which runs after the session sorts are done, and one frame from each of three streams |
 | metadata entries of the range index | `--metadata-records` |
+
+The session-frame and partition sorts hold 16-byte keys. They still charge
+48 bytes per slot to preserve the spill threshold. The session ledger includes
+24 bytes per open session on x86-64 for tracking provisional starts. Tracker
+checkpoints use up to 16 more bytes per still-provisional TCP session.
 
 Beyond these, a run holds fixed buffers: 64 KiB for each file it reads in
 sequence and the standard 8 KiB for each file it writes, a sort's run files
@@ -181,6 +186,40 @@ stopped before its sync. A process exit loses nothing the kernel already
 holds, so the tests show recovery from each step; durability across power
 loss follows from the syncs and is not simulated.
 
+## TCP policy
+
+Select a policy with `--tcp-policy frontier` (the default) or
+`--tcp-policy tracker`. In Rust, use `IndexConfig::new` and set
+`tcp_policy` to `TcpPolicy::Tracker` when requested. Callers using a
+struct literal must add `tcp_policy: TcpPolicy::Frontier` to retain the
+prior behavior.
+
+Use the default for long connections and bounded idle retirement. Use
+`tracker` to compare frame ownership with the reconstruction tracker on
+the same packet stream, with matching scope, checksum, span and idle
+settings. Tracker mode makes three changes.
+
+1. TCP plausibility uses the fixed sequence anchor. A segment beyond the
+   span can become unassigned even if it follows the previous payload.
+2. TCP generations stay in the ledger until an explicit chain boundary or
+   the end. The shared classifier checks the idle duration for each new
+   segment. An intervening timestamp spike or gap in frame numbers cannot
+   remove an otherwise eligible generation. Other protocols still expire.
+   Every retained generation counts against `--max-sessions`. Tracker mode
+   requires `--ledger-full fail`.
+3. A first SYN in a direction checks the earliest and latest starts of
+   provisional payloads and FINs in wrapping sequence order. If even one
+   falls outside the inclusive span from the SYN origin, reconstruction
+   would withdraw its frame assignment. The index cannot retract rows
+   already written, so it stops with `index_tcp_late_syn_displacement`
+   and publishes no run or new member. The earlier chain head stays valid.
+
+The receipt identifies tracker mode by `tcp_tracker_fixed_span` in
+`limitations`. Its profile digest uses the domain
+`pcap-evidence.index-profile.tracker.v1`. The default profile, receipt
+and checkpoint encodings are unchanged. Pass the same policy to readers
+opening a declared chain. Neither policy reconstructs a TCP stream.
+
 ## Sessions
 
 - **TCP.** A tuple's sessions are its generations, decided by
@@ -190,8 +229,8 @@ loss follows from the syncs and is not simulated.
   unassigned frame with their reason. Tests compare the index's sessions with
   the tracker's flows packet by packet.
 - **Long connections.** The tracker measures sequence plausibility from each
-  generation's anchor, because it bounds what it can reconstruct. The index
-  keeps no payload, so it measures from each direction's extent: everything
+  generation's anchor, because it bounds what it can reconstruct. The default
+  frontier policy measures from each direction's extent: everything
   from its anchor (its SYN origin, or its first data sequence) to its
   frontier, the furthest stream end seen, which advances with the connection
   (`SequenceWindow::Frontier`). A connection moves any number of bytes, across
@@ -270,17 +309,20 @@ identity; settings that only change it (the seed) leave identities unchanged.
 | Ledger full, `--ledger-full cut` | the least recently seen tuple ends with `end.reason: ledger_cut` and the frame that needed room; a later session of the tuple names it as `possible_predecessor` | coverage of both is partial; the link is a possibility, not a claim |
 | Work bytes, sort memory, metadata records, source bytes, provisional FIN positions | none | the run fails with the budget's field and publishes nothing |
 
-A tuple ends as a whole, never one generation at a time, so the generations the
-tracker still considers are always in the ledger. A ledger cut keeps at most
+The idle cutoffs apply to all tuples except TCP in tracker mode. A tuple
+ends as a whole, never one generation at a time. A ledger cut keeps at most
 `--max-sessions` predecessor links; an older cut is forgotten, and the receipt
 counts those in `sessions.predecessor_links_forgotten`: a later session on
 such a tuple names no `possible_predecessor` though a cut ended one. A TCP
-generation closed by FIN or reset ends with its tuple, by idle time or frames;
+generation closed by FIN or reset stays in the ledger until its tuple ends.
 `tcp.closed` records the close itself.
 
 ## Known limits
 
-The receipt lists these under `limitations`:
+The default receipt lists these under `limitations`. Tracker mode replaces
+the five TCP entries with `tcp_tracker_fixed_span`,
+`tcp_generations_retained_until_boundary` and
+`tcp_late_syn_displacement_refuses_run` as described above.
 
 - `tcp_late_syn_after_data_not_rechecked`: when a SYN arrives after data in its
   direction, the tracker re-checks that data against the SYN; the index keeps

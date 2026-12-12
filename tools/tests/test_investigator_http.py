@@ -132,6 +132,35 @@ class WorkspaceHttpTests(unittest.TestCase):
         self.assertNotIn(private, output.getvalue())
         self.assertNotIn(self.server.token, output.getvalue())
 
+    def test_browser_publication_bounds_and_case_scope(self):
+        snapshot = "d" * 64
+        with patch.object(routes, "Workspace") as service:
+            call = service.return_value.call
+            call.return_value = {"sha256": "b" * 64}
+            for operation in ("correlate-sensors", "baseline-run", "import-observations"):
+                self.ok(operation, {"snapshot": snapshot})
+                ceiling = 8 << 20
+                if operation == "import-observations":
+                    ceiling -= 1024
+                self.assertEqual(call.call_args.args[1]["limits"]["output_bytes"], ceiling)
+                self.ok(operation, {"snapshot": snapshot, "limits": {"output_bytes": 11}})
+                self.assertEqual(call.call_args.args[1]["limits"]["output_bytes"], 11)
+            self.refused("baseline-run", {"limits": {"output_bytes": False}})
+            self.assertEqual(
+                self.ok("evidence-export", {"snapshot": snapshot})["snapshot"], snapshot
+            )
+            item = {"link": {}, "bundle_sha256": "c" * 64, "baseline": {}}
+            case = {"snapshot": snapshot, "selections": [item], "include_raw_bytes": True}
+            self.assertEqual(self.ok("case-export", case)["snapshot"], snapshot)
+            call.reset_mock()
+            for extra in ({"attachments": {}}, {"analysis_key": "a" * 64}):
+                self.refused("case-export", dict(case, selections=[item | extra]))
+            self.refused("case-export", dict(case, selections=[item, item]))
+            self.refused("case-export", dict(case, full_sources=True))
+            for route in ("baseline-evict", "delete-sensor-correlation", "case-revise"):
+                self.refused(route, error="invalid_operation")
+            call.assert_not_called()
+
     def test_request_and_response_byte_limits_are_inclusive(self):
         limit = 8 << 20
         # Whitespace exercises the HTTP byte limit without hitting a JSON string limit.

@@ -134,7 +134,7 @@ const MERGE_SLOT: usize = 256;
 const MAX_FAN_IN: usize = 64;
 /// The smallest and largest read buffer a merge gives one run.
 const MIN_READ_BUFFER: usize = 512;
-const MAX_READ_BUFFER: usize = 64 << 10;
+const MAX_READ_BUFFER: usize = 8 << 10;
 
 /// A sort run on disk, named by its number. Runs of one level are merged into
 /// one run of the next once there are as many as one merge takes, so the runs
@@ -260,12 +260,16 @@ impl ExternalSort {
             return Ok(());
         }
         self.buffer.sort_unstable();
+        self.buffered = 0;
+        let buffer = std::mem::take(&mut self.buffer);
+        self.write_run(buffer.into_iter())
+    }
+
+    fn write_run(&mut self, items: impl Iterator<Item = (u128, Vec<u8>)>) -> Result<()> {
         let (number, mut out) = self.new_run()?;
-        // Released, slots included, so a merge never runs beside it.
-        for (key, payload) in std::mem::take(&mut self.buffer) {
+        for (key, payload) in items {
             write_item(&mut out, key, &payload)?;
         }
-        self.buffered = 0;
         let bytes = out.finish()?;
         self.budget.spill(self.label, bytes);
         self.runs.push(Run {
@@ -358,6 +362,10 @@ impl ExternalSort {
             });
         }
         self.spill()?;
+        self.finish_runs()
+    }
+
+    fn finish_runs(mut self) -> Result<Sorted> {
         // Lower levels are the smaller runs; merge them first.
         while self.runs.len() > self.fan_in() {
             self.runs.sort_by_key(|run| run.level);
@@ -371,6 +379,70 @@ impl ExternalSort {
             items: Items::Runs(merge),
             peak_memory: self.peak_memory,
         })
+    }
+}
+
+/// Frame assignment and the partition check sort only keys. Keep the original
+/// spill threshold so the same input still fits the same disk budget. Only
+/// the in-memory slots shrink, from a key and empty vector to a key.
+pub(crate) struct KeySort {
+    inner: ExternalSort,
+    keys: Vec<u128>,
+    limit: usize,
+}
+
+impl KeySort {
+    pub(crate) fn new(
+        directory: &Path,
+        label: &'static str,
+        memory: usize,
+        budget: &DiskBudget,
+    ) -> Self {
+        Self {
+            inner: ExternalSort::new(directory, label, memory, budget),
+            keys: Vec::new(),
+            limit: (memory / ITEM_OVERHEAD).saturating_sub(1),
+        }
+    }
+
+    pub(crate) fn push(&mut self, key: u128) -> Result<()> {
+        if self.limit == 0 {
+            return Err(Error::limit("index_sort_memory"));
+        }
+        if self.keys.len() == self.limit {
+            self.spill()?;
+            // Once saturated, each new run reuses the same allocation size.
+            self.keys = Vec::with_capacity(self.limit);
+        }
+        let used = self.keys.len();
+        if used == self.keys.capacity() {
+            self.keys.reserve_exact(used.max(16).min(self.limit - used));
+        }
+        self.keys.push(key);
+        self.inner.peak_memory = self
+            .inner
+            .peak_memory
+            .max(self.keys.capacity() * std::mem::size_of::<u128>() + ITEM_OVERHEAD);
+        Ok(())
+    }
+
+    fn spill(&mut self) -> Result<()> {
+        self.keys.sort_unstable();
+        let keys = std::mem::take(&mut self.keys);
+        self.inner
+            .write_run(keys.into_iter().map(|key| (key, Vec::new())))
+    }
+
+    pub(crate) fn finish(mut self) -> Result<Sorted> {
+        if self.inner.runs.is_empty() {
+            self.keys.sort_unstable();
+            return Ok(Sorted {
+                items: Items::Keys(self.keys.into_iter()),
+                peak_memory: self.inner.peak_memory,
+            });
+        }
+        self.spill()?;
+        self.inner.finish_runs()
     }
 }
 
@@ -445,6 +517,7 @@ fn read_item(input: &mut impl Read, max_payload: usize) -> Result<Option<(u128, 
 }
 
 enum Items {
+    Keys(std::vec::IntoIter<u128>),
     Memory(std::vec::IntoIter<(u128, Vec<u8>)>),
     Runs(Merge),
 }
@@ -459,6 +532,7 @@ pub struct Sorted {
 impl Sorted {
     pub fn next_item(&mut self) -> Result<Option<(u128, Vec<u8>)>> {
         match &mut self.items {
+            Items::Keys(keys) => Ok(keys.next().map(|key| (key, Vec::new()))),
             Items::Memory(items) => Ok(items.next()),
             Items::Runs(merge) => merge.next_item(),
         }
@@ -549,6 +623,48 @@ mod tests {
     fn memory_for(fan_in: usize, payload: usize) -> usize {
         fan_in * (MIN_READ_BUFFER + ITEM_OVERHEAD + payload + MERGE_SLOT)
             + 2 * (ITEM_OVERHEAD + payload)
+    }
+
+    #[test]
+    fn compact_keys_keep_run_bytes_order_and_limits() {
+        let dir = scratch("keys");
+        let memory = memory_for(2, 0);
+        let capacity = memory / ITEM_OVERHEAD - 1;
+        for count in [0, 1, capacity, capacity + 1, 23 * capacity] {
+            let a = DiskBudget::measured(1 << 20);
+            let b = DiskBudget::measured(1 << 20);
+            let mut original = ExternalSort::new(&dir, "keys", memory, &a);
+            let mut keys = KeySort::new(&dir, "keys", memory, &b);
+            let input = (0..count).rev().map(|n| (n as u128 % 7) << 100);
+            for k in input.clone() {
+                original.push(k, Vec::new()).unwrap();
+            }
+            let expected = drain(original.finish().unwrap());
+            for k in input {
+                keys.push(k).unwrap();
+            }
+            if count == capacity {
+                assert_eq!(keys.inner.peak_memory, capacity * 16 + ITEM_OVERHEAD);
+            }
+            assert_eq!(drain(keys.finish().unwrap()), expected);
+            assert_eq!(a.usage().spill_bytes, b.usage().spill_bytes);
+            assert_eq!(a.usage().peak_bytes, b.usage().peak_bytes);
+            assert_eq!(b.used(), 0);
+        }
+        let budget = DiskBudget::new(1 << 20);
+        let mut tiny = KeySort::new(&dir, "tiny", 2 * ITEM_OVERHEAD - 1, &budget);
+        assert_eq!(tiny.push(1).unwrap_err().field, "index_sort_memory");
+        let mut short = KeySort::new(
+            &dir,
+            "short",
+            memory,
+            &DiskBudget::new((capacity * 20 - 1) as u64),
+        );
+        for _ in 0..capacity {
+            short.push(1).unwrap();
+        }
+        assert_eq!(short.push(1).unwrap_err().field, "index_work_bytes");
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

@@ -34,8 +34,8 @@ from tools.research.contract import (
 
 from . import store, transactions
 from .investigation.common import Problem
+from .investigation.http import HTTP_BYTES, Endpoint
 from .investigation.http import PREFIX as WORKSPACE_PREFIX
-from .investigation.http import Endpoint
 from .storage import (
     MAX_EXPORTS,
     MAX_JOBS,
@@ -57,6 +57,7 @@ PAGE_FILES = (
     "investigator.mjs",
     "quality.mjs",
     "questions.mjs",
+    "investigation-tools.mjs",
     "topology.mjs",
     "transactions.mjs",
     "witnesses.mjs",
@@ -711,7 +712,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def output(self, value, code=200, ctype="application/json"):
         raw = canonical(value) if ctype == "application/json" else value
-        if len(raw) > 8 * 1024 * 1024 and ctype != "application/zip":
+        if len(raw) > HTTP_BYTES and ctype != "application/zip":
             if self.path.startswith(WORKSPACE_PREFIX):
                 raise Problem("response_too_large", "response", "narrow_selection")
             raise ValueError("response byte budget")
@@ -787,7 +788,7 @@ class Handler(BaseHTTPRequestHandler):
                 limit = (
                     transactions.REQUEST_BYTES
                     if path in (transactions.BUILD, transactions.CHECK)
-                    else 8 * 1024 * 1024
+                    else HTTP_BYTES
                 )
                 if not 0 < n <= limit:
                     if path.startswith(WORKSPACE_PREFIX) and n > limit:

@@ -84,6 +84,16 @@ impl LedgerFull {
     }
 }
 
+/// TCP generation selection and retention within one continuous capture.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TcpPolicy {
+    /// Follow advancing sequence numbers and retire idle tuples.
+    Frontier,
+    /// Use fixed-span tracker ownership. A late SYN that would invalidate
+    /// prior frame assignments stops publication.
+    Tracker,
+}
+
 #[derive(Clone, Debug)]
 pub struct IndexConfig {
     pub object: ObjectIdentity,
@@ -95,12 +105,13 @@ pub struct IndexConfig {
     /// Sessions the ledger holds at once.
     pub max_sessions: usize,
     pub ledger_full: LedgerFull,
+    pub tcp_policy: TcpPolicy,
     /// A session idle longer than this, by packet time, ends. TCP generations
     /// follow the tracker's rule; a missing time never expires anything.
     pub idle_timeout_ns: i128,
-    /// End tuples of every transport after more than this many idle frames.
+    /// End idle tuples after this many frames, except in tracker-mode TCP.
     pub idle_frames: u64,
-    /// The furthest a TCP segment may sit outside its direction's extent.
+    /// Maximum TCP distance outside a direction's extent or fixed anchor.
     pub max_stream_span: usize,
     /// Contiguous bytes each direction may contribute to advisory probes.
     pub max_probe_bytes: usize,
@@ -141,6 +152,7 @@ impl IndexConfig {
             max_source_bytes: 1024 * 1024 * 1024,
             max_sessions: 262_144,
             ledger_full: LedgerFull::Fail,
+            tcp_policy: TcpPolicy::Frontier,
             idle_timeout_ns: 120_000_000_000,
             idle_frames: 100_000,
             max_stream_span: limits.max_stream_span,
@@ -184,6 +196,14 @@ impl IndexConfig {
                 0,
                 "capture_point",
                 "must be 1 to 4096 bytes",
+            ));
+        }
+        if self.tcp_policy == TcpPolicy::Tracker && self.ledger_full == LedgerFull::Cut {
+            return Err(Error::new(
+                ErrorCode::Usage,
+                0,
+                "tcp_policy",
+                "--tcp-policy tracker requires --ledger-full fail",
             ));
         }
         let positive = [
@@ -261,7 +281,10 @@ impl IndexConfig {
     /// completes, so they are left out.
     pub fn profile(&self) -> Result<Vec<u8>> {
         let mut e = IndexEncoder::default();
-        e.text("pcap-evidence.index-profile.v1")?;
+        e.text(match self.tcp_policy {
+            TcpPolicy::Frontier => "pcap-evidence.index-profile.v1",
+            TcpPolicy::Tracker => "pcap-evidence.index-profile.tracker.v1",
+        })?;
         e.bytes(&self.capture_point_bytes()?)?;
         e.u64(self.max_sessions as u64);
         e.u8(match self.ledger_full {

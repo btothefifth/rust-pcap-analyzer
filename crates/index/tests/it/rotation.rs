@@ -335,3 +335,36 @@ fn a_missing_initial_timestamp_cannot_hide_a_reversal_after_stitching() {
     );
     assert_eq!(chain.snapshot().unwrap().next_member(), 2);
 }
+
+#[test]
+fn tracker_mode_carries_pre_syn_sequence_bounds_across_checkpoints() {
+    let root = scratch!("rotation-tracker");
+    let mut cfg = config("v");
+    cfg.tcp_policy = pcap_evidence_index::TcpPolicy::Tracker;
+    cfg.idle_frames = 1;
+    let chain = chain(&root, 2, cfg);
+    let first = commit(
+        &chain,
+        &root,
+        1,
+        1,
+        &[
+            tcp(C, S, 100, 0, SYN, b""),
+            tcp(S, C, 502, 101, PSH_ACK, b"x"),
+            tcp(S, C, 500, 101, PSH_ACK, b"y"),
+        ],
+    );
+    let head = chain.snapshot().unwrap().head();
+    let rejected = source(&root, 2, 4, &[tcp(S, C, 500, 101, SYN_ACK, b"")]);
+    assert_eq!(
+        chain.prepare(2, &rejected).err().unwrap().field,
+        "index_tcp_late_syn_displacement"
+    );
+    assert_eq!(chain.snapshot().unwrap().head(), head);
+    let last = commit(&chain, &root, 2, 4, &[tcp(S, C, 499, 101, SYN_ACK, b"")]);
+    assert_eq!(
+        last.sessions[0].str_at("identity"),
+        first.sessions[0].str_at("identity")
+    );
+    assert_eq!(last.partition(), [vec![1]]);
+}
