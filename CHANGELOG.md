@@ -2,6 +2,8 @@
 
 ## Unreleased — workspace refactor and cleanup
 
+- Added [capture quality](docs/product/QUALITY.md) with reconciled frame
+  counts, separate replay diagnostics and portable citations.
 - Added [transaction search](docs/search/TRANSACTIONS.md) over verified replay
   results. Queries distinguish missing values, pending work and unobserved bytes.
 - Added [versioned replay jobs](docs/product/replay-jobs.md) with verified

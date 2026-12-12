@@ -5,6 +5,7 @@ import {StaleResponse, beginInspection, requireBinding} from './state.mjs';
 import {$, button, el, facts, jsonPreview, panel} from './ui.mjs';
 import {transactionList} from './transactions.mjs';
 import {transactionPages} from './witnesses.mjs';
+import {qualityPanel} from './quality.mjs';
 
 function investigationInput(key, label, placeholder, attrs = {}) {
   const input = el('input', {id: 'ws-' + key, placeholder, autocomplete: 'off', ...attrs});
@@ -124,10 +125,23 @@ export async function investigator(main, binding) {
   const unassigned = el('div');
   const filters = searchControls();
   let snapshot = null;
+  let catalogInputs = [];
   let page = 0;
   let subject = 0;
   let importing = false;
   const current = () => requireBinding(binding);
+
+  // Snapshot panels share the workspace queue and evidence inspector. Rebind
+  // them only when adopting a snapshot, never on import or session paging.
+  const snapshotPanels = [qualityPanel].map(create => create({
+    current,
+    request: (op, args, guard) => workspaceRequest(binding, op, args, guard),
+    openSession(link) {
+      current();
+      verifyWorkspaceLink(link, snapshot, link.input, link.session);
+      return openSession({identity: link.session, input: link.input, link}, current);
+    }
+  }));
 
   function clearSelection() {
     subject++;
@@ -250,6 +264,7 @@ export async function investigator(main, binding) {
   }
 
   function showCatalog(data) {
+    catalogInputs = data.inputs.filter(item => workspaceDigest(item.input));
     inputs.replaceChildren(el('details', {},
       el('summary', {}, 'Imported inputs · ', data.inputs.length), jsonPreview(data.inputs)));
   }
@@ -258,6 +273,7 @@ export async function investigator(main, binding) {
     current();
     if (digest !== null && !workspaceDigest(digest)) throw Error('Invalid investigation snapshot');
     snapshot = digest;
+    for (const view of snapshotPanels) view.adopt(snapshot, catalogInputs);
     resetResults();
     unassigned.replaceChildren();
     pin.replaceChildren(snapshot ? el('code', {}, snapshot)
@@ -346,6 +362,7 @@ export async function investigator(main, binding) {
       el('div', {class: 'ws-grid'}, source.control, gaps.control),
       el('div', {class: 'ws-actions'}, ingest, cancel, refresh), message, inputs),
     panel('Investigation snapshot', 'SHA-256'), pin,
+    ...snapshotPanels.map(view => view.root),
     el('section', {class: 'ws-section'}, filters.controls, el('div', {class: 'ws-actions'}, submit)),
     results, selected, unassigned);
   clearSelection();

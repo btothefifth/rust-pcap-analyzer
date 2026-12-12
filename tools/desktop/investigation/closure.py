@@ -10,7 +10,7 @@ from .common import Problem, canonical, checked, digest
 OFFLINE = "reproducible_offline"
 SOURCES = "reproducible_with_sources"
 SLICE = "selected_records"
-EXTENSIONS = {"annotations", "correlation", "baseline"}
+EXTENSIONS = {"coverage", "annotations", "correlation", "baseline"}
 
 
 def _unsupported(categories):
@@ -358,7 +358,12 @@ def _evaluate(
     )
     included_members = set(members)
     for name, ids in required.items():
-        add(name, set(ids) <= included_members, digests=ids)
+        if name == "coverage":
+            if not set(ids) <= included_members:
+                broken.add(name)
+            depend[name]["digests"] = ids
+        else:
+            add(name, set(ids) <= included_members, digests=ids)
     closure = (
         SLICE
         if mode == SLICE

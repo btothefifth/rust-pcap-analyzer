@@ -927,3 +927,137 @@ test('mixed snapshot links and bundle digests are refused before showing evidenc
     assert.equal(walk(ui.roots.get('inspector')).filter(n => n.tag === 'mark').length, 0);
   }
 });
+
+// A quality cursor identifies the entry and exact set of committed replays.
+function qualitySample(data, args) {
+  const {snapshot, link: {input, session}} = data;
+  const member = {member: 1, receipt_sha256: '5'.repeat(64), status: 'committed',
+    source: {packets: 7, bytes: 524}};
+  const receipt = {
+    key: '6'.repeat(64), bin_ns: args.bin_ns, bins: 2, scopes: 6,
+    pass_cost: {records_visited: 7, bytes_read: 112},
+    totals: {packets: 7, assigned: 6, unassigned: 1, unknown_time: 1,
+      source_bytes: 524, packet_record_bytes: 500, non_packet_record_bytes: 24},
+    members: [member, {member: 2, status: 'gap', receipt_sha256: '7'.repeat(64)}]
+  };
+  const replay = {replayed: 1, not_replayed: 1, key: '8'.repeat(64), manifests_sha256: '9'.repeat(64)};
+  const first = {scope: 'session', session, metric: 'stream.conflict', reason: 'conflicting_capture_bytes',
+    count: 1, additive: false, quantity: 'exact', bin_start_ns: 'unknown_time',
+    links: [{member: 1, frame: '4', session, reference: 'c'.repeat(64), analysis_key: 'd'.repeat(64)}]};
+  const gap = {scope: 'member', member: 2, reason: 'chain_gap', metric: 'boundary', count: 1,
+    quantity: 'extent_unknown', kind: 'reconstruction-limiting', links: [{member: 2}], additive: false};
+  const assigned = {scope: 'capture_point', metric: 'disposition', reason: 'assigned',
+    count: 6, additive: true, quantity: 'exact', links: Array.from({length: 6}, (_, i) =>
+      ({member: 1, session, frame: String(i + 1)}))};
+  const last = {...first, reason: 'not_replayed', quantity: 'extent_unknown', count: 'unknown',
+    session: 'e'.repeat(64), links: [{session: 'e'.repeat(64)}]};
+  return {schema: 'pcap-evidence.quality-view.v1', snapshot, input, view_sha256: 'f'.repeat(64),
+    entry: {capture_point: 'Lab', header_sha256: '0'.repeat(64), revision: '2'},
+    receipt, replay, total_rows: 26, provider_counters: 'unavailable',
+    rows: args.cursor ? [last] : [first, gap, assigned, ...Array(22).fill(first)],
+    next_cursor: args.cursor ? null : {view: '1'.repeat(64), offset: 25}};
+}
+
+async function qualityUI(data, respond) {
+  const ui = await workspaceUI(data, (op, args) => {
+    if (op === 'status') return {snapshot: data.snapshot,
+      inputs: [{input: data.link.input, capture_point: 'Lab'}]};
+    if (op === 'quality') return respond(args);
+  });
+  ui.quality = () => walk(ui.roots.get('main')).find(n => n.attrs.id === 'ws-quality').textContent;
+  ui.choose = (key, value) => {
+    ui.fill('quality-' + key, value);
+    const control = walk(ui.roots.get('main')).find(n => n.attrs.id === 'ws-quality-' + key);
+    for (const change of control.events.get('change')) change();
+  };
+  return ui;
+}
+
+test('quality is opt-in, keeps unknown extents separate and pages exact evidence links', async () => {
+  const data = workspaceSample('modbus');
+  const ui = await qualityUI(data, args => qualitySample(data, args));
+  assert.ok(!ui.calls.some(([op]) => op === 'quality'));
+  await ui.action('Show quality');
+  const args = {snapshot: data.snapshot, input: data.link.input, bin_ns: 1000000000, page_size: 25};
+  assert.deepEqual(ui.calls.at(-1), ['quality', args]);
+  const text = ui.quality();
+  for (const label of ['Chain · Revision 2', 'Missing members · 2 · Packet counts unknown',
+    'Unknown time', 'Member 1 · Frame 4', 'chain_gap', 'Unknown extent', 'reconstruction-limiting',
+    'Additive within scope', 'Non-additive', 'Provider drop counters are unavailable',
+    'Rows 1–25 of 26', '7 records · 112 bytes read', 'c'.repeat(64)]) assert.ok(text.includes(label), label);
+  assert.ok(text.includes('Member 1 · Frame 5'));
+  assert.ok(!text.includes('Member 1 · Frame 6'));
+  await ui.action('Next →');
+  assert.match(ui.quality(), /Member 1 · Frame 6/);
+  await ui.action('Inspect session');
+  assert.deepEqual(ui.calls.at(-1), ['open', {snapshot: data.snapshot, link: data.link}]);
+  const previous = ui.button('main', 'Inspect session');
+  await ui.action('Next quality page');
+  assert.deepEqual(ui.calls.at(-1), ['quality', {...args, cursor: {view: '1'.repeat(64), offset: 25}}]);
+  assert.match(ui.quality(), /Rows 26–26 of 26.*Unknownnot_replayed/);
+  const before = ui.calls.length;
+  await ui.click(previous);
+  assert.equal(ui.calls.length, before);
+  await ui.action('Previous quality page');
+  assert.deepEqual(ui.calls.at(-1), ['quality', args]);
+  ui.choose('width', '1000000');
+  ui.choose('stream', '1');
+  assert.doesNotMatch(ui.quality(), /chain_gap/);
+  await ui.action('Show quality');
+  assert.deepEqual(ui.calls.at(-1), ['quality', {...args, bin_ns: 1000000, active_flows: 1}]);
+});
+
+test('quality rejects changed pages or input and drops stale responses and errors', async () => {
+  const data = workspaceSample('modbus');
+  let mode = 'normal';
+  let wait;
+  const ui = await qualityUI(data, args => {
+    if (wait) return wait.wait();
+    const page = qualitySample(data, args);
+    if (mode === 'wrong-input') page.input = '0'.repeat(64);
+    if (args.cursor) page.view_sha256 = '1'.repeat(64);
+    return page;
+  });
+  await ui.action('Show quality');
+  await ui.action('Next quality page');
+  assert.match(ui.quality(), /quality_view_changed/);
+  assert.doesNotMatch(ui.quality(), /not_replayed|chain_gap/);
+  mode = 'wrong-input';
+  await ui.action('Show quality');
+  assert.match(ui.quality(), /snapshot_mismatch/);
+  assert.doesNotMatch(ui.quality(), /chain_gap/);
+  for (const error of [false, true]) {
+    wait = barrier();
+    const pending = ui.action('Show quality');
+    await wait.entered;
+    ui.choose('stream', error ? '' : '1');
+    if (error) wait.reject(Error('Superseded quality failure'));
+    else wait.resolve(qualitySample(data, {bin_ns: 1000000000}));
+    await pending;
+    assert.doesNotMatch(ui.quality(), /chain_gap|Superseded|Checking capture coverage/);
+    assert.equal(ui.roots.get('notice').textContent, '');
+  }
+});
+
+test('quality labels standalone captures and keeps typed limits visible', async () => {
+  const data = workspaceSample('modbus');
+  const ui = await qualityUI(data, args => {
+    if (args.page_size > 1) throw Object.assign(Error('quality_limit'), {artifact: 'links', action: 'reduce_input'});
+    const page = qualitySample(data, args);
+    page.entry = {capture_point: {key: 'single.pcap', version: 'v1'}, header_sha256: null};
+    page.receipt.members = [{...page.receipt.members[0], member: 0}];
+    page.total_rows = 1;
+    page.next_cursor = null;
+    page.rows = [{scope: 'member', member: 0, metric: 'frame', reason: 'snaplen_truncated_packet',
+      count: 1, quantity: 'exact', additive: false, links: [{member: 0, frame: '1', cut_bytes: 8}]}];
+    return page;
+  });
+  await ui.action('Show quality');
+  assert.match(ui.quality(), /quality_limit · links · reduce_input/);
+  assert.doesNotMatch(ui.quality(), /Observed packets/);
+  ui.choose('size', '1');
+  await ui.action('Show quality');
+  assert.match(ui.quality(), /single.pcap · v1Single capture/);
+  assert.match(ui.quality(), /Single capture · Frame 1 · 8 bytes cut/);
+  assert.doesNotMatch(ui.quality(), /Member 0|quality_limit|Missing members/);
+});

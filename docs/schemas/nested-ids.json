@@ -292,6 +292,7 @@
   "pcap-evidence.packet.v2": [],
   "pcap-evidence.product-framing.v2": [],
   "pcap-evidence.projection-manifest.v1": [],
+  "pcap-evidence.quality-view.v1": [],
   "pcap-evidence.range-index.v1": [],
   "pcap-evidence.register-model.v1": [],
   "pcap-evidence.register-model.v2": [],
@@ -300,6 +301,10 @@
   "pcap-evidence.retention-release.v1": [],
   "pcap-evidence.search-coverage.v1": [],
   "pcap-evidence.search-result.v1": [
+    "pcap-evidence.search-coverage.v1",
+    "pcap-evidence.transaction-row.v1"
+  ],
+  "pcap-evidence.search-result.v2": [
     "pcap-evidence.search-coverage.v1",
     "pcap-evidence.transaction-row.v1"
   ],
