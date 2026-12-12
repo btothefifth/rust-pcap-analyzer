@@ -16,10 +16,89 @@ and the [TCP Messaging Implementation Guide V1.0b, §3.1.3](https://www.modbus.o
 Addresses are zero-based. The [field and transaction contract](../semantics/CONTRACT.md)
 describes pairing, source references and standalone responses. An exception
 records a response. Captures alone cannot establish execution on a device.
-Serial functions 7/8/11/12/17, RTU, CANopen MEI 13, vendor maps and device
+Serial functions 7/8/11/12/17, RTU, CANopen MEI 13, built-in vendor maps and device
 identification across pages remain outside this profile.
 
-### Rust caller migration
+## Operator register maps
+
+A register carries a 16-bit word. Its engineering meaning depends on the
+device and the map in effect when the request was observed. Use a
+[versioned map](../schemas/register-model.v2.schema.json) to add a separate
+interpretation to the [transaction bundle](../bundle/CONTRACT.md). The
+[example](../../crates/bundle/tests/fixtures/fc23-map.json) uses fictional
+units to demonstrate the distinction between the read and write ranges.
+
+```sh
+map=crates/bundle/tests/fixtures/fc23-map.json
+cap=fixtures/semantics/modbus_fc23_split.pcap
+pcap-bundle validate-map "$map"
+pcap-bundle build "$cap" --register-map "$map" --capture-point local
+pcap-product analyze "$cap" --register-map "$map" --interpretations readings.json
+pcap-depth analyze "$cap" --workspace example-depth --register-map "$map"
+```
+
+The example reads 4660 and 22136 at holding addresses 43981 and 43982.
+The request also writes 39612 at address 7. Its write address comes directly
+from the request. Only a paired read can assign the response addresses.
+FC3 and FC23 reads use holding registers, FC4 uses input registers and
+FC6, FC16 and FC23 writes use the request's holding range. An echo cannot
+establish the physical value. Unpaired reads, inconsistent quantities and
+ambiguous stream context leave the words visible with
+`address_not_established`.
+
+### Selecting a declaration
+
+The loader accepts a UTF-8 document of at most 1 MiB with 1–256 versions.
+The library's v1 field format retains its original meaning. A v2 declaration
+includes the server address and port, unit ID, validity and both register
+spaces. Use an empty array for an unused space. Declare the capture point
+(default `local`), interface, ordered VLAN stack and tunnel path explicitly.
+An empty stack matches an untagged or untunneled observation. The literal
+`"*"` opens that component to all observations.
+
+Selection chooses a matching scope whose fixed components include those
+of every other match. Incomparable matches give `map_scope_ambiguous`.
+Only then does it look up the version at the first contributing request
+packet's time. Use `"all_time"` or a half-open interval with decimal Unix
+nanosecond strings `start_unix_ns` and `end_unix_ns`. Overlapping versions
+in one scope fail validation. No version at that instant gives
+`no_map_version`, even if a less specific declaration would match.
+
+A read also checks the first contributing response packet. A different
+version gives `map_version_changed_within_transaction`. An expired version
+without a successor gives `map_time_mismatch`. A required but missing time
+gives `map_time_unknown`. Transport ambiguity can prevent address assignment
+before this selection runs. Writes use only the request time.
+
+### Conversions and verification
+
+Addresses are zero-based. For each output word, `word_order` names the input
+word by zero-based index, most significant output word first. Supply a
+permutation for multiword fields. Set `swap_bytes_in_word` to reverse the
+bytes within each word. The loader rejects duplicate names, overlapping
+fields within a space, out-of-range addresses and zero denominators.
+A partial field has references to the observed words and the reason
+`model_field_not_fully_observed`. Complete adjacent fields remain usable.
+
+Integer conversion evaluates raw × scale + offset with checked arithmetic
+and emits a reduced rational. IEEE binary32 values widen to binary64 before
+scaling. Nonfinite values keep their bits with no scaled value. Each result
+records its model, version digest, matched declaration, times, field references
+and conversion. Its derived reference binds the address basis and model to
+the observation. Pass the same map and point to `pcap-bundle check`. Use
+`--register-map-sha256 HEX` to pin the exact input file, including whitespace.
+The per-version digest covers the normalized declaration.
+
+The product and depth commands keep the wire event stream unchanged and
+run a separate bounded snapshot over the same verified capture (up to
+64 MiB). They require default decoding policies and ports and refuse a
+sidecar across stream cuts. The sidecar omits packet hex and shares the
+output budget. Choose a new path for `--interpretations`. If publication
+fails, completed wire output can remain. Depth puts `interpretations.json`
+in the new workspace before publishing its receipt. Without a map, the
+ordinary streaming path has no extra snapshot pass.
+
+## Rust caller migration
 
 The 0.2 root crate keeps the existing wire and report readers. Building a
 message or a finalized pair from public flags alone cannot establish which

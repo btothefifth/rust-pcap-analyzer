@@ -1,0 +1,5 @@
+{
+ "exit": 0,
+ "stderr": "",
+ "stdout": "{\"schema\":\"pcap-evidence.range-index.v1\",\"object\":{\"store\":\"local\",\"key\":\"tests__fixtures__modbus_tcp-pcap\",\"version\":\"g\"},\"source\":{\"bytes\":\"677\",\"sha256\":\"8788a36a0a35bf081b2d3aa01aee07fadbd44b98e5dbeeb47dd35bd5a3deff40\",\"format\":\"pcap\",\"records\":\"10\",\"packets\":\"9\"},\"metadata\":[{\"kind\":\"pcap_header\",\"record_offset\":\"0\",\"record_length\":24,\"record_sha256\":\"acc530668c8bc60b2d229281130b1899bfc81d70fdada5c34b3236c628f739c8\",\"section\":0,\"interface\":0,\"link_type\":1,\"snaplen\":65535,\"resolution\":{\"base\":10,\"exponent\":6},\"offset_seconds\":\"0\"}],\"packets\":[{\"frame\":\"1\",\"record_offset\":\"24\",\"record_length\":70,\"data_offset\":16,\"block\":0,\"timestamp\":\"present\",\"record_sha256\":\"1ae38be40203d9286100a2059873ee1a1e325a2b47f29f478ecfa79072315988\"},{\"frame\":\"2\",\"record_offset\":\"94\",\"record_length\":70,\"data_offset\":16,\"block\":0,\"timestamp\":\"present\",\"record_sha256\":\"b84d85bb9eb4b38bf531dcd83267a3997069e907bed8a3ab4234834929d0ebd9\"}]}\n"
+}

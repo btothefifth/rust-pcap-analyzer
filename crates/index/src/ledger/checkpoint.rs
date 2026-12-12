@@ -1,0 +1,228 @@
+//! The ledger's portion of the chain checkpoint. Birth order recreates
+//! generation order and the relative order of live tuple IDs. The two idle
+//! indexes, Community IDs and per-member statistics need no persisted copy.
+mod key;
+#[cfg(test)]
+mod tests;
+
+use super::*;
+use crate::config::{IndexCodec, IndexEncoder};
+type Decoder<'a> = pcap_evidence_core::codec::Decoder<'a, IndexCodec>;
+
+fn invalid(d: &Decoder<'_>, detail: &'static str) -> Error {
+    Error::new(
+        ErrorCode::InvalidIndex,
+        d.position() as u64,
+        "checkpoint_ledger",
+        detail,
+    )
+}
+
+impl Ledger {
+    pub(crate) fn encode_state(&self, e: &mut IndexEncoder) -> Result<()> {
+        e.u64(self.ordinal as u64);
+        e.u64(self.sessions.len() as u64);
+        for session in self.sessions() {
+            let ident = (session.protocol, session.key.clone());
+            let tuple = self
+                .ids
+                .get(&ident)
+                .and_then(|id| self.tuples.get(id))
+                .ok_or_else(|| invariant("tuple"))?;
+            e.0.extend_from_slice(&scope_key(session.protocol, &session.key)?);
+            if tuple.sessions.first() == Some(&session.birth_frame) {
+                // Expiry uses unit completion times. A fragment's timestamp
+                // can change a session's extrema without changing this timer.
+                e.option_i128(tuple.last_ns);
+            }
+            session.encode(e)?;
+        }
+        e.u64(self.cut_order.len() as u64);
+        for ident in &self.cut_order {
+            e.0.extend_from_slice(&scope_key(ident.0, &ident.1)?);
+            e.u64(
+                *self
+                    .cut
+                    .get(ident)
+                    .ok_or_else(|| invariant("predecessor"))?,
+            );
+        }
+        Ok(())
+    }
+
+    pub(crate) fn decode_state(
+        d: &mut Decoder<'_>,
+        c: &IndexConfig,
+        through_frame: u64,
+    ) -> Result<Self> {
+        let mut ledger = Self::new(c);
+        let ordinal = d.u64()?;
+        if ordinal > through_frame {
+            return Err(invalid(d, "TCP ordinal beyond checkpoint"));
+        }
+        ledger.ordinal = usize::try_from(ordinal).map_err(|_| Error::limit("index_tcp_ordinal"))?;
+        let count = d.u64()?;
+        if count > c.max_sessions as u64 {
+            return Err(Error::limit("index_sessions"));
+        }
+        let mut births = BTreeSet::new();
+        let mut remaining = through_frame;
+        let mut previous = 0;
+        let mut tcp_generations = 0;
+        for _ in 0..count {
+            let (ident, ports) = key::read(d, c.max_tunnel_depth)?;
+            let first = !ledger.ids.contains_key(&ident);
+            let last_ns = if first { d.option_i128()? } else { None };
+            let s = Session::decode(d, &ident, ports, &ledger, through_frame)?;
+            if s.birth_frame <= previous
+                || !births.insert(s.birth_frame)
+                || (!first && (s.protocol != 6 || s.predecessor.is_some()))
+                || s.predecessor.is_some_and(|p| !births.insert(p))
+            {
+                return Err(invalid(d, "duplicate or unordered birth"));
+            }
+            previous = s.birth_frame;
+            remaining = remaining
+                .checked_sub(s.packets[0] + s.packets[1])
+                .ok_or_else(|| invalid(d, "more assigned packets than frames"))?;
+            tcp_generations += u64::from(s.tcp.is_some());
+            if tcp_generations > ordinal {
+                return Err(invalid(d, "more generations than recorded TCP segments"));
+            }
+            let id = ledger.add_birth(&ident, s.birth_frame)?;
+            ledger.touch(id, s.last_frame, last_ns)?;
+            ledger.sessions.insert(s.birth_frame, s);
+        }
+        ledger.peak_sessions = ledger.sessions.len();
+        for tuple in ledger.tuples.values() {
+            let mut sessions = tuple.sessions.iter().map(|birth| &ledger.sessions[birth]);
+            let valid = match tuple.last_ns {
+                Some(t) => {
+                    sessions.any(|s| s.first_ns.is_some_and(|f| f <= t) && Some(t) <= s.last_ns)
+                }
+                None => sessions.all(|s| s.packets_without_timestamp > 0),
+            };
+            if !valid {
+                return Err(invalid(d, "idle time inconsistent with session timestamps"));
+            }
+        }
+        let cuts = d.u64()?;
+        if cuts > c.max_sessions as u64 {
+            return Err(invalid(d, "too many predecessor links"));
+        }
+        for _ in 0..cuts {
+            let (ident, _) = key::read(d, c.max_tunnel_depth)?;
+            let birth = d.u64()?;
+            if !(1..=through_frame).contains(&birth)
+                || !births.insert(birth)
+                || ledger.ids.contains_key(&ident)
+                || ledger.cut.insert(ident.clone(), birth).is_some()
+            {
+                return Err(invalid(d, "invalid predecessor link"));
+            }
+            ledger.cut_order.push_back(ident);
+        }
+        Ok(ledger)
+    }
+}
+
+impl Session {
+    fn encode(&self, e: &mut IndexEncoder) -> Result<()> {
+        e.u64(self.birth_frame);
+        e.u8(self.initiator as u8);
+        for n in self.packets.into_iter().chain(self.bytes) {
+            e.u64(n);
+        }
+        e.u64(self.packets_without_timestamp);
+        e.u64(self.first_frame);
+        e.u64(self.last_frame);
+        e.option_i128(self.first_ns);
+        e.option_i128(self.last_ns);
+        // Frame numbers start at one. Zero denotes an absent reference.
+        e.u64(self.predecessor.unwrap_or(0));
+        if let Some(tcp) = &self.tcp {
+            e.u64(self.ambiguous_frames);
+            e.u64(self.ambiguous_first_frame.unwrap_or(0));
+            e.u8(u8::from(self.late_syn_after_data));
+            tcp.encode_checkpoint(e)?;
+        }
+        self.probe.encode(e)
+    }
+
+    fn decode(
+        d: &mut Decoder<'_>,
+        ident: &(u8, FlowKey),
+        ports: Ports,
+        ledger: &Ledger,
+        through_frame: u64,
+    ) -> Result<Self> {
+        let (protocol, key) = (ident.0, &ident.1);
+        let birth_frame = d.u64()?;
+        let initiator = usize::from(d.boolean()?);
+        let packets = [d.u64()?, d.u64()?];
+        let bytes = [d.u64()?, d.u64()?];
+        let packets_without_timestamp = d.u64()?;
+        let first_frame = d.u64()?;
+        let last_frame = d.u64()?;
+        let first_ns = d.option_i128()?;
+        let last_ns = d.option_i128()?;
+        let predecessor = d.u64()?;
+        let total = packets[0]
+            .checked_add(packets[1])
+            .ok_or_else(|| invalid(d, "packet count overflow"))?;
+        if !(1..=birth_frame).contains(&first_frame)
+            || !(birth_frame..=through_frame).contains(&last_frame)
+            || total > last_frame - first_frame + 1
+            || packets[initiator] == 0
+            || packets_without_timestamp > total
+            || first_ns.is_some() != (packets_without_timestamp < total)
+            || first_ns.is_some() != last_ns.is_some()
+            || first_ns > last_ns
+            || predecessor >= birth_frame
+            || (0..2).any(|i| bytes[i] > packets[i].saturating_mul(u64::from(u32::MAX)))
+        {
+            return Err(invalid(d, "invalid session extent or counters"));
+        }
+        let (ambiguous_frames, ambiguous_first_frame, late_syn_after_data, tcp) = if protocol == 6 {
+            let count = d.u64()?;
+            let first = d.u64()?;
+            if (count == 0) != (first == 0)
+                || first > through_frame
+                || count > through_frame - total
+            {
+                return Err(invalid(d, "invalid ambiguous frame count"));
+            }
+            let late = d.boolean()?;
+            let state =
+                GenerationState::decode_checkpoint(d, ledger.ordinal, ledger.max_provisional_fins)?;
+            (count, (first != 0).then_some(first), late, Some(state))
+        } else {
+            (0, None, false, None)
+        };
+        let probe = ProbeState::decode(d, protocol, key, ledger.max_probe_bytes)?;
+        Ok(Self {
+            birth_frame,
+            protocol,
+            key: key.clone(),
+            initiator,
+            community_id: community_id(ledger.seed, key.a.address, key.b.address, protocol, ports),
+            packets,
+            bytes,
+            first_ns,
+            last_ns,
+            packets_without_timestamp,
+            first_frame,
+            last_frame,
+            ambiguous_frames,
+            ambiguous_in_member: false,
+            ambiguous_first_frame,
+            tcp,
+            probe,
+            late_syn_after_data,
+            rotation_gap: false,
+            rotation_pending: [false; 2],
+            predecessor: (predecessor != 0).then_some(predecessor),
+            end: End::CaptureEnd,
+        })
+    }
+}

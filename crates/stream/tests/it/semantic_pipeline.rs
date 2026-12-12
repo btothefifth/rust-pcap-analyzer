@@ -105,6 +105,46 @@ fn streaming_dnp_conflicts_are_not_cleaned_up_by_semantics() {
     }));
 }
 
+/// The response's two internal-indication octets straddle a TCP segment boundary:
+/// IIN1 (0x90) ends frame 5's payload and IIN2 (0x08) starts frame 6's. The decoded
+/// field cites one byte in each frame, and each citation resolves to that byte in the
+/// capture file itself (a classic pcap record's data starts 16 bytes after its offset).
+#[test]
+fn streaming_dnp3_iin_split_across_segments_cites_a_byte_in_each_frame() {
+    let bytes = capture("dnp3_iin_split.pcap");
+    let out = run(&bytes, StreamConfig::default());
+    let documents: Vec<_> = out
+        .events
+        .iter()
+        .map(|e| json::document(e.data.encode()))
+        .collect();
+    let iin: Vec<_> = documents
+        .iter()
+        .flat_map(|d| d.descendants())
+        .filter(|v| v.member_is("name", "iin"))
+        .collect();
+    assert_eq!(iin.len(), 1, "one decoded response carries iin");
+    let iin = iin[0];
+    assert_eq!(iin.dec_at("value"), 0x0890);
+    assert_eq!(iin.dec_at("range.start"), 2);
+    assert_eq!(iin.dec_at("range.end"), 4);
+    assert!(iin.member_is("basis", "direct_wire_field"));
+    let spans = iin.array_at("evidence.spans");
+    let cited: Vec<(u64, u8)> = spans
+        .iter()
+        .map(|s| {
+            assert_eq!(s.dec_at("end") - s.dec_at("start"), 1);
+            let at = s.dec_at("record_offset") + 16 + s.dec_at("packet_start");
+            (s.dec_at("frame"), bytes[at as usize])
+        })
+        .collect();
+    assert_eq!(cited, [(5, 0x90), (6, 0x08)]);
+    assert_eq!(
+        iin.str_at("evidence.reconstructed_sha256"),
+        pcap_evidence_testkit::sha256::hex(&[0x90, 0x08])
+    );
+}
+
 #[test]
 fn streaming_dnp3_confirmation_projection_is_source_bound_and_additive() {
     let out = run(&confirmation_capture(), StreamConfig::default());

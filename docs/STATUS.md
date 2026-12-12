@@ -26,6 +26,41 @@ Checked by `python3 scripts/check.py full` on the current tree (see
   and BMP import into sealed stores, replay, query, policy, changes,
   expectations and association. Protocol coverage is listed in
   [PROTOCOL_MATRIX](PROTOCOL_MATRIX.md) and [product/PROTOCOLS](product/PROTOCOLS.md).
+- **Session index** (`pcap-index`). One record per TCP generation, UDP, ICMP
+  or SCTP session of one sealed capture, with stable identities, the frames of
+  each and the frames in none, a sealed per-record range index, and a receipt;
+  published all or nothing under explicit budgets
+  ([index contract](index/CONTRACT.md)). TCP sessions follow the tracker's
+  generation decisions, measured over each direction's extent (its first byte
+  to its advancing frontier) so a long connection stays one session and a late
+  retransmission is never a later generation's; tests compare the two packet
+  by packet. A bounded prefix probe suggests candidates for replay.
+  A published run is verified file by file against its receipt before it is
+  reused, and a killed build is recovered by the next. A reader checks every
+  entry of a range index, not only its seal, and verification reports an
+  unreadable, short or changed source apart. A [declared chain](index/CHAIN.md)
+  carries session identities across sealed files, records gaps and can
+  rebuild a late suffix without changing the earlier revision.
+- **Transaction evidence** ([`pcap-bundle`](bundle/CONTRACT.md)). Inspect Modbus
+  and DNP3 fields, conflicts and pairing decisions in the desktop or CLI.
+  Optional [Modbus register maps](product/MODBUS_TCP.md#operator-register-maps)
+  add readings with explicit device scope, validity and source references.
+- **Portable evidence** ([case packages](cases/PACKAGES.md)). Export selected
+  sessions or references, verify their dependencies without a search catalog
+  and reproduce stored findings with matching local executables.
+- **Offline investigation workspace** ([demo](product/INVESTIGATOR.md)).
+  Import captures or rotations, pin search results across refreshes, and
+  inspect field witnesses through the CLI or local desktop server.
+- **Rotated session walkthrough** ([commands and expected bytes](product/ROTATED_SESSION.md)).
+  The offline examples cover two protocols, remapped interfaces, a missing
+  member and replay across a ledger cut.
+- **Local session search** ([`pcap-search`](search/CONTRACT.md)). The native
+  catalog publishes atomic views of committed rotations, verifies source
+  migrations and keeps historical packet exports available after compaction.
+  Local-service and deployed-endpoint qualification have not run.
+- **Session export and replay** ([`pcap-session`](export/CONTRACT.md)).
+  Extract verified records from one run or a declared rotation. Replay joins
+  remapped interfaces and preserves original packet and field coordinates.
 - **C ABI** (`pcap-evidence-ffi`) over snapshot analysis, with a linked C test.
 
 ## Open work
@@ -141,5 +176,11 @@ below bind long before query cost does.
   only its denial path is tested.
 - The desktop web interface has unit tests for its model and view code but no
   browser-to-server test.
+- The session index leaves IP protocols
+  without ports unassigned, and differs from the TCP tracker where a SYN
+  arrives after data, where packet time runs backwards, and where a TCP tuple
+  idles past `--idle-frames` (listed in every receipt). Session indexing, export
+  and replay have run only on the
+  checked-in fixtures and synthetic tests; no throughput figure exists.
 - BGP output describes what a source recorded. It does not establish router
   state, route installation or reachability. See [LIMITATIONS](LIMITATIONS.md).

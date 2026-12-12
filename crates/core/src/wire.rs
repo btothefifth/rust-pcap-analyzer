@@ -1,4 +1,5 @@
 //! Link/network/transport parsing. Never assumes every link type is Ethernet.
+use crate::codec::{Dialect, Encoder};
 use crate::error::require;
 use crate::provenance::{EvidenceBytes, PacketId};
 use crate::tunnel::TunnelPath;
@@ -21,6 +22,27 @@ pub struct Scope {
 pub struct Endpoint {
     pub address: IpAddr,
     pub port: u16,
+}
+impl Endpoint {
+    /// The canonical form persisted formats share: [`encode_address`], then
+    /// the port.
+    pub fn encode<D: Dialect>(&self, e: &mut Encoder<D>) {
+        encode_address(e, self.address);
+        e.u16(self.port);
+    }
+}
+/// An address as persisted formats share it: family 4 or 6, then its octets.
+pub fn encode_address<D: Dialect>(e: &mut Encoder<D>, address: IpAddr) {
+    match address {
+        IpAddr::V4(a) => {
+            e.u8(4);
+            e.0.extend_from_slice(&a.octets());
+        }
+        IpAddr::V6(a) => {
+            e.u8(6);
+            e.0.extend_from_slice(&a.octets());
+        }
+    }
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Checksum {

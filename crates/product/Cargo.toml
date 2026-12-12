@@ -20,6 +20,7 @@ industrial-full = ["industrial"]
 binary = []
 
 [dependencies]
+pcap-evidence-bundle = { path = "../bundle" }
 pcap-evidence = { path = "../snapshot" }
 pcap-evidence-bgp = { path = "../bgp" }
 pcap-evidence-core = { path = "../core" }

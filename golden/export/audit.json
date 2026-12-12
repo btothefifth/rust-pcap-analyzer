@@ -1,0 +1,5 @@
+{
+ "exit": 0,
+ "stderr": "",
+ "stdout": "{\"object\":{\"store\":\"local\",\"key\":\"fixtures__semantics__modbus_fc23_split-pcap\",\"version\":\"g\"},\"bytes\":\"546\",\"audited_sha256\":\"d9ffb71c4f914317ff2bd93f92b189bcf5e5e3e9638945719de3b949c74fc18d\"}\n"
+}

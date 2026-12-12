@@ -10,17 +10,17 @@ use pcap_evidence_core::{
 use pcap_evidence_product::{
     deep::{self, sink::DeepSink, Context, Limits},
     output::{EventFormat, ProductSink},
-    registry,
+    overlay, registry,
 };
-use pcap_evidence_stream::{analyze_reader, StreamConfig};
+use pcap_evidence_stream::StreamConfig;
 use std::{
     fs::{self, File},
-    io::{BufReader, BufWriter, Read, Write},
+    io::{BufWriter, Read, Write},
     path::Path,
     process::ExitCode,
 };
 fn usage() -> Error {
-    Error::new(ErrorCode::Usage,0,"arguments","pcap-depth bgp import-mrt-stream MRT --workspace NEW_DIR --source-id ID --checkpoint ID [STREAM_LIMITS] | bgp chronology STORE [--with-store STORE] --workspace NEW_DIR [--peer-relationship unknown|internal|external] [--session-context observed|mrt-subtype] [--comparison-fields legacy-v1|per-field-v2] [--evidence-format shared-v3|legacy-v2] [STREAM_LIMITS] | bgp window STORE [--with-store STORE] --workspace NEW_DIR --asn N --asn-role origin|path-member --time-basis mrt-record|rib-originated|observation (--clock-source SOURCE_ID|--clock-scope SOURCE_ID|all-source-clocks) --start-ns I --end-ns I [--peer-relationship unknown|internal|external] [--session-context observed|mrt-subtype] [--comparison-fields legacy-v1|per-field-v2] [--evidence-format shared-v3|legacy-v2] [STREAM_LIMITS] | analyze CAPTURE --workspace NEW_DIR [--format ndjson|tlv] [--ua-security-none] [--max-source-bytes N] [--max-output-bytes N] [--max-bgp-journal-bytes N] | decode PROTOCOL UNIT [--function N] [--fcs] [--ua-security-none] | bgp import-mrt MRT --workspace NEW_DIR --source-id ID --checkpoint ID [--peer-relationship unknown|internal|external] [--max-mrt-bytes N] [--max-journal-bytes N] | bgp import-bmp BMP --workspace NEW_DIR --source-id ID --checkpoint ID [--peer-relationship unknown|internal|external] [--max-bmp-bytes N] [--max-journal-bytes N] | bgp changes STORE --output NEW_FILE [FILTERS] | bgp expectations STORE --profile PROFILE --output NEW_FILE | bgp policy STORE --policy-profile PROFILE --output NEW_FILE [FILTERS] [--peer-relationship unknown|internal|external] [--session-context observed|mrt-subtype] | bgp associate STORE --with-store STORE --comparison-namespace ID --clock-policy same-clock|ignore [--clock-basis BASIS] [--peer-relationship unknown|internal|external] [--other-peer-relationship unknown|internal|external] [--session-context observed|mrt-subtype] [--other-session-context observed|mrt-subtype] --output NEW_FILE | bgp replay|state|export STORE --output NEW_FILE [--peer-relationship unknown|internal|external] [--session-context observed|mrt-subtype] [--max-journal-bytes N] [--max-output-bytes N] | bgp query STORE --output NEW_FILE [--session ID] [--prefix CIDR] [--afi N] [--safi N] [--peer ID] [--source ID] [--checkpoint ID] [--status active|withdrawn|unresolved|collector_candidate] [--evidence legacy|full] [RICH_SELECTORS] [--peer-relationship unknown|internal|external] [--session-context observed|mrt-subtype] [--max-journal-bytes N] [--max-output-bytes N] | STREAM_LIMITS: --max-source-bytes N --max-store-bytes N --max-record-bytes N --max-records N --max-work N (exports also --max-output-bytes N, --max-rows N and --max-record-fields N, at most 65536) | RICH_SELECTORS: --prefix-mode exact|contains|contained-by --asn N --asn-role origin|path-member --community U16:U16 --large-community U32:U32:U32 --extended-community HEX16 --next-hop IP --partition ID --generation N --direction 0|1 --path-id absent|unknown|N --lifecycle N --attribute-scope current-effective|any-retained-version|observation-event --version-index N --occurrence-id ID --reported-clock-policy source-label|ingestion-label --reported-clock-id ID --reported-clock-source ID --reported-start-ns I --reported-end-ns I")
+    Error::new(ErrorCode::Usage,0,"arguments","pcap-depth bgp import-mrt-stream MRT --workspace NEW_DIR --source-id ID --checkpoint ID [STREAM_LIMITS] | bgp chronology STORE [--with-store STORE] --workspace NEW_DIR [--peer-relationship unknown|internal|external] [--session-context observed|mrt-subtype] [--comparison-fields legacy-v1|per-field-v2] [--evidence-format shared-v3|legacy-v2] [STREAM_LIMITS] | bgp window STORE [--with-store STORE] --workspace NEW_DIR --asn N --asn-role origin|path-member --time-basis mrt-record|rib-originated|observation (--clock-source SOURCE_ID|--clock-scope SOURCE_ID|all-source-clocks) --start-ns I --end-ns I [--peer-relationship unknown|internal|external] [--session-context observed|mrt-subtype] [--comparison-fields legacy-v1|per-field-v2] [--evidence-format shared-v3|legacy-v2] [STREAM_LIMITS] | analyze CAPTURE --workspace NEW_DIR [--format ndjson|tlv] [--register-map FILE [--capture-point NAME]] [--ua-security-none] [--max-source-bytes N] [--max-output-bytes N] [--max-bgp-journal-bytes N] | decode PROTOCOL UNIT [--function N] [--fcs] [--ua-security-none] | bgp import-mrt MRT --workspace NEW_DIR --source-id ID --checkpoint ID [--peer-relationship unknown|internal|external] [--max-mrt-bytes N] [--max-journal-bytes N] | bgp import-bmp BMP --workspace NEW_DIR --source-id ID --checkpoint ID [--peer-relationship unknown|internal|external] [--max-bmp-bytes N] [--max-journal-bytes N] | bgp changes STORE --output NEW_FILE [FILTERS] | bgp expectations STORE --profile PROFILE --output NEW_FILE | bgp policy STORE --policy-profile PROFILE --output NEW_FILE [FILTERS] [--peer-relationship unknown|internal|external] [--session-context observed|mrt-subtype] | bgp associate STORE --with-store STORE --comparison-namespace ID --clock-policy same-clock|ignore [--clock-basis BASIS] [--peer-relationship unknown|internal|external] [--other-peer-relationship unknown|internal|external] [--session-context observed|mrt-subtype] [--other-session-context observed|mrt-subtype] --output NEW_FILE | bgp replay|state|export STORE --output NEW_FILE [--peer-relationship unknown|internal|external] [--session-context observed|mrt-subtype] [--max-journal-bytes N] [--max-output-bytes N] | bgp query STORE --output NEW_FILE [--session ID] [--prefix CIDR] [--afi N] [--safi N] [--peer ID] [--source ID] [--checkpoint ID] [--status active|withdrawn|unresolved|collector_candidate] [--evidence legacy|full] [RICH_SELECTORS] [--peer-relationship unknown|internal|external] [--session-context observed|mrt-subtype] [--max-journal-bytes N] [--max-output-bytes N] | STREAM_LIMITS: --max-source-bytes N --max-store-bytes N --max-record-bytes N --max-records N --max-work N (exports also --max-output-bytes N, --max-rows N and --max-record-fields N, at most 65536) | RICH_SELECTORS: --prefix-mode exact|contains|contained-by --asn N --asn-role origin|path-member --community U16:U16 --large-community U32:U32:U32 --extended-community HEX16 --next-hop IP --partition ID --generation N --direction 0|1 --path-id absent|unknown|N --lifecycle N --attribute-scope current-effective|any-retained-version|observation-event --version-index N --occurrence-id ID --reported-clock-policy source-label|ingestion-label --reported-clock-id ID --reported-clock-source ID --reported-start-ns I --reported-end-ns I")
 }
 
 fn run(v: &[String]) -> Result<()> {
@@ -87,6 +87,7 @@ fn analyze(v: &[String]) -> Result<()> {
     let input = Path::new(&v[1]);
     let mut context = Context::default();
     let mut format = EventFormat::Ndjson;
+    let mut overlay = overlay::Options::default();
     let mut max_index = 1024u64 * 1024 * 1024;
     // AD-9: no default above 1 GiB; the `--max-*-bytes` flags raise them.
     let mut max_output = 1024u64 * 1024 * 1024;
@@ -108,6 +109,14 @@ fn analyze(v: &[String]) -> Result<()> {
                     .ok_or_else(usage)?;
             }
             "--ua-security-none" => context.ua_security_none = true,
+            "--register-map" => {
+                i += 1;
+                overlay.register_map = Some(v.get(i).ok_or_else(usage)?.into());
+            }
+            "--capture-point" => {
+                i += 1;
+                overlay.capture_point = Some(v.get(i).ok_or_else(usage)?.clone());
+            }
             "--max-index-bytes" => {
                 i += 1;
                 max_index = v.get(i).ok_or_else(usage)?.parse().map_err(|_| usage())?;
@@ -131,6 +140,12 @@ fn analyze(v: &[String]) -> Result<()> {
     if max_index < 64 || max_output == 0 || max_bgp_journal < 128 {
         return Err(usage());
     }
+    let config = StreamConfig {
+        max_detectors: 64,
+        max_source_bytes: max_source,
+        ..StreamConfig::default()
+    };
+    overlay.validate(&config)?;
     let f = File::open(input)?;
     if !f.metadata()?.is_file() {
         return Err(usage());
@@ -144,13 +159,9 @@ fn analyze(v: &[String]) -> Result<()> {
         inner: BufWriter::with_capacity(256 * 1024, out),
         remaining: max_output,
     };
-    let config = StreamConfig {
-        max_detectors: 64,
-        max_source_bytes: max_source,
-        ..StreamConfig::default()
-    };
     let registry = registry::registry(&config, "ics-full")?;
     let mut bgp_receipt = None;
+    let mut interpretations = None;
     let result = (|| -> Result<()> {
         format.write(
             &mut writer,
@@ -162,7 +173,7 @@ fn analyze(v: &[String]) -> Result<()> {
                     File::open(input)?,
                     &workspace.join("packets.map"),
                     max_index,
-                    max_source,
+                    overlay.source_limit(max_source),
                     Limits::default(),
                     context.clone(),
                 )?;
@@ -174,13 +185,18 @@ fn analyze(v: &[String]) -> Result<()> {
                     profile: "ics-full".into(),
                     emitted: 0,
                 };
-                let summary =
-                    analyze_reader(BufReader::new(f), config.clone(), &registry, &mut product)?;
+                let (summary, document) =
+                    overlay.analyze(f, config.clone(), &registry, &mut product)?;
                 bgp_receipt = sink.finish(&summary.source_sha256)?;
+                interpretations = document;
                 Ok(())
             },
         )?;
         writer.flush()?;
+        if let Some(doc) = interpretations {
+            overlay::check_budget(&doc, writer.remaining)?;
+            staged.write("interpretations.json", doc.as_bytes())?;
+        }
         Ok(())
     })();
     let status = Json::object([

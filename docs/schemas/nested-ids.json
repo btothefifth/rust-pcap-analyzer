@@ -252,6 +252,13 @@
   "pcap-evidence.bgp.session-summary.v2": [],
   "pcap-evidence.bgp.source-journal.v1": [],
   "pcap-evidence.bgp.source-sequence.v1": [],
+  "pcap-evidence.capture-chain.v1": [],
+  "pcap-evidence.case-manifest.v1": [],
+  "pcap-evidence.chain-checkpoint.v1": [],
+  "pcap-evidence.chain-cursor.v1": [],
+  "pcap-evidence.chain-receipt.v1": [
+    "pcap-evidence.chain-checkpoint.v1"
+  ],
   "pcap-evidence.container-inspection.v1": [],
   "pcap-evidence.depth-run.v1": [
     "pcap-evidence.bgp.source-journal.v1"
@@ -262,6 +269,7 @@
   ],
   "pcap-evidence.dnp3-file-reconciliation.v1": [],
   "pcap-evidence.event.v2": [],
+  "pcap-evidence.evidence-ref.v1": [],
   "pcap-evidence.history-app.v2": [
     "pcap-evidence.depth.v2"
   ],
@@ -269,13 +277,37 @@
   "pcap-evidence.history-range.v2": [],
   "pcap-evidence.history-summary.v2": [],
   "pcap-evidence.index-verification.v2": [],
+  "pcap-evidence.ingest-receipt.v1": [],
   "pcap-evidence.inspect.v2": [],
   "pcap-evidence.interpretation.v1": [],
+  "pcap-evidence.investigation-snapshot.v1": [],
+  "pcap-evidence.locator-mapping.v1": [],
+  "pcap-evidence.member-index.v1": [],
   "pcap-evidence.modbus-alternatives.v2": [
     "pcap-evidence.semantic-subset.v2"
   ],
+  "pcap-evidence.packet-retrieval-plan.v1": [],
   "pcap-evidence.packet.v2": [],
   "pcap-evidence.product-framing.v2": [],
+  "pcap-evidence.projection-manifest.v1": [],
+  "pcap-evidence.range-index.v1": [],
   "pcap-evidence.register-model.v1": [],
-  "pcap-evidence.semantic-subset.v2": []
+  "pcap-evidence.register-model.v2": [],
+  "pcap-evidence.retention-pin.v1": [],
+  "pcap-evidence.retention-release.v1": [],
+  "pcap-evidence.semantic-subset.v2": [],
+  "pcap-evidence.session-closure.v1": [],
+  "pcap-evidence.session-export-manifest.v1": [],
+  "pcap-evidence.session-record.v1": [],
+  "pcap-evidence.session-replay.v1": [],
+  "pcap-evidence.session-search.v1": [],
+  "pcap-evidence.session-segment.v1": [],
+  "pcap-evidence.transaction-evidence.v1": [
+    "pcap-evidence.evidence-ref.v1"
+  ],
+  "pcap-evidence.transaction-evidence.v2": [
+    "pcap-evidence.evidence-ref.v1"
+  ],
+  "pcap-evidence.unassigned-frame.v1": [],
+  "pcap-evidence.workspace-manifest.v1": []
 }

@@ -1,0 +1,5 @@
+{
+ "exit": 0,
+ "stderr": "",
+ "stdout": "{\"schema\":\"pcap-evidence.range-index.v1\",\"object\":{\"store\":\"local\",\"key\":\"tests__fixtures__ethernet_udp_le_ns-pcap\",\"version\":\"g\"},\"source\":{\"bytes\":\"90\",\"sha256\":\"9628b778819891680ca1e97ca86db727fa37b518a8fb8e812dc4f1aa06b16594\",\"format\":\"pcap\",\"records\":\"2\",\"packets\":\"1\"},\"metadata\":[{\"kind\":\"pcap_header\",\"record_offset\":\"0\",\"record_length\":24,\"record_sha256\":\"d394b5d3bec5bcd7d5798629a01948d363d9411756781f5616b28b0c6c33fd67\",\"section\":0,\"interface\":0,\"link_type\":1,\"snaplen\":65535,\"resolution\":{\"base\":10,\"exponent\":9},\"offset_seconds\":\"0\"}],\"packets\":[{\"frame\":\"1\",\"record_offset\":\"24\",\"record_length\":66,\"data_offset\":16,\"block\":0,\"timestamp\":\"present\",\"record_sha256\":\"985e6b27a8e02f21f1809559d6962d05fe0e2163be0b9ebff2d2133980cf1201\"}]}\n"
+}

@@ -6,3 +6,5 @@
 
 # Formatter and linter, configured in pyproject.toml.
 ruff==0.17.6
+# YAML parser for the `workflows` gate (scripts/check_workflows.py).
+pyyaml==6.0.3

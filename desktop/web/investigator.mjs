@@ -1,0 +1,366 @@
+// A workspace query and all of its continuations use one explicit snapshot.
+// Only Refresh adopts a new snapshot while this view is open.
+import {boundApi} from './api.mjs';
+import {StaleResponse, beginInspection, requireBinding} from './state.mjs';
+import {$, button, el, facts, jsonPreview, panel} from './ui.mjs';
+import {transactionList} from './transactions.mjs';
+import {transactionPages} from './witnesses.mjs';
+
+function investigationInput(key, label, placeholder, attrs = {}) {
+  const input = el('input', {id: 'ws-' + key, placeholder, autocomplete: 'off', ...attrs});
+  return {input, control: el('label', {}, label, input)};
+}
+
+function investigationNumber(text, maximum = 4294967295) {
+  if (!/^\d+$/.test(text) || Number(text) > maximum) throw Error('Invalid number: ' + text);
+  return Number(text);
+}
+
+function searchControls() {
+  const grid = el('div', {class: 'ws-grid'});
+  const extra = el('div', {class: 'ws-grid'});
+  function entry(parent, key, label, example) {
+    const {input, control} = investigationInput(key, label, example);
+    parent.append(control);
+    return () => input.value.trim();
+  }
+  const a = entry(grid, 'a', 'Endpoint A', '192.0.2.1:41000');
+  const b = entry(grid, 'b', 'Endpoint B', '192.0.2.2:502');
+  const start = entry(grid, 'start', 'Start · Unix ns, inclusive', 'Any start');
+  const end = entry(grid, 'end', 'End · Unix ns, exclusive', 'Any end');
+  const logical = entry(grid, 'interface', 'Logical interface', 'Any scope');
+  const transport = el('select', {id: 'ws-transport'},
+    ['', 'tcp', 'udp', 'sctp', 'icmp', 'icmpv6'].map(value =>
+      el('option', {value}, value.toUpperCase() || 'All transports')));
+  grid.append(el('label', {}, 'Transport', transport));
+  const section = entry(extra, 'section', 'Section', '0');
+  const link = entry(extra, 'link', 'Link interface', 'Absent');
+  const vlans = entry(extra, 'vlans', 'VLANs in order', 'Untagged');
+  const tunnels = entry(extra, 'tunnels', 'Tunnel path · JSON array', '[]');
+  const controls = el('div', {}, grid,
+    el('details', {}, el('summary', {}, 'Exact scope · section, link, VLANs and tunnels'),
+      el('small', {}, 'Enter a logical interface to match the complete scope. Separate VLANs with commas.'), extra));
+  function read() {
+    const query = {};
+    if (a() || b()) {
+      if (!a() || !b()) throw Error('Enter both endpoints with their ports.');
+      query.tuple = [a(), b()];
+    }
+    if (start() || end()) {
+      if (!start() || !end()) throw Error('Enter both time bounds in Unix nanoseconds.');
+      query.time_ns = [start(), end()];
+    }
+    if (transport.value) query.transport = transport.value;
+    if (logical() || section() || link() || vlans() || tunnels()) {
+      if (!logical()) throw Error('Enter a logical interface for this scope.');
+      let path;
+      try {
+        path = JSON.parse(tunnels() || '[]');
+      } catch {
+        throw Error('Use a JSON array of tunnel labels.');
+      }
+      if (!Array.isArray(path) || path.some(v => typeof v !== 'string')) {
+        throw Error('Use a JSON array of tunnel labels.');
+      }
+      query.scope = {
+        section: investigationNumber(section() || '0'),
+        interface: investigationNumber(logical()),
+        link_interface: link() ? investigationNumber(link()) : null,
+        vlans: vlans() ? vlans().split(',').map(v => investigationNumber(v.trim(), 65535)) : [],
+        tunnel_path: path
+      };
+    }
+    return query;
+  }
+  return {controls, read};
+}
+
+function workspaceDigest(value) {
+  return typeof value === 'string' && /^[0-9a-f]{64}$/.test(value);
+}
+
+function verifyWorkspaceLink(link, snapshot, input, session) {
+  if (!link || link.snapshot !== snapshot || link.input !== input || link.session !== session ||
+      !workspaceDigest(input) || !workspaceDigest(session)) throw Error('snapshot_mismatch');
+}
+
+// During a request, the job, render, snapshot or selected session can change.
+// Refuse stale errors as well as stale successes, including reference checks.
+let workspaceTail = Promise.resolve();
+function workspaceRequest(binding, operation, args, guard) {
+  const send = () => workspaceResponse(binding, operation, args, guard);
+  // The local service admits one operation at a time. Only cancellation
+  // must reach it before the current operation settles.
+  if (operation === 'cancel') return send();
+  const next = workspaceTail.then(send);
+  workspaceTail = next.catch(() => {});
+  return next;
+}
+
+async function workspaceResponse(binding, operation, args, guard) {
+  let result;
+  try {
+    result = await boundApi(binding, 'workspace/' + operation, args, true, false, guard);
+  } catch (error) {
+    if (error instanceof StaleResponse) throw error;
+    const artifact = typeof error.artifact === 'string' ? error.artifact : JSON.stringify(error.artifact);
+    throw Error([error.message, artifact, error.action].filter(Boolean).join(' · '));
+  }
+  if (args.snapshot && result.snapshot !== args.snapshot) throw Error('snapshot_mismatch');
+  return result;
+}
+
+export async function investigator(main, binding) {
+  const workspace = el('div', {id: 'investigator'});
+  main.append(workspace);
+  const inspector = $('#inspector');
+  const source = investigationInput('path', 'Capture or chain declaration', 'folder/chain.json', {list: 'captures'});
+  const gaps = investigationInput('gaps', 'Commit gaps · member numbers', 'None');
+  const inputs = el('div');
+  const message = el('p', {class: 'ws-message', role: 'status'});
+  const pin = el('div', {class: 'ws-pin'});
+  const results = el('div');
+  const selected = el('div');
+  const unassigned = el('div');
+  const filters = searchControls();
+  let snapshot = null;
+  let page = 0;
+  let subject = 0;
+  let importing = false;
+  const current = () => requireBinding(binding);
+
+  function clearSelection() {
+    subject++;
+    beginInspection();
+    selected.replaceChildren();
+    inspector.replaceChildren(el('div', {id: 'investigator-inspector'},
+      panel('Evidence inspector', 'SESSION'),
+      el('p', {class: 'empty'}, 'Open a session, then select a decoded field to inspect its original bytes.')));
+  }
+
+  function resetResults() {
+    page++;
+    results.replaceChildren();
+    clearSelection();
+  }
+
+  async function openSession(row, pageGuard) {
+    pageGuard();
+    clearSelection();
+    const request = subject;
+    const guard = () => {
+      pageGuard();
+      if (request !== subject) throw new StaleResponse();
+    };
+    const link = row.link;
+    selected.textContent = 'Opening session…';
+    try {
+      const data = await workspaceRequest(binding, 'open', {snapshot, link}, guard);
+      guard();
+      verifyWorkspaceLink(data.link, snapshot, row.input, row.identity);
+      if (data.verification !== 'record_verified') throw Error('Unexpected verification scope');
+      if (data.bundles.some(b => b.snapshot_sha256 !== snapshot)) throw Error('snapshot_mismatch');
+      selected.replaceChildren(panel('Session evidence', data.verification),
+        el('div', {class: 'ws-selection'}, facts({'Snapshot': snapshot, 'Session': row.identity}),
+          el('small', {}, 'Selected source records checked. No whole-object audit asserted.')));
+      if (data.boundaries?.length) selected.append(el('details', {class: 'ws-section', open: true},
+        el('summary', {}, 'Reconstruction boundaries'), jsonPreview(data.boundaries)));
+      if (!data.bundles.length) {
+        selected.append(el('p', {class: 'empty'}, 'No supported transaction evidence for this session.'));
+        return;
+      }
+      transactionList(selected, binding, data.bundles, {payload_bytes_omitted: false}, {
+        link, verification: data.verification, guard,
+        check: (inspection, body, checkGuard) =>
+          workspaceRequest(inspection, 'evidence', {snapshot, link, ...body}, () => {
+            guard();
+            checkGuard();
+          })
+      });
+      selected.scrollIntoView?.({block: 'start'});
+    } catch (error) {
+      guard();
+      clearSelection();
+      selected.append(workspaceFailure(error));
+    }
+  }
+
+  async function search(selectors, cursors = []) {
+    current();
+    resetResults();
+    const request = page;
+    const guard = () => {
+      current();
+      if (request !== page) throw new StaleResponse();
+    };
+    results.textContent = 'Searching sessions…';
+    try {
+      const args = {snapshot, ...selectors};
+      if (cursors.length) args.cursor = cursors.at(-1);
+      const data = await workspaceRequest(binding, 'query', args, guard);
+      guard();
+      const rows = data.sessions.map(row => {
+        verifyWorkspaceLink(row.link, snapshot, row.input, row.identity);
+        return el('div', {class: 'ws-result'},
+          el('div', {}, el('code', {title: row.identity}, row.identity.slice(0, 20) + '…'),
+            el('small', {}, 'Members ', row.members.join(', '), ' · ', row.frame_count, ' frames'),
+            el('small', {}, row.first_timestamp_ns ?? 'Unknown', ' – ', row.last_timestamp_ns ?? 'Unknown', ' ns')),
+          button('Open session', () => openSession(row, guard), {'data-session': row.identity}));
+      });
+      const paging = el('div', {class: 'ws-actions'});
+      if (cursors.length) paging.append(button('Previous page', () => {
+        guard();
+        return search(selectors, cursors.slice(0, -1));
+      }));
+      if (data.next_cursor) paging.append(button('Next page', () => {
+        guard();
+        return search(selectors, [...cursors, data.next_cursor]);
+      }));
+      results.replaceChildren(panel('Sessions', 'Page ' + (cursors.length + 1)),
+        ...rows, paging);
+      if (!rows.length) results.append(el('p', {class: 'tx-note'}, 'No matching sessions on this page.'));
+      if (data.pending.length) results.append(el('details', {class: 'ws-section tx-caution', open: true},
+        el('summary', {}, 'Pending projections · incomplete results'), jsonPreview(data.pending)));
+    } catch (error) {
+      guard();
+      results.replaceChildren(workspaceFailure(error));
+    }
+  }
+
+  async function showUnassigned() {
+    const requested = snapshot;
+    const guard = () => {
+      current();
+      if (requested !== snapshot) throw new StaleResponse();
+    };
+    unassigned.textContent = 'Checking unassigned frames…';
+    try {
+      const data = await workspaceRequest(binding, 'unassigned', {snapshot}, guard);
+      guard();
+      unassigned.replaceChildren(panel('Unassigned frames', data.rows.length + ' shown'),
+        transactionPages(data.rows, row => el('details', {class: 'ws-section'},
+          el('summary', {}, 'Member ', row.member, ' · Frame ', row.frame, ' · ', row.reason), jsonPreview(row))));
+      if (!data.rows.length) unassigned.append(el('p', {class: 'tx-note'}, 'No unassigned frames returned.'));
+      if (data.truncated || data.next_cursor) unassigned.append(el('p', {class: 'tx-note tx-caution'},
+        'This list is limited. Additional unassigned frames exist.'));
+    } catch (error) {
+      guard();
+      unassigned.replaceChildren(workspaceFailure(error));
+    }
+  }
+
+  function showCatalog(data) {
+    inputs.replaceChildren(el('details', {},
+      el('summary', {}, 'Imported inputs · ', data.inputs.length), jsonPreview(data.inputs)));
+  }
+
+  async function adopt(digest) {
+    current();
+    if (digest !== null && !workspaceDigest(digest)) throw Error('Invalid investigation snapshot');
+    snapshot = digest;
+    resetResults();
+    unassigned.replaceChildren();
+    pin.replaceChildren(snapshot ? el('code', {}, snapshot)
+      : el('span', {}, 'Import a capture and refresh to start searching.'));
+    submit.disabled = !snapshot;
+    if (snapshot) {
+      await submitQuery();
+      current();
+      await showUnassigned();
+    }
+  }
+
+  async function submitQuery() {
+    current();
+    if (!snapshot) return;
+    let selectors;
+    try {
+      selectors = filters.read();
+    } catch (error) {
+      resetResults();
+      results.append(workspaceFailure(error));
+      return;
+    }
+    try {
+      await search(selectors);
+    } catch (error) {
+      if (!(error instanceof StaleResponse)) throw error;
+    }
+  }
+
+  async function change(op) {
+    current();
+    if (ingest.disabled) return;
+    ingest.disabled = refresh.disabled = true;
+    importing = op === 'import';
+    cancel.disabled = !importing;
+    message.textContent = importing ? 'Importing and indexing…' : 'Creating snapshot…';
+    try {
+      const args = {};
+      if (importing) {
+        args.path = source.input.value;
+        if (!args.path.trim()) throw Error('Enter a path relative to the capture directory.');
+        if (gaps.input.value.trim()) args.gaps = gaps.input.value.split(',').map(v => investigationNumber(v.trim()));
+      }
+      const data = await workspaceRequest(binding, op, args);
+      current();
+      if (importing) {
+        cancel.disabled = true;
+        gaps.input.value = '';
+        message.textContent = 'Import verified. Refresh to include committed changes in a snapshot.';
+        showCatalog(await workspaceRequest(binding, 'status', {}));
+      } else {
+        message.textContent = 'Snapshot ready.';
+        await adopt(data.snapshot);
+      }
+    } catch (error) {
+      current();
+      message.replaceChildren(workspaceFailure(error));
+    } finally {
+      importing = false;
+      cancel.disabled = true;
+      ingest.disabled = refresh.disabled = false;
+    }
+  }
+
+  const ingest = button('Import', () => change('import'));
+  const refresh = button('Refresh snapshot', () => change('refresh'), {class: 'primary'});
+  const cancel = button('Cancel import', async () => {
+    current();
+    if (!importing || cancel.disabled) return;
+    cancel.disabled = true;
+    try {
+      await workspaceRequest(binding, 'cancel', {});
+    } catch (error) {
+      current();
+      if (importing) message.replaceChildren(workspaceFailure(error));
+    }
+  });
+  const submit = button('Search sessions', submitQuery, {class: 'primary'});
+  filters.controls.addEventListener('input', () => {
+    if (document.querySelector('#investigator') === workspace) resetResults();
+  });
+  ingest.disabled = refresh.disabled = submit.disabled = cancel.disabled = true;
+  workspace.append(panel('Local inputs', 'OFFLINE'),
+    el('section', {class: 'ws-section'},
+      el('div', {class: 'ws-grid'}, source.control, gaps.control),
+      el('div', {class: 'ws-actions'}, ingest, cancel, refresh), message, inputs),
+    panel('Investigation snapshot', 'SHA-256'), pin,
+    el('section', {class: 'ws-section'}, filters.controls, el('div', {class: 'ws-actions'}, submit)),
+    results, selected, unassigned);
+  clearSelection();
+  try {
+    const data = await workspaceRequest(binding, 'status', {});
+    current();
+    showCatalog(data);
+    await adopt(data.snapshot);
+    ingest.disabled = refresh.disabled = false;
+  } catch (error) {
+    current();
+    message.replaceChildren(workspaceFailure(error));
+  }
+}
+
+function workspaceFailure(error) {
+  return el('span', {class: 'ws-error', role: 'alert'}, error.message);
+}

@@ -8,6 +8,22 @@ Sinks and command-line tools sit on top. Cargo's dependency graph enforces the
 layers, and the `deps` gate of `scripts/check.py` holds the graph to the table
 below.
 
+## Local investigation
+
+The CLI and loopback server both call `tools/desktop/workspace.py`. The
+[workspace](docs/product/INVESTIGATOR.md) keeps a manifest pointer, immutable
+input generations and snapshots. The modules in `tools/desktop/investigation`
+coordinate native commands. Ingest stages a new ledger and search projection,
+views check the projection against the snapshot, and drill-down exports the
+session before running the evidence builder. The web client receives
+original packet coordinates and field values from those native reports.
+
+[Portable cases](docs/cases/PACKAGES.md) use a separate stored ZIP format.
+The reader checks inventory, original records, evidence references and
+dependency claims before attempting reproduction. That step runs registered
+local producers only. The retention journal tracks the original dependencies
+independently of search projections and portable copies.
+
 ## Crates
 
 ```mermaid
@@ -19,8 +35,22 @@ graph TD
   stream --> protocols
   history[pcap-evidence-history] --> protocols
   bgp[pcap-evidence-bgp] --> core
+  index["pcap-evidence-index (pcap-index)"] --> core
+  index --> protocols
+  export["pcap-evidence-export (pcap-session)"] --> index
+  export --> snapshot
+  export --> core
+  bundle["pcap-evidence-bundle (pcap-bundle)"] --> export
+  bundle --> snapshot
+  bundle --> protocols
+  bundle --> index
+  bundle --> core
+  search["pcap-evidence-search (pcap-search)"] --> export
+  search --> index
+  search --> core
   product["pcap-evidence-product (sinks, pcap-product, pcap-depth)"] --> stream
   product --> bgp
+  product --> bundle
   ffi[pcap-evidence-ffi] --> snapshot
   testkit["pcap-evidence-testkit (dev-dependency only)"]
 ```
@@ -33,6 +63,10 @@ graph TD
 | `pcap-evidence-stream` | `crates/stream` | The bounded-window streaming engine, typed events, the event sinks (NDJSON), the analyzer plugin registry and window-close correlators, and the `pcap-stream` CLI. Depends on the snapshot crate for shared engine configuration; the parity harness in its tests compares the two engines. |
 | `pcap-evidence-history` | `crates/history` | The disk-backed history journal and store, range queries, and the history application path (`pcap-history`, `pcap-evidence-history-app`). |
 | `pcap-evidence-bgp` | `crates/bgp` | BGP wire decoding, sessions, the route reducers in `rib/` (`adj_rib_in`, the versioned Adj-RIB-In; `candidate_state`, the reducer of MRT and BMP replay, feed replay and association selection), MRT and BMP import, the BGP stores, persisted analyses, and `render/` (every BGP output document builder and the claims tables). Depends on core only. |
+| `pcap-evidence-bundle` | `crates/bundle` | [Transaction evidence](docs/bundle/CONTRACT.md) from original TCP observations and protocol reports, including checks against source records and fresh replay. |
+| `pcap-evidence-search` | `crates/search` | [Local search](docs/search/CONTRACT.md), versioned sources, staged projections, atomic visibility, compaction and pinned session lookup. |
+| `pcap-evidence-export` | `crates/export` | Selects sessions from pinned index artifacts, verifies ranges from a local source, writes captures and manifests and translates [replay evidence](docs/export/CONTRACT.md) to the original packet coordinates. |
+| `pcap-evidence-index` | `crates/index` | The session index of a sealed capture or a [declared rotation](docs/index/CHAIN.md) (`pcap-index`): a fixed-size session ledger that decides TCP generations with `core::tcp::decide`, Community ID, the sealed range index (`range-index.v1`), a bounded external sort, and all-or-nothing publication of a run directory with its receipt. The chain driver checkpoints header state and commits each member through a versioned cursor. Uses bounded protocol probes for advisory hints. Reassembly of TCP streams and application decoding belong to replay. See [docs/index/CONTRACT.md](docs/index/CONTRACT.md). |
 | `pcap-evidence-product` | `crates/product` | The product and depth sinks (`ProductSink`, `DeepSink`), the product plugin registry, TLV output, and the `pcap-product` and `pcap-depth` CLIs. |
 | `pcap-evidence-ffi` | `crates/ffi` | The C ABI over the snapshot engine; the only crate allowed `unsafe`. |
 | `pcap-evidence-testkit` | `crates/testkit` | Test builders (captures, packets, DNP3, Modbus, BGP, MRT, BMP), strict JSON reading with path lookups, scratch directories. Dev-dependency only; it uses no production encoder. |
@@ -48,6 +82,7 @@ capture bytes
           │                driver supplies a PacketObserver and an EvictionPolicy
           ├─ snapshot      retains everything; report after the walk
           ├─ stream        retains a bounded window; events as it goes
+          ├─ index         header-based ownership, bounded probes, session records at EOF
           └─ history       spills to a sealed store; ranges replay later
               └─ protocols registry: probe → framer → decoder → session
                   └─ correlators (transaction, DNP3 confirmation) → projection
@@ -90,10 +125,10 @@ validated them.
 
 `python3 scripts/check.py quick|full` is the only entrypoint and holds the only
 gate table (`--list` prints it: formatting, dependency graph, clippy, tests,
-fixtures, Python lint and tests, web tests, goldens, doctests and rustdoc,
-release builds, feature sets, fuzz corpus replay, benchmark memory bounds,
-CLI, semantic cases, output parity, the linked ABI, live-capture denial,
-mutation, and the research tier). Receipts go to the ignored `out/check/`
+fixtures, Python lint and tests, web tests, goldens, schemas, docs, hosted
+workflow syntax, doctests and rustdoc, release builds, feature sets, fuzz corpus
+replay, benchmark memory bounds, CLI, semantic cases, output parity, the linked
+ABI, live-capture denial, mutation, and the research tier). Receipts go to the ignored `out/check/`
 directory. Acceptance is a local `full` pass. Hosted CI mirrors the entrypoint
 when its limited quota allows; it is never the acceptance signal, and a run
 skipped for quota is ignored.
