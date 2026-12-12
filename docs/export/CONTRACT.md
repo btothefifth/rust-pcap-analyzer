@@ -5,6 +5,13 @@
 byte-identical copies, to export packets. Replay needs only the committed export.
 This is an offline tool. It does no remote reads.
 
+For a pinned rotation, selection checks the receipt digest of each range
+index during its seal and structure check. Both digests see the same bytes.
+At 1 MiB and above an optional worker hashes the file, with a 512 KiB stack
+request and up to three extra 64 KiB chunks in flight. Smaller indexes and
+hosts unable to start a worker use the serial path. Retrieval independently
+checks the selected index again before reading the source records.
+
 ## Try the split Modbus request
 
 Run from the repository root with an empty scratch directory. The capture has

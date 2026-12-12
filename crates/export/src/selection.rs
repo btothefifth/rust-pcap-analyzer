@@ -156,7 +156,12 @@ impl Selection {
                 .members
                 .get(n as usize - 1)
                 .ok_or_else(|| bad("export_member"))?;
-            let mut input = Input::chained(view.resolve(n)?, declared, base, limits)?;
+            let mut input = Input::chained(
+                view.resolve_with_ranges(n, limits.max_metadata_records)?,
+                declared,
+                base,
+                limits,
+            )?;
             base = base
                 .checked_add(input.count)
                 .ok_or_else(|| bad("export_frame_base"))?;

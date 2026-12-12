@@ -44,7 +44,11 @@ What a run holds at once, each bounded by a setting:
 | metadata entries of the range index | `--metadata-records` |
 
 The session-frame and partition sorts hold 16-byte keys. They still charge
-48 bytes per slot to preserve the spill threshold. The session ledger includes
+48 bytes per slot to preserve the spill threshold. Other sort buffers store
+a key and a boxed byte slice (32 bytes together on x86-64) under the same
+48-byte slot charge. A merge divides up to 64 KiB of read buffers among
+its runs within its memory budget, with at most 8 KiB each.
+The session ledger includes
 24 bytes per open session on x86-64 for tracking provisional starts. Tracker
 checkpoints use up to 16 more bytes per still-provisional TCP session.
 

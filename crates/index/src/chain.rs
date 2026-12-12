@@ -8,7 +8,7 @@ use crate::build::{
     create_durable,
     member::{Carry, Rotation, Stage},
 };
-use crate::{Error, ErrorCode, IndexConfig, Result};
+use crate::{range::RangeIndex, Error, ErrorCode, IndexConfig, Result};
 pub use checkpoint::{BINDING, CHECKPOINT};
 use cursor::{Entry, Snapshot, Status};
 use declaration::{Declaration, Member};
@@ -119,6 +119,22 @@ impl Pinned<'_> {
 
     pub fn resolve(&self, n: u32) -> Result<Committed> {
         self.chain.resolve_in(&self.view, self.revision, n)
+    }
+
+    /// Resolve the member and check its range index during artifact verification.
+    /// A declared gap has no range index.
+    pub fn resolve_with_ranges(
+        &self,
+        n: u32,
+        max_metadata: usize,
+    ) -> Result<(Committed, Option<RangeIndex>)> {
+        let chain = self.chain;
+        let entry = self.view.lookup(&chain.store, self.revision, n)?;
+        let directory = chain.path(entry);
+        let previous = chain.previous(&self.view, self.revision, n)?;
+        let context = chain.ctx(entry.member, entry.revision, previous)?;
+        let index = context.open_ranges(&directory, entry, max_metadata)?;
+        Ok((Committed { entry, directory }, index))
     }
 }
 

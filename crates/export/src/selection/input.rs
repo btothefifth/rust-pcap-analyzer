@@ -101,7 +101,7 @@ impl Input {
     }
 
     pub(super) fn chained(
-        committed: Committed,
+        (committed, index): (Committed, Option<RangeIndex>),
         declared: &pcap_evidence_index::chain::declaration::Member,
         base: u64,
         limits: &Limits,
@@ -122,7 +122,7 @@ impl Input {
                 None
             }
             Status::Committed => {
-                let index = RangeIndex::open(&dir.join(RANGE_INDEX), limits.max_metadata_records)?;
+                let index = index.ok_or_else(|| bad("export_range_index"))?;
                 let ingest = read(&dir.join(RECEIPT), limits)?;
                 let r = receipt(&ingest)?;
                 if r.string("schema")? != "pcap-evidence.member-index.v1"
@@ -132,7 +132,7 @@ impl Input {
                 {
                     return Err(bad("export_source"));
                 }
-                // Chain::resolve already verified every file against the committed receipt.
+                // The pinned reader verified every artifact, including this open index.
                 input.member.range_sha256 = verify(dir, &index, &r, &mut artifacts, None)?;
                 artifacts.push(artifact(RECEIPT, sha256::digest(ingest.as_bytes())));
                 input.member.source_sha256 = index.source_sha256();

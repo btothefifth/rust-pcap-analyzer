@@ -13,6 +13,7 @@ use crate::{
         FORMAT_REVISION, RANGE_INDEX, RECEIPT, SESSIONS, SESSION_FRAMES, UNASSIGNED,
     },
     config::{IndexCodec, IndexEncoder},
+    range::RangeIndex,
     receipt::Receipt,
     Error, IndexConfig, Result,
 };
@@ -193,7 +194,7 @@ impl Context<'_> {
             ("checkpoint_sha256", hex_json(checkpoint)),
             ("through_frame", Json::int(carry.through)),
             ("predecessor_links_forgotten", Json::int(carry.forgotten())),
-            ("artifacts", artifacts(dir, status, true)?),
+            ("artifacts", artifacts(dir, status, true, None)?),
         ])
         .encode()
             + "\n";
@@ -213,6 +214,47 @@ impl Context<'_> {
     }
 
     pub(super) fn restore(&self, dir: &Path, entry: Entry, verify_outputs: bool) -> Result<Carry> {
+        self.restore_with(dir, entry, |parsed| {
+            if verify_outputs {
+                check_artifacts(parsed, dir, entry.status, None)?;
+            }
+            Ok(())
+        })
+        .map(|(carry, ())| carry)
+    }
+
+    pub(super) fn open_ranges(
+        &self,
+        dir: &Path,
+        entry: Entry,
+        max_metadata: usize,
+    ) -> Result<Option<RangeIndex>> {
+        self.restore_with(dir, entry, |parsed| {
+            let opened = match entry.status {
+                Status::Committed => Some(RangeIndex::open_hashed(
+                    &dir.join(RANGE_INDEX),
+                    max_metadata,
+                )),
+                Status::Gap => None,
+            };
+            // On a malformed index, preserve the existing priority of an
+            // artifact mismatch over errors within the index itself.
+            let hash = opened
+                .as_ref()
+                .and_then(|r| r.as_ref().ok())
+                .map(|(_, hash)| *hash);
+            check_artifacts(parsed, dir, entry.status, hash)?;
+            Ok(opened.transpose()?.map(|(index, _)| index))
+        })
+        .map(|(_, index)| index)
+    }
+
+    fn restore_with<T>(
+        &self,
+        dir: &Path,
+        entry: Entry,
+        verify: impl FnOnce(&Receipt<'_>) -> Result<T>,
+    ) -> Result<(Carry, T)> {
         let receipt = publish::read_bounded(&dir.join(BINDING), MAX_RECEIPT)?;
         if sha256::digest(&receipt) != entry.receipt {
             return Err(bad("chain_receipt"));
@@ -248,16 +290,23 @@ impl Context<'_> {
         if parsed.raw("through_frame")? != Json::int(carry.through).encode() {
             return Err(bad("checkpoint_frames"));
         }
-        if verify_outputs
-            && parsed.raw("artifacts")? != artifacts(dir, entry.status, false)?.encode()
-        {
-            return Err(bad("chain_artifacts"));
-        }
-        Ok(carry)
+        Ok((carry, verify(&parsed)?))
     }
 }
 
-fn artifacts(dir: &Path, status: Status, sync: bool) -> Result<Json> {
+fn check_artifacts(
+    receipt: &Receipt<'_>,
+    dir: &Path,
+    status: Status,
+    range: Option<Digest>,
+) -> Result<()> {
+    if receipt.raw("artifacts")? != artifacts(dir, status, false, range)?.encode() {
+        return Err(bad("chain_artifacts"));
+    }
+    Ok(())
+}
+
+fn artifacts(dir: &Path, status: Status, sync: bool, range: Option<Digest>) -> Result<Json> {
     let files: &[&str] = match status {
         Status::Gap => &[SESSIONS],
         Status::Committed => &[RANGE_INDEX, RECEIPT, SESSION_FRAMES, SESSIONS, UNASSIGNED],
@@ -268,7 +317,11 @@ fn artifacts(dir: &Path, status: Status, sync: bool) -> Result<Json> {
         if sync {
             std::fs::File::open(&path)?.sync_all()?;
         }
-        values.push((name, hex_json(hash(&path)?)));
+        let digest = match (name, range) {
+            (RANGE_INDEX, Some(digest)) => digest,
+            _ => hash(&path)?,
+        };
+        values.push((name, hex_json(digest)));
     }
     Ok(Json::object(values))
 }
