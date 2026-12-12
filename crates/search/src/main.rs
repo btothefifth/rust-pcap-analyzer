@@ -10,8 +10,11 @@ use pcap_evidence_index::{
     chain::{declaration::Declaration, Chain},
     cli_options, IndexConfig, ObjectIdentity,
 };
-use pcap_evidence_search::{document::SessionScope, Catalog, Limits, Pin, View};
-use std::{collections::BTreeSet, io::Write, net::SocketAddr, path::PathBuf, process::ExitCode};
+use pcap_evidence_search::{
+    document::{Session, SessionFilter},
+    Catalog, Limits, Pin, View,
+};
+use std::{collections::BTreeSet, io::Write, path::PathBuf, process::ExitCode};
 
 const HELP: &str = r#"pcap-search COMMAND DECLARATION CHAIN CATALOG [ARGUMENTS] [OPTIONS]
 
@@ -52,51 +55,24 @@ fn digest(args: &mut ArgCursor) -> Result<String> {
     Ok(s)
 }
 
-#[derive(Default)]
-struct Filter {
-    session: Option<String>,
-    member: Option<u32>,
-    open: bool,
-    scope: Option<SessionScope>,
-    time: Option<(i128, i128)>,
-    tuple: Option<[SocketAddr; 2]>,
-    transport: Option<String>,
-}
-impl Filter {
-    fn result(&self, view: &View) -> J {
-        let m = &view.manifest;
-        let hits = view.sessions.iter().filter(|s| {
-            self.session.as_ref().is_none_or(|id| *id == s.identity)
-                && self.member.is_none_or(|n| s.members.contains(&n))
-                && (!self.open || s.open)
-                && self
-                    .scope
-                    .as_ref()
-                    .is_none_or(|scope| *scope == s.key.scope)
-                && self.time.is_none_or(|(start, end)| {
-                    s.first_timestamp_ns.is_some_and(|first| first < end)
-                        && s.last_timestamp_ns.is_some_and(|last| last >= start)
-                })
-                && self.tuple.is_none_or(|tuple| tuple == s.key.endpoints)
-                && self
-                    .transport
-                    .as_ref()
-                    .is_none_or(|t| *t == s.key.transport)
-        });
-        J::object([
-            ("schema", "pcap-evidence.session-search.v1".into()),
-            ("visibility_sequence", J::int(view.pin.sequence)),
-            (
-                "projection_manifest_sha256",
-                hex::encode(&view.pin.manifest).into(),
-            ),
-            ("capture_point", m.capture_point.as_str().into()),
-            ("epoch", hex::encode(&m.epoch).into()),
-            ("revision", J::int(m.revision)),
-            ("cursor_sequence", J::int(m.cursor_sequence)),
-            ("sessions", J::array(hits.map(|s| s.json()))),
-        ])
-    }
+fn result(view: &View) -> J {
+    let m = &view.manifest;
+    J::object([
+        ("schema", "pcap-evidence.session-search.v1".into()),
+        ("visibility_sequence", J::int(view.pin.sequence)),
+        (
+            "projection_manifest_sha256",
+            hex::encode(&view.pin.manifest).into(),
+        ),
+        ("capture_point", m.capture_point.as_str().into()),
+        ("epoch", hex::encode(&m.epoch).into()),
+        ("revision", J::int(m.revision)),
+        ("cursor_sequence", J::int(m.cursor_sequence)),
+        (
+            "sessions",
+            J::array(view.sessions.iter().map(Session::json)),
+        ),
+    ])
 }
 fn run() -> Result<()> {
     let args = cli::text_args()?;
@@ -137,7 +113,7 @@ fn run() -> Result<()> {
     );
     let mut limits = Limits::default();
     let mut pin = None;
-    let mut filter = Filter::default();
+    let mut filter = SessionFilter::default();
     let mut seen = BTreeSet::new();
     while let Some(flag) = args.next_text("option")? {
         if !seen.insert(flag.clone()) {
@@ -268,11 +244,8 @@ fn run() -> Result<()> {
                 }
                 _ => {}
             }
-            let view = match pin {
-                Some(p) => Some(db.query_at(p)?),
-                None => db.query()?,
-            };
-            view.as_ref().map_or(J::Null, |v| filter.result(v))
+            let view = db.query_matching(pin, &filter)?;
+            view.as_ref().map_or(J::Null, result)
         }
     };
     std::io::stdout()

@@ -173,3 +173,48 @@ fn invalid_selectors_are_usage_errors_even_before_ingest() {
         case.run("query", args).expect_error(2, "usage");
     }
 }
+
+#[test]
+fn a_nonmatching_document_still_has_to_pass_both_integrity_checks() {
+    use pcap_evidence_core::{hex, sealed};
+
+    let case = Case::new("modbus");
+    let ingested = case.run("ingest", &[]);
+    ingested.expect_success();
+    let view = json::document(ingested.stdout);
+    let pin = [
+        "--pin",
+        view.str_at("visibility_sequence"),
+        view.str_at("projection_manifest_sha256"),
+    ];
+    let selected = ["--session", case.id("target")];
+    case.hits(&selected, &["target"]);
+
+    let hidden = case.id("udp").as_bytes();
+    let (dir, path, mut bytes, at) = fs::read_dir(case.root.join("catalog/indices"))
+        .unwrap()
+        .map(Result::unwrap)
+        .find_map(|dir| {
+            let path = dir.path().join("g00000000000000000001");
+            let bytes = fs::read(&path).unwrap();
+            let at = bytes.windows(hidden.len()).position(|w| w == hidden)?;
+            Some((dir, path, bytes, at))
+        })
+        .unwrap();
+
+    let id = hex::decode_array::<32>(dir.file_name().to_str().unwrap()).unwrap();
+    let domain = sealed::digest(&[b"pcap-evidence.native.v1\0", b"index", &id]);
+    bytes[at] = if bytes[at] == b'0' { b'1' } else { b'0' };
+    for field in ["generation_seal", "projection_content"] {
+        fs::write(&path, &bytes).unwrap();
+        for args in [&selected[..], &[selected.as_slice(), &pin].concat()] {
+            let run = case.run("query", args);
+            run.expect_error(4, "invalid_index");
+            assert!(run.stdout.is_empty());
+            assert_eq!(json::document(run.stderr).str_at("error.field"), field);
+        }
+        let n = bytes.len() - 32;
+        let seal = sealed::digest(&[&domain, &1u64.to_le_bytes(), &bytes[..n]]);
+        bytes[n..].copy_from_slice(&seal);
+    }
+}

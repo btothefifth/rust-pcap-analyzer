@@ -167,16 +167,16 @@ impl RangeWriter {
                         .copied(),
                 }
                 .ok_or_else(|| malformed("packet_without_interface"))?;
-                let mut bytes = Vec::with_capacity(ENTRY_BYTES as usize);
-                bytes.extend_from_slice(&meta.frame.to_le_bytes());
-                bytes.extend_from_slice(&record.offset().to_le_bytes());
-                bytes.extend_from_slice(&record_length.to_le_bytes());
                 let data_offset = u32::try_from(meta.data_offset)
                     .map_err(|_| Error::limit("range_index_data_offset"))?;
-                bytes.extend_from_slice(&data_offset.to_le_bytes());
-                bytes.extend_from_slice(&block.to_le_bytes());
-                bytes.extend_from_slice(&u32::from(meta.timestamp.is_some()).to_le_bytes());
-                bytes.extend_from_slice(&record_sha256);
+                let mut bytes = [0u8; ENTRY_BYTES as usize];
+                bytes[..8].copy_from_slice(&meta.frame.to_le_bytes());
+                bytes[8..16].copy_from_slice(&record.offset().to_le_bytes());
+                bytes[16..20].copy_from_slice(&record_length.to_le_bytes());
+                bytes[20..24].copy_from_slice(&data_offset.to_le_bytes());
+                bytes[24..28].copy_from_slice(&block.to_le_bytes());
+                bytes[28..32].copy_from_slice(&u32::from(meta.timestamp.is_some()).to_le_bytes());
+                bytes[32..].copy_from_slice(&record_sha256);
                 self.entries += 1;
                 return self.put(&bytes);
             }

@@ -18,6 +18,7 @@ use std::{
     collections::BTreeMap,
     fs::File,
     io::{BufRead, BufReader, Read},
+    net::SocketAddr,
     path::Path,
 };
 
@@ -192,9 +193,50 @@ impl Session {
     }
 }
 
+/// Session predicates intersect after each complete history has been validated.
+/// The time range is half-open, and tuple endpoints are in sorted order.
+#[derive(Default)]
+pub struct SessionFilter {
+    pub session: Option<String>,
+    pub member: Option<u32>,
+    pub open: bool,
+    pub scope: Option<SessionScope>,
+    pub time: Option<(i128, i128)>,
+    pub tuple: Option<[SocketAddr; 2]>,
+    pub transport: Option<String>,
+}
+impl SessionFilter {
+    fn matches(&self, s: &Session) -> bool {
+        self.session.as_ref().is_none_or(|id| *id == s.identity)
+            && self.member.is_none_or(|n| s.members.contains(&n))
+            && (!self.open || s.open)
+            && self
+                .scope
+                .as_ref()
+                .is_none_or(|scope| *scope == s.key.scope)
+            && self.time.is_none_or(|(start, end)| {
+                s.first_timestamp_ns.is_some_and(|first| first < end)
+                    && s.last_timestamp_ns.is_some_and(|last| last >= start)
+            })
+            && self.tuple.is_none_or(|tuple| tuple == s.key.endpoints)
+            && self
+                .transport
+                .as_ref()
+                .is_none_or(|t| *t == s.key.transport)
+    }
+}
+
 /// Fold the entire visible document set. Sorting by the physical document
 /// IDs would put closures and their owning segments in arbitrary order.
 pub fn summarize(docs: &Documents, limits: &Limits) -> Result<Vec<Session>> {
+    summarize_matching(docs, limits, &SessionFilter::default())
+}
+
+pub(crate) fn summarize_matching(
+    docs: &Documents,
+    limits: &Limits,
+    filter: &SessionFilter,
+) -> Result<Vec<Session>> {
     if docs.len() > limits.max_documents {
         return Err(Error::limit("projection_documents"));
     }
@@ -209,7 +251,12 @@ pub fn summarize(docs: &Documents, limits: &Limits) -> Result<Vec<Session>> {
         rows.push(row);
     }
     rows.sort_unstable_by(|a, b| (&a.identity, a.member).cmp(&(&b.identity, b.member)));
-    rows.chunk_by(|a, b| a.identity == b.identity)
-        .map(row::summarize_group)
-        .collect()
+    let mut sessions = Vec::new();
+    for group in rows.chunk_by(|a, b| a.identity == b.identity) {
+        let session = row::summarize_group(group)?;
+        if filter.matches(&session) {
+            sessions.push(session);
+        }
+    }
+    Ok(sessions)
 }

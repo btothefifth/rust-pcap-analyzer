@@ -52,7 +52,10 @@ fn member(r: &Receipt<'_>, field: &str) -> Result<u32> {
 
 impl Row {
     pub(super) fn parse(line: &str) -> Result<Self> {
-        let r = Receipt::parse(line)?;
+        Self::read(Receipt::parse(line)?)
+    }
+
+    fn read(r: Receipt<'_>) -> Result<Self> {
         let identity = r.string("identity")?;
         if !hex::is_digest(&identity) {
             return Err(bad("projection_identity"));
@@ -113,7 +116,6 @@ impl Row {
         Ok(Self {
             identity,
             member,
-            key: Some(SessionKey::parse(&r)?),
             birth,
             end,
             frames,
@@ -122,6 +124,7 @@ impl Row {
             times,
             midstream: tcp_closed.is_some() && r.raw("tcp.midstream")? == "true",
             tcp_closed,
+            key: Some(SessionKey::parse(r)?),
         })
     }
 
@@ -137,7 +140,7 @@ impl Row {
         ]))
     }
 
-    pub(super) fn document(&self, line: &str, supplied: Option<Times>) -> Result<String> {
+    fn header(&self, supplied: Option<Times>) -> Result<String> {
         let local = if self.member == self.birth {
             if supplied.is_some_and(|t| t != self.times) {
                 return Err(bad("projection_times"));
@@ -169,6 +172,11 @@ impl Row {
         // This is the complete object accepted by Receipt::parse above.
         text.pop();
         text.push_str(",\"session\":");
+        Ok(text)
+    }
+
+    pub(super) fn document(&self, line: &str, supplied: Option<Times>) -> Result<String> {
+        let mut text = self.header(supplied)?;
         text.push_str(line);
         text.push('}');
         Ok(text)
@@ -177,12 +185,13 @@ impl Row {
     pub(super) fn from_document(text: &str) -> Result<Self> {
         let d = Receipt::parse(text)?;
         let line = d.raw("session")?;
-        let row = Self::parse(line)?;
         let times = (
             timestamp(&d, "member_first_timestamp_ns")?,
             timestamp(&d, "member_last_timestamp_ns")?,
         );
-        if row.document(line, Some(times))? != text {
+        let row = Self::read(d.into_object("session")?)?;
+        let header = row.header(Some(times))?;
+        if text.strip_prefix(&header).and_then(|s| s.strip_suffix('}')) != Some(line) {
             return Err(bad("projection_document"));
         }
         Ok(row)

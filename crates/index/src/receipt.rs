@@ -13,16 +13,16 @@ use std::ops::Range;
 
 const MAX_DEPTH: usize = 16;
 
-enum Node {
+enum Node<'a> {
     Scalar,
-    Array(Vec<(Range<usize>, Node)>),
-    Object(Vec<(String, Range<usize>, Node)>),
+    Array(Vec<(Range<usize>, Node<'a>)>),
+    Object(Vec<(&'a str, Range<usize>, Node<'a>)>),
 }
 
 /// A parsed receipt: its text and the span of every member.
 pub struct Receipt<'a> {
     text: &'a str,
-    root: Node,
+    root: Node<'a>,
 }
 
 fn bad(message: &'static str) -> Error {
@@ -62,20 +62,36 @@ impl<'a> Receipt<'a> {
         Ok(Self { text, root })
     }
 
+    /// Move into a direct child object without re-parsing its bytes.
+    /// Paths become relative to the child. Spans still index the original input.
+    pub fn into_object(self, key: &str) -> Result<Self> {
+        if let Node::Object(members) = self.root {
+            for (name, _, child) in members {
+                if name == key && matches!(child, Node::Object(_)) {
+                    return Ok(Self {
+                        text: self.text,
+                        root: child,
+                    });
+                }
+            }
+        }
+        Err(bad("a receipt object is missing"))
+    }
+
     /// The exact text of the member at `path`: object keys, and array
     /// positions as decimal numbers.
     pub fn raw(&self, path: &str) -> Result<&'a str> {
         Ok(&self.text[self.find(path)?.0])
     }
 
-    fn find(&self, path: &str) -> Result<(Range<usize>, &Node)> {
+    fn find(&self, path: &str) -> Result<(Range<usize>, &Node<'a>)> {
         let mut node = &self.root;
         let mut span = 0..self.text.len();
         for step in path.split('.') {
             let found = match node {
                 Node::Object(members) => members
                     .iter()
-                    .find(|(key, _, _)| key == step)
+                    .find(|(key, _, _)| *key == step)
                     .map(|(_, range, child)| (range, child)),
                 Node::Array(items) => step
                     .parse::<usize>()
@@ -116,7 +132,7 @@ impl<'a> Receipt<'a> {
             self.find(path)?.1
         };
         match node {
-            Node::Object(members) => Ok(members.iter().map(|(k, _, _)| k.as_str()).collect()),
+            Node::Object(members) => Ok(members.iter().map(|(k, _, _)| *k).collect()),
             _ => Err(bad("a receipt member is not an object")),
         }
     }
@@ -129,7 +145,7 @@ struct Parser<'b> {
     width: usize,
 }
 
-impl Parser<'_> {
+impl<'b> Parser<'b> {
     fn peek(&self) -> Option<u8> {
         self.bytes.get(self.at).copied()
     }
@@ -151,7 +167,7 @@ impl Parser<'_> {
     }
 
     /// One value, with its span.
-    fn value(&mut self, depth: usize) -> Result<(Range<usize>, Node)> {
+    fn value(&mut self, depth: usize) -> Result<(Range<usize>, Node<'b>)> {
         if depth > MAX_DEPTH {
             return Err(bad("the receipt nests too deeply"));
         }
@@ -166,7 +182,7 @@ impl Parser<'_> {
             Some(b'{') => {
                 self.at += 1;
                 self.whitespace();
-                let mut members: Vec<(String, Range<usize>, Node)> = Vec::new();
+                let mut members = Vec::new();
                 if self.peek() == Some(b'}') {
                     self.at += 1;
                 } else {
@@ -242,14 +258,14 @@ impl Parser<'_> {
 
     /// An object key: a string without escapes, which every key the index
     /// writes is.
-    fn key(&mut self) -> Result<String> {
+    fn key(&mut self) -> Result<&'b str> {
         let start = self.at + 1;
         self.string()?;
         let key = &self.bytes[start..self.at - 1];
         if key.contains(&b'\\') {
             return Err(bad("a receipt key holds an escape"));
         }
-        String::from_utf8(key.to_vec()).map_err(|_| bad("the receipt is not UTF-8"))
+        std::str::from_utf8(key).map_err(|_| bad("the receipt is not UTF-8"))
     }
 
     fn string(&mut self) -> Result<()> {
@@ -390,6 +406,11 @@ mod tests {
         assert_eq!(r.keys("").unwrap(), ["a", "d", "e"]);
         assert!(r.raw("a.z").is_err());
         assert!(r.raw("a.b.2").is_err());
+        let child = r.into_object("a").unwrap();
+        assert_eq!(child.keys("").unwrap(), ["b"]);
+        assert_eq!(child.raw("b.1.c").unwrap(), r#""x\"y""#);
+        assert!(child.raw("d").is_err());
+        assert!(child.into_object("b").is_err());
     }
 
     #[test]
