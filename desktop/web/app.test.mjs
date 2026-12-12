@@ -589,3 +589,127 @@ test('a stale bundle cannot replace another run or its notice', async () => {
     assert.doesNotMatch(ui.roots.get('main').textContent, /read_start_address/);
   }
 });
+
+const configuredMap = {sha256: 'e'.repeat(64), capture_point: 'local'};
+
+function mappedBundle(omitted, changes = {}) {
+  const bundle = sampleBundle('modbus_fc23_split', omitted);
+  const input = bundle.fields[1].reference;
+  const reference = 'd'.repeat(64);
+  bundle.bundle_sha256 = 'f'.repeat(64);
+  bundle.references.push({
+    sha256: reference, type: 'derived', kind: 'interpretation',
+    inputs: [input, bundle.pairing.reference]
+  });
+  bundle.interpretations.push({
+    status: 'interpreted', reason: 'map_selected', field_references: [input],
+    reference, role: 'response', address: 43981, space: 'holding',
+    name: 'pump_speed', value: '4660', unit: 'rpm', raw_bits: '0x1234',
+    conversion: 'exact_rational', map_id: 'station', version: 'spring', response_version: null,
+    matched_scope: 'local · interface 4 · VLAN 7', map_sha256: '9'.repeat(64),
+    request_unix_ns: '1700000000003000001', response_unix_ns: '1700000000005000003',
+    ...changes
+  });
+  return bundle;
+}
+
+test('register map requires opt-in per run and checks pin the selected file separately from the version', async () => {
+  const requests = [];
+  const checks = [];
+  const ui = await transactionUI((omit, digest) => {
+    requests.push([omit, digest]);
+    return [digest ? mappedBundle(omit) : sampleBundle('modbus_fc23_split', omit)];
+  }, args => {
+    checks.push(args);
+    return {results: [{
+      reference: args.references[0], basis: 'stored_bundle', outcome: 'verified', reason: 'match'
+    }]};
+  }, false, configuredMap);
+  const main = ui.roots.get('main');
+  const inspector = ui.roots.get('inspector');
+  const fields = () => walk(main).filter(n => n.className === 'tx-field').map(n => n.textContent);
+  const wire = fields();
+  assert.match(main.textContent, /Modbus register map · Off · local/);
+  assert.doesNotMatch(main.textContent, /pump_speed/);
+  await ui.click(ui.button('inspector', 'Check references'));
+  assert.ok(!('register_map_sha256' in checks[0]));
+  await ui.click(ui.find('Apply register map'));
+  assert.deepEqual(fields(), wire);
+  assert.match(main.textContent, /response · holding · 43981.*pump_speed.*4660 rpm/);
+  await ui.click(ui.find('pump_speed'));
+  assert.deepEqual(ui.marks(), [['6', '12'], ['7', '34']]);
+  assert.match(inspector.textContent, /0x1234.*exact_rational.*station.*spring.*9{64}.*VLAN 7/);
+  assert.match(inspector.textContent, /1700000000003000001.*1700000000005000003/);
+  await ui.click(ui.button('inspector', 'Check references'));
+  assert.equal(checks[1].register_map_sha256, configuredMap.sha256);
+  assert.deepEqual(Array.from(checks[1].references), ['d'.repeat(64)]);
+  assert.equal(checks[1].bundle_sha256, 'f'.repeat(64));
+  await ui.click(ui.button('inspector', 'Input 1 · register_value'));
+  assert.match(inspector.textContent, /response · 4660 · 0x1234/);
+  assert.deepEqual(ui.marks(), [['6', '12'], ['7', '34']]);
+  await ui.click(ui.find('Omit payload bytes'));
+  await ui.click(ui.find('pump_speed'));
+  assert.deepEqual(ui.marks(), [['6'], ['7']]);
+  await ui.click(ui.find('Remove register map'));
+  assert.deepEqual(fields(), wire);
+  assert.doesNotMatch(main.textContent, /pump_speed/);
+  await ui.click(ui.find('Apply register map'));
+  await ui.run("selectJob('A'); render()");
+  assert.doesNotMatch(main.textContent, /pump_speed/);
+  assert.deepEqual(requests, [
+    [false, undefined], [false, configuredMap.sha256], [true, configuredMap.sha256],
+    [true, undefined], [true, configuredMap.sha256], [true, undefined]
+  ]);
+});
+
+test('unavailable readings retain both versions, reason and underlying bytes without a scaled value', async () => {
+  const ui = await transactionUI((omit, digest) => [digest ? mappedBundle(omit, {
+    status: 'unavailable', reason: 'map_version_changed_within_transaction',
+    value: null, conversion: null, response_version: 'summer'
+  }) : sampleBundle('modbus_fc23_split')], undefined, false, configuredMap);
+  await ui.click(ui.find('Apply register map'));
+  const reading = ui.find('pump_speed');
+  assert.match(reading.textContent, /map_version_changed_within_transaction.*unavailable/);
+  assert.doesNotMatch(reading.textContent, /rpm|4660/);
+  await ui.click(reading);
+  assert.match(ui.roots.get('inspector').textContent, /spring.*Response versionsummer/);
+  assert.deepEqual(ui.marks(), [['6', '12'], ['7', '34']]);
+});
+
+test('a stale map response or check cannot overwrite the unannotated run', async () => {
+  for (const delay of ['bundles', 'check']) {
+    const cut = barrier();
+    const ui = await transactionUI((omit, digest) => {
+      if (!digest) return [sampleBundle('modbus_fc23_split')];
+      return delay === 'bundles' ? cut.wait() : [mappedBundle(omit)];
+    }, () => cut.wait(), false, configuredMap);
+    let pending = ui.click(ui.find('Apply register map'));
+    if (delay === 'check') {
+      await pending;
+      await ui.click(ui.find('pump_speed'));
+      pending = ui.click(ui.button('inspector', 'Check references'));
+    }
+    await cut.entered;
+    await ui.click(ui.find('Remove register map'));
+    if (delay === 'bundles') cut.resolve([mappedBundle(false)]);
+    else cut.reject(Error('Old map'));
+    await pending;
+    assert.doesNotMatch(ui.roots.get('main').textContent, /pump_speed/);
+    assert.deepEqual(ui.marks(), [['4', 'ab'], ['5', 'cd']]);
+    assert.equal(ui.roots.get('notice').textContent, '');
+  }
+});
+
+test('map values keep exact rational strings and register spaces without converting wire values', async () => {
+  const exact = '18446744073709551615/7';
+  const ui = await transactionUI((omit, digest) => [digest ? mappedBundle(omit, {
+    value: exact, space: 'input', address: 0, raw_bits: 'ffffffffffffffff'
+  }) : sampleBundle('modbus_fc23_split')], undefined, false, configuredMap);
+  await ui.click(ui.find('Apply register map'));
+  const row = ui.find('pump_speed');
+  assert.match(row.textContent, /response · input · 0/);
+  assert.ok(row.textContent.includes(exact + ' rpm'));
+  await ui.click(row);
+  assert.ok(ui.roots.get('inspector').textContent.includes(exact));
+  assert.match(ui.find('register_value').textContent, /4660 · 0x1234/);
+});

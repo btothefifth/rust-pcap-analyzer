@@ -60,7 +60,10 @@ def _text(value: Any, remaining: int) -> str:
 
 
 def _index(bundle: dict) -> set[str]:
-    if _object(bundle).get("schema") != "pcap-evidence.transaction-evidence.v1":
+    if _object(bundle).get("schema") not in (
+        "pcap-evidence.transaction-evidence.v1",
+        "pcap-evidence.transaction-evidence.v2",
+    ):
         raise InvalidEvidence("transaction bundle required")
     digest_hex(bundle.get("bundle_sha256"))
     ids = set()

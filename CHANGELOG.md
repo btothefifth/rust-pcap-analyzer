@@ -2,6 +2,9 @@
 
 ## Unreleased — workspace refactor and cleanup
 
+- Added optional [Modbus register maps](docs/product/MODBUS_TCP.md#operator-register-maps)
+  to the transaction view, product and depth commands. Wire fields keep
+  their original values and references.
 - Added [transaction evidence](docs/bundle/CONTRACT.md) and multi-packet
   field highlighting to the desktop, with independent record and replay checks.
 - `pcap-search` [searches local capture chains](docs/search/CONTRACT.md).

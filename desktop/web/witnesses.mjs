@@ -11,6 +11,7 @@ const CHECK_BASES = [
 
 export function evidenceState(value) {
   const tone = ['span', 'derived'].includes(value) ? ''
+    : value === 'interpreted' ? 'candidate'
     : ['verified', 'observed', 'paired'].includes(value) ? 'observed'
     : ['contradicted', 'conflicting'].includes(value) ? 'rejected' : 'incomplete';
   return el('span', {class: 'badge ' + tone}, value);
@@ -33,7 +34,7 @@ export function transactionPages(entries, draw, size = 8, initial = 0) {
 }
 
 // A check is all or nothing. Never keep a previous result next to new check settings.
-export function referenceChecks(bundle, references, binding) {
+export function referenceChecks(bundle, references, binding, settings) {
   const output = el('div', {'aria-live': 'polite'});
   let generation = 0;
   const choices = CHECK_BASES.map(([basis, label, hint], i) => {
@@ -60,7 +61,7 @@ export function referenceChecks(bundle, references, binding) {
     try {
       const {results} = await jobApi(binding, 'bundles/check', {
         bundle_sha256: bundle.bundle_sha256,
-        payload_bytes_omitted: bundle.payload_bytes_omitted,
+        ...settings,
         references, bases
       }, true, false, guard);
       const expected = new Set(references.flatMap(id => bases.map(b => id + '/' + b)));

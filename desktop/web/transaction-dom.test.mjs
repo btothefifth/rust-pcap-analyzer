@@ -33,7 +33,36 @@ async function selectField(ui, role, name, value) {
   }
 }
 
+async function checkOverlay({register_map, plain, mapped}) {
+  const requests = [];
+  const ui = await transactionUI((omitted, digest) => {
+    assert.equal(omitted, false);
+    requests.push(digest);
+    return (digest ? mapped : plain).bundles;
+  }, undefined, false, register_map);
+  const main = ui.roots.get('main');
+  const inspector = ui.roots.get('inspector');
+  const fields = () => walk(main).filter(n => n.className === 'tx-field').map(n => n.textContent);
+  const wire = fields();
+  assert.ok(wire.length);
+  assert.doesNotMatch(main.textContent, /pump_speed/);
+  await ui.click(ui.find('Apply register map'));
+  assert.deepEqual(fields(), wire);
+  assert.match(main.textContent, /pump_speed.*4660 rpm.*interpreted/);
+  await ui.click(ui.find('pump_speed'));
+  assert.match(inspector.textContent, /Register map selection/);
+  assert.deepEqual(ui.marks(), [['6', '12'], ['7', '34']]);
+  await selectField(ui, 'request', 'read_start_zero_based', '0xabcd');
+  assert.deepEqual(ui.marks(), [['4', 'ab'], ['5', 'cd']]);
+  await ui.click(ui.find('Remove register map'));
+  assert.deepEqual(fields(), wire);
+  assert.doesNotMatch(main.textContent, /pump_speed/);
+  assert.deepEqual(requests, [undefined, register_map.sha256, undefined]);
+  assert.equal(ui.roots.get('notice').textContent, '');
+}
+
 async function checkFixture(mode) {
+  if (mode === 'mapped') return checkOverlay(await response());
   assert.ok(['modbus', 'omitted', 'conflict', 'duplicate', 'gap'].includes(mode));
   const {bundles} = await response();
   assert.equal(bundles.length, 1);

@@ -58,7 +58,11 @@ The [transaction schema](../schemas/transaction-evidence.v1.schema.json) and
    paired request and the register ordinal. Write addresses depend on the
    request alone. An unverified boundary remains conditional. The presence
    of a write or an acknowledgment cannot establish a device effect.
-4. Interpretations are empty without a separate operator model.
+4. Without a model, v1 bundles have an empty interpretations list. With
+   [an operator register map](../product/MODBUS_TCP.md#operator-register-maps),
+   v2 adds derived readings or an explicit reason they are unavailable.
+   The original field references stay unchanged. Use the same map, capture
+   point and payload options when reproducing a bundle.
 
 Reference IDs hash the domain-separated binary format in
 `crates/bundle/src/reference/codec.rs`. A span binds the original object or

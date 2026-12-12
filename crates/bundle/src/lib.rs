@@ -2,11 +2,13 @@
 //! Transaction evidence from a bounded snapshot or a verified session export.
 mod build;
 mod fields;
+pub mod model;
 mod observed;
+mod overlay;
 pub mod reference;
 mod source;
 pub mod verify;
-pub use build::{capture, replay};
+pub use build::{capture, mapped_capture, mapped_replay, replay};
 use pcap_evidence_core::{hex, json::Json as J, sha256, Error, ErrorCode, Result};
 use reference::{Derived, Kind, Reference, References, Span};
 use std::collections::{BTreeMap, BTreeSet};

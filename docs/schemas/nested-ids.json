@@ -290,6 +290,7 @@
   "pcap-evidence.projection-manifest.v1": [],
   "pcap-evidence.range-index.v1": [],
   "pcap-evidence.register-model.v1": [],
+  "pcap-evidence.register-model.v2": [],
   "pcap-evidence.semantic-subset.v2": [],
   "pcap-evidence.session-closure.v1": [],
   "pcap-evidence.session-export-manifest.v1": [],
@@ -298,6 +299,9 @@
   "pcap-evidence.session-search.v1": [],
   "pcap-evidence.session-segment.v1": [],
   "pcap-evidence.transaction-evidence.v1": [
+    "pcap-evidence.evidence-ref.v1"
+  ],
+  "pcap-evidence.transaction-evidence.v2": [
     "pcap-evidence.evidence-ref.v1"
   ],
   "pcap-evidence.unassigned-frame.v1": []

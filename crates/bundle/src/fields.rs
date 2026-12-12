@@ -81,6 +81,7 @@ pub(super) fn collect(
     t: &Transaction,
     book: &mut Book<'_>,
     layer: &Layer,
+    groups: &mut Vec<super::overlay::Group>,
 ) -> Result<Vec<Field>> {
     let mut out = Vec::new();
     for (role, refs) in [
@@ -90,6 +91,7 @@ pub(super) fn collect(
     ] {
         for r in refs {
             let app = &a.applications()[r.application];
+            let begin = out.len();
             let mut add = |report| project(&mut out, book, layer, report, role, app.direction);
             match &app.data {
                 ApplicationData::Modbus(m) => {
@@ -99,6 +101,20 @@ pub(super) fn collect(
                         msg.role(),
                         Limits::default(),
                     )?)?;
+                    groups.push(super::overlay::Group {
+                        fields: begin..out.len(),
+                        role,
+                        direction: app.direction,
+                        unit: msg.unit(),
+                        function: msg.function(),
+                        first: msg
+                            .raw()
+                            .spans()
+                            .iter()
+                            .map(|s| s.packet.frame)
+                            .min()
+                            .ok_or_else(|| bad("message_source"))?,
+                    });
                 }
                 ApplicationData::Dnp3(d) => {
                     let msg = &d.messages()[r.message];

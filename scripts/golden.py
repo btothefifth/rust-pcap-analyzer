@@ -486,6 +486,29 @@ def collect() -> dict[str, dict]:
                     "pcap-bundle", ["check", source, "--request", str(request)], scrub
                 )
 
+        model = "crates/bundle/tests/fixtures/fc23-map.json"
+        source = "fixtures/semantics/modbus_fc23_split.pcap"
+        cases["register/model"] = run("pcap-bundle", ["validate-map", model], scrub)
+        cases["register/overlay"] = run(
+            "pcap-bundle", ["build", source, "--register-map", model], scrub
+        )
+        for mapped in [False, True]:
+            output = scratch / "register-overlay"
+            args = ["analyze", source]
+            if mapped:
+                output.mkdir()
+                args += [
+                    "--register-map",
+                    model,
+                    "--interpretations",
+                    str(output / "interpretations.json"),
+                ]
+            tag = "mapped" if mapped else "plain"
+            cases["register/product/" + tag] = run("pcap-product", args, scrub, output)
+        assert (
+            cases["register/product/plain"]["stdout"] == cases["register/product/mapped"]["stdout"]
+        )
+
         for capture in core + history:
             name = case_name(capture)
             root = scratch / "index" / name
@@ -1154,6 +1177,7 @@ def main() -> int:
             "pcap-index",
             "pcap-session",
             "pcap-search",
+            "pcap-bundle",
         )
         if not (binary_dir() / b).exists()
     ]

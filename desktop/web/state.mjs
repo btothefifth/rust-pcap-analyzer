@@ -11,6 +11,8 @@ export const S = {
   statusRequest: null, // the status read in flight, shared by the callers that asked for it
   view: 'Overview',
   bundleAvailable: false,
+  registerMap: null, // capture point and file digest, supplied only by the launcher
+  applyMap: false, // opt in separately for each selected run
   transactionMode: null, // 'fields' or 'events' after an explicit choice for this run
   transactionIndex: 0,
   omitPayload: false,

@@ -25,9 +25,69 @@ function fieldValue(value) {
   return typeof value === 'object' ? JSON.stringify(value) : String(value);
 }
 
-function transactionDetail(bundle, binding, selected) {
+// Keep wire values separate from the operator's overlay. The engine supplies
+// exact decimal/rational strings, ordered bits and the reason for its choice.
+function registerOverlay(bundle, byReference, pick, settings) {
+  if (bundle.protocol !== 'modbus') {
+    return el('small', {}, 'Register maps apply to Modbus transactions only.');
+  }
+  if (!settings.register_map_sha256) {
+    return el('small', {}, S.registerMap
+      ? 'Register map off. Apply it to interpret the decoded registers.'
+      : 'No register map is configured for this workspace.');
+  }
+  if (!bundle.interpretations.length) {
+    return el('small', {}, 'No register interpretations for this transaction.');
+  }
+  const rows = transactionPages(bundle.interpretations, item => {
+    const location = [item.role, item.space, item.address ?? 'address unknown'].join(' · ');
+    const name = item.name ?? 'Register';
+    const reading = item.status === 'interpreted' && item.value !== null
+      ? [item.value, item.unit].filter(v => v !== null && v !== '').join(' ')
+      : item.reason;
+    const spans = new Set();
+    for (const id of item.field_references) {
+      const field = byReference.get(id);
+      if (!field) throw Error('Map input absent from this transaction');
+      for (const span of field.witnesses) spans.add(span);
+    }
+    const label = [item.map_id, item.version].filter(v => v != null).join(' · ');
+    return pick([
+      el('span', {}, el('small', {}, location), el('strong', {}, name)),
+      el('span', {}, el('code', {}, reading), el('small', {}, label)),
+      evidenceState(item.status)
+    ], {
+      title: name, status: item.status, reference: item.reference, spans: [...spans],
+      note: el('span', {}, location, el('strong', {class: 'tx-reading'}, reading)),
+      interpretation: item
+    }, 'tx-field tx-interpretation');
+  });
+  return el('div', {}, el('small', {},
+    'Zero-based addresses. Engineering values depend on the selected map and do not establish equipment state.'), rows);
+}
+
+function mapSelection(item) {
+  const details = {
+    'Reason': item.reason,
+    'Raw bits': item.raw_bits,
+    'Conversion': item.conversion,
+    'Map ID': item.map_id,
+    'Version': item.version,
+    'Map SHA-256': item.map_sha256,
+    'Matched scope': item.matched_scope,
+    'Request (Unix ns)': item.request_unix_ns
+  };
+  if (item.role === 'response') {
+    details['Response (Unix ns)'] = item.response_unix_ns;
+    if (item.response_version != null) details['Response version'] = item.response_version;
+  }
+  return el('section', {class: 'block'}, el('h3', {}, 'Register map selection'), facts(details));
+}
+
+function transactionDetail(bundle, binding, selected, settings) {
   const {resolve, witnesses} = witnessIndex(bundle);
   const inspector = $('#inspector');
+  const byReference = new Map(bundle.fields.map(field => [field.reference, field]));
   const obs = bundle.observations;
   const pair = bundle.pairing;
   let active;
@@ -55,21 +115,24 @@ function transactionDetail(bundle, binding, selected) {
     } else if (status === 'missing') {
       detail.append(el('p', {class: 'tx-note'}, 'Sequence gap. No captured bytes cover this range.'));
     }
+    if (subject.interpretation) detail.append(mapSelection(subject.interpretation));
     if (reference) {
       const ref = resolve(reference);
       const inputs = transactionPages(ref.inputs ?? [], (id, i) => {
         const source = resolve(id);
-        const label = source.type === 'span' ? 'Frame ' + source.frame : source.kind;
+        const field = byReference.get(id);
+        const label = source.type === 'span' ? 'Frame ' + source.frame : field?.name ?? source.kind;
         return button('Input ' + (i + 1) + ' · ' + label, () => {
           requireBinding(current);
-          show({title: label, status: source.type, reference: id,
-            note: source.sha256, spans: source.type === 'span' ? [id] : []});
+          show({title: label, status: field?.status ?? source.type, reference: id,
+            note: field ? field.role + ' · ' + fieldValue(field.value) : source.sha256,
+            spans: field?.witnesses ?? (source.type === 'span' ? [id] : [])});
         }, {class: 'relation', title: id});
       });
       detail.append(el('details', {class: 'block'}, el('summary', {}, 'Reference & inputs'),
         inputs, jsonPreview(ref)));
     }
-    if (cited.length) detail.append(referenceChecks(bundle, cited, current));
+    if (cited.length) detail.append(referenceChecks(bundle, cited, current, settings));
     inspector.scrollTop = 0;
     if (scroll && globalThis.matchMedia?.('(max-width: 900px)').matches) {
       inspector.setAttribute('tabindex', '-1');
@@ -130,7 +193,18 @@ function transactionDetail(bundle, binding, selected) {
   const pairing = pick([el('span', {}, pair.reason), evidenceState(pair.status)], {
     title: 'Transaction pairing', status: pair.status, note: pair.reason, reference: pair.reference
   }, 'tx-pair');
-  const content = el('div', {class: 'tx-detail'},
+  const overlay = layer('04', 'Interpretations', registerOverlay(bundle, byReference, pick, settings));
+  const items = bundle.interpretations;
+  const interpreted = items.filter(item => item.status === 'interpreted').length;
+  const jump = settings.register_map_sha256 && items.length
+    ? button(`${interpreted} interpreted · ${items.length - interpreted} unavailable ↓`, () => {
+        requireBinding(binding);
+        overlay.setAttribute('tabindex', '-1');
+        overlay.focus({preventScroll: true});
+        overlay.scrollIntoView({block: 'start'});
+      }, {class: 'tx-jump'})
+    : null;
+  const content = el('div', {class: 'tx-detail'}, jump,
     el('details', {class: 'tx-origin'},
       el('summary', {}, 'Selection · ', bundle.bundle_sha256.slice(0, 16), '… · ',
         bundle.payload_bytes_omitted ? 'Payload bytes omitted' : 'Packet bytes included'),
@@ -142,9 +216,7 @@ function transactionDetail(bundle, binding, selected) {
       !bundle.fields.length ? el('small', {}, 'No decoded fields in this transaction.') : null),
     layer('03', 'Transaction pairing', pairing,
       pair.boundaries.length ? el('small', {}, 'Limiting boundaries · ', pair.boundaries.join(', ')) : null),
-    layer('04', 'Interpretations', bundle.interpretations.length
-      ? transactionPages(bundle.interpretations, value => jsonPreview(value))
-      : el('small', {}, 'No register map interpretation is attached.')));
+    overlay);
   show(initial.subject, initial.control);
   return content;
 }
@@ -158,6 +230,22 @@ export async function transactions(main, binding, tools, redraw) {
     S.omitPayload = !omitted;
     return redraw();
   }));
+  // Pin the exact file chosen for this render on every follow-up check too.
+  const settings = {payload_bytes_omitted: omitted};
+  const map = S.registerMap;
+  if (map) {
+    const enabled = S.applyMap;
+    if (enabled) settings.register_map_sha256 = map.sha256;
+    const toggle = button(enabled ? 'Remove register map' : 'Apply register map', () => {
+      requireBinding(binding);
+      S.applyMap = !enabled;
+      return redraw();
+    }, {'aria-pressed': String(enabled)});
+    main.append(el('div', {class: 'tx-map'},
+      el('details', {}, el('summary', {}, 'Modbus register map · ', enabled ? 'On' : 'Off',
+        ' · ', map.capture_point),
+        facts({'Capture point': map.capture_point, 'File SHA-256': map.sha256})), toggle));
+  }
   if (omitted) {
     main.append(el('p', {class: 'tx-note tx-caution'},
       'Payload bytes omitted. Decoded values, addresses, timing and hashes can still identify traffic.'));
@@ -166,7 +254,7 @@ export async function transactions(main, binding, tools, redraw) {
   main.append(pending);
   let data;
   try {
-    data = await jobApi(binding, 'bundles', {payload_bytes_omitted: omitted}, true);
+    data = await jobApi(binding, 'bundles', settings, true);
   } catch (error) {
     requireBinding(binding);
     pending.textContent = 'No transaction evidence loaded. ' + error.message;
@@ -196,7 +284,7 @@ export async function transactions(main, binding, tools, redraw) {
     next.disabled = index === bundles.length - 1;
     body.replaceChildren();
     $('#inspector').replaceChildren();
-    body.append(transactionDetail(bundles[index], binding, () => selection === revision));
+    body.append(transactionDetail(bundles[index], binding, () => selection === revision, settings));
   }
   const prev = button('←', () => select(options.selectedIndex - 1), {'aria-label': 'Previous transaction'});
   const next = button('→', () => select(options.selectedIndex + 1), {'aria-label': 'Next transaction'});

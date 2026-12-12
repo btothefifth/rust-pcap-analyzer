@@ -258,6 +258,38 @@ MUTANTS = [
         "replay",
         "rotated_field_witnesses_are_original_records_and_bases_are_independent",
     ),
+    (
+        "crates/bundle/src/overlay.rs",
+        "left != base || right != limit",
+        "left != base && right != limit",
+        "pcap-evidence-bundle",
+        "application",
+        "partially_observed_scalars_on_both_edges_leave_the_inner_field_intact",
+    ),
+    (
+        "crates/bundle/src/overlay.rs",
+        "paired.and_then(|g| g.instant(book))",
+        "group.instant(book)",
+        "pcap-evidence-bundle",
+        "application",
+        "split_adus_use_first_contributing_frames_even_when_the_value_arrives_after_expiry",
+    ),
+    (
+        "crates/bundle/src/overlay.rs",
+        "self.group.function == 4",
+        "self.group.function == 3",
+        "pcap-evidence-bundle",
+        "application",
+        "holding_and_input_reads_at_the_same_address_select_distinct_fields",
+    ),
+    (
+        "crates/bundle/src/model.rs",
+        "start <= t && t < end",
+        "start <= t && t <= end",
+        "pcap-evidence-bundle",
+        "application",
+        "exact_response_boundary_distinguishes_a_gap_from_an_adjacent_version",
+    ),
 ]
 
 

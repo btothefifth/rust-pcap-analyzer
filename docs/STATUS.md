@@ -43,6 +43,8 @@ Checked by `python3 scripts/check.py full` on the current tree (see
   rebuild a late suffix without changing the earlier revision.
 - **Transaction evidence** ([`pcap-bundle`](bundle/CONTRACT.md)). Inspect Modbus
   and DNP3 fields, conflicts and pairing decisions in the desktop or CLI.
+  Optional [Modbus register maps](product/MODBUS_TCP.md#operator-register-maps)
+  add readings with explicit device scope, validity and source references.
 - **Local session search** ([`pcap-search`](search/CONTRACT.md)). The native
   catalog publishes atomic views of committed rotations, verifies source
   migrations and keeps historical packet exports available after compaction.

@@ -31,18 +31,24 @@ fn bad(message: &'static str) -> Error {
 
 impl<'a> Receipt<'a> {
     pub fn parse(text: &'a str) -> Result<Self> {
-        Self::parse_object(text, None)
+        Self::parse_object(text, None, usize::MAX)
     }
 
     pub fn declaration(text: &'a str, max_values: usize) -> Result<Self> {
-        Self::parse_object(text, Some(max_values))
+        Self::declaration_with_width(text, max_values, 5)
     }
 
-    fn parse_object(text: &'a str, remaining: Option<usize>) -> Result<Self> {
+    /// Bound the duplicate-key scan independently of the declaration size.
+    pub fn declaration_with_width(text: &'a str, max_values: usize, width: usize) -> Result<Self> {
+        Self::parse_object(text, Some(max_values), width.min(32))
+    }
+
+    fn parse_object(text: &'a str, remaining: Option<usize>, width: usize) -> Result<Self> {
         let mut p = Parser {
             bytes: text.as_bytes(),
             at: 0,
             remaining,
+            width,
         };
         p.whitespace();
         if p.peek() != Some(b'{') {
@@ -120,6 +126,7 @@ struct Parser<'b> {
     bytes: &'b [u8],
     at: usize,
     remaining: Option<usize>,
+    width: usize,
 }
 
 impl Parser<'_> {
@@ -165,7 +172,7 @@ impl Parser<'_> {
                 } else {
                     loop {
                         // Cap the duplicate check before scanning an arbitrary object.
-                        if self.remaining.is_some() && members.len() == 5 {
+                        if members.len() >= self.width {
                             return Err(bad("too many declaration fields"));
                         }
                         self.whitespace();

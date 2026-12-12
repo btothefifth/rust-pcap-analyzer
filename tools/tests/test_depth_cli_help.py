@@ -24,7 +24,7 @@ class DepthCliHelpTests(unittest.TestCase):
         help_detail = source[start:end]
         self.assertEqual(
             hashlib.sha256(help_detail.encode("utf-8")).hexdigest(),
-            "0458ef6b63898c134b1b667863f586d815cf7f28e27e5a7949881e587687ef3c",
+            "a9f7609514b3f5d386f91bd343b3d66956a0ddc5d43b1fc27e1bd9e0152aed40",
         )
         for selector in (
             "bgp query STORE",

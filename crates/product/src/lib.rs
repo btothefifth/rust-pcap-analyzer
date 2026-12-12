@@ -4,6 +4,7 @@
 pub mod deep;
 pub mod layer;
 pub mod output;
+pub mod overlay;
 pub mod protocols;
 pub mod registry;
 #[cfg(feature = "binary")]

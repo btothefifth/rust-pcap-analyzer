@@ -109,6 +109,8 @@ class Manager:
         disk_budget=10 * 1024**3,
         *,
         bundle_engine=None,
+        register_map=None,
+        capture_point=None,
     ):
         self.capture_root = Path(capture_root).resolve(strict=True)
         self.workspace = Path(workspace).resolve()
@@ -119,6 +121,7 @@ class Manager:
         self.engine = Path(engine).resolve(strict=True) if engine else None
         self.tshark = Path(tshark).resolve(strict=True) if tshark else None
         self.bundle_engine = transactions.configure(self.engine, bundle_engine)
+        self.register_map = transactions.configure_map(register_map, capture_point)
         self.disk_budget = disk_budget
         self.children = {}
         self.claims = {}
@@ -507,7 +510,9 @@ class Manager:
     def transactions(self, job, data, *, check):
         if self.bundle_engine is None:
             raise ValueError("bundle engine not configured")
-        omitted, request = transactions.request(data, check=check)
+        omitted, selected, request = transactions.request(
+            data, check=check, register_map=self.register_map
+        )
         self._await_terminal_exit(job)
         if not self.research_lock.acquire(blocking=False):
             raise ValueError("research job already running")
@@ -521,12 +526,16 @@ class Manager:
                 claim = self.budget.reserve(path, len(request or b""), entries=int(check))
             try:
                 if not check:
-                    return transactions.run(self.bundle_engine, source, status, omitted, None)
+                    return transactions.run(
+                        self.bundle_engine, source, status, omitted, None, selected
+                    )
                 fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
                 try:
                     with os.fdopen(fd, "wb") as out:
                         out.write(request)
-                    return transactions.run(self.bundle_engine, source, status, omitted, path)
+                    return transactions.run(
+                        self.bundle_engine, source, status, omitted, path, selected
+                    )
                 finally:
                     path.unlink(missing_ok=True)
             finally:
@@ -780,6 +789,7 @@ class Handler(BaseHTTPRequestHandler):
             return {
                 "engine_available": m.engine is not None,
                 "bundle_available": m.bundle_engine is not None,
+                "register_map": m.register_map.public() if m.register_map else None,
                 "tshark_available": m.tshark is not None,
                 "modes": ["container", "rust"],
                 "root_label": m.capture_root.name,
@@ -864,6 +874,12 @@ def main():
     p.add_argument(
         "--bundle-engine", type=Path, help="pcap-bundle executable (default beside --engine)"
     )
+    p.add_argument(
+        "--register-map",
+        type=Path,
+        help="operator map offered for explicit selection in the transaction view",
+    )
+    p.add_argument("--capture-point", help="observation point for --register-map (default local)")
     p.add_argument("--tshark", type=Path)
     p.add_argument("--port", type=int, default=0)
     p.add_argument("--disk-budget", type=int, default=10 * 1024**3)
@@ -877,6 +893,8 @@ def main():
         a.tshark,
         a.disk_budget,
         bundle_engine=a.bundle_engine,
+        register_map=a.register_map,
+        capture_point=a.capture_point,
     )
     server = Server(("127.0.0.1", a.port), m)
     print(server.origin + "/#token=" + server.token, flush=True)
