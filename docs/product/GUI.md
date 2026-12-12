@@ -79,8 +79,8 @@ processes, SQLite, source-byte inspection and bundle exports.
 `desktop/web/model.test.mjs` tests exact integer and time handling and
 virtual-range arithmetic. `desktop/web/app.test.mjs` drives the controller with
 small DOM and transport doubles for two-job request races and two-page receipt
-navigation. No test runs a real browser, so layout and browser-to-server
-behaviour are not covered.
+navigation. The optional [investigation test](INVESTIGATOR.md) drives
+headless Chrome against the local server and checks narrow-screen layout.
 
 No Tauri wrapper, signed installer, native file association, full platform keyboard/
 accessibility certification, or shipped Windows/Linux desktop package is claimed.

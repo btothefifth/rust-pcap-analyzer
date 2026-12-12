@@ -80,6 +80,62 @@ and checks every highlighted byte against the fixture's expected answers.
 This exercises synthetic local captures and the web controller. Browser
 layout and external services are outside the test.
 
+## Compare observations in the desktop
+
+Open **Investigator**. Give each standalone file a distinct **Capture point**
+when comparing the same traffic from several locations. A chain supplies its
+own name. Use **Refresh snapshot** after importing. Leave **Register map**
+blank to keep the current map, or enter a path under the capture directory.
+
+- **Saved observations and evidence exports** reads [saved Arkime or Zeek
+  records](INTEROP.md). To map a sensor, supply its exact external name and
+  pick a local point. An unmapped observation cannot establish a link.
+  Choose **Check candidate** to verify the link and export manifest, then
+  **Open local session** or **Export this session**. Structured exports retain
+  coverage and links. CSV contains a small set of session fields. Select the
+  original format and provide the digest to read an export again.
+- **Compare capture points** runs a pairwise [sensor comparison](SENSORS.md)
+  with exact network scope and up to 16 candidates. The reference point is
+  the first selection. Leave the clocks empty to see unresolved timing, or
+  supply a JSON array of clock models, including one for the reference.
+  Other point combinations, scope mappings and candidate limits are available
+  in the CLI. Reopen a comparison by its version digest under the same snapshot.
+- **Compare Modbus behavior** uses [four rules](BASELINES.md). Supply a named
+  point, two adjoining windows and a bin width. All times are Unix nanoseconds
+  and each end is exclusive. The default rate rule compares against twice the
+  covered peak. A custom rules document overrides the form. Keep the run
+  digest to reopen or compare results. An alert links to the contributing
+  sessions. To review it, save a case with a citation to the first contributing
+  transaction, or enter the digest of an existing case that cites this alert.
+  The checkbox authorizes saving captured bytes to the local case. Each
+  review creates a new revision and preserves the prior one.
+
+Saved files are relative to the workspace. Results are paged for display.
+A snapshot refresh clears the tools. **Cancel task** applies to the active
+request and may arrive after publication. The loopback server limits bodies
+to 8 MiB. It sets an output limit of 8 MiB for runs and exports and reserves
+1 KiB of that allowance for the import receipt. The baseline limit is part
+of the run identity. Use the same limits when comparing a CLI run.
+
+## Check the loopback workflow in Chrome
+
+The optional browser test needs the built debug binaries, Node.js and a
+locally installed Playwright package available to Node. Use the Chromium
+build installed for Playwright or set `CHROME_BIN` to an existing Chrome
+executable. The test does not install dependencies.
+
+```bash
+python3 -B -m scripts.test_browser
+```
+
+The test starts an authenticated loopback server with a 512 MiB workspace
+budget. It drives a disposable headless profile on synthetic inputs, checks
+clock uncertainty and modeled time, opens the local evidence, compares
+baseline runs, saves and revises an alert case, and reads back an evidence
+export. It also checks the narrow layout for horizontal page overflow.
+The browser blocks page requests outside this server. No deployed backend
+or operator data is required.
+
 ## Workspace lifetime and limits
 
 `init` creates an empty offline workspace. The CLI and HTTP server share a

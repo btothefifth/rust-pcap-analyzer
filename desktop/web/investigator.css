@@ -344,3 +344,39 @@
 .pt-band[data-break="true"] {
   border-color: var(--amber);
 }
+
+.ws-tool fieldset {
+  min-width: 0;
+  margin: 0;
+  border: 0;
+  padding: 0;
+}
+
+.ws-tool textarea {
+  box-sizing: border-box;
+  display: block;
+  width: 100%;
+  padding: 8px;
+  resize: vertical;
+  color: var(--text);
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  font: 12px monospace;
+}
+
+.ws-detail {
+  margin: 10px 0;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--panel2);
+}
+
+.ws-tool [role=status] {
+  color: var(--muted);
+}
+
+.ws-tool button[hidden] {
+  display: none;
+}

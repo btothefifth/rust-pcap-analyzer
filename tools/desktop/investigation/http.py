@@ -10,6 +10,7 @@ from ..workspace import Workspace
 from .common import BINARIES, Problem
 
 PREFIX = "/api/workspace/"
+HTTP_BYTES = 8 << 20
 OPERATIONS = frozenset(
     (
         "status",
@@ -20,7 +21,13 @@ OPERATIONS = frozenset(
         "quality",
         "question",
         "question-preview",
+        "correlate-sensors",
         "sensor-correlation",
+        "baseline-run",
+        "baseline-review",
+        "case-export",
+        "import-observations",
+        "evidence-export",
         "baseline-open",
         "baseline-diff",
         "resolve-evidence-link",
@@ -65,6 +72,31 @@ class Endpoint:
     def call(self, operation, request):
         if operation not in OPERATIONS:
             raise Problem("invalid_operation", "request", "check_request")
+        if operation in (
+            "import-observations",
+            "correlate-sensors",
+            "baseline-run",
+            "evidence-export",
+        ):
+            # Leave space for the import receipt’s path and digest before publication.
+            bound = HTTP_BYTES - (1024 if operation == "import-observations" else 0)
+            limits = request.get("limits", {})
+            if not isinstance(limits, dict) or type(limits.get("output_bytes", bound)) is not int:
+                raise Problem("invalid_request", "limits", "check_request")
+            output = min(bound, limits.get("output_bytes", bound))
+            request = dict(request, limits=dict(limits, output_bytes=output))
+        if operation == "case-export":
+            # The browser may pin one baseline citation, never arbitrary attachment paths.
+            items = request.get("selections")
+            if (
+                request.keys() != {"snapshot", "selections", "include_raw_bytes"}
+                or not isinstance(items, list)
+                or len(items) != 1
+                or not isinstance(items[0], dict)
+                or items[0].keys() != {"link", "bundle_sha256", "baseline"}
+                or not isinstance(items[0]["baseline"], dict)
+            ):
+                raise Problem("invalid_request", "baseline_case", "check_request")
         if self.bin_dir is None:
             raise Problem("workspace_unavailable", "engine", "configure_engine")
         with self.idle:
@@ -81,7 +113,10 @@ class Endpoint:
             self.active += 1
         # The service owns operation admission, including concurrent cancellation.
         try:
-            return self.service.call(operation, request)
+            result = self.service.call(operation, request)
+            if operation in ("evidence-export", "case-export"):
+                return dict(result, snapshot=request["snapshot"])
+            return result
         finally:
             with self.idle:
                 self.active -= 1

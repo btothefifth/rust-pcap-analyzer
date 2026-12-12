@@ -59,8 +59,11 @@ The export receipt's `file` is relative to the workspace. It also gives the
 file digest, format and row count. The reader checks this digest and the
 ordered row digest before returning the decoded document. The guarded
 loopback routes `/api/workspace/resolve-evidence-link` and
-`/api/workspace/read-evidence-export` take the same requests. Use the CLI
-to import external files and publish exports.
+`/api/workspace/read-evidence-export` take the same requests. The
+[desktop](INVESTIGATOR.md#compare-observations-in-the-desktop) also exposes
+`import-observations` and `evidence-export`. Its forms support one external
+sensor mapping at a time. Use the CLI for detailed interface mappings and
+custom CSV field lists.
 
 ## Input contracts
 

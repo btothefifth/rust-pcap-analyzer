@@ -1,0 +1,128 @@
+// Run via python3 -B -m scripts.test_browser. The token never appears in process arguments.
+const {chromium} = require('playwright');
+const assert = require('node:assert/strict');
+const {readFileSync} = require('node:fs');
+
+async function exercise(browser, {origin, token}) {
+  const page = await browser.newPage({viewport: {width: 1440, height: 940}, serviceWorkers: 'block'});
+  const failures = [];
+  page.on('pageerror', error => failures.push(error.message));
+  page.on('response', response => {
+    if (!response.ok()) failures.push([response.status(), new URL(response.url()).pathname]);
+  });
+  await page.route('**/*', route => {
+    if (new URL(route.request().url()).origin === origin) return route.continue();
+    failures.push('Unexpected non-local request');
+    return route.abort();
+  });
+  page.setDefaultTimeout(10000);
+  const click = (area, name) => area.getByRole('button', {name, exact: true}).click();
+  const contains = (area, text) => area.getByText(text, {exact: false}).filter({visible: true}).first().waitFor({state: 'visible'});
+  const panel = async selector => {
+    const el = page.locator(selector);
+    await el.locator(':scope > summary').click();
+    return el;
+  };
+  try {
+    await page.goto(origin + '/#token=' + token);
+    await page.locator('#nav button[data-view=Investigator]').click();
+    for (const point of ['local', 'relay']) {
+      await page.locator('#ws-path').fill('sample.pcapng');
+      await page.locator('#ws-point').fill(point);
+      await click(page, 'Import');
+      await page.waitForFunction(() => document.querySelector('#ws-point').value === '');
+      await contains(page, 'Import verified');
+    }
+    await page.locator('#ws-map').fill('map.json');
+    await click(page, 'Refresh snapshot');
+    await contains(page, 'Snapshot ready');
+    const sensors = await panel('#ws-sensors');
+    await click(sensors, 'Compare points');
+    await contains(sensors, 'clock_unknown');
+    const pin = await sensors.getByLabel('Saved comparison').inputValue();
+    assert.match(pin, /^[0-9a-f]{64}$/);
+    const reference = (await sensors.getByLabel('Reference point').locator('option:checked').textContent()).split(' · ')[0];
+    const clocks = ['local', 'relay'].map(capture_point => ({
+      schema: 'pcap-evidence.clock-model.v1', capture_point, reference,
+      intervals: [{start_ns: '1699999990000000000', end_ns: '1700000010000000000',
+        offset_ns: '0', uncertainty_ns: '0', basis: 'Synthetic fixture clock'}]
+    }));
+    await sensors.getByLabel('Clock models').fill(JSON.stringify(clocks));
+    await click(sensors, 'Compare points');
+    await contains(sensors, 'Clock model applied');
+    assert.notEqual(await sensors.getByLabel('Saved comparison').inputValue(), pin);
+    await sensors.getByLabel('Saved comparison').fill(pin);
+    await click(sensors, 'Open comparison');
+    await contains(sensors, 'clock_unknown');
+    await sensors.getByRole('button', {name: 'Open session at local'}).first().click();
+    await contains(page, 'Session evidence');
+
+    const baseline = await panel('#ws-baselines');
+    await baseline.getByLabel('Capture point').selectOption('local');
+    await baseline.getByLabel('Baseline start').fill('1700000000000000000');
+    await baseline.getByLabel('Comparison start').fill('1700000004000000000');
+    await baseline.getByLabel('Exclusive end').fill('1700000005000000000');
+    await click(baseline, 'Run baseline');
+    await contains(baseline, 'write_rate_above_threshold');
+    const run = await baseline.getByLabel('Selected run').inputValue();
+    assert.match(run, /^[0-9a-f]{64}$/);
+    const alert = baseline.locator('article').filter({hasText: 'write_rate_above_threshold'}).first();
+    await alert.getByText('Review this alert in a case').click();
+    await click(alert, 'Save alert case');
+    await contains(baseline, 'Confirm that the case may include captured bytes');
+    await alert.getByLabel('Include sensitive packet bytes').check();
+    await click(alert, 'Save alert case');
+    await contains(alert, 'Case saved');
+    const original = await alert.getByLabel('Citing case').inputValue();
+    await alert.getByLabel('Review label').selectOption('useful');
+    await click(alert, 'Save review');
+    await contains(alert, 'Review saved');
+    assert.notEqual(await alert.getByLabel('Citing case').inputValue(), original);
+    await baseline.getByLabel('Earlier run').fill(run);
+    await click(baseline, 'Compare runs');
+    await contains(baseline, 'Changed inputs');
+    assert.equal(await baseline.locator('dd').last().textContent(), '0');
+
+    await baseline.getByLabel('Comparison start').fill('1700000003000000000');
+    await baseline.getByLabel('Exclusive end').fill('1700000004000000000');
+    await click(baseline, 'Run baseline');
+    await contains(baseline, 'Covered baseline bins');
+    assert.notEqual(await baseline.getByLabel('Selected run').inputValue(), run);
+    await click(baseline, 'Compare runs');
+    await contains(baseline, 'removed');
+    await baseline.getByLabel('Selected run').fill(run);
+    await click(baseline, 'Open selected run');
+    await contains(baseline, 'write_rate_above_threshold');
+
+    const saved = await panel('#ws-observations');
+    await saved.getByLabel('Path under capture directory').fill('saved.ndjson');
+    await saved.getByLabel('External sensor name').fill('tap');
+    await saved.getByLabel('Local capture point').selectOption('local');
+    await click(saved, 'Import observations');
+    await contains(saved, 'Record 1 · linked');
+    await click(saved, 'Check candidate');
+    await click(saved, 'Open local session');
+    await click(saved, 'Export this session');
+    await contains(saved, 'Rows written');
+    await click(saved, 'Read saved export');
+    await contains(saved, 'Rows verified');
+    await page.setViewportSize({width: 390, height: 844});
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
+    assert.deepEqual(failures, []);
+  } catch (e) {
+    console.error('Workspace response', await page.locator('#notice,.ws-message,.ws-error').allTextContents(), failures);
+    throw e;
+  }
+}
+
+(async () => {
+  const source = JSON.parse(readFileSync(0, 'utf8'));
+  const browser = await chromium.launch({executablePath: process.env.CHROME_BIN,
+    args: ['--disable-background-networking', '--disable-extensions']});
+  try {
+    await exercise(browser, source);
+    console.log('Passed investigator loopback test in Chrome', browser.version());
+  } finally {
+    await browser.close();
+  }
+})().catch(error => { console.error(error.message.split('#token=')[0]); process.exitCode = 1; });
