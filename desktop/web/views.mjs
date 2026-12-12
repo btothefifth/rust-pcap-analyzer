@@ -1,6 +1,9 @@
 // The navigation rail, and the dispatch from the selected view to the module that draws it.
 import {S, beginInspection, jobBinding, requireBinding} from './state.mjs';
-import {$, button, el, panel} from './ui.mjs';
+import {$, button, el, notice, panel} from './ui.mjs';
+import {icon} from './icons.mjs';
+import {library} from './library.mjs';
+import {packetExplorer} from './packets.mjs';
 import {poll} from './jobs.mjs';
 import {overview} from './overview.mjs';
 import {eventTable} from './events.mjs';
@@ -13,28 +16,30 @@ import {investigator} from './investigator.mjs';
 // Views in rail order, each with its icon. A view that `render` does not name is an event
 // table; see events.mjs.
 const VIEWS = [
-  ['Investigator', '⌕'],
-  ['Overview', '◈'],
-  ['Packets & events', '▤'],
-  ['Flows & sessions', '⇄'],
-  ['Protocols', '◇'],
-  ['Transactions', '⇌'],
-  ['Timeline', '▥'],
-  ['Issues', '⚑'],
-  ['Research', '⌕'],
-  ['Case catalog', '▧']
+  ['Capture library', 'library'],
+  ['Packet inspector', 'packets'],
+  ['Overview', 'overview'],
+  ['Packets & events', 'events'],
+  ['Flows & sessions', 'sessions'],
+  ['Protocols', 'protocols'],
+  ['Transactions', 'transactions'],
+  ['Timeline', 'timeline'],
+  ['Issues', 'issues'],
+  ['Investigator', 'search'],
+  ['Research', 'research'],
+  ['Case catalog', 'catalog']
 ];
 const navButtons = new Map(); // view name → its button in the rail
 
 export function buildNav() {
-  for (const [name, icon] of VIEWS) {
+  for (const [name, glyph] of VIEWS) {
     const open = async () => {
       S.view = name;
       S.after = '0';
       S.history = [];
       await render();
     };
-    const b = button([el('span', {}, icon), name], open, {'data-view': name});
+    const b = button([icon(glyph), name], open, {'data-view': name});
     navButtons.set(name, b);
     $('#nav').append(b);
   }
@@ -62,6 +67,11 @@ export async function render() {
     beginInspection();
     $('#inspector').replaceChildren();
   }
+  if (S.view === 'Capture library') {
+    if (S.job) notice('Select a file from your local capture directory.');
+    library(main, binding);
+    return;
+  }
   if (S.view === 'Investigator') {
     await investigator(main, binding);
     return;
@@ -71,32 +81,19 @@ export async function render() {
     return;
   }
   if (!S.job) {
-    main.append(
-      panel('Begin an investigation', 'OFFLINE • LOCAL'),
-      el(
-        'p',
-        {class: 'empty'},
-        'Open a capture to explore indexed observations, inspect exact source bytes, or ' +
-          'compare independently attributed parser interpretations. Build the Rust product ' +
-          'for protocol analysis; container-only inspection is available without it.'
-      ),
-      el(
-        'div',
-        {class: 'provenance-path'},
-        el('b', {}, 'Immutable capture'),
-        '→',
-        'Packets',
-        '→',
-        'Reconstruction',
-        '→',
-        'Messages',
-        '→',
-        'Transactions'
-      )
-    );
+    main.append(panel('No capture selected', 'LOCAL WORKSPACE'),
+      el('div', {class: 'empty'}, 'Select a saved run or ',
+        button('Open the capture library', () => {
+          S.view = 'Capture library';
+          return render();
+        })));
     return;
   }
   await poll(binding);
+  if (S.view === 'Packet inspector') {
+    await packetExplorer(main, binding, render);
+    return;
+  }
   if (S.view === 'Overview') {
     await overview(main, binding);
     return;

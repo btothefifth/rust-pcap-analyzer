@@ -25,7 +25,7 @@ export function el(tag, attrs = {}, ...children) {
 
 // A button whose handler reports a failure in the notice line instead of throwing.
 export const button = (name, fn, attrs = {}) =>
-  el('button', {...attrs, onClick: () => safe(fn)}, name);
+  el('button', {type: 'button', ...attrs, onClick: () => safe(fn)}, name);
 
 export function notice(text, error = false) {
   $('#notice').textContent = text;

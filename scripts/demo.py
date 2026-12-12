@@ -4,6 +4,7 @@ import argparse
 import json
 import os
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -54,16 +55,36 @@ def options(description, qualification=False):
     return parser.parse_args()
 
 
+def reparse_point(info):
+    return bool(getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT)
+
+
+def portable_usage(roots):
+    """Count logical and reported allocated bytes without following links or junctions."""
+    pending = list(roots)
+    used = 0
+    while pending:
+        path = pending.pop()
+        info = path.lstat()
+        used += max(info.st_size, getattr(info, "st_blocks", 0) * 512)
+        if stat.S_ISDIR(info.st_mode) and not reparse_point(info):
+            pending.extend(path.iterdir())
+    return used
+
+
 def preflight(binary, temporary, external, *, reserve=MIGRATION_SCRATCH_RESERVE):
     require(external >= 0, "invalid_budget", "external-bytes")
     roots = [ROOT]
     target = binary.resolve(strict=True).parent
     if target != ROOT and ROOT not in target.parents:
         roots.append(target)
-    used = external
-    for flags in ("-sb", "-sB1"):
-        output = subprocess.check_output(["du", flags, *roots], timeout=60)
-        used = max(used, external + sum(int(row.split()[0]) for row in output.splitlines()))
+    if sys.platform == "linux":
+        used = external
+        for flags in ("-sb", "-sB1"):
+            output = subprocess.check_output(["du", flags, *roots], timeout=60)
+            used = max(used, external + sum(int(row.split()[0]) for row in output.splitlines()))
+    else:
+        used = external + portable_usage(roots)
     require(used + reserve < DISK_CEILING, "disk_budget", "project")
     require(shutil.disk_usage(temporary).free > reserve, "disk_budget", "temporary")
     return used

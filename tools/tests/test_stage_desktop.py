@@ -8,13 +8,32 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from scripts import stage_desktop
+from scripts import demo, stage_desktop
 from tools.desktop.investigation.common import Problem
 from tools.tests import ROOT
 from tools.tests.native import binary
 
 
 class DesktopStage(unittest.TestCase):
+    def test_native_binary_names_and_portable_preflight(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            for windows, suffix in ((False, ""), (True, ".exe")):
+                programs = {
+                    name: path
+                    for name, path in stage_desktop.sources(ROOT, root, windows=windows)
+                    if name.startswith("bin/")
+                }
+                self.assertEqual(
+                    programs["bin/pcap-product" + suffix], root / ("pcap-product" + suffix)
+                )
+                self.assertEqual(
+                    set(programs), {"bin/" + n + suffix for n in stage_desktop.PROGRAMS}
+                )
+            (root / "subdir").mkdir()
+            (root / "subdir" / "capture").write_bytes(bytes(8193))
+            self.assertGreaterEqual(demo.portable_usage([root]), 8193)
+
     def test_relocated_installation_and_tampering(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)

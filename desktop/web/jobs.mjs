@@ -17,6 +17,7 @@ export function selectJob(job) {
   S.applyMap = false;
   S.transactionMode = null;
   S.rows = [];
+  delete S.savedFilters.packet;
   $('#inspector').replaceChildren();
   $('#stats').replaceChildren();
   $('#footer-source').textContent = '';
@@ -26,7 +27,7 @@ export function selectJob(job) {
 export async function refreshJobs() {
   const data = await api('jobs');
   const select = $('#jobs');
-  select.replaceChildren(el('option', {value: ''}, 'Choose workspace'));
+  select.replaceChildren(el('option', {value: ''}, 'Saved runs'));
   for (const j of data.jobs) {
     select.append(el('option', {value: j.id}, `${j.source_name} · ${j.state}`));
   }
@@ -64,6 +65,8 @@ export async function poll(binding = jobBinding()) {
 }
 
 function showStatus(status, binding) {
+  const option = Array.from($('#jobs').options).find(o => o.value === binding.job);
+  if (option) option.textContent = `${status.source_name} · ${status.state}`;
   $('#binding').textContent =
     status.source_binding === 'bytes_and_spans_checked'
       ? 'Source bytes checked'

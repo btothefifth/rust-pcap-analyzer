@@ -102,6 +102,7 @@ build and run offline. Python is used for the local gate
 - [Follow process values and readbacks](docs/product/PROCESS_TIMELINE.md)
 - [Trace observed communications](docs/product/TOPOLOGY.md)
 - [Check capture quality and coverage](docs/product/QUALITY.md)
+- [Open the desktop packet inspector](desktop/README.md)
 - [Search decoded register items and inspect coverage](docs/search/TRANSACTIONS.md)
 - [Run and compare pinned replay jobs](docs/product/replay-jobs.md)
 - [Export a portable case and check it offline](docs/cases/PACKAGES.md)

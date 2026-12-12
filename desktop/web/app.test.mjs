@@ -179,7 +179,7 @@ test('a view the server cannot serve is taken out of the rail', async () => {
   assert.match(ui.roots.get('nav').textContent, /Research/);
   assert.equal(ui.run('S.view'), 'Overview');
   await ui.run('render()');
-  assert.match(ui.roots.get('main').textContent, /Begin an investigation/);
+  assert.match(ui.roots.get('main').textContent, /No capture selected/);
 });
 
 // The names a module refers to: identifiers that are not property names after a dot, not
@@ -300,6 +300,7 @@ test('the real module graph starts without a research catalog and draws every vi
     cancel: {},
     status: status('complete'),
     overview: {first_ns: '1', last_ns: '2', states: {observed: '1'}, protocols: {}},
+    frames: {rows: [], next: '0', has_more: false},
     query: {rows: [event], next: '1', has_more: false},
     event: detail('J'),
     packet: packet('A'),
@@ -338,7 +339,7 @@ test('the real module graph starts without a research catalog and draws every vi
     for (let turn = 0; turn < 100 && !main(); turn++) await new Promise(setImmediate);
 
     // The first load: the token is adopted and scrubbed, and the catalog view is not offered.
-    assert.match(main(), /Begin an investigation/);
+    assert.match(main(), /Capture directory.*a.pcap/);
     assert.deepEqual(requests[0], ['GET', 'config', 'Bearer T']);
     assert.deepEqual(stored, [
       ['pcap-token', 'T'],
@@ -355,7 +356,8 @@ test('the real module graph starts without a research catalog and draws every vi
     assert.ok(requests.some(r => r[0] === 'POST' && r[1] === 'start'));
 
     const headings = {
-      'Investigator': /Local inputs.*Investigation snapshot/,
+      'Capture library': /Capture directory.*a.pcap/,
+      'Packet inspector': /Indexing packets|Traffic/,
       'Overview': /Capture identity & coverage.*Evidence states/,
       'Packets & events': /KEYSET PAGINATION.*1 rows in this page/,
       'Flows & sessions': /KEYSET PAGINATION.*1 rows in this page/,
@@ -363,6 +365,7 @@ test('the real module graph starts without a research catalog and draws every vi
       'Transactions': /KEYSET PAGINATION.*1 rows in this page/,
       'Timeline': /Capture-time timeline.*Unknown timestamps/,
       'Issues': /KEYSET PAGINATION.*1 rows in this page/,
+      'Investigator': /Local inputs.*Investigation snapshot/,
       'Research': /Parser differential research.*4 receipts examined/
     };
     assert.deepEqual(

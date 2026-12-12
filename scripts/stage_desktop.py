@@ -18,9 +18,11 @@ MANIFEST = "desktop-manifest.json"
 PROGRAMS = (*BINARIES, "pcap-product")
 
 
-def sources(root, binary):
+def sources(root, binary, *, windows=os.name == "nt"):
     yield "LICENSE", root / "LICENSE"
     for name in PROGRAMS:
+        if windows:
+            name += ".exe"
         yield "bin/" + name, binary / name
     for name in (
         "__init__",
@@ -53,17 +55,22 @@ def inventory(root):
     size = 0
     for count, path in enumerate(root.rglob("*"), 1):
         require(count <= MAX_FILES + 128, "package_limit", "directory")
-        mode = path.lstat().st_mode
+        info = path.lstat()
+        mode = info.st_mode
+        require(not demo.reparse_point(info), "package_file", path)
         if stat.S_ISDIR(mode):
             continue
         name = path.relative_to(root).as_posix()
         require(stat.S_ISREG(mode), "package_file", name)
         if name == MANIFEST:
             continue
-        size += path.stat().st_size
+        size += info.st_size
         require(len(items) < MAX_FILES and size <= MAX_BYTES, "package_limit", name)
-        expected_mode = 0o755 if name.startswith("bin/") else 0o644
-        require(stat.S_IMODE(mode) == expected_mode, "package_mode", name)
+        if os.name == "posix":
+            expected_mode = 0o755 if name.startswith("bin/") else 0o644
+            require(stat.S_IMODE(mode) == expected_mode, "package_mode", name)
+        else:
+            require(mode & stat.S_IWRITE, "package_mode", name)
         with path.open("rb") as stream:
             items[name] = hashlib.file_digest(stream, "sha256").hexdigest()
     return dict(system=platform.system(), machine=platform.machine(), bytes=size, files=items)
@@ -80,8 +87,9 @@ def stage(root, binary, destination):
     size = 0
     destination.mkdir(mode=0o700)
     for count, (name, path) in enumerate(sources(root, binary), 1):
-        require(stat.S_ISREG(path.lstat().st_mode), "package_file", name)
-        remaining = path.stat().st_size
+        info = path.lstat()
+        require(stat.S_ISREG(info.st_mode) and not demo.reparse_point(info), "package_file", name)
+        remaining = info.st_size
         size += remaining
         require(count <= MAX_FILES and size <= MAX_BYTES, "package_limit", name)
         output = destination / name
@@ -108,8 +116,6 @@ def main():
         if args.verify is not None:
             receipt = verify(args.directory, args.verify)
         else:
-            if os.name != "posix":
-                parser.error("staging requires a POSIX host")
             demo.preflight(
                 args.bin, args.directory.parent, args.external_bytes, reserve=MAX_BYTES + 8 * MIB
             )

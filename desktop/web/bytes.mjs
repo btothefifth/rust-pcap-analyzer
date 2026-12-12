@@ -1,0 +1,176 @@
+import {bytes, count, timestamp} from './model.mjs';
+import {jobApi} from './api.mjs';
+import {S, beginInspection, jobBinding, requireBinding, StaleResponse} from './state.mjs';
+import {button, el, facts, jsonPreview, safe} from './ui.mjs';
+import {icon} from './icons.mjs';
+
+const BYTE_PAGE = 256;
+const hexAt = n => n.toString(16).toUpperCase().padStart(4, '0');
+
+export function localSpans(item, frame) {
+  return (item?.evidence?.spans ?? []).filter(s => s.frame === frame).map(s => {
+    const start = Number(s.packet_start);
+    return [start, start + Number(BigInt(s.end) - BigInt(s.start))];
+  });
+}
+
+function wireSection(title, hint, open, ...content) {
+  return el('details', {open}, el('summary', {}, icon('chevron', 14), title, el('small', {}, hint)), ...content);
+}
+
+function wireGrid(page, ranges, choose) {
+  const grid = el('div', {class: 'wire-grid', tabindex: 0, 'aria-label': 'Packet hex and ASCII'});
+  const values = bytes(page.hex);
+  for (let i = 0; i < values.length; i += 16) {
+    const offset = Number(page.packet_start) + i;
+    const raw = el('span', {class: 'hex-words'});
+    const ascii = el('span', {class: 'hex-text'});
+    for (const [j, value] of values.slice(i, i + 16).entries()) {
+      const pos = offset + j;
+      const attrs = {
+        class: ranges.some(([a, b]) => pos >= a && pos < b) ? 'hit' : '',
+        title: 'Offset ' + pos + ' · ' + value,
+        onClick: () => choose(pos)
+      };
+      raw.append(el('span', attrs, value.toString(16).padStart(2, '0')));
+      ascii.append(el('span', attrs, value > 31 && value < 127 ? String.fromCharCode(value) : '.'));
+    }
+    grid.append(el('div', {class: 'hex-row'}, el('span', {}, hexAt(offset)), raw, ascii));
+  }
+  if (!values.length) grid.append('This frame contains no captured bytes.');
+  return grid;
+}
+
+function wireFields(event, frame, select, items) {
+  const subset = event.data.semantic_subset;
+  const groups = [];
+  for (const report of subset?.interpretations ?? (subset ? [subset] : [])) {
+    for (const record of report.records ?? []) {
+      const fields = [];
+      for (const field of record.fields ?? []) {
+        const ranges = localSpans(field, frame);
+        if (!ranges.length) continue;
+        const label = field.name.replaceAll('_', ' ');
+        const value = typeof field.value === 'object' ? JSON.stringify(field.value) : String(field.value);
+        const item = {ranges, label};
+        item.node = button([el('span', {}, label), el('b', {}, value)], () => select(item), {
+          class: 'wire-field', title: 'Show contributing bytes in frame ' + frame
+        });
+        fields.push(item.node);
+        items.push(item);
+        if (items.length === 128) break;
+      }
+      if (fields.length) {
+        const context = [report.context, record.kind].filter(Boolean).join(' · ');
+        groups.push(wireSection(context.replaceAll('_', ' '), fields.length + ' fields', true, fields));
+      }
+      if (items.length === 128) return [...groups, el('p', {}, 'Preview limited to 128 fields.')];
+    }
+  }
+  return groups;
+}
+
+export async function frameDetails(dock, row, origin, follow, related, message = row.messages[0]) {
+  requireBinding(origin);
+  beginInspection();
+  const binding = jobBinding(S.inspection, origin.render);
+  dock.replaceChildren(el('p', {class: 'empty'}, 'Checking frame ' + row.frame + '…'));
+  const net = row.network;
+  const [packet, detail] = await Promise.all([
+    jobApi(binding, 'packet', {frame: row.frame, start: 0, count: BYTE_PAGE}),
+    message ? jobApi(binding, 'event', {sequence: message.seq}) : null
+  ]);
+  requireBinding(binding);
+  const event = detail?.event;
+  const items = [];
+  const data = el('div', {class: 'wire-data'});
+  const label = el('small', {role: 'status'});
+  let active = null;
+  let page = packet;
+  let ranges = localSpans(event, row.frame);
+  const whole = ranges;
+  function draw() {
+    const offset = Number(page.packet_start);
+    const stop = offset + page.hex.length / 2;
+    const length = Number(page.captured_length);
+    const mark = ranges.map(([a, b]) => hexAt(a) + (b > a + 1 ? '–' + hexAt(b - 1) : '')).join(', ');
+    label.textContent = mark ? (active?.label ?? 'Selection') + ' · ' + mark : 'Hex / ASCII';
+    for (const item of items) item.node.setAttribute('aria-pressed', String(item === active));
+    const grid = wireGrid(page, ranges, pos => {
+      const hit = items.find(item => item.ranges.some(([a, b]) => pos >= a && pos < b));
+      if (hit) {
+        hit.node.closest('details').open = true;
+        hit.node.scrollIntoView({block: 'nearest'});
+      }
+      safe(() => select(hit ?? {ranges: [[pos, pos + 1]], label: 'Byte ' + pos}));
+    });
+    data.replaceChildren(grid,
+      el('div', {class: 'byte-foot'}, icon('check', 14), 'Hash checked', el('span', {}, label),
+        length > BYTE_PAGE ? [
+          button(icon('back', 14), () => load(offset - BYTE_PAGE), {'aria-label': 'Previous bytes', disabled: !offset}),
+          count(offset + 1) + '–' + count(stop) + ' / ' + count(length),
+          button(icon('chevron', 14), () => load(stop), {'aria-label': 'Next bytes', disabled: stop >= length})
+        ] : null));
+  }
+  async function load(offset) {
+    requireBinding(binding);
+    const id = ++S.hexRequest;
+    if (offset !== Number(page.packet_start)) {
+      const result = await jobApi(binding, 'packet', {frame: row.frame, start: offset, count: BYTE_PAGE},
+        false, false, () => { if (id !== S.hexRequest) throw new StaleResponse(); });
+      requireBinding(binding);
+      if (id !== S.hexRequest) return;
+      page = result;
+    }
+    draw();
+  }
+  async function select(item) {
+    active = item;
+    ranges = item?.ranges ?? whole;
+    await load(Math.floor((ranges[0]?.[0] ?? 0) / BYTE_PAGE) * BYTE_PAGE);
+    data.querySelector('.hit')?.scrollIntoView({block: 'nearest', inline: 'nearest'});
+  }
+  const info = el('div', {class: 'wire-tree'},
+    wireSection('Frame ' + row.frame, row.size + ' bytes captured', !net,
+      facts({'Time (s)': timestamp(row.ns), 'Wire length': row.original, 'Link type': row.link,
+        'Section / interface': row.section + ' / ' + row.interface, 'Source offset': packet.source_start,
+        'Packet SHA-256': packet.packet_sha256})));
+  if (net) info.append(wireSection((net.transport ?? 'Network').toUpperCase(),
+    [net.source_port, net.destination_port].join(' → '), !message,
+    facts({'Source': net.source_ip, 'Destination': net.destination_ip,
+      'Source port': net.source_port, 'Destination port': net.destination_port,
+      'Session': net.session})));
+  if (event) {
+    if (row.messages.length > 1) {
+      const switcher = el('select', {'aria-label': 'Message in frame'},
+        row.messages.map(m => el('option', {value: m.seq}, m.protocol + ' · event ' + m.seq)));
+      switcher.value = message.seq;
+      switcher.addEventListener('change', () => safe(() =>
+        frameDetails(dock, row, origin, follow, related, row.messages.find(m => m.seq === switcher.value))));
+      info.append(switcher);
+    }
+    info.append(button([icon('packets', 15), event.protocol, el('small', {}, event.status + ' · #' + message.seq)],
+      () => select(null), {class: 'wire-message'}),
+      ...wireFields(event, row.frame, select, items),
+      wireSection('Structured event', 'JSON', false, jsonPreview(event)));
+  }
+  if (row.message_count > row.messages.length || row.network_count > 1)
+    info.append(el('p', {}, 'Showing a limited selection. Open related events for other observations.'));
+  const copied = el('small', {role: 'status'});
+  const copy = button([icon('copy', 14), 'Copy hex'], async () => {
+    requireBinding(binding);
+    await navigator.clipboard.writeText(page.hex);
+    copied.textContent = 'Copied';
+    setTimeout(() => { copied.textContent = ''; }, 1800);
+  }, {title: 'Copy the displayed page as hexadecimal'});
+  dock.replaceChildren(
+    el('section', {class: 'wire-pane'},
+      el('div', {class: 'panel-top'}, icon('events', 16), el('h3', {}, 'Packet details'),
+        net?.session ? button('Follow session', () => follow(net.session)) : null,
+        button('Events', () => related(row.frame), {title: 'Show related events'})),
+      info),
+    el('section', {class: 'wire-pane'},
+      el('div', {class: 'panel-top'}, icon('bytes', 17), el('h3', {}, 'Packet bytes'),
+        el('small', {}, count(row.size) + ' B'), copied, copy), data));
+  draw();
+}

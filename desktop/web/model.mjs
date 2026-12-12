@@ -22,12 +22,17 @@ export function count(value) {
 // Nanoseconds since the Unix epoch as seconds with all nine fractional digits. An unknown
 // time stays unknown; it is never shown as the epoch.
 export function timestamp(ns) {
+  const value = secondsText(ns);
+  return value === 'Unknown' ? value : value + ' s Unix';
+}
+
+export function secondsText(ns) {
   if (ns === null || ns === undefined) return 'Unknown';
   try {
     let n = BigInt(ns);
     const sign = n < 0n ? '-' : '';
     if (n < 0n) n = -n;
-    return `${sign}${n / 1000000000n}.${(n % 1000000000n).toString().padStart(9, '0')} s Unix`;
+    return `${sign}${n / 1000000000n}.${(n % 1000000000n).toString().padStart(9, '0')}`;
   } catch {
     return 'Unknown';
   }

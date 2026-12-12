@@ -1,9 +1,9 @@
 // Browser entry point. The application is the ES modules beside this file, served as they are:
 // there is no build step.
-import {count} from './model.mjs';
+import {setCaptures} from './library.mjs';
 import {S, jobBinding} from './state.mjs';
 import {adoptSessionToken, api, jobApi} from './api.mjs';
-import {$, el, notice, safe} from './ui.mjs';
+import {$, notice, safe} from './ui.mjs';
 import {poll, refreshJobs, selectJob} from './jobs.mjs';
 import {buildNav, hideView, render} from './views.mjs';
 
@@ -22,13 +22,14 @@ async function init() {
   S.bundleAvailable = c.bundle_available === true;
   S.registerMap = c.register_map ?? null;
   $('#mode').value = c.engine_available ? 'rust' : 'container';
+  $('#profile').disabled = !c.engine_available;
   $('#mode option[value="rust"]').disabled = !c.engine_available;
   if (c.workspace_available !== true) hideView('Investigator');
   if (c.research_catalog_available === false) hideView('Case catalog');
   const captures = await api('captures');
-  for (const f of captures.files) {
-    $('#captures').append(el('option', {value: f.path}, count(f.bytes) + ' bytes'));
-  }
+  S.captureRoot = c.root_label;
+  S.view = 'Capture library';
+  setCaptures(captures);
   if (captures.files.length) $('#capture').value = captures.files[0].path;
   await refreshJobs();
   if (!c.engine_available) {
@@ -49,13 +50,13 @@ async function startJob() {
       true
     );
     selectJob(r.id);
-    S.view = 'Overview';
+    S.view = 'Packet inspector';
     await refreshJobs();
     notice(
       r.mode === 'container'
         ? 'Container inspection only. No network, stream, protocol, or attack inference is ' +
             'performed.'
-        : 'Rust analysis job started; observations remain provisional until complete source ' +
+        : 'Rust observations remain provisional until complete source ' +
             'binding.'
     );
     await render();
@@ -66,7 +67,7 @@ async function startJob() {
 
 // While the selected job is queued or running, read its status and redraw when it changes.
 function followRunningJob() {
-  if (S.view !== 'Investigator' && S.job && ['running', 'queued'].includes(S.status?.state)) {
+  if (S.view !== 'Investigator' && S.job && ['running', 'queued', 'cancelling'].includes(S.status?.state)) {
     return safe(async () => {
       const before = S.status.state;
       await poll();
@@ -80,9 +81,21 @@ buildNav();
 $('#jobs').addEventListener('change', () =>
   safe(async () => {
     selectJob($('#jobs').value);
+    S.view = S.job ? 'Packet inspector' : 'Capture library';
     await render();
   })
 );
+$('#open-library').addEventListener('click', () => safe(async () => {
+  S.view = 'Capture library';
+  await render();
+  $('#capture').focus();
+}));
+$('#mode').addEventListener('change', () => {
+  $('#profile').disabled = $('#mode').value === 'container';
+});
+$('#capture').addEventListener('keydown', e => {
+  if (e.key === 'Enter') $('#start').click();
+});
 $('#start').addEventListener('click', () => safe(startJob));
 $('#cancel').addEventListener('click', () =>
   safe(async () => {

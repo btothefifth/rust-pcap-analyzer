@@ -54,6 +54,10 @@ Checked by `python3 scripts/check.py full` on the current tree (see
 - **Communication topology** ([guide](product/TOPOLOGY.md)). Inspect
   observed endpoints and contributing sessions. Asset associations are
   versioned operator assertions. Physical wiring remains unknown.
+- **[Packet inspector](product/GUI.md)**. Filter a packet list by time,
+  protocol, endpoints or session. Follow a field to its captured bytes
+  and a frame to its native observations. The headed browser test passed
+  on KDE Plasma with Wayland. Other desktops remain unverified.
 - **Capture quality** ([guide](product/QUALITY.md)). The desktop and CLI
   distinguish reconciled counts, measured gaps, inferred loss and unknown
   extents. Provider counters are unavailable.
@@ -89,7 +93,7 @@ Checked by `python3 scripts/check.py full` on the current tree (see
   Python hosts can [supply callbacks](product/QUESTIONS.md#supply-your-own-question-adapter).
   An LLM integration is deferred.
   The [offline demo and migration rehearsal](product/DEPLOYMENT.md) use
-  synthetic workspaces. A [movable Linux desktop](product/DEPLOYMENT.md#stage-a-movable-linux-desktop)
+  synthetic workspaces. A [movable desktop](product/DEPLOYMENT.md#stage-a-movable-desktop)
   reproduced a replay from a fresh home directory. The [pilot kit](product/PILOT.md)
   prepares four inputs for a separate human trial.
 - **C ABI** (`pcap-evidence-ffi`) over snapshot analysis, with a linked C test.
@@ -113,7 +117,11 @@ and the fixes made since are in the [CHANGELOG](../CHANGELOG.md).
 Zeek traces agreed on packet totals for 301 of 307 transport tuples.
 See the [measurements, exceptions and capture design](product/OBSERVERS.md).
 On the mixed file, all 13,152 packets matched in order within each
-session across native exports and a local Arkime Viewer. The Linux
+session across native exports and a local Arkime Viewer. A larger mixed
+replay covered 200,266 packets, 961 native sessions and 1,019 Viewer
+documents. The [rotating-file rehearsal](product/ROTATION_REHEARSAL.md)
+measured seal-to-search delay and backlog recovery through a restart.
+The Linux
 acquisition helper has a denial test. Live throughput remains unmeasured.
 
 **Fuzzing.** All 18 libFuzzer targets ran for one hour each with
@@ -249,7 +257,9 @@ maximum RSS as a separate operational signal. The original maximum-RSS
 criterion remains open. No process limit was raised. The
 [memory bounds](index/CONTRACT.md#memory) include session counts whose
 byte cost depends on scope. The small CI workload still checks a 10 MiB
-RSS ceiling for the indexer.
+RSS ceiling for the indexer. A [separate pressure study](product/PRESSURE.md)
+measured 39.6% less cumulative heap allocation on the 64 MiB case after
+the index changes and quantified the cost of concurrent fragment sets.
 
 After buffering source reads, glibc memory usage instrumentation on
 the index executable alone reported the following heap peaks. Independent
@@ -325,9 +335,10 @@ source distribution. Median first-query logical reads rose from 44,768
 bytes at two sessions to 502,731 at 246 and 4,622,418 at 2,443.
 Median wall time rose from 9.6 to 25.2 to 73.5 ms in three trials per
 shape on a shared host. This is a separate scaling cost from wait
-overhead. A secondary lookup would need to preserve pinned
-visibility and integrity checks. Compare it with full verification on
-these same inputs before changing the reader.
+overhead. A [selective reader](search/CONTRACT.md#selective-query-cost) now avoids
+materializing excluded sessions while retaining full verification. On the
+2,443-session case, paired median times fell from 73.6 to 64.5 ms. Logical
+read volume still scales with the visible catalog.
 
 Build the workspace binaries in release mode. Use Linux with procfs, GNU
 time, timeout, prlimit and over 6 GiB of free scratch. Set EXTERNAL_BYTES

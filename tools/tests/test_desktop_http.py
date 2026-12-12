@@ -283,6 +283,16 @@ class HttpTests(unittest.TestCase):
         self.assertEqual(data["state"], "complete")
         return job
 
+    def test_packet_page_from_container_run(self):
+        url = "/api/frames?job=" + self.job()
+        status, data = self.request(url)
+        self.assertEqual(status, 200, data)
+        (row,) = data["rows"]
+        self.assertEqual((row["frame"], row["network"], row["messages"]), ("1", None, []))
+        self.assertEqual(self.request(url + "&filter=udp")[1]["rows"], [])
+        self.assertEqual(self.request(url + "&filter=port:70000")[0], 400)
+        self.assertEqual(self.request(url, auth=False)[0], 403)
+
     def test_register_map_settings_pin_only_the_chosen_file_and_capture_point(self):
         mapping = self.root / "private.json"
         mapping.write_bytes(b"{}\n")
@@ -815,7 +825,8 @@ class HttpTests(unittest.TestCase):
         page = (WEB / "index.html").read_text(encoding="utf-8")
         referenced = set(re.findall(r'(?:src|href)="([^"]+)"', page))
         self.assertEqual(
-            referenced, {"/app.js", "/style.css", "/transactions.css", "/investigator.css"}
+            referenced,
+            {"/app.js", "/style.css", "/transactions.css", "/investigator.css", "/workbench.css"},
         )
         for name in STATIC.values():
             if name.endswith((".js", ".mjs")):
