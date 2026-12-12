@@ -96,9 +96,9 @@ and normative all-variation conformance are not claimed.
 | [enip_cip](CIP_FIELDS.md) | TCP, UDP discovery | Encapsulation, CPF, selected services, paths and nested messages | Connected payloads require a binding |
 | [goose](IEC61850_FIELDS.md) | EtherType 0x88b8 | Control metadata, counters, time and bounded data summaries | Not full IEC 61850 data models or endpoint behavior |
 | [sampled_values](IEC61850_FIELDS.md) | EtherType 0x88ba | ASDU timing, sample counters and synchronization metadata | Not every ASDU value/time/quality semantics |
-| mms | TCP, direct BER subset | MMS BER PDU envelope/invoke metadata | Not full ISO session/presentation/ACSE/COTP or MMS services |
+| [mms](ISO_FIELDS.md) | TCP, direct BER or single presentation value in TPKT | Confirmed Read and Write variables, data, results and invoke IDs | No association state or device effects |
 | iec104 | TCP (core: snapshot, stream, depth, history) | Full I/S/U APCI, 59 ASDU types with quality/CP24/CP56 semantic subset, U-frame and command activation/deactivation correlation (a repeated U-frame exchange in one flow is `identifier_reuse`: U-frames carry no identifier), stateful APCI depth session | Wire observations only; no controlled-station execution proof or TLS |
-| [s7](S7_FIELDS.md) | TCP | TPKT/COTP, setup and variable operations with item ranges | History continues segmented data |
+| [s7](S7_FIELDS.md) | TCP | [COTP controls](ISO_FIELDS.md), setup and variable operations with item ranges | History continues segmented data |
 | [hart_ip](INDUSTRIAL_FIELDS.md) | TCP | Session and selected token messages | Partial command and response coverage |
 | [fins_udp](INDUSTRIAL_FIELDS.md) | UDP | Routing and memory operations | No device memory model |
 | [fins_tcp](INDUSTRIAL_FIELDS.md) | TCP | Envelope and embedded memory operations | No session simulation |

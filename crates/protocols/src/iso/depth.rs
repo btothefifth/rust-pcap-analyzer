@@ -1,6 +1,6 @@
 //! RFC 1006 TPKT/COTP and constrained ISO/MMS/S7 field decoding.
 //! COTP class-0 DT low sequence bits are not treated as a reorder counter.
-use super::{s7_header, S7Defect, TpktDefect, TpktFramer};
+use super::{control, s7_header, S7Defect, TpktDefect, TpktFramer};
 use crate::{
     ber,
     depth::{
@@ -19,6 +19,10 @@ pub struct Cotp {
     pub consumed: usize,
 }
 pub fn cotp(b: &[u8]) -> Result<Cotp> {
+    read_cotp(b, usize::MAX).map(|(c, _)| c)
+}
+
+fn read_cotp(b: &[u8], limit: usize) -> Result<(Cotp, Option<control::Control<'_>>)> {
     need(b, 7, "tpkt")?;
     let n = match TpktFramer.frame(b) {
         Framing::Invalid(TpktDefect::Header) => return Err(bad("tpkt", 0, "unsupported header")),
@@ -31,32 +35,29 @@ pub fn cotp(b: &[u8]) -> Result<Cotp> {
         return Err(bad("cotp", 4, "invalid length indicator"));
     }
     let kind = b[5] & 0xf0;
-    let eot = match kind {
+    let (eot, control) = match kind {
         0xf0 | 0x10 => {
             if b[4] != 2 || b[5] != kind {
                 return Err(bad("cotp_dt", 4, "class zero DT requires two-byte header"));
             }
-            b[6] & 128 != 0
+            (b[6] & 128 != 0, None)
         }
-        0xe0 | 0xd0 => {
-            if b[4] < 6 {
-                return Err(bad("cotp_connect", 4, "short connection TPDU"));
-            }
-            false
-        }
-        0x80 | 0xc0 => false,
+        0xe0 | 0xd0 | 0x80 | 0xc0 => (false, Some(control::parse(&b[..n], h, limit)?)),
         _ => return Err(bad("cotp", 5, "TPDU outside class-zero subset")),
     };
-    Ok(Cotp {
-        kind,
-        eot,
-        payload: h..n,
-        consumed: n,
-    })
+    Ok((
+        Cotp {
+            kind,
+            eot,
+            payload: h..n,
+            consumed: n,
+        },
+        control,
+    ))
 }
 pub fn tpkt(bytes: &EvidenceBytes, l: &Limits) -> Result<Report> {
     let b = bytes.data();
-    let c = cotp(b)?;
+    let (c, control) = read_cotp(b, l.elements)?;
     let mut r = Report::new("iso_cotp", bytes, l)?;
     r.u("tpkt_length", c.consumed as u64, 2..4)?;
     r.u("tpdu_type", u64::from(c.kind), 5..6)?;
@@ -100,35 +101,8 @@ pub fn tpkt(bytes: &EvidenceBytes, l: &Limits) -> Result<Report> {
                 "nested_protocol_evidence",
             )?;
         }
-    } else if matches!(c.kind, 0xe0 | 0xd0) {
-        r.u("destination_reference", u64::from(be16(b, 6)?), 6..8)?;
-        r.u("source_reference", u64::from(be16(b, 8)?), 8..10)?;
-        r.u("class_option", u64::from(b[10]), 10..11)?;
-        let mut at = 11;
-        let mut count = 0;
-        while at < c.payload.start {
-            count += 1;
-            if count > l.elements {
-                return Err(Error::limit("cotp_parameters"));
-            }
-            need(&b[..c.payload.start], at + 2, "cotp_parameter")?;
-            let tag = b[at];
-            let n = usize::from(b[at + 1]);
-            need(&b[..c.payload.start], at + 2 + n, "cotp_parameter")?;
-            r.add(
-                format!("parameter[{count}]"),
-                Json::object([
-                    ("code", tag.into()),
-                    ("value_hex", hex(&b[at + 2..at + 2 + n])),
-                ]),
-                at..at + 2 + n,
-                "cotp_parameter",
-            )?;
-            at += 2 + n;
-        }
-        if b[10] >> 4 != 0 {
-            r.note(Status::Unsupported, "nonzero_transport_class", 10, 11)?;
-        }
+    } else if let Some(control) = control {
+        control.depth(&mut r)?;
     }
     Ok(r)
 }
@@ -219,6 +193,7 @@ pub fn session_presentation(bytes: &EvidenceBytes, l: &Limits) -> Result<Report>
     }
     let tree = match ber::parse(&b[at..end], l) {
         Ok(v) => v,
+        Err(e) if e.code == pcap_evidence_core::ErrorCode::LimitExceeded => return Err(e),
         Err(_) => {
             r.note(
                 Status::Unsupported,
@@ -231,7 +206,7 @@ pub fn session_presentation(bytes: &EvidenceBytes, l: &Limits) -> Result<Report>
     };
     r.add(
         "presentation_ber",
-        Json::array(tree.iter().map(|x| x.json(&b[at..end]))),
+        Json::array(tree.iter().map(|x| x.iso_json(&b[at..end]))),
         at..end,
         "ber_structure_not_association_truth",
     )?;
@@ -255,22 +230,26 @@ pub fn session_presentation(bytes: &EvidenceBytes, l: &Limits) -> Result<Report>
             if e.class == 1 && matches!(e.tag, 0..=3) {
                 r.add(
                     "acse_candidate",
-                    e.json(raw.data()),
+                    e.iso_json(raw.data()),
                     base + e.header.start..base + e.end,
                     "ber_application_tag_requires_context",
                 )?;
             }
             if e.is(2, 0) && e.constructed && e.children.len() == 1 {
                 let child = &e.children[0];
-                if child.class == 2 && (child.tag <= 13) {
+                if child.class == 2 && matches!(child.tag, 8..=10) {
                     let view = raw.slice(child.header.start..child.end)?;
-                    if let Ok(m) = mms(&view, l) {
-                        r.add(
+                    match mms(&view, l) {
+                        Ok(m) => r.add(
                             "mms_candidate",
                             m.json(),
                             base + child.header.start..base + child.end,
                             "unverified_presentation_context",
-                        )?;
+                        )?,
+                        Err(e) if e.code == pcap_evidence_core::ErrorCode::LimitExceeded => {
+                            return Err(e)
+                        }
+                        Err(_) => {}
                     }
                 }
             }
@@ -279,7 +258,38 @@ pub fn session_presentation(bytes: &EvidenceBytes, l: &Limits) -> Result<Report>
         Ok(())
     }
     let payload = bytes.slice(at..end)?;
-    visit(&tree, &payload, at, &mut r, l, 0)?;
+    if b.starts_with(&[1, 0, 1, 0]) {
+        if let [root] = tree.as_slice() {
+            if let Some(pdv) = super::presentation::single_pdv(payload.data(), root) {
+                r.u(
+                    "presentation_context_id",
+                    u64::from(pdv.context),
+                    at + pdv.id.content.start..at + pdv.id.end,
+                )?;
+                let range = pdv.pdu.header.start..pdv.pdu.end;
+                let mms = payload.slice(range.clone())?;
+                match self::mms(&mms, l) {
+                    Ok(report) => r.add(
+                        "mms_candidate",
+                        report.json(),
+                        at + range.start..at + range.end,
+                        "unverified_presentation_context",
+                    )?,
+                    Err(e) if e.code == pcap_evidence_core::ErrorCode::LimitExceeded => {
+                        return Err(e)
+                    }
+                    Err(_) => r.note(
+                        Status::Unsupported,
+                        "presentation_value_outside_mms_subset",
+                        at + range.start,
+                        at + range.end,
+                    )?,
+                }
+            }
+        }
+    } else {
+        visit(&tree, &payload, at, &mut r, l, 0)?;
+    }
     r.note(
         Status::Unsupported,
         "association_context_negotiation_not_established",
@@ -300,7 +310,10 @@ fn read_spdu_len(b: &[u8], at: usize) -> Option<(usize, usize)> {
     }
 }
 
-fn session_connect_user_data(b: &[u8], max_elements: usize) -> Result<Option<(usize, usize)>> {
+pub(super) fn session_connect_user_data(
+    b: &[u8],
+    max_elements: usize,
+) -> Result<Option<(usize, usize)>> {
     let Some((spdu_len, mut at)) = read_spdu_len(b, 1) else {
         return Ok(None);
     };
@@ -333,6 +346,25 @@ fn session_connect_user_data(b: &[u8], max_elements: usize) -> Result<Option<(us
     }
     Ok(None)
 }
+/// A product MMS observation may include its complete RFC 1006 carrier.
+/// Keep the wire origin and all transport witnesses in that case.
+pub fn mms_message(bytes: &EvidenceBytes, l: &Limits) -> Result<Report> {
+    let b = bytes.data();
+    if !b.starts_with(&[3, 0]) {
+        return mms(bytes, l);
+    }
+    let c = cotp(b)?;
+    if c.consumed != b.len() || c.kind != 0xf0 || !c.eot || !b[c.payload].starts_with(&[1, 0, 1, 0])
+    {
+        return Err(bad(
+            "mms_carrier",
+            0,
+            "expected one ordinary TPKT with a complete session data transfer",
+        ));
+    }
+    tpkt(bytes, l)
+}
+
 pub fn mms(bytes: &EvidenceBytes, l: &Limits) -> Result<Report> {
     let b = bytes.data();
     let tree = ber::parse(b, l)?;
@@ -344,64 +376,17 @@ pub fn mms(bytes: &EvidenceBytes, l: &Limits) -> Result<Report> {
         return Err(bad("mms", 0, "not a supported MMS PDU tag"));
     }
     let mut r = Report::new("mms", bytes, l)?;
-    r.u("pdu_choice", u64::from(root.tag), root.header.clone())?;
-    if matches!(root.tag, 0..=2) {
-        let Some(invoke) = root.children.first() else {
-            return Err(bad("mms", root.content.start, "missing invoke ID"));
-        };
-        if !invoke.is(0, 2) || invoke.constructed || invoke.content.len() > 5 {
-            return Err(bad("mms_invoke", invoke.header.start, "invalid invoke ID"));
-        }
-        let n = invoke.integer(b)?;
-        if !(0..=i64::from(u32::MAX)).contains(&n) {
-            return Err(bad("mms_invoke", invoke.content.start, "invoke range"));
-        }
-        r.u("invoke_id", n as u64, invoke.content.clone())?;
-        for service in root.children.iter().skip(1) {
-            if service.class != 2 {
-                r.note(
-                    Status::Unsupported,
-                    "unrecognized_mms_service_wrapper",
-                    service.header.start,
-                    service.end,
-                )?;
-                continue;
-            }
-            let name = match service.tag {
-                0 => "status",
-                1 => "get_name_list",
-                2 => "identify",
-                4 => "read",
-                5 => "write",
-                6 => "get_variable_access_attributes",
-                11 => "define_named_variable_list",
-                12 => "get_named_variable_list_attributes",
-                13 => "delete_named_variable_list",
-                _ => "unsupported_service",
-            };
-            r.add(
-                "service",
-                Json::object([
-                    ("id", service.tag.into()),
-                    ("name", name.into()),
-                    ("tree", service.json(b)),
-                ]),
-                service.header.start..service.end,
-                "mms_confirmed_service_choice",
-            )?;
-            if name == "unsupported_service" {
-                r.note(
-                    Status::Unsupported,
-                    "mms_service_body_opaque",
-                    service.content.start,
-                    service.content.end,
-                )?;
-            }
-        }
+    r.u(
+        "pdu_choice",
+        u64::from(root.tag),
+        root.header.start..root.header.start + 1,
+    )?;
+    if matches!(root.tag, 0 | 1) {
+        super::mms::depth(&mut r, b, root)?;
     } else {
         r.add(
             "pdu_structure",
-            root.json(b),
+            root.iso_json(b),
             0..b.len(),
             "mms_ber_structure",
         )?;

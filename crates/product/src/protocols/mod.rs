@@ -183,6 +183,7 @@ impl Protocol {
             | Self::Ipfix
             | Self::BacnetIp
             | Self::Enip
+            | Self::Mms
             | Self::S7
             | Self::Snmp
             | Self::Mqtt
@@ -205,6 +206,7 @@ impl Protocol {
             | Self::Powerlink
             | Self::BacnetIp
             | Self::Enip
+            | Self::Mms
             | Self::S7
             | Self::Snmp
             | Self::Mqtt
@@ -338,7 +340,10 @@ impl Protocol {
             Self::Goose => iec61850::frame::iec61850(true, bytes),
             Self::SampledValues => iec61850::frame::iec61850(false, bytes),
             Self::Mms => iso::frame::mms(bytes),
-            Self::S7 => iso::frame::s7(bytes),
+            Self::S7 => match iso::frame::tpkt(bytes)? {
+                iso::frame::TransportFrame::Cotp(frame) => Ok(frame),
+                iso::frame::TransportFrame::Mms(frame) => return Self::Mms.checked(bytes, frame),
+            },
             Self::HartIp => industrial::hart(bytes),
             Self::FinsUdp => industrial::fins_udp(bytes),
             Self::FinsTcp => industrial::fins_tcp(bytes),

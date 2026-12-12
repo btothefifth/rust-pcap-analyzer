@@ -11,6 +11,7 @@ from scripts import (
     compare_applications,
     compare_industrial,
     compare_instruments,
+    compare_iso,
     compare_links,
     compare_services,
     compare_standard,
@@ -21,6 +22,7 @@ from scripts.demo import require
 CASES = (
     compare_industrial.CASES
     | compare_applications.CASES
+    | compare_iso.CASES
     | compare_links.CASES
     | compare_standard.CASES
     | compare_instruments.CASES

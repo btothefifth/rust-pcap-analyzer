@@ -84,3 +84,8 @@ mod wire_profiles;
 mod powerlink_fields;
 #[cfg(feature = "standard")]
 mod stp_fields;
+
+#[cfg(feature = "industrial-full")]
+mod cotp_controls;
+#[cfg(feature = "industrial")]
+mod mms_services;

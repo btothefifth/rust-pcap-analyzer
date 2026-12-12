@@ -231,6 +231,20 @@ def depth_field_map(report: dict | None) -> dict:
     return {field["name"]: field["value"] for field in report["fields"]}
 
 
+def mms_invokes(obs):
+    """A direct MMS report or a candidate nested in the transport carrier."""
+    fm = depth_field_map(obs)
+    if "invoke_id" in fm:
+        yield int(fm["invoke_id"])
+    upper = fm.get("iso_upper")
+    if isinstance(upper, dict):
+        for field in upper.get("fields", []):
+            if field["name"] == "mms_candidate":
+                candidate = depth_field_map(field["value"])
+                if "invoke_id" in candidate:
+                    yield int(candidate["invoke_id"])
+
+
 def walk_cip_services(obj: object, frame: int, out: collections.Counter) -> None:
     """Collect every CIP service code (with 0x80 response bit) in a depth CPF item."""
     if not isinstance(obj, dict):
@@ -438,25 +452,15 @@ def compare(capture: Path, bin_dir: Path, scratch: Path, decode_as: tuple[str, .
                 for fld in obs.get("fields", []):
                     if fld["name"].startswith("object[") and fld["name"].endswith(".address"):
                         iec104_ioa[(frame, int(fld["value"]))] += 1
-        elif proto == "s7":
-            if isinstance(obs, dict):
-                for fld in obs.get("fields", []):
-                    if fld["name"] == "s7" and isinstance(fld["value"], dict):
-                        fm = depth_field_map(fld["value"])
-                        if "rosctr" in fm:
-                            s7[(frame, int(fm["rosctr"]), int(fm["pdu_reference"]))] += 1
-                        if "function" in fm:
-                            s7_function[(frame, int(fm["function"]))] += 1
-                    elif fld["name"] == "iso_upper" and isinstance(fld["value"], dict):
-                        for uf in fld["value"].get("fields", []):
-                            if uf["name"] == "mms_candidate" and isinstance(uf["value"], dict):
-                                fm = depth_field_map(uf["value"])
-                                if "invoke_id" in fm:
-                                    mms[(frame, int(fm["invoke_id"]))] += 1
-        elif proto == "mms":
-            fm = depth_field_map(obs)
-            if "invoke_id" in fm:
-                mms[(frame, int(fm["invoke_id"]))] += 1
+        elif proto in ("s7", "mms"):
+            for invoke in mms_invokes(obs):
+                mms[(frame, invoke)] += 1
+            if proto == "s7":
+                fm = depth_field_map(depth_field_map(obs).get("s7"))
+                if "rosctr" in fm:
+                    s7[(frame, int(fm["rosctr"]), int(fm["pdu_reference"]))] += 1
+                if "function" in fm:
+                    s7_function[(frame, int(fm["function"]))] += 1
         elif proto == "enip_cip":
             fields = data.get("fields", {})
             if "command" in fields:

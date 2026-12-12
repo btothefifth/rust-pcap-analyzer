@@ -13,7 +13,11 @@ fn outcome(protocol: Protocol, bytes: &[u8]) -> String {
     match protocol.decode(bytes) {
         Ok(d) => {
             assert!(d.consumed > 0 && d.consumed <= bytes.len());
-            assert_eq!(d.protocol, protocol);
+            if protocol == Protocol::S7 && d.protocol == Protocol::Mms {
+                assert!(d.fields.iter().any(|f| f.name == "presentation_context_id"));
+            } else {
+                assert_eq!(d.protocol, protocol);
+            }
             d.json()
                 .encode_bounded(2 * 1024 * 1024)
                 .expect("bounded decoded fields")
@@ -48,6 +52,12 @@ fn all_protocol_mutations_are_deterministic() {
         (Protocol::Enip, include_bytes!("../fixtures/enip_cip.bin")),
         (Protocol::Mms, include_bytes!("../fixtures/mms.bin")),
         (Protocol::S7, include_bytes!("../fixtures/s7.bin")),
+        (
+            Protocol::S7,
+            &pcap_evidence_testkit::hex::decode(
+                "0300002402f0800100010061173015020103a010a10e020111a409a1078502ff7f800103",
+            ),
+        ),
         (Protocol::HartIp, include_bytes!("../fixtures/hart_ip.bin")),
         (
             Protocol::FinsUdp,

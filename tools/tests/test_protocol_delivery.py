@@ -10,8 +10,19 @@ from pathlib import Path
 from scripts.check_schemas import BY_DECODER, SCHEMAS
 from scripts.compare_instruments import configuration_frame, unit
 from scripts.compare_protocols import CASES
-from scripts.product_fixtures import conversation_packets, packet, pcap
+from scripts.product_fixtures import (
+    ber,
+    confirmed_mms,
+    conversation_packets,
+    cotp_handshake,
+    packet,
+    pcap,
+    presentation_connection,
+    session_mms,
+    tpkt,
+)
 from scripts.wire_comparison import compare_field
+from tools.compare_tshark import depth_field_map, mms_invokes
 from tools.desktop.investigation.common import Problem
 from tools.evidence.containers import Reader
 from tools.evidence.index import ChainReader
@@ -124,6 +135,196 @@ class ProtocolDelivery(unittest.TestCase):
             self.assertIn(field["name"], event["data"]["fields"])
             self.assertTrue(0 <= int(field["start"]) <= int(field["end"]) <= len(body))
 
+    def depth(self, frames):
+        binary = require_binary(self, "pcap-depth")
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        capture = root / "wire.pcap"
+        source = pcap(frames)
+        self.assertLessEqual(len(source), CAP)
+        capture.write_bytes(source)
+        for fmt in ("ndjson", "tlv"):
+            run(
+                binary,
+                "analyze",
+                capture,
+                "--workspace",
+                root / fmt,
+                "--max-index-bytes",
+                "16777216",
+                "--max-source-bytes",
+                str(CAP),
+                "--max-output-bytes",
+                "1048576",
+                "--format",
+                fmt,
+            )
+        with (root / "ndjson/events.ndjson").open("rb") as f:
+            rows = [event for _, event in ChainReader(f)]
+        with (root / "tlv/events.tlv").open("rb") as f:
+            self.assertEqual(rows, list(events(f)))
+        self.assertEqual(rows[-1]["data"]["source_sha256"], hashlib.sha256(source).hexdigest())
+        return [r for r in rows if r["kind"] == "protocol.message"]
+
+    def test_depth_mms_uses_bounded_ber_and_retains_both_source_spans(self):
+        exchanges = confirmed_mms()
+        reply = session_mms(exchanges[1][1])
+        split = reply.index(b"\xff\x7f") + 1
+        frames = conversation_packets(
+            cotp_handshake()
+            + [
+                (True, presentation_connection()),
+                (True, session_mms(exchanges[0][1])),
+                (False, reply[:split]),
+                (False, reply[split:]),
+                (True, session_mms(exchanges[2][1])),
+                (False, session_mms(exchanges[3][1])),
+            ],
+            102,
+            False,
+        )
+        reports = [
+            e["data"]["depth_observation"] for e in self.depth(frames) if e["protocol"] == "mms"
+        ]
+        self.assertEqual([v for r in reports for v in mms_invokes(r)], [17, 17, 18, 18])
+        tree = depth_field_map(depth_field_map(reports[0])["iso_upper"])["presentation_ber"][0][
+            "preorder"
+        ]
+        stack = []
+        for row in tree:
+            start, end = map(int, (row["start"], row["end"]))
+            while stack and stack[-1][0] == 0:
+                stack.pop()
+            if stack:
+                self.assertLessEqual(end, stack[-1][1])
+                self.assertGreater(start, stack[-1][2])
+                stack[-1][0] -= 1
+            else:
+                self.assertEqual(start, 0)
+            stack.append([int(row["child_count"]), end, start])
+        self.assertEqual(sum(x[0] for x in stack), 0)
+        nested = depth_field_map(depth_field_map(reports[1])["iso_upper"])["mms_candidate"]
+        self.assertEqual(list(mms_invokes(nested)), [17])
+        spans = nested["evidence"]["spans"]
+        self.assertEqual([int(x["frame"]) for x in spans], [8, 9])
+        raw = b"".join(
+            frames[int(x["frame"]) - 1][
+                int(x["packet_start"]) : int(x["packet_start"]) + int(x["end"]) - int(x["start"])
+            ]
+            for x in spans
+        )
+        self.assertEqual(raw, exchanges[1][1])
+        result = depth_field_map(nested)["mms_results"][0]
+        (witness,) = [r for r in result["field_ranges"] if r["name"] == "value"]
+        wire = raw[int(witness["start"]) : int(witness["end"])]
+        self.assertEqual(wire, b"\xff\x7f")
+        self.assertEqual(int(result["value"]), int.from_bytes(wire, "big", signed=True))
+
+    def test_direct_mms_preserves_ber_boundaries_on_service_error(self):
+        request = confirmed_mms()[0][1]
+        bad = bytes.fromhex("a0 05 0201 02 a4 00")
+        follow = confirmed_mms()[2][1]
+        frames = conversation_packets([(True, request + bad + follow)], 102, False)
+        stream = [row for row in self.synthetic(frames) if row["protocol"] == "mms"]
+        self.assertEqual(
+            [r["data"]["fields"]["invoke_id"] for r in stream if r["kind"] == "protocol.message"],
+            ["17", "18"],
+        )
+        (issue,) = [r for r in stream if "error" in r["data"]]
+        self.assertEqual(issue["evidence"]["reconstructed_sha256"], hashlib.sha256(bad).hexdigest())
+
+    def test_pdv_transfer_syntax_and_single_value_requirements(self):
+        req = confirmed_mms()[0][1]
+
+        def pdv(syntax):
+            return ber(0x30, ber(6, syntax) + ber(2, b"\x03") + ber(0xA0, req))
+
+        valid = pdv(b"\x51\x01")
+
+        def tpdu(values):
+            return tpkt(bytes.fromhex("02f08001000100") + ber(0x61, values))
+
+        frames = conversation_packets(
+            [(True, tpdu(x)) for x in [pdv(b"\x51\x02"), valid + valid, valid]], 102, False
+        )
+        rows = self.depth(frames)
+        self.assertEqual([r["protocol"] for r in rows], ["s7", "s7", "mms"])
+        self.assertEqual(
+            [list(mms_invokes(r["data"]["depth_observation"])) for r in rows], [[], [], [17]]
+        )
+        (invoke,) = [v for v in rows[2]["data"]["field_ranges"] if v["name"] == "invoke_id"]
+        self.assertEqual(tpdu(valid)[int(invoke["start"]) : int(invoke["end"])], b"\x11")
+
+    def test_mms_presentation_fields_bind_the_exact_tpdu_and_split_result(self):
+        exchanges = confirmed_mms()
+        framed = session_mms(exchanges[1][1])
+        split = framed.index(b"\xff\x7f") + 1
+        pieces = [(False, framed[:split]), (False, framed[split:])]
+        packets = conversation_packets(
+            cotp_handshake() + [(True, presentation_connection())] + pieces, 102, False
+        )
+        rows = [event for event in self.synthetic(packets) if event["kind"] == "protocol.message"]
+        self.assertEqual([row["protocol"] for row in rows], ["s7", "s7", "s7", "mms"])
+        self.assertEqual(rows[2]["data"]["fields"]["proposed_mms_context_id"], "3")
+        first = rows[0]["data"]["fields"]
+        params = first["cotp_parameters"]
+        self.assertEqual([r["code"] for r in params], [193, 194, 192])
+        self.assertEqual(params[0]["value_sha256"], hashlib.sha256(bytes([1, 0])).hexdigest())
+        self.assertNotIn("value_hex", params[0])
+        mms = rows[-1]
+        data = mms["data"]
+        self.assertIn("presentation_context_unverified", data["issues"])
+        self.assertEqual([int(s["frame"]) for s in mms["evidence"]["spans"]], [7, 8])
+        value, error = data["fields"]["mms_results"]
+        self.assertEqual(error["data_access_error"], 3)
+        (witness,) = [r for r in value["field_ranges"] if r["name"] == "value"]
+        self.assertEqual((int(witness["start"]), int(witness["end"])), (split - 1, split + 1))
+        self.assertEqual(value["value"], "-129")
+        self.assertEqual(packets[6][-1:] + packets[7][-len(framed[split:]) :][:1], b"\xff\x7f")
+
+    def test_mms_unsupported_and_malformed_neighbors(self):
+        opaque = bytes.fromhex("a0 15 0201 01 a4 10 a1 0e a0 0c 30 0a a1 03 8001 05 a5 03 8101 02")
+        good = session_mms(confirmed_mms()[0][1])
+        invalid = bytes.fromhex("a1 08 02 01 01 a4 03 a1 01 85")
+        context = good.replace(bytes.fromhex("020103a0"), bytes.fromhex("020100a0"), 1)
+        self.assertNotEqual(context, good)
+        no_pdv = tpkt(bytes.fromhex("02f080 01000100") + ber(0xA0, confirmed_mms()[1][1]))
+        too_many = bytes.fromhex("0d ff 0102") + bytes.fromhex("4200") * 129
+        rejected = tpkt(bytes.fromhex("02f080") + too_many)
+        batch = session_mms(opaque) + session_mms(invalid) + context + no_pdv + rejected + good
+        packets = conversation_packets([(True, batch)], 102, False)
+        rows = [r for r in self.synthetic(packets) if r["kind"] == "protocol.message"]
+        self.assertEqual([r["protocol"] for r in rows], ["mms", "s7", "s7", "s7", "s7", "mms"])
+        self.assertIn("mms_alternate_access_opaque", rows[0]["data"]["issues"])
+        self.assertIn("presentation_session_parameter_limit", rows[4]["data"]["issues"])
+        for row in rows[1:-1]:
+            self.assertNotIn("mms_service", row["data"]["fields"])
+        self.assertEqual(rows[-1]["data"]["fields"]["mms_variable_count"], "2")
+        self.assertNotIn("Station", json.dumps(rows[-1]["data"]))
+        for key, v in [
+            ("name_sha256", "abc"),
+            ("scope", "host"),
+            ("field_ranges", 3),
+            ("device_effect_established", True),
+        ]:
+            changed = json.loads(json.dumps(rows[-1]["data"]))
+            changed["fields"]["mms_variables"][0][key] = v
+            self.assertTrue(self.validators[changed["decoder_version"]].errors(changed))
+
+    def test_segmented_cotp_tail_is_never_a_standalone_mms_service(self):
+        first = tpkt(bytes.fromhex("02f000 01000100"))
+        looks_complete = session_mms(confirmed_mms()[1][1])
+        actual = session_mms(confirmed_mms()[3][1])
+        rows = self.synthetic(
+            conversation_packets([(False, first + looks_complete + actual)], 102, False)
+        )
+        values = [
+            e["data"]["fields"]["invoke_id"]
+            for e in rows
+            if e["kind"] == "protocol.message" and e["protocol"] == "mms"
+        ]
+        self.assertEqual(values, ["18"])
+        self.assertIn("cotp_segmented_tsdu_end_opaque", json.dumps(rows))
+
     def test_catalog_outputs(self):
         catalog = json.loads((ROOT / "crates/product/research/catalog.json").read_bytes())
         for case in catalog["cases"]:
@@ -145,6 +346,8 @@ class ProtocolDelivery(unittest.TestCase):
 
     def test_reference_capture_projections(self):
         expected = {
+            "s7": (7, "s7comm.param.pdu_length", 240),
+            "mms": (8, "mms.integer", -129),
             "stp": (4, "mstp.msti.msti_id", [1, 2]),
             "powerlink": (2, "epl.preq.size", 4),
             "tftp": (1, "tftp.option.value", [1024, 3, 0, 12]),

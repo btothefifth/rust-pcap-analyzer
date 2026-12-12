@@ -442,6 +442,85 @@ def powerlink():
     ]
 
 
+def tpkt(tpdu):
+    return b"\x03\x00" + (4 + len(tpdu)).to_bytes(2, "big") + tpdu
+
+
+def cotp_handshake():
+    params = bytes.fromhex("c102 0100 c202 0102 c001 0a")
+    return [
+        (True, tpkt(bytes.fromhex("11 e0 0000 1234 00") + params)),
+        (False, tpkt(bytes.fromhex("11 d0 1234 5678 00") + params)),
+    ]
+
+
+def confirmed_mms():
+    def variable(name):
+        domain = ber(0xA1, ber(26, b"Station") + ber(26, name))
+        return ber(0x30, ber(0xA0, domain))
+
+    variables = ber(0xA0, variable(b"Meter") + variable(b"Status"))
+
+    def pdu(tag, invoke, service, body):
+        return ber(tag, ber(2, bytes([invoke])) + ber(service, body))
+
+    return [
+        (True, pdu(0xA0, 17, 0xA4, ber(0x80, b"\xff") + ber(0xA1, variables))),
+        (False, pdu(0xA1, 17, 0xA4, ber(0xA1, ber(0x85, b"\xff\x7f") + ber(0x80, b"\x03")))),
+        (
+            True,
+            pdu(0xA0, 18, 0xA5, variables + ber(0xA0, ber(0x86, b"\x12\x34") + ber(0x83, b"\xff"))),
+        ),
+        (False, pdu(0xA1, 18, 0xA5, ber(0x81, b"") + ber(0x80, b"\x03"))),
+    ]
+
+
+def session_mms(pdu):
+    pdv = ber(0x30, ber(2, b"\x03") + ber(0xA0, pdu))
+    return tpkt(bytes.fromhex("02 f0 80 01000100") + ber(0x61, pdv))
+
+
+def presentation_connection():
+    # One proposed context, MMS abstract syntax 1.0.9506.2.1, BER 2.1.1.
+    ctx = ber(
+        0x30,
+        ber(2, b"\x03")
+        + ber(6, bytes.fromhex("28ca220201"))
+        + ber(0x30, ber(6, bytes.fromhex("5101"))),
+    )
+    cp = ber(0x31, ber(0xA0, ber(0x80, b"\x01")) + ber(0xA2, ber(0xA4, ctx)))
+    user = (
+        bytes.fromhex("0506130100160102 14020002 33020001 34020001") + bytes([0xC1, len(cp)]) + cp
+    )
+    return tpkt(bytes.fromhex("02 f0 80") + bytes([0x0D, len(user)]) + user)
+
+
+def mms_packets():
+    exchanges = (
+        cotp_handshake()
+        + [(True, presentation_connection())]
+        + [(c, session_mms(pdu)) for c, pdu in confirmed_mms()]
+    )
+    return conversation_packets(exchanges, 102, False)
+
+
+def s7_setup_packets():
+    def setup(ros, size):
+        fixed = bytes([0x32, ros]) + bytes.fromhex("0000 1122 0008 0000")
+        errors = b"\x00\x00" if ros == 3 else b""
+        return tpkt(
+            bytes.fromhex("02 f0 80")
+            + fixed
+            + errors
+            + bytes.fromhex("f0 00 0001 0002")
+            + size.to_bytes(2, "big")
+        )
+
+    return conversation_packets(
+        cotp_handshake() + [(True, setup(1, 480)), (False, setup(3, 240))], 102, False
+    )
+
+
 def generated():
     """Every generated file by name, and the protocol inventory written beside them."""
     files = {}
@@ -456,6 +535,8 @@ def generated():
         )
     for name, (body, link, _feature) in links().items():
         files[name + ".pcap"] = pcap([body], link)
+    files["mms_presentation.pcap"] = pcap(mms_packets())
+    files["s7_setup.pcap"] = pcap(s7_setup_packets())
     files["stp_variants.pcap"] = pcap(spanning_tree())
     files["powerlink_control.pcap"] = pcap(powerlink())
     # A service-bearing EtherNet/IP frame (SendRRData; a null address item and

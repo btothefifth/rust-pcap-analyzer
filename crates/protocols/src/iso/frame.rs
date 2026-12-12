@@ -3,24 +3,27 @@ use super::{s7_header, S7Defect, TpktDefect, TpktFramer};
 use crate::framing::*;
 use crate::{Framer, Framing};
 use pcap_evidence_core::{Error, ErrorCode, Result};
-pub fn mms(b: &[u8]) -> Result<Frame> {
-    crate::framing::admit(b)?;
+
+/// The outer BER extent is reliable independently of the service choice.
+pub struct MmsUnit {
+    pub consumed: usize,
+    pub interpretation: Result<Frame>,
+}
+
+pub fn mms_unit(b: &[u8]) -> Result<MmsUnit> {
+    admit(b)?;
     let t = crate::ber::envelope(b)?;
     if !(0xa0..=0xad).contains(&t.identifier) {
         return Err(bad("mms_pdu", "MMS envelope tag outside subset"));
     }
-    let mut d = Frame::new(t.end).num("pdu_tag", t.identifier, 0, 1);
-    if let Some(c) = t.children.first().filter(|c| c.identifier == 2) {
-        d = d.num(
-            "invoke_id",
-            crate::ber::envelope_uint(b, c)?,
-            c.content.start,
-            c.end,
-        );
-    }
-    d.issues
-        .push("mms_service_and_iso_presentation_layers_not_decoded");
-    Ok(d)
+    Ok(MmsUnit {
+        consumed: t.end,
+        interpretation: super::mms::project(Frame::new(t.end), b, &t, 0),
+    })
+}
+
+pub fn mms(b: &[u8]) -> Result<Frame> {
+    mms_unit(b)?.interpretation
 }
 
 /// Per-direction product framing state. A final ordinary DT following
@@ -53,7 +56,21 @@ impl SegmentState {
     }
 }
 
+/// The legacy TPKT entry point. Use [tpkt] to retain the upper protocol choice.
 pub fn s7(b: &[u8]) -> Result<Frame> {
+    match tpkt(b)? {
+        TransportFrame::Cotp(f) | TransportFrame::Mms(f) => Ok(f),
+    }
+}
+
+pub enum TransportFrame {
+    /// The existing TPKT family, including COTP controls and S7 traffic.
+    Cotp(Frame),
+    /// One confirmed MMS candidate in a single fully encoded presentation PDV.
+    Mms(Frame),
+}
+
+pub fn tpkt(b: &[u8]) -> Result<TransportFrame> {
     crate::framing::admit(b)?;
     need(b, 7, "tpkt_cotp")?;
     let n = match TpktFramer.frame(b) {
@@ -74,29 +91,10 @@ pub fn s7(b: &[u8]) -> Result<Frame> {
     }
     let kind = b[5] & 0xf0;
     match kind {
-        0xe0 | 0xd0 => {
-            if cp < 6 || (b[5] & 0x0f) != 0 {
-                return Err(bad("cotp", "invalid COTP connection TPDU"));
-            }
-            validate_cotp_params(&b[11..at])?;
-            let mut d = Frame::new(n).num("tpdu_type", u64::from(kind), 5, 6);
-            d.issues.push("cotp_connection_control_parameters_opaque");
-            // RFC 1006 lets CR and CC TPDUs carry initial user data after
-            // the header; it is kept opaque.
-            if at < n {
-                d.issues.push("cotp_connection_user_data_opaque");
-            }
-            return Ok(d);
-        }
-        0x80 | 0xc0 => {
-            let fixed = if kind == 0x80 { 11 } else { 10 };
-            if at < fixed || (b[5] & 0x0f) != 0 {
-                return Err(bad("cotp", "invalid COTP disconnect TPDU"));
-            }
-            validate_cotp_params(&b[fixed..at])?;
-            let mut d = Frame::new(n).num("tpdu_type", u64::from(kind), 5, 6);
-            d.issues.push("cotp_connection_control_parameters_opaque");
-            return Ok(d);
+        0xe0 | 0xd0 | 0x80 | 0xc0 => {
+            return Ok(TransportFrame::Cotp(
+                super::control::parse(&b[..n], at, usize::MAX)?.frame(),
+            ));
         }
         0xf0 | 0x10 => {
             if cp != 2 || b[5] != kind {
@@ -140,7 +138,7 @@ pub fn s7(b: &[u8]) -> Result<Frame> {
                 at + 8,
             )
             .num("data_length", h.data_length as u64, at + 8, at + 10);
-        return super::service::frame(d, &b[at..n], h, at);
+        return super::service::frame(d, &b[at..n], h, at).map(TransportFrame::Cotp);
     }
     let mut d = Frame::new(n).num("tpdu_type", u64::from(kind), 5, 6).num(
         "end_of_tsdu",
@@ -150,27 +148,12 @@ pub fn s7(b: &[u8]) -> Result<Frame> {
     );
     if !eot {
         d.issues.push("cotp_tsdu_continues");
+    } else if kind == 0xf0 {
+        return super::presentation::project(d, b, at);
     } else {
         d.issues.push("cotp_upper_payload_opaque");
     }
-    Ok(d)
-}
-
-fn validate_cotp_params(params: &[u8]) -> Result<()> {
-    let mut at = 0;
-    let mut count = 0usize;
-    while at < params.len() {
-        count += 1;
-        if count > 64 || at + 2 > params.len() {
-            return Err(bad("cotp", "invalid COTP parameter list"));
-        }
-        let len = usize::from(params[at + 1]);
-        if at + 2 + len > params.len() {
-            return Err(bad("cotp", "truncated COTP parameter"));
-        }
-        at += 2 + len;
-    }
-    Ok(())
+    Ok(TransportFrame::Cotp(d))
 }
 
 #[cfg(test)]
