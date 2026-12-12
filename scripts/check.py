@@ -64,6 +64,7 @@ ALLOWED_DEPENDENCIES: dict[str, set[str]] = {
         "pcap-evidence-protocols",
     },
     "pcap-evidence-product": {
+        "pcap-evidence-bundle",
         "pcap-evidence-core", "pcap-evidence-protocols", "pcap-evidence", "pcap-evidence-stream",
         "pcap-evidence-bgp",
     },

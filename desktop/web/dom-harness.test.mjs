@@ -103,17 +103,23 @@ function harness(reply){
 }
 function status(state='running'){return {state,mode:'rust',source_name:'fixture',source_binding:'bytes_and_spans_checked',packets:'1',events:'1',source_bytes:'1'};}
 
-async function transactionUI(load, check, omitted = false) {
+async function transactionUI(load, check, omitted = false, registerMap = null) {
   const ui = harness(async (path, args, post) => {
     if (path === 'status') return status('complete');
     assert.equal(args.job, 'A');
     assert.equal(post, true);
     if (path === 'bundles/check') return check(args);
     assert.equal(path, 'bundles');
-    assert.deepEqual(Object.keys(args).sort(), ['job', 'payload_bytes_omitted']);
-    return {bundles: load(args.payload_bytes_omitted)};
+    const expected = ['job', 'payload_bytes_omitted'];
+    if ('register_map_sha256' in args) {
+      expected.push('register_map_sha256');
+      assert.equal(args.register_map_sha256, registerMap.sha256);
+    }
+    assert.deepEqual(Object.keys(args).sort(), expected);
+    return {bundles: await load(args.payload_bytes_omitted, args.register_map_sha256)};
   });
-  await ui.run(`selectJob('A'); S.bundleAvailable=true; S.omitPayload=${Boolean(omitted)}; S.view='Transactions'; render()`);
+  await ui.run(`selectJob('A'); S.bundleAvailable=true; S.omitPayload=${Boolean(omitted)};
+    S.registerMap=${JSON.stringify(registerMap)}; S.view='Transactions'; render()`);
   ui.find = text => {
     const row = walk(ui.roots.get('main')).find(n => n.tag === 'button' && n.textContent.includes(text));
     assert.ok(row, 'missing ' + text);

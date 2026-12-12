@@ -17,7 +17,7 @@ use pcap_evidence_protocols::transaction::Verdict;
 use std::path::Path;
 
 pub fn capture(bytes: &[u8], snapshot: Option<Digest>, omit: bool) -> Result<Vec<Bundle>> {
-    build(bytes, None, &Ranges::new(), snapshot, omit)
+    build(bytes, None, &Ranges::new(), snapshot, omit, None)
 }
 
 pub fn replay(
@@ -26,6 +26,43 @@ pub fn replay(
     snapshot: Option<Digest>,
     omit: bool,
 ) -> Result<Vec<Bundle>> {
+    replay_with(dir, ranges, snapshot, omit, None)
+}
+
+type Model<'a> = (&'a model::Maps, &'a str);
+pub fn mapped_capture(
+    bytes: &[u8],
+    snapshot: Option<Digest>,
+    omit: bool,
+    maps: &model::Maps,
+    point: &str,
+) -> Result<Vec<Bundle>> {
+    build(
+        bytes,
+        None,
+        &Ranges::new(),
+        snapshot,
+        omit,
+        Some((maps, point)),
+    )
+}
+pub fn mapped_replay(
+    dir: &Path,
+    ranges: &Ranges,
+    snapshot: Option<Digest>,
+    omit: bool,
+    maps: &model::Maps,
+    point: &str,
+) -> Result<Vec<Bundle>> {
+    replay_with(dir, ranges, snapshot, omit, Some((maps, point)))
+}
+fn replay_with(
+    dir: &Path,
+    ranges: &Ranges,
+    snapshot: Option<Digest>,
+    omit: bool,
+    model: Option<Model<'_>>,
+) -> Result<Vec<Bundle>> {
     let limits = pcap_evidence_export::Limits {
         max_packets: 65536,
         max_bytes: MAX_BYTES as u64,
@@ -33,10 +70,11 @@ pub fn replay(
         ..Default::default()
     };
     let input = replay_input::read(dir, snapshot, &limits)?;
-    build(&input.bytes, Some(&input), ranges, snapshot, omit)
+    build(&input.bytes, Some(&input), ranges, snapshot, omit, model)
 }
 
 struct Context<'a> {
+    model: Option<Model<'a>>,
     analysis: &'a Analysis,
     packets: &'a [Packet<'a>],
     ranges: &'a Ranges,
@@ -52,7 +90,11 @@ fn build(
     ranges: &Ranges,
     snapshot: Option<Digest>,
     omit: bool,
+    model: Option<Model<'_>>,
 ) -> Result<Vec<Bundle>> {
+    if model.is_some_and(|(_, point)| point.is_empty() || point.len() > 4096) {
+        return Err(bad("capture_point"));
+    }
     if bytes.len() > MAX_BYTES {
         return Err(Error::limit("producer_input_bytes"));
     }
@@ -77,6 +119,7 @@ fn build(
         return Err(error);
     }
     let ctx = Context {
+        model,
         analysis: &a,
         packets: &packets,
         ranges,
@@ -210,8 +253,9 @@ impl Context<'_> {
         ordinal: usize,
         t: Option<&Transaction>,
     ) -> Result<Bundle> {
+        let mut groups = vec![];
         let mut fields = if let Some(t) = t {
-            fields::collect(self.analysis, t, book, layer)?
+            fields::collect(self.analysis, t, book, layer, &mut groups)?
         } else {
             vec![]
         };
@@ -293,7 +337,19 @@ impl Context<'_> {
             fields::addresses(book, &mut fields, (status == "paired").then_some(pair))?;
         }
         let mut identity = IndexEncoder::default();
-        identity.u8(1);
+        let mut interpretations = Vec::new();
+        let schema = if let Some((maps, point)) = self.model {
+            identity.u8(2);
+            identity.hash(&maps.sha256());
+            identity.text(point)?;
+            if protocol == "modbus" {
+                interpretations = overlay::apply(book, &groups, &fields, flow, maps, point)?;
+            }
+            "pcap-evidence.transaction-evidence.v2"
+        } else {
+            identity.u8(1);
+            "pcap-evidence.transaction-evidence.v1"
+        };
         identity.u8(u8::from(self.omit));
         identity.u8(u8::from(self.snapshot.is_some()));
         if let Some(d) = self.snapshot {
@@ -303,7 +359,8 @@ impl Context<'_> {
         for id in book.refs.keys() {
             identity.hash(id);
         }
-        let digest = sealed::digest(&[b"pcap-evidence.transaction-evidence.v1\0", &identity.0]);
+        let domain = format!("{schema}\0");
+        let digest = sealed::digest(&[domain.as_bytes(), &identity.0]);
         let mut bytes = 0;
         let mut packets = vec![];
         let mut metadata = Metadata::new();
@@ -335,7 +392,7 @@ impl Context<'_> {
             .map(Reference::json)
             .collect::<Result<Vec<_>>>()?;
         let document = J::object([
-            ("schema", "pcap-evidence.transaction-evidence.v1".into()),
+            ("schema", schema.into()),
             ("bundle_sha256", name(&digest).into()),
             (
                 "snapshot_sha256",
@@ -360,7 +417,7 @@ impl Context<'_> {
                     ("boundaries", J::array(boundaries.iter().map(J::string))),
                 ]),
             ),
-            ("interpretations", J::array([])),
+            ("interpretations", J::array(interpretations)),
             ("references", J::array(refs)),
             ("packets", J::array(packets)),
         ]);

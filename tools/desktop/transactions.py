@@ -4,18 +4,45 @@ from __future__ import annotations
 
 import os
 import re
+from dataclasses import dataclass
 from pathlib import Path
 
 from tools.research.adapters import execute
-from tools.research.contract import canonical, decode_json
+from tools.research.contract import canonical, decode_json, file_identity
 
 BUILD = "/api/bundles"
 CHECK = "/api/bundles/check"
 REQUEST_BYTES = 1 << 20
 OUTPUT_BYTES = 8 << 20
 SOURCE_BYTES = 64 << 20
+MAP_BYTES = 1 << 20
 BASES = {"stored_bundle", "source_records", "reproduced_derivation"}
 OUTCOMES = {"verified", "contradicted", "unavailable"}
+
+
+@dataclass(frozen=True)
+class RegisterMap:
+    path: Path
+    sha256: str
+    capture_point: str
+
+    def public(self):
+        return {"sha256": self.sha256, "capture_point": self.capture_point}
+
+
+def configure_map(path, capture_point):
+    if path is None:
+        if capture_point is not None:
+            raise ValueError("--capture-point requires --register-map")
+        return None
+    point = "local" if capture_point is None else capture_point
+    if not isinstance(point, str) or not 1 <= len(point.encode("utf-8")) <= 4096 or "\0" in point:
+        raise ValueError("invalid capture point")
+    path = Path(path).resolve(strict=True)
+    if not path.is_file() or not 0 < path.stat().st_size <= MAP_BYTES:
+        raise ValueError("register map must be a regular file of 1 to 1048576 bytes")
+    digest = file_identity(path, max_bytes=MAP_BYTES)["sha256"]
+    return RegisterMap(path, digest, point)
 
 
 def configure(engine, explicit):
@@ -45,15 +72,20 @@ def _claim(item):
     )
 
 
-def request(data, *, check):
+def request(data, *, check, register_map=None):
     omitted = data.get("payload_bytes_omitted", False)
     if type(omitted) is not bool:
         raise ValueError("boolean payload_bytes_omitted required")
     body = {k: v for k, v in data.items() if k not in {"job", "payload_bytes_omitted"}}
+    selected = None
+    if "register_map_sha256" in body:
+        if register_map is None or body.pop("register_map_sha256") != register_map.sha256:
+            raise ValueError("register map unavailable or selection changed")
+        selected = register_map
     if not check:
         if body:
             raise ValueError("unexpected bundle options")
-        return omitted, None
+        return omitted, selected, None
     if not _digest(body.get("bundle_sha256")) or body.keys() - {
         "bundle_sha256",
         "references",
@@ -72,7 +104,7 @@ def request(data, *, check):
     raw = canonical(body)
     if len(raw) > REQUEST_BYTES:
         raise ValueError("request body budget")
-    return omitted, raw
+    return omitted, selected, raw
 
 
 def _failure(result):
@@ -100,7 +132,7 @@ def _result(item):
     )
 
 
-def run(binary, source, state, omitted, request_path):
+def run(binary, source, state, omitted, request_path, register_map=None):
     digest = state.get("source_sha256")
     if (
         state.get("state") != "complete"
@@ -117,6 +149,19 @@ def run(binary, source, state, omitted, request_path):
     command = [str(binary), "check" if check else "build", str(source), "--source-sha256", digest]
     if omitted:
         command.append("--omit-payload")
+    if register_map is not None:
+        # The producer checks the digest against exactly the bytes it parses.
+        # Reopening the file here would leave a replacement race.
+        command.extend(
+            [
+                "--register-map",
+                str(register_map.path),
+                "--register-map-sha256",
+                register_map.sha256,
+                "--capture-point",
+                register_map.capture_point,
+            ]
+        )
     if check:
         command.extend(["--request", str(request_path)])
     result = execute(command, timeout=25, output_limit=OUTPUT_BYTES)
@@ -132,7 +177,11 @@ def run(binary, source, state, omitted, request_path):
                 raise ValueError("invalid check result")
         elif (
             type(item) is not dict
-            or item.get("schema") != "pcap-evidence.transaction-evidence.v1"
+            or item.get("schema")
+            not in (
+                "pcap-evidence.transaction-evidence.v1",
+                "pcap-evidence.transaction-evidence.v2",
+            )
             or not _digest(item.get("bundle_sha256"))
             or item.get("payload_bytes_omitted") is not omitted
             or type(item.get("packets")) is not list

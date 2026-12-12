@@ -43,6 +43,12 @@ def fail(code, field):
 actual = hashlib.sha256(pathlib.Path(args[1]).read_bytes()).hexdigest()
 if actual != args[args.index("--source-sha256")+1]:
     fail("source_mismatch","source_sha256")
+if "--register-map" in args:
+    path = pathlib.Path(args[args.index("--register-map")+1])
+    pin = args[args.index("--register-map-sha256")+1]
+    assert args[args.index("--capture-point")+1] == "tap"
+    if hashlib.sha256(path.read_bytes()).hexdigest() != pin:
+        fail("source_mismatch", "register_map_sha256")
 if args[0] == "build":
     print(json.dumps({"bundles":[{
         "schema":"pcap-evidence.transaction-evidence.v1", "bundle_sha256":"a"*64,
@@ -124,6 +130,45 @@ class HttpTests(unittest.TestCase):
         self.assertEqual(data["state"], "complete")
         return job
 
+    def test_register_map_settings_pin_only_the_chosen_file_and_capture_point(self):
+        mapping = self.root / "private.json"
+        mapping.write_bytes(b"{}\n")
+        pin = transactions.configure_map(mapping, None)
+        self.assertEqual(pin.capture_point, "local")
+        self.assertEqual(pin.sha256, hashlib.sha256(mapping.read_bytes()).hexdigest())
+        self.assertEqual(transactions.configure_map(mapping, "tap").capture_point, "tap")
+        for path, point in [(None, "tap"), (mapping, ""), (mapping, "é" * 2049), (self.root, None)]:
+            with self.assertRaises(ValueError):
+                transactions.configure_map(path, point)
+        with patch("tools.desktop.transactions.MAP_BYTES", 2), self.assertRaises(ValueError):
+            transactions.configure_map(mapping, None)
+
+    def test_register_map_cannot_be_supplied_or_overridden_by_the_browser(self):
+        job = self.bundle_job()
+        mapping = self.root / "private.json"
+        mapping.write_bytes(b"{}")
+        pin = transactions.configure_map(mapping, "tap")
+        data = dict(job=job, register_map_sha256=pin.sha256)
+        with patch("tools.desktop.transactions.execute") as launch:
+            self.assertEqual(self.request("/api/bundles", data)[0], 400)
+            self.manager.register_map = pin
+            self.assertEqual(
+                self.request("/api/config")[1]["register_map"],
+                {"sha256": pin.sha256, "capture_point": "tap"},
+            )
+            for key, value in (
+                ("register_map", str(mapping)),
+                ("capture_point", "other"),
+                ("register_map_sha256", None),
+                ("register_map_sha256", True),
+                ("register_map_sha256", "0" * 64),
+            ):
+                options = {**data, key: value}
+                self.assertEqual(self.request("/api/bundles", options)[0], 400)
+                check = dict(options, bundle_sha256="a" * 64)
+                self.assertEqual(self.request("/api/bundles/check", check)[0], 400)
+            launch.assert_not_called()
+
     def test_bundle_engine_uses_explicit_path_or_sibling_only(self):
         engine = self.root / "pcap-evidence"
         self.assertIsNone(transactions.configure(None, None))
@@ -142,6 +187,73 @@ class HttpTests(unittest.TestCase):
         self.manager.bundle_engine = binary or Path(sys.executable)
         return job
 
+    def render_dom(self, mode, reply):
+        # Feed the exact authenticated HTTP response into the workbench's
+        # DOM harness. No replacement field names or synthetic spans.
+        rendered = subprocess.run(
+            ["node", "desktop/web/transaction-dom.test.mjs", mode],
+            cwd=ROOT,
+            input=reply,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            timeout=15,
+            check=False,
+        )
+        self.assertEqual(rendered.returncode, 0, rendered.stdout[-2000:])
+
+    def test_register_map_native_overlay_is_opt_in_and_bound_through_replay(self):
+        engine = require_binary(self, "pcap-bundle.exe" if os.name == "nt" else "pcap-bundle")
+        model = ROOT / "crates" / "bundle" / "tests" / "fixtures" / "fc23-map.json"
+        local_map = self.root / "operator.json"
+        local_map.write_bytes(model.read_bytes())
+        self.manager.close()
+        self.manager = Manager(
+            self.captures,
+            self.root / "workspace",
+            disk_budget=4 << 20,
+            bundle_engine=engine,
+            register_map=local_map,
+        )
+        self.server.manager = self.manager
+        self.source.write_bytes(
+            (ROOT / "fixtures" / "semantics" / "modbus_fc23_split.pcap").read_bytes()
+        )
+        job = self.job()
+        config = self.request("/api/config")[1]["register_map"]
+        self.assertEqual(
+            config,
+            {"sha256": hashlib.sha256(model.read_bytes()).hexdigest(), "capture_point": "local"},
+        )
+        selected = dict(job=job, register_map_sha256=config["sha256"])
+        status, plain = self.request("/api/bundles", {"job": job})
+        self.assertEqual(status, 200, plain)
+        status, mapped = self.request("/api/bundles", selected)
+        self.assertEqual(status, 200, mapped)
+        before, after = plain["bundles"][0], mapped["bundles"][0]
+        self.assertFalse(before["interpretations"])
+        self.assertTrue(after["interpretations"])
+        self.assertEqual(before["fields"], after["fields"])
+        self.assertNotEqual(before["bundle_sha256"], after["bundle_sha256"])
+        dom = {"register_map": config, "plain": plain, "mapped": mapped}
+        self.render_dom("mapped", json.dumps(dom).encode())
+        check = dict(
+            selected,
+            bundle_sha256=after["bundle_sha256"],
+            references=[after["interpretations"][0]["reference"]],
+            bases=["reproduced_derivation"],
+        )
+        status, answer = self.request("/api/bundles/check", check)
+        self.assertEqual(status, 200, answer)
+        self.assertEqual([r["outcome"] for r in answer["results"]], ["verified"])
+        # Whitespace alone changes the identity of the operator-supplied file.
+        local_map.write_bytes(model.read_bytes() + b"\n")
+        for route, body in (("/api/bundles", selected), ("/api/bundles/check", check)):
+            status, answer = self.request(route, body)
+            self.assertEqual(status, 400)
+            self.assertEqual(set(answer), {"error"})
+            self.assertIn("register_map_sha256", answer["error"])
+        self.assertEqual(self.request("/api/bundles", {"job": job}), (200, plain))
+
     def test_bundle_native_split_fields_conflict_and_claim_verification(self):
         engine = require_binary(self, "pcap-bundle.exe" if os.name == "nt" else "pcap-bundle")
 
@@ -149,18 +261,7 @@ class HttpTests(unittest.TestCase):
             options = dict(job=job, payload_bytes_omitted=mode == "omitted")
             status, reply = self.request("/api/bundles", options, raw=True)
             self.assertEqual(status, 200, reply[:320])
-            # Feed the exact authenticated HTTP response into the workbench's
-            # DOM harness. No replacement field names or synthetic spans.
-            rendered = subprocess.run(
-                ["node", "desktop/web/transaction-dom.test.mjs", mode],
-                cwd=ROOT,
-                input=reply,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                timeout=15,
-                check=False,
-            )
-            self.assertEqual(rendered.returncode, 0, rendered.stdout[-2000:])
+            self.render_dom(mode, reply)
             (bundle,) = json.loads(reply)["bundles"]
             return bundle
 
@@ -258,16 +359,23 @@ class HttpTests(unittest.TestCase):
             commands.append(command)
             return execute([command[0], "-B", str(stub), *command[1:]], **kwargs)
 
+        mapping = self.root / "operator.json"
+        mapping.write_bytes(b"{}")
+        pin = transactions.configure_map(mapping, "tap")
+        self.manager.register_map = pin
         claim = {"reference": "c" * 64, "asserted_value": 0xABCD, "asserted_status": "observed"}
         with patch("tools.desktop.transactions.execute", side_effect=launch):
-            for omit in (True, False):
+            for omit, mapped in ((True, False), (False, True), (False, False)):
                 data = {"job": job, "payload_bytes_omitted": omit}
+                if mapped:
+                    data["register_map_sha256"] = pin.sha256
                 status, result = self.request("/api/bundles", data)
                 self.assertEqual(status, 200, result)
                 row = result["bundles"][0]
                 self.assertIs(row["payload_bytes_omitted"], omit)
                 self.assertEqual(commands[-1][2], str(self.source.resolve()))
                 self.assertEqual("--omit-payload" in commands[-1], omit)
+                self.assertEqual("--register-map" in commands[-1], mapped)
                 checks = dict(
                     data,
                     bundle_sha256=row["bundle_sha256"],
@@ -279,9 +387,16 @@ class HttpTests(unittest.TestCase):
                 self.assertEqual(status, 200, result)
                 self.assertEqual(result["results"][0]["outcome"], "verified")
                 self.assertEqual("--omit-payload" in commands[-1], omit)
+                self.assertEqual("--register-map" in commands[-1], mapped)
                 request_path = Path(commands[-1][-1])
                 self.assertEqual(request_path.parent, self.manager.path(job))
                 self.assertFalse(request_path.exists())
+            mapping.write_bytes(b"[]")
+            for route, body in (("/api/bundles", data), ("/api/bundles/check", checks)):
+                self.assertEqual(
+                    self.request(route, dict(body, register_map_sha256=pin.sha256)),
+                    (400, {"error": "source_mismatch (register_map_sha256)"}),
+                )
             # A failed verifier might have emitted a prefix. Never send it to the caller.
             checks["bundle_sha256"] = "f" * 64
             self.assertEqual(
@@ -392,6 +507,7 @@ class HttpTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertFalse(v["engine_available"])
         self.assertFalse(v["bundle_available"])
+        self.assertIsNone(v["register_map"])
 
     def test_traversal_rejected(self):
         self.assertEqual(

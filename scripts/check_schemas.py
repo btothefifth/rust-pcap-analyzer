@@ -48,6 +48,8 @@ SAMPLES = sorted(ROOT.glob("crates/*/tests/fixtures/schema_samples"))
 
 # Schema id -> schema file. An object carrying the id validates against the file.
 BY_ID = {
+    "pcap-evidence.transaction-evidence.v2": "transaction-evidence.v2.schema.json",
+    "pcap-evidence.register-model.v2": "register-model.v2.schema.json",
     "pcap-evidence.evidence-ref.v1": "evidence-ref.v1.schema.json",
     "pcap-evidence.transaction-evidence.v1": "transaction-evidence.v1.schema.json",
     "pcap-evidence.projection-manifest.v1": "projection-manifest.v1.schema.json",

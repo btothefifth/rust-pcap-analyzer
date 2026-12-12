@@ -34,6 +34,7 @@ graph TD
   search --> core
   product["pcap-evidence-product (sinks, pcap-product, pcap-depth)"] --> stream
   product --> bgp
+  product --> bundle
   ffi[pcap-evidence-ffi] --> snapshot
   testkit["pcap-evidence-testkit (dev-dependency only)"]
 ```

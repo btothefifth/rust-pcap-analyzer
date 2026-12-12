@@ -302,9 +302,6 @@ impl<F: FnOnce() -> Result<Vec<Bundle>>> Checks for Verifier<'_, F> {
         if d.component != PRODUCER || d.version != VERSION {
             return Ok(Reproduction::Unavailable("producer_version"));
         }
-        if d.model.is_some() {
-            return Ok(Reproduction::Unavailable("register_map"));
-        }
         if self.replay_failed {
             return Ok(Reproduction::Unavailable("producer_input"));
         }
@@ -338,6 +335,7 @@ impl<F: FnOnce() -> Result<Vec<Bundle>>> Checks for Verifier<'_, F> {
         }
         Ok(match self.fresh.get(&recipe(d)?) {
             Some(output) => Reproduction::Output(*output),
+            None if d.kind == Kind::Interpretation => Reproduction::Unavailable("register_map"),
             None if !self.profiles.contains(&d.profile_sha256) => {
                 Reproduction::Unavailable("producer_profile")
             }
