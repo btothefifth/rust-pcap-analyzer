@@ -1,0 +1,340 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:pcap-evidence.transaction-evidence.v1",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "const": "pcap-evidence.transaction-evidence.v1"
+    },
+    "bundle_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "snapshot_sha256": {
+      "anyOf": [
+        {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "payload_bytes_omitted": {
+      "type": "boolean"
+    },
+    "protocol": {
+      "enum": [
+        "modbus",
+        "dnp3"
+      ]
+    },
+    "flow": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]*)$"
+    },
+    "transaction": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]*)$"
+    },
+    "observations": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "direction": {
+            "enum": [
+              0,
+              1
+            ]
+          },
+          "offset": {
+            "type": "string",
+            "pattern": "^-?(0|[1-9][0-9]*)$"
+          },
+          "length": {
+            "type": "string",
+            "pattern": "^(0|[1-9][0-9]*)$"
+          },
+          "status": {
+            "enum": [
+              "observed",
+              "conflicting",
+              "missing",
+              "truncated"
+            ]
+          },
+          "witnesses": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            }
+          }
+        },
+        "required": [
+          "direction",
+          "offset",
+          "length",
+          "status",
+          "witnesses"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "fields": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "value": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 4294967295
+              },
+              {
+                "type": "string"
+              },
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "length": {
+                    "type": "string",
+                    "pattern": "^(0|[1-9][0-9]*)$"
+                  },
+                  "sha256": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{64}$"
+                  }
+                },
+                "required": [
+                  "length",
+                  "sha256"
+                ],
+                "additionalProperties": false
+              }
+            ]
+          },
+          "role": {
+            "enum": [
+              "request",
+              "response",
+              "unknown"
+            ]
+          },
+          "status": {
+            "const": "observed"
+          },
+          "reference": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "witnesses": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            }
+          },
+          "address": {
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 4294967295
+              }
+            ]
+          },
+          "address_reference": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "name",
+          "value",
+          "role",
+          "status",
+          "reference",
+          "witnesses",
+          "address",
+          "address_reference"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "undecoded": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "direction": {
+            "enum": [
+              0,
+              1
+            ]
+          },
+          "reason": {
+            "type": "string"
+          },
+          "ranges": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 4294967295
+            }
+          },
+          "reference": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          }
+        },
+        "required": [
+          "direction",
+          "reason",
+          "ranges",
+          "reference"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "pairing": {
+      "type": "object",
+      "properties": {
+        "status": {
+          "enum": [
+            "paired",
+            "unpaired",
+            "ambiguous"
+          ]
+        },
+        "reason": {
+          "type": "string"
+        },
+        "reference": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "boundaries": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "status",
+        "reason",
+        "reference",
+        "boundaries"
+      ],
+      "additionalProperties": false
+    },
+    "interpretations": {
+      "type": "array",
+      "maxItems": 0
+    },
+    "references": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "schema": {
+            "const": "pcap-evidence.evidence-ref.v1"
+          }
+        },
+        "required": [
+          "schema"
+        ]
+      }
+    },
+    "packets": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "frame": {
+            "type": "string",
+            "pattern": "^(0|[1-9][0-9]*)$"
+          },
+          "member": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          "hex": {
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "type": "string",
+                "pattern": "^([0-9a-f]{2})*$"
+              }
+            ]
+          },
+          "unix_ns": {
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "type": "string",
+                "pattern": "^-?(0|[1-9][0-9]*)$"
+              }
+            ]
+          },
+          "captured_length": {
+            "type": "string",
+            "pattern": "^(0|[1-9][0-9]*)$"
+          }
+        },
+        "required": [
+          "frame",
+          "member",
+          "hex",
+          "unix_ns",
+          "captured_length"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  "required": [
+    "schema",
+    "bundle_sha256",
+    "snapshot_sha256",
+    "payload_bytes_omitted",
+    "protocol",
+    "flow",
+    "transaction",
+    "observations",
+    "fields",
+    "undecoded",
+    "pairing",
+    "interpretations",
+    "references",
+    "packets"
+  ],
+  "additionalProperties": false
+}

@@ -1,0 +1,20 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:pcap-evidence.workspace-manifest.v1",
+  "title": "Local investigation workspace manifest",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "profile", "revision", "inputs", "snapshots", "current_snapshot"],
+  "properties": {
+    "schema": {"const": "pcap-evidence.workspace-manifest.v1"},
+    "profile": {"const": "offline"},
+    "revision": {"type": "integer", "minimum": 1},
+    "inputs": {"$ref": "#/$defs/versions"},
+    "snapshots": {"type": "object", "additionalProperties": {"$ref": "#/$defs/versions"}},
+    "current_snapshot": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/sha256"}]}
+  },
+  "$defs": {
+    "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "versions": {"type": "object", "additionalProperties": {"$ref": "#/$defs/sha256"}}
+  }
+}

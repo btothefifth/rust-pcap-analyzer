@@ -1,0 +1,112 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:pcap-evidence.transaction-projection-manifest.v1",
+  "title": "Transaction projection manifest for one investigation snapshot",
+  "$comment": "Hash canonical JSON without a trailing newline. Include every snapshot input in snapshot order, with its covered results sorted by key. projection_sha256 binds the ordered wire rows, separate interpretations and query-neutral coverage of that session.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "snapshot", "analysis", "options", "schema_version", "builder_sha256", "inputs"],
+  "properties": {
+    "schema": {"const": "pcap-evidence.transaction-projection-manifest.v1"},
+    "snapshot": {"$ref": "#/$defs/hash"},
+    "analysis": {"$ref": "#/$defs/analysis"},
+    "options": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["with_predecessors", "include_ambiguous", "payload_bytes_omitted"],
+      "properties": {
+        "with_predecessors": {"type": "boolean"},
+        "include_ambiguous": {"type": "boolean"},
+        "payload_bytes_omitted": {"type": "boolean"}
+      }
+    },
+    "schema_version": {"const": 1, "description": "Version of the transaction-row schema."},
+    "builder_sha256": {"$ref": "#/$defs/hash"},
+    "inputs": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["entry", "results"],
+        "properties": {
+          "entry": {"$ref": "#/$defs/entry"},
+          "results": {
+            "type": "array",
+            "uniqueItems": true,
+            "maxItems": 16384,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["key", "session", "projection_sha256"],
+              "properties": {
+                "key": {"$ref": "#/$defs/hash"},
+                "session": {"$ref": "#/$defs/hash"},
+                "projection_sha256": {"$ref": "#/$defs/hash"}
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "hash": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
+    "text": {"type": "string", "minLength": 1, "maxLength": 4096},
+    "object": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["store", "key", "version"],
+      "properties": {
+        "store": {"$ref": "#/$defs/text"},
+        "key": {"$ref": "#/$defs/text"},
+        "version": {"$ref": "#/$defs/text"}
+      }
+    },
+    "analysis": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["executables", "profile_sha256", "maps", "annotation_revision"],
+      "properties": {
+        "executables": {
+          "type": "object",
+          "required": ["pcap-bundle", "pcap-session"],
+          "patternProperties": {"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$": {"$ref": "#/$defs/hash"}},
+          "additionalProperties": false
+        },
+        "profile_sha256": {"$ref": "#/$defs/hash"},
+        "maps": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "version", "sha256"],
+            "properties": {
+              "id": {"$ref": "#/$defs/text"},
+              "version": {"$ref": "#/$defs/text"},
+              "sha256": {"$ref": "#/$defs/hash"}
+            }
+          }
+        },
+        "annotation_revision": {"type": "string", "pattern": "^(0|[1-9][0-9]{0,19})$"}
+      }
+    },
+    "entry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["capture_point", "epoch", "header_sha256", "revision", "head", "receipts_sha256"],
+      "properties": {
+        "capture_point": {"anyOf": [{"$ref": "#/$defs/text"}, {"$ref": "#/$defs/object"}]},
+        "epoch": {"$ref": "#/$defs/hash"},
+        "header_sha256": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/hash"}]},
+        "revision": {"type": "string", "pattern": "^[1-9][0-9]{0,19}$"},
+        "head": {"type": "integer", "minimum": 0, "maximum": 16384},
+        "receipts_sha256": {"$ref": "#/$defs/hash"}
+      },
+      "if": {"properties": {"header_sha256": {"type": "null"}}},
+      "then": {"properties": {"head": {"const": 0}, "revision": {"const": "1"}}},
+      "else": {"properties": {"head": {"minimum": 1}, "capture_point": {"$ref": "#/$defs/text"}}}
+    }
+  }
+}

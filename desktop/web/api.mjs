@@ -28,7 +28,10 @@ export async function api(path, data = {}, post = false, blob = false) {
   const response = await fetch(url, options);
   if (!response.ok) {
     const err = await response.json();
-    throw Error(err.error ?? response.statusText);
+    const error = Error(err.error ?? response.statusText);
+    if (err.artifact != null) error.artifact = err.artifact;
+    if (err.action != null) error.action = err.action;
+    throw error;
   }
   return blob ? response.blob() : response.json();
 }

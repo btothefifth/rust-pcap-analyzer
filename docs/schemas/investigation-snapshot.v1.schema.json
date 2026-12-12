@@ -1,0 +1,109 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:pcap-evidence.investigation-snapshot.v1",
+  "title": "Investigation snapshot, v1",
+  "$comment": "The identity is SHA-256 of canonical UTF-8 JSON with sorted object keys and no whitespace or line terminator. Inputs are unique and sorted by tagged capture point then epoch. Maps sort by identifier then version.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "inputs", "analysis", "projections"],
+  "properties": {
+    "schema": {"const": "pcap-evidence.investigation-snapshot.v1"},
+    "inputs": {"type": "array", "items": {"$ref": "#/$defs/input"}, "uniqueItems": true},
+    "analysis": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["executables", "profile_sha256", "maps", "annotation_revision"],
+      "properties": {
+        "executables": {
+          "type": "object",
+          "if": {"const": {}},
+          "then": false,
+          "patternProperties": {"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$": {"$ref": "#/$defs/hash"}},
+          "additionalProperties": false
+        },
+        "profile_sha256": {"$ref": "#/$defs/hash"},
+        "maps": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "version", "sha256"],
+            "properties": {
+              "id": {"$ref": "#/$defs/text"},
+              "version": {"$ref": "#/$defs/text"},
+              "sha256": {"$ref": "#/$defs/hash"}
+            }
+          }
+        },
+        "annotation_revision": {"type": "string", "pattern": "^(0|[1-9][0-9]{0,19})$"}
+      }
+    },
+    "projections": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["session_search", "derived"],
+      "properties": {
+        "session_search": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/search"}]},
+        "derived": {
+          "type": "object",
+          "additionalProperties": false,
+          "patternProperties": {
+            "^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["schema_version", "builder_sha256"],
+              "properties": {
+                "schema_version": {"$ref": "#/$defs/version"},
+                "builder_sha256": {"$ref": "#/$defs/hash"}
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "text": {"type": "string", "minLength": 1, "maxLength": 4096},
+    "hash": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "version": {"type": "integer", "minimum": 1, "maximum": 4294967295},
+    "object": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["store", "key", "version"],
+      "properties": {
+        "store": {"$ref": "#/$defs/text"},
+        "key": {"$ref": "#/$defs/text"},
+        "version": {"$ref": "#/$defs/text"}
+      }
+    },
+    "input": {
+      "$comment": "A lone capture uses member zero and its source digest as epoch. The receipt digest hashes an ordered canonical JSON array of {member, status, receipt_sha256} rows including gaps.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["capture_point", "epoch", "header_sha256", "revision", "head", "receipts_sha256"],
+      "properties": {
+        "capture_point": {"anyOf": [{"$ref": "#/$defs/text"}, {"$ref": "#/$defs/object"}]},
+        "epoch": {"$ref": "#/$defs/hash"},
+        "header_sha256": {"anyOf": [{"$ref": "#/$defs/hash"}, {"type": "null"}]},
+        "revision": {"type": "string", "pattern": "^[1-9][0-9]{0,19}$"},
+        "head": {"type": "integer", "minimum": 0, "maximum": 16384},
+        "receipts_sha256": {"$ref": "#/$defs/hash"}
+      },
+      "if": {"properties": {"header_sha256": {"type": "null"}}},
+      "then": {"properties": {"head": {"const": 0}, "revision": {"const": "1"}}},
+      "else": {"properties": {"head": {"minimum": 1}, "capture_point": {"$ref": "#/$defs/text"}}}
+    },
+    "search": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["template_revision", "template_sha256", "builder", "index_format"],
+      "properties": {
+        "template_revision": {"$ref": "#/$defs/version"},
+        "template_sha256": {"$ref": "#/$defs/hash"},
+        "builder": {"$ref": "#/$defs/text"},
+        "index_format": {"$ref": "#/$defs/version"}
+      }
+    }
+  }
+}

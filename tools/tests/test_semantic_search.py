@@ -1,0 +1,232 @@
+"""End-to-end checks from committed session candidates to evidence references."""
+
+import hashlib
+import json
+import shutil
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from tools.desktop.investigation import semantic_search as search
+from tools.desktop.investigation.common import Problem, digest, read
+from tools.desktop.workspace import Workspace
+from tools.tests import ROOT
+from tools.tests.native import binary
+
+FIXTURES = ROOT / "fixtures/semantics"
+
+
+class SemanticSearch(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.sources = self.root / "src"
+        self.sources.mkdir()
+        self.ws = Workspace(self.root / "ws", self.sources, binary().parent)
+        self.call = self.ws.call
+        self.oracle = read(FIXTURES / "modbus_transaction_search.expected.json")
+        self.pin = self.add(self.oracle["capture"])
+        self.where = self.oracle["query"]
+        self.selector = dict(time_ns=self.oracle["gap_free_time_ns"])
+        self.store = self.ws.repo.path / "search.v1"
+
+    def add(self, name):
+        shutil.copyfile(FIXTURES / name, self.sources / name)
+        self.call("import", dict(path=name, capture_point="local"))
+        return self.call("refresh", {})["snapshot"]
+
+    def query(self, mode="available", **request):
+        return self.call(
+            "search-transactions", dict({"snapshot": self.pin, "mode": mode}, **request)
+        )
+
+    def test_scoped_writes_unknown_read_and_byte_witnesses(self):
+        r = self.query("complete", where=self.where)
+        self.assertEqual(r["coverage"], "incomplete")
+        self.assertEqual(r["counts"]["evaluated_with_undecoded_regions"], 2)
+        self.assertEqual(r["counts"]["evaluated"], len(self.oracle["sessions"]))
+        self.assertTrue({"missing_capture_bytes", "conflicting_capture_bytes"} <= set(r["reasons"]))
+        hits = []
+        for row in r["rows"]:
+            result = self.call("open-job", dict(snapshot=self.pin, key=row["analysis_key"]))
+            self.assertIn(row["value_reference"], json.dumps(result["bundles"]))
+            first = int(result["export"]["packets"][0]["origin"]["frame"])
+            hits.append(
+                dict(session=self.oracle["packets"][first - 1]["session"], ordinal=row["ordinal"])
+            )
+        self.assertCountEqual(hits, self.oracle["matches"])
+        reads = self.query(where=dict(operation="read", address=100))
+        self.assertEqual(reads["counts"]["unknown_predicate"], 1)
+        self.assertTrue(
+            all(r["operation"] == "read" and r["address"] == 100 for r in reads["rows"])
+        )
+        self.assertTrue(self.query(selector=dict(port=502))["narrowed_by_port_rule"])
+        self.assertLess(
+            self.query(selector=dict(port=502))["counts"]["candidates"],
+            len(self.oracle["sessions"]),
+        )
+
+    def test_projection_pages_rebuild_and_cursor_guards(self):
+        selector = self.selector
+        result = self.query("complete", selector=selector, limits=dict(replay_jobs=2))
+        self.assertEqual(result["exhausted"], ["replay_jobs"])
+        partial = self.query(selector=selector, page_size=1)
+        self.assertEqual((partial["counts"]["evaluated"], partial["counts"]["pending"]), (2, 3))
+        more = self.query("complete", selector=selector, limits=dict(replay_jobs=1))
+        self.assertEqual(more["counts"]["pending"], 2)
+        with self.assertRaises(Problem) as error:
+            self.query(selector=selector, cursor=partial["next_cursor"])
+        self.assertEqual(error.exception.code, "cursor_projection_changed")
+        self.assertEqual(self.query("complete", selector=selector)["coverage"], "complete")
+        whole = self.query(selector=selector)
+        page = self.query(selector=selector, page_size=2)
+        self.store.unlink()
+        self.assertEqual(whole, self.query(selector=selector))
+        rows = page["rows"].copy()
+        while page["next_cursor"] is not None:
+            page = self.query(selector=selector, page_size=2, cursor=page["next_cursor"])
+            rows += page["rows"]
+        self.assertEqual(rows, whole["rows"])
+        newer = self.add("modbus_fc23_split.pcap")
+        with self.assertRaises(Problem) as error:
+            self.query(snapshot=newer, selector=selector, cursor=partial["next_cursor"])
+        self.assertEqual(error.exception.code, "snapshot_mismatch")
+        self.assertEqual(self.query()["counts"]["candidates"], 14)
+        self.assertEqual(self.query(snapshot=newer)["counts"]["candidates"], 15)
+
+    def test_admission_is_inclusive_and_cancel_rolls_back(self):
+        with patch.object(
+            search, "_match", side_effect=lambda *args: (self.ws.native.flag.set() or [], 0)
+        ):
+            with self.assertRaises(Problem):
+                self.query("complete", selector=self.selector)
+        snapshot, _ = self.ws.repo.open_snapshot(self.ws.repo.load(), self.pin)
+        with search.transaction_store.Store(
+            self.ws.repo.path, snapshot, search.OPTIONS
+        ).batch() as tx:
+            self.assertFalse(any(item["results"] for item in tx.manifest()["inputs"]))
+        full = self.query("complete", selector=self.selector)
+        for field, limit in [("candidates", 5), ("rows", len(full["rows"]))]:
+            self.assertEqual(
+                self.query(selector=self.selector, limits={field: limit})["coverage"], "complete"
+            )
+            self.assertEqual(
+                self.query(selector=self.selector, limits={field: limit - 1})["exhausted"], [field]
+            )
+        for elapsed, expected in [(1_000_000, "complete"), (1_000_001, "incomplete")]:
+            ticks = iter([0])
+            with patch.object(
+                search.time,
+                "monotonic_ns",
+                side_effect=lambda ticks=ticks, elapsed=elapsed: next(ticks, elapsed),
+            ):
+                result = self.query(selector=self.selector, limits={"time_ms": 1})
+                self.assertEqual(result["coverage"], expected)
+
+    def test_builder_and_profile_are_pinned(self):
+        selection = dict(selector=self.selector)
+        old = self.query("complete", **selection)
+        shutil.copyfile(
+            ROOT / "crates/bundle/tests/fixtures/fc23-map.json", self.sources / "map.json"
+        )
+        mapped = self.call("refresh", {"register_map": "map.json"})["snapshot"]
+        stale = self.query(snapshot=mapped, **selection)
+        self.assertEqual(stale["counts"]["stale_excluded"], 5)
+        self.assertFalse(stale["rows"])
+        self.store.unlink()
+        self.assertEqual(old, self.query("complete", **selection))
+
+    def test_unknown_times_survive_selection(self):
+        snapshot, inputs = self.ws.repo.open_snapshot(self.ws.repo.load(), self.pin)
+        data = next(iter(inputs.values()))
+        rows = search.sessions(data)
+        for row in rows.values():
+            row["packets_without_timestamp"] = "1"
+            row["application_probe"] = "undecided"
+        with patch.object(search, "sessions", return_value=rows):
+            result = self.query(selector={"time_ns": ["1", "2"]})
+        self.assertEqual(result["counts"]["pending"], 14)
+        self.assertEqual(result["counts"]["time_unknown"], 14)
+        self.assertEqual(digest(snapshot), result["snapshot"])
+
+    def test_exact_replay_bytes_and_case_survive_discarded_projection(self):
+        full = self.query("complete", where=self.where)
+        hit = next(r for r in full["rows"] if r["source_function"] == 6)
+        key = hit["analysis_key"]
+        path = self.ws.repo.path / "results" / key
+        limit = sum(p.stat().st_size for p in path.rglob("*") if p.is_file())
+        self.call("evict-job", dict(key=key))
+        selector = dict(sessions=[hit["session"]])
+        below = self.query("complete", selector=selector, limits=dict(replay_bytes=limit - 1))
+        self.assertEqual(below["exhausted"], ["replay_bytes"])
+        exact = self.query("complete", selector=selector, limits=dict(replay_bytes=limit))
+        self.assertEqual(exact["rows"], [hit])
+        link = next(
+            r["link"]
+            for r in self.call("query", dict(snapshot=self.pin))["sessions"]
+            if r["identity"] == hit["session"]
+        )
+        case = self.call(
+            "case-export",
+            dict(
+                snapshot=self.pin,
+                include_raw_bytes=True,
+                selections=[dict(link=link, analysis_key=key)],
+            ),
+        )
+
+        def files():
+            return {
+                p.relative_to(self.ws.repo.path): hashlib.sha256(p.read_bytes()).hexdigest()
+                for p in self.ws.repo.path.rglob("*")
+                if p.is_file() and p != self.store
+            }
+
+        before = files()
+        self.store.unlink()
+        self.assertEqual(before, files())
+        proof = self.call(
+            "case-verify", dict(pin=case["pin"], manifest_sha256=case["manifest_sha256"])
+        )
+        self.assertEqual(proof["workspace"]["outcome"], "available")
+        self.assertEqual(
+            self.call("evict-job", dict(key=key))["outcome"], "retained_pinned_by_case"
+        )
+
+    def test_chain_map_filter_and_wire_values(self):
+        service = Workspace(self.root / "rotated", ROOT, binary().parent)
+        service.call("import", dict(path="fixtures/rotated/modbus/chain.json"))
+        before = service.call("refresh", {})["snapshot"]
+        after = service.call(
+            "refresh", dict(register_map="crates/bundle/tests/fixtures/fc23-map.json")
+        )["snapshot"]
+        old = service.call(
+            "search-transactions", dict(snapshot=before, mode="complete", where=dict(address=43981))
+        )
+        mapped = service.call(
+            "search-transactions",
+            dict(snapshot=after, mode="complete", where=dict(map_name="pump_speed")),
+        )
+        self.assertEqual(mapped["maps"][0]["row_id"], mapped["rows"][0]["id"])
+        for field in (
+            "address",
+            "ordinal",
+            "value",
+            "scope",
+            "frame",
+            "member",
+            "request_time_ns",
+            "response_time_ns",
+        ):
+            self.assertEqual(old["rows"][0][field], mapped["rows"][0][field])
+        self.assertEqual(mapped["rows"][0]["value"], 4660)
+
+    def test_result_contract(self):
+        from tools.schemas import Validator
+
+        validator = Validator(read(ROOT / "docs/schemas/search-result.v1.schema.json"))
+        example = ROOT / "tools/tests/fixtures/schema_samples/search-result.v1.json"
+        for result in [self.query(), self.query("complete", page_size=2), read(example)]:
+            self.assertEqual(validator.errors(result), [])
+        self.assertEqual(search.predicate.summary(result["sessions"])["counts"], result["counts"])
+        self.assertEqual(result["rows"][0]["analysis_key"], result["sessions"][0]["analysis_key"])

@@ -1,0 +1,61 @@
+{
+  "schema": "pcap-evidence.capture-chain.v1",
+  "header": {
+    "capture_point": "local",
+    "epoch": "3c8936f1d0fbb62d31beb6d91b5e05e1819352f9d2321639ac873d94b1e5d01b",
+    "interfaces": [
+      {
+        "id": 7,
+        "link_type": 1,
+        "name": null
+      },
+      {
+        "id": 8,
+        "link_type": 1,
+        "name": null
+      }
+    ],
+    "sha256": "934eadcec0a67847db2b2667def7ea55b845664f80418e8d39825c7410b1db72"
+  },
+  "members": [
+    {
+      "sequence": 1,
+      "object": {
+        "store": "local",
+        "key": "long.pcap",
+        "version": "v1"
+      },
+      "expected_sha256": "b5ae142096976199ce77aa7121f2d9d50609eac6d669bbd867b1ebbe940b40ec",
+      "mappings": [
+        {
+          "section": 0,
+          "interface": 0,
+          "logical": 7
+        }
+      ],
+      "sha256": "4ea66ba6085cd8ce220ce89f7019193da6b18b711d1bad9bde57e4d512ef412a"
+    },
+    {
+      "sequence": 2,
+      "object": {
+        "store": "local",
+        "key": "long.pcap",
+        "version": "v2"
+      },
+      "expected_sha256": "1ff75a682ac5dad35dbedbac4d7ea97b1b6666735fdd2e1468a8aea9d2a6ad3c",
+      "mappings": [
+        {
+          "section": 0,
+          "interface": 0,
+          "logical": 8
+        },
+        {
+          "section": 0,
+          "interface": 1,
+          "logical": 7
+        }
+      ],
+      "sha256": "0337524c851182e8c89dec4e03725ba8ebc0f4a22b0263ae24079c7ef47a6057"
+    }
+  ]
+}

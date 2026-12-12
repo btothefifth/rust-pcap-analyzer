@@ -8,7 +8,7 @@ projects checked NDJSON events into SQLite. `desktop/web/` uses dependency-free
 browser modules, bounded pagination and row virtualization. No npm installation
 or build-time network request is needed to run this implementation.
 
-Start it from the repository root after `cargo build --release -p pcap-evidence-product`:
+Start it from the repository root after `cargo build --release -p pcap-evidence-product -p pcap-evidence-bundle`:
 
 ```sh
 python -m tools.desktop.server --capture-root /captures --workspace /separate/workspace --engine target/release/pcap-product
@@ -84,3 +84,26 @@ behaviour are not covered.
 
 No Tauri wrapper, signed installer, native file association, full platform keyboard/
 accessibility certification, or shipped Windows/Linux desktop package is claimed.
+
+## Inspect transaction evidence
+
+Select **Transactions** on a completed job. The server pins the source digest
+and invokes the [bundle producer](../bundle/CONTRACT.md) beside the main
+engine or at the trusted `--bundle-engine` path. Each selection shows its
+bundle ID. Select a field to mark the exact byte ranges in all contributing
+packets. The inspector distinguishes duplicate, conflicting and missing bytes.
+A read address includes the pairing decision it depends on.
+
+Start the server with `--register-map FILE` and optionally `--capture-point NAME`
+to offer a trusted [Modbus register map](MODBUS_TCP.md#operator-register-maps).
+Select **Apply register map** under **Transactions** to inspect readings,
+their source words and the matched version. The selection pins the file
+digest. Use **Remove register map** to return to wire evidence alone.
+
+Authenticated HTTP tests send actual native output through the Node DOM
+harness. There is no automated real-browser test for this view.
+
+## Register search
+
+The [register search guide](../search/TRANSACTIONS.md) covers the offline command,
+the desktop API, evidence links and incomplete results.

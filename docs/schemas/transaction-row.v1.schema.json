@@ -1,0 +1,208 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:pcap-evidence.transaction-row.v1",
+  "title": "Observed Modbus register item, v1",
+  "$comment": "One request write or response read. Frames are decimal strings. first_frame refers to export order, member and frame to the original first value witness. An address with an ordinal has a separate starting field and derived address reference. Mapped interpretations join by id and stay outside this row.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "id",
+    "capture_point",
+    "epoch",
+    "revision",
+    "session",
+    "analysis_key",
+    "scope",
+    "flow",
+    "transaction",
+    "message",
+    "ordinal",
+    "transaction_id",
+    "operation",
+    "source_function",
+    "server",
+    "unit_id",
+    "address",
+    "address_basis",
+    "address_reference",
+    "starting_address",
+    "start_reference",
+    "first_frame",
+    "member",
+    "frame",
+    "space",
+    "value",
+    "value_reference",
+    "request_time_ns",
+    "request_clock",
+    "response_time_ns",
+    "response_clock",
+    "request_reference",
+    "response_reference",
+    "pairing_status",
+    "pairing_reason",
+    "pairing_reference",
+    "unit_reference",
+    "function_reference",
+    "bundle_sha256"
+  ],
+  "properties": {
+    "schema": {"const": "pcap-evidence.transaction-row.v1"},
+    "id": {"$ref": "#/$defs/hash"},
+    "capture_point": {"anyOf": [{"type": "string", "minLength": 1}, {"$ref": "#/$defs/object"}]},
+    "epoch": {"$ref": "#/$defs/hash"},
+    "revision": {"$ref": "#/$defs/positive"},
+    "session": {"$ref": "#/$defs/hash"},
+    "analysis_key": {"$ref": "#/$defs/hash"},
+    "scope": {"$ref": "#/$defs/scope"},
+    "flow": {"$ref": "#/$defs/u32"},
+    "transaction": {"$ref": "#/$defs/u32"},
+    "message": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["application", "message"],
+      "properties": {"application": {"$ref": "#/$defs/decimal"}, "message": {"$ref": "#/$defs/decimal"}}
+    },
+    "ordinal": {"$ref": "#/$defs/u32"},
+    "transaction_id": {"$ref": "#/$defs/u16"},
+    "operation": {"enum": ["write", "read"]},
+    "source_function": {"enum": [3, 4, 6, 16, 23]},
+    "server": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["address", "port"],
+      "properties": {"address": {"type": "string", "minLength": 1}, "port": {"$ref": "#/$defs/u16"}}
+    },
+    "unit_id": {"type": "integer", "minimum": 0, "maximum": 255},
+    "address": {"anyOf": [{"$ref": "#/$defs/u16"}, {"type": "null"}]},
+    "address_basis": {
+      "enum": [
+        "direct_wire_field",
+        "starting_address_plus_record_ordinal",
+        "pairing_read_mapping",
+        null
+      ]
+    },
+    "address_reference": {"$ref": "#/$defs/optionalHash"},
+    "starting_address": {"anyOf": [{"$ref": "#/$defs/u16"}, {"type": "null"}]},
+    "start_reference": {"$ref": "#/$defs/optionalHash"},
+    "first_frame": {"$ref": "#/$defs/positive"},
+    "member": {"$ref": "#/$defs/u32"},
+    "frame": {"$ref": "#/$defs/positive"},
+    "space": {"enum": ["holding_register", "input_register"]},
+    "value": {"$ref": "#/$defs/u16"},
+    "value_reference": {"$ref": "#/$defs/hash"},
+    "request_time_ns": {"$ref": "#/$defs/time"},
+    "request_clock": {"$ref": "#/$defs/clock"},
+    "response_time_ns": {"$ref": "#/$defs/time"},
+    "response_clock": {"$ref": "#/$defs/clock"},
+    "request_reference": {"$ref": "#/$defs/optionalHash"},
+    "response_reference": {"$ref": "#/$defs/optionalHash"},
+    "pairing_status": {"enum": ["paired", "unpaired", "ambiguous"]},
+    "pairing_reason": {"type": "string", "minLength": 1},
+    "pairing_reference": {"$ref": "#/$defs/hash"},
+    "unit_reference": {"$ref": "#/$defs/hash"},
+    "function_reference": {"$ref": "#/$defs/hash"},
+    "bundle_sha256": {"$ref": "#/$defs/hash"}
+  },
+  "allOf": [
+    {
+      "if": {"properties": {"operation": {"enum": ["write"]}}},
+      "then": {
+        "properties": {
+          "source_function": {"enum": [6, 16, 23]},
+          "request_reference": {"$ref": "#/$defs/hash"},
+          "address": {"$ref": "#/$defs/u16"},
+          "address_basis": {"enum": ["direct_wire_field", "starting_address_plus_record_ordinal"]}
+        }
+      },
+      "else": {
+        "properties": {
+          "source_function": {"enum": [3, 4, 23]},
+          "response_reference": {"$ref": "#/$defs/hash"},
+          "address_basis": {"enum": ["pairing_read_mapping", null]}
+        }
+      }
+    },
+    {
+      "if": {"properties": {"source_function": {"enum": [4]}}},
+      "then": {"properties": {"space": {"enum": ["input_register"]}}},
+      "else": {"properties": {"space": {"enum": ["holding_register"]}}}
+    },
+    {
+      "if": {"properties": {"address": {"type": "null"}}},
+      "then": {
+        "properties": {
+          "address_reference": {"type": "null"},
+          "start_reference": {"type": "null"},
+          "starting_address": {"type": "null"},
+          "address_basis": {"type": "null"}
+        }
+      },
+      "else": {
+        "properties": {
+          "address_reference": {"$ref": "#/$defs/hash"},
+          "start_reference": {"$ref": "#/$defs/hash"},
+          "starting_address": {"$ref": "#/$defs/u16"},
+          "address_basis": {"type": "string"}
+        }
+      }
+    },
+    {
+      "if": {"properties": {"address_basis": {"enum": ["pairing_read_mapping"]}}},
+      "then": {
+        "properties": {
+          "pairing_status": {"enum": ["paired"]},
+          "request_reference": {"$ref": "#/$defs/hash"}
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "hash": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
+    "optionalHash": {"anyOf": [{"$ref": "#/$defs/hash"}, {"type": "null"}]},
+    "u16": {"type": "integer", "minimum": 0, "maximum": 65535},
+    "u32": {"type": "integer", "minimum": 0, "maximum": 4294967295},
+    "positive": {"type": "string", "pattern": "^[1-9][0-9]{0,19}$"},
+    "decimal": {"type": "string", "pattern": "^(0|[1-9][0-9]{0,19})$"},
+    "time": {"anyOf": [{"type": "string", "pattern": "^(0|-?[1-9][0-9]{0,38})$"}, {"type": "null"}]},
+    "clock": {
+      "anyOf": [
+        {"type": "null"},
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["ticks", "resolution_code", "offset_seconds"],
+          "properties": {
+            "ticks": {"$ref": "#/$defs/decimal"},
+            "resolution_code": {"type": "integer", "minimum": 0, "maximum": 255},
+            "offset_seconds": {"type": "string", "pattern": "^(0|-?[1-9][0-9]{0,19})$"}
+          }
+        }
+      ]
+    },
+    "scope": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["section", "interface", "link_interface", "vlans", "tunnel_path"],
+      "properties": {
+        "section": {"$ref": "#/$defs/u32"},
+        "interface": {"$ref": "#/$defs/u32"},
+        "link_interface": {"anyOf": [{"$ref": "#/$defs/u32"}, {"type": "null"}]},
+        "vlans": {"type": "array", "items": {"$ref": "#/$defs/u16"}},
+        "tunnel_path": {"type": "array", "items": {"type": "string", "minLength": 1}}
+      }
+    },
+    "object": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["store", "key", "version"],
+      "properties": {
+        "store": {"type": "string", "minLength": 1},
+        "key": {"type": "string", "minLength": 1},
+        "version": {"type": "string", "minLength": 1}
+      }
+    }
+  }
+}
