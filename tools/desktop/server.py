@@ -48,7 +48,7 @@ from .worker import state
 
 ROOT = Path(__file__).resolve().parents[2]
 WEB = ROOT / "desktop/web"
-# The page is served as it is checked in: one document, one stylesheet and ES modules, with
+# The page is served as it is checked in: one document, stylesheets and ES modules, with
 # no build step. Every file a browser may fetch is named here; nothing else is served.
 PAGE_FILES = (
     "style.css",
@@ -76,6 +76,10 @@ PAGE_FILES = (
     "views.mjs",
     "overview.mjs",
     "events.mjs",
+    "display.mjs",
+    "display.css",
+    "decoded-fields.mjs",
+    "decoded-fields.css",
     "inspector.mjs",
     "timeline.mjs",
     "research.mjs",
@@ -810,7 +814,9 @@ class Handler(BaseHTTPRequestHandler):
                     raise ValueError("object request required")
             else:
                 parsed = urllib.parse.parse_qs(
-                    urllib.parse.urlsplit(self.path).query, strict_parsing=False, max_num_fields=20
+                    urllib.parse.urlsplit(self.path).query,
+                    keep_blank_values=path == "/api/query",
+                    max_num_fields=20,
                 )
                 if any(len(v) != 1 for v in parsed.values()):
                     raise ValueError("duplicate query field")

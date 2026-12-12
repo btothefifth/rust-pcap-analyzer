@@ -36,6 +36,9 @@ It uses synthetic transport headers and a file-backed provider. The two
 standalone rows, ISO COTP and Zigbee, have separate input and field-range
 tests. Live endpoint interoperability and untested clauses remain open.
 
+[Protocol statistics and display filters](product/DISPLAY_FILTERS.md) cover the local
+workbench, including where it differs from Wireshark, Arkime and Zeek.
+
 ## What works
 
 Checked by `python3 scripts/check.py full` on the current tree (see

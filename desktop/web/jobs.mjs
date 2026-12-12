@@ -17,7 +17,8 @@ export function selectJob(job) {
   S.applyMap = false;
   S.transactionMode = null;
   S.rows = [];
-  delete S.savedFilters.packet;
+  S.filters = {};
+  S.savedFilters = {};
   $('#inspector').replaceChildren();
   $('#stats').replaceChildren();
   $('#footer-source').textContent = '';

@@ -11,18 +11,9 @@ from typing import BinaryIO, Callable
 
 from tools.evidence.common import InvalidEvidence, canonical, signed, small_int, unsigned
 from tools.evidence.index import ChainReader
-from tools.product.live import _EventReader, _events, _match, verify
+from tools.product.live import PROTOCOLS, _EventReader, _events, _match, verify
 
 _SCHEMA = "pcap-evidence.live-watch.v1"
-# Protocol is an open string in the event envelope. Never print arbitrary producer text.
-_PROTOCOLS = frozenset(
-    """802.11 arp ethernet mpls icmp icmpv6 sctp tcp udp
-    dnp3 modbus iec104 dns http1 tls quic dhcp dhcpv6 smb2 ntp
-    netflow9 ipfix bgp snmp mqtt ftp tftp pop3 imap telnet sip rtp pptp
-    bacnet_ip bacnet_mstp enip_cip goose sampled_values mms s7 hart_ip
-    fins_udp fins_tcp ads opcua_tcp melsec_3e c37118 ethercat profinet_rt
-    powerlink stp lldp ieee802154 ptp socketcan smtp""".split()
-)
 
 
 class WatchStopped(RuntimeError):
@@ -155,7 +146,7 @@ def _summary(event: dict) -> dict:
         sequence=event["sequence"],
         event_kind=event["kind"],
         status=event["status"],
-        protocol=protocol if protocol in _PROTOCOLS else None,
+        protocol=protocol if protocol in PROTOCOLS else None,
         session=None if session is None else str(unsigned(session)),
         direction=None if direction is None else small_int(direction, 255),
         first_frame=str(unsigned(packets[0]["frame"])) if packets else None,
@@ -174,11 +165,14 @@ def watch(
     max_view_bytes: int,
     timeout_seconds: int,
     check_cancel: Callable[[], None] | None = None,
+    protocols: frozenset[str] = frozenset(),
 ) -> None:
     """Follow one local recording. Use a private directory and a responsive output sink."""
     limits = (max_source_bytes, max_output_bytes, max_packets, max_view_bytes, timeout_seconds)
     if not all(type(value) is int and value > 0 for value in limits) or timeout_seconds > 86400:
         raise WatchStopped("invalid limits")
+    if not protocols <= PROTOCOLS:
+        raise WatchStopped("unknown protocol")
     deadline = time.monotonic() + timeout_seconds
 
     def check():
@@ -220,7 +214,9 @@ def watch(
                 end = 0
             if end > max_source_bytes:
                 raise WatchStopped("source byte limit exceeded")
-            emit(**_summary(event), event_sha256=chain.previous.hex())
+            summary = _summary(event)
+            if not protocols or summary["protocol"] in protocols:
+                emit(**summary, event_sha256=chain.previous.hex())
 
         # ChainReader requires a complete terminal and no trailing bytes. Only verify()
         # reconciles the receipt, original source and exact bytes of this observed chain.
@@ -268,6 +264,7 @@ def watch_cli(args) -> int:
             max_packets=args.max_packets,
             max_view_bytes=args.max_view_bytes,
             timeout_seconds=args.timeout_seconds,
+            protocols=frozenset(args.protocol or ()),
         )
     except KeyboardInterrupt:
         return 130

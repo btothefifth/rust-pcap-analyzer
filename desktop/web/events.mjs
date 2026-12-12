@@ -1,8 +1,9 @@
 // The event table behind every view that lists indexed observations: packets and events, flows,
 // protocols, transactions and issues. Pages are fetched by keyset cursor and only the rows in
 // the viewport are drawn.
-import {STATES, packetRefs, virtualRange} from './model.mjs';
-import {S} from './state.mjs';
+import {packetRefs, virtualRange} from './model.mjs';
+import {S, requireBinding} from './state.mjs';
+import {displayControls} from './display.mjs';
 import {jobApi} from './api.mjs';
 import {badge, button, el, panel, safe} from './ui.mjs';
 import {inspect} from './inspector.mjs';
@@ -15,56 +16,33 @@ const KIND_BY_VIEW = {
   'Transactions': 'transaction.candidate'
 };
 
-function currentFilters() {
-  return {...S.filters, after: S.after, limit: 200};
+function showFilteredEvents(binding, filters, view = 'Packets & events') {
+  requireBinding(binding);
+  S.view = view;
+  S.savedFilters[view] = filters;
+  S.after = '0';
+  S.history = [];
+  return render();
+}
+
+export function applyProtocolFilter(binding, protocol) {
+  return showFilteredEvents(binding, {protocol});
+}
+
+export function applyFieldFilter(binding, protocol, field, value) {
+  return showFilteredEvents(binding, {protocol: protocol ?? '', field, op: 'eq', value});
 }
 
 export async function eventTable(main, binding) {
-  S.filters = {kind: KIND_BY_VIEW[S.view] ?? '', ...S.savedFilters[S.view]};
-  const filters = el('div', {class: 'filterbar'});
-  const kind = el('input', {
-    value: S.filters.kind,
-    placeholder: 'event kind',
-    'aria-label': 'Event kind'
-  });
-  const protocol = el('input', {
-    value: S.filters.protocol ?? '',
-    placeholder: 'protocol',
-    'aria-label': 'Protocol'
-  });
-  const frame = el('input', {
-    value: S.filters.frame ?? '',
-    placeholder: 'frame',
-    'aria-label': 'Frame'
-  });
-  const state = el(
-    'select',
-    {'aria-label': 'Evidence state'},
-    el('option', {value: ''}, 'Every state'),
-    ...STATES.map(s => el('option', {value: s}, s))
-  );
-  state.value = S.filters.status ?? (S.view === 'Issues' ? 'incomplete' : '');
-  filters.append(
-    kind,
-    protocol,
-    frame,
-    state,
-    button('Apply', async () => {
-      S.savedFilters[S.view] = {
-        kind: kind.value,
-        protocol: protocol.value,
-        frame: frame.value,
-        status: state.value
-      };
-      S.after = '0';
-      S.history = [];
-      await render();
-    })
-  );
-  main.append(panel(S.view, 'KEYSET PAGINATION • VIRTUALIZED ROWS'), filters);
-
-  S.filters.status = state.value;
-  const data = await jobApi(binding, 'query', currentFilters());
+  S.filters = {
+    kind: KIND_BY_VIEW[S.view] ?? '',
+    status: S.view === 'Issues' ? 'incomplete' : '',
+    ...S.savedFilters[S.view]
+  };
+  const apply = filters => showFilteredEvents(binding, filters, S.view);
+  const controls = displayControls(S.filters, apply, () => apply({kind: '', status: ''}));
+  main.append(panel(S.view, 'KEYSET PAGINATION · DISPLAY FILTERS'), controls);
+  const data = await jobApi(binding, 'query', {...S.filters, after: S.after, limit: 200});
   S.rows = data.rows;
 
   const scroll = el('div', {
@@ -96,7 +74,7 @@ export async function eventTable(main, binding) {
   function draw() {
     if (binding.job !== S.job || binding.generation !== S.generation) return;
     const v = virtualRange(
-      Math.max(0, scroll.scrollTop - 36),
+      Math.max(0, (scroll.scrollTop ?? 0) - 36),
       scroll.clientHeight || 430,
       data.rows.length
     );
@@ -165,7 +143,9 @@ export async function eventTable(main, binding) {
     el(
       'div',
       {class: 'pager'},
-      el('span', {}, `${data.rows.length} rows in this page · IDs kept as exact integers`),
+      el('span', {}, data.scanned === undefined
+        ? `${data.rows.length} rows in this page · IDs kept as exact integers`
+        : `${data.rows.length} matches in ${data.scanned} events scanned · this page`),
       el('div', {}, previous, next)
     )
   );
@@ -174,10 +154,12 @@ export async function eventTable(main, binding) {
       el(
         'p',
         {class: 'empty'},
-        S.status.mode === 'container'
+        data.has_more
+          ? 'No matches on this page. Choose Next to check later events.'
+          : S.status.mode === 'container'
           ? 'This inspection mode has no stream, protocol, transaction or issue analysis. Use ' +
               'the Rust engine for those views.'
-          : 'No indexed observations match this filter. Try another state or event kind.'
+          : 'No matches on this page. Try another state or event kind.'
       )
     );
   }

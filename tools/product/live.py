@@ -1,4 +1,4 @@
-"""Watch or verify an existing local recording without running a provider."""
+"""Follow, select or verify events in an existing local recording without running a provider."""
 
 from __future__ import annotations
 
@@ -9,11 +9,12 @@ import re
 import stat
 import struct
 import sys
+import tempfile
 from contextlib import contextmanager
 from pathlib import Path
 from typing import BinaryIO, Callable, Iterator
 
-from tools.evidence.common import InvalidEvidence, load_json, unsigned
+from tools.evidence.common import InvalidEvidence, canonical, load_json, unsigned
 from tools.evidence.containers import SHB, Interface, Packet, Reader, Record, unix_ns
 from tools.evidence.index import ChainReader
 from tools.schemas import Validator, equal
@@ -25,6 +26,17 @@ _SCHEMA = Path(__file__).resolve().parents[2] / "docs/schemas/live.v1.schema.jso
 _COUNTERS = ("isb_ifrecv", "isb_ifdrop", "isb_filteraccept", "isb_osdrop", "isb_usrdeliv")
 _SECTION = int.from_bytes(SHB, "big")
 _METADATA = {_SECTION: "section", 1: "interface", 5: "statistics"}
+
+
+# Protocol is an open string in the event envelope. Never print arbitrary producer text.
+PROTOCOLS = frozenset(
+    """802.11 arp ethernet mpls icmp icmpv6 sctp tcp udp
+    dnp3 modbus iec104 dns http1 tls quic dhcp dhcpv6 smb2 ntp
+    netflow9 ipfix bgp snmp mqtt ftp tftp pop3 imap telnet sip rtp pptp
+    bacnet_ip bacnet_mstp enip_cip goose sampled_values mms s7 hart_ip
+    fins_udp fins_tcp ads opcua_tcp melsec_3e c37118 ethercat profinet_rt
+    powerlink stp lldp ieee802154 ptp socketcan smtp""".split()
+)
 
 
 @contextmanager
@@ -227,7 +239,10 @@ def _source(reader: Reader, events: Iterator[dict], receipt: dict) -> int:
 
 
 def _events(
-    chain: ChainReader, size: int, check_cancel: Callable[[], None] | None
+    chain: ChainReader,
+    size: int,
+    check_cancel: Callable[[], None] | None,
+    stage: Callable[[dict], None] | None = None,
 ) -> Iterator[dict]:
     rows = iter(chain)
     envelope = load_json(_SCHEMA.with_name("event.v2.schema.json").read_bytes())
@@ -244,7 +259,7 @@ def _events(
             raise InvalidEvidence(f"events.ndjson line {line}: {error}") from error
         if item is None:
             return
-        _, event = item
+        wrapper, event = item
         if chain.file.tell() > size:
             raise InvalidEvidence("events.ndjson exceeds receipt length")
         if not (
@@ -258,6 +273,8 @@ def _events(
         ):
             raise InvalidEvidence(f"events.ndjson line {line}: invalid event envelope")
         _match("event", event, source_binding="requires_capture_complete")
+        if stage is not None:
+            stage(wrapper)
         yield event
 
 
@@ -285,10 +302,11 @@ def _streams(
     receipt: dict,
     check_cancel,
     expected_events_sha256: str | None,
+    stage: Callable[[dict], None] | None,
 ) -> None:
     hashed = _EventReader(events) if expected_events_sha256 is not None else None
     chain = ChainReader(hashed or events)
-    rows = _events(chain, unsigned(receipt["events_bytes"]), check_cancel)
+    rows = _events(chain, unsigned(receipt["events_bytes"]), check_cancel, stage)
     start = next(rows)
     _match(
         "capture.start",
@@ -367,6 +385,26 @@ def verify(
     This checks recorded bytes and links. Authenticity, capture completeness and
     the interpretation of traffic require separate evidence.
     """
+    return _read_recording(
+        directory,
+        max_source_bytes,
+        max_output_bytes,
+        max_packets,
+        check_cancel,
+        expected_events_sha256,
+        None,
+    )
+
+
+def _read_recording(
+    directory,
+    max_source_bytes,
+    max_output_bytes,
+    max_packets,
+    check_cancel,
+    expected_events_sha256,
+    stage,
+):
     if check_cancel is not None:
         check_cancel()
     try:
@@ -378,22 +416,106 @@ def verify(
             _member(directory / "capture.pcapng", unsigned(receipt["source_bytes"])) as source,
             _member(directory / "events.ndjson", unsigned(receipt["events_bytes"])) as events,
         ):
-            _streams(source, events, receipt, check_cancel, expected_events_sha256)
+            _streams(source, events, receipt, check_cancel, expected_events_sha256, stage)
         return receipt
     except OSError as error:
         raise InvalidEvidence(f"invalid live recording: {error}") from error
 
 
+def protocol_log(
+    directory: Path,
+    output: BinaryIO,
+    protocols: frozenset[str],
+    *,
+    max_source_bytes: int = _MAX_BYTES,
+    max_output_bytes: int = _MAX_BYTES,
+    max_packets: int = _MAX_PACKETS,
+    max_view_bytes: int = 64 << 20,
+    check_cancel: Callable[[], None] | None = None,
+) -> dict:
+    """Write selected event envelopes only after the entire recording verifies."""
+    if (
+        not protocols
+        or not protocols <= PROTOCOLS
+        or type(max_view_bytes) is not int
+        or max_view_bytes <= 0
+    ):
+        raise InvalidEvidence("expected protocols and a positive view limit")
+    with tempfile.TemporaryFile() as spool:
+        count = 0
+        digest = hashlib.sha256()
+
+        def stage(wrapper):
+            nonlocal count
+            event = wrapper["event"]
+            if event["protocol"] not in protocols:
+                return
+            row = canonical(wrapper) + b"\n"
+            if len(row) > max_view_bytes - spool.tell():
+                raise InvalidEvidence("selected log exceeds view limit")
+            if spool.write(row) != len(row):
+                raise OSError("incomplete staging write")
+            digest.update(row)
+            count += 1
+
+        receipt = _read_recording(
+            directory, max_source_bytes, max_output_bytes, max_packets, check_cancel, None, stage
+        )
+        length = spool.tell()
+        spool.seek(0)
+        while chunk := spool.read(65536):
+            if check_cancel is not None:
+                check_cancel()
+            if output.write(chunk) != len(chunk):
+                raise OSError("incomplete output")
+        output.flush()
+    return dict(
+        source_sha256=receipt["source_sha256"],
+        last_event_sha256=receipt["last_event_sha256"],
+        selected_events=str(count),
+        selected_bytes=str(length),
+        selected_sha256=digest.hexdigest(),
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=["verify", "watch"])
+    parser.add_argument("command", choices=["verify", "watch", "log"])
     parser.add_argument("directory", type=Path)
     parser.add_argument("--max-source-bytes", type=int, default=_MAX_BYTES)
     parser.add_argument("--max-output-bytes", type=int, default=_MAX_BYTES)
     parser.add_argument("--max-packets", type=int, default=_MAX_PACKETS)
     parser.add_argument("--timeout-seconds", type=int, help="watch deadline, 1..86400 (default 60)")
-    parser.add_argument("--max-view-bytes", type=int, help="watch stdout cap (default 64 MiB)")
+    parser.add_argument(
+        "--max-view-bytes", type=int, help="watch or log stdout cap (default 64 MiB)"
+    )
+    parser.add_argument(
+        "--protocol", action="append", help="exact protocol tag for watch or log (repeatable)"
+    )
     args = parser.parse_args(argv)
+    if args.protocol and (args.command == "verify" or not set(args.protocol) <= PROTOCOLS):
+        parser.error("choose a known protocol for watch or log")
+    if args.command == "log":
+        if not args.protocol or args.timeout_seconds is not None:
+            parser.error("log requires --protocol and does not use --timeout-seconds")
+        try:
+            stream = sys.stdout.buffer
+            summary = protocol_log(
+                args.directory,
+                getattr(stream, "raw", stream),
+                frozenset(args.protocol),
+                max_source_bytes=args.max_source_bytes,
+                max_output_bytes=args.max_output_bytes,
+                max_packets=args.max_packets,
+                max_view_bytes=args.max_view_bytes if args.max_view_bytes is not None else 64 << 20,
+            )
+            print(json.dumps(summary), file=sys.stderr)
+            return 0
+        except KeyboardInterrupt:
+            return 130
+        except (OSError, ValueError, RecursionError, KeyError, TypeError):
+            print("live log failed: check the recording, limits and output", file=sys.stderr)
+            return 1
     if args.command == "watch":
         from tools.product.live_watch import watch_cli
 
@@ -403,7 +525,7 @@ def main(argv: list[str] | None = None) -> int:
             args.max_view_bytes = 64 << 20
         return watch_cli(args)
     if args.timeout_seconds is not None or args.max_view_bytes is not None:
-        parser.error("--timeout-seconds and --max-view-bytes require watch")
+        parser.error("verify does not accept --timeout-seconds or --max-view-bytes")
     try:
         receipt = verify(
             args.directory,

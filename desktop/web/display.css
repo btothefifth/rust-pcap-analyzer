@@ -1,0 +1,14 @@
+.display-form {border-bottom: 1px solid var(--line)}
+.display-form .filterbar {border-bottom: 0}
+.display-form .filterbar input {min-width: 72px; flex: 1 1 80px}
+.display-refine {padding: 0 16px 12px; font-size: 12px}
+.display-refine summary {cursor: pointer; color: var(--accent, #94ceff)}
+.display-refine small {display: block; line-height: 1.5; color: var(--muted)}
+.display-predicate, .display-scope {display: flex; gap: 8px; flex-wrap: wrap; margin: 12px 0 5px}
+.display-predicate input, .display-scope input {flex: 1 1 126px; min-width: 0; width: 100%; max-width: 100%}
+.display-predicate input {flex-basis: 170px}
+.display-predicate input:disabled {opacity: .55}
+.protocol-stats {overflow: auto; max-height: 360px}
+.protocol-stats :is(th, td) {white-space: nowrap; font-variant-numeric: tabular-nums; text-align: right}
+.protocol-stats :is(th, td):first-child {text-align: left}
+.protocol-stats button {padding: 4px 8px}

@@ -138,7 +138,7 @@ class LiveWatch(unittest.TestCase):
     def test_capture_profile_names_stay_visible(self):
         from scripts.compare_protocols import COMPARED
 
-        self.assertFalse((COMPARED | {"melsec_3e"}) - live_watch._PROTOCOLS)
+        self.assertFalse((COMPARED | {"melsec_3e"}) - live_watch.PROTOCOLS)
 
     def test_watch_schema(self):
         self.commit()
@@ -157,7 +157,7 @@ class LiveWatch(unittest.TestCase):
         kinds = set(envelope["properties"]["kind"]["enum"]) - {"capture.aborted"}
         self.assertEqual(set(fields["event_kind"]["enum"]), kinds)
         self.assertCountEqual(fields["status"]["enum"], envelope["$defs"]["status"]["enum"])
-        self.assertCountEqual(fields["protocol"]["enum"], [None, *live_watch._PROTOCOLS])
+        self.assertCountEqual(fields["protocol"]["enum"], [None, *live_watch.PROTOCOLS])
 
         start, _, _, packet, message, complete, verified = self.rows()
         self.assertEqual(view.errors(dict(packet, timestamp_ns="-1", direction=255)), [])
@@ -448,3 +448,103 @@ class LiveWatch(unittest.TestCase):
         os.mkfifo(self.partial)
         with self.assertRaises(WatchStopped):
             self.follow()
+
+    def test_selection_still_checks_the_entire_recording(self):
+        self.commit()
+        self.follow(protocols=frozenset({"dns"}))
+        message, marker = self.rows()
+        self.assertEqual((message["sequence"], message["protocol"]), ("5", "dns"))
+        self.assertTrue(message["provisional"])
+        self.assertEqual(marker["events"], "6")
+        self.assertEqual(marker["events_sha256"], hashlib.sha256(self.raw).hexdigest())
+        self.output = io.BytesIO()
+        self.follow(protocols=frozenset({"ptp"}))
+        self.assertEqual(self.rows(), [marker])
+        self.output = io.BytesIO()
+        with self.assertRaises(WatchStopped):
+            self.follow(
+                protocols=frozenset({"ptp"}), max_source_bytes=self.source.stat().st_size - 1
+            )
+        self.assertEqual(self.output.getvalue(), b"")
+
+    def test_protocol_log_checks_before_release_and_preserves_chain_coordinates(self):
+        self.commit()
+        selected = frozenset({"dns", "mqtt"})
+        expected = self.raw.splitlines(keepends=True)[4]
+        output = io.BytesIO()
+        status = live.protocol_log(self.directory, output, selected, max_view_bytes=len(expected))
+        self.assertEqual(output.getvalue(), expected)
+        self.assertEqual(status["selected_bytes"], str(len(expected)))
+        self.assertEqual(status["selected_events"], "1")
+        self.assertEqual(status["selected_sha256"], hashlib.sha256(expected).hexdigest())
+        self.assertEqual(
+            status["last_event_sha256"], json.loads(self.raw.splitlines()[-1])["event_sha256"]
+        )
+        self.assertEqual(
+            status["source_sha256"], hashlib.sha256(self.source.read_bytes()).hexdigest()
+        )
+        for limit in (0, len(expected) - 1):
+            with self.assertRaises(InvalidEvidence):
+                live.protocol_log(self.directory, self.output, selected, max_view_bytes=limit)
+        empty = live.protocol_log(self.directory, self.output, frozenset({"ptp"}))
+        self.assertEqual(empty["selected_events"], "0")
+
+        class PartialWriter(io.BytesIO):
+            def write(self, chunk):
+                return super().write(chunk[:1])
+
+        with self.assertRaisesRegex(OSError, "incomplete output"):
+            live.protocol_log(self.directory, PartialWriter(), selected)
+        raw = self.source.read_bytes()
+        self.source.write_bytes(raw[:-1] + bytes([raw[-1] ^ 1]))
+        with self.assertRaises(InvalidEvidence):
+            live.protocol_log(self.directory, self.output, selected)
+        self.source.write_bytes(raw)
+        self.final.write_bytes(self.raw[:-2] + b"!\n")
+        with self.assertRaises(InvalidEvidence):
+            live.protocol_log(self.directory, self.output, selected)
+        self.assertEqual(self.output.getvalue(), b"")
+
+    def test_protocol_log_cli(self):
+        self.commit()
+        cmd = [
+            sys.executable,
+            "-B",
+            "-m",
+            "tools.product.live",
+            "log",
+            self.directory,
+            "--max-source-bytes",
+            "4096",
+            "--max-output-bytes",
+            "65536",
+            "--max-packets",
+            "1",
+            "--max-view-bytes",
+            "32768",
+        ]
+
+        def invoke(*args):
+            return subprocess.run(cmd + list(args), cwd=ROOT, capture_output=True, timeout=4)
+
+        for args in ((), ("--protocol", "typo"), ("--timeout-seconds", "1", "--protocol", "dns")):
+            result = invoke(*args)
+            self.assertEqual(result.returncode, 2)
+            self.assertEqual(result.stdout, b"")
+        result = invoke("--protocol", "mqtt", "--protocol", "dns")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, self.raw.splitlines(keepends=True)[4])
+        self.assertEqual(json.loads(result.stderr)["selected_events"], "1")
+        cmd[4] = "watch"
+        result = invoke("--protocol", "dns")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        selected, verified = map(json.loads, result.stdout.splitlines())
+        self.assertEqual(selected["protocol"], "dns")
+        self.assertEqual(verified["kind"], "watch.verified")
+        self.assertEqual(verified["events"], "6")
+        self.assertNotIn(b"private-", result.stdout)
+        cmd[4] = "log"
+        self.marker.unlink()
+        failure = invoke("--protocol", "dns")
+        self.assertEqual(failure.returncode, 1)
+        self.assertEqual(failure.stdout, b"")

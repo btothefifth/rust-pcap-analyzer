@@ -92,6 +92,47 @@ covers the recorded data, alignment padding and block trailer. Extra
 packet options may only become evident at the next record or final
 length check. Full verification includes those bytes.
 
+## Select a protocol log
+
+Use `--protocol` to follow the tags of interest while the recorder runs.
+Repeat the option for a union. The viewer still checks every event, packet
+and limit. The final marker always describes the **entire recording**, even
+when no summaries matched. Gaps in displayed sequence numbers are expected.
+
+```sh
+python3 -B -m tools.product.live watch observation --protocol dns --protocol tls
+```
+
+After publication, use `log` to read the full decoded data for the selected
+protocols. Run this in a private directory. Unlike the summary view, the log
+can include sensitive values and arbitrary application fields.
+
+```sh
+python3 -B -m tools.product.live log observation --protocol dns --protocol tls \
+  --max-source-bytes 8388608 --max-output-bytes 16777216 \
+  --max-packets 1000 --max-view-bytes 8388608
+```
+
+Selection uses the exact top-level protocol tag, across event kinds.
+An untagged detector decision or a protocol mentioned only in nested data
+does not match. For example, a session can carry TCP or UDP in its endpoint
+key without an event tagged `tcp` or `udp`. An empty selection cannot rule
+out that traffic. Use [transport filters](DISPLAY_FILTERS.md) to inspect it.
+
+The log contains the original NDJSON envelopes with their
+sequence numbers, hashes, packet references and evidence states. It preserves
+recording order across protocols. Keep the complete recording to resolve
+references and verify the chain. A subset can omit intermediate links.
+
+The command stages the selection in a temporary file while verifying the
+recording. Budget up to `--max-view-bytes` of scratch space (default 64 MiB)
+plus the selected output if saving it. Nothing goes to stdout until verification
+succeeds. A write failure can leave a partial output. Check for a zero exit
+and the summary on stderr with the selected count, length and SHA-256,
+source SHA-256 and final event hash. An empty selection succeeds with zero
+rows. The format remains the local event format. See [Zeek comparisons](ZEEK.md)
+for the separate saved-log workflow.
+
 ## Inspect a quiet session
 
 At the default packet cap of 100,000 and idle threshold of 100,000

@@ -826,7 +826,15 @@ class HttpTests(unittest.TestCase):
         referenced = set(re.findall(r'(?:src|href)="([^"]+)"', page))
         self.assertEqual(
             referenced,
-            {"/app.js", "/style.css", "/transactions.css", "/investigator.css", "/workbench.css"},
+            {
+                "/app.js",
+                "/style.css",
+                "/transactions.css",
+                "/investigator.css",
+                "/workbench.css",
+                "/display.css",
+                "/decoded-fields.css",
+            },
         )
         for name in STATIC.values():
             if name.endswith((".js", ".mjs")):

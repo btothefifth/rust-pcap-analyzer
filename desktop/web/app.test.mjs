@@ -1,3 +1,4 @@
+import './decoded-fields.test.mjs';
 import './questions.test.mjs';
 import './topology.test.mjs';
 // Exercise the actual app controller with a small DOM/transport double. This
@@ -1391,4 +1392,76 @@ test('LLDP fields use network evidence while ordinary network rows need only pac
   const ordinary = await packetFieldUI({...event, protocol: 'tcp'});
   assert.deepEqual(ordinary.requests, [['packet', 0]]);
   assert.equal(ordinary.nodes('wire-field').length, 0);
+});
+
+test('decoded-field pivots reset the page, preserve exact values and paginate past sparse results', async () => {
+  const queries = [];
+  const ui = harness(async (path, args) => {
+    if (path === 'status') return status('complete');
+    assert.equal(path, 'query');
+    queries.push({...args});
+    return {rows: [], next: '1001', has_more: args.after === '0', scanned: 1000};
+  });
+  await ui.run("selectJob('A'); S.after = '7'; S.history = ['1']; " +
+    "applyFieldFilter(jobBinding(), 'ptp', 'fields.clock', '18446744073709551614')");
+  const main = ui.roots.get('main');
+  assert.match(main.textContent, /Choose Next to check later events/);
+  assert.equal(ui.run('S.view'), 'Packets & events');
+  assert.equal(ui.run('S.history.length'), 0);
+  assert.equal(queries[0].field, 'fields.clock');
+  assert.equal(queries[0].value, '18446744073709551614');
+  assert.equal(queries[0].op, 'eq');
+  await ui.click(ui.button('main', 'Next →'));
+  assert.deepEqual(queries[1], {...queries[0], after: '1001'});
+  await ui.click(ui.button('main', '← Previous'));
+  assert.deepEqual(queries[2], queries[0]);
+  await ui.click(ui.button('main', 'Clear'));
+  assert.equal(queries[3].field, undefined);
+  assert.equal(queries[3].protocol, undefined);
+  await ui.run("applyProtocolFilter(jobBinding(), 'dns')");
+  assert.equal(queries[4].protocol, 'dns');
+  assert.equal(queries[4].field, undefined);
+  assert.equal(queries[4].after, '0');
+});
+
+test('combine endpoint, time, session and nested event fields through the display form', async () => {
+  let applied;
+  const ui = harness(async (path, args) => {
+    if (path === 'status') return status('complete');
+    assert.equal(path, 'query');
+    applied = {...args};
+    return {rows: [], has_more: false};
+  });
+  await ui.run("selectJob('A'); S.view = 'Packets & events'; render()");
+  const form = walk(ui.roots.get('main')).find(n => n.tag === 'form');
+  const fill = (label, value) => {
+    walk(form).find(n => n.attrs['aria-label'] === label).value = value;
+  };
+  fill('Field path', 'questions.0.name');
+  fill('Field comparison', 'contains');
+  fill('Field value', 'example.test');
+  fill('Endpoint IP', '192.0.2.1');
+  fill('Endpoint port', '53');
+  fill('Session ID', '17');
+  fill('From · Unix ns', '-10');
+  fill('Through · Unix ns', '1000000000000000000');
+  await form.events.get('submit')[0]({preventDefault() {}});
+  assert.deepEqual(applied, {
+    job: 'A', kind: '', protocol: '', frame: '', status: '', field: 'questions.0.name',
+    op: 'contains', value: 'example.test', ip: '192.0.2.1', port: '53', session: '17',
+    start_ns: '-10', end_ns: '1000000000000000000', limit: 200, after: '0'
+  });
+});
+
+test('field and endpoint selections never follow a job change', async () => {
+  const ui = harness(async path => {
+    if (path === 'status') return status('complete');
+    if (path === 'query') return {rows: [], has_more: false};
+    throw new Error(path);
+  });
+  await ui.run("selectJob('A'); applyFieldFilter(jobBinding(), 'dns', 'questions.0.name', 'example.net')");
+  assert.equal(ui.run('S.filters.value'), 'example.net');
+  await ui.run("selectJob('B'); render()");
+  assert.equal(ui.run('S.filters.value'), undefined);
+  assert.equal(ui.run('S.filters.protocol'), undefined);
 });
