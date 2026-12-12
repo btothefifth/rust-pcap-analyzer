@@ -79,3 +79,8 @@ mod source_budget;
 
 #[cfg(any(feature = "industrial-full", feature = "extensions"))]
 mod wire_profiles;
+
+#[cfg(feature = "industrial-full")]
+mod powerlink_fields;
+#[cfg(feature = "standard")]
+mod stp_fields;

@@ -6,7 +6,7 @@ pub fn decode(protocol: &str, bytes: &EvidenceBytes, l: &Limits) -> Result<Repor
     match protocol {
         "ethercat" => ethercat(bytes, l),
         "profinet_rt" => profinet(bytes, l),
-        "powerlink" => powerlink(bytes, l),
+        "powerlink" => super::powerlink::depth(bytes, l),
         _ => Err(bad("fieldbus", 0, "unsupported family")),
     }
 }
@@ -135,71 +135,6 @@ fn profinet(bytes: &EvidenceBytes, l: &Limits) -> Result<Report> {
             2,
             b.len(),
         )?;
-    }
-    Ok(r)
-}
-fn powerlink(bytes: &EvidenceBytes, l: &Limits) -> Result<Report> {
-    let b = bytes.data();
-    need(b, 3, "powerlink_header")?;
-    let mut r = Report::new("powerlink", bytes, l)?;
-    let ty = b[0] & 0x7f;
-    r.u("message_type", u64::from(ty), 0..1)?;
-    r.u("destination_node", u64::from(b[1]), 1..2)?;
-    r.u("source_node", u64::from(b[2]), 2..3)?;
-    match ty {
-        1 => {
-            need(b, 20, "soc")?;
-            r.add(
-                "soc_flags_and_time",
-                hex(&b[3..20]),
-                3..20,
-                "soc_wire_fields_clock_not_synchronized_by_parser",
-            )?;
-            if b[1] != 255 {
-                r.note(Status::Ambiguous, "soc_not_broadcast", 1, 2)?;
-            }
-        }
-        3 | 4 => {
-            need(b, 10, "preq_pres")?;
-            r.u("flags1", u64::from(b[4]), 4..5)?;
-            r.u("flags2", u64::from(b[5]), 5..6)?;
-            let n = usize::from(le16(b, 8)?);
-            need(b, 10 + n, "powerlink_pdo")?;
-            r.add(
-                "pdo_bytes",
-                hex(&b[10..10 + n]),
-                10..10 + n,
-                "powerlink_process_data_requires_mapping",
-            )?;
-            if 10 + n < b.len() {
-                r.note(
-                    Status::Unsupported,
-                    "powerlink_trailing_ethernet_bytes",
-                    10 + n,
-                    b.len(),
-                )?;
-            }
-        }
-        5 => {
-            need(b, 7, "soa")?;
-            r.add(
-                "soa_control_bytes",
-                hex(&b[3..7]),
-                3..7,
-                "soa_control_subset",
-            )?;
-        }
-        6 => {
-            need(b, 4, "asnd")?;
-            r.u("service_id", u64::from(b[3]), 3..4)?;
-            r.note(Status::Unsupported, "asnd_service_semantics", 4, b.len())?;
-        }
-        _ => r.note(
-            Status::Unsupported,
-            "powerlink_message_type_unknown",
-            0,
-            b.len(),
-        )?,
     }
     Ok(r)
 }

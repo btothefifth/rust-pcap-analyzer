@@ -1,34 +1,47 @@
 //! Spanning-tree BPDU framing.
-use super::Bpdu;
-use crate::framing::*;
-use pcap_evidence_core::Result;
+use super::{Bpdu, Message, Value};
+use crate::{
+    framing::{admit, bad, service::add, Frame},
+    report::digest,
+};
+use pcap_evidence_core::{hex, json::Json, Result};
+
 pub fn stp(b: &[u8]) -> Result<Frame> {
-    crate::framing::admit(b)?;
-    need(b, 4, "stp")?;
-    if be16(b, 0) != 0 {
-        return Err(bad("stp", "invalid protocol identifier"));
+    admit(b)?;
+    let message = Message::read(b)?;
+    if message.kind.is_none() {
+        return Err(bad("stp", "unsupported BPDU variant"));
     }
-    // The envelope does not frame MSTP BPDUs.
-    let n = match Bpdu::classify(b[2], b[3]) {
-        Some(kind @ (Bpdu::Configuration | Bpdu::TopologyChange | Bpdu::Rapid)) => kind.fixed_len(),
-        Some(Bpdu::MultipleInstance) | None => return Err(bad("stp", "unsupported BPDU variant")),
-    };
-    need(b, n, "stp_bpdu")?;
-    let mut d = Frame::new(n)
-        .num("version", b[2], 2, 3)
-        .num("bpdu_type", b[3], 3, 4);
-    if n >= 35 {
-        d = d
-            .num("flags", b[4], 4, 5)
-            .num("root_path_cost", be32(b, 13), 13, 17)
-            .num("port_id", be16(b, 25), 25, 27)
-            .num("message_age_ticks_256", be16(b, 27), 27, 29)
-            .num("max_age_ticks_256", be16(b, 29), 29, 31)
-            .num("hello_time_ticks_256", be16(b, 31), 31, 33)
-            .num("forward_delay_ticks_256", be16(b, 33), 33, 35);
+    let end = message.bytes.len();
+    let mut frame = Frame::new(end);
+    message.fields(|name, field, range| {
+        let (key, value) = match field {
+            Value::Unsigned(value) => (name, value.to_string().into()),
+            Value::InstanceCount(value) => (name, value.to_string().into()),
+            Value::Flag(set) => (name, u8::from(set).to_string().into()),
+            Value::Timer(ticks, value) => (ticks, value.to_string().into()),
+            Value::Bridge(bytes) | Value::Digest(bytes) => (name, hex::encode(bytes).into()),
+            Value::Name(bytes) => ("mst_configuration_name_sha256", digest(bytes)),
+        };
+        add(&mut frame, key, value, range.start, range.end);
+        Ok(())
+    })?;
+    if message.count != 0 {
+        add(
+            &mut frame,
+            "mst_instances",
+            Json::array(message.instances().map(|(_, value)| value)),
+            Bpdu::MultipleInstance.fixed_len(),
+            end,
+        );
     }
-    if n == 36 && b[35] != 0 {
-        return Err(bad("rstp", "unsupported version1 length"));
+    for (code, _) in message.issues() {
+        if !frame.issues.contains(&code) {
+            frame.issues.push(code);
+        }
     }
-    Ok(d)
+    if frame.issues.is_empty() {
+        frame.support = "implemented-partial";
+    }
+    Ok(frame)
 }

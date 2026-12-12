@@ -110,17 +110,8 @@ pub fn profinet(b: &[u8]) -> Result<Frame> {
         .push("device_layout_and_padding_require_external_configuration");
     Ok(d)
 }
+
 pub fn powerlink(b: &[u8]) -> Result<Frame> {
     crate::framing::admit(b)?;
-    need(b, 3, "powerlink")?;
-    let ty = b[0] & 0x7f;
-    if ![1, 3, 4, 5, 6, 7].contains(&ty) {
-        return Err(bad("powerlink", "message type outside subset"));
-    }
-    let mut d = Frame::new(b.len())
-        .num("message_type", ty, 0, 1)
-        .num("destination", b[1], 1, 2)
-        .num("source", b[2], 2, 3);
-    d.issues.push("powerlink_message_specific_body_not_decoded");
-    Ok(d)
+    super::powerlink::frame(b)
 }

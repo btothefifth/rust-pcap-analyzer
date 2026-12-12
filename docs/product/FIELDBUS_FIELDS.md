@@ -1,4 +1,4 @@
-# EtherCAT and PROFINET link fields
+# Industrial Ethernet and spanning-tree link fields
 
 With the `industrial-full` feature, the product link hook emits
 `network.observed` candidates for `ethercat` and `profinet_rt`.
@@ -84,3 +84,44 @@ and [Wireshark's DCP reader](https://github.com/wireshark/wireshark/blob/master/
 The [offline tests](../../crates/product/tests/it/fieldbus_fields.rs)
 use synthetic units and in-memory Ethernet records. Edition review,
 interoperability and live qualification remain open.
+
+## POWERLINK
+
+The `industrial-full` feature reads EtherType `0x88ab`. The scalar
+[product-framing/2](SERVICE_FIELDS.md) fields include message type and
+source and destination node numbers. Header-only observations identify
+missing bodies explicitly. The shared reader follows
+[EPSG DS 301 V1.5.1 §4.6.1.1](https://www.br-automation.com/downloads_br_productcatalogue/assets/EPSG_301_V-1-5-1_DS-c710608e.pdf#page=72).
+
+- Start of Cycle retains flags, the raw NETTIME seconds and nanoseconds
+  words and the 64-bit relative time slot. The nanoseconds word can carry
+  a sign bit. Slot values do not establish synchronization.
+- Poll requests and responses expose flags, PDO version and little-endian
+  length. Responses also carry the advertised NMT state. The configured
+  profile bounds a PDO at 1,490 bytes. The opt-in depth view retains
+  `pdo_bytes` within that exact extent, excluding Ethernet trailers.
+  The process mapping remains unknown.
+- Start of Asynchronous exposes state, flags, requested service and target
+  and EPL version. Asynchronous Send exposes the service ID. Service
+  bodies, cyclic effects and endpoint behavior remain unverified.
+
+## Spanning tree
+
+The `standard` feature accepts STP configuration and topology change
+notification, RSTP and MSTP BPDUs inside 802.3 LLC `42 42 03`. One reader
+supplies product-framing/3 and depth. It bounds the BPDU by its enclosing
+length, preserves the advertised identifiers and flags, and reports timer
+ticks at 1/256 second resolution. The rapid and multiple profiles require
+a zero version 1 length.
+
+The MSTP layout follows the
+[IEEE 802.1 working draft, clause 14](https://www.ieee802.org/1/files/public/docs2009/aq-seaman-merged-bpdu-encoding-0509.pdf#page=6).
+Version 3 length covers 64 fixed bytes plus 0 to 64 complete 16-byte
+instance advertisements. The profile supports configuration selector 0.
+The CIST regional root and CIST bridge are separate identifiers. The
+product hashes the complete 32-byte configuration name slot. The
+advertised configuration digest remains unverified. `mst_instances` holds
+ordered records with message-relative ranges, raw identifiers, flags,
+costs, priorities and remaining hops. A zero count omits the array.
+The reader describes advertisements only. It does not run bridge elections,
+apply version fallback rules or establish the forwarding topology.

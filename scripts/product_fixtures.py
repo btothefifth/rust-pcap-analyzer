@@ -393,8 +393,7 @@ def links():
 def mstp_bpdu():
     """An MSTP BPDU (IEEE 802.1Q-2018 clause 14): CIST fields, the MST configuration
     identifier, CIST internal root path cost, bridge id and remaining hops, then one
-    MSTI configuration message (version 3 length 64 + 16). The product framer does
-    not frame MSTP on a link, so `pcap-depth decode stp` is its only golden path."""
+    MSTI configuration message (version 3 length 64 + 16)."""
     root = bytes.fromhex("8000020000000001")
     bridge = bytes.fromhex("8000020000000002")
     bpdu = struct.pack("!HBBB", 0, 3, 2, 0x7C) + root + struct.pack("!I", 20000) + bridge
@@ -406,6 +405,41 @@ def mstp_bpdu():
     bpdu += bytes([0x80, 0x80, 20])
     assert len(bpdu) == 118
     return bpdu
+
+
+def spanning_tree():
+    def llc(payload, vlan=b""):
+        packet = bytes.fromhex("424203") + payload
+        return (
+            bytes.fromhex("0180c2000000 020000000001")
+            + vlan
+            + len(packet).to_bytes(2, "big")
+            + packet
+        )
+
+    multiple = bytearray(mstp_bpdu())
+    multiple[93:101] = bytes.fromhex("90000200000000aa")
+    multiple[36:38] = bytes.fromhex("0060")
+    multiple.extend(bytes.fromhex("3c 9002020000000004 000003e8 9040 12"))
+    return [
+        llc(bytes.fromhex("00000080")),
+        llc(bytes.fromhex("0000 0000 01") + multiple[5:35]),
+        llc(bytes.fromhex("0000 0202") + multiple[4:36]),
+        llc(multiple, bytes.fromhex("8100 0064")),
+    ]
+
+
+def powerlink():
+    return [
+        bytes.fromhex(dst + " 020000000001 88ab " + data)
+        for dst, data in [
+            ("01111e000001", "01 ff f0 00 80 00 41424344 01000000 40420f0000000000"),
+            ("020000000002", "03 02 f0 00 01 00 21 00 0400 01020304"),
+            ("01111e000002", "04 ff 02 fd 01 00 12 00 0200 0506"),
+            ("01111e000003", "05 ff f0 fd 00 00 02 02 20"),
+            ("01111e000004", "06 f0 02 ff 01020304"),
+        ]
+    ]
 
 
 def generated():
@@ -422,6 +456,8 @@ def generated():
         )
     for name, (body, link, _feature) in links().items():
         files[name + ".pcap"] = pcap([body], link)
+    files["stp_variants.pcap"] = pcap(spanning_tree())
+    files["powerlink_control.pcap"] = pcap(powerlink())
     # A service-bearing EtherNet/IP frame (SendRRData; a null address item and
     # an unconnected data item carrying CIP Get_Attribute_Single on class 1,
     # instance 1, attribute 1), so the structured service fields reach the

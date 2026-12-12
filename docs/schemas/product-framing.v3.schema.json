@@ -32,7 +32,8 @@
         "profinet_rt",
         "goose",
         "sampled_values",
-        "c37118"
+        "c37118",
+        "stp"
       ]
     },
     "decoder_version": {
@@ -507,6 +508,106 @@
               }
             },
             "additionalProperties": false
+          }
+        },
+        "mst_instances": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 64,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "start",
+              "end",
+              "field_ranges",
+              "flags",
+              "port_role",
+              "topology_change",
+              "proposal",
+              "learning",
+              "forwarding",
+              "agreement",
+              "master",
+              "mstid",
+              "regional_root_id",
+              "internal_root_path_cost",
+              "bridge_priority",
+              "port_priority",
+              "remaining_hops",
+              "device_effect_established"
+            ],
+            "properties": {
+              "start": {
+                "$ref": "#/$defs/dec"
+              },
+              "end": {
+                "$ref": "#/$defs/dec"
+              },
+              "field_ranges": {
+                "$ref": "#/$defs/frame_ranges"
+              },
+              "flags": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 255
+              },
+              "port_role": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 3
+              },
+              "topology_change": {
+                "type": "boolean"
+              },
+              "proposal": {
+                "type": "boolean"
+              },
+              "learning": {
+                "type": "boolean"
+              },
+              "forwarding": {
+                "type": "boolean"
+              },
+              "agreement": {
+                "type": "boolean"
+              },
+              "master": {
+                "type": "boolean"
+              },
+              "mstid": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 4095
+              },
+              "regional_root_id": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{16}$"
+              },
+              "internal_root_path_cost": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 4294967295
+              },
+              "bridge_priority": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 240
+              },
+              "port_priority": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 240
+              },
+              "remaining_hops": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 255
+              },
+              "device_effect_established": {
+                "const": false
+              }
+            }
           }
         }
       },

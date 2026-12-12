@@ -139,7 +139,7 @@ edition-specific acceptance contract before promotion.
 | C37.118 synchrophasor | [TCP/UDP envelope, CRC, time quality and CFG-1/2 device layouts](INDUSTRIAL_FIELDS.md) | CFG-3 and measurement decoding bound to a configuration revision |
 | EtherCAT, PROFINET RT, POWERLINK | Link envelopes and bounded deep fields | Configuration-bound process data and acyclic services |
 | IEEE 802.15.4/Zigbee | Opt-in bounded MAC/NWK/APS/ZCL fields | Fragmentation, cluster coverage and security-context contracts |
-| STP | Config/TCN/RSTP fields plus bounded MSTP configuration/CIST fields and MSTI records in `pcap_evidence_protocols::stp::depth` | Edition-specific qualification and topology evidence |
+| STP | Config/TCN/RSTP fields plus bounded MSTP configuration/CIST fields and MSTI records in the shared product and depth reader | Edition-specific qualification and topology evidence |
 | DNS, DHCP/DHCPv6 | Streaming message/header/options subsets | Record/option coverage and scoped transaction semantics |
 | HTTP/1, TLS, QUIC, SMB2 | HTTP headers, TLS hello/record metadata, QUIC public headers and SMB2 headers | Separate message/session profiles with encrypted content availability explicit |
 | SNMP | BER/PDU/varbind structure | Typed value coverage and scoped request/security context |

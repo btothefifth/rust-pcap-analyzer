@@ -1,6 +1,6 @@
 """Cross-check link fields on the original Ethernet bytes."""
 
-from scripts.product_fixtures import links
+from scripts.product_fixtures import links, powerlink, spanning_tree
 from scripts.wire_comparison import Profile
 
 
@@ -73,7 +73,90 @@ def sampled_fields(data):
     }
 
 
+def stp_fields(data):
+    fields = data["fields"]
+    result = {
+        "stp.protocol": int(fields["protocol_id"]),
+        "stp.version": int(fields["version"]),
+        "stp.type": int(fields["bpdu_type"]),
+    }
+
+    def mac(name):
+        return bytes.fromhex(fields[name])[2:].hex(":")
+
+    def seconds(name):
+        return format(int(fields[name]) / 256, "g")
+
+    if "flags" in fields:
+        result.update(
+            {
+                "stp.flags": int(fields["flags"]),
+                "stp.root.hw": mac("root_id"),
+                "stp.root.cost": int(fields["root_path_cost"]),
+                "stp.bridge.hw": mac(
+                    "bridge_id" if "bridge_id" in fields else "cist_regional_root_id"
+                ),
+                "stp.port": int(fields["port_id"]),
+                "stp.msg_age": seconds("message_age_ticks_256"),
+                "stp.max_age": seconds("max_age_ticks_256"),
+                "stp.hello": seconds("hello_time_ticks_256"),
+                "stp.forward": seconds("forward_delay_ticks_256"),
+            }
+        )
+    if "version1_length" in fields:
+        result["stp.version_1_length"] = int(fields["version1_length"])
+    if "mst_instances" in fields:
+        rows = fields["mst_instances"]
+        result.update(
+            {
+                "mstp.version_3_length": int(fields["version3_length"]),
+                "mstp.config_format_selector": int(fields["mst_configuration_format"]),
+                "mstp.config_revision_level": int(fields["mst_revision"]),
+                "mstp.config_digest": fields["mst_digest"],
+                "mstp.cist_internal_root_path_cost": int(fields["cist_internal_root_path_cost"]),
+                "mstp.cist_bridge.hw": mac("cist_bridge_id"),
+                "mstp.cist_remaining_hops": int(fields["remaining_hops"]),
+                "mstp.msti.flags": [r["flags"] for r in rows],
+                "mstp.msti.msti_id": [r["mstid"] for r in rows],
+                "mstp.msti.root_cost": [r["internal_root_path_cost"] for r in rows],
+                "mstp.msti.remaining_hops": [r["remaining_hops"] for r in rows],
+            }
+        )
+    return result
+
+
+def powerlink_fields(data):
+    fields = data["fields"]
+    kind = int(fields["message_type"])
+    result = {
+        "epl.mtyp": kind,
+        "epl.dest": int(fields["destination"]),
+        "epl.src": int(fields["source"]),
+    }
+    body = {
+        1: {"soc.flags": "flags1", "soc.relativetime": "relative_time_us"},
+        3: {"preq.flags": "flags1", "preq.pdov": "pdo_version", "preq.size": "pdo_size"},
+        4: {
+            "pres.stat": "nmt_state",
+            "pres.flags": "flags1",
+            "pres.pdov": "pdo_version",
+            "pres.size": "pdo_size",
+        },
+        5: {
+            "soa.stat": "nmt_state",
+            "soa.svid": "requested_service_id",
+            "soa.svtg": "requested_service_target",
+            "soa.eplv": "epl_version",
+        },
+        6: {"asnd.svid": "service_id"},
+    }[kind]
+    result.update({"epl." + k: int(fields[v]) for k, v in body.items()})
+    return result
+
+
 CASES = {
+    "stp": Profile(spanning_tree, stp_fields, [1, 2, 3, 4], 52),
+    "powerlink": Profile(powerlink, powerlink_fields, [1, 2, 3, 4, 5], 29),
     "goose": Profile(lambda: [links()["goose"][0]], goose_fields, [1], 7),
     "sampled_values": Profile(lambda: [links()["sampled_values"][0]], sampled_fields, [1], 6),
     "profinet_rt": Profile(dcp, dcp_fields, [1, 2], 10),

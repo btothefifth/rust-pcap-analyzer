@@ -171,6 +171,7 @@ def check_tcp(binary, directory):
             "live",
             directory,
             "--allow-live-capture",
+            "--flush-records",
             "--interface",
             "lo",
             "--duration",
@@ -201,6 +202,22 @@ def check_tcp(binary, directory):
                 require(client.recv(1) == b"", "live", "server half-close")
                 client.shutdown(socket.SHUT_WR)
                 require(peer.recv(1) == b"", "live", "client half-close")
+            wait_for(lambda e: e["kind"] == "packet.observed", 2, 7)
+            preview = [
+                json.loads(line)
+                for line in subprocess.check_output(
+                    [binary, "preview", directory, *tcp_limits], timeout=2
+                ).splitlines()
+            ]
+            require(
+                preview[-1]["kind"] == "preview.end"
+                and all(row["provisional"] for row in preview)
+                and any("read_mapping" in row["data"]["data"] for row in preview[:-1])
+                and proc.poll() is None
+                and not (directory / "receipt.json").exists(),
+                "live",
+                "quiet TCP preview missing before the window cut",
+            )
             for _ in range(3):
                 clock.sendto(QUERY, clock.getsockname())
             wait_for(lambda e: "read_mapping" in e["data"], 3)
@@ -221,6 +238,13 @@ def check_tcp(binary, directory):
         "invalid recording",
     )
     source = directory / "capture.pcapng"
+    prefix = preview[-1]["data"]
+    require(
+        hashlib.sha256(source.read_bytes()[: int(prefix["source_bytes"])]).hexdigest()
+        == prefix["source_sha256"],
+        "live",
+        "preview prefix differs",
+    )
     replay = subprocess.check_output([binary, "analyze", source, *tcp_limits], timeout=10)
     require(replay == (directory / "events.ndjson").read_bytes(), "live", "TCP replay differs")
     rows = [json.loads(line)["event"] for line in replay.splitlines()]
@@ -262,6 +286,7 @@ def check_tcp(binary, directory):
         "receipt": receipt,
         "read_mapping": reads[0],
         "mapped_before_completion": True,
+        "quiet_preview": prefix,
         "identical_replay": True,
         "index_verified": True,
     }
