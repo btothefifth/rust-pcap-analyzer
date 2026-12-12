@@ -21,7 +21,9 @@ jobs:
         with:
           node-version: '22'
       - name: Install the development-only Python packages
-        run: python -m pip install --only-binary=:all: -r scripts/requirements-dev.txt
+        # Quoted: an unquoted `: ` inside a plain scalar is a YAML mapping, and the
+        # whole workflow then fails to parse (the `workflows` gate checks this).
+        run: 'python -m pip install --only-binary=:all: -r scripts/requirements-dev.txt'
       - name: Install the pinned toolchain
         run: rustup toolchain install 1.85.1 --profile minimal --component clippy --component rustfmt
       - name: Run every gate
