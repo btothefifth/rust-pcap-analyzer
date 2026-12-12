@@ -87,7 +87,15 @@ def _finding(workspace, snapshot, data, choice, request, folder):
             files[f"sources/{n}"] = _file(data["directory"] / "sources" / f"{n}.pcap")
     model = None
     map_hash = None
-    if "register_map" in choice:
+    if snapshot["analysis"]["maps"]:
+        from .replay import model as snapshot_model
+
+        model = snapshot_model(workspace.repo, snapshot)
+        files["model.json"] = _file(model, 1 << 20)
+        map_hash = checksum(files["model.json"])
+        if "register_map" in choice:
+            raise Problem("snapshot_mismatch", "register_map", "refresh")
+    elif "register_map" in choice:
         model = folder / "model.json"
         files["model.json"] = _file(
             confined(workspace.capture_root, choice["register_map"]), 1 << 20
@@ -106,8 +114,15 @@ def _finding(workspace, snapshot, data, choice, request, folder):
     )
     if "bundle_sha256" in choice:
         displayed = (
-            build(workspace.native, out, pin, indexes)
-            if model or mode != "self_contained"
+            build(
+                workspace.native,
+                out,
+                pin,
+                indexes,
+                model if snapshot["analysis"]["maps"] else None,
+                point=point if isinstance(point, str) else "local",
+            )
+            if "register_map" in choice or mode != "self_contained"
             else bundles
         )
         bundles = [

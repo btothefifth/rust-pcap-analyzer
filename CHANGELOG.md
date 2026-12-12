@@ -2,6 +2,8 @@
 
 ## Unreleased — workspace refactor and cleanup
 
+- Added [versioned replay jobs](docs/product/replay-jobs.md) with verified
+  cache reuse, recovery, retention and evidence-linked field comparisons.
 - Added [portable evidence cases](docs/cases/PACKAGES.md), independent
   verification of stored observations, and retention pins for cases and
   investigation snapshots.

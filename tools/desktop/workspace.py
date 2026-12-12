@@ -5,12 +5,13 @@ import errno
 import os
 import sys
 import threading
+from concurrent.futures import Future
 from contextlib import contextmanager
 from pathlib import Path
 
 from tools.research.contract import decode_json
 
-from .investigation import case_operations, drilldown, repository, snapshots, views
+from .investigation import case_operations, drilldown, replay, repository, snapshots, views
 from .investigation.common import (
     MAX_BYTES,
     MAX_DOC,
@@ -48,6 +49,8 @@ class Workspace:
         self.repo.before_publish = lambda: self.native.check_space()
         self.control = threading.Lock()
         self.active = False
+        self.replays = None
+        self.pending = None
 
     @contextmanager
     def reserve(self, peak):
@@ -72,15 +75,40 @@ class Workspace:
     def call(self, operation, request):
         if not isinstance(request, dict) or len(canonical(request)) > REQUEST_LIMIT:
             raise Problem("invalid_request", "request", "check_request")
+        ticket = digest(request) if operation == "run-job" else None
         with self.control:
+            if operation in ("cancel-job", "job-status") and self.replays:
+                return self.replays.operate(operation, request)
             if operation == "cancel":
                 if self.active:
                     self.native.flag.set()
                 return dict(requested=self.active)
             if self.active:
-                raise Problem("workspace_busy", "operation", "retry")
-            self.native.flag.clear()
-            self.active = True
+                if ticket is None or self.pending is None or self.pending[0] != ticket:
+                    raise Problem("workspace_busy", "operation", "retry")
+                waiting = self.pending[1]
+            else:
+                waiting = None
+                self.native.flag.clear()
+                self.active = True
+                self.pending = (ticket, Future()) if ticket else None
+        if waiting is not None:
+            return waiting.result()
+        try:
+            result = self._execute(operation, request)
+            if self.pending:
+                self.pending[1].set_result(result)
+            return result
+        except BaseException as error:
+            if self.pending:
+                self.pending[1].set_exception(error)
+            raise
+        finally:
+            with self.control:
+                self.active = False
+                self.pending = None
+
+    def _execute(self, operation, request):
         try:
             return self._run(operation, request)
         except Problem:
@@ -93,12 +121,9 @@ class Workspace:
             raise Problem("workspace_io", "workspace", "inspect_workspace") from exc
         except (TypeError, ValueError, KeyError, IndexError, AttributeError) as exc:
             raise Problem("invalid_request", "request", "check_request") from exc
-        finally:
-            with self.control:
-                self.active = False
 
     def _run(self, op, request):
-        if op in ("init", "refresh", "status") and request:
+        if op in ("init", "status") and request:
             raise Problem("invalid_request", op, "check_request")
         repo = self.repo
         if repo.path.is_symlink():
@@ -129,7 +154,16 @@ class Workspace:
                 return repository.ingest(repo, manifest, self.capture_root, request, self.native)
         if op == "refresh":
             with self.reserve(2 * MAX_DOC):
-                return repo.refresh(manifest, self.native, PROFILE)
+                repo.prepare()
+                return repo.refresh(
+                    manifest, self.native, PROFILE, replay.select_maps(self, request)
+                )
+        if op in replay.OPERATIONS:
+            with self.reserve(5 * MAX_BYTES):
+                repo.prepare()
+                if self.replays is None:
+                    self.replays = replay.Replay(self)
+                return self.replays.operate(op, request)
         if op in case_operations.OPERATIONS - {"case-export", "pin"}:
             with self.reserve(case_operations.PEAK):
                 return case_operations.operate(self, op, request)
@@ -137,7 +171,9 @@ class Workspace:
             raise Problem("invalid_operation", "request", "check_request")
         snapshot, inputs = repo.open_snapshot(manifest, request["snapshot"])
         current = snapshots.analysis(
-            snapshots.executable_hashes(self.native.paths), digest(PROFILE)
+            snapshots.executable_hashes(self.native.paths),
+            digest(PROFILE),
+            snapshot["analysis"]["maps"],
         )
         if current != snapshot["analysis"]:
             raise Problem(
@@ -156,7 +192,9 @@ class Workspace:
         if op in ("query", "unassigned"):
             return views.query(self.native, snapshot, inputs, request, op == "unassigned")
         with self.reserve(EXPORT_PEAK):
-            return drilldown.resolve(self.native, snapshot, inputs, op, request, repo.path)
+            return drilldown.resolve(
+                self.native, snapshot, inputs, op, request, repo.path, replay.model(repo, snapshot)
+            )
 
 
 def main():

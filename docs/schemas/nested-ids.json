@@ -1,4 +1,6 @@
 {
+  "pcap-evidence.analysis-diff.v1": [],
+  "pcap-evidence.analysis-manifest.v1": [],
   "pcap-evidence.analysis.v2": [
     "pcap-evidence.modbus-alternatives.v2",
     "pcap-evidence.semantic-subset.v2"
@@ -293,6 +295,7 @@
   "pcap-evidence.range-index.v1": [],
   "pcap-evidence.register-model.v1": [],
   "pcap-evidence.register-model.v2": [],
+  "pcap-evidence.replay-job.v1": [],
   "pcap-evidence.retention-pin.v1": [],
   "pcap-evidence.retention-release.v1": [],
   "pcap-evidence.semantic-subset.v2": [],
