@@ -4,10 +4,11 @@ import sqlite3
 import weakref
 from contextlib import closing
 from copy import deepcopy
+from functools import lru_cache
 
 from . import semantic_search
 from .common import Problem, check_cancel
-from .session_query import FIELDS, MAX_ROWS, project
+from .session_query import FIELDS, MAX_ROWS, encode, project
 
 INDEX_FIELDS = (
     "session",
@@ -22,6 +23,7 @@ INDEX_FIELDS = (
 
 
 def observations(inputs, flag):
+    encode_key = lru_cache(maxsize=4096, typed=True)(encode)
     total = 0
     for key, data in sorted(inputs.items()):
         check_cancel(flag)
@@ -30,7 +32,7 @@ def observations(inputs, flag):
             total += 1
             if total > MAX_ROWS:
                 raise Problem("view_limit", "sessions", "reduce_input")
-            yield project(key, row)
+            yield project(key, row, encode_key)
 
 
 def build(db, rows):

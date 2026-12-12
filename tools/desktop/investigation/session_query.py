@@ -73,7 +73,7 @@ def decode(field, key):
     return key
 
 
-def project(input_id, row):
+def project(input_id, row, encode_key=encode):
     def total(name):
         return str(sum(int(row[name][side]) for side in ("initiator", "responder")))
 
@@ -92,7 +92,7 @@ def project(input_id, row):
         fields[side + "_ip"] = row[side]["address"]
         fields[side + "_port"] = row[side]["port"]
     return tuple(
-        None if field in NULLABLE and fields[field] is None else encode(field, fields[field])
+        None if field in NULLABLE and fields[field] is None else encode_key(field, fields[field])
         for field in FIELDS
     )
 

@@ -17,19 +17,36 @@ from tools.desktop.investigation.session_query import PAGE_SIZE, Plan
 from tools.desktop.workspace import Workspace
 
 
-def prepare(root, binary):
+def prepare(root, binary, scale=1, timings=None):
     source = root / "captures"
     source.mkdir()
     targets = [demo.fixture(source, name) for name in ("modbus", "dnp3")]
     bench_search.generate(source, bench_search.UDP_PACKETS)
     workspace = Workspace(root / "ws", source, binary, max_bytes=512 << 20)
     workspace.call("init", {})
-    for name in ("1.pcap", "modbus/chain.json", "dnp3/chain.json"):
+    start = time.perf_counter_ns()
+    for n in range(scale):
+        request = dict(path="1.pcap")
+        if n:
+            request["capture_point"] = f"observation-{n}"
+        workspace.call("import", request)
+    for name in ("modbus/chain.json", "dnp3/chain.json"):
         workspace.call("import", dict(path=name))
     pin = workspace.call("refresh", {})["snapshot"]
+    ready = time.perf_counter_ns()
+    query = dict(snapshot=pin, where={"transport": "tcp"})
+    first, elapsed = timed(workspace.call, "search-sessions", query)
+    require(len(first["rows"]) == 8 + scale, "workspace", "tcp")
+    warm = []
+    for _ in range(5):
+        again, ns = timed(workspace.call, "search-sessions", query)
+        require(again == first, "workspace", "warm")
+        warm.append(ns)
+    if timings is not None:
+        timings.update(import_and_refresh_ns=ready - start, first_ns=elapsed, warm_ns=warm)
     _, data = workspace.repo.open_snapshot(workspace.repo.load(), pin)
     rows = list(observations(data, workspace.native.flag))
-    require(len(rows) == 2453, "fixture", "sessions")
+    require(len(rows) == 2443 * scale + 10, "fixture", "sessions")
     for target in targets:
         page = workspace.call(
             "search-sessions", dict(snapshot=pin, where=dict(session=target["identity"]))
@@ -113,11 +130,13 @@ def memory_peak(client):
     return None
 
 
-def run(root, binary, backend):
-    pin, rows, target = prepare(root, binary)
+def run(root, binary, backend, scale=1):
+    timings = {}
+    pin, rows, target = prepare(root, binary, scale, timings)
     plans = workload(pin, target)
     report = dict(
         backend=backend,
+        workspace=timings,
         snapshot=pin,
         sessions=len(rows),
         rows_sha256=digest(rows),
@@ -146,7 +165,7 @@ def run(root, binary, backend):
     require(
         len(expected["exact"]["rows"]) == 1
         and expected["groups"]["rows"]
-        == [dict(value="tcp", sessions=9), dict(value="udp", sessions=2444)],
+        == [dict(value="tcp", sessions=8 + scale), dict(value="udp", sessions=2442 * scale + 2)],
         "fixture",
         "counts",
     )
@@ -199,10 +218,11 @@ def main():
     parser = demo.common_parser(__doc__)
     parser.add_argument("--scratch", required=True, type=Path)
     parser.add_argument("backend", choices=("sqlite", "duckdb", "column", "search"))
+    parser.add_argument("--scale", type=int, choices=range(1, 7), default=1)
     args = parser.parse_args()
     demo.preflight(args.bin, args.scratch, args.external_bytes, reserve=4 << 30)
     with tempfile.TemporaryDirectory(dir=args.scratch) as folder:
-        print(json.dumps(run(Path(folder), args.bin, args.backend)))
+        print(json.dumps(run(Path(folder), args.bin, args.backend, args.scale)))
 
 
 if __name__ == "__main__":
