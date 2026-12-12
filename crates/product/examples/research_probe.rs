@@ -15,11 +15,6 @@ fn run(args: &[String]) -> Result<(), String> {
     if args.len() != 2 {
         return Err("usage: research_probe PROTOCOL PAYLOAD_FILE".into());
     }
-    let protocol = Protocol::ALL
-        .iter()
-        .copied()
-        .find(|p| p.name() == args[0])
-        .ok_or_else(|| "unknown research protocol".to_string())?;
     let mut bytes = Vec::new();
     File::open(&args[1])
         .map_err(|_| "cannot open selected payload")?
@@ -29,11 +24,30 @@ fn run(args: &[String]) -> Result<(), String> {
     if bytes.len() > 65536 {
         return Err("research payload exceeds 65536 bytes".into());
     }
-    let result = match protocol.decode(&bytes) {
-        Ok(decoded) => Json::object([
+    let (compiled, parsed) = if args[0] == "iec104" {
+        // The stream registry owns IEC 104. Its standalone framer returns
+        // the same fields without wrapping them in a product observation.
+        let framed = pcap_evidence_protocols::iec104::frame::iec104(&bytes).map(|frame| {
+            let fields = Json::object(frame.fields.into_iter().map(|f| (f.name, f.value)));
+            (frame.consumed, Json::object([("fields", fields)]))
+        });
+        (true, framed)
+    } else {
+        let protocol = Protocol::ALL
+            .iter()
+            .copied()
+            .find(|p| p.name() == args[0])
+            .ok_or_else(|| "unknown research protocol".to_string())?;
+        (
+            protocol.compiled(),
+            protocol.decode(&bytes).map(|d| (d.consumed, d.json())),
+        )
+    };
+    let result = match parsed {
+        Ok((consumed, decoded)) => Json::object([
             ("result", "decoded".into()),
-            ("consumed", decoded.consumed.to_string().into()),
-            ("decoded", decoded.json()),
+            ("consumed", consumed.to_string().into()),
+            ("decoded", decoded),
         ]),
         Err(error) => Json::object([
             ("result", "error".into()),
@@ -44,8 +58,8 @@ fn run(args: &[String]) -> Result<(), String> {
     let output = Json::object([
         ("schema", "pcap-evidence.research-probe.v1".into()),
         ("producer", "independent-native-decoder".into()),
-        ("protocol", protocol.name().into()),
-        ("compiled", protocol.compiled().into()),
+        ("protocol", args[0].as_str().into()),
+        ("compiled", compiled.into()),
         (
             "payload_sha256",
             sha256::hex(&sha256::digest(&bytes)).into(),

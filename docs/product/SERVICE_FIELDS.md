@@ -12,7 +12,7 @@ treat an object as a scalar.
   [MS/TP and IEEE 802.15.4](SERIAL_FIELDS.md),
   [EtherNet/IP and CIP](CIP_FIELDS.md), [S7](S7_FIELDS.md), [COTP and MMS](ISO_FIELDS.md),
   [SNMP](SNMP_FIELDS.md), [NetFlow v9 and IPFIX](FLOW_FIELDS.md),
-  [synchrophasors](INDUSTRIAL_FIELDS.md),
+  [PTP timing messages](TIMING_FIELDS.md), [synchrophasors](INDUSTRIAL_FIELDS.md),
   [EtherCAT, PROFINET and STP](FIELDBUS_FIELDS.md), [GOOSE and sampled values](IEC61850_FIELDS.md),
   [MQTT and LLDP](MQTT_LLDP.md), [SIP](SIP.md), and [RTP and RTCP](RTP_FIELDS.md). For example, current CIP symbolic
   segments report their lengths and digests. A reader expecting symbol
@@ -80,6 +80,16 @@ leaving automatic detection in the reference reader untested.
 | MMS confirmed Read and Write over ISO presentation | 27 |
 | BACnet MS/TP | 39 |
 | IEEE 802.15.4 MAC with FCS (link 195) | 25 |
+| PTP timing messages over Ethernet and UDP | 45 |
+| NetFlow v9, IPFIX, SNMP and BGP | 96 |
+| HART-IP, FINS UDP, FINS TCP and ADS | 151 |
+| FTP, POP3, IMAP, Telnet and PPTP | 30 |
+
+The result includes `protocols_compared`, a sorted list of distinct
+[protocol matrix](../PROTOCOL_MATRIX.md) names. Multiple samples of NTP
+count once. RTCP is part of the RTP profile. The comparison tests selected
+fields on the named interpretation. It allows concurrent interpretations,
+such as command lines compatible with more than one text protocol.
 
 The [source of the comparisons](../../scripts/compare_protocols.py) lists
 the profiles. It runs separately from the portable acceptance suite, which

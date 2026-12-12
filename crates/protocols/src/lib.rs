@@ -35,6 +35,7 @@ pub mod modbus;
 pub mod mqtt;
 pub mod ntp;
 pub mod opcua;
+pub mod ptp;
 pub mod quic;
 pub mod registry;
 pub mod smb2;

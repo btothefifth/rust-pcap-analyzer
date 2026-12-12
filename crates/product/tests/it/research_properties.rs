@@ -44,6 +44,7 @@ fn all_protocol_mutations_are_deterministic() {
         (Protocol::Telnet, include_bytes!("../fixtures/telnet.bin")),
         (Protocol::Sip, include_bytes!("../fixtures/sip.bin")),
         (Protocol::Rtp, include_bytes!("../fixtures/rtp.bin")),
+        (Protocol::Ptp, include_bytes!("../fixtures/ptp.bin")),
         (Protocol::Pptp, include_bytes!("../fixtures/pptp.bin")),
         (
             Protocol::BacnetIp,
@@ -121,7 +122,7 @@ fn all_layer_adversarial_inputs() {
                 vlans: Vec::new(),
                 tunnel: Default::default(),
             };
-            if matches!(link, 165 | 195 | 230) {
+            if matches!(link, 1 | 165 | 195 | 230) {
                 let result = || {
                     pcap_evidence_product::layer::decode(link, &bytes).map_err(|e| e.to_string())
                 };

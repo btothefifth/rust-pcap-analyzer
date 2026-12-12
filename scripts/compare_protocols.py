@@ -9,13 +9,17 @@ from pathlib import Path
 
 from scripts import (
     compare_applications,
+    compare_controllers,
+    compare_controls,
     compare_industrial,
     compare_instruments,
     compare_iso,
     compare_links,
+    compare_management,
     compare_serial,
     compare_services,
     compare_standard,
+    compare_time,
 )
 from scripts.check_linked_abi import sha
 from scripts.demo import require
@@ -26,9 +30,16 @@ CASES = (
     | compare_iso.CASES
     | compare_links.CASES
     | compare_serial.CASES
+    | compare_controllers.CASES
+    | compare_management.CASES
+    | compare_controls.CASES
+    | compare_time.CASES
     | compare_standard.CASES
     | compare_instruments.CASES
 )
+
+
+COMPARED = CASES.keys() | set(compare_services.MESSAGE_ORDER)
 
 
 def run(product, tshark, directory):
@@ -44,6 +55,7 @@ def run(product, tshark, directory):
         "status": "PASS",
         "binaries_sha256": binaries,
         "tshark_version": version,
+        "protocols_compared": sorted(COMPARED),
         "results": results,
         "fields_matched": sum(r["fields_matched"] for r in results.values()),
     }

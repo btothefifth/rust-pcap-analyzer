@@ -307,7 +307,9 @@ GATES: tuple[Gate, ...] = (
     Gate("semantic-cases", "full", lambda c: ok(
         script("semantic_case_runner", "--probe",
                c.binary("release", "examples/semantic_probe"), "--output",
-               str(c.out / "semantic-cases.json"))), needs=("build-release",)),
+               str(c.out / "semantic-cases.json")),
+        script("check_research_probes", "--binary",
+               c.binary("release", "examples/research_probe"))), needs=("build-release",)),
     Gate("output-parity", "full", lambda c: ok(
         script("validate_semantic_product", "--binary",
                c.binary("release", "pcap-product"), "--output-dir", str(c.out / "output-parity"))),

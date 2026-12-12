@@ -48,8 +48,11 @@ def fixtures():
     ]
 
 
+MESSAGE_ORDER = ("ntp", "ntp", "dhcp", "dhcpv6", "quic")
+
+
 def fields(events):
-    names = ("ntp", "ntp", "dhcp", "dhcpv6", "quic")
+    names = MESSAGE_ORDER
     messages = [r for r in events if r["kind"] == "protocol.message" and r["protocol"] in names]
     require(tuple(r["protocol"] for r in messages) == names, "services", "message order")
     for frame, message in enumerate(messages, 1):

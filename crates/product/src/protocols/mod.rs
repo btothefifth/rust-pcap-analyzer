@@ -48,6 +48,7 @@ pub enum Protocol {
     Stp,
     Lldp,
     Ieee802154,
+    Ptp,
 }
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Decoded {
@@ -140,6 +141,7 @@ impl Protocol {
         Self::Stp,
         Self::Lldp,
         Self::Ieee802154,
+        Self::Ptp,
     ];
     pub fn name(self) -> &'static str {
         match self {
@@ -176,6 +178,7 @@ impl Protocol {
             Self::Stp => "stp",
             Self::Lldp => "lldp",
             Self::Ieee802154 => "ieee802154",
+            Self::Ptp => "ptp",
         }
     }
     /// The structured field schema is selected by family, even when this
@@ -200,6 +203,7 @@ impl Protocol {
             | Self::Goose
             | Self::SampledValues
             | Self::Stp
+            | Self::Ptp
             | Self::Lldp => "product-framing/3",
             _ => "product-framing/2",
         }
@@ -209,6 +213,8 @@ impl Protocol {
         match self {
             Self::Stp
             | Self::Powerlink
+            | Self::Pptp
+            | Self::Telnet
             | Self::BacnetIp
             | Self::BacnetMstp
             | Self::Ieee802154
@@ -233,13 +239,19 @@ impl Protocol {
             | Self::FinsTcp
             | Self::Ads
             | Self::Tftp
+            | Self::Ptp
             | Self::Melsec => "implemented-partial",
             _ => "metadata-only",
         }
     }
     pub fn feature(self) -> &'static str {
         match self {
-            Self::Netflow9 | Self::Ipfix | Self::Stp | Self::Lldp | Self::Ieee802154 => "standard",
+            Self::Netflow9
+            | Self::Ipfix
+            | Self::Stp
+            | Self::Lldp
+            | Self::Ptp
+            | Self::Ieee802154 => "standard",
             Self::Bgp
             | Self::Snmp
             | Self::Mqtt
@@ -271,6 +283,7 @@ impl Protocol {
     pub fn transport(self) -> &'static str {
         use ProbeTransport::*;
         match self.transports() {
+            [Udp] if self == Self::Ptp => "udp, link",
             [] => "link",
             [Tcp] => "tcp",
             [Udp] => "udp",
@@ -287,6 +300,7 @@ impl Protocol {
             | Self::Tftp
             | Self::Rtp
             | Self::BacnetIp
+            | Self::Ptp
             | Self::FinsUdp => &[Udp],
             Self::BacnetMstp
             | Self::Goose
@@ -300,8 +314,13 @@ impl Protocol {
             _ => &[Tcp],
         }
     }
-    /// Decode one UDP payload. SIP may omit Content-Length on a datagram.
+    /// Decode one UDP payload. The default checks PTP against its declared
+    /// message length. For IPv6 captures use the IP-aware variant.
     pub fn decode_datagram(self, bytes: &[u8]) -> Result<Decoded> {
+        self.decode_udp(bytes, false)
+    }
+    /// IPv6 PTP can carry two checksum correction bytes outside the message.
+    pub fn decode_udp(self, bytes: &[u8], ipv6: bool) -> Result<Decoded> {
         if !self.transports().contains(&ProbeTransport::Udp) {
             return Err(Error::new(
                 ErrorCode::UnsupportedTransport,
@@ -309,6 +328,12 @@ impl Protocol {
                 "transport",
                 "not a datagram decoder",
             ));
+        }
+        if self == Self::Ptp && self.compiled() {
+            return self.checked(
+                bytes,
+                pcap_evidence_protocols::ptp::decode_udp(bytes, ipv6)?,
+            );
         }
         if self == Self::Sip && self.compiled() {
             return self.checked(bytes, it::sip_datagram(bytes)?);
@@ -342,6 +367,7 @@ impl Protocol {
             Self::Pptp => it::pptp(bytes),
             Self::Stp => stp::frame::stp(bytes),
             Self::Ieee802154 => pcap_evidence_protocols::mac154::decode(bytes, false),
+            Self::Ptp => pcap_evidence_protocols::ptp::decode(bytes),
             Self::Lldp => pcap_evidence_protocols::lldp::decode(bytes),
             Self::BacnetIp => bacnet::frame::bacnet_ip(bytes),
             Self::BacnetMstp => bacnet::frame::mstp(bytes),

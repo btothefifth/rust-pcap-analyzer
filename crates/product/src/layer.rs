@@ -50,6 +50,7 @@ pub fn decode(link: u32, b: &[u8]) -> Result<Option<(usize, Decoded)>> {
         at += 4;
     }
     let p = match ty {
+        0x88f7 => Protocol::Ptp,
         0x88cc => Protocol::Lldp,
         0x88b8 => Protocol::Goose,
         0x88ba => Protocol::SampledValues,

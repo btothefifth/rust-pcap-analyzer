@@ -20,6 +20,7 @@ from scripts.fixture_builder import ROOT
 from scripts.product_fixtures import (
     NTP_REQUEST,
     examples,
+    framing_capture,
     links,
     packet,
     pcap,
@@ -136,6 +137,12 @@ for name, title, section, url in [
         "bacnet_ip",
         "ANSI/ASHRAE 135 BACnet",
         "Annex J BVLC; NPDU/APDU; edition review required",
+        None,
+    ),
+    (
+        "ptp",
+        "IEEE Std 1588-2019",
+        "Clause 13 timing message layouts, Annexes C, D and E; edition review required",
         None,
     ),
     (
@@ -259,6 +266,7 @@ SPECS["evidence-policy"] = {
 
 # One independently constructed scalar KAT for each new decoder where exposed.
 GOLDEN = {
+    "iec104": ("format", "U"),
     "netflow9": ("declared_record_count", "1"),
     "ipfix": ("observation_domain_id", "1"),
     "mqtt": ("keep_alive_seconds", "60"),
@@ -266,6 +274,24 @@ GOLDEN = {
     "snmp": ("version", "1"),
     "tftp": ("opcode", "1"),
     "rtp": ("version", "2"),
+    "ptp": ("timestamp_seconds", "4294967298"),
+    "pptp": ("echo_identifier", "305441741"),
+    "ftp": ("command", "NOOP"),
+    "pop3": ("response", "+OK"),
+    "imap": ("verb", "NOOP"),
+    "telnet": ("option", "1"),
+    "sip": ("method", "OPTIONS"),
+    "bacnet_ip": ("service_choice", "8"),
+    "enip_cip": ("command", "101"),
+    "mms": ("invoke_id", "1"),
+    "s7": ("pdu_reference", "1"),
+    "hart_ip": ("sequence", "1"),
+    "fins_udp": ("gateway_count", "2"),
+    "fins_tcp": ("length", "8"),
+    "ads": ("command", "1"),
+    "opcua_tcp": ("message_size", "28"),
+    "melsec_3e": ("data_length", "6"),
+    "c37118": ("seconds", "7"),
 }
 
 
@@ -470,7 +496,7 @@ def generated():
             name,
             "protocol_message",
             body,
-            tcp_capture(body) if transport == "tcp" else pcap([packet(body, "udp")]),
+            framing_capture(name, transport, body),
             name,
         )
     for name, (raw, link, _feature) in links().items():

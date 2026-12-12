@@ -260,7 +260,7 @@ class ResearchTests(Temp):
     def test_catalog_actual_maintenance_not_qualification(self):
         a = cases.audit(ROOT)
         self.assertEqual(a["maintenance_status"], "PASS")
-        self.assertEqual(a["family_count"], 73)
+        self.assertEqual(a["family_count"], 74)
         self.assertEqual(a["qualification_status"], "BLOCKED")
 
     def test_native_case_without_executable_blocked(self):

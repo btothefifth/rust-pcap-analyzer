@@ -83,7 +83,7 @@ fn args(v: &[String]) -> Result<Args> {
         max_packets: if v[0] == "analyze" { u64::MAX } else { 100_000 },
         // AD-9: no default above 1 GiB; `--max-output-bytes` raises it.
         max_output: 1024 * 1024 * 1024,
-        c: StreamConfig::default(),
+        c: registry::stream_config(),
         overlay: Default::default(),
         interpretations: None,
     };
@@ -91,7 +91,6 @@ fn args(v: &[String]) -> Result<Args> {
         a.c.max_source_bytes = 16 * 1024 * 1024;
         a.max_output = 64 * 1024 * 1024;
     }
-    a.c.max_detectors = 64;
     let mut i = 2;
     let mut seen = std::collections::BTreeSet::new();
     while i < v.len() {

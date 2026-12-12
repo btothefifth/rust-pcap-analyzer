@@ -49,12 +49,20 @@ They are process boundaries, not complete OS CPU/memory/network sandboxes.
 
 ```sh
 python -m tools.research audit
-cargo build --manifest-path product/Cargo.toml --locked --offline --example research_probe
-python -m tools.research case bgp.framing-kat --binary product/target/debug/examples/research_probe
+cargo build -p pcap-evidence-product --locked --offline --example research_probe
+python -m tools.research case bgp.framing-kat --binary target/debug/examples/research_probe
 ```
 
+To run the positive framing checks and their one-byte truncation controls,
+use `python3 -B -m scripts.check_research_probes --binary target/debug/examples/research_probe`.
+The full local suite runs them on the release build. Each direct reader has
+an explicit expected field and a required refusal. Some inputs deliberately
+contain just the envelope, so payload diagnostics can remain even when the
+expected framing field matches. Capture delivery, standalone depth and
+[reference comparisons](SERVICE_FIELDS.md#compare-decoded-fields) have separate checks.
+
 Use actual case IDs from `crates/product/research/catalog.json`; case lookup rejects guessed
-IDs. The ledger has 73 subjects and 146 records, with independent synthetic bytes,
+IDs. The ledger has 74 subjects and 148 records, with independent synthetic bytes,
 source/rights notes, specification references, assertions, properties, fuzz targets
 and adapter coverage. An audit PASS means maintained references/hashes/selectors,
 not normative review, native execution, complete conformance or security assurance.

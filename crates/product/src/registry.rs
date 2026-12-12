@@ -10,6 +10,14 @@ use pcap_evidence_stream::{
     Registry, StreamConfig,
 };
 
+/// Product profiles may include more detectors than the stream-only default.
+pub fn stream_config() -> StreamConfig {
+    StreamConfig {
+        max_detectors: 64,
+        ..StreamConfig::default()
+    }
+}
+
 pub fn registry(c: &StreamConfig, profile: &str) -> Result<Registry> {
     if !["it-light", "it-full", "ics-core", "ics-full"].contains(&profile) {
         return Err(Error::new(
@@ -83,6 +91,7 @@ impl ProtocolDetector for FramingPlugin {
         let ports = [i.source_port, i.destination_port];
         let b = i.prefix;
         let early = match self.0 {
+            Protocol::Ptp => return pcap_evidence_protocols::ptp::probe(i),
             Protocol::Snmp => return it::snmp_probe(i),
             Protocol::Sip => return it::sip_probe(i),
             Protocol::Synchrophasor => return industrial::phasor_probe(b),
@@ -362,11 +371,13 @@ impl DatagramAnalyzer for Datagram {
                 i.bytes,
             );
         }
-        let d = self.p.decode_datagram(i.bytes.data())?;
+        let d = self
+            .p
+            .decode_udp(i.bytes.data(), out.context.source.address.is_ipv6())?;
         let consumed = d.consumed;
         let bytes = i.bytes.slice(0..consumed)?;
         out.message(self.p.name(), &bytes, None, d.into_json(), None, true)?;
-        if consumed != i.bytes.len() {
+        if consumed != i.bytes.len() && self.p != Protocol::Ptp {
             out.issue(
                 self.p.name(),
                 "trailing_datagram_bytes_not_interpreted",

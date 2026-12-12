@@ -36,7 +36,8 @@
         "sampled_values",
         "c37118",
         "stp",
-        "mms"
+        "mms",
+        "ptp"
       ]
     },
     "decoder_version": {
@@ -765,6 +766,47 @@
           "maxItems": 128,
           "items": {
             "$ref": "#/$defs/mms_data"
+          }
+        },
+        "ptp_tlvs": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 64,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "type",
+              "length",
+              "start",
+              "value_start",
+              "end",
+              "value_sha256"
+            ],
+            "properties": {
+              "type": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 65535
+              },
+              "length": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 65535
+              },
+              "start": {
+                "$ref": "#/$defs/dec"
+              },
+              "value_start": {
+                "$ref": "#/$defs/dec"
+              },
+              "end": {
+                "$ref": "#/$defs/dec"
+              },
+              "value_sha256": {
+                "$ref": "#/$defs/digest"
+              }
+            }
           }
         }
       },

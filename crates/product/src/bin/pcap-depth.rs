@@ -141,9 +141,8 @@ fn analyze(v: &[String]) -> Result<()> {
         return Err(usage());
     }
     let config = StreamConfig {
-        max_detectors: 64,
         max_source_bytes: max_source,
-        ..StreamConfig::default()
+        ..registry::stream_config()
     };
     overlay.validate(&config)?;
     let f = File::open(input)?;

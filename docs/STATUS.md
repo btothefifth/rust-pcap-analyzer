@@ -21,7 +21,11 @@ comparison does not certify a complete standard. See the
 [protocol matrix](PROTOCOL_MATRIX.md) for which readers run on which path.
 
 The [offline decoder comparison](product/SERVICE_FIELDS.md#compare-decoded-fields)
-checks 542 frame and field pairs across 31 protocol profiles with TShark.
+checks 864 frame and field pairs against TShark across 44 of the 45
+capture protocol names. The count treats RTP and RTCP as one matrix row.
+MELSEC 3E has [local tests](../crates/product/tests/it/industrial_fields.rs)
+but lacks a matching reference reader here. The two standalone rows,
+ISO COTP and Zigbee, have separate input and field-range tests.
 It includes application, media and industrial link frames. The result covers
 the listed fixtures and field choices. It leaves interoperability with live
 endpoints and untested clauses of each standard open.

@@ -388,3 +388,52 @@ fn generic_routing_bits_do_not_turn_a_quic_initial_into_a_fins_observation() {
     assert_eq!(detect(443), ProbeResult::NoMatch);
     assert!(matches!(detect(9600), ProbeResult::Match { .. }));
 }
+
+#[test]
+fn delimited_control_issue_preserves_the_next_message_and_witness() {
+    use pcap_evidence_testkit::hex::decode as hex;
+    for (protocol, first, next, key, value) in [
+        (
+            Protocol::Telnet,
+            "fffa1f 003012 fff0",
+            "fffa1f 00ffff 00ffff fff0",
+            "fields.window_height",
+            "255",
+        ),
+        (
+            Protocol::Pptp,
+            "000c0001 1a2b3c4d 00050000",
+            "0010 0001 1a2b3c4d 0005 0000 80000003",
+            "fields.echo_identifier",
+            "2147483651",
+        ),
+    ] {
+        let split = hex(first).len();
+        let wire = [hex(first), hex(next)].concat();
+        for piece in [1, wire.len()] {
+            let events = run(&wire, piece, false, 65536, protocol);
+            let rows: Vec<_> = events
+                .iter()
+                .filter(|e| e.kind() == EventKind::Message)
+                .collect();
+            assert_eq!(rows.len(), 2);
+            for (event, (start, end)) in rows.iter().zip([(0, split), (split, wire.len())]) {
+                assert_eq!(
+                    event.stream_range,
+                    Some((100 + start as i64, 100 + end as i64))
+                );
+                let mut reconstructed = Vec::new();
+                for span in &event.evidence.spans {
+                    let at = (span.packet.frame as usize - 1) * piece + span.packet_start - 54;
+                    reconstructed.extend_from_slice(&wire[at..at + span.end - span.start]);
+                }
+                assert_eq!(reconstructed, wire[start..end]);
+            }
+            let first = json::document(rows[0].data_json().encode());
+            assert_eq!(first.str_at("support"), "metadata-only");
+            assert!(!first.has(key));
+            let successor = json::document(rows[1].data_json().encode());
+            assert_eq!(successor.str_at(key), value);
+        }
+    }
+}
