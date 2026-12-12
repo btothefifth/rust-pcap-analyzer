@@ -54,7 +54,7 @@ python -m tools.research case bgp.framing-kat --binary product/target/debug/exam
 ```
 
 Use actual case IDs from `crates/product/research/catalog.json`; case lookup rejects guessed
-IDs. The ledger has 68 subjects and 136 records, with independent synthetic bytes,
+IDs. The ledger has 73 subjects and 146 records, with independent synthetic bytes,
 source/rights notes, specification references, assertions, properties, fuzz targets
 and adapter coverage. An audit PASS means maintained references/hashes/selectors,
 not normative review, native execution, complete conformance or security assurance.

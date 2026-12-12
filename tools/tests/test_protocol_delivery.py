@@ -10,6 +10,7 @@ from pathlib import Path
 from scripts.check_schemas import BY_DECODER, SCHEMAS
 from scripts.compare_instruments import configuration_frame, unit
 from scripts.compare_protocols import CASES
+from scripts.compare_serial import bit
 from scripts.product_fixtures import (
     ber,
     confirmed_mms,
@@ -35,6 +36,7 @@ CAP = 65536
 NETWORK = {
     "lldp",
     "bacnet_mstp",
+    "ieee802154",
     "goose",
     "sampled_values",
     "ethercat",
@@ -49,6 +51,10 @@ NETWORK = {
 
 
 class ReferenceValues(unittest.TestCase):
+    def test_radio_flags_must_be_bits(self):
+        with self.assertRaises(Problem):
+            bit("2")
+
     def test_repeated_values_need_all_occurrences_in_order(self):
         field = "mqtt.prop_number"
         compare_field(4, field, [60, 16], "60,0x10")
@@ -110,6 +116,8 @@ class ProtocolDelivery(unittest.TestCase):
                 continue
             data = event["data"]
             version = data.get("decoder_version")
+            if event["protocol"] in {"bacnet_mstp", "ieee802154"}:
+                self.assertEqual(version, "product-framing/3")
             if version in self.validators:
                 self.assertEqual(self.validators[version].errors(data), [])
             if event["kind"] == "protocol.message" or event["protocol"] in NETWORK:
@@ -135,11 +143,13 @@ class ProtocolDelivery(unittest.TestCase):
             self.assertIn(field["name"], event["data"]["fields"])
             self.assertTrue(0 <= int(field["start"]) <= int(field["end"]) <= len(body))
 
-    def depth(self, frames):
+    def depth(self, frames, link=1):
+        return [e for e in self.depth_events(pcap(frames, link)) if e["kind"] == "protocol.message"]
+
+    def depth_events(self, source):
         binary = require_binary(self, "pcap-depth")
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         capture = root / "wire.pcap"
-        source = pcap(frames)
         self.assertLessEqual(len(source), CAP)
         capture.write_bytes(source)
         for fmt in ("ndjson", "tlv"):
@@ -163,7 +173,54 @@ class ProtocolDelivery(unittest.TestCase):
         with (root / "tlv/events.tlv").open("rb") as f:
             self.assertEqual(rows, list(events(f)))
         self.assertEqual(rows[-1]["data"]["source_sha256"], hashlib.sha256(source).hexdigest())
-        return [r for r in rows if r["kind"] == "protocol.message"]
+        return rows
+
+    def test_radio_depth_requires_a_complete_record(self):
+        for link, wire in [(195, bytes.fromhex("02002ae03b")), (230, bytes.fromhex("02002a"))]:
+            with self.subTest(link=link):
+                source = bytearray(pcap([wire, wire], link))
+                source[36:40] = (len(wire) + 1).to_bytes(4, "little")
+                events = self.depth_events(bytes(source))
+                packets = [e["data"] for e in events if e["kind"] == "packet.observed"]
+                self.assertTrue(packets[0]["snaplen_truncated"])
+                self.assertNotIn("depth_observation", packets[0])
+                observation = packets[1]["depth_observation"]
+                self.assertEqual(depth_field_map(observation)["mac_sequence"], "42")
+                self.assertEqual(observation["evidence"]["spans"][0]["frame"], "2")
+                self.assertEqual(
+                    [
+                        e["evidence"]["spans"][0]["frame"]
+                        for e in events
+                        if e["protocol"] == "ieee802154"
+                    ],
+                    ["2"],
+                )
+
+    def test_mstp_acknowledgment_has_a_witness_before_the_crc(self):
+        frames = CASES["bacnet_mstp"].packets()
+        events = self.depth_events(pcap(frames, 165))
+        reports = [e["data"]["depth_observation"] for e in events if e["protocol"] == "bacnet_mstp"]
+        self.assertEqual(len(reports), 3)
+        value = next(f for f in reports[2]["fields"] if f["name"] == "property_value")
+        self.assertEqual(value["value"]["value"], "46.4")
+        self.assertEqual(
+            frames[2][int(value["start"]) : int(value["end"])], bytes.fromhex("444239999a")
+        )
+        self.assertEqual(reports[2]["evidence"]["spans"][0]["frame"], "3")
+        self.assertEqual(
+            reports[2]["evidence"]["reconstructed_sha256"], hashlib.sha256(frames[2]).hexdigest()
+        )
+        source = bytearray(pcap(frames, 165))
+        source[36:40] = (len(frames[0]) + 1).to_bytes(4, "little")
+        retained = self.depth_events(bytes(source))
+        self.assertEqual(
+            [
+                r["evidence"]["spans"][0]["frame"]
+                for r in retained
+                if r["protocol"] == "bacnet_mstp"
+            ],
+            ["2", "3"],
+        )
 
     def test_depth_mms_uses_bounded_ber_and_retains_both_source_spans(self):
         exchanges = confirmed_mms()
@@ -347,13 +404,15 @@ class ProtocolDelivery(unittest.TestCase):
                     kind = "network.observed" if name in NETWORK else "protocol.message"
                     self.assertIn(name, {e["protocol"] for e in result if e["kind"] == kind})
 
-    def synthetic(self, frames):
+    def synthetic(self, frames, link=1):
         path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "frames.pcap"
-        path.write_bytes(pcap(frames))
+        path.write_bytes(pcap(frames, link))
         return self.analyze(path)
 
     def test_reference_capture_projections(self):
         expected = {
+            "ieee802154": (1, "wpan.dst16", 0xABCD),
+            "bacnet_mstp": (2, "bacapp.property_identifier", [85]),
             "s7": (7, "s7comm.param.pdu_length", 240),
             "mms": (8, "mms.integer", -129),
             "stp": (4, "mstp.msti.msti_id", [1, 2]),
@@ -389,7 +448,7 @@ class ProtocolDelivery(unittest.TestCase):
         self.assertEqual(set(expected), set(CASES))
         for name, case in CASES.items():
             with self.subTest(name=name):
-                rows = case.project_events(self.synthetic(case.packets()), name)
+                rows = case.project_events(self.synthetic(case.packets(), case.link), name)
                 frame, key, value = expected[name]
                 self.assertEqual(rows[frame][key], value)
 

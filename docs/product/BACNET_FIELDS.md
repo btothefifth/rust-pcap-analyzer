@@ -92,5 +92,6 @@ Run `cargo test --locked --offline -p pcap-evidence-product --test it bacnet`
 for the offline regression vectors. They include a synthetic PCAP through
 both CLIs. The public examples and these checks do not qualify a BACnet
 implementation, verify the object catalog or demonstrate device effects.
-MS/TP, BACnet/SC, IPv6 BVLC and service-level segment reconstruction are
+[MS/TP](SERIAL_FIELDS.md) uses the same service reader behind a separate
+frame decoder. BACnet/SC, IPv6 BVLC and service-level segment reconstruction are
 outside this application subset.

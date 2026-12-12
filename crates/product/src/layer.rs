@@ -3,8 +3,20 @@ use crate::{
     protocols::{Decoded, Protocol},
     Error, ErrorCode, Result,
 };
+/// These link types need the end of the original record to locate a
+/// trailer or to distinguish a complete MAC frame from a captured prefix.
+pub(crate) fn incomplete_unit(event: &pcap_evidence_stream::Event) -> bool {
+    matches!(&event.data, pcap_evidence_stream::events::Payload::Packet(p)
+        if matches!(p.link_type, 165 | 195 | 230)
+        && (p.snaplen_truncated || p.captured_length != p.original_length))
+}
+
 pub fn decode(link: u32, b: &[u8]) -> Result<Option<(usize, Decoded)>> {
-    if link == 165 {
+    if matches!(link, 195 | 230) && Protocol::Ieee802154.compiled() {
+        let frame = pcap_evidence_protocols::mac154::decode(b, link == 195)?;
+        return Ok(Some((0, Protocol::Ieee802154.checked(b, frame)?)));
+    }
+    if link == 165 && Protocol::BacnetMstp.compiled() {
         return Ok(Some((0, Protocol::BacnetMstp.decode(b)?)));
     }
     if link != 1 {

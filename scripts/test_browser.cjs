@@ -78,7 +78,9 @@ async function exercise(browser, {origin, token}) {
     await click(page, 'Open capture');
     for (const [capture, label, parts] of [
       ['split.pcap', 'keep alive seconds', [[4, ['00']], [5, ['3c']]]],
-      ['lldp.pcap', 'ttl seconds', [[1, ['00', '78']]]]
+      ['lldp.pcap', 'ttl seconds', [[1, ['00', '78']]]],
+      ['ieee802154.pcap', 'destination pan', [[1, ['34', '12']]]],
+      ['bacnet_mstp_services.pcap', 'header crc', [[1, ['2a']]]]
     ]) {
       await page.getByTitle('Analyze ' + capture, {exact: true}).click();
       for (const [frame, bytes] of parts) {

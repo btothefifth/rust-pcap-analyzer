@@ -3,6 +3,7 @@
 //! decoder ([`depth`]).
 pub mod depth;
 pub mod frame;
+mod mstp;
 pub mod service;
 mod value;
 
@@ -34,7 +35,7 @@ pub enum NpduDefect {
     EmptySource { at: usize },
 }
 
-/// The network layer header of one BACnet/IP datagram.
+/// The network layer header inside a BACnet/IP or BACnet MS/TP unit.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Npdu {
     pub control: u8,
@@ -52,7 +53,7 @@ impl Npdu {
     }
 }
 
-/// The NPDU that starts at `at` in `b` (the BVLC unit).
+/// The NPDU that starts at `at` in `b`, bounded at the end of the NPDU.
 pub fn npdu(b: &[u8], mut at: usize) -> Result<Npdu, NpduDefect> {
     let short = |part, need: usize| {
         if b.len() < need {

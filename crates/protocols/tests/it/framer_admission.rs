@@ -4,7 +4,7 @@ use pcap_evidence_core::{ErrorCode, Result};
 use pcap_evidence_protocols::framing::{Frame, MAX_FRAME};
 use pcap_evidence_protocols::it::TextProtocol;
 use pcap_evidence_protocols::{
-    bacnet, cip, fieldbus, iec104, iec61850, industrial, iso, it, opcua, stp,
+    bacnet, cip, fieldbus, iec104, iec61850, industrial, iso, it, mac154, opcua, stp,
 };
 
 type Framer = fn(&[u8]) -> Result<Frame>;
@@ -25,6 +25,8 @@ fn framers() -> Vec<(&'static str, Framer)> {
         ("mqtt", |b| {
             pcap_evidence_protocols::mqtt::Direction::default().decode(b)
         }),
+        ("mac154", |b| mac154::decode(b, false)),
+        ("mac154_fcs", |b| mac154::decode(b, true)),
         ("lldp", pcap_evidence_protocols::lldp::decode),
         ("snmp", it::snmp),
         ("ftp", |b| it::text_protocol(TextProtocol::Ftp, b)),

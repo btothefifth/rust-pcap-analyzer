@@ -112,7 +112,7 @@ fn all_layer_adversarial_inputs() {
         for (i, b) in bytes.iter_mut().enumerate() {
             *b = (i as u8).wrapping_mul(37).wrapping_add(length as u8);
         }
-        for link in [0u32, 1, 101, 108, 113, 127, 165, 228, 229, 276] {
+        for link in [0u32, 1, 101, 108, 113, 127, 165, 195, 228, 229, 230, 276] {
             let input = EvidenceBytes::from_packet(&bytes, id, 0);
             let scope = Scope {
                 section: 0,
@@ -121,6 +121,12 @@ fn all_layer_adversarial_inputs() {
                 vlans: Vec::new(),
                 tunnel: Default::default(),
             };
+            if matches!(link, 165 | 195 | 230) {
+                let result = || {
+                    pcap_evidence_product::layer::decode(link, &bytes).map_err(|e| e.to_string())
+                };
+                assert_eq!(result(), result());
+            }
             let a = network::decode(link, &input, scope.clone());
             let b = network::decode(link, &input, scope);
             assert_eq!(a.is_ok(), b.is_ok());

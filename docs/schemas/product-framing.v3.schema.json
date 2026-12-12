@@ -19,6 +19,8 @@
     "protocol": {
       "enum": [
         "bacnet_ip",
+        "bacnet_mstp",
+        "ieee802154",
         "enip_cip",
         "s7",
         "snmp",

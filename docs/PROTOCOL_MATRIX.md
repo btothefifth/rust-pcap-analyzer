@@ -50,7 +50,7 @@ registries disagree, and rewrites it with `UPDATE_PROTOCOL_MATRIX=1`.
 | `rtp` | product | udp | no | no | `extensions` |
 | `pptp` | product | tcp | no | no | `extensions` |
 | `bacnet_ip` | product | udp | `bacnet_ip` | no | `industrial` |
-| `bacnet_mstp` | product | link | no | no | `industrial` |
+| `bacnet_mstp` | product | link | `bacnet_mstp` | no | `industrial` |
 | `enip_cip` | product | tcp, udp | `enip_cip` | yes | `industrial` |
 | `goose` | product | link | `goose` | no | `industrial` |
 | `sampled_values` | product | link | `sampled_values` | no | `industrial` |
@@ -68,9 +68,9 @@ registries disagree, and rewrites it with `UPDATE_PROTOCOL_MATRIX=1`.
 | `powerlink` | product | link | `powerlink` | no | `industrial-full` |
 | `stp` | product | link | `stp` | no | `standard` |
 | `lldp` | product | link | no | no | `standard` |
+| `ieee802154` | product | link | `ieee802154` | no | `standard` |
 | `iso_cotp` | depth, history | tcp | `iso_cotp` | yes | always |
 | `zigbee` | depth | framed unit | `zigbee` | no | always |
-| `ieee802154` | depth | framed unit | `ieee802154` | no | always |
 
 <!-- END GENERATED: protocol matrix -->
 

@@ -186,7 +186,9 @@ impl EventSink for ProductSink<'_> {
         self.packets += 1;
         let id = self.inner.emit_packet(e, packet)?;
         self.count()?;
-        self.link(id, packet)?;
+        if !layer::incomplete_unit(e) {
+            self.link(id, packet)?;
+        }
         Ok(id)
     }
 }

@@ -40,6 +40,28 @@ pub(super) struct Item {
     pub basis: &'static str,
 }
 
+impl Item {
+    pub(super) fn unsigned(name: &'static str, n: impl Into<u64>, range: Range<usize>) -> Self {
+        Self {
+            name,
+            value: n.into().to_string().into(),
+            range,
+            basis: "wire_unsigned",
+        }
+    }
+}
+
+impl From<Item> for Field {
+    fn from(f: Item) -> Self {
+        Self {
+            name: f.name,
+            value: f.value,
+            start: f.range.start,
+            end: f.range.end,
+        }
+    }
+}
+
 pub(super) struct Observation {
     pub fields: Vec<Item>,
     pub tags: Option<Vec<Tag>>,
@@ -58,7 +80,7 @@ impl Observation {
     }
 
     fn number(&mut self, name: &'static str, n: u64, range: Range<usize>) {
-        self.add(name, n.to_string().into(), range, "wire_unsigned");
+        self.fields.push(Item::unsigned(name, n, range));
     }
 
     fn label(&mut self, name: &'static str, label: Option<&'static str>, range: Range<usize>) {
@@ -516,8 +538,8 @@ pub(super) fn observe(b: &[u8], a: &Apdu, l: &Limits) -> Result<Observation> {
         return Ok(out);
     }
     let tree = tags(b, a.payload.start, l).map_err(|mut error| {
-        // BVLC already fixed this unit's end. A tag cannot continue into the
-        // next datagram, even when the caller is probing a prefix.
+        // The envelope fixed the NPDU end. A tag cannot continue into the
+        // next packet or a link trailer.
         if error.code == ErrorCode::Truncated {
             error.code = ErrorCode::ProtocolFraming;
         }
@@ -561,9 +583,13 @@ pub fn extend_bacnet_ip(bytes: &[u8], decoded: &mut Frame) -> Result<()> {
     let Some(a) = application(b)? else {
         return Ok(());
     };
+    extend_service(b, &a, decoded)
+}
+
+pub(super) fn extend_service(b: &[u8], a: &Apdu, decoded: &mut Frame) -> Result<()> {
     // These bounds apply to one APDU. A configured depth budget is handled
     // separately by the depth reader, which calls observe directly.
-    let observation = observe(b, &a, &Limits::default()).map_err(|e| {
+    let observation = observe(b, a, &Limits::default()).map_err(|e| {
         if e.code == ErrorCode::LimitExceeded {
             crate::framing::bad(e.field, "unit exceeds fixed BACnet decoder bounds")
         } else {
@@ -572,12 +598,7 @@ pub fn extend_bacnet_ip(bytes: &[u8], decoded: &mut Frame) -> Result<()> {
     })?;
     decoded
         .fields
-        .extend(observation.fields.into_iter().map(|f| Field {
-            name: f.name,
-            value: f.value,
-            start: f.range.start,
-            end: f.range.end,
-        }));
+        .extend(observation.fields.into_iter().map(Field::from));
     match observation.disposition {
         Disposition::Opaque => return Ok(()),
         Disposition::Segmented => {

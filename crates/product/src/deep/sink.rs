@@ -396,6 +396,9 @@ trait Family {
 struct Zigbee;
 impl Family for Zigbee {
     fn observe(&mut self, seen: &Observed<'_>, own: &mut Event, shared: &mut Shared) -> Result<()> {
+        if crate::layer::incomplete_unit(seen.event) {
+            return Ok(());
+        }
         if let Some((link @ (195 | 230), raw)) = &seen.packet {
             set(
                 own,
@@ -413,7 +416,8 @@ struct Units {
     ua: pcap_evidence_protocols::opcua::Session,
 }
 impl Units {
-    const PROTOCOLS: [&'static str; 10] = [
+    const PROTOCOLS: [&'static str; 11] = [
+        "bacnet_mstp",
         "enip_cip",
         "s7",
         "mms",

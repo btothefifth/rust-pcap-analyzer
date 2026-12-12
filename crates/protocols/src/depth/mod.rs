@@ -22,6 +22,7 @@ const DECODERS: &[(&str, Decoder)] = &[
         crate::modbus::registers::modelled(b, c, l)
     }),
     ("bacnet_ip", |_, b, _, l| crate::bacnet::depth::decode(b, l)),
+    ("bacnet_mstp", |_, b, _, l| crate::bacnet::depth::mstp(b, l)),
     ("enip_cip", |_, b, _, l| crate::cip::depth::decode(b, l)),
     ("iec104", |_, b, _, l| crate::iec104::depth::decode(b, l)),
     ("iso_cotp", |_, b, _, l| crate::iso::depth::tpkt(b, l)),
@@ -50,7 +51,7 @@ const DECODERS: &[(&str, Decoder)] = &[
         crate::zigbee::decode(b, c.fcs_present, l)
     }),
     ("ieee802154", |_, b, c, l| {
-        crate::zigbee::decode(b, c.fcs_present, l)
+        crate::mac154::depth(b, c.fcs_present, l)
     }),
 ];
 
