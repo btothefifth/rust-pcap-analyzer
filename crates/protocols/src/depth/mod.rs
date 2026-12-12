@@ -26,7 +26,7 @@ const DECODERS: &[(&str, Decoder)] = &[
     ("iec104", |_, b, _, l| crate::iec104::depth::decode(b, l)),
     ("iso_cotp", |_, b, _, l| crate::iso::depth::tpkt(b, l)),
     ("s7", |_, b, _, l| crate::iso::depth::tpkt(b, l)),
-    ("mms", |_, b, _, l| crate::iso::depth::mms(b, l)),
+    ("mms", |_, b, _, l| crate::iso::depth::mms_message(b, l)),
     ("goose", |p, b, _, l| {
         crate::iec61850::depth::decode(p, b, l)
     }),

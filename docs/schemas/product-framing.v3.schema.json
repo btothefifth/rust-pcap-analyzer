@@ -33,7 +33,8 @@
         "goose",
         "sampled_values",
         "c37118",
-        "stp"
+        "stp",
+        "mms"
       ]
     },
     "decoder_version": {
@@ -609,6 +610,160 @@
               }
             }
           }
+        },
+        "cotp_parameters": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 64,
+          "items": {
+            "type": "object",
+            "required": [
+              "start",
+              "end",
+              "field_ranges",
+              "connection_context_verified",
+              "code",
+              "length",
+              "name"
+            ],
+            "properties": {
+              "start": {
+                "$ref": "#/$defs/dec"
+              },
+              "end": {
+                "$ref": "#/$defs/dec"
+              },
+              "field_ranges": {
+                "$ref": "#/$defs/frame_ranges"
+              },
+              "connection_context_verified": {
+                "const": false
+              },
+              "code": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 255
+              },
+              "length": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 255
+              },
+              "name": {
+                "enum": [
+                  "tpdu_size",
+                  "calling_tsap",
+                  "called_tsap",
+                  "responding_tsap",
+                  "opaque"
+                ]
+              },
+              "tpdu_size_exponent": {
+                "type": "integer",
+                "minimum": 7,
+                "maximum": 13
+              },
+              "tpdu_size_bytes": {
+                "enum": [
+                  128,
+                  256,
+                  512,
+                  1024,
+                  2048,
+                  4096,
+                  8192
+                ]
+              },
+              "value_sha256": {
+                "$ref": "#/$defs/digest"
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "mms_specification_with_result": {
+          "type": "boolean"
+        },
+        "mms_variables": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 128,
+          "items": {
+            "type": "object",
+            "required": [
+              "start",
+              "end",
+              "field_ranges",
+              "device_effect_established"
+            ],
+            "properties": {
+              "start": {
+                "$ref": "#/$defs/dec"
+              },
+              "end": {
+                "$ref": "#/$defs/dec"
+              },
+              "field_ranges": {
+                "$ref": "#/$defs/frame_ranges"
+              },
+              "device_effect_established": {
+                "const": false
+              },
+              "variable_specification": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 30
+              },
+              "scope": {
+                "enum": [
+                  "vmd_specific",
+                  "domain_specific",
+                  "aa_specific"
+                ]
+              },
+              "domain_bytes": {
+                "$ref": "#/$defs/dec"
+              },
+              "domain_sha256": {
+                "$ref": "#/$defs/digest"
+              },
+              "name_bytes": {
+                "$ref": "#/$defs/dec"
+              },
+              "name_sha256": {
+                "$ref": "#/$defs/digest"
+              },
+              "alternate_access_bytes": {
+                "$ref": "#/$defs/dec"
+              },
+              "alternate_access_sha256": {
+                "$ref": "#/$defs/digest"
+              },
+              "specification_bytes": {
+                "$ref": "#/$defs/dec"
+              },
+              "specification_sha256": {
+                "$ref": "#/$defs/digest"
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "mms_results": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 128,
+          "items": {
+            "$ref": "#/$defs/mms_result"
+          }
+        },
+        "mms_data": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 128,
+          "items": {
+            "$ref": "#/$defs/mms_data"
+          }
         }
       },
       "additionalProperties": {
@@ -744,6 +899,141 @@
     "digest": {
       "type": "string",
       "pattern": "^[0-9a-f]{64}$"
+    },
+    "mms_result": {
+      "type": "object",
+      "required": [
+        "start",
+        "end",
+        "field_ranges",
+        "device_effect_established"
+      ],
+      "properties": {
+        "start": {
+          "$ref": "#/$defs/dec"
+        },
+        "end": {
+          "$ref": "#/$defs/dec"
+        },
+        "field_ranges": {
+          "$ref": "#/$defs/frame_ranges"
+        },
+        "device_effect_established": {
+          "const": false
+        },
+        "data_tag": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 30
+        },
+        "data_type": {
+          "enum": [
+            "boolean",
+            "integer",
+            "unsigned",
+            "bit_string",
+            "octet_string",
+            "visible_string",
+            "mms_string",
+            "opaque"
+          ]
+        },
+        "value": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^-?[0-9]+$"
+            },
+            {
+              "type": "boolean"
+            }
+          ]
+        },
+        "value_bytes": {
+          "$ref": "#/$defs/dec"
+        },
+        "value_sha256": {
+          "$ref": "#/$defs/digest"
+        },
+        "result": {
+          "enum": [
+            "failure",
+            "success"
+          ]
+        },
+        "data_access_error": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 11
+        },
+        "error_bytes": {
+          "$ref": "#/$defs/dec"
+        },
+        "error_sha256": {
+          "$ref": "#/$defs/digest"
+        }
+      },
+      "additionalProperties": false
+    },
+    "mms_data": {
+      "type": "object",
+      "required": [
+        "start",
+        "end",
+        "field_ranges",
+        "device_effect_established",
+        "data_tag",
+        "data_type"
+      ],
+      "properties": {
+        "start": {
+          "$ref": "#/$defs/dec"
+        },
+        "end": {
+          "$ref": "#/$defs/dec"
+        },
+        "field_ranges": {
+          "$ref": "#/$defs/frame_ranges"
+        },
+        "device_effect_established": {
+          "const": false
+        },
+        "data_tag": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 30
+        },
+        "data_type": {
+          "enum": [
+            "boolean",
+            "integer",
+            "unsigned",
+            "bit_string",
+            "octet_string",
+            "visible_string",
+            "mms_string",
+            "opaque"
+          ]
+        },
+        "value": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^-?[0-9]+$"
+            },
+            {
+              "type": "boolean"
+            }
+          ]
+        },
+        "value_bytes": {
+          "$ref": "#/$defs/dec"
+        },
+        "value_sha256": {
+          "$ref": "#/$defs/digest"
+        }
+      },
+      "additionalProperties": false
     }
   }
 }

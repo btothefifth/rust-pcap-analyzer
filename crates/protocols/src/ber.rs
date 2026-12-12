@@ -36,6 +36,38 @@ impl Element {
         uint(&b[self.content.clone()], false)
     }
     pub fn json(&self, b: &[u8]) -> Json {
+        self.node(
+            b,
+            (
+                "children",
+                Json::array(self.children.iter().map(|x| x.json(b))),
+            ),
+        )
+    }
+
+    /// A service inside a presentation report can start 13 levels into a
+    /// depth event. Five more child arrays fit the v1 TLV depth limit of 24.
+    /// For a deeper tree, child counts preserve the same structure in preorder.
+    pub(crate) fn iso_json(&self, b: &[u8]) -> Json {
+        fn fits(e: &Element, remaining: usize) -> bool {
+            e.children.is_empty()
+                || (remaining > 0 && e.children.iter().all(|c| fits(c, remaining - 1)))
+        }
+        fn append(e: &Element, b: &[u8], rows: &mut Vec<Json>) {
+            rows.push(e.node(b, ("child_count", Json::int(e.children.len()))));
+            for c in &e.children {
+                append(c, b, rows);
+            }
+        }
+        if fits(self, 5) {
+            return self.json(b);
+        }
+        let mut rows = Vec::new();
+        append(self, b, &mut rows);
+        Json::object([("preorder", Json::Array(rows))])
+    }
+
+    fn node(&self, b: &[u8], children: (&'static str, Json)) -> Json {
         Json::object([
             ("class", self.class.into()),
             ("tag", self.tag.into()),
@@ -52,10 +84,7 @@ impl Element {
                 ))
                 .into(),
             ),
-            (
-                "children",
-                Json::array(self.children.iter().map(|x| x.json(b))),
-            ),
+            children,
         ])
     }
 }

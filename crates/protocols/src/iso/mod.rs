@@ -2,8 +2,11 @@
 //! continuation parser, the envelope framer ([`frame`]) and the depth decoder
 //! ([`depth`]); the S7 header reader serves the last two.
 pub(crate) mod continuation;
+mod control;
 pub mod depth;
 pub mod frame;
+mod mms;
+mod presentation;
 mod service;
 
 use crate::{Framer, Framing};

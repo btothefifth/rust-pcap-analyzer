@@ -1,5 +1,5 @@
 //! Additional trusted in-process analyzers. No consensus and no port-only identity.
-use crate::protocols::{Protocol, MAX_FRAME};
+use crate::protocols::{Decoded, Protocol, MAX_FRAME};
 use pcap_evidence::protocol::{ProbeInput, ProbeResult, ProbeStrength, ProbeTransport};
 use pcap_evidence_core::{provenance::EvidenceBytes, Error, ErrorCode, Result};
 use pcap_evidence_stream::{
@@ -120,11 +120,16 @@ impl ProtocolDetector for FramingPlugin {
                 reason,
             };
         }
-        match self.0.decode(i.prefix) {
-            Ok(d) => ProbeResult::Match {
+        let extent = if self.0 == Protocol::Mms {
+            pcap_evidence_protocols::iso::frame::mms_prefix(i.prefix)
+        } else {
+            self.0.decode(i.prefix).map(|d| d.consumed)
+        };
+        match extent {
+            Ok(examined_bytes) => ProbeResult::Match {
                 protocol: self.0.name(),
                 strength: ProbeStrength::HeaderStructure,
-                examined_bytes: d.consumed,
+                examined_bytes,
                 reason: "validated_envelope_candidate_not_endpoint_or_full_semantic_proof",
             },
             Err(e) if e.code == ErrorCode::Truncated && i.prefix.len() < MAX_FRAME => {
@@ -185,7 +190,37 @@ struct Stream {
     cotp: pcap_evidence_protocols::iso::frame::SegmentState,
     mqtt: pcap_evidence_protocols::mqtt::Direction,
 }
+enum Unit {
+    Message(Decoded),
+    Rejected(Error),
+    Continuation,
+}
+
 impl Stream {
+    fn next_unit(&mut self, cursor: usize) -> Result<(usize, Unit)> {
+        let remaining = &self.pending.data()[cursor..];
+        let decoded = match self.p {
+            Protocol::S7 => {
+                if let Some(length) = self.cotp.final_continuation(remaining)? {
+                    return Ok((length, Unit::Continuation));
+                }
+                self.p.decode(remaining)?
+            }
+            Protocol::Mms => {
+                let unit = pcap_evidence_protocols::iso::frame::mms_unit(remaining)?;
+                match unit.interpretation {
+                    Ok(frame) => self.p.checked(remaining, frame)?,
+                    Err(e) if e.code == ErrorCode::ProtocolFraming => {
+                        return Ok((unit.consumed, Unit::Rejected(e)))
+                    }
+                    Err(e) => return Err(e),
+                }
+            }
+            Protocol::Mqtt => self.p.checked(remaining, self.mqtt.decode(remaining)?)?,
+            _ => self.p.decode(remaining)?,
+        };
+        Ok((decoded.consumed, Unit::Message(decoded)))
+    }
     fn drain(&mut self, out: &mut Output<'_>, final_input: bool) -> Result<()> {
         let mut cursor = 0;
         let result = (|| {
@@ -193,22 +228,8 @@ impl Stream {
                 if self.work >= self.work_limit {
                     return Err(Error::limit("plugin_work"));
                 }
+                let decoded = self.next_unit(cursor);
                 let remaining = &self.pending.data()[cursor..];
-                let decoded = (|| {
-                    if self.p == Protocol::S7 {
-                        if let Some(length) = self.cotp.final_continuation(remaining)? {
-                            return Ok((length, None));
-                        }
-                    }
-                    let decoded = if self.p == Protocol::Mqtt {
-                        self.mqtt
-                            .decode(remaining)
-                            .and_then(|frame| self.p.checked(remaining, frame))
-                    } else {
-                        self.p.decode(remaining)
-                    };
-                    decoded.map(|d| (d.consumed, Some(d)))
-                })();
                 // Successful framers inspect their consumed prefix. An incomplete
                 // or rejected attempt may scan all available bytes; charge it too.
                 let attempted = decoded.as_ref().map_or(remaining.len(), |(len, _)| *len);
@@ -224,17 +245,23 @@ impl Stream {
                             .checked_add(length as i64)
                             .ok_or_else(|| Error::limit("stream_offset"))?;
                         let bytes = self.pending.slice(cursor..cursor + length)?;
-                        if let Some(d) = decoded {
-                            out.message(
-                                self.p.name(),
-                                &bytes,
-                                Some((at, end)),
-                                d.into_json(),
-                                None,
-                                true,
-                            )?;
-                        } else {
-                            out.issue(self.p.name(), "cotp_segmented_tsdu_end_opaque", &bytes)?;
+                        match decoded {
+                            Unit::Message(d) => {
+                                out.message(
+                                    d.protocol.name(),
+                                    &bytes,
+                                    Some((at, end)),
+                                    d.into_json(),
+                                    None,
+                                    true,
+                                )?;
+                            }
+                            Unit::Continuation => {
+                                out.issue(self.p.name(), "cotp_segmented_tsdu_end_opaque", &bytes)?
+                            }
+                            Unit::Rejected(error) => {
+                                out.error_issue(self.p.name(), &error, &bytes)?
+                            }
                         }
                         cursor += length;
                         self.offset = Some(end);

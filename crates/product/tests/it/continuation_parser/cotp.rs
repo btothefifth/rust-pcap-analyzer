@@ -5,7 +5,11 @@ use super::*;
 fn cotp_connection_controls_require_a_cut_during_an_unfinished_tsdu() {
     for payload in [&[][..], &[5][..]] {
         for kind in [0xe0, 0xd0, 0x80, 0xc0] {
-            let control = [3, 0, 0, 11, 6, kind, 0, 0, 0, 1, 0];
+            let control = if kind == 0xc0 {
+                vec![3, 0, 0, 10, 5, kind, 0, 0, 0, 1]
+            } else {
+                vec![3, 0, 0, 11, 6, kind, 0, 0, 0, 1, 0]
+            };
             let mut parser =
                 Parser::new("iso_cotp", Limits::default(), Context::default()).unwrap();
             let (mut at, mut output) = (0, Vec::new());
@@ -216,4 +220,61 @@ fn cotp_rejected_discontinuity_cannot_join_old_and_new_payloads() {
     feed(&mut parser, &mut at, &cotp(&[5, 0], true), &mut output).unwrap();
     assert_eq!(output.len(), 1);
     assert_eq!(output[0].report.evidence.packets().len(), 1);
+}
+
+#[test]
+fn presentation_mms_keeps_split_results_through_tsdu_and_history_pages() {
+    use pcap_evidence_product::deep;
+    use pcap_evidence_testkit::hex::decode;
+    let app = decode("01000100 61 17 30 15 020103 a010 a10e 020111 a409 a107 8502 ff7f 800103");
+    let complete = cotp(&app, true);
+    let single = deep::decode(
+        "mms",
+        &evidence(&complete, 1),
+        &Context::default(),
+        &Limits::default(),
+    )
+    .unwrap();
+    let report = single.json().encode();
+    assert!(report.contains("mms_results") && report.contains("-129"));
+    assert!(report.contains("unverified_presentation_context"));
+    let raw = deep::decode(
+        "mms",
+        &evidence(&app[13..], 1),
+        &Context::default(),
+        &Limits::default(),
+    )
+    .unwrap();
+    assert!(raw.fields.iter().any(|f| f.name == "mms_results"));
+    let parts = [cotp(&app[..25], false), cotp(&app[25..], true)].concat();
+    for size in [1, 2, 7, 25, parts.len()] {
+        let mut parser = Parser::new("iso_cotp", Limits::default(), Context::default()).unwrap();
+        let (mut at, mut output) = (0, Vec::new());
+        for page in parts.chunks(size) {
+            feed(&mut parser, &mut at, page, &mut output).unwrap();
+        }
+        assert!(parser.finish().unwrap().is_none());
+        let [item] = output.as_slice() else {
+            panic!("expected a single completed TSDU")
+        };
+        assert_eq!(item.report.evidence.data(), app);
+        let mms = item
+            .report
+            .fields
+            .iter()
+            .find(|f| f.name == "mms_candidate")
+            .unwrap();
+        assert_eq!(mms.range, 13..29);
+        assert!(mms.value.encode().contains("-129"));
+        let witness = item.report.evidence.slice(24..26).unwrap();
+        assert_eq!(witness.data(), &[0xff, 0x7f]);
+        assert_eq!(witness.spans().len(), 2);
+    }
+    let limits = Limits {
+        elements: 1,
+        ..Limits::default()
+    };
+    let err =
+        deep::decode("mms", &evidence(&complete, 1), &Context::default(), &limits).unwrap_err();
+    assert_eq!(err.code, ErrorCode::LimitExceeded);
 }

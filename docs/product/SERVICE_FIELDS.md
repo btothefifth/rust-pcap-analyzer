@@ -9,7 +9,7 @@ treat an object as a scalar.
   the scalar field layout for the original families.
 - [product-framing/3](../schemas/product-framing.v3.schema.json) permits
   structured fields for [BACnet](BACNET_FIELDS.md),
-  [EtherNet/IP and CIP](CIP_FIELDS.md), [S7](S7_FIELDS.md),
+  [EtherNet/IP and CIP](CIP_FIELDS.md), [S7](S7_FIELDS.md), [COTP and MMS](ISO_FIELDS.md),
   [SNMP](SNMP_FIELDS.md), [NetFlow v9 and IPFIX](FLOW_FIELDS.md),
   [synchrophasors](INDUSTRIAL_FIELDS.md),
   [EtherCAT, PROFINET and STP](FIELDBUS_FIELDS.md), [GOOSE and sampled values](IEC61850_FIELDS.md),
@@ -75,6 +75,8 @@ leaving automatic detection in the reference reader untested.
 | GOOSE, sampled values, PROFINET DCP, EtherCAT | 32 |
 | STP, including rapid and multiple spanning tree | 52 |
 | POWERLINK | 29 |
+| COTP connection and S7 setup | 32 |
+| MMS confirmed Read and Write over ISO presentation | 27 |
 
 The [source of the comparisons](../../scripts/compare_protocols.py) lists
 the profiles. It runs separately from the portable acceptance suite, which
