@@ -2,6 +2,8 @@
 
 ## Unreleased — workspace refactor and cleanup
 
+- Added [transaction search](docs/search/TRANSACTIONS.md) over verified replay
+  results. Queries distinguish missing values, pending work and unobserved bytes.
 - Added [versioned replay jobs](docs/product/replay-jobs.md) with verified
   cache reuse, recovery, retention and evidence-linked field comparisons.
 - Added [portable evidence cases](docs/cases/PACKAGES.md), independent

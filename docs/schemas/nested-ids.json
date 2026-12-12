@@ -298,6 +298,11 @@
   "pcap-evidence.replay-job.v1": [],
   "pcap-evidence.retention-pin.v1": [],
   "pcap-evidence.retention-release.v1": [],
+  "pcap-evidence.search-coverage.v1": [],
+  "pcap-evidence.search-result.v1": [
+    "pcap-evidence.search-coverage.v1",
+    "pcap-evidence.transaction-row.v1"
+  ],
   "pcap-evidence.semantic-subset.v2": [],
   "pcap-evidence.session-closure.v1": [],
   "pcap-evidence.session-export-manifest.v1": [],
@@ -311,6 +316,8 @@
   "pcap-evidence.transaction-evidence.v2": [
     "pcap-evidence.evidence-ref.v1"
   ],
+  "pcap-evidence.transaction-projection-manifest.v1": [],
+  "pcap-evidence.transaction-row.v1": [],
   "pcap-evidence.unassigned-frame.v1": [],
   "pcap-evidence.workspace-manifest.v1": []
 }

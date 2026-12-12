@@ -45,6 +45,9 @@ Checked by `python3 scripts/check.py full` on the current tree (see
   and DNP3 fields, conflicts and pairing decisions in the desktop or CLI.
   Optional [Modbus register maps](product/MODBUS_TCP.md#operator-register-maps)
   add readings with explicit device scope, validity and source references.
+- **Register search** ([walkthrough](search/TRANSACTIONS.md)). The local
+  workspace can search read and write items with explicit coverage and open
+  the original evidence. External search parity is unverified.
 - **Local replay** ([jobs](product/replay-jobs.md)). Reuse a committed
   analysis when its inputs match and compare old and new interpretations
   against the same packet bytes.

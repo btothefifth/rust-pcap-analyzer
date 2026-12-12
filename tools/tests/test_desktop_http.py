@@ -109,6 +109,35 @@ class HttpTests(unittest.TestCase):
         conn.close()
         return result
 
+    def test_transaction_search_and_pinned_result_share_workspace_checks(self):
+        self.manager.investigation.bin_dir = require_binary(
+            self, "pcap-session.exe" if os.name == "nt" else "pcap-session"
+        ).parent
+        prefix = "/api/workspace/"
+        search = prefix + "search-transactions"
+        for kwargs in (
+            {"auth": False},
+            {"headers": {"Host": "other.example"}},
+            {"headers": {"Origin": "https://other.example"}},
+        ):
+            self.assertEqual(self.request(search, {}, **kwargs)[0], 403)
+        self.source.write_bytes((ROOT / "fixtures/semantics/modbus_fc23_split.pcap").read_bytes())
+        self.assertEqual(
+            self.request(prefix + "import", dict(path="test.pcap", capture_point="local"))[0], 200
+        )
+        pin = self.request(prefix + "refresh", {})[1]["snapshot"]
+        status, result = self.request(
+            search, dict(snapshot=pin, mode="complete", where={"address": 43981})
+        )
+        self.assertEqual(status, 200, result)
+        (hit,) = result["rows"]
+        status, analysis = self.request(
+            prefix + "open-job", dict(snapshot=pin, key=hit["analysis_key"])
+        )
+        self.assertEqual(status, 200, analysis)
+        self.assertEqual(analysis["digests"], "digests_consistent")
+        self.assertIn(hit["value_reference"], json.dumps(analysis["bundles"]))
+
     def job(self, capture="test.pcap"):
         status, data = self.request(
             "/api/start", dict(capture=capture, mode="container", profile="ics-full")

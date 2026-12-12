@@ -17,6 +17,8 @@ OPERATIONS = frozenset(
         "import",
         "refresh",
         "query",
+        "search-transactions",
+        "open-job",
         "open",
         "evidence",
         "replay",

@@ -1,0 +1,211 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:pcap-evidence.search-result.v1",
+  "title": "One page of register observations and query-wide coverage, v1",
+  "$comment": "Rows and sessions have their own versioned schemas. The projection digest binds this page to its SQLite view.",
+  "type": "object",
+  "required": [
+    "schema",
+    "snapshot",
+    "manifest",
+    "query",
+    "mode",
+    "narrowed_by_port_rule",
+    "sessions",
+    "exhausted",
+    "counts",
+    "coverage",
+    "reasons",
+    "rows",
+    "maps",
+    "next_cursor"
+  ],
+  "properties": {
+    "schema": {
+      "const": "pcap-evidence.search-result.v1"
+    },
+    "snapshot": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "manifest": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "query": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "mode": {
+      "enum": [
+        "available",
+        "complete"
+      ]
+    },
+    "narrowed_by_port_rule": {
+      "type": "boolean"
+    },
+    "sessions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "schema"
+        ],
+        "properties": {
+          "schema": {
+            "const": "pcap-evidence.search-coverage.v1"
+          }
+        }
+      },
+      "maxItems": 16384
+    },
+    "exhausted": {
+      "type": "array",
+      "items": {
+        "enum": [
+          "rows",
+          "candidates",
+          "replay_bytes",
+          "replay_jobs",
+          "time_ms"
+        ]
+      },
+      "maxItems": 5
+    },
+    "counts": {
+      "type": "object",
+      "required": [
+        "candidates",
+        "evaluated",
+        "matched",
+        "pending",
+        "unavailable",
+        "stale_excluded",
+        "time_unknown",
+        "evaluated_with_undecoded_regions",
+        "unknown_predicate"
+      ],
+      "properties": {
+        "candidates": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "evaluated": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "matched": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "pending": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "unavailable": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "stale_excluded": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "time_unknown": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "evaluated_with_undecoded_regions": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "unknown_predicate": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false
+    },
+    "coverage": {
+      "enum": [
+        "complete",
+        "incomplete"
+      ]
+    },
+    "reasons": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "maxItems": 16384
+    },
+    "rows": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "schema"
+        ],
+        "properties": {
+          "schema": {
+            "const": "pcap-evidence.transaction-row.v1"
+          }
+        }
+      },
+      "maxItems": 200
+    },
+    "maps": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "row_id"
+        ],
+        "properties": {
+          "row_id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          }
+        }
+      },
+      "maxItems": 200
+    },
+    "next_cursor": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "object",
+          "required": [
+            "snapshot",
+            "manifest",
+            "query",
+            "after"
+          ],
+          "properties": {
+            "snapshot": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "manifest": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "query": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "after": {
+              "type": "array",
+              "minItems": 7,
+              "maxItems": 7
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
+    }
+  },
+  "additionalProperties": false
+}

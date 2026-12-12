@@ -102,3 +102,8 @@ digest. Use **Remove register map** to return to wire evidence alone.
 
 Authenticated HTTP tests send actual native output through the Node DOM
 harness. There is no automated real-browser test for this view.
+
+## Register search
+
+The [register search guide](../search/TRANSACTIONS.md) covers the offline command,
+the desktop API, evidence links and incomplete results.

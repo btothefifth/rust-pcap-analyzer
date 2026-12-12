@@ -18,6 +18,11 @@ views check the projection against the snapshot, and drill-down exports the
 session before running the evidence builder. The web client receives
 original packet coordinates and field values from those native reports.
 
+[Register search](docs/search/TRANSACTIONS.md) selects TCP sessions from
+immutable index records. The workspace verifies their replay manifests and
+publishes register observations with coverage in a disposable SQLite file.
+The predicate evaluator keeps map interpretations separate from wire words.
+
 [Replay jobs](docs/product/replay-jobs.md) bind an immutable request to its
 snapshot. The cache key covers the session, input history and producers.
 Publication verifies the complete result directory. The comparison reader
