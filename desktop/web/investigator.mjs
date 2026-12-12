@@ -6,6 +6,7 @@ import {$, button, el, facts, jsonPreview, panel} from './ui.mjs';
 import {transactionList} from './transactions.mjs';
 import {transactionPages} from './witnesses.mjs';
 import {qualityPanel} from './quality.mjs';
+import {topologyPanel} from './topology.mjs';
 
 function investigationInput(key, label, placeholder, attrs = {}) {
   const input = el('input', {id: 'ws-' + key, placeholder, autocomplete: 'off', ...attrs});
@@ -133,7 +134,7 @@ export async function investigator(main, binding) {
 
   // Snapshot panels share the workspace queue and evidence inspector. Rebind
   // them only when adopting a snapshot, never on import or session paging.
-  const snapshotPanels = [qualityPanel].map(create => create({
+  const snapshotPanels = [qualityPanel, topologyPanel].map(create => create({
     current,
     request: (op, args, guard) => workspaceRequest(binding, op, args, guard),
     openSession(link) {

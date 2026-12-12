@@ -4,7 +4,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from .. import transactions
-from . import snapshots, views
+from . import job_key, snapshots, views
 from .common import MAX_BYTES, MAX_DOC, Problem, checked, digest
 from .ingest import INDEX_FLAGS
 
@@ -63,13 +63,19 @@ def resolve(call, snapshot, inputs, operation, request, scratch, model=None):
         raise Problem("projection_pending", "session_search", "rebuild")
     body = {k: v for k, v in request.items() if k not in ("snapshot", "link")}
     check = operation == "evidence"
+    # A #21 row was built with the replay key as its bundle pin. Recreate
+    # that pin only after validating both the investigation and selection.
+    bundle_pin = pin
+    if check and "analysis_key" in body:
+        bundle_pin = job_key.envelope(snapshot, data, session)["key"]
+        snapshots.require_snapshot(bundle_pin, body.pop("analysis_key"), "analysis_key")
     omitted, _, raw = transactions.request(body, check=check)
     if omitted or "job" in body:
         raise Problem("invalid_request", "evidence", "check_request")
     with TemporaryDirectory(dir=scratch) as tmp:
         out = Path(tmp) / "session"
         out.mkdir()
-        manifest = export(call, data, session, pin, out)
+        manifest = export(call, data, session, bundle_pin, out)
         if operation == "replay":
             result = call("pcap-session", "replay-session", out, "--snapshot", pin, *LIMITS)
         else:
@@ -102,7 +108,7 @@ def resolve(call, snapshot, inputs, operation, request, scratch, model=None):
                 out,
                 "--export",
                 "--snapshot",
-                pin,
+                bundle_pin,
                 *flags,
             )
         return dict(

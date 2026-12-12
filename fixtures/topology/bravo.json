@@ -1,0 +1,39 @@
+{
+  "schema": "pcap-evidence.capture-chain.v1",
+  "header": {
+    "capture_point": "bravo",
+    "epoch": "f6c2c28129ea557015657ad3fa6e1ba67ad1d35f0b92a35a662cf62d82381666",
+    "interfaces": [
+      {
+        "id": 7,
+        "link_type": 1,
+        "name": null
+      },
+      {
+        "id": 8,
+        "link_type": 1,
+        "name": null
+      }
+    ],
+    "sha256": "e0e4679253c90cf2113ab28adc9c7ba70ed48e19444a831ea33c5aa98cfb12dc"
+  },
+  "members": [
+    {
+      "sequence": 1,
+      "object": {
+        "store": "local",
+        "key": "topology-bravo.pcap",
+        "version": "v1"
+      },
+      "expected_sha256": "bb5d137241e77c254f0ace31748516984b2d77998bd0a0b310fffd70789b68b8",
+      "mappings": [
+        {
+          "section": 0,
+          "interface": 0,
+          "logical": 7
+        }
+      ],
+      "sha256": "9999b3ff92a8ff82058e8f62e792265f9ed5219faa03ab4c112b66bb58afbd81"
+    }
+  ]
+}

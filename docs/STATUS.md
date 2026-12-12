@@ -45,6 +45,9 @@ Checked by `python3 scripts/check.py full` on the current tree (see
   and DNP3 fields, conflicts and pairing decisions in the desktop or CLI.
   Optional [Modbus register maps](product/MODBUS_TCP.md#operator-register-maps)
   add readings with explicit device scope, validity and source references.
+- **Communication topology** ([guide](product/TOPOLOGY.md)). Inspect
+  observed endpoints and contributing sessions. Asset associations are
+  versioned operator assertions. Physical wiring remains unknown.
 - **Capture quality** ([guide](product/QUALITY.md)). The desktop and CLI
   distinguish reconciled counts, measured gaps, inferred loss and unknown
   extents. Provider counters are unavailable.

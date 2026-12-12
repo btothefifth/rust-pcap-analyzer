@@ -1,0 +1,211 @@
+"""Snapshot-bound observed endpoints and immutable operator assertions."""
+
+import re
+
+from . import quality, replay, retention, topology_graph
+from .common import MAX_DOC, Problem, canonical, checked, digest, read, seal, sync
+
+SCHEMA = "pcap-evidence.asset-annotations.v1"
+OPERATIONS = {"topology", "annotate", "select-annotations", "delete-annotations", "annotations"}
+
+
+def _need(ok, field):
+    if not ok:
+        raise Problem("invalid_annotations", field, "check_request")
+
+
+def _revision(value):
+    _need(
+        isinstance(value, str)
+        and re.fullmatch(r"0|[1-9][0-9]{0,19}", value)
+        and int(value) < 2**64,
+        "revision",
+    )
+    return value
+
+
+def _text(value):
+    _need(
+        isinstance(value, str)
+        and 0 < len(value) <= 200
+        and value.isprintable()
+        and value == value.strip(),
+        "name",
+    )
+
+
+def _time(value):
+    _need(
+        isinstance(value, str)
+        and re.fullmatch(r"0|-?[1-9][0-9]{0,38}", value)
+        and -(2**127) <= int(value) < 2**127,
+        "validity",
+    )
+    return int(value)
+
+
+def validate(doc, available=None):
+    _need(
+        isinstance(doc, dict)
+        and doc.keys() == {"schema", "revision", "labels", "assets"}
+        and doc["schema"] == SCHEMA,
+        "document",
+    )
+    revision = _revision(doc["revision"])
+    _need(revision != "0", "revision")
+    for kind in ("labels", "assets"):
+        seen = set()
+        items = doc[kind]
+        _need(isinstance(items, list) and len(items) <= 2048, kind)
+        for item in items:
+            specific = (
+                {"endpoint"}
+                if kind == "labels"
+                else {"id", "endpoints", "valid_from_ns", "valid_until_ns"}
+            )
+            _need(
+                isinstance(item, dict) and item.keys() == specific | {"name", "roles", "aliases"},
+                kind,
+            )
+            _text(item["name"])
+            for k in ("roles", "aliases"):
+                _need(isinstance(item[k], list) and len(item[k]) <= 32, k)
+                for word in item[k]:
+                    _text(word)
+                _need(len(set(item[k])) == len(item[k]), k)
+            uid = checked(item["endpoint"] if kind == "labels" else item["id"])
+            _need(uid not in seen, "duplicate")
+            seen.add(uid)
+            if kind == "labels":
+                refs = [uid]
+            else:
+                refs = item["endpoints"]
+                _need(isinstance(refs, list) and 1 <= len(refs) <= 128, "endpoints")
+                _need(_time(item["valid_from_ns"]) < _time(item["valid_until_ns"]), "validity")
+                _need(available is None or uid not in available, "asset_id")
+            for endpoint in refs:
+                checked(endpoint)
+                _need(available is None or endpoint in available, "endpoint")
+            _need(len(set(refs)) == len(refs), "duplicate_endpoint")
+    _need(len(canonical(doc)) <= 1 << 20, "document_size")
+    return doc
+
+
+def revision_path(repo, revision):
+    return repo.path / "annotations" / (_revision(revision) + ".json")
+
+
+def _load(repo, revision):
+    if revision == "0":
+        return None
+    path = revision_path(repo, revision)
+    if not path.is_file():
+        raise Problem("snapshot_dependency_missing", "annotation_revision", "restore_dependency")
+    doc = validate(read(path, 1 << 20))
+    if doc["revision"] != revision or digest(doc) != read(path.with_suffix(".sha256"))["sha256"]:
+        raise Problem("identity_mismatch", "annotation_revision", "restore_dependency")
+    return doc
+
+
+def binding(doc):
+    return dict(schema_version=1, builder_sha256=digest(["asset-annotations.v1", digest(doc)]))
+
+
+def load(repo, snapshot):
+    doc = _load(repo, snapshot["analysis"]["annotation_revision"])
+    if doc is not None and snapshot["projections"]["derived"].get("annotations") != binding(doc):
+        raise Problem("identity_mismatch", "annotation_revision", "restore_dependency")
+    return doc
+
+
+def _publish(repo, manifest, pin, snapshot, doc):
+    # Only the current input generation may become the new workspace default.
+    if manifest["current_snapshot"] != pin:
+        raise Problem("snapshot_mismatch", "annotation_revision", "refresh")
+    snapshot["analysis"]["annotation_revision"] = doc["revision"] if doc else "0"
+    specs = snapshot["projections"]["derived"]
+    if doc:
+        specs["annotations"] = binding(doc)
+    else:
+        specs.pop("annotations", None)
+    key = digest(snapshot)
+    if pin != key:
+        seal(repo.path / "snapshots" / key, snapshot)
+        manifest["snapshots"][key] = manifest["snapshots"][pin].copy()
+        manifest["current_snapshot"] = key
+        repo.commit(manifest)
+    return dict(snapshot=key, **snapshot)
+
+
+def graph(workspace, snapshot, inputs, request):
+    if snapshot["projections"]["derived"].get("topology") != topology_graph.identity():
+        raise Problem("projection_mismatch", "topology", "refresh")
+    annotations = load(workspace.repo, snapshot)
+    context = {k: quality.build(workspace, snapshot, d) for k, d in inputs.items()}
+    if workspace.replays is None:
+        workspace.replays = replay.Replay(workspace)
+    report = topology_graph.Graph(
+        snapshot, inputs, service=workspace.replays, quality=context, annotations=annotations
+    ).render(request)
+    report.update(
+        annotation_revision=snapshot["analysis"]["annotation_revision"],
+        annotation_sha256=digest(annotations) if annotations else None,
+        projection=topology_graph.identity(),
+        quality={k: digest(v) for k, v in context.items()},
+    )
+    if len(canonical(report)) > MAX_DOC:
+        raise Problem("view_limit", "topology", "reduce_input")
+    return report
+
+
+def operate(workspace, op, request):
+    repo = workspace.repo
+    manifest = repo.load()
+    pin = checked(request["snapshot"])
+    snapshot, inputs = repo.open_snapshot(manifest, pin)
+    if op == "topology":
+        return graph(workspace, snapshot, inputs, request)
+    if op == "annotations":
+        return dict(snapshot=pin, annotations=load(repo, snapshot))
+    if pin != manifest["current_snapshot"]:
+        raise Problem("snapshot_mismatch", "annotation_revision", "refresh")
+    if op == "annotate":
+        _need(request.keys() == {"snapshot", "labels", "assets"}, "request")
+        folder = repo.path / "annotations"
+        folder.mkdir(exist_ok=True)
+        revision = str(
+            1 + max((int(_revision(p.stem)) for p in folder.glob("*.sha256")), default=0)
+        )
+        doc = validate(
+            dict(
+                schema=SCHEMA, revision=revision, labels=request["labels"], assets=request["assets"]
+            ),
+            topology_graph.endpoint_ids(inputs),
+        )
+        path = revision_path(repo, revision)
+        seal(path.with_suffix(".sha256"), dict(sha256=digest(doc)))
+        seal(path, doc)
+    else:
+        _need(request.keys() == {"snapshot", "revision"}, "request")
+        revision = _revision(request["revision"])
+        doc = _load(repo, revision)
+        if op == "delete-annotations":
+            _need(doc is not None, "revision")
+            decision = retention.guard(repo.path, "annotation_revision", digest(doc))
+            if decision["holders"]:
+                raise Problem(
+                    "pinned_by_case",
+                    "annotation_revision",
+                    "release_pin",
+                    key=digest(doc),
+                    **decision,
+                )
+            if revision == snapshot["analysis"]["annotation_revision"]:
+                raise Problem("annotation_in_use", "revision", "select_another_revision")
+            path = revision_path(repo, revision)
+            path.unlink()
+            sync(path.parent)
+            return dict(deleted=revision)
+        if doc:
+            validate(doc, topology_graph.endpoint_ids(inputs))
+    return _publish(repo, manifest, pin, snapshot, doc)

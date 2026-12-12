@@ -18,6 +18,11 @@ views check the projection against the snapshot, and drill-down exports the
 session before running the evidence builder. The web client receives
 original packet coordinates and field values from those native reports.
 
+The [topology view](docs/product/TOPOLOGY.md) groups scoped session
+records. A verified replay can refine the direction with the history
+command's [opening report](docs/history/OPENING.md). Operator assertions
+are stored separately from the graph.
+
 The [quality view](docs/product/QUALITY.md) joins two separately identified
 components. The frame reader reconciles receipts and indexed record headers.
 The replay reader supplies observations for sessions with verified results.

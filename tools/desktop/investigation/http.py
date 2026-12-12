@@ -18,6 +18,8 @@ OPERATIONS = frozenset(
         "refresh",
         "query",
         "quality",
+        "topology",
+        "annotations",
         "quality-diff",
         "search-transactions",
         "open-job",

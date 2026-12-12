@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+mod opening;
 use pcap_evidence_core::cli::{self, usage};
 use pcap_evidence_core::json::Json;
 use pcap_evidence_history::query::History;
@@ -7,7 +8,7 @@ use pcap_evidence_history::{
     analyze_file, recover_file, verify_file, Cancellation, Config, EpochPolicy, Result,
 };
 use std::{collections::BTreeSet, path::Path, process::ExitCode, str::FromStr};
-const HELP:&str="pcap-history build SOURCE NEW_WORKSPACE [OPTIONS]\npcap-history verify SOURCE WORKSPACE NEW_REPLAY_WORKSPACE\npcap-history recover SOURCE OLD_WORKSPACE NEW_WORKSPACE [--allow-torn-tail]\npcap-history generations SOURCE WORKSPACE [--after GENERATION_HEX]\npcap-history range SOURCE WORKSPACE GENERATION_HEX DIRECTION START END\n\nBuild options: --nearest-frontier (explicit epoch hypothesis; default strict)\n--max-disk-bytes N --max-source-bytes N --hot-tuples N --sort-entries N\n--max-generations N\nAll query bytes are capture-derived hypotheses, never endpoint truth.\nGeneration pages include payload-bearing hypotheses only. No live acquisition.\nAn interrupted build is unsealed; use explicit recovery to a NEW workspace.";
+const HELP:&str="pcap-history build SOURCE NEW_WORKSPACE [OPTIONS]\npcap-history opening SOURCE NEW_WORKSPACE\npcap-history verify SOURCE WORKSPACE NEW_REPLAY_WORKSPACE\npcap-history recover SOURCE OLD_WORKSPACE NEW_WORKSPACE [--allow-torn-tail]\npcap-history generations SOURCE WORKSPACE [--after GENERATION_HEX]\npcap-history range SOURCE WORKSPACE GENERATION_HEX DIRECTION START END\n\nBuild options: --nearest-frontier (explicit epoch hypothesis; default strict)\n--max-disk-bytes N --max-source-bytes N --hot-tuples N --sort-entries N\n--max-generations N\nAll query bytes are capture-derived hypotheses, never endpoint truth.\nGeneration pages include payload-bearing hypotheses only. No live acquisition.\nAn interrupted build is unsealed; use explicit recovery to a NEW workspace.";
 /// `value` parsed as `what`; a value that does not parse is a usage error.
 fn parse<T: FromStr>(value: &str, what: &str) -> Result<T>
 where
@@ -55,6 +56,7 @@ fn run() -> Result<()> {
     }
     let cancel = Cancellation::default();
     let value = match a[0].as_str() {
+        "opening" if a.len() == 3 => opening::summary(Path::new(&a[1]), Path::new(&a[2]), &cancel)?,
         "build" if a.len() >= 3 => analyze_file(
             Path::new(&a[1]),
             Path::new(&a[2]),

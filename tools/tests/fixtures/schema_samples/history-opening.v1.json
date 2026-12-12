@@ -1,0 +1,1 @@
+{"schema":"pcap-evidence.history-opening.v1","source_sha256":"bb5d137241e77c254f0ace31748516984b2d77998bd0a0b310fffd70789b68b8","packets":"35","tcp_records":"34","first_tcp":{"frame":"1","address":"192.0.2.1","port":41000,"observed_syn_generation_boundary":true},"one_selected_generation":false,"simultaneous_open_candidate":true}

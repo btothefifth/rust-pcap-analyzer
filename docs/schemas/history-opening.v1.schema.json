@@ -1,0 +1,35 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:pcap-evidence.history-opening.v1",
+  "title": "Opening decisions from a fresh strict TCP history replay",
+  "type": "object",
+  "required": ["schema", "source_sha256", "packets", "tcp_records", "first_tcp", "one_selected_generation", "simultaneous_open_candidate"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {"const": "pcap-evidence.history-opening.v1"},
+    "source_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "packets": {"$ref": "#/$defs/count"},
+    "tcp_records": {"$ref": "#/$defs/count"},
+    "first_tcp": {
+      "oneOf": [
+        {"type": "null"},
+        {
+          "type": "object",
+          "required": ["frame", "address", "port", "observed_syn_generation_boundary"],
+          "additionalProperties": false,
+          "properties": {
+            "frame": {"type": "string", "pattern": "^[1-9][0-9]*$"},
+            "address": {"type": "string", "minLength": 1},
+            "port": {"type": "integer", "minimum": 0, "maximum": 65535},
+            "observed_syn_generation_boundary": {"type": "boolean"}
+          }
+        }
+      ]
+    },
+    "one_selected_generation": {"type": "boolean"},
+    "simultaneous_open_candidate": {"type": "boolean"}
+  },
+  "$defs": {
+    "count": {"type": "string", "pattern": "^(0|[1-9][0-9]*)$"}
+  }
+}

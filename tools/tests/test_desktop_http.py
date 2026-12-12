@@ -109,6 +109,35 @@ class HttpTests(unittest.TestCase):
         conn.close()
         return result
 
+    def test_topology_requires_local_authorization_and_matches_export(self):
+        import shutil
+
+        self.manager.investigation.bin_dir = require_binary(
+            self, "pcap-history.exe" if os.name == "nt" else "pcap-history"
+        ).parent
+        path = "/api/workspace/topology"
+        for kwargs in (
+            {"auth": False},
+            {"headers": {"Host": "other.example"}},
+            {"headers": {"Origin": "https://other.example"}},
+        ):
+            self.assertEqual(self.request(path, {}, **kwargs)[0], 403)
+        for name in ("1.pcap", "alpha.json", "bravo.json"):
+            shutil.copyfile(ROOT / "fixtures/topology" / name, self.captures / name)
+        for item in ("alpha.json", "bravo.json"):
+            self.assertEqual(self.request("/api/workspace/import", dict(path=item))[0], 200)
+        pin = self.request("/api/workspace/refresh", {})[1]["snapshot"]
+        req = dict(snapshot=pin)
+        status, view = self.request(path, req)
+        self.assertEqual(status, 200, view)
+        self.assertEqual(len(view["quality"]), 2)
+        self.assertEqual(view, self.manager.investigation.service.call("topology", req))
+        self.assertTrue(view["edges"])
+        edge = view["edges"][0]
+        self.assertEqual(
+            len(self.request(path, dict(req, edge=edge["link"]))[1]["sessions"]), edge["sessions"]
+        )
+
     def test_quality_pages_use_the_workspace_route(self):
         self.manager.investigation.bin_dir = require_binary(
             self, "pcap-session.exe" if os.name == "nt" else "pcap-session"
