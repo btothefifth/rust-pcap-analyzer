@@ -18,6 +18,12 @@ views check the projection against the snapshot, and drill-down exports the
 session before running the evidence builder. The web client receives
 original packet coordinates and field values from those native reports.
 
+[Portable cases](docs/cases/PACKAGES.md) use a separate stored ZIP format.
+The reader checks inventory, original records, evidence references and
+dependency claims before attempting reproduction. That step runs registered
+local producers only. The retention journal tracks the original dependencies
+independently of search projections and portable copies.
+
 ## Crates
 
 ```mermaid

@@ -45,6 +45,9 @@ Checked by `python3 scripts/check.py full` on the current tree (see
   and DNP3 fields, conflicts and pairing decisions in the desktop or CLI.
   Optional [Modbus register maps](product/MODBUS_TCP.md#operator-register-maps)
   add readings with explicit device scope, validity and source references.
+- **Portable evidence** ([case packages](cases/PACKAGES.md)). Export selected
+  sessions or references, verify their dependencies without a search catalog
+  and reproduce stored findings with matching local executables.
 - **Offline investigation workspace** ([demo](product/INVESTIGATOR.md)).
   Import captures or rotations, pin search results across refreshes, and
   inspect field witnesses through the CLI or local desktop server.

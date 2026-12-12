@@ -2,6 +2,9 @@
 
 ## Unreleased — workspace refactor and cleanup
 
+- Added [portable evidence cases](docs/cases/PACKAGES.md), independent
+  verification of stored observations, and retention pins for cases and
+  investigation snapshots.
 - Added an [offline workspace](docs/product/INVESTIGATOR.md). A search
   stays on the same receipts and executable versions across imports. Refresh
   explicitly to include new data.
