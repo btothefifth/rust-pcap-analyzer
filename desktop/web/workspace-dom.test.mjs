@@ -14,6 +14,14 @@ export function workspaceOracle(mode) {
   return {root, target, field};
 }
 
+export function indexedPage({snapshot, link}) {
+  return {snapshot, next_cursor: null, group_by: null, coverage: {sessions: 1, gaps: [], untimed: 0},
+    rows: [{session: link.session, input: link.input, link, frame_count: '7', payload_bytes: '124',
+      transport: 'tcp', initiator_ip: '192.0.2.1', initiator_port: 41000,
+      responder_ip: '192.0.2.2', responder_port: 502,
+      first_ns: '1700000000000000001', last_ns: '1700000001000000001'}]};
+}
+
 export async function workspaceMarks(mode, data) {
   const {target, field} = workspaceOracle(mode);
   const {snapshot, link} = data;
@@ -22,10 +30,12 @@ export async function workspaceMarks(mode, data) {
     assert.equal(post, true);
     if (path === 'workspace/status') return {snapshot, inputs: []};
     assert.equal(args.snapshot, snapshot);
-    if (path === 'workspace/query') return {
-      snapshot, sessions: [{link, identity: link.session, input: link.input, members: [1, 2],
-        frame_count: String(target.packets.length)}], pending: [], next_cursor: null
-    };
+    if (path === 'workspace/search-sessions') {
+      const page = indexedPage(data);
+      page.rows[0].frame_count = String(target.packets.length);
+      page.rows[0].responder_port = mode === 'modbus' ? 502 : 20000;
+      return page;
+    }
     if (path === 'workspace/unassigned') return {snapshot, rows: []};
     assert.equal(path, 'workspace/open');
     assert.equal(args.link, link);

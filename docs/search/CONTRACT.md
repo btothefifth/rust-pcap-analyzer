@@ -90,6 +90,7 @@ supported date range. Missing timestamps stay unknown.
 - `ingest` registers present files and follows the next declared member until
   the first missing position. Repeated and out-of-order notifications can run
   it again. Register a new rotation by extending the declaration.
+- For a growing declaration use [follow and its recorder credit protocol](../product/ROTATION_REHEARSAL.md#follow-a-growing-directory).
 - Use `ingest chain.json ledger catalog members --batch-members 4` for a
   bounded spool drain. Start at the committed cursor, import at most four
   consecutive files, then reconcile. The producer must rename complete

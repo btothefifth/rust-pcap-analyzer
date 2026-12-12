@@ -32,11 +32,11 @@ SEARCH = (
 ).split()
 
 
-def captures():
+def captures(count=MEMBERS):
     """Start with the split FC23 exchange, then carry sixteen UDP sessions."""
     files = [(FIXTURE / f"{n}.pcap").read_bytes() for n in (1, 2)]
     header = pcapng_section_header() + 2 * pcapng_block(1, struct.pack("<HHI", 1, 0, 65535))
-    for n in range(3, MEMBERS + 1):
+    for n in range(3, count + 1):
         data = bytearray(header)
         for i in range(FRAMES):
             packet = bench.dns(n * FRAMES + i)
@@ -112,7 +112,8 @@ def check_origins(manifest, packets):
 
 
 class Consumer:
-    def __init__(self, root, binary, *, incremental=False):
+    def __init__(self, root, binary, *, incremental=False, search_limits=SEARCH):
+        self.search_limits = search_limits
         self.incremental = incremental
         self.root = root
         self.binary = binary
@@ -148,7 +149,13 @@ class Consumer:
         if self.incremental and cmd == "ingest":
             args = (*args, "--batch-members", "4")
         return self.run(
-            "pcap-search", cmd, *self.chain, self.root / "catalog", *args, *INDEX, *SEARCH
+            "pcap-search",
+            cmd,
+            *self.chain,
+            self.root / "catalog",
+            *args,
+            *INDEX,
+            *self.search_limits,
         )
 
     def index(self, cmd):

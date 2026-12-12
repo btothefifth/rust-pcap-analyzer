@@ -37,7 +37,7 @@ command on the same directory.
 
 ## Find each session
 
-Use the following filters for **Search sessions**. Leave the additional
+Select **Exact capture scope** and use the following filters for **Search sessions**. Leave the additional
 scope fields blank to select section 0 with no link index, VLANs or tunnels.
 The start time is inclusive and the end time is exclusive.
 

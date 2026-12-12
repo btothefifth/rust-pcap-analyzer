@@ -116,11 +116,25 @@ impl Objects {
         capture_point: Option<&str>,
         composite: Option<&CompositeSha256>,
     ) -> Result<Binding> {
+        self.import_expected(original, path, capture_point, composite, None)
+    }
+
+    pub(crate) fn import_expected(
+        &self,
+        original: &ObjectIdentity,
+        path: &Path,
+        capture_point: Option<&str>,
+        composite: Option<&CompositeSha256>,
+        expected: Option<Digest>,
+    ) -> Result<Binding> {
         let id = key(original)?;
         if capture_point.is_some_and(|s| s.is_empty() || s.len() > 4096) {
             return Err(bad("capture_point"));
         }
         let version = self.inspect(original, id, path, capture_point, composite)?;
+        if expected.is_some_and(|digest| digest != version.binding.sha256) {
+            return Err(mismatch());
+        }
         self.register(&version)?;
         Ok(version.binding)
     }

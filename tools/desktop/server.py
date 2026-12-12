@@ -60,6 +60,7 @@ PAGE_FILES = (
     "transactions.css",
     "investigator.css",
     "investigator.mjs",
+    "session-explorer.mjs",
     "quality.mjs",
     "questions.mjs",
     "investigation-tools.mjs",

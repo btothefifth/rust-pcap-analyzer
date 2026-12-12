@@ -15,12 +15,8 @@ struct Shape {
     time_interval: bool,
     status_last: bool,
 }
-/// This decoder's value layout for an object, projected from the root object
-/// table ([`super::objects`]), the one DNP3 group/variation table. Binary
-/// objects keep their value in the flags octet; Group 52 delays are values,
-/// not times. Groups 0 (device attributes) and 34 (analog deadbands) are
-/// outside this decoder's subset and Group 12 CROBs are decoded before the
-/// table is consulted, so all three stay unknown here.
+/// Binary values share the flags octet. Group 52 delays are scalar values.
+/// Group 12 CROBs are decoded separately before this lookup.
 fn shape(g: u8, v: u8, function: u8) -> Option<Shape> {
     use super::objects::Shape as Root;
     let s = Shape {
@@ -33,7 +29,7 @@ fn shape(g: u8, v: u8, function: u8) -> Option<Shape> {
         time_interval: false,
         status_last: false,
     };
-    if matches!(g, 0 | 34) {
+    if g == 34 && !matches!(function, 0x81 | 0x82) {
         return None;
     }
     Some(match super::objects::shape(g, v)? {
@@ -70,12 +66,12 @@ fn shape(g: u8, v: u8, function: u8) -> Option<Shape> {
         },
         Root::Time { width: 6 } => Shape { time: 6, ..s },
         Root::Time { width } | Root::Octets { width } => Shape { width, ..s },
-        Root::TimeAndInterval if matches!(function, 0x81 | 0x82) => Shape {
-            width: super::objects::TIME_INTERVAL_WIDTH,
+        Root::TimeAndInterval { width } if matches!(function, 0x81 | 0x82) => Shape {
+            width,
             time_interval: true,
             ..s
         },
-        Root::TimeAndInterval | Root::Attribute | Root::ControlRelayOutput => return None,
+        Root::TimeAndInterval { .. } | Root::Attribute | Root::ControlRelayOutput => return None,
     })
 }
 
@@ -357,7 +353,9 @@ pub fn objects(bytes: &EvidenceBytes, function: u8, l: &Limits) -> Result<Report
                 let (time, interval, units) = super::objects::time_interval(&b[at..at + s.width]);
                 fields.push(("raw_time_ms48", time.to_string().into()));
                 fields.push(("interval", interval.to_string().into()));
-                fields.push(("interval_units", units.into()));
+                if let Some(units) = units {
+                    fields.push(("interval_units", units.into()));
+                }
             } else if g == 110 || g == 111 {
                 fields.push((
                     "octet_string_sha256",
@@ -690,6 +688,53 @@ mod tests {
             .encode();
         assert!(write.contains("unknown_object_width_no_resynchronization"));
         assert!(!write.contains("interval_units"));
+    }
+
+    #[test]
+    fn response_deadbands_keep_unsigned_and_float_bits_after_an_interval() {
+        let raw = [
+            50, 2, 7, 1, 1, 2, 0, 0, 0, 0, 4, 3, 0, 0, 34, 1, 0x17, 1, 7, 0xfa, 0xff, 34, 2, 0x17,
+            1, 8, 0xfd, 0xff, 0xff, 0xff, 34, 3, 0x17, 1, 9, 0, 0, 0xc0, 0x3f,
+        ];
+        let data = |b: &[u8]| {
+            EvidenceBytes::from_packet(
+                b,
+                PacketId {
+                    capture: [1; 32],
+                    frame: 2,
+                    record_offset: 25,
+                },
+                10,
+            )
+        };
+        for function in [0x81, 0x82] {
+            let text = objects(&data(&raw), function, &Limits::default())
+                .unwrap()
+                .json()
+                .encode();
+            for field in [
+                r#""raw_time_ms48":"513""#,
+                r#""interval":"772""#,
+                r#""value":"65530""#,
+                r#""value":"4294967293""#,
+                r#""bits":"0000c03f""#,
+                r#""point_index":"9""#,
+            ] {
+                assert!(text.contains(field), "{field} missing in {text}");
+            }
+            assert!(!text.contains("interval_units"));
+            assert!(!text.contains("flags_or_command_status"));
+        }
+        for start in [0, 14, 21, 30] {
+            let write = objects(&data(&raw[start..]), 2, &Limits::default())
+                .unwrap()
+                .json()
+                .encode();
+            assert!(write.contains("unknown_object_width_no_resynchronization"));
+        }
+        for end in [13, 20, 29, 38] {
+            assert!(objects(&data(&raw[..end]), 0x81, &Limits::default()).is_err());
+        }
     }
 
     #[test]

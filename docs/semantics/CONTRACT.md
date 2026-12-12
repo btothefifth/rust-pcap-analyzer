@@ -43,7 +43,8 @@ hex being exported by this extension.
 | Counters | g20 v1/v2 flags plus u32/u16; v5/v6 without flags |
 | Analog input | g30 v1/v2 flagged i32/i16; v3/v4 unflagged i32/i16; v5/v6 flagged float bit patterns |
 | Time | g50 v1/v3 and g51 v1/v2 raw 48-bit millisecond quantity, g52 v1/v2 raw delay |
-| Time and interval | g50 v4 READ selection and response values. The [wire layout](https://docs.stepfunc.io/dnp3/1.6.0/rust/src/dnp3/app/variations.rs.html#6116) exposes `time` (48-bit milliseconds), `interval` (unsigned 32-bit) and `interval_units` (raw octet). Preserve unknown units without a duration conversion. Time writes remain limited to v1/v3. |
+| Analog deadbands | [g34 v1–3](../DNP3_WORKFLOWS.md#check-split-response-values) unsigned 16-bit, unsigned 32-bit and binary32 bits |
+| Time and interval | g50 v2 and v4 READ selection and response values. The [wire layout](https://docs.stepfunc.io/dnp3/1.6.0/rust/src/dnp3/app/variations.rs.html#6116) exposes `time` (48-bit milliseconds), `interval` (unsigned 32-bit) and, for v4 alone, `interval_units` (raw octet). Preserve unknown units without a duration conversion. Time writes remain limited to v1/v3. |
 | Device attributes | g0 specific variations and g0v255 list envelopes; typed u/s integers, IEEE bit-pattern floats, known signed-int booleans, raw 48-bit time | strings/octet/bit/list values hash-only; unknown/private/security meaning is not inferred |
 
 READ headers cover those variations, wildcard v0 for g1/g2/g10/g20/g30, and

@@ -148,9 +148,12 @@ class OpenSearch:
             "/sessions",
             dict(settings=settings, mappings=dict(dynamic="strict", properties=props)),
         )
-        bulk = b"".join(b'{"create":{}}\n' + doc for doc in documents(rows))
-        _, reply = self.client.json("POST", "/sessions/_bulk?refresh=true", bulk)
-        require(not reply["errors"] and len(reply["items"]) == len(rows), "bulk", "sessions")
+        for start in range(0, len(rows), 4096):
+            batch = rows[start : start + 4096]
+            bulk = b"".join(b'{"create":{}}\n' + doc for doc in documents(batch))
+            refresh = "true" if start + len(batch) == len(rows) else "false"
+            _, reply = self.client.json("POST", f"/sessions/_bulk?refresh={refresh}", bulk)
+            require(not reply["errors"] and len(reply["items"]) == len(batch), "bulk", "sessions")
         self.client.json("PUT", "/sessions/_settings", {"index.blocks.write": True})
 
     def run(self, plan):

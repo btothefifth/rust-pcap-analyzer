@@ -61,17 +61,63 @@ impl<'a> Catalog<'a> {
         self.ingest_prefix(None, u32::MAX)
     }
 
+    /// Rebind committed ledger members after a stop between index and search
+    /// publication. The verified range index supplies the authoritative digest.
+    pub fn recover_spool(&self, spool: &Path) -> Result<Option<Pin>> {
+        let snapshot = self.chain.snapshot()?;
+        if snapshot.head().is_none() {
+            return self.reconcile();
+        }
+        let pin = self
+            .chain
+            .pin(snapshot.revision(), Some(snapshot.sequence()))?;
+        let declaration = self.chain.declaration();
+        for entry in pin.active_history(self.limits().max_members)?.entries {
+            if entry.status == pcap_evidence_index::chain::cursor::Status::Gap {
+                continue;
+            }
+            let m = declaration
+                .members
+                .get(entry.member as usize - 1)
+                .ok_or_else(|| bad("projection_member"))?;
+            if !self.objects.registered(&m.object)? {
+                let (_, ranges) = pin.resolve_with_ranges(
+                    entry.member,
+                    pcap_evidence_export::Limits::default().max_metadata_records,
+                )?;
+                let ranges = ranges.ok_or_else(|| bad("projection_member"))?;
+                self.objects.import_expected(
+                    ranges.object(),
+                    &spool.join(format!("{}.pcap", entry.member)),
+                    Some(&declaration.header.capture_point),
+                    None,
+                    Some(ranges.source_sha256()),
+                )?;
+            }
+        }
+        self.reconcile()
+    }
+
     /// Consume a bounded prefix of a recorder spool. Each N.pcap is immutable
     /// once renamed into place. Never register a later file across a hole.
     pub fn ingest_batch(&self, spool: &Path, maximum: std::num::NonZeroU32) -> Result<u32> {
-        self.ingest_prefix(Some(spool), maximum.get())
+        let next = self.chain.snapshot()?.next_member();
+        self.ingest_through(spool, next.saturating_add(maximum.get() - 1))
     }
 
-    fn ingest_prefix(&self, spool: Option<&Path>, maximum: u32) -> Result<u32> {
+    /// Limit this worker to an absolute watermark, even if another worker
+    /// advances the cursor between discovering and consuming a file.
+    pub fn ingest_through(&self, spool: &Path, through: u32) -> Result<u32> {
+        self.ingest_prefix(Some(spool), through)
+    }
+
+    fn ingest_prefix(&self, spool: Option<&Path>, through: u32) -> Result<u32> {
         let mut count = 0;
-        while count < maximum {
+        loop {
             let snapshot = self.chain.snapshot()?;
-            if snapshot.pending().is_some_and(|p| p.switch_pending) {
+            if snapshot.next_member() > through
+                || snapshot.pending().is_some_and(|p| p.switch_pending)
+            {
                 break;
             }
             let d = self.chain.declaration();
@@ -86,8 +132,13 @@ impl<'a> Catalog<'a> {
                 if member.sequence > self.limits().max_members {
                     return Err(Error::limit("projection_members"));
                 }
-                self.objects
-                    .import(&member.object, &path, Some(&d.header.capture_point))?;
+                self.objects.import_expected(
+                    &member.object,
+                    &path,
+                    Some(&d.header.capture_point),
+                    None,
+                    member.expected_sha256,
+                )?;
             } else if !self.objects.registered(&member.object)? {
                 break;
             }

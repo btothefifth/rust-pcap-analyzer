@@ -121,6 +121,24 @@ class Sessions(unittest.TestCase):
             self.search(pin, where={"transport": "tcp"})["rows"],
         )
 
+    def test_native_sessions_match_general_decoder_and_recheck_bytes_after_open(self):
+        pin = self.pin()
+        repo = self.ws.repo
+        _, inputs = repo.open_snapshot(repo.load(), pin)
+        flag = self.ws.native.flag
+        key, data = next(iter(inputs.items()))
+        native = list(session_index.observations(inputs, flag))
+        fallback = list(session_index.observations({key: dict(data, dependencies={})}, flag))
+        self.assertEqual(native, fallback)
+        self.assertEqual(len(native), 5)
+        path = data["directory"] / data["runs"]["1"] / "sessions.ndjson"
+        original = path.read_bytes()
+        changed = original.replace(b'"tcp"', b'"udp"', 1)
+        self.assertNotEqual(original, changed)
+        path.write_bytes(changed)
+        with self.assertRaisesRegex(Problem, "identity_mismatch"):
+            list(session_index.observations(inputs, flag))
+
     def test_repair_preserves_old_counts_and_warm_query_rechecks_receipts(self):
         last = self.src / "2.pcap"
         data = last.read_bytes()

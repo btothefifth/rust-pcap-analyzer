@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import hashlib
 import ipaddress
+import json
 import re
 from io import BytesIO
 
@@ -160,7 +162,8 @@ class Filters:
 
 
 def _read_rows(record, member, name, schema):
-    path = confined(record["directory"], f"{record['runs'][str(member)]}/{name}.ndjson")
+    relative = f"{record['runs'][str(member)]}/{name}.ndjson"
+    path = confined(record["directory"], relative)
     if not path.is_file():
         raise Problem("snapshot_dependency_missing", name, "restore_dependency", member=member)
     with path.open("rb") as stream:
@@ -169,10 +172,15 @@ def _read_rows(record, member, name, schema):
         raise Problem("view_limit", name, "reduce_input")
     if data and not data.endswith(b"\n"):
         raise Problem("invalid_index", name, "restore_dependency")
+    # Only trust the fixed native session schema after authenticating the
+    # exact buffer being parsed, including changes since snapshot verification.
+    expected = record.get("dependencies", {}).get(relative) if name == "sessions" else None
+    if expected is not None and hashlib.sha256(data).hexdigest() != expected:
+        raise Problem("identity_mismatch", relative, "restore_dependency")
     for raw in BytesIO(data):
         try:
-            row = decode_json(raw, MAX_DOC)
-        except ValueError as error:
+            row = json.loads(raw) if expected is not None else decode_json(raw, MAX_DOC)
+        except (ValueError, RecursionError) as error:
             raise Problem("invalid_index", name, "restore_dependency") from error
         if not isinstance(row, dict) or row.get("schema") != schema:
             raise Problem("invalid_index", name, "restore_dependency")

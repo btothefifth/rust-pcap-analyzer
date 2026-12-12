@@ -386,3 +386,23 @@ inputs only (header blob `b055f47eab51ebf594b76a2bfb309be5ef78df16`, layer blob
 `77c474235bf2ae139b77e842c66c7ddbf756c69f`). No reference implementation was copied or
 made a runtime dependency/correctness oracle. IEEE 1815 edition-level adjudication
 has not been performed and no normative conformance is claimed.
+
+### Check split response values
+
+Both the snapshot and depth readers decode Group 34 variations 1, 2 and 3
+in responses as unflagged 16-bit and 32-bit unsigned deadbands and a
+single-precision bit pattern. Group 50 variation 2 preserves a 48-bit time
+and a 32-bit interval. Its ten bytes end before the next header. Only
+variation 4 adds an interval units octet. See the
+[Step Function variation definitions](https://docs.rs/dnp3/latest/src/dnp3/app/variations.rs.html)
+for an independent implementation of the layouts. Time-write admission
+is unchanged.
+
+With the release binaries and TShark available, run
+`python3 -B -m scripts.compare_dnp3_values --bin target/release --external-bytes "$EXTERNAL_BYTES"`.
+It builds two tiny five-packet captures, checks source spans across packet
+and link-block boundaries, and compares the fragment and assembled depth
+views. TShark 4.6.4 agreed on deadband indexes 7, 8 and 9 and values 4660,
+305419896 and 1.5. It returned the Group 50 variation 2 object identity and
+the ten raw bytes. The numeric time and interval have a separate fixed
+oracle. These checks cover wire values only.

@@ -78,12 +78,14 @@ Checked by `python3 scripts/check.py full` on the current tree (see
   member and replay across a ledger cut.
 - **Workspace session queries** ([guide and measurements](search/SESSION_QUERIES.md)).
   Filter, sort, group and page sessions across pinned inputs using SQLite.
-  The same small workload matched DuckDB/Parquet, ClickHouse and OpenSearch
+  The [session explorer](product/GUI.md#explore-sessions-across-files) uses the same query API.
+  The 14,668-session workload matched DuckDB/Parquet, ClickHouse and OpenSearch
   after reopening. These adapters are experiments. [ADR 0005](adr/0005-query-storage.md)
   keeps the desktop independent of a server.
 - **Local session search** ([`pcap-search`](search/CONTRACT.md)). The native
   catalog publishes atomic views of committed rotations, verifies source
   migrations and keeps historical packet exports available after compaction.
+  [Follow sealed files](product/ROTATION_REHEARSAL.md#follow-a-growing-directory) with recorder credit and restart recovery.
   Bound a spool drain with `--batch-members` and share verification across
   queries at one pin with `--next-query`.
   The [loopback service rehearsal](product/SERVICES.md) verified 45 search
@@ -395,8 +397,8 @@ arithmetic assumes independent chains and needs a parallel measurement.
   since the workspace change.
 - Live capture is limited to the Linux helper in `crates/product/live/`, and
   only its denial path is tested.
-- The [desktop workflow](product/INVESTIGATOR.md) passed a headless Chrome
-  159 browser-to-server test on Linux. Human usability, assistive technologies
+- The [desktop workflow](product/INVESTIGATOR.md) passed a headed Chrome
+  159 browser-to-server test on KDE Plasma with Wayland. Human usability, assistive technologies
   and other browsers still need evaluation.
 - The session index leaves portless IP protocols unassigned. The default TCP
   policy can differ from reconstruction across late SYNs and idle cuts.

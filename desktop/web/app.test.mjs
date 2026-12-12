@@ -3,7 +3,7 @@ import './topology.test.mjs';
 // Exercise the actual app controller with a small DOM/transport double. This
 // proves request/render binding, not browser layout or live HTTP qualification.
 import nodeTest from 'node:test';
-import {workspaceMarks, workspaceOracle} from './workspace-dom.test.mjs';
+import {indexedPage, workspaceMarks, workspaceOracle} from './workspace-dom.test.mjs';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {Element, harness, moduleGraph, page, status, transactionUI, walk} from './dom-harness.test.mjs';
@@ -775,6 +775,7 @@ async function workspaceUI(data, hook = () => undefined) {
     const reply = hook(op, args);
     if (reply !== undefined) return reply;
     if (op === 'status') return {snapshot: data.snapshot, inputs: []};
+    if (op === 'search-sessions') return indexedPage(data);
     if (op === 'query') return workspacePage(data);
     if (op === 'unassigned') return {snapshot: data.snapshot, rows: []};
     if (op === 'open') return data;
@@ -803,6 +804,7 @@ test('import keeps the current page pinned until refresh and paging keeps all fi
       return {snapshot: later};
     }
   });
+  await ui.action('Exact capture scope');
   const time_ns = ['1700000000000000000', '1700000001000000000'];
   const tuple = ['192.0.2.1:41000', '192.0.2.2:502'];
   for (const [key, value] of Object.entries({
@@ -869,6 +871,7 @@ test('incomplete coverage shows pending inputs, unassigned frames and undecoded 
       {member: 2, frame: '18', reason: 'fragment_set_open_at_member_end'}
     ]};
   });
+  await ui.action('Exact capture scope');
   await ui.action('Open session');
   const text = ui.roots.get('main').textContent;
   assert.match(text, /Pending projections.*other input/s);
@@ -916,9 +919,9 @@ test('mixed snapshot links and bundle digests are refused before showing evidenc
   for (const part of ['row', 'reply', 'bundle']) {
     const data = workspaceSample('dnp3');
     const ui = await workspaceUI(data, op => {
-      if (part === 'row' && op === 'query') {
-        const page = workspacePage(data);
-        page.sessions[0].link = {...data.link, snapshot: wrong};
+      if (part === 'row' && op === 'search-sessions') {
+        const page = indexedPage(data);
+        page.rows[0].link = {...data.link, snapshot: wrong};
         return page;
       }
       if (part === 'reply' && op === 'open') return {...data, snapshot: wrong};
@@ -1182,4 +1185,46 @@ test('a baseline report under another snapshot is never displayed', async () => 
   assert.equal(ui.calls.at(-1)[0], 'baseline-run');
   assert.match(ui.roots.get('main').textContent, /snapshot_mismatch/);
   assert.doesNotMatch(ui.roots.get('main').textContent, /wrong-version/);
+});
+
+
+test('indexed sessions bind IP and port to one endpoint and keep grouped paging on drill-down', async () => {
+  const data = workspaceSample('modbus');
+  const cursor = {offset: 25, sha256: 'f'.repeat(64)};
+  const ui = await workspaceUI(data, (op, args) => {
+    if (op !== 'search-sessions' || !args.group_by) return;
+    return {...indexedPage(data), group_by: 'tcp_closed', next_cursor: args.cursor ? null : cursor,
+      coverage: {sessions: 37, untimed: 4, gaps: [{input: data.link.input, member: 2}]},
+      rows: [{value: args.cursor ? null : false, sessions: 2}]};
+  });
+  ui.fill('address', '2001:db8::1');
+  ui.fill('port', '0');
+  ui.fill('minimum', '18446744073709551615');
+  ui.fill('group', 'tcp_closed');
+  await ui.action('Search sessions');
+  const where = {or: [{initiator_ip: '2001:db8::1', initiator_port: 0},
+    {responder_ip: '2001:db8::1', responder_port: 0}], frame_count_ge: '18446744073709551615'};
+  const plan = {snapshot: data.snapshot, where, limit: 25, group_by: 'tcp_closed'};
+  assert.deepEqual(ui.calls.at(-1), ['search-sessions', plan]);
+  assert.match(ui.roots.get('main').textContent, /37 in snapshot.*4 without start time.*recording gap/);
+  await ui.action('Next page');
+  const grouped = ui.calls.at(-1);
+  assert.deepEqual(grouped, ['search-sessions', {...plan, cursor}]);
+  const group = walk(ui.roots.get('main')).find(n => n.className === 'explorer-group');
+  assert.match(group.textContent, /No TCP state/);
+  await ui.click(group);
+  assert.deepEqual(ui.calls.at(-1)[1].where, {and: [where, {tcp_closed: null}]});
+  await ui.action('← Back to groups');
+  assert.deepEqual(ui.calls.at(-1), grouped);
+  const before = ui.calls.length;
+  await ui.click(group);
+  assert.equal(ui.calls.length, before);
+  ui.fill('port', '65536');
+  await ui.action('Search sessions');
+  assert.equal(ui.calls.length, before);
+  assert.match(ui.roots.get('main').textContent, /Enter a port/);
+  await ui.action('Reset filters');
+  assert.deepEqual(ui.calls.at(-1)[1].where, {});
+  await ui.action('Open session');
+  assert.deepEqual(ui.calls.at(-1), ['open', {snapshot: data.snapshot, link: data.link}]);
 });

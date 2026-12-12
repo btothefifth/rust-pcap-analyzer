@@ -141,3 +141,42 @@ Keep SQLite as the workstation default. Parquet warrants a larger historical
 scan trial. Select a shared engine only after sustained ingest and concurrent
 reading, realistic retention, cold starts, repair and outage tests with
 representative observation rates and session cardinalities.
+
+### Near the desktop session limit
+
+Add `--scale 6` to each command above to ingest the same synthetic workload
+from six distinct observation points, plus the two rotated fixtures.
+The largest supported scale has 14,668 sessions and 5,640,551 bytes of
+canonical rows. Repeating the traffic exercises identity separation and
+cardinality. It does not model six independently sampled networks.
+
+The local runs agreed on every ordered row, link, group, page and query
+result before and after restarting each engine. The OpenSearch adapter
+splits bulk writes into at most 4,096 rows so each response remains within
+the bounded JSON reader. Timings use the same definitions as above.
+
+| Engine | Stored bytes | Load ms | First exact ms | Warm exact ms | Warm group ms | 40 queries ms | Reopen ms |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| SQLite | 26,341,376 | 108.6 | 0.154 | 0.024 | 0.682 | 119.7 | 0.22 |
+| DuckDB / Parquet | 1,071,509 | 86.2 | 274.8 | 1.328 | 0.695 | 20.4 | 6.60 |
+| ClickHouse | 1,191,479 | 154.1 | 6.414 | 2.439 | 1.600 | 34.5 | 1,294 |
+| OpenSearch | 3,812,262 | 1,283.1 | 15.782 | 1.406 | 2.194 | 57.5 | 6,434 |
+
+The first Parquet lookup includes lazy setup and is a single observation.
+Client peaks were 131,452, 284,364, 129,420 and 134,148 KiB respectively.
+The two containers peaked at 674 and 888 MiB. SQLite still fits its 32 MiB
+page budget on this fixture. Long addresses and other distributions can
+reach the page cap sooner. Parquet deserves consideration for parallel
+historical scans. No shared service is required by the desktop.
+
+The separate `workspace` measurements include all import and refresh work,
+the first TCP search in a new index, and five warm calls. On the same
+inputs, the earlier first search took 740 ms. Profiling identified repeated
+generic JSON validation and key conversion. The reader now checks the exact
+native session buffer against the snapshot dependency digest before using
+the native schema path. Unbound data still uses the general document
+validator. Each index build reuses up to 4,096 typed key conversions.
+The four new workspace runs measured 330–392 ms for the first search,
+24–26 ms for warm calls and 1.07–1.35 s for imports plus refresh.
+These include snapshot checks and use the local SQLite workspace regardless
+of the engine subsequently tested. Host filesystem caches were left intact.
