@@ -54,8 +54,9 @@ def kind(path):
     return case_operations.KINDS.get(path.name, "sealed_artifact")
 
 
-def datasets(repo):
-    state = repo.load()
+def datasets(repo, state=None):
+    if state is None:
+        state = repo.load()
     versions = set(state["inputs"].values())
     for versions_at_pin in state["snapshots"].values():
         versions.update(versions_at_pin.values())

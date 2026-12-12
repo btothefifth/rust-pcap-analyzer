@@ -224,6 +224,11 @@ def pin(root, snapshot, dependencies, *, case_revision=None):
     return journal.commit(event)
 
 
+def verify_journal(root):
+    """Check the committed chain, including releases, without recording a decision."""
+    return _Journal(root).tail
+
+
 def held_results(root, identity):
     """Carry analysis dependencies to a new revision of the same finding."""
     journal = _Journal(root)
