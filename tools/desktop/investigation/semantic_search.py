@@ -202,7 +202,16 @@ def _page(hits, limit, pin, manifest, query, cursor):
 def search(workspace, request):
     _need(
         not request.keys()
-        - {"snapshot", "selector", "where", "mode", "limits", "page_size", "cursor"},
+        - {
+            "snapshot",
+            "selector",
+            "where",
+            "mode",
+            "limits",
+            "page_size",
+            "cursor",
+            "include_quality",
+        },
         "query",
     )
     budget = Budget(request.get("limits", {}))
@@ -269,6 +278,17 @@ def search(workspace, request):
             **predicate.summary(details, exhausted=bool(budget.exhausted)),
             **_page(hits, limit, pin, manifest, query, request.get("cursor")),
         )
+        from . import quality
+
+        with_quality = request.get(
+            "include_quality", "quality" in snapshot["projections"]["derived"]
+        )
+        _need(type(with_quality) is bool, "include_quality")
+        if with_quality:
+            result["schema"] = "pcap-evidence.search-result.v2"
+            result["quality"] = quality.context(
+                workspace, snapshot, inputs, result["rows"], selector
+            )
         if len(canonical(result)) > MAX_DOC:
             raise Problem("view_limit", "search-result", "reduce_input")
         workspace.native.check_space()

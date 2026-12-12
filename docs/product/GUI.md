@@ -107,3 +107,8 @@ harness. There is no automated real-browser test for this view.
 
 The [register search guide](../search/TRANSACTIONS.md) covers the offline command,
 the desktop API, evidence links and incomplete results.
+
+## Visibility
+
+Use [Capture quality and visibility](QUALITY.md) to inspect one input,
+page through diagnoses and follow links to the associated sessions.

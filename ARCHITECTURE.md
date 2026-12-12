@@ -18,6 +18,10 @@ views check the projection against the snapshot, and drill-down exports the
 session before running the evidence builder. The web client receives
 original packet coordinates and field values from those native reports.
 
+The [quality view](docs/product/QUALITY.md) joins two separately identified
+components. The frame reader reconciles receipts and indexed record headers.
+The replay reader supplies observations for sessions with verified results.
+
 [Register search](docs/search/TRANSACTIONS.md) selects TCP sessions from
 immutable index records. The workspace verifies their replay manifests and
 publishes register observations with coverage in a disposable SQLite file.

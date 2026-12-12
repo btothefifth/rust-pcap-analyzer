@@ -1,0 +1,352 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:pcap-evidence.quality-view.v1",
+  "title": "Capture visibility for one investigation input, v1",
+  "$comment": "The view digest identifies the unpaged observation. The snapshot and input identify its workspace binding. Diagnostic rows can overlap.",
+  "type": "object",
+  "required": [
+    "schema",
+    "entry",
+    "projection",
+    "receipt",
+    "replay",
+    "rows",
+    "provider_counters",
+    "snapshot",
+    "input",
+    "view_sha256",
+    "total_rows",
+    "next_cursor"
+  ],
+  "properties": {
+    "schema": {
+      "const": "pcap-evidence.quality-view.v1"
+    },
+    "entry": {
+      "type": "object"
+    },
+    "projection": {
+      "type": "object",
+      "required": [
+        "schema_version",
+        "builder_sha256"
+      ],
+      "properties": {
+        "schema_version": {
+          "const": 1
+        },
+        "builder_sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        }
+      },
+      "additionalProperties": false
+    },
+    "receipt": {
+      "type": "object",
+      "required": [
+        "members",
+        "totals",
+        "payload_bytes",
+        "pass_cost",
+        "bin_ns",
+        "bins",
+        "scopes",
+        "key"
+      ],
+      "properties": {
+        "members": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          },
+          "maxItems": 64
+        },
+        "totals": {
+          "type": "object"
+        },
+        "payload_bytes": {
+          "type": "object"
+        },
+        "pass_cost": {
+          "type": "object",
+          "required": [
+            "records_visited",
+            "bytes_read"
+          ],
+          "properties": {
+            "records_visited": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "bytes_read": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          "additionalProperties": false
+        },
+        "bin_ns": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "bins": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "scopes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "key": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        }
+      },
+      "additionalProperties": false
+    },
+    "replay": {
+      "type": "object",
+      "required": [
+        "key",
+        "schema_version",
+        "builder_sha256",
+        "manifests_sha256",
+        "streams",
+        "bin_ns",
+        "manifests",
+        "replayed",
+        "not_replayed"
+      ],
+      "properties": {
+        "key": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "schema_version": {
+          "const": 1
+        },
+        "builder_sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "manifests_sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "streams": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          },
+          "maxItems": 16384
+        },
+        "bin_ns": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "manifests": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "session",
+              "analysis_key",
+              "manifest_sha256"
+            ],
+            "properties": {
+              "session": {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              },
+              "analysis_key": {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              },
+              "manifest_sha256": {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              }
+            },
+            "additionalProperties": false
+          },
+          "maxItems": 16384
+        },
+        "replayed": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "not_replayed": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false
+    },
+    "rows": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "scope",
+          "metric",
+          "reason",
+          "links",
+          "member",
+          "packet_scope",
+          "session",
+          "bin_start_ns",
+          "kind",
+          "quantity",
+          "count",
+          "additive"
+        ],
+        "properties": {
+          "scope": {
+            "enum": [
+              "capture_point",
+              "member",
+              "session",
+              "packet_scope"
+            ]
+          },
+          "metric": {
+            "type": "string",
+            "minLength": 1
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 1
+          },
+          "links": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            },
+            "maxItems": 65536
+          },
+          "member": {
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "type": "integer",
+                "minimum": 0
+              }
+            ]
+          },
+          "packet_scope": {
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "type": "object"
+              }
+            ]
+          },
+          "session": {
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              }
+            ]
+          },
+          "bin_start_ns": {
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "type": "string",
+                "minLength": 1
+              }
+            ]
+          },
+          "kind": {
+            "enum": [
+              null,
+              "informational",
+              "pairing-limiting",
+              "reconstruction-limiting"
+            ]
+          },
+          "quantity": {
+            "enum": [
+              "exact",
+              "measured",
+              "extent_unknown",
+              "inferred"
+            ]
+          },
+          "count": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0
+              },
+              {
+                "const": "unknown"
+              }
+            ]
+          },
+          "additive": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": true
+      },
+      "maxItems": 200
+    },
+    "provider_counters": {
+      "const": "unavailable"
+    },
+    "snapshot": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "input": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "view_sha256": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "total_rows": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "next_cursor": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "object",
+          "required": [
+            "offset",
+            "view"
+          ],
+          "properties": {
+            "offset": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "view": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
+    }
+  },
+  "additionalProperties": false
+}

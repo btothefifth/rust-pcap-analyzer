@@ -158,6 +158,16 @@ class Workspace:
                 return repo.refresh(
                     manifest, self.native, PROFILE, replay.select_maps(self, request)
                 )
+        if op in ("quality", "quality-diff"):
+            from .investigation import quality
+
+            with self.reserve(4 * MAX_BYTES):
+                repo.prepare()
+                return (
+                    quality.page(self, request)
+                    if op == "quality"
+                    else quality.compare(self, request)
+                )
         if op == "search-transactions":
             from .investigation import semantic_search
 

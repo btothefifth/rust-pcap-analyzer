@@ -146,7 +146,7 @@ def _finding(workspace, snapshot, data, choice, request, folder):
     attachments = choice.get("attachments", {})
     if (
         not isinstance(attachments, dict)
-        or not attachments.keys() <= closure.EXTENSIONS
+        or not attachments.keys() <= closure.EXTENSIONS - {"coverage"}
         or (mode != "self_contained" and attachments)
     ):
         raise Problem("invalid_request", "attachments", "check_request")
@@ -158,6 +158,15 @@ def _finding(workspace, snapshot, data, choice, request, folder):
             sha = checksum(raw)
             extensions.setdefault(kind, []).append(sha)
             files["attachments/" + sha] = raw
+    if "quality" in choice:
+        from . import quality
+
+        if mode != "self_contained":
+            raise Problem("invalid_request", "quality", "check_request")
+        raw = quality.citation(workspace, snapshot, data, link["session"], choice["quality"])
+        sha = checksum(raw)
+        extensions["coverage"] = [sha]
+        files["attachments/" + sha] = raw
     claim = closure.build(
         bundle,
         manifest,
@@ -234,6 +243,7 @@ def create(workspace, snapshot, inputs, request):
             "bundle_sha256",
             "register_map",
             "citations",
+            "quality",
             "attachments",
         }:
             raise Problem("invalid_request", "selection", "check_request")

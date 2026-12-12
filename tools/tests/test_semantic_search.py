@@ -226,7 +226,11 @@ class SemanticSearch(unittest.TestCase):
 
         validator = Validator(read(ROOT / "docs/schemas/search-result.v1.schema.json"))
         example = ROOT / "tools/tests/fixtures/schema_samples/search-result.v1.json"
-        for result in [self.query(), self.query("complete", page_size=2), read(example)]:
+        for result in [
+            self.query(include_quality=False),
+            self.query("complete", page_size=2, include_quality=False),
+            read(example),
+        ]:
             self.assertEqual(validator.errors(result), [])
         self.assertEqual(search.predicate.summary(result["sessions"])["counts"], result["counts"])
         self.assertEqual(result["rows"][0]["analysis_key"], result["sessions"][0]["analysis_key"])

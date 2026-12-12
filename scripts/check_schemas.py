@@ -51,6 +51,8 @@ SAMPLES = [
 
 # Schema id -> schema file. An object carrying the id validates against the file.
 BY_ID = {
+    "pcap-evidence.search-result.v2": "search-result.v2.schema.json",
+    "pcap-evidence.quality-view.v1": "quality-view.v1.schema.json",
     "pcap-evidence.search-result.v1": "search-result.v1.schema.json",
     "pcap-evidence.transaction-row.v1": "transaction-row.v1.schema.json",
     "pcap-evidence.search-coverage.v1": "search-coverage.v1.schema.json",
@@ -174,6 +176,8 @@ BY_ID = {
 }
 # Library outputs no CLI writes -> the test that pins their samples.
 SAMPLE_ONLY = {
+    "search-result.v2.schema.json": "tools/tests/test_quality.py",
+    "quality-view.v1.schema.json": "tools/tests/test_quality.py",
     "search-result.v1.schema.json": "tools/tests/test_semantic_search.py",
     "transaction-row.v1.schema.json": "tools/tests/test_transaction_rows.py",
     "search-coverage.v1.schema.json": "tools/tests/test_transaction_predicate.py",

@@ -109,6 +109,23 @@ class HttpTests(unittest.TestCase):
         conn.close()
         return result
 
+    def test_quality_pages_use_the_workspace_route(self):
+        self.manager.investigation.bin_dir = require_binary(
+            self, "pcap-session.exe" if os.name == "nt" else "pcap-session"
+        ).parent
+        url = "/api/workspace/"
+        self.assertEqual(self.request(url + "quality", {}, auth=False)[0], 403)
+        self.assertEqual(
+            self.request(url + "import", dict(path="test.pcap", capture_point="local"))[0], 200
+        )
+        pin = self.request(url + "refresh", {})[1]["snapshot"]
+        selection = dict(snapshot=pin, page_size=2)
+        status, page = self.request(url + "quality", selection)
+        self.assertEqual(status, 200, page)
+        self.assertEqual(page, self.manager.investigation.service.call("quality", selection))
+        self.assertEqual(len(page["rows"]), 2)
+        self.assertNotIn('"test"', json.dumps(page))
+
     def test_transaction_search_and_pinned_result_share_workspace_checks(self):
         self.manager.investigation.bin_dir = require_binary(
             self, "pcap-session.exe" if os.name == "nt" else "pcap-session"

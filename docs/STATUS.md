@@ -45,6 +45,9 @@ Checked by `python3 scripts/check.py full` on the current tree (see
   and DNP3 fields, conflicts and pairing decisions in the desktop or CLI.
   Optional [Modbus register maps](product/MODBUS_TCP.md#operator-register-maps)
   add readings with explicit device scope, validity and source references.
+- **Capture quality** ([guide](product/QUALITY.md)). The desktop and CLI
+  distinguish reconciled counts, measured gaps, inferred loss and unknown
+  extents. Provider counters are unavailable.
 - **Register search** ([walkthrough](search/TRANSACTIONS.md)). The local
   workspace can search read and write items with explicit coverage and open
   the original evidence. External search parity is unverified.

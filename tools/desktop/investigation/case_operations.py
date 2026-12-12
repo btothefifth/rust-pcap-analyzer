@@ -61,6 +61,9 @@ def _pin(repo, snapshot, identity=None, files=None, findings=(), results=()):
     deps.extend(results)
     for finding in findings:
         for category, ids in finding["extensions"].items():
+            if category == "coverage":
+                # The package embeds the cited rows. Its inputs already have pins.
+                continue
             for sha in ids:
                 deps.append(dict(kind=EXTENSION_KINDS[category], key=sha, sha256=sha))
     for path, raw in (files or {}).items():

@@ -146,6 +146,17 @@ def _finding(snapshot, mode, claim, files, call, root, external):
     require(
         attachments <= {sha for rows in claim["extensions"].values() for sha in rows}, "attachments"
     )
+    for sha in claim["extensions"].get("coverage", []):
+        citation = document(files, "attachments/" + sha, "derived")
+        require(
+            citation["entry"] == entry
+            and citation["session"] == link["session"]
+            and citation["rows"]
+            and citation["row_sha256"] == [digest(r) for r in citation["rows"]]
+            and all(r["session"] in (None, link["session"]) for r in citation["rows"]),
+            "coverage",
+            "derived",
+        )
     model = None
     map_sha = claim["map_sha256"]
     if map_sha is not None:

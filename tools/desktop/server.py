@@ -55,6 +55,7 @@ PAGE_FILES = (
     "transactions.css",
     "investigator.css",
     "investigator.mjs",
+    "quality.mjs",
     "transactions.mjs",
     "witnesses.mjs",
     "app.js",
