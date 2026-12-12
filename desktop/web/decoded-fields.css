@@ -1,0 +1,42 @@
+.decoded-fields summary {
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.decoded-list {
+  margin-top: 8px;
+  max-height: 300px;
+  overflow: auto;
+}
+.decoded-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 0;
+  border-top: 1px solid var(--line);
+}
+.decoded-row > div {
+  flex: 1;
+  min-width: 0;
+}
+.decoded-row code, .decoded-row small, .decoded-fields > small, .decoded-focus {
+  display: block;
+  overflow-wrap: anywhere;
+  font-size: 12px;
+}
+.decoded-row code {
+  white-space: pre-wrap;
+}
+.decoded-row button {
+  padding: 4px 6px;
+  font-size: 11px;
+  color: var(--accent);
+}
+.decoded-focus {
+  color: var(--amber);
+  margin: 4px 0;
+}
+.inspector .relation[aria-pressed="true"] {
+  color: var(--amber);
+  border-color: currentColor;
+}

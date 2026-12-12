@@ -96,6 +96,34 @@ async function exercise(browser, {origin, token}) {
         await page.locator('.wire-field').filter({hasText: label}).click();
         assert.deepEqual(await page.locator('.hex-words .hit').allTextContents(), bytes);
       }
+      if (capture === 'split.pcap') {
+        await page.locator('#nav button[data-view="Overview"]').click();
+        const stats = page.getByRole('table', {name: 'Protocol statistics'});
+        await click(stats, 'mqtt');
+        await contains(page.locator('#title'), 'Packets & events');
+        const message = page.locator('#main tr[data-seq]').filter({hasText: 'protocol.message'});
+        await message.first().click();
+        const field = 'fields.keep_alive_seconds';
+        await page.getByTitle('Show contributing bytes for ' + field, {exact: true}).click();
+        for (const [frame, byte] of [[4, '00'], [5, '3c']]) {
+          const button = page.getByRole('button', {name: 'Field · Frame ' + frame});
+          await button.click();
+          await page.locator('#hex-block button[aria-pressed=true]').filter({hasText: 'Frame ' + frame}).waitFor();
+          assert.deepEqual(await page.locator('#hex-block .hex mark').allTextContents(), [byte + ' ']);
+        }
+        await page.getByTitle('Filter events by ' + field + ' = 60', {exact: true}).click();
+        await contains(page.locator('#main'), '1 matches in');
+        assert.equal(await page.getByLabel('Field path', {exact:true}).inputValue(), field);
+        const compare = page.getByLabel('Field comparison', {exact: true});
+        await compare.selectOption('gt');
+        await click(page.locator('#main'), 'Apply');
+        await contains(page.locator('#main'), '0 matches in');
+        await page.setViewportSize({width: 390, height: 850});
+        assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
+        await page.setViewportSize({width: 1440, height: 940});
+        await click(page.locator('#main'), 'Clear');
+        await contains(page.locator('#main'), 'rows in this page');
+      }
       await click(page, 'Open capture');
     }
     await page.locator('#mode').selectOption('container');

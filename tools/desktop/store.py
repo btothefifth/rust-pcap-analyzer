@@ -4,14 +4,22 @@ from __future__ import annotations
 
 import hashlib
 import json
+import operator
+import re
 import sqlite3
 from contextlib import contextmanager
 from pathlib import Path
 
-from tools.evidence.common import time_key
+from tools.evidence.common import InvalidEvidence, signed, time_key
 from tools.evidence.index import SCHEMA
 
+from .observed_protocols import protocol_statistics
+
 MAX_ROWS = 200
+MAX_FIELD_SCAN = 1000
+# Reserve the page metadata within the desktop's 8 MiB HTTP response budget.
+MAX_FIELD_BYTES = (8 << 20) - 128
+_ORDER = {"lt": operator.lt, "le": operator.le, "gt": operator.gt, "ge": operator.ge}
 
 
 def initialize(path):
@@ -34,15 +42,20 @@ def connect(path):
     db.execute("PRAGMA trusted_schema=OFF")
     db.execute("PRAGMA query_only=ON")
     db.execute("PRAGMA cache_size=-8192")
-    # Cap SQLite virtual-machine work. This is not a process memory sandbox.
-    steps = [0]
+    _limit_work(db)
+    return db
+
+
+def _limit_work(db):
+    """Give one query group a fixed SQLite VM instruction allowance."""
+    steps = 0
 
     def budget():
-        steps[0] += 1
-        return steps[0] > 3000
+        nonlocal steps
+        steps += 1
+        return steps > 3000
 
     db.set_progress_handler(budget, 1000)
-    return db
 
 
 @contextmanager
@@ -68,8 +81,69 @@ def decimal(value):
     return str(n)
 
 
+def _field_predicate(filters):
+    """Validate a single event.data path and its comparison before opening the index."""
+    if "field" not in filters:
+        if "op" in filters or "value" in filters:
+            raise ValueError("field required for comparison")
+        return None
+    field = filters["field"]
+    if (
+        not isinstance(field, str)
+        or len(field) > 128
+        or not re.fullmatch(r"[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+){0,7}", field)
+    ):
+        raise ValueError("invalid event data field path")
+    parts = [(p, int(p) if p.isdecimal() else None) for p in field.split(".")]
+    op = filters.get("op", "exists")
+    value = filters.get("value")
+    if not isinstance(op, str) or op not in ("exists", "eq", "ne", "contains", *_ORDER):
+        raise ValueError("unknown field comparison")
+    if op == "exists":
+        if "value" in filters:
+            raise ValueError("exists takes no value")
+    elif not isinstance(value, str) or len(value) > 128:
+        raise ValueError("field value must be a string of at most 128 characters")
+    if op in _ORDER:
+        value = signed(value)
+
+    def matches(item):
+        for part, index in parts:
+            if isinstance(item, dict) and part in item:
+                item = item[part]
+            elif isinstance(item, list) and index is not None and index < len(item):
+                item = item[index]
+            else:
+                return False
+        if op == "exists":
+            return True
+        if type(item) not in (str, int, bool):
+            return False
+        text = item if isinstance(item, str) else json.dumps(item)
+        if op == "eq":
+            return text == value
+        if op == "ne":
+            return text != value
+        if op == "contains":
+            return value in text
+        # A heterogeneous field can contain non-numeric labels in other events.
+        if len(text) > 40:
+            return False
+        try:
+            return _ORDER[op](signed(text), value)
+        except InvalidEvidence:
+            return False
+
+    return matches
+
+
 def query(path, filters=None):
-    """Return events with a contributing packet inside the inclusive time bounds."""
+    """Page through indexed candidates, optionally filtering their event.data fields.
+
+    Time bounds are inclusive and apply to a contributing packet. With a field,
+    next advances past every examined candidate, including misses.
+    has_more means more candidates remain, even when this page has no matches.
+    """
     f = filters or {}
     allowed = {
         "after",
@@ -83,9 +157,13 @@ def query(path, filters=None):
         "port",
         "start_ns",
         "end_ns",
+        "field",
+        "op",
+        "value",
     }
     if not isinstance(f, dict) or set(f) - allowed:
         raise ValueError("unknown filter")
+    matches = _field_predicate(f)
     limit = f.get("limit", MAX_ROWS)
     if isinstance(limit, str):
         limit = int(limit)
@@ -148,29 +226,42 @@ def query(path, filters=None):
             " WHERE ep.seq=e.seq AND " + " AND ".join(time_conditions) + ")"
         )
     sql += " ORDER BY e.seq_sort LIMIT ?"
-    args.append(limit + 1)
+    scan_limit = MAX_FIELD_SCAN if matches else limit
+    args.append(scan_limit + 1)
+    rows = []
+    cursor = f.get("after", "0")
+    scanned = 0
+    remaining = MAX_FIELD_BYTES
+    more = False
     with read_db(path) as db:
-        rows = [json.loads(row[0]) for row in db.execute(sql, args)]
-    more = len(rows) > limit
-    rows = rows[:limit]
-    return {
-        "rows": rows,
-        "has_more": more,
-        "next": rows[-1]["sequence"] if rows else f.get("after", "0"),
-        "limit": limit,
-    }
+        if matches:
+            db.text_factory = bytes  # Charge UTF-8 bytes before parsing the event.
+        for (body,) in db.execute(sql, args):
+            # Leave the lookahead candidate for the next page.
+            if len(rows) == limit or scanned == scan_limit:
+                more = True
+                break
+            if matches:
+                remaining -= len(body)
+                if remaining < len(rows):  # Allow commas between returned events.
+                    if not scanned:
+                        raise ValueError("event exceeds field scan byte budget")
+                    more = True
+                    break
+            event = json.loads(body)
+            cursor = event["sequence"]
+            scanned += 1
+            if matches is None or matches(event.get("data")):
+                rows.append(event)
+    page = {"rows": rows, "has_more": more, "next": cursor, "limit": limit}
+    if matches:
+        page["scanned"] = scanned
+    return page
 
 
 def overview(path):
     with read_db(path) as db:
-        kinds = dict(db.execute("SELECT kind,COUNT(*) FROM events GROUP BY kind"))
-        statuses = dict(db.execute("SELECT status,COUNT(*) FROM events GROUP BY status"))
-        protocols = dict(
-            db.execute(
-                "SELECT protocol,COUNT(*) FROM events WHERE protocol IS NOT NULL GROUP BY "
-                "protocol ORDER BY protocol LIMIT 100"
-            )
-        )
+        db.execute("BEGIN")
         first = db.execute(
             "SELECT timestamp_ns FROM packets WHERE ts_sort IS NOT NULL ORDER BY ts_sort LIMIT 1"
         ).fetchone()
@@ -178,7 +269,27 @@ def overview(path):
             "SELECT timestamp_ns FROM packets WHERE ts_sort IS NOT NULL ORDER BY ts_sort DESC "
             "LIMIT 1"
         ).fetchone()
+        totals_available = True
+        try:
+            kinds = dict(db.execute("SELECT kind,COUNT(*) FROM events GROUP BY kind"))
+            statuses = dict(db.execute("SELECT status,COUNT(*) FROM events GROUP BY status"))
+            protocols = dict(
+                db.execute(
+                    "SELECT protocol,COUNT(*) FROM events WHERE protocol IS NOT NULL GROUP BY "
+                    "protocol ORDER BY protocol LIMIT 100"
+                )
+            )
+        except sqlite3.OperationalError as error:
+            if error.sqlite_errorcode != sqlite3.SQLITE_INTERRUPT:
+                raise
+            kinds, statuses, protocols = {}, {}, {}
+            totals_available = False
+        # Reserve a separate, bounded pass over the same committed snapshot.
+        _limit_work(db)
+        statistics = protocol_statistics(db)
     return {
+        "protocol_statistics": statistics,
+        "totals_available": totals_available,
         "kinds": kinds,
         "states": statuses,
         "protocols": protocols,
